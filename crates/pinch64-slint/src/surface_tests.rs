@@ -2118,12 +2118,14 @@ fn theme_roles() {
                 get_text on get_raised, get_text on get_hover, get_secondary on get_background,
                 get_secondary on get_header, get_secondary on get_surface, get_error on get_header,
                 get_error on get_background, get_error on get_surface, get_action_text on get_action,
-                get_selection_text on get_selection,
+                get_selection_text on get_selection, get_control_text on get_raised,
+                get_control_text on get_hover,
             );
             pairs!(if high { 4.5 } else { 3. }; get_disabled_text on get_surface);
             pairs!(3.;
                 get_focus_ring on get_surface, get_focus_ring on get_raised, get_control_line on get_raised,
                 get_control_line on get_surface, get_action on get_surface,
+                get_control_focus on get_raised, get_control_focus on get_hover,
             );
         }
     }
@@ -2147,7 +2149,9 @@ fn theme_roles() {
     assert_eq!(theme.get_control_line(), swatch(4));
     assert_eq!(theme.get_control_text(), swatch(4));
     assert_eq!(theme.get_disabled_text(), swatch(5));
-    assert_eq!(theme.get_focus_ring(), swatch(6));
+    assert_eq!(theme.get_focus_ring(), swatch(2));
+    assert_eq!(theme.get_control_focus(), swatch(4));
+    assert_eq!(theme.get_action(), swatch(6));
     assert_eq!(theme.get_selection(), swatch(6));
     assert_eq!(theme.get_action_text(), swatch(7));
     assert_eq!(theme.get_selection_text(), swatch(7));
