@@ -2014,10 +2014,15 @@ loads, so loads replace clean and dirty lines. One loop loads a byte in its
 final slot, whose fill stays owed when a request ends after it. Another puts an
 SW to a resident line right after a missing LW, which blocks must refuse.
 Dropping that refusal, timing every pass as the first, or charging earlier fills
-late fails it, as does charging a final fill at once. The SW victim refusal is
-not reached: within a block, the successor's instruction line is resident, so
-stepping's fetch there changes nothing. Tests of refused transfers in other
-files keep a cold line cold with a test-only switch.
+late fails it, as does charging a final fill at once.
+`block_fills_stop_before_a_video_read` runs a load walk during an active 16-bit
+scanout. Letting a fill issue after a VI read has fallen due fails it, because
+the run applies that read to the RDRAM rows only at its end. The SW victim
+refusal is untested. It matters when the SW is a slot or the last word, whose
+successor can lie outside the block and the I-cache. Within a block, the
+successor's line is resident, so stepping's fetch there changes nothing. Tests
+of refused transfers in other files keep a cold line cold with a test-only
+switch.
 
 Out of scope in the generated families: ASID or mapping changes during a run,
 mapped accesses at EXL or ERL, user, supervisor and 64-bit addressing, page

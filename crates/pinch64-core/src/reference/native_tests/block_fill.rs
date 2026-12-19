@@ -75,39 +75,89 @@ const LAYOUTS: [Layout; 3] = [
     },
 ];
 
+// Run `layout` natively and by reference, comparing after requests that
+// end at each position of a pass. Return the native statistics.
+fn compare(layout: &Layout, scanout: bool) -> crate::NativeCpuStats {
+    let payload: Vec<u32> = SETUP.iter().chain(&layout.body).copied().collect();
+    let mut native = boot_payload_at(&payload, LOOP_PC);
+    for offset in (0..0x4000).step_by(4) {
+        let word = 0x0101_0101_u32.wrapping_mul(offset + 1);
+        for (i, byte) in word.to_be_bytes().into_iter().enumerate() {
+            native
+                .record_test_write(PhysicalAddress(LOADS + offset + i as u32), byte)
+                .unwrap();
+        }
+    }
+    if scanout {
+        // An active 16-bit picture: its reads change RDRAM rows between
+        // line services.
+        let mut vi = crate::vi::Vi::cartridge(false);
+        for (register, value) in [
+            (1, 0x0010_8000),
+            (2, 320),
+            (6, 525),
+            (7, 3093),
+            (8, 3093),
+            (9, 0x006c_02ec),
+            (10, 0x0002_01fe),
+            (12, 0x200),
+            (13, 0x400),
+            (0, 2),
+        ] {
+            vi.write(register, value);
+        }
+        native.vi = Some(vi);
+        native.device_deadlines = native.next_device_deadlines();
+    }
+    let mut reference = copy(&native);
+    let mut engine = NativeCpu::default();
+    // Warm the blocks, end requests at each position of a pass, then
+    // compare after several more walks.
+    for count in [40_000].into_iter().chain(1..=16).chain([120_000, 3]) {
+        let ran = native.run_native(budget(count), &mut engine);
+        assert_eq!(reference.run(budget(count)), ran, "{}", layout.name);
+        assert_eq!(native.cpu.time, reference.cpu.time, "{}", layout.name);
+        assert_eq!(native.cpu_stall, reference.cpu_stall, "{}", layout.name);
+        assert_eq!(
+            native.state_digest(),
+            reference.state_digest(),
+            "{}",
+            layout.name
+        );
+    }
+    let stats = engine.stats();
+    assert!(stats.retired > 100_000, "{}: {stats:?}", layout.name);
+    stats
+}
+
 #[test]
 fn block_misses_fill_lines_with_the_stepping_clocks() {
     for layout in &LAYOUTS {
-        let payload: Vec<u32> = SETUP.iter().chain(&layout.body).copied().collect();
-        let mut native = boot_payload_at(&payload, LOOP_PC);
-        for offset in (0..0x4000).step_by(4) {
-            let word = 0x0101_0101_u32.wrapping_mul(offset + 1);
-            for (i, byte) in word.to_be_bytes().into_iter().enumerate() {
-                native
-                    .record_test_write(PhysicalAddress(LOADS + offset + i as u32), byte)
-                    .unwrap();
-            }
-        }
-        let mut reference = copy(&native);
-        let mut engine = NativeCpu::default();
-        // Warm the blocks, end requests at each position of a pass, then
-        // compare after several more walks.
-        for count in [40_000].into_iter().chain(1..=16).chain([120_000, 3]) {
-            let ran = native.run_native(budget(count), &mut engine);
-            assert_eq!(reference.run(budget(count)), ran, "{}", layout.name);
-            assert_eq!(native.cpu.time, reference.cpu.time, "{}", layout.name);
-            assert_eq!(native.cpu_stall, reference.cpu_stall, "{}", layout.name);
-            assert_eq!(
-                native.state_digest(),
-                reference.state_digest(),
-                "{}",
-                layout.name
-            );
-        }
-        let stats = engine.stats();
-        assert!(stats.retired > 100_000, "{}: {stats:?}", layout.name);
+        let stats = compare(layout, false);
         if layout.fills {
             assert!(stats.data_fills > 1_000, "{}: {stats:?}", layout.name);
         }
     }
+}
+
+/// Runs apply VI scanout reads to the RDRAM row history only at their
+/// end, so a fill must not issue after one falls due.
+#[test]
+fn block_fills_stop_before_a_video_read() {
+    let walk = Layout {
+        name: "load misses during scanout",
+        body: [
+            0x020a_2021, // loop: addu a0, s0, t2
+            0x8c88_0000, // lw t0, 0(a0)
+            0x0128_4821, // addu t1, t1, t0
+            0x254a_0010, // addiu t2, t2, 16
+            0x314a_3ff0, // andi t2, t2, 0x3ff0
+            0x1000_fffa, // b loop
+            0,
+            0,
+        ],
+        fills: true,
+    };
+    let stats = compare(&walk, true);
+    assert!(stats.data_fills > 1_000, "{stats:?}");
 }

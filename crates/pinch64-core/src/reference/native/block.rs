@@ -893,6 +893,10 @@ struct Fill<'a> {
     // the first words of consecutive passes.
     entry: u64,
     stride: u64,
+    // Runs catch up VI scanout reads only at their end. Stepping applies
+    // them to the RDRAM row history when they fall due, so a timed fill
+    // must issue before the first one.
+    video_read: u64,
     // Clocks the run may spend beyond its reservation, and those spent.
     spare: u64,
     used: u64,
@@ -1088,18 +1092,24 @@ impl Memory<'_> {
                 }
             }
             let pass = u64::from(position >> 16);
-            fill.entry
+            let now = fill.entry
                 + pass * fill.stride
                 + index as u64
                 + u64::from(block.exits[index + 1].clocks)
                 + fill.used
-                + fill.cop1_waits
+                + fill.cop1_waits;
+            if now >= fill.video_read {
+                return None;
+            }
+            now
         } else {
             0
         };
         let result = self
             .cache
             .line(address, physical, &mut fill.ram, fill.layout, None)?;
+        // Identity RDRAM answers every line and victim in RAM.
+        debug_assert!(!result.unanswered);
         let stall = fill.timing.as_mut().map_or(0, |timing| {
             timing.stall(result.service, physical, access, now, false)
         });
