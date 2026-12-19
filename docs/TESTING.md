@@ -2331,6 +2331,13 @@ that an overflow at the target has a clear BD bit. Change each span
 independently, then check first-visit stops on a recursive call. Compare
 the [two-call workload](../tools/bench/README.md) with the single-call loops.
 
+The [call and return tests](../crates/pinch64-core/src/reference/native_tests/call_return.rs)
+run a loop whose block follows a call into a leaf and back into the caller.
+They compare requests ending at every word of two passes, and event cuts at
+each tick, with stepping. A leaf that changes its link must leave at the
+return. Dropping the return join, or comparing against a constant instead
+of the live link, fails them.
+
 Standalone return blocks require at least four words, including JR and
 its slot. The branch slot tests vary register 31 in the prefix of one cached JR
 block, including an unaligned target and a refused store. Verify the

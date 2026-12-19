@@ -18,6 +18,8 @@ mod byte_update;
 mod cache_stream;
 #[path = "native_tests/call_loop.rs"]
 mod call_loop;
+#[path = "native_tests/call_return.rs"]
+mod call_return;
 #[path = "native_tests/chain.rs"]
 mod chain;
 #[path = "native_tests/code_patch.rs"]

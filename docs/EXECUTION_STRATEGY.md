@@ -539,12 +539,17 @@ same target calculation as the interpreter, with high bits from the slot PC.
 A refused slot retains the link and the pending call target. A prefix ending
 before the call leaves the link untouched.
 
-When the caller through the slot is too short for a block, discovery can
-continue at the direct callee in the same segment, cached KSEG0 or mapped
-32-bit user space. Both spans need live
-instruction checks. The callee can precede or overlap the caller. Count
-the first visit to a stop PC, and complete the call even if the first
-callee access refuses.
+On the main path, discovery continues at a direct callee in the same
+segment, cached KSEG0 or mapped 32-bit user space. A call in an alternate
+span still ends it. Every piece needs live instruction checks. The
+callee can precede or overlap the caller. Count the first visit to a stop
+PC, and complete the call even if the first callee access refuses. Unlike
+a guard, a followed call always offers cuts after its slot and, unless it
+is the first word, before the call. A later JR through register 31
+continues in the caller after the innermost followed call. Generated code
+first compares the live register 31 with that link. On a mismatch the
+block exits after the return's slot and resumes at the live link, as a
+terminal return would.
 
 An observed loop can combine straight-line register work, JAL, a
 read-only leaf returning through JR 31, and the closing ordinary branch.
@@ -555,14 +560,15 @@ must survive the whole loop, including the work before the call. Count
 that work on early exits and use the actual call PC for the link and
 target. This local proof requires neither symbols nor a host call stack.
 
-A terminal JR through register 31 uses the live value produced by the
+A JR through register 31 with no followed call to return to ends the block.
+It uses the live value produced by the
 prefix. Only admit a slot proved to preserve register 31, so the value
 at exit is also the target sampled before the slot. A refused slot owes
 that same target. No call pairing or target alignment is assumed.
 A block ending this way needs at least four words, including the return
 and slot. This admits short leaves such as a cached COP1 store and
-reload. Other blocks still need six words. Other register jumps, conditional
-links and nested control flow remain outside this path.
+reload. Other blocks still need six words. Other register jumps and
+conditional links remain outside this path.
 
 A forward integer branch with a common slot can extend the block along
 one successor. A successor is warm when its exact PC has a block or is at
@@ -585,9 +591,10 @@ that starts with an ordinary non-link integer branch back to the block
 entry. An unavailable or unsupported first successor word leaves the
 branch terminal.
 
-A block can follow one nonsequential edge within cached KSEG0 or within the
-mapped 32-bit user segment. Check the two resident spans separately up to
-the selected prefix. Skipped words neither retire nor limit a pass. A stop
+A block can join up to six nonsequential edges in all, counting followed
+branches, calls and returns, within cached KSEG0 or within the mapped
+32-bit user segment. Check each resident piece separately up to the
+selected prefix. Skipped words neither retire nor limit a pass. A stop
 among those words still applies on an exit to the skipped path. Price a slot
 interlock against its actual successor.
 
