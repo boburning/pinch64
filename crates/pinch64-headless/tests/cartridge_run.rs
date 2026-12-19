@@ -3265,7 +3265,7 @@ fn a_movie_records_a_run_and_verifies_its_replay() {
 
     // Other launch choices, media, rendering, request counts or a damaged
     // file are refused before boot.
-    let truncated = scratch.file("short.movie", text[..text.len() - 20].as_bytes());
+    let truncated = scratch.file("short.movie", &text.as_bytes()[..text.len() - 20]);
     let no_rows = edited("rows.movie", &format!("{}\n", rows[3]), "");
     let rendered = edited("render.movie", "render off", "render 1");
     let other_rom = edited("rom.movie", &sha256_hex(&rom_bytes), &"1".repeat(64));
