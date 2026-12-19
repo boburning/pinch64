@@ -272,7 +272,7 @@ fn native_alternate_keeps_cop1_waits_across_the_guard_and_at_its_exit() {
             0x0140_5821, // addu t3, t2, zero
             0x1120_0002, // beq t1, zero, even (the multiply)
             0x4602_1000, // add.s f0, f2, f2
-            0x1000_fff7, // odd path branches to dispatch, over the multiply
+            0x1000_fff7, // odd path branches to dispatch, the multiply in its slot
         ],
         [MUL, 0x4606_3200], // add.s f8, f6, f6 in the even backedge slot
         |m| {
@@ -310,7 +310,7 @@ fn native_alternate_keeps_cop1_waits_across_the_guard_and_at_its_exit() {
         assert_eq!(machine.cpu.time, reference.cpu.time);
         assert_eq!(machine.cpu_stall, reference.cpu_stall);
         assert_eq!(machine.state_digest(), reference.state_digest());
-        // The next computation still waits for the owed result.
+        // The next issue still pays the owed wait.
         assert_eq!(machine.run(budget(4)), reference.run(budget(4)));
         assert_eq!(machine.state_digest(), reference.state_digest());
     }

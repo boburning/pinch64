@@ -97,7 +97,9 @@ impl Branch {
     }
 }
 
-// Indexed by retired count, including an empty prefix after a backedge.
+// Indexed by exit position: retired words on the main path, and in an
+// alternate span also one more per span before it. Position 0 is an
+// empty prefix after a backedge.
 // Each possible exit knows its paid interlocks, the producer that may
 // still interlock its successor, and any current branch decision.
 #[derive(Clone, Copy, Default)]
