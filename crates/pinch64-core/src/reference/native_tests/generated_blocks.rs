@@ -577,7 +577,7 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                     }
                     let mut words = encode(&ops, slot);
                     // FR may be clear at any compare once the loop flips it.
-                    if !full || toggle.is_some() {
+                    if !full || toggle.is_some_and(|(bits, _)| bits & FR != 0) {
                         words.iter_mut().for_each(|w| *w = even_compare_sources(*w));
                     }
                     words
@@ -657,6 +657,8 @@ fn start(template: &Machine, case: &Case) -> Machine {
         cop0.compare = count.wrapping_add(u32::from(delta));
     }
     if let Some(bits) = case.toggle {
+        // The mapped family enters its code through k1.
+        debug_assert!(case.mapping.is_none());
         machine.cpu.gpr[27] = cop0.status.into();
         machine.cpu.gpr[28] = bits.into();
     }
@@ -693,8 +695,10 @@ struct Reach {
     interrupted: u32,
     timer_bounded: u32,
     // Cases that ended cuts after warmup with both settings of a flipped
-    // Status bit.
+    // Status bit, and cases where generated code ran in cuts that started
+    // and ended under each setting.
     toggled: u32,
+    native_both: u32,
     retired: u64,
     native_retired: u64,
 }
@@ -749,17 +753,24 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     let resident = mapped();
     let mut interrupted = false;
     let mut settings = [false; 2];
+    let mut native_settings = [false; 2];
+    let setting = |machine: &Machine, bits| machine.cop0.as_ref().unwrap().status & bits != 0;
     for (i, &(count, ticks)) in case.cuts.iter().enumerate() {
         let request = RunRequest {
             event_at: ticks.map(|t| GuestTime::from_ticks(native.cpu.time.ticks() + t)),
             ..budget(count)
         };
         let native_before = engine.stats().retired;
+        let setting_before = case.toggle.map(|bits| setting(&native, bits));
         let run = native.run_native(request, &mut engine);
         prop_assert_eq!(run, stepped.run_integer_ir(request).run, "cut {}", i);
         interrupted |= run.exit == ExecutionExit::InterruptDelivered;
-        if let Some(bits) = case.toggle {
-            settings[usize::from(native.cop0.as_ref().unwrap().status & bits != 0)] = true;
+        if let (Some(bits), Some(before)) = (case.toggle, setting_before) {
+            let after = setting(&native, bits);
+            settings[usize::from(after)] = true;
+            if after == before && engine.stats().retired > native_before {
+                native_settings[usize::from(after)] = true;
+            }
         }
         bounded |=
             run.exit == ExecutionExit::InterruptDelivered && engine.stats().retired > native_before;
@@ -793,6 +804,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     reach.interrupted += u32::from(interrupted);
     reach.timer_bounded += u32::from(bounded);
     reach.toggled += u32::from(settings == [true; 2]);
+    reach.native_both += u32::from(native_settings == [true; 2]);
     let after = mapped();
     reach.resident_code += u32::from(after.0 > resident.0);
     reach.resident_data += u32::from(after.1 > resident.1);
@@ -827,7 +839,8 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
     eprintln!(
         "generated blocks ({family:?}): {} of {cases} compiled blocks, {} ran generated \
          code after warmup, {} took a timer interrupt after warmup, {} ended generated \
-         code at one, {} flipped Status bits after warmup, {} ran mapped \
+         code at one, {} flipped Status bits after warmup, {} ran generated code under \
+         both settings, {} ran mapped \
          resident code ({} retired), {} served mapped data there ({} accesses), {} of {} \
          retired natively",
         reach.compiled,
@@ -835,6 +848,7 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
         reach.interrupted,
         reach.timer_bounded,
         reach.toggled,
+        reach.native_both,
         reach.resident_code,
         reach.resident_retired,
         reach.resident_data,
@@ -912,8 +926,11 @@ fn generated_timer_interrupts_match_stepped_execution_at_short_requests_and_even
 fn generated_status_changes_match_stepped_execution_at_short_requests_and_event_cuts() {
     let reach = sweep(CASES, 0x0574_70f1, Family::Status);
     // Most cases must end cuts after warmup under both settings of a
-    // flipped bit, and still compile and run generated code.
-    assert!(reach.toggled >= CASES * 3 / 4, "{}", reach.toggled);
+    // flipped bit, and still compile and run generated code. A branch can
+    // skip the flip. Some must run generated code in cuts that stay under
+    // each setting.
+    assert!(reach.toggled >= CASES * 2 / 3, "{}", reach.toggled);
+    assert!(reach.native_both >= CASES / 8, "{}", reach.native_both);
     assert!(reach.compiled >= CASES * 3 / 4, "{}", reach.compiled);
     assert!(
         reach.native_after_warmup >= CASES * 3 / 4,
