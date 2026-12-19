@@ -412,11 +412,83 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     ui.set_progress(ProgressView::default());
 }
 
+fn opening_transfers_focus_to_the_game() {
+    use slint::platform::{Key, WindowEvent};
+
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    // Direct launch, picker selection, or cancel and choose again.
+    for picks in 0..=2 {
+        for draw_opening in [false, true] {
+            let ui = AppWindow::new().unwrap();
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let request = seen.clone();
+            ui.on_request(move |intent| request.borrow_mut().push(intent));
+            let tap = |key: Key| {
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+                seen.take()
+            };
+            let home = Screen {
+                home: true,
+                ..Default::default()
+            };
+            ui.window().set_size(LogicalSize::new(420., 400.));
+            ui.set_screen(home.clone());
+            ui.show().unwrap();
+            inside(&ui, "Open game");
+            settle();
+            for attempt in 1..=picks {
+                ui.set_screen(Screen {
+                    modal: true,
+                    ..home.clone()
+                });
+                assert_eq!(button(&ui, "Open game").accessible_enabled(), Some(false));
+                settle();
+                if attempt < picks {
+                    // Canceling should give Open game its keyboard focus back.
+                    ui.set_screen(home.clone());
+                    settle();
+                    assert_eq!(tap(Key::Return), [Intent::OpenGame]);
+                }
+            }
+            ui.set_screen(Screen {
+                opening: true,
+                waiting: true,
+                ..home
+            });
+            // A fast open can finish before Slint draws the Cancel button.
+            if draw_opening {
+                inside(&ui, "Cancel");
+                settle();
+            }
+            ui.set_screen(Screen {
+                playing: true,
+                ..Default::default()
+            });
+            ui.invoke_focus_game();
+            assert!(ui.get_game_focused());
+            settle();
+            inside(&ui, "Pause");
+            settle();
+            assert!(
+                ui.get_game_focused(),
+                "lost game focus (picks={picks}, draw_opening={draw_opening})"
+            );
+            assert_eq!(tap(Key::Escape), [Intent::Pause]);
+            ui.hide().unwrap();
+        }
+    }
+}
+
 // Slint allows one platform initialization per process. Keep the successive
 // surfaces in one test, and reacquire every control after a transition.
 #[test]
 fn desktop_controls_on_the_semantic_backend() {
     i_slint_backend_testing::init_no_event_loop();
+    opening_transfers_focus_to_the_game();
     let ui = AppWindow::new().unwrap();
     let profile = std::env::temp_dir().join(format!("pinch64-ui-test-{}", std::process::id()));
     assert!(!profile.exists());
