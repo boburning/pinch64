@@ -5,9 +5,15 @@
 //! When the RSP's due tick is local (no SP DMA, not halted or stepped, its
 //! next issue local to SP, and no XBUS command fetch from DMEM),
 //! reference execution (including native fallback) clocks local ticks with
-//! [`Rsp::run_local_clocks`], then lets the CPU catch up. Until the first
-//! external RSP operation, those ticks change only SP local memory and RSP
-//! state, so nothing else in the machine depends on them.
+//! [`Rsp::run_local_clocks_with_current`], then lets the CPU catch up. Until
+//! the first external RSP operation, those ticks change only SP local memory
+//! and RSP state, so nothing else in the machine depends on them.
+//!
+//! A lead also issues reads of DPC_CURRENT, which microcode polls while it
+//! waits for the RDP to drain an RDRAM command buffer. They change nothing.
+//! Only a DPC write changes what CURRENT reports at a tick, and a lead ends
+//! before any write. The lead reads a copy taken when it began, so a replay
+//! reads the same values even after device ticks have retired intakes.
 //!
 //! The CPU can observe or change that state only through SP memory, the SP
 //! registers, DPC register writes (an XBUS fetch reads DMEM), or the end of
@@ -53,6 +59,8 @@ pub(crate) struct RspLead {
     retry_at: u64,
     /// The current back-off after polling observations, or zero.
     backoff: u64,
+    /// DPC_CURRENT for the lead and its replay.
+    current: crate::dp::CurrentView,
 }
 
 impl RspLead {
@@ -127,10 +135,15 @@ impl Machine {
             None => lead.origin = Some(Box::new(rsp.clone())),
         }
         self.rsp_blocks.save_lead_issues();
-        let (ticks, exit) = rsp.run_local_clocks(
+        match &self.dp {
+            Some(dp) => dp.current_view(&mut lead.current),
+            None => lead.current = Default::default(),
+        }
+        let (ticks, exit) = rsp.run_local_clocks_with_current(
             GuestTime::from_ticks(origin_time),
             window,
             &mut self.rsp_blocks,
+            &lead.current,
         );
         if exit.is_some() || ticks == 0 {
             // Leave a local fault and its retry to the ordinary tick.
@@ -191,10 +204,11 @@ impl Machine {
         rsp.clone_from(origin);
         self.rsp_blocks.discard_lead_issues();
         // The lead clocked at least the tick after its origin.
-        let (ticks, exit) = rsp.run_local_clocks(
+        let (ticks, exit) = rsp.run_local_clocks_with_current(
             GuestTime::from_ticks(lead.origin_time),
             span,
             &mut self.rsp_blocks,
+            &lead.current,
         );
         assert!(
             ticks == span && exit.is_none(),

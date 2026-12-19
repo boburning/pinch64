@@ -643,3 +643,156 @@ fn repeated_cpu_and_rsp_semaphore_accesses_agree_with_lockstep() {
     );
     compare_from(&scheduled, Machine::run);
 }
+
+/// An RSP polls DPC_CURRENT while the CPU submits RDRAM command lists
+/// between stalling loads. Leads read CURRENT from a copy taken when they
+/// begin. Device ticks retire intakes in between, and a FullSync raises
+/// its interrupt, yet every read, including replayed ones, matches lockstep.
+#[test]
+fn rsp_current_polls_see_the_lockstep_dpc() {
+    compare_current_polls(Machine::run);
+}
+
+pub(super) fn compare_current_polls(mut run: impl FnMut(&mut Machine, RunRequest) -> RunReport) {
+    const S3: u32 = 19;
+    const S4: u32 = 20;
+    const LIST: u32 = 0x3000;
+    const COMMANDS: u32 = 24;
+    let itype =
+        |op: u32, rs: u32, rt: u32, imm: u32| op << 26 | rs << 21 | rt << 16 | (imm & 0xffff);
+    for delay in [1, 3, 12, 60] {
+        let program: Vec<u8> = [
+            itype(0x0f, 0, S3, 0xa410),  // lui s3, 0xa410 (DPC)
+            itype(0x0f, 0, S4, 0x8000),  // lui s4, 0x8000
+            itype(0x0d, 0, 8, 1),        // ori t0, zero, 1
+            itype(0x2b, S3, 8, 0x0c),    // DPC_STATUS: clear XBUS
+            itype(0x09, 0, 24, delay),   // loop: addiu t8, zero, delay
+            itype(0x23, S4, 9, 0x100),   // lw t1, 0x100(s4)
+            itype(0x23, S4, 9, 0x2100),  // lw t1, 0x2100(s4): both miss
+            itype(0x09, 24, 24, 0xffff), // addiu t8, t8, -1
+            itype(0x05, 24, 0, 0xfffc),  // bne t8, zero, -4
+            0,
+            itype(0x0d, 0, 8, LIST),                // ori t0, zero, LIST
+            itype(0x2b, S3, 8, 0),                  // DPC_START = LIST
+            itype(0x0d, 0, 8, LIST + 8 * COMMANDS), // ori t0, zero, end
+            itype(0x2b, S3, 8, 4),                  // DPC_END
+            itype(0x04, 0, 0, 0xfff5),              // b loop
+            0,
+        ]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect();
+        let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &program).unwrap();
+        machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
+        machine.cpu_stall = Some(Default::default());
+        machine.mi = Some(crate::mi::MipsInterface::default());
+        machine.dp = Some(crate::dp::Dpc::default());
+        // Sync loads, then a FullSync.
+        for index in 0..COMMANDS {
+            let command: u32 = if index + 1 == COMMANDS {
+                0x2900_0000
+            } else {
+                0x2600_0000
+            };
+            let at = (LIST + 8 * index) as usize;
+            machine.ram[at..at + 4].copy_from_slice(&command.to_be_bytes());
+        }
+        let mut rsp = Rsp::default();
+        rsp.enable_cpu_clock();
+        let microcode = [
+            0x4008_5000, // poll: mfc0 t0, DPC_CURRENT
+            0x8c09_0040, // lw t1, 0x40(zero)
+            0x1109_fffd, // beq t0, t1, poll
+            0,           // nop
+            0xac08_0040, // sw t0, 0x40(zero)
+            0x254a_0001, // addiu t2, t2, 1
+            0xac0a_0044, // sw t2, 0x44(zero)
+            0x4a02_0850, // vadd v1, v1, v2
+            0x4008_5000, // mfc0 t0, DPC_CURRENT, paired with nothing
+            0x0800_0000, // j poll
+            0,
+        ];
+        for (index, word) in microcode.into_iter().enumerate() {
+            assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+        }
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 5));
+        machine.rsp = Some(rsp);
+        machine.cpu.time = GuestTime::from_ticks(1);
+        let start = machine.snapshot();
+        let mut candidate = Machine::new(ENTRY);
+        candidate.restore(&start);
+        let mut control = Machine::new(ENTRY);
+        control.restore(&start);
+        for (index, mut request) in requests().into_iter().enumerate() {
+            if let Some(at) = request.event_at {
+                request.event_at =
+                    Some(GuestTime::from_ticks(control.cpu.time.ticks() + at.ticks()));
+            }
+            let expected = control.run_integer_ir(request).run;
+            assert_eq!(
+                run(&mut candidate, request),
+                expected,
+                "delay {delay} request {index}"
+            );
+            assert_eq!(
+                candidate.take_rdp_commands(),
+                control.take_rdp_commands(),
+                "delay {delay} request {index}"
+            );
+            assert_eq!(
+                candidate.state_digest(),
+                control.state_digest(),
+                "delay {delay} request {index}"
+            );
+        }
+        let changes = candidate
+            .rsp
+            .as_ref()
+            .unwrap()
+            .read_local_word(PhysicalAddress(0x0400_0044))
+            .unwrap();
+        assert!(
+            changes > 4,
+            "delay {delay}: CURRENT changed {changes} times"
+        );
+    }
+}
+
+/// A lead continues through DPC_CURRENT reads instead of stopping at the first.
+#[test]
+fn a_lead_issues_current_reads_from_its_copy() {
+    let mut guest = with_program(
+        0x4_001c,
+        3,
+        &[
+            0x2529_0001, // addiu t1, t1, 1
+            0x4008_5000, // mfc0 t0, DPC_CURRENT
+            0xac09_0000, // sw t1, 0(zero)
+            0x0800_0000, // j 0
+            0,
+        ],
+    );
+    guest.dp = Some(crate::dp::Dpc::default());
+    guest.cpu.time = GuestTime::from_ticks(2);
+    guest.rsp_lead.open(true, None);
+    assert!(guest.start_rsp_lead());
+    let laps = guest
+        .rsp
+        .as_ref()
+        .unwrap()
+        .read_local_word(PhysicalAddress(0x0400_0000))
+        .unwrap();
+    assert!(laps > 2, "the lead ran {laps} laps");
+    guest.catch_up_rsp_lead(true);
+    guest.rsp_lead.close();
+
+    // Without a DPC the lead stops before the read.
+    let mut guest = with_program(0x4_001c, 3, &[0x2529_0001, 0x4008_5000, 0x0800_0000, 0]);
+    guest.cpu.time = GuestTime::from_ticks(2);
+    guest.rsp_lead.open(true, None);
+    assert!(guest.start_rsp_lead());
+    let rsp = guest.rsp.as_mut().unwrap();
+    assert_eq!(rsp.read_reg(PhysicalAddress(0x0408_0000)), Some(4));
+    guest.catch_up_rsp_lead(true);
+    guest.rsp_lead.close();
+}

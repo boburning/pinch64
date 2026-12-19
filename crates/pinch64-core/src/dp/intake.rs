@@ -135,6 +135,38 @@ pub(super) struct Schedule<'a> {
     cmd: Option<command::Busy>,
 }
 
+/// DPC_CURRENT as a local RSP lead may read it. Only a DPC write changes
+/// what CURRENT reports at a tick, and a lead ends before any (the CPU's
+/// catch up first). Device ticks during a lead retire intakes, which keeps
+/// later reads but not earlier ones, so a lead and its replay read this
+/// copy taken when the lead began.
+#[derive(Default)]
+pub(crate) struct CurrentView {
+    known: bool,
+    shown: u32,
+    intakes: Vec<Intake>,
+}
+
+impl CurrentView {
+    /// Whether [`Self::read`] reports CURRENT.
+    pub(crate) fn known(&self) -> bool {
+        self.known
+    }
+
+    /// CURRENT at tick `now`, or `None` where the DPC cannot report it.
+    pub(crate) fn read(&self, now: u64) -> Option<u32> {
+        if !self.known {
+            return None;
+        }
+        let shown = self.intakes.partition_point(|intake| intake.tick <= now);
+        Some(
+            shown
+                .checked_sub(1)
+                .map_or(self.shown, |last| self.intakes[last].current(now)),
+        )
+    }
+}
+
 impl Dpc {
     /// The address DPC_CURRENT reports at tick `now`.
     pub(super) fn reported_current(&self, now: u64) -> u32 {
@@ -143,6 +175,14 @@ impl Dpc {
             Some(last) => self.intakes[last].current(now),
             None => self.shown_current,
         }
+    }
+
+    /// Copy what DPC_CURRENT reports until the next DPC write into `view`.
+    pub(crate) fn current_view(&self, view: &mut CurrentView) {
+        view.known = !self.current_unknown();
+        view.shown = self.shown_current;
+        view.intakes.clear();
+        view.intakes.extend(self.intakes.iter().copied());
     }
 
     /// Plan CURRENT and CMD_BUSY for a write's fetch at `now`. `cursor`
