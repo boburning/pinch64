@@ -171,7 +171,7 @@ line with XCB. Windows runs selected UI tests then opens and closes the
 extracted Home window and checks loaded modules.
 
 Candidate runs also run `check_qt.py`; Linux boots the public save guest in
-the extracted player. Tag and dispatched runs log identities and upload
+the extracted player and in the [AppImage](#linux-appimage). Tag and dispatched runs log identities and upload
 nothing. The [preview release workflow](../../docs/DEVELOPMENT.md#preview-releases)
 calls both workflows for its commit and publishes their packages. Use the
 commands above to retain the exact local package for qualification. A
@@ -258,8 +258,10 @@ the host, because without one the core delivers no VI picture.
 `check_qt.py PACKAGE` checks a player package for release: its manifest must
 list the license notices and SBOM, with no license text missing, and a Windows
 package must include `vcruntime140.dll`, `vcruntime140_1.dll` and
-`msvcp140.dll` beside `pinch64.exe`. With `--boot`, on Linux in an X
-session with `xwd` and a Vulkan device, it extracts the package and opens the
+`msvcp140.dll` beside `pinch64.exe`. An AppImage must also hold its entry
+point, desktop entry, icon and every runtime notice and build record. With
+`--boot`, on Linux in an X session with `xwd` and a Vulkan device, it extracts
+the package, or runs the AppImage itself, and opens the
 `--boot` guest above in the packaged player with a fresh profile. The guest's
 saved word must reach the player's save file, its red picture must cover part
 of the screen, and the player must close cleanly when terminated. Candidate
@@ -282,9 +284,10 @@ holds exactly those files.
 `appimage.py` turns the Linux player archive into
 `pinch64-qt-<commit>-x86_64-unknown-linux-gnu.AppImage`. It holds the same files,
 plus `AppRun` (a link to `bin/pinch64`), a desktop entry, an icon and
-`licenses/AppImage-runtime/`. That folder holds the notices and the CycloneDX SBOM
-of the runtime in front of the image. Qt candidate runs of the Linux workflow use it.
-It needs Docker for the runtime and `squashfs-tools` for the image:
+`licenses/AppImage-runtime/`. That folder holds the notices, the CycloneDX SBOM
+and the build records of the runtime in front of the image. Qt candidate and
+release runs of the Linux workflow use it. It needs Git, Docker for the
+runtime and `squashfs-tools` for the image:
 
 ```sh
 python3 -I -B tools/package/appimage.py fetch target/ai-src
@@ -293,22 +296,33 @@ python3 -I -B tools/package/appimage.py pack --verify target/pc/pinch64-qt-*.tar
   target/ai-runtime target/ai-src target/pc/Pinch64.AppImage
 ```
 
-1. `fetch` downloads the pinned Alpine 3.21.10 minirootfs and the runtime's
-   sources, and checks each by SHA-256. It also writes the runtime source from
-   its pinned commit with `git archive`. Nothing prebuilt from AppImage is used.
-2. `runtime` imports the minirootfs into Docker and builds the AppImage type 2
-   runtime twice with [build-runtime.sh](appimage/build-runtime.sh), at the same
-   paths. It requires identical bytes and the same Alpine package list in both
-   builds. It records the commit, digests and packages in `runtime.json`.
-3. `pack` writes a zstd squashfs image of the player tree, with root ownership
-   and the archive's `SOURCE_DATE_EPOCH` for every time, and puts the runtime in
-   front of it. It reads the image back and compares it with the tree.
-   `--verify` packs again under another path and requires the same bytes.
+1. `fetch` downloads the pinned Alpine 3.21.10 minirootfs and the release
+   archives of libfuse, squashfuse, zstd and musl, and checks each by SHA-256.
+   It writes the runtime source of its pinned commit and Alpine's musl
+   packaging (its patches) at a pinned aports commit with `git archive`, free
+   of the host's Git settings. Nothing prebuilt from AppImage is used.
+2. `runtime` checks those inputs, imports the minirootfs into Docker and
+   builds the AppImage type 2 runtime twice with
+   [build-runtime.sh](appimage/build-runtime.sh), at the same paths. The C
+   library is Alpine's pinned `musl-dev` revision, and clang links Alpine's
+   GCC startup objects and libgcc. Both builds must give identical bytes, the
+   same Alpine package list and the same link inputs. It prints the package
+   list and keeps `runtime.json`, `packages.txt` and `link-inputs.txt`. Alpine
+   keeps only its newest revisions, so a changed package can change the bytes
+   between runs, and a new `musl-dev` revision stops the build until its pin
+   and the aports commit are updated together.
+3. `pack` writes a zstd squashfs image of the player tree with fixed modes
+   (0755 for folders and executables, 0644 otherwise), root ownership and the
+   archive's `SOURCE_DATE_EPOCH` for every time. The runtime goes in front of
+   it. The command reads the image back and compares its contents, links,
+   modes, owners and times with the tree. `--verify` packs again under
+   another path and requires the same bytes. The squashfs-tools version can
+   change the bytes; CI uses Ubuntu 24.04's.
 
-The runtime statically links libfuse (LGPL-2.1), so a release with the AppImage
-must also offer every archive `appimage.py published` names. `check_qt.py`
-accepts the AppImage: it reads the image without running it, and `--boot` runs
-the AppImage itself, which needs FUSE (`fusermount3`).
+The runtime statically links libfuse (LGPL-2.1) and musl, so a release with
+the AppImage must also offer every archive `appimage.py published` names.
+`check_qt.py` accepts the AppImage: it reads the image without running it,
+and `--boot` runs the AppImage itself, which needs FUSE (`fusermount3`).
 
 ### What the libretro command does
 

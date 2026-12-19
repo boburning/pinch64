@@ -223,8 +223,9 @@ jobs:
           echo "QT_TEST_DIR=$RUNNER_TEMP/player/build" >> "$GITHUB_ENV"
       - name: Build the AppImage runtime from pinned source twice
         if: env.QT_CANDIDATE == 'true'
-        # Docker runs the pinned Alpine root that appimage.py imports; the
-        # runtime and the archives it is built from are checked by SHA-256.
+        # Docker runs the pinned Alpine root that appimage.py imports. The
+        # root and the archives the runtime is built from are checked by
+        # SHA-256, and the two builds must give the same bytes.
         run: |
           python3 -I -B tools/package/appimage.py fetch "$RUNNER_TEMP/appimage-sources"
           python3 -I -B tools/package/appimage.py runtime "$RUNNER_TEMP/appimage-sources" "$RUNNER_TEMP/appimage-runtime"
@@ -268,7 +269,9 @@ jobs:
           cp "$RUNNER_TEMP"/player/pinch64-qt-*.tar.gz "$RUNNER_TEMP"/player/pinch64-qt-*.AppImage \
             "$RUNNER_TEMP"/qtsrc/* "$RUNNER_TEMP/release-qt/"
           # The sources of the AppImage runtime, which a release must offer too.
-          python3 -I -B tools/package/appimage.py published | while read -r name; do
+          mapfile -t published < <(python3 -I -B tools/package/appimage.py published)
+          (( ${#published[@]} > 0 ))
+          for name in "${published[@]}"; do
             cp "$RUNNER_TEMP/appimage-sources/$name" "$RUNNER_TEMP/release-qt/"
           done
       - name: Keep the players and the sources for the release

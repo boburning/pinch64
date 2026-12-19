@@ -30,15 +30,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_libretro import IPL3, SAVED, boot_image  # noqa: E402
-from appimage import Failure as AppImageFailure, elf_size  # noqa: E402
+from appimage import RECORDS, RUNTIME_LIMIT, SOURCES, Failure as AppImageFailure, elf_size  # noqa: E402
 
 REQUIRED = ("LICENSE", "THIRD_PARTY.md", "SBOM.cdx.json", "licenses/Qt/NOTICES.md")
 # The Visual C++ runtime DLLs the Windows player loads from its own folder.
 WINDOWS_RUNTIME = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
 # Files an AppImage adds to the player's tree, outside MANIFEST.json.
 APPIMAGE_FILES = (
-    "AppRun", "pinch64.desktop", "pinch64.svg", "licenses/AppImage-runtime/README.md",
-    "licenses/AppImage-runtime/RUNTIME.cdx.json", "licenses/AppImage-runtime/libfuse.LGPL2.txt",
+    "AppRun", ".DirIcon", "pinch64.desktop", "pinch64.svg",
+    *(f"licenses/AppImage-runtime/{name}" for name in (
+        "README.md", "RUNTIME.cdx.json", "type2-runtime.LICENSE", *RECORDS,
+        *(f"{component}.{text}" for _, _, component, _, _, text in SOURCES.values()),
+    )),
 )
 
 
@@ -49,7 +52,7 @@ class Failure(Exception):
 def image_offset(package):
     with package.open("rb") as f:
         try:
-            return elf_size(f.read(64))
+            return elf_size(f.read(RUNTIME_LIMIT))
         except AppImageFailure as error:
             raise Failure(str(error)) from None
 
