@@ -321,6 +321,10 @@ impl Session {
             if report.exit != ExecutionExit::BudgetExhausted {
                 return Ok(stop_for(report.exit, false));
             }
+            // The next instruction may be another breakpoint.
+            if self.breakpoints.contains(&self.machine.observe_cpu().pc.0) {
+                return Ok(stop_for(ExecutionExit::ReachedPc, true));
+            }
         }
         loop {
             // One breakpoint can be the request's stop. With more, each
@@ -361,6 +365,17 @@ impl Session {
 
     /// Whether the client sent Ctrl-C, without waiting.
     fn interrupted(&mut self) -> std::io::Result<bool> {
+        // A Ctrl-C can arrive in the same read as the packet that started
+        // the run, ahead of any later packet.
+        let pending = self
+            .buffer
+            .iter()
+            .position(|&byte| byte == b'$')
+            .unwrap_or(self.buffer.len());
+        if let Some(at) = self.buffer[..pending].iter().position(|&byte| byte == 0x03) {
+            self.buffer.remove(at);
+            return Ok(true);
+        }
         self.stream.set_nonblocking(true)?;
         let mut chunk = [0; 256];
         let read = self.stream.read(&mut chunk);

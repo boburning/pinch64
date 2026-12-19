@@ -108,6 +108,17 @@ fn a_remote_client_breaks_steps_and_reads_without_changing_the_guest() {
     // The IPL3 entry in SP memory, sign-extended.
     assert_eq!(client.register(PC), 0xffff_ffff_a400_0040);
 
+    // With breakpoints on two consecutive instructions of `main`, stepping
+    // off the first stops on the second.
+    assert_eq!(client.ask("Z0,8000e9e0,4"), "OK");
+    assert_eq!(client.ask("Z0,8000e9e4,4"), "OK");
+    assert_eq!(client.ask("c"), "T05swbreak:;");
+    assert_eq!(client.register(PC), 0xffff_ffff_8000_e9e0);
+    assert_eq!(client.ask("c"), "T05swbreak:;");
+    assert_eq!(client.register(PC), 0xffff_ffff_8000_e9e4);
+    assert_eq!(client.ask("z0,8000e9e0,4"), "OK");
+    assert_eq!(client.ask("z0,8000e9e4,4"), "OK");
+
     // Continue to a software breakpoint; the guest's code is unchanged.
     assert_eq!(client.ask("Z0,8000e9c0,4"), "OK");
     assert_eq!(client.ask("c"), "T05swbreak:;");
@@ -138,6 +149,10 @@ fn a_remote_client_breaks_steps_and_reads_without_changing_the_guest() {
     client.send("c");
     std::thread::sleep(std::time::Duration::from_millis(300));
     client.stream.write_all(&[0x03]).unwrap();
+    assert_eq!(client.reply(), "S02");
+    // A Ctrl-C in the same write as the continue packet still stops it.
+    client.stream.write_all(b"$c#63\x03").unwrap();
+    assert_eq!(client.byte(), b'+');
     assert_eq!(client.reply(), "S02");
 
     assert_eq!(client.ask("D"), "OK");
