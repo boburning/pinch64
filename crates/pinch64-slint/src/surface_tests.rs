@@ -353,8 +353,56 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
                 .unwrap()
                 .contains(hint)
         );
+        // A held Enter must never repeat into the native chooser.
+        // Moving focus away and back disarms the original press.
+        let before = ui.get_setup();
+        let press = |text| ui.window().dispatch_event(WindowEvent::KeyPressed { text });
+        let release = |text| {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text })
+        };
+        let unchanged = || {
+            settle();
+            assert_eq!(ui.get_setup().status, before.status);
+            assert_eq!(ui.get_setup().key, before.key);
+            assert!(!ui.get_screen().modal);
+        };
+        press(Key::Return.into());
+        unchanged();
+        tap(Key::Tab);
+        tap(Key::Backtab);
+        ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
+            text: Key::Return.into(),
+        });
+        release(Key::Return.into());
+        unchanged();
+        // Hold an action from a retired projection. Restoring the current
+        // view before release must not turn it into a new launch.
+        ui.set_setup(SetupView {
+            key: "retired".into(),
+            ..before.clone()
+        });
+        press(Key::Return.into());
+        ui.set_setup(before.clone());
+        release(Key::Return.into());
+        unchanged();
+        press(Key::Control.into());
         tap(Key::Return);
+        release(Key::Control.into());
+        unchanged();
+        let key = if intent == Act::OpenPaused {
+            Key::Return.into()
+        } else {
+            slint::SharedString::from(" ")
+        };
+        press(key.clone());
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressRepeated { text: key.clone() });
+        unchanged();
+        release(key);
+        settle();
         let after = ui.get_setup();
+        assert_ne!(after.key, before.key);
         assert_eq!(after.focus, intent);
         assert_eq!(after.status, SetupStatus::PickerFailed);
         assert_eq!(after.page, Page::Overview);

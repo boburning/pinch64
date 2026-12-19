@@ -72,12 +72,30 @@ component Setting inherits FocusScope {
     accessible-label: root.text;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.clicked(root.key); } }
+    // Opening a native chooser on key-down can send held repeats to it.
+    // Keep the same target until release, including the overview revision.
+    private property <string> held;
+    private property <string> held-key;
+    private property <bool> pressed: pointer.pressed || (root.held != "" && root.held-key == root.key);
+    focus-changed-event => { if (!self.has-focus) { root.held = ""; } }
     key-pressed(event) => {
-        if (root.enabled && (event.text == Key.Space || event.text == Key.Return)) {
-            root.clicked(root.key);
-            return accept;
+        if (event.text != Key.Space && event.text != Key.Return) { return reject; }
+        if (!event.repeat) {
+            let plain = !event.modifiers.control && !event.modifiers.alt
+                && !event.modifiers.shift && !event.modifiers.meta;
+            root.held = root.enabled && plain && root.held == "" ? event.text : "";
+            root.held-key = root.key;
         }
-        return reject;
+        return accept;
+    }
+    key-released(event) => {
+        if (event.text != Key.Space && event.text != Key.Return) { return reject; }
+        if (!event.repeat) {
+            let activate = root.enabled && root.has-focus && root.held == event.text && root.key == root.held-key;
+            root.held = "";
+            if (activate) { root.clicked(root.held-key); }
+        }
+        return accept;
     }
     min-width: 0px;
     height: max(36px, label.preferred-height + 16px);
@@ -85,11 +103,11 @@ component Setting inherits FocusScope {
         border-width: root.has-focus ? 3px : 1px;
         border-color: root.has-focus ? Theme.focus-ring : Theme.control-line;
         border-radius: 6px;
-        background: !root.enabled ? Theme.surface : pointer.pressed ? Theme.selection
+        background: !root.enabled ? Theme.surface : root.pressed ? Theme.selection
             : pointer.has-hover ? Theme.hover : Theme.raised;
         label := Text {
             width: parent.width - 18px;
-            color: !root.enabled ? Theme.disabled-text : pointer.pressed ? Theme.selection-text : Theme.text;
+            color: !root.enabled ? Theme.disabled-text : root.pressed ? Theme.selection-text : Theme.text;
             text: root.text;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -113,7 +131,10 @@ component Setting inherits FocusScope {
 
     horizontal-stretch: 1;
     init => { if (self.enabled && self.preferred) { self.focus(); } }
-    changed enabled => { if (self.enabled && self.preferred) { self.focus(); } }
+    changed enabled => {
+        if (!self.enabled) { root.held = ""; }
+        else if (self.preferred) { self.focus(); }
+    }
     // Slint scrolls to the newly focused item. Applying the same move
     // during that animation can push the row past the opposite edge.
     // Only correct the position when the layout changes under focus.
