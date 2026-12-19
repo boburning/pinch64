@@ -10,7 +10,6 @@ component MenuButton inherits WrappedButton {
 
     init => { if (preferred && self.enabled) { self.focus(); } }
     changed enabled => { if (preferred && self.enabled) { self.focus(); } }
-    changed has-focus => { if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); } }
 }
 
 component Explanation inherits Text {
@@ -274,6 +273,14 @@ export component SessionPanel inherits FocusScope {
                     caption: @tr("Diagnostics…");
                     enabled: root.idle;
                     preferred: root.return-to-report;
+                    // Wrap from the first command directly to the end.
+                    // Leave intermediate rows to Slint. A second scroll on
+                    // focus can carry a wrapped button out of view.
+                    changed has-focus => {
+                        if (self.has-focus && self.height <= scroll.visible-height) {
+                            scroll.content-y = min(0px, scroll.visible-height - scroll.content-height);
+                        }
+                    }
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.diagnostics(); }

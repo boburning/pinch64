@@ -141,15 +141,23 @@ fn save_details_distinguish_the_clock_from_blocking_progress() {
     let commands = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = commands.clone();
     ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let text = ElementHandle::find_by_accessible_label(&ui, ui.get_progress().details.as_str())
+        .next()
+        .unwrap();
+    let top = text.absolute_position().y;
     menu::navigate(
         &ui,
         Phase::Paused,
         Pending::None,
-        vec![
-            MenuCommand::ScrollDown,
-            MenuCommand::Activate,
-            MenuCommand::Activate,
-        ],
+        vec![MenuCommand::ScrollDown],
+    );
+    assert!(text.absolute_position().y < top);
+    assert!(commands.borrow().is_empty());
+    menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::Activate, MenuCommand::Activate],
     );
     assert_eq!(commands.take(), [Intent::Back]);
     {

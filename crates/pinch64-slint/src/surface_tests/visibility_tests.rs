@@ -143,8 +143,14 @@ fn save_warning_leaves_room_to_act_and_stays_named_while_scrolling() {
         assert!(y >= top - 1. && y < top + list.size().height);
     };
     starts_in_view();
-    keystroke(&ui, Key::Tab);
-    within_scroll(&ui, "SessionPanel", "Resume");
+    for next in ["Resume", "Fullscreen", "Retry save and end"] {
+        keystroke(&ui, Key::Tab);
+        within_scroll(&ui, "SessionPanel", next);
+    }
+    for previous in ["Fullscreen", "Resume"] {
+        keystroke(&ui, Key::Backtab);
+        within_scroll(&ui, "SessionPanel", previous);
+    }
     keystroke(&ui, Key::Backtab);
     starts_in_view();
     wheel(&ui, &list, false, -100_000.);
