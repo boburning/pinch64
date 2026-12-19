@@ -2,6 +2,8 @@
 
 //! Window defaults and the next launch of this exact game are separate
 //! editing contexts. The service owns saved settings and the active ports.
+mod paks;
+
 use pinch64_player::{
     EditResult, GameChoice, Observation, PORTS, PakChoice, PakPreference, Pending, Phase, Presence,
     Problem, SaveDevice, SaveSource,
@@ -263,6 +265,7 @@ impl Editor {
         };
         self.scope = Some(scope);
         self.view.page = Page::Overview;
+        self.view.live = false;
         self.view.focus = Action::Back;
         self.view.port = 0;
         self.view.return_focus = false;
@@ -274,7 +277,14 @@ impl Editor {
     pub fn observe(&mut self, ui: &AppWindow, next: &Observation, closing: bool) -> bool {
         self.restore_launch_focus(next, closing);
         let waiting = (self.saving.is_some() && next.pending == Pending::SavingSettings)
-            || (self.view.page == Page::Cards && next.pending == Pending::InstallingCards);
+            || (self.view.page == Page::Cards && next.pending == Pending::InstallingCards)
+            || (self.view.status == Status::Changing && next.pending == Pending::ChangingPak);
+        if !waiting && self.view.status == Status::Changing {
+            // The service retains its last result until the next command.
+            // Leaving this slot retires the feedback about this particular card.
+            self.view.status = Status::PakResult;
+            self.dirty = true;
+        }
         if self.scope.is_some() && !waiting && (closing || self.scope != scope(next)) {
             self.saving = None;
             self.scope = None;
@@ -315,6 +325,9 @@ impl Editor {
             panel.expanded = next.expansion_active;
             panel.memory_conflict = next.expansion_conflict;
             panel.missing = next.missing_save_card.unwrap_or_default() as i32;
+            if panel.live {
+                panel.pak = paks::describe(next, panel.port as usize, panel.pak.index);
+            }
             panel.storage = next
                 .save_board
                 .map_or(Storage::Unknown, |board| match board.device {
@@ -421,6 +434,13 @@ impl super::Desktop {
             return;
         }
         let panel = &mut self.setup.view;
+        if matches!(panel.page, Page::Paks | Page::Slot) {
+            if self.pak_action(action, port, value) {
+                self.setup.dirty = true;
+                self.observe(ui, false);
+            }
+            return;
+        }
         let home = !panel.game;
         let overview = panel.page == Page::Overview;
         match action {
@@ -434,7 +454,11 @@ impl super::Desktop {
                     panel.focus = Action::Cards;
                     panel.receipt = Default::default();
                 }
-                panel.page = Page::Overview;
+                panel.page = if panel.live {
+                    Page::Paks
+                } else {
+                    Page::Overview
+                };
                 panel.status = Status::Ready;
             }
             Action::CreateCard if panel.page == Page::Cards && !panel.blocked => {
