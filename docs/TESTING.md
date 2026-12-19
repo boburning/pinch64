@@ -1949,16 +1949,21 @@ The other families never compile a loop region: `decode_loop` accepts only
 straight integer bodies and recognized idioms, and their bodies draw words
 it refuses, such as COP1, checked arithmetic, other widths and a second base.
 `generated_loop_regions_match_stepped_execution_at_short_requests_and_event_cuts`
-runs 48 KSEG0 cases drawn for that decoder: unchecked integer work, word
-products and HI/LO reads, and signed word loads and stores through s0 within
-one 16-byte span. s0 starts zero to three words into its line, so some spans
-cross into the next line and the region's data guard must refuse them. At
-least three quarters of the cases must compile a loop region by the end of
-warmup and complete region iterations after it. Dropping the line-span guard
-or the region's internal multiply wait fails this test, and the span guard is
-caught by no other test. Not caught here: a region store that leaves its line
-clean, because stepping has already dirtied the line during warmup, and the
-wait carried from the last operation into the next iteration. The idiom
+runs 48 KSEG0 cases drawn for that decoder: unchecked integer work, including
+the backedge slot, word products and HI/LO reads, and signed word loads and
+stores through s0 within one 16-byte span. In a quarter of the cases s0
+starts one to three words into its line, so the span can cross into the next
+line. The region's data guard must then refuse every entry, and repeating
+blocks run the loop instead. Blocks also count iterations, so test-only
+counters in `native.rs` record region iterations and those of regions that
+access one cached line. At least three quarters of the cases must compile a
+loop region by the end of warmup, two thirds must complete region iterations
+after it, and half must complete them through a cached line. Dropping the
+line-span check fails this test, through the native layer's span assertion,
+and no other test. Refusing every one-line region and dropping the region's
+internal wait also fail it. Not caught here: a region store that leaves its
+line clean, because stepping has already dirtied the line during warmup, and
+the wait carried from the last operation into the next iteration. The idiom
 regions (streams, fills, scans, lookups and cache walks) keep their authored
 tests.
 

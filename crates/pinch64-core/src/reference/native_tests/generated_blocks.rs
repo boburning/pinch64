@@ -37,7 +37,10 @@ use std::cell::Cell;
 use crate::{
     ExecutionExit, GuestTime,
     dcache::DataCache,
-    reference::resident::{MAPPED_DATA, MAPPED_RETIRED},
+    reference::{
+        native::{LINE_ITERATIONS, REGION_ITERATIONS},
+        resident::{MAPPED_DATA, MAPPED_RETIRED},
+    },
     tlb::{Tlb, TlbOperation},
 };
 
@@ -342,7 +345,8 @@ fn unchecked(word: u32) -> u32 {
     }
 }
 
-// Word loads and stores through s0 that stay in one D-cache line.
+// Word loads and stores through s0 within one 16-byte span. It crosses
+// into the next D-cache line when s0 starts inside a line.
 fn line_access() -> impl Strategy<Value = u32> {
     (
         prop::sample::select(vec![0x23, 0x2b]),
@@ -560,7 +564,11 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
     // Region bodies may start s0 inside a line, so that some spans cross
     // into the next one.
     let body = if family == Family::Region {
-        (prop::collection::vec(region_op(), 2..=MAX_BODY), 0..4u64).boxed()
+        (
+            prop::collection::vec(region_op(), 2..=MAX_BODY),
+            prop_oneof![3 => Just(0u64), 1 => 1..4u64],
+        )
+            .boxed()
     } else {
         (prop::collection::vec(op(), 6..=MAX_BODY), Just(0)).boxed()
     };
@@ -616,6 +624,11 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                         let at = at.min(ops.len());
                         ops.splice(at..at, TOGGLE.map(Op::Word));
                     }
+                    let slot = if family == Family::Region {
+                        unchecked(slot)
+                    } else {
+                        slot
+                    };
                     let mut words = encode(&ops, slot);
                     // FR may be clear at any compare once the loop flips it.
                     if !full || toggle.is_some_and(|(bits, _)| bits & FR != 0) {
@@ -741,10 +754,12 @@ struct Reach {
     // and ended under each setting.
     toggled: u32,
     native_both: u32,
-    // Cases with a compiled loop region after warmup, and cases whose
-    // regions completed iterations after warmup.
+    // Cases with a compiled loop region after warmup, cases whose regions
+    // completed iterations after warmup, and cases whose one-line regions
+    // did.
     regions: u32,
     region_iterations: u32,
+    line_iterations: u32,
     retired: u64,
     native_retired: u64,
 }
@@ -798,6 +813,13 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     reach.compiled += u32::from(engine.blocks.has_charges() && warm.compiled_regions > loops);
     reach.regions += u32::from(loops > 0);
     let resident = mapped();
+    let regions = || {
+        (
+            REGION_ITERATIONS.with(Cell::get),
+            LINE_ITERATIONS.with(Cell::get),
+        )
+    };
+    let warm_regions = regions();
     let mut interrupted = false;
     let mut settings = [false; 2];
     let mut native_settings = [false; 2];
@@ -859,7 +881,9 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     reach.data_served += after.1 - before.1;
     prop_assert_eq!(native.state_digest(), stepped.state_digest());
     let end = engine.stats();
-    reach.region_iterations += u32::from(end.iterations > warm.iterations);
+    let end_regions = regions();
+    reach.region_iterations += u32::from(end_regions.0 > warm_regions.0);
+    reach.line_iterations += u32::from(end_regions.1 > warm_regions.1);
     reach.native_after_warmup += u32::from(end.retired > warm.retired);
     reach.retired += end.retired + end.reference_retired;
     reach.native_retired += end.retired;
@@ -888,7 +912,7 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
         "generated blocks ({family:?}): {} of {cases} compiled blocks, {} ran generated \
          code after warmup, {} took a timer interrupt after warmup, {} ended generated \
          code at one, {} flipped Status bits after warmup, {} ran generated code under \
-         both settings, {} had a loop region ({} iterated after warmup), {} ran mapped \
+         both settings, {} had a loop region ({} iterated after warmup, {} through one line), {} ran mapped \
          resident code ({} retired), {} served mapped data there ({} accesses), {} of {} \
          retired natively",
         reach.compiled,
@@ -899,6 +923,7 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
         reach.native_both,
         reach.regions,
         reach.region_iterations,
+        reach.line_iterations,
         reach.resident_code,
         reach.resident_retired,
         reach.resident_data,
@@ -998,12 +1023,19 @@ fn generated_status_changes_match_stepped_execution_at_short_requests_and_event_
 #[test]
 fn generated_loop_regions_match_stepped_execution_at_short_requests_and_event_cuts() {
     let reach = sweep(CASES, 0x07e6_10a5, Family::Region);
-    // Most cases must compile a loop region by the end of warmup and
-    // complete region iterations in the short requests after it.
+    // Most cases must compile a loop region by the end of warmup. A region
+    // whose span crosses a line never runs, and a refused one leaves the
+    // loop to repeating blocks. Many must still complete region iterations
+    // after warmup, also through a cached line.
     assert!(reach.regions >= CASES * 3 / 4, "{}", reach.regions);
     assert!(
-        reach.region_iterations >= CASES * 3 / 4,
+        reach.region_iterations >= CASES * 2 / 3,
         "{}",
         reach.region_iterations
+    );
+    assert!(
+        reach.line_iterations >= CASES / 2,
+        "{}",
+        reach.line_iterations
     );
 }
