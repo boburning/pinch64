@@ -861,9 +861,11 @@ The headless renderer lint checks the host-only
 feature combination because Cargo unifies features. Vulkan fixtures run with
 default selection and forced mirroring. Use the reported RDRAM mode to
 substantiate imported-memory coverage, since default selection can use mirroring.
-The optimized CI test profile retains Rust debug assertions and overflow checks.
-It optimizes the native SDL and paraLLEl-RDP test builds as well, with SDL's C
-assertions off.
+The optimized test profile in `Required` retains Rust debug assertions and
+overflow checks. It uses `CARGO_PROFILE_TEST_DEBUG=limited` to reduce build
+time while keeping source locations and function names in Rust backtraces.
+Use the local default for inspecting variables in a debugger. CI optimizes the
+native SDL and paraLLEl-RDP test builds as well, with SDL's C assertions off.
 
 The optional [Windows session workflow](../.github/workflows/windows-session.yml)
 runs when a PR changes that workflow or on manual dispatch. Use

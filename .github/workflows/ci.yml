@@ -31,6 +31,9 @@ jobs:
       # The emulator tests run for minutes unoptimized. Level 1 keeps debug
       # assertions and overflow checks and costs less to compile than it saves.
       CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+      # Keep file, line and function names in test backtraces. Full Rust
+      # debug info adds build time for each CPU and renderer configuration.
+      CARGO_PROFILE_TEST_DEBUG: "limited"
     steps:
       - name: Check out the tested source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
