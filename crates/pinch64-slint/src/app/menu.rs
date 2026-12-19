@@ -5,7 +5,7 @@ use slint::ComponentHandle;
 use slint::platform::{Key, WindowEvent};
 use slint::winit_030::winit::keyboard::ModifiersState;
 
-use crate::{AppWindow, ProgressView};
+use crate::{AppWindow, ProgressView, SetupPage};
 
 /// SDL queues button edges between service ticks. The player guards changes
 /// of session and phase. A local page or keyboard focus change can happen
@@ -49,6 +49,18 @@ impl Menu {
 /// action can synchronously present a different menu. End the batch there.
 pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands: Vec<MenuCommand>) {
     for command in commands {
+        // Up and down read a long warning. Left and right keep navigating.
+        let reading = || {
+            ui.get_progress().question != crate::Question::None
+                || matches!(
+                    ui.get_setup().page,
+                    SetupPage::Overview
+                        | SetupPage::Memory
+                        | SetupPage::Connection
+                        | SetupPage::Accessory
+                        | SetupPage::Cards
+                )
+        };
         let key = match (pending, phase, command) {
             (
                 Pending::None,
@@ -63,12 +75,12 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::Previous) => Key::Backtab,
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::Next) => Key::Tab,
             (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::ScrollUp)
-                if ui.get_progress().question != crate::Question::None =>
+                if reading() =>
             {
                 Key::UpArrow
             }
             (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::ScrollDown)
-                if ui.get_progress().question != crate::Question::None =>
+                if reading() =>
             {
                 Key::DownArrow
             }

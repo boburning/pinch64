@@ -202,7 +202,10 @@ export component AppWindow inherits Window {
         }
 
         VerticalLayout {
-            if !root.screen.full || !root.screen.playing : Rectangle {
+            // Leave space for import warnings and their actions in setup
+            // and the ZIP picker. Home has no interactive header controls.
+            if (!root.screen.full || !root.screen.playing)
+                && !(root.screen.home && (root.configuring || (root.screen.choosing && root.recovery.importing))) : Rectangle {
                 background: Theme.header;
                 vertical-stretch: 0;
                 FlexboxLayout {

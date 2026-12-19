@@ -534,6 +534,9 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     tap(Key::Return);
     assert_eq!(ui.get_setup().page, Page::Memory);
     inside(ui, "Back");
+    ElementHandle::find_by_accessible_label(ui, "Console memory")
+        .next()
+        .expect("a picker error must not replace the new page title");
     ui.invoke_setup_action(Act::Choose, 0, Choice::Auto, first.clone());
     ui.invoke_request(Intent::OpenGame);
     ui.invoke_report_action(ReportAction::Show, "".into());
@@ -648,7 +651,7 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
         .accessible_description()
         .unwrap();
     for text in [
-        "starts on selection",
+        "Copies on selection",
         "different free slot",
         "Restore previous card",
     ] {

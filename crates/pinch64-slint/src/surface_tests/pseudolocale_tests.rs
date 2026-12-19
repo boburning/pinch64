@@ -163,29 +163,7 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         ..Default::default()
     });
     draw(ui);
-    inside(ui, &cancel);
-    let import = label("Import save", "Împört·· šåvé··");
-    inside(ui, &import);
-    let action = button(ui, &import);
-    let warning = action.accessible_description().unwrap();
-    assert!(!warning.is_empty());
-    let notice = ElementHandle::find_by_accessible_label(ui, &warning)
-        .next()
-        .unwrap();
-    let list = ElementHandle::find_by_accessible_label(
-        ui,
-        &label("Games in this ZIP", "Gåméš·· îñ· thîš·· ŽÎP·"),
-    )
-    .next()
-    .unwrap();
-    assert!(notice.size().height > 0. && list.size().height >= 60.);
-    assert!(notice.absolute_position().y + notice.size().height <= list.absolute_position().y);
-    for control in [button(ui, &cancel), action] {
-        let y = control.absolute_position().y;
-        assert!(list.absolute_position().y + list.size().height <= y);
-        // The ZIP panel has at least 12 logical pixels of outer margin.
-        assert!(y + control.size().height <= height - 11.);
-    }
+    check_import(ui, height, &cancel, &label);
     ui.set_recovery(RecoveryView::default());
 
     ui.set_game_name("Test 123".into());
@@ -294,6 +272,171 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
     ui.hide().unwrap();
 }
 
+fn compact_setup() -> AppWindow {
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.set_text_size(35.);
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    ui.set_setup(SetupView {
+        page: SetupPage::Overview,
+        readable: true,
+        available: true,
+        focus: SetupAction::Back,
+        key: "1".into(),
+        ports: ModelRc::new(VecModel::from(vec![SetupPort::default(); 4])),
+        ..Default::default()
+    });
+    draw(&ui, false);
+    inside(&ui, "Done");
+    ui
+}
+
+fn setup_tap(ui: &AppWindow, key: slint::platform::Key) {
+    use slint::platform::WindowEvent;
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    draw(ui, false);
+}
+
+#[test]
+fn compact_setup_keeps_the_focused_action_in_view() {
+    use slint::platform::Key;
+    let ui = compact_setup();
+    for label in [
+        "Open buffered…",
+        "Open paused…",
+        "Restore previous card…",
+        "Import cartridge save…",
+    ] {
+        setup_tap(&ui, Key::Backtab);
+        within_scroll(&ui, "SetupPanel", label);
+    }
+    assert!(
+        button(&ui, "Import cartridge save…")
+            .accessible_description()
+            .unwrap()
+            .contains("immediately")
+    );
+    let list = ElementHandle::find_by_element_id(&ui, "SetupPanel::scroll")
+        .next()
+        .unwrap();
+    let message = || {
+        let feedback = button(&ui, "Done").accessible_description().unwrap();
+        ElementHandle::find_by_accessible_label(&ui, &feedback)
+            .next()
+            .expect("setup feedback should be visible")
+    };
+    let mut overview = ui.get_setup();
+    overview.key = "2".into();
+    overview.focus = SetupAction::Save;
+    overview.status = SetupStatus::Failed;
+    ui.set_setup(overview);
+    draw(&ui, false);
+    assert!(
+        message()
+            .accessible_label()
+            .unwrap()
+            .contains("Couldn’t save")
+    );
+    let top = message().absolute_position().y;
+    assert!((list.absolute_position().y..list.absolute_position().y + 8.).contains(&top));
+    inside(&ui, "Done");
+    setup_tap(&ui, Key::DownArrow);
+    let moved = top - message().absolute_position().y;
+    assert!(moved > 0. && moved < list.size().height);
+    inside(&ui, "Done");
+
+    // In a paused setup the two axes are distinct. Up and down read,
+    // left and right move the focus between actions.
+    use pinch64_player::{MenuCommand, Pending, Phase};
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let mut game = ui.get_setup();
+    game.key = "3".into();
+    game.game = true;
+    game.status = SetupStatus::Ready;
+    game.focus = SetupAction::Back;
+    game.ports = ModelRc::new(VecModel::from(vec![
+        SetupPort {
+            mode: SetupChoice::Auto,
+            ..Default::default()
+        };
+        4
+    ]));
+    ui.set_setup(game);
+    draw(&ui, false);
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+        draw(&ui, false);
+    };
+    route(MenuCommand::ScrollUp);
+    let first = message().absolute_position().y;
+    route(MenuCommand::ScrollDown);
+    assert!(message().absolute_position().y < first);
+    route(MenuCommand::ScrollUp);
+    assert_eq!(message().absolute_position().y, first);
+    route(MenuCommand::Next);
+    within_scroll(&ui, "SetupPanel", "Controller 1 · Auto");
+    ui.set_setup(SetupView::default());
+    ui.set_members(ModelRc::new(VecModel::from(vec![
+        StandardListViewItem::from("Test 123"),
+    ])));
+    ui.set_archive_key("archive".into());
+    ui.set_screen(Screen {
+        home: true,
+        waiting: true,
+        choosing: true,
+        ..Default::default()
+    });
+    ui.set_recovery(RecoveryView {
+        importing: true,
+        ..Default::default()
+    });
+    draw(&ui, false);
+    check_import(&ui, 400., "Cancel", &|s, _| s.to_owned());
+    ui.hide().unwrap();
+}
+
+fn check_import(ui: &AppWindow, height: f32, cancel: &str, label: &dyn Fn(&str, &str) -> String) {
+    inside(ui, cancel);
+    let import = label("Import save", "Împört·· šåvé··");
+    inside(ui, &import);
+    let action = button(ui, &import);
+    let warning = action.accessible_description().unwrap();
+    assert!(!warning.is_empty());
+    let notice = ElementHandle::find_by_accessible_label(ui, &warning)
+        .next()
+        .unwrap();
+    let list = ElementHandle::find_by_accessible_label(
+        ui,
+        &label("Games in this ZIP", "Gåméš·· îñ· thîš·· ŽÎP·"),
+    )
+    .next()
+    .unwrap();
+    assert!(notice.size().height > 0. && list.size().height >= 60.);
+    assert!(notice.absolute_position().y + notice.size().height <= list.absolute_position().y);
+    for control in [button(ui, cancel), action] {
+        let y = control.absolute_position().y;
+        assert!(list.absolute_position().y + list.size().height <= y);
+        // The ZIP panel has at least 12 logical pixels of outer margin.
+        assert!(y + control.size().height <= height - 11.);
+    }
+}
+
 #[test]
 fn pseudolocales_and_double_text_preserve_the_player_controls() {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
@@ -314,4 +457,152 @@ fn pseudolocales_and_double_text_preserve_the_player_controls() {
         }
     }
     slint::select_bundled_translation("").unwrap();
+}
+
+fn heading(ui: &AppWindow, label: &str) {
+    let list = ElementHandle::find_by_element_id(ui, "SetupPanel::scroll")
+        .next()
+        .unwrap();
+    assert!(
+        ElementHandle::find_by_accessible_label(ui, label).any(|text| {
+            let y = text.absolute_position().y;
+            y >= 0. && y + text.size().height <= list.absolute_position().y + 1.
+        }),
+        "missing fixed heading {label}"
+    );
+}
+
+#[test]
+fn compact_setup_shows_both_import_consequences_in_either_direction() {
+    use slint::platform::Key;
+    let ui = compact_setup();
+    for (page, label, warning, steps) in [
+        (
+            SetupPage::Overview,
+            "Import cartridge save…",
+            "Creates missing saves immediately.",
+            4,
+        ),
+        (SetupPage::Cards, "Import cards…", "Copies on selection.", 1),
+    ] {
+        if page == SetupPage::Cards {
+            ui.set_setup(SetupView {
+                page,
+                key: "2".into(),
+                ..ui.get_setup()
+            });
+            draw(&ui, false);
+        }
+        let check = || {
+            within_scroll(&ui, "SetupPanel", label);
+            let row = button(&ui, label);
+            assert!(row.accessible_description().unwrap().contains(warning));
+        };
+        for _ in 0..steps {
+            setup_tap(&ui, Key::Backtab);
+        }
+        check();
+        setup_tap(&ui, Key::Backtab);
+        setup_tap(&ui, Key::Tab);
+        check();
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn compact_setup_shows_pending_and_returns_to_a_safe_action() {
+    use slint::platform::Key;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let ui = compact_setup();
+    let called = Rc::new(RefCell::new(Vec::new()));
+    let seen = called.clone();
+    ui.on_setup_action(move |action, _, _, key| seen.borrow_mut().push((action, key)));
+    let tap = |key| setup_tap(&ui, key);
+    let show = |view| {
+        ui.set_setup(view);
+        draw(&ui, false);
+    };
+    for _ in 0..6 {
+        tap(Key::Backtab);
+    }
+    within_scroll(&ui, "SetupPanel", "Save as defaults");
+    show(SetupView {
+        status: SetupStatus::Saving,
+        key: "2".into(),
+        focus: SetupAction::Save,
+        ..ui.get_setup()
+    });
+    heading(&ui, "Saving settings…");
+    tap(Key::Return);
+    assert!(called.borrow().is_empty());
+    for (i, status) in [SetupStatus::Failed, SetupStatus::SavedDefaults]
+        .into_iter()
+        .enumerate()
+    {
+        if i == 1 {
+            for _ in 0..6 {
+                tap(Key::Backtab);
+            }
+            within_scroll(&ui, "SetupPanel", "Save as defaults");
+        }
+        let key: slint::SharedString = (i + 3).to_string().into();
+        show(SetupView {
+            status,
+            key: key.clone(),
+            ..ui.get_setup()
+        });
+        tap(Key::Return);
+        assert_eq!(called.take(), [(SetupAction::Back, key)]);
+    }
+    show(SetupView {
+        page: SetupPage::Cards,
+        status: SetupStatus::Ready,
+        focus: SetupAction::Back,
+        key: "5".into(),
+        ..ui.get_setup()
+    });
+    tap(Key::Backtab);
+    within_scroll(&ui, "SetupPanel", "Import cards…");
+    show(SetupView {
+        status: SetupStatus::Saving,
+        key: "6".into(),
+        ..ui.get_setup()
+    });
+    heading(&ui, "Saving cards…");
+    tap(Key::Return);
+    assert!(called.borrow().is_empty());
+    let mut cards = ui.get_setup();
+    cards.status = SetupStatus::Ready;
+    cards.receipt.status = CardStatus::Created;
+    cards.receipt.number = 1;
+    cards.key = "7".into();
+    show(cards);
+    tap(Key::Return);
+    assert_eq!(called.take(), [(SetupAction::Back, "7".into())]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn compact_setup_identifies_window_changes_while_scrolled() {
+    use slint::platform::Key;
+    let ui = compact_setup();
+    for _ in 0..6 {
+        setup_tap(&ui, Key::Backtab);
+    }
+    for (status, label) in [
+        (SetupStatus::Cleared, "Port overrides cleared"),
+        (SetupStatus::Reset, "Using built-in setup"),
+        (SetupStatus::Changed, "Changed for this window"),
+    ] {
+        setup_tap(&ui, Key::Backtab);
+        ui.set_setup(SetupView {
+            status,
+            key: label.into(),
+            ..ui.get_setup()
+        });
+        draw(&ui, false);
+        heading(&ui, label);
+    }
+    ui.hide().unwrap();
 }

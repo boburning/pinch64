@@ -152,14 +152,15 @@ export component Setting inherits ReleaseScope {
 }
 
 
-export component SetupPanel inherits Rectangle {
+export component SetupPanel inherits FocusScope {
     in property <SetupView> setup;
     callback action(SetupAction, int, SetupChoice, string);
     private property <bool> busy: setup.status == SetupStatus.saving || setup.status == SetupStatus.choosing;
-    private property <string> import-hint: @tr("Choose a save, then the matching game. Selecting the game or ZIP entry creates a missing save immediately. Review any replacement first.");
+    private property <string> import-hint: @tr("Choose a save, then select the matching game or ZIP entry. Review any replacement before writing.");
     private property <string> restore-hint: @tr("Choose a .raw from this profile’s .mpk.previous folder or a .mpk with complete.sha256. Review the original slot and both paths before restoring the whole card.");
     private property <string> paused-hint: @tr("Start paused to copy saves before the game runs.");
     private property <string> buffered-hint: @tr("For homebrew that needs consecutive EEPROM writes. Start paused and skip the programming delay for this session only.");
+    private property <string> cards-hint: @tr("A copy may use a different free slot. A set can fill several slots. To keep the original slot, choose Restore previous card…");
     private property <bool> cards: setup.page == SetupPage.cards;
     private property <bool> received: setup.receipt.status != CardStatus.idle;
     private property <bool> overview: setup.page == SetupPage.overview;
@@ -242,10 +243,27 @@ export component SetupPanel inherits Rectangle {
         : root.connection ? [SetupChoice.auto,SetupChoice.connected,SetupChoice.empty]
         : [SetupChoice.auto,SetupChoice.no-pak,SetupChoice.controller,SetupChoice.rumble];
 
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+            // Keep a visible, harmless action focused while reading the
+            // instructions. Never leave a hidden import armed.
+            if (root.busy) { return accept; }
+            bottom.focus();
+            let step = max(1px, scroll.visible-height / 2);
+            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height,
+                scroll.content-y + (event.text == Key.DownArrow ? -step : step)));
+            return accept;
+        }
+        return reject;
+    }
+    Rectangle {
+        background: Theme.surface;
+        border-color: Theme.divider;
+        border-width: 1px;
+        border-radius: 12px;
+    }
 
     VerticalLayout {
         padding: 16px;
@@ -254,19 +272,19 @@ export component SetupPanel inherits Rectangle {
             color: Theme.text;
             font-size: 20px;
             font-weight: 700;
-            text: root.overview && root.setup.uncertain ? @tr("Earlier game settings")
+            text: root.setup.status == SetupStatus.saving
+                    ? (root.cards ? @tr("Saving cards…") : @tr("Saving settings…"))
+                : (root.overview || root.cards) && root.setup.status == SetupStatus.picker-failed
+                    ? @tr("File picker unavailable")
+                : root.overview && root.setup.status == SetupStatus.changed ? @tr("Changed for this window")
+                : root.overview && root.setup.status == SetupStatus.reset ? @tr("Using built-in setup")
+                : root.overview && root.setup.status == SetupStatus.cleared ? @tr("Port overrides cleared")
+                : root.overview && root.setup.uncertain ? @tr("Earlier game settings")
                 : root.overview ? (root.setup.game ? @tr("Next launch of this game") : @tr("Game setup"))
                 : root.cards ? @tr("Controller Pak files")
                 : root.memory ? @tr("Console memory")
                 : root.connection ? @tr("Controller {} connection", root.seat + 1)
                 : @tr("Controller {} accessory", root.seat + 1);
-        }
-        message := Detail {
-            // A disabled Save button is beyond the last keyboard stop.
-            color: root.defaults-unreadable || (root.cards && root.setup.receipt.failed) ? Theme.error : Theme.secondary;
-            text: root.defaults-unreadable ? @tr("Couldn’t read the defaults. {}", root.feedback(root.setup.status))
-                : root.cards ? root.card-hint()
-                : root.overview ? root.feedback(root.setup.status) : root.hint();
         }
         scroll := ScrollView {
             horizontal-scrollbar-policy: always-off;
@@ -279,6 +297,13 @@ export component SetupPanel inherits Rectangle {
                 padding-right: 12px;
                 spacing: 8px;
                 alignment: start;
+                message := Detail {
+                    // A disabled Save button is beyond the last keyboard stop.
+                    color: root.defaults-unreadable || (root.cards && root.setup.receipt.failed) ? Theme.error : Theme.secondary;
+                    text: root.defaults-unreadable ? @tr("Couldn’t read the defaults. {}", root.feedback(root.setup.status))
+                        : root.cards ? root.card-hint()
+                        : root.overview ? root.feedback(root.setup.status) : root.hint();
+                }
                 if root.cards && !root.received : Setting {
                     enabled: !root.busy && !root.setup.blocked;
                     text: @tr("Create blank card");
@@ -289,13 +314,16 @@ export component SetupPanel inherits Rectangle {
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.create-card, 0, SetupChoice.auto, token); }
                 }
+                if root.cards && !root.setup.game && !root.received : Detail {
+                    text: root.cards-hint;
+                }
                 if root.cards && !root.setup.game && !root.received : Setting {
                     enabled: !root.busy;
                     text: @tr("Import cards…");
-                    note: @tr("Copying starts on selection and may use a different free slot. A set can fill several slots. To keep the original slot, choose Restore previous card…");
-                    preferred: root.setup.focus == SetupAction.import-cards;
+                    note: @tr("Copies on selection.");
+                    preferred: root.focus-target == SetupAction.import-cards;
                     viewport: scroll.visible-height;
-                    accessible-description: self.note;
+                    accessible-description: @tr("{} {}", self.note, root.cards-hint);
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.import-cards, 0, SetupChoice.auto, token); }
@@ -348,7 +376,7 @@ export component SetupPanel inherits Rectangle {
                 if root.overview && !root.setup.game : Setting {
                     enabled: !root.busy;
                     text: @tr("Console memory · {}", root.label(root.setup.memory, 0));
-                    preferred: root.setup.focus == SetupAction.memory;
+                    preferred: root.focus-target == SetupAction.memory;
                     viewport: scroll.visible-height;
                     accessible-description: message.text;
                     reveal(top, size) => { root.reveal(top, size); }
@@ -366,7 +394,7 @@ export component SetupPanel inherits Rectangle {
                         text: root.setup.available ? @tr("Controller {} · {}", index + 1, root.label(group.seat.mode, 0))
                             : @tr("Controller {} · Unavailable", index + 1);
                         enabled: !root.busy && root.setup.available;
-                        preferred: root.setup.focus == SetupAction.connection && root.seat == index;
+                        preferred: root.focus-target == SetupAction.connection && root.seat == index;
                         viewport: scroll.visible-height;
                         accessible-description: message.text;
                         reveal(top, size) => { root.reveal(group.y + top, size); }
@@ -379,7 +407,7 @@ export component SetupPanel inherits Rectangle {
                                 ? root.automatic(group.seat.automatic) : root.label(group.seat.pak, group.seat.number))
                             : @tr("Pak {} · Unavailable", index + 1);
                         enabled: !root.busy && root.setup.available && (root.setup.game || group.seat.mode != SetupChoice.empty);
-                        preferred: root.setup.focus == SetupAction.accessory && root.seat == index;
+                        preferred: root.focus-target == SetupAction.accessory && root.seat == index;
                         viewport: scroll.visible-height;
                         accessible-description: message.text;
                         reveal(top, size) => { root.reveal(group.y + top, size); }
@@ -431,7 +459,7 @@ export component SetupPanel inherits Rectangle {
                 }
                 if root.overview && !root.setup.game : Setting {
                     text: @tr("Save as defaults");
-                    preferred: root.setup.focus == SetupAction.save;
+                    preferred: root.focus-target == SetupAction.save;
                     viewport: scroll.visible-height;
                     enabled: !root.busy && root.setup.readable;
                     accessible-description: message.text;
@@ -442,30 +470,35 @@ export component SetupPanel inherits Rectangle {
                 if root.overview : Setting {
                     enabled: !root.busy;
                     text: @tr("Controller Pak files…");
-                    preferred: root.setup.focus == SetupAction.cards;
+                    preferred: root.focus-target == SetupAction.cards;
                     viewport: scroll.visible-height;
                     accessible-description: root.setup.game ? @tr("Create a blank card.") : @tr("Create or import Controller Paks.");
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.cards, 0, SetupChoice.auto, token); }
                 }
+                if root.overview && !root.setup.game : Detail {
+                    text: root.import-hint;
+                }
                 if root.overview && !root.setup.game : Setting {
                     text: @tr("Import cartridge save…");
-                    preferred: root.setup.focus == SetupAction.import-save;
+                    note: @tr("Creates missing saves immediately.");
+                    preferred: root.focus-target == SetupAction.import-save;
                     viewport: scroll.visible-height;
                     enabled: !root.busy;
-                    note: root.import-hint;
-                    accessible-description: root.import-hint;
+                    accessible-description: @tr("{} {}", self.note, root.import-hint);
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.import-save, 0, SetupChoice.auto, token); }
                 }
+                if root.overview && !root.setup.game : Detail {
+                    text: root.restore-hint;
+                }
                 if root.overview && !root.setup.game : Setting {
                     text: @tr("Restore previous card…");
-                    preferred: root.setup.focus == SetupAction.restore-card;
+                    preferred: root.focus-target == SetupAction.restore-card;
                     viewport: scroll.visible-height;
                     enabled: !root.busy;
-                    note: root.restore-hint;
                     accessible-description: root.restore-hint;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
@@ -476,7 +509,7 @@ export component SetupPanel inherits Rectangle {
                 }
                 if root.overview && !root.setup.game : Setting {
                     text: @tr("Open paused…");
-                    preferred: root.setup.focus == SetupAction.open-paused;
+                    preferred: root.focus-target == SetupAction.open-paused;
                     viewport: scroll.visible-height;
                     enabled: !root.busy;
                     accessible-description: root.paused-hint;
@@ -489,7 +522,7 @@ export component SetupPanel inherits Rectangle {
                 }
                 if root.overview && !root.setup.game : Setting {
                     text: @tr("Open buffered…");
-                    preferred: root.setup.focus == SetupAction.open-buffered;
+                    preferred: root.focus-target == SetupAction.open-buffered;
                     viewport: scroll.visible-height;
                     enabled: !root.busy;
                     accessible-description: root.buffered-hint;
@@ -503,14 +536,28 @@ export component SetupPanel inherits Rectangle {
             enabled: !root.busy;
             text: root.overview ? @tr("Done") : @tr("Back");
             accessible-description: message.text;
-            preferred: root.setup.focus == SetupAction.back;
+            preferred: root.focus-target == SetupAction.back;
             key: root.setup.key;
             clicked(token) => { root.action(SetupAction.back, 0, SetupChoice.auto, token); }
         }
     }
-    changed received => {
-        // A fast installation may skip the disabled state entirely.
-        if (root.received && root.cards) { bottom.focus(); }
+    // Publication can finish before the view sees the busy state.
+    // Show each receipt from the start, even after two identical results.
+    private property <string> result-key: (root.cards && root.received)
+        || (root.overview && (root.setup.status == SetupStatus.failed
+            || root.setup.status == SetupStatus.unsynced
+            || root.setup.status == SetupStatus.saved-defaults
+            || root.setup.status == SetupStatus.saved-game
+            || root.setup.status == SetupStatus.overridden
+            || root.setup.status == SetupStatus.unavailable)) ? root.setup.key : "";
+    // Re-enabling Save after a worker reply must not take focus
+    // back from Done, regardless of callback order.
+    private property <SetupAction> focus-target: root.result-key == "" ? root.setup.focus : SetupAction.back;
+    changed result-key => {
+        if (root.result-key != "") {
+            bottom.focus();
+            scroll.content-y = 0px;
+        }
     }
     changed overview => {
         if (root.setup.page != SetupPage.closed && !root.overview) {
