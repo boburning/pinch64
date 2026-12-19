@@ -28,7 +28,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -60,7 +59,9 @@ SOURCES = {
         "zstd", "1.5.7", "BSD-3-Clause", "LICENSE",
     ),
     "musl-1.2.5.tar.gz": (
-        "https://musl.libc.org/releases/musl-1.2.5.tar.gz",
+        # musl's own site, then Alpine's copy of the same archive.
+        "https://musl.libc.org/releases/musl-1.2.5.tar.gz"
+        " https://distfiles.alpinelinux.org/distfiles/v3.21/musl-1.2.5.tar.gz",
         "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4",
         "musl", "1.2.5", "MIT", "COPYRIGHT",
     ),
@@ -85,8 +86,15 @@ def sha256(path):
 
 
 def download(url, digest, path):
-    with urllib.request.urlopen(url, timeout=120) as response, path.open("xb") as out:
-        shutil.copyfileobj(response, out)
+    """Fetch the first URL that answers; the digest decides what is accepted."""
+    for each in url.split():
+        if subprocess.run(
+            ["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "2",
+             "--retry-all-errors", "--connect-timeout", "30", "-o", path, each],
+        ).returncode == 0:
+            break
+    else:
+        raise Failure(f"could not download {path.name}")
     if sha256(path) != digest:
         raise Failure(f"{path.name}: unexpected SHA-256 {sha256(path)}")
 
@@ -211,7 +219,7 @@ def sbom(runtime, sources):
         "version": version,
         "licenses": [{"expression": license_}],
         "hashes": [{"alg": "SHA-256", "content": digest}],
-        "externalReferences": [{"type": "distribution", "url": url}],
+        "externalReferences": [{"type": "distribution", "url": url.split()[0]}],
     } for name, (url, digest, component, version, license_, _) in SOURCES.items()]
     return {
         "bomFormat": "CycloneDX",

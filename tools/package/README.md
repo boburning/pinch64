@@ -277,6 +277,39 @@ release. It writes
 `release.py check-qt-sources` checks that an existing Qt sources release
 holds exactly those files.
 
+### Linux AppImage
+
+`appimage.py` turns the Linux player archive into
+`pinch64-qt-<commit>-x86_64-unknown-linux-gnu.AppImage`. It holds the same files,
+plus `AppRun` (a link to `bin/pinch64`), a desktop entry, an icon and
+`licenses/AppImage-runtime/`. That folder holds the notices and the CycloneDX SBOM
+of the runtime in front of the image. Qt candidate runs of the Linux workflow use it.
+It needs Docker for the runtime and `squashfs-tools` for the image:
+
+```sh
+python3 -I -B tools/package/appimage.py fetch target/ai-src
+python3 -I -B tools/package/appimage.py runtime target/ai-src target/ai-runtime
+python3 -I -B tools/package/appimage.py pack --verify target/pc/pinch64-qt-*.tar.gz \
+  target/ai-runtime target/ai-src target/pc/Pinch64.AppImage
+```
+
+1. `fetch` downloads the pinned Alpine 3.21.10 minirootfs and the runtime's
+   sources, and checks each by SHA-256. It also writes the runtime source from
+   its pinned commit with `git archive`. Nothing prebuilt from AppImage is used.
+2. `runtime` imports the minirootfs into Docker and builds the AppImage type 2
+   runtime twice with [build-runtime.sh](appimage/build-runtime.sh), at the same
+   paths. It requires identical bytes and the same Alpine package list in both
+   builds. It records the commit, digests and packages in `runtime.json`.
+3. `pack` writes a zstd squashfs image of the player tree, with root ownership
+   and the archive's `SOURCE_DATE_EPOCH` for every time, and puts the runtime in
+   front of it. It reads the image back and compares it with the tree.
+   `--verify` packs again under another path and requires the same bytes.
+
+The runtime statically links libfuse (LGPL-2.1), so a release with the AppImage
+must also offer every archive `appimage.py published` names. `check_qt.py`
+accepts the AppImage: it reads the image without running it, and `--boot` runs
+the AppImage itself, which needs FUSE (`fusermount3`).
+
 ### What the libretro command does
 
 1. Uses a temporary detached worktree of `--revision` (default `HEAD`) and
