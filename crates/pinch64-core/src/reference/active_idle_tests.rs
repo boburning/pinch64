@@ -601,9 +601,6 @@ fn counting_slots_batch_exactly_at_every_cut() {
         (IDLE_BRANCH, 0x2442_8000, 0xffff_ffff_8000_1000), // addiu v0, v0, -32768
         (SELF_JUMP, 0x6442_0005, 0x7fff_ffff_ffff_fff0),   // daddiu wraps at 2^63
         (IDLE_BRANCH, daddiu_down, 0x0000_0001_0000_0004),
-        // ADDIU reads only the low word of a register that holds no
-        // sign-extended word. The stepped interpreter defines the result.
-        (IDLE_BRANCH, 0x2442_0001, 0x0000_0001_7fff_fff0),
     ] {
         for rsp in [false, true] {
             let mut machine = setup_loop(branch, slot, &[IDLE_BRANCH, 0]);

@@ -282,6 +282,22 @@ fn other_delay_slots_preserve_ordinary_retirements() {
 }
 
 #[test]
+fn a_counting_slot_keeps_the_whole_register_until_it_retires() {
+    // The first RSP word ends the projection after the branch clock.
+    // ADDIU has not run, so the register still holds all 64 bits.
+    for start in [37, 38] {
+        for budget in [4, 5, 8] {
+            let mut machine = setup(start, 0x2442_0001, &[0xfc00_0000]);
+            machine.cpu.gpr[2] = 0x0000_0001_0000_0005;
+            for end in advance(machine, budget, 1) {
+                expect_slot(&end);
+                assert_eq!(end.cpu.register(2), Some(0x0000_0001_0000_0005));
+            }
+        }
+    }
+}
+
+#[test]
 fn an_unsupported_local_word_is_owed_after_publication_and_snapshot() {
     const UNKNOWN: u32 = 0xfc00_0000;
     let machine = setup(36, 0, &[0x2401_0007, 0xac01_0000, UNKNOWN, 0xac01_0004]);

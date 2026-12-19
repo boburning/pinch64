@@ -2656,6 +2656,12 @@ impl Machine {
                     || instruction >> 26 == 0x23
                     || matches!(instruction >> 26, 0x09 | 0x19)
                         && (instruction >> 21) & 31 == (instruction >> 16) & 31
+                        // A conditional countdown loop is not idle.
+                        && self
+                            .cached_kernel_instruction(slot.branch_pc)
+                            .is_some_and(|word| {
+                                word == IDLE_BRANCH || idle::is_self_jump(word, slot.branch_pc)
+                            })
             }
             12 => instruction == 0,
             // A short caller usually returns straight to its branch.

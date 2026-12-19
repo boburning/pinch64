@@ -62,6 +62,10 @@ impl IdleLoop {
         if let Some(count) = self.count {
             debug_assert!(!self.interlocked && from <= to);
             let slots = to / 2 - from / 2;
+            // Until a slot retires, the register keeps all 64 bits.
+            if slots == 0 {
+                return;
+            }
             let register = &mut machine.cpu.gpr[count.register];
             *register = count.apply(*register, slots);
         }
