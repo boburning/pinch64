@@ -144,7 +144,7 @@ fn fpr() -> impl Strategy<Value = u32> {
 }
 
 /// With FR clear, the reference stops on a doubleword compare with an
-/// odd source register. Every other odd register aliases its even pair.
+/// odd source register. No other form is refused.
 fn even_compare_sources(word: u32) -> u32 {
     let double_compare = word >> 21 == 0x231 && word & 0x30 == 0x30;
     if double_compare {
