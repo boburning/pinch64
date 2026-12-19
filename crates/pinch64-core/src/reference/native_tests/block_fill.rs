@@ -204,3 +204,39 @@ fn block_fills_inside_an_alternate_span() {
     );
     assert!(stats.data_fills > 1_000, "{stats:?}");
 }
+
+/// One block holds a whole function: both sides of a decision merge,
+/// and an inner loop branches back to a word inside the block. Every
+/// request length matches stepping.
+#[test]
+fn a_block_merges_a_decision_and_loops_inside_a_function() {
+    let function = Layout {
+        name: "merge and inner loop",
+        body: &[
+            0x020a_2021, // function: addu a0, s0, t2
+            0x314b_0010, // andi t3, t2, 0x10
+            0x1160_0004, // beq t3, zero, other
+            0,
+            0x2529_0001, // addiu t1, t1, 1
+            0x1000_0002, // b merge
+            0,
+            0x2529_0003, // other: addiu t1, t1, 3
+            0x240c_0004, // merge: addiu t4, zero, 4
+            0x258c_ffff, // inner: addiu t4, t4, -1
+            0x1580_fffe, // bnez t4, inner
+            0x012c_4821, // addu t1, t1, t4
+            0x254a_0010, // addiu t2, t2, 16
+            0x314a_3ff0, // andi t2, t2, 0x3ff0
+            0x03e0_0008, // jr ra: back to the function
+            0,
+        ],
+        fills: false,
+        native: 100_000,
+    };
+    // After warming, one entry runs either side, all four inner passes
+    // and the return. The loop region at the inner backedge runs only
+    // before the block compiles.
+    let stats = compare(&function, false);
+    assert_eq!(stats.compiled_regions, 2, "{stats:?}");
+    assert!(stats.side_exits < 10, "{stats:?}");
+}
