@@ -1058,6 +1058,74 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     ui.set_progress(ProgressView::default());
 }
 
+fn card_confirmation() {
+    use pinch64_player::{MenuCommand::*, Pending, Phase};
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = requests.clone();
+    ui.on_request(move |intent| log.borrow_mut().push(intent));
+    let approvals = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = approvals.clone();
+    ui.on_confirm(move |token| log.borrow_mut().push(token.to_string()));
+    let key = "9007199254740999";
+    let approve = "Resume and risk erasing saves";
+    ui.show().unwrap();
+    for (note, game_card, media, risk) in [
+        (false, false, "Card 4", "format"),
+        (true, false, "Card 4", "FREEDOOM"),
+        (false, true, "this game’s card", "format"),
+    ] {
+        let mut page = ProgressView {
+            focus: Intent::Resume,
+            warning: CardWarning {
+                port: 1,
+                card: if game_card { 5 } else { 4 },
+                note,
+                game_card,
+            },
+            ..Default::default()
+        };
+        ui.set_progress(page.clone());
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, "Resume")
+                .next()
+                .is_none()
+        );
+        let open = button(&ui, "Review card warning…");
+        let detail = open.accessible_description().unwrap();
+        assert!(detail.contains(risk) && detail.contains(media) && detail.contains("controller 1"));
+        open.invoke_accessible_default_action();
+        assert_eq!(requests.take(), [Intent::ReviewCard]);
+        page.question = Question::Card;
+        page.key = key.into();
+        ui.set_progress(page.clone());
+        for label in ["Stay paused", approve] {
+            inside(&ui, label);
+            let detail = button(&ui, label).accessible_description().unwrap();
+            assert!(detail.contains(risk) && detail.contains(media));
+        }
+        button(&ui, approve).invoke_accessible_default_action();
+        page.ready = true;
+        ui.set_progress(page);
+        app::menu::navigate(
+            &ui,
+            Phase::Paused,
+            Pending::None,
+            vec![Activate, Next, Activate],
+        );
+        assert_eq!(requests.take(), [Intent::Back]);
+        assert!(approvals.borrow().is_empty());
+        button(&ui, approve).invoke_accessible_default_action();
+        assert_eq!(approvals.take(), [key]);
+    }
+    ui.hide().unwrap();
+}
+
 fn recovery_actions() {
     use crate::{RecoveryMedia as Media, RecoveryView};
     use pinch64_player::{MenuCommand::*, Pending, Phase};
@@ -1283,6 +1351,7 @@ fn desktop_controls_on_the_semantic_backend() {
     i_slint_backend_testing::init_no_event_loop();
     opening_transfers_focus_to_the_game();
     recovery_actions();
+    card_confirmation();
     let ui = AppWindow::new().unwrap();
     let profile = std::env::temp_dir().join(format!("pinch64-ui-test-{}", std::process::id()));
     assert!(!profile.exists());

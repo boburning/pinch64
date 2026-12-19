@@ -1,14 +1,48 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button, ScrollView } from "std-widgets.slint";
+import { Button, Palette, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { CopyStatus, Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
 
-component MenuButton inherits Button {
+// The standard button keeps its label on one line. Keep its input, focus
+// and accessibility behavior, and size the label to the available width.
+component WrappedButton inherits Rectangle {
+    in property <string> caption;
+    in property <string> description;
+    in property <bool> enabled: true;
+    in property <bool> primary;
+    out property <bool> has-focus: control.has-focus;
+    callback clicked();
+
+    forward-focus: control;
+    min-width: 0px;
+    height: max(36px, label.preferred-height + 12px);
+    control := Button {
+        width: parent.width;
+        height: parent.height;
+        enabled: root.enabled;
+        primary: root.primary;
+        accessible-label: root.caption;
+        accessible-description: root.description;
+        clicked => { root.clicked(); }
+    }
+    label := Text {
+        width: max(1px, parent.width - 24px);
+        height: parent.height - 12px;
+        text: root.caption;
+        color: !root.enabled ? Theme.disabled-text
+            : root.primary ? Palette.accent-foreground : Palette.control-foreground;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}
+
+component MenuButton inherits WrappedButton {
     in property <bool> preferred;
     callback reveal(length, length);
     horizontal-stretch: 1;
-    min-height: 36px;
 
     init => { if (preferred && self.enabled) { self.focus(); } }
     changed enabled => { if (preferred && self.enabled) { self.focus(); } }
@@ -16,13 +50,14 @@ component MenuButton inherits Button {
 }
 
 component Explanation inherits Text {
+    min-width: 0px;
     wrap: word-wrap;
     color: Theme.secondary;
     accessible-role: text;
     accessible-label: self.text;
 }
 
-export component SessionPanel inherits Rectangle {
+export component SessionPanel inherits FocusScope {
     in property <Screen> screen;
     in property <string> reconnect-hint;
     in property <string> hardware-hint;
@@ -57,8 +92,15 @@ export component SessionPanel inherits Rectangle {
         : progress.copy-result.status == CopyStatus.start-failed ? @tr("Couldn’t start the copy. Check the folder and try again.")
         : progress.copy-result.status == CopyStatus.copy-failed ? @tr("Couldn’t complete the copy. Choose another writable folder and try again.")
         : "";
+    private property <bool> card-alert: progress.warning.port > 0;
+    private property <string> card-name: progress.warning.game-card ? @tr("this game’s card")
+        : @tr("Card {}", progress.warning.card);
+    private property <string> card-notice: progress.warning.note
+        ? @tr("Saving may replace another note whose name starts with FREEDOOM on {} in controller {}.", card-name, progress.warning.port)
+        : @tr("Pinch64 couldn’t verify {} in controller {}. The game may erase saves or format the card.", card-name, progress.warning.port);
     private property <string> warning:
-        progress.question == Question.copy-end ? @tr("The cartridge is still saving. Copying and ending now loses the unfinished write. The copy keeps previously completed saves. Profile files stay unchanged.")
+        progress.question == Question.card ? @tr("{} Stay paused to copy saves from Game progress first.", card-notice)
+        : progress.question == Question.copy-end ? @tr("The cartridge is still saving. Copying and ending now loses the unfinished write. The copy keeps previously completed saves. Profile files stay unchanged.")
         : progress.question == Question.end ? @tr("The cartridge is still saving. Ending now will lose the unfinished write. Previously completed saves will be kept.")
         : progress.question == Question.replace ? @tr("You’ll lose the previous temporary state. You can’t undo this.")
         : progress.programming ? @tr("The cartridge is still saving. Restarting now will lose the unfinished write and unsaved play. Cancel and resume to let saving finish.")
@@ -72,16 +114,30 @@ export component SessionPanel inherits Rectangle {
         }
     }
 
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
+    focus-on-tab-navigation: false;
+    focus-on-click: false;
+    key-pressed(event) => {
+        if (root.asking && (event.text == Key.DownArrow || event.text == Key.UpArrow)) {
+            let step = max(1px, scroll.visible-height / 2);
+            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height,
+                scroll.content-y + (event.text == Key.DownArrow ? -step : step)));
+            return accept;
+        }
+        return reject;
+    }
+    Rectangle {
+        background: Theme.surface;
+        border-color: Theme.divider;
+        border-width: 1px;
+        border-radius: 12px;
+    }
 
     VerticalLayout {
         padding: 18px;
         spacing: 12px;
         Text {
-            text: root.progress.question == Question.copy-end ? @tr("Copy and end during a save?")
+            text: root.progress.question == Question.card ? @tr("Controller Pak warning")
+                : root.progress.question == Question.copy-end ? @tr("Copy and end during a save?")
                 : root.progress.question == Question.end ? @tr("End during a save?")
                 : root.progress.question == Question.replace ? @tr("Replace temporary state?")
                 : root.progress.question == Question.restart ? @tr("Restart game?")
@@ -117,6 +173,10 @@ export component SessionPanel inherits Rectangle {
                 }
                 if !root.asking && root.screen.status != "" : Explanation {
                     text: root.screen.status;
+                    color: Theme.error;
+                }
+                if !root.asking && !root.progress.showing && root.card-alert : Explanation {
+                    text: root.card-notice;
                     color: Theme.error;
                 }
                 if !root.asking && root.progress.programming : Explanation {
@@ -163,30 +223,30 @@ export component SessionPanel inherits Rectangle {
                     color: root.screen.rejected-write ? Theme.error : Theme.text;
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
-                    text: @tr("Resume");
-                    accessible-description: root.save-hint;
-                    enabled: root.idle && root.screen.can-resume;
+                    caption: root.card-alert ? @tr("Review card warning…") : @tr("Resume");
+                    description: root.card-alert ? root.card-notice : root.save-hint;
+                    enabled: root.idle && (root.card-alert || root.screen.can-resume);
                     preferred: !root.returning && root.progress.focus == Intent.resume;
                     primary: true;
                     reveal(top, size) => { root.reveal(top, size); }
-                    clicked => { root.request(Intent.resume); }
+                    clicked => { root.request(root.card-alert ? Intent.review-card : Intent.resume); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.can-retry : MenuButton {
-                    text: @tr("Retry");
+                    caption: @tr("Retry");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.retry;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.retry); }
                 }
                 if !root.asking && !root.progress.showing : MenuButton {
-                    text: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
+                    caption: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.fullscreen;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.fullscreen); }
                 }
                 if !root.asking && !root.progress.showing : MenuButton {
-                    text: root.progress.programming ? @tr("End session…")
+                    caption: root.progress.programming ? @tr("End session…")
                         : root.screen.save-blocked ? @tr("Retry save and end") : @tr("End game");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.end-game;
@@ -194,56 +254,56 @@ export component SessionPanel inherits Rectangle {
                     clicked => { root.request(Intent.end-game); }
                 }
                 if !root.asking && !root.progress.showing : MenuButton {
-                    text: @tr("Game progress…");
+                    caption: @tr("Game progress…");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.progress;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.progress); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
-                    text: @tr("Game setup…");
+                    caption: @tr("Game setup…");
                     enabled: root.idle;
                     preferred: root.return-to-setup;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.setup); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
-                    text: @tr("Keyboard…");
+                    caption: @tr("Keyboard…");
                     enabled: root.idle;
                     preferred: root.return-to-keyboard;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.keyboard); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
-                    text: @tr("Gamepads…");
+                    caption: @tr("Gamepads…");
                     enabled: root.idle;
                     preferred: root.return-to-gamepads;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.gamepads); }
                 }
                 if !root.asking && !root.progress.showing : MenuButton {
-                    text: @tr("Diagnostics…");
+                    caption: @tr("Diagnostics…");
                     enabled: root.idle;
                     preferred: root.return-to-report;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.diagnostics(); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
-                    text: root.progress.has-state ? @tr("Replace temporary state…") : @tr("Save temporary state");
+                    caption: root.progress.has-state ? @tr("Replace temporary state…") : @tr("Save temporary state");
                     enabled: root.paused;
                     preferred: root.progress.focus == Intent.capture;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.capture); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
-                    text: root.screen.can-retry ? @tr("Recover current game") : @tr("Load temporary state");
+                    caption: root.screen.can-retry ? @tr("Recover current game") : @tr("Load temporary state");
                     enabled: root.can-load;
                     preferred: root.progress.focus == Intent.load;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.load); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
-                    text: @tr("Restart game…");
+                    caption: @tr("Restart game…");
                     enabled: root.paused && !root.screen.save-blocked;
                     preferred: root.progress.focus == Intent.restart;
                     reveal(top, size) => { root.reveal(top, size); }
@@ -259,14 +319,14 @@ export component SessionPanel inherits Rectangle {
                         ? [Intent.copy, Intent.copy-end, Intent.mupen, Intent.project, Intent.retroarch]
                         : [Intent.copy, Intent.mupen, Intent.project, Intent.retroarch])
                     : [] : MenuButton {
-                    text: item == Intent.copy ? @tr("Copy saves…")
+                    caption: item == Intent.copy ? @tr("Copy saves…")
                         : item == Intent.copy-end ? @tr("Copy saves and end…")
                         : item == Intent.mupen ? @tr("Export for Mupen64Plus…")
                         : item == Intent.project ? @tr("Export for Project64…")
                         : @tr("Export for RetroArch…");
                     enabled: root.idle;
                     preferred: root.progress.focus == item;
-                    accessible-description: root.feedback != "" ? root.feedback
+                    description: root.feedback != "" ? root.feedback
                         : item == Intent.copy-end ? @tr("End only after copying current saves. Leave profile files unchanged.")
                         : item == Intent.mupen ? @tr("Export for Mupen64Plus or RMG. Installed cards share one .mpk file.")
                         : item == Intent.project ? @tr("Write cartridge files and a separate .mpk for each installed card for Project64.")
@@ -280,32 +340,34 @@ export component SessionPanel inherits Rectangle {
         // Initial focus must not scroll a warning out of view. Back remains
         // reachable even if an interruption disables the entire list.
         if !root.asking && root.progress.showing : MenuButton {
-            text: @tr("Back to pause menu");
+            caption: @tr("Back to pause menu");
             enabled: root.idle;
             preferred: root.progress.focus == Intent.back;
             init => { if (self.preferred) { scroll.content-y = 0px; } }
-            accessible-description: root.feedback;
+            description: root.feedback;
             clicked => { root.request(Intent.back); }
         }
         // Keep these actions away from scrollable content and make Cancel
         // the initial keyboard/controller target, even on a compact display.
-        if root.asking : Button {
-            text: @tr("Cancel");
+        if root.asking : WrappedButton {
+            caption: root.progress.question == Question.card ? @tr("Stay paused") : @tr("Cancel");
+            primary: root.progress.question == Question.card;
             enabled: root.idle;
-            accessible-description: root.warning;
+            description: root.warning;
             horizontal-stretch: 1;
             init => { scroll.content-y = 0px; self.focus(); }
             clicked => { root.request(Intent.back); }
         }
-        if root.asking : Button {
+        if root.asking : WrappedButton {
             property <string> review-key;
             init => { self.review-key = root.progress.key; }
-            text: root.progress.question == Question.copy-end ? @tr("Copy saves and end")
+            caption: root.progress.question == Question.card ? @tr("Resume and risk erasing saves")
+                : root.progress.question == Question.copy-end ? @tr("Copy saves and end")
                 : root.progress.question == Question.end ? @tr("End session")
                 : root.progress.question == Question.replace ? @tr("Replace state")
                 : @tr("Restart game");
             enabled: root.idle && root.progress.ready;
-            accessible-description: root.warning;
+            description: root.warning;
             horizontal-stretch: 1;
             clicked => { root.confirm(self.review-key); }
         }
