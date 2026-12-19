@@ -3800,8 +3800,14 @@ never produced a picture. A cached store writes the D-cache line that holds
 the address, so a program that keeps a value in a dirty line sees it. Unlike
 a CPU store, a cached store with no holding line writes RDRAM instead of
 allocating a line; the program's later loads see the same value. An uncached
-store writes RDRAM. No store takes guest time or invalidates the I-cache, so
-the pilot does not support code patches that the program has already fetched.
+store writes RDRAM. No store takes guest time or invalidates the I-cache. As on
+the console, a code patch reaches the program when it next fills that I-cache
+line, and code still in the cache runs unchanged until then. Native loop
+regions and blocks check their words when the line changes, discard code built
+from the old words and warm up again. `code_patch` tests in the core patch a hot
+loop that a region or a block runs. Native, reference and stepped integer IR keep
+the old word while the line stays, then switch to the new one once the program
+invalidates the line, with matching state at every request.
 A conditional reads what the program would load. A store to RDRAM that is not
 mapped yet is skipped and counted. The report adds
 `Cheats N codes SHA-256 X stores S skipped K` (JSON `cheats`).
