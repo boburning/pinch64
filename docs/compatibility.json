@@ -1069,8 +1069,8 @@
       "id": "banjo-kazooie",
       "title": "Banjo-Kazooie",
       "kind": "retail",
-      "summary": "A completed save loaded into Gruntilda’s Lair. Banjo has not been moved.",
-      "answer": "Too early to count on. An existing completed file loads on Linux. Moving, collecting, saving in the app, speed and sound are unchecked.",
+      "summary": "A save with 100 jigsaws and 900 notes loaded into Gruntilda’s Lair. Banjo has not been moved.",
+      "answer": "Too early to count on. An existing file with 100 jigsaws loads on Linux. Moving, collecting, saving in the app, speed and sound are unchecked.",
       "sources": [
         "banjo-kazooie-us-completed-seed"
       ],
@@ -1099,7 +1099,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "An automated run on Linux loaded a completed file into Gruntilda’s Lair. Movement is untested.",
+          "note": "An automated run on Linux loaded a file with 100 jigsaws into Gruntilda’s Lair. Movement is untested.",
           "sources": [
             "banjo-kazooie-us-completed-seed"
           ]
