@@ -35,7 +35,7 @@ pub struct Snapshot(Value);
 impl Snapshot {
     /// Sample Player::audio_queue once at the user's request, independently
     /// of the most recent worker publication.
-    pub fn capture(view: &Observation, queue: QueueHealth, ui: Ui, recovering_card: bool) -> Self {
+    pub fn capture(view: &Observation, queue: QueueHealth, ui: Ui) -> Self {
         let mut backend = json!({
             "window_system": ui.window_system,
             "slint_backend": ui.backend,
@@ -91,7 +91,7 @@ impl Snapshot {
         }
 
         let failure = if let Some(category) = recovery_failure(view.recovery) {
-            session["recovery_target"] = json!(if recovering_card {
+            session["recovery_target"] = json!(if view.card_recovery {
                 "controller_pak"
             } else {
                 "cartridge"

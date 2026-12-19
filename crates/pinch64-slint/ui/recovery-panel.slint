@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Button, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export enum RecoveryMedia { cartridge, foreign, card }
+export enum RecoveryStatus { idle, working, imported, invalid, occupied, storage, unconfirmed, in-use, changed }
+export struct RecoveryView {
+    media: RecoveryMedia,
+    importing: bool,
+    status: RecoveryStatus,
+    key: string,
+    armed: bool,
+    missing: bool,
+    incomplete: bool,
+    number: int,
+    title: string,
+    source: string,
+    destination: string,
+}
+
+global Labels {
+    pure public function card-name(data: RecoveryView) -> string {
+        return data.number > 0 ? @tr("Card {}", data.number)
+            : data.title != "" ? @tr("Game card for {}", data.title) : @tr("Game card");
+    }
+}
+
+component Line inherits Text {
+    min-width: 0px;
+    color: Theme.text;
+    wrap: word-wrap;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+export component RecoveryFeedback inherits Line {
+    in property <RecoveryView> data;
+    private property <bool> card: data.media == RecoveryMedia.card;
+    color: data.status == RecoveryStatus.imported ? Theme.text : Theme.error;
+    text: data.status == RecoveryStatus.imported
+        ? (card ? @tr("{} restored. Reopen a game that uses this card.", Labels.card-name(data))
+            : @tr("Cartridge save imported. Open the game to continue. Controller Paks are separate."))
+        : data.status == RecoveryStatus.invalid
+        ? (card ? @tr("Select a verified .mpk with complete.sha256 or a .raw from this profile’s .mpk.previous folder. Game cards need their original binding.")
+            : data.media == RecoveryMedia.foreign ? @tr("This save doesn’t fit the game. Check the game and the save type.")
+            : @tr("Choose the matching game. Keep the .sav with complete.sha256 or complete, or use a .raw from the original .sav.previous folder."))
+        : data.status == RecoveryStatus.occupied
+        ? @tr("An item blocks this destination. Back it up before moving it. For an incomplete file, try a verified copy or a retained .raw.")
+        : data.status == RecoveryStatus.in-use
+        ? @tr("This progress is in use. End the other session and choose the copy again.")
+        : data.status == RecoveryStatus.changed
+        ? @tr("The files changed after selection. Choose the copy again to review the replacement.")
+        : data.status == RecoveryStatus.storage
+        ? @tr("Couldn’t store progress. Check profile space and permissions. Creating a new save needs hard link support.")
+        : data.status == RecoveryStatus.unconfirmed
+        ? @tr("Couldn’t confirm that the data was stored. Keep the copy and check the profile before playing.")
+        : "";
+}
+
+export component RecoveryPanel inherits Rectangle {
+    in property <RecoveryView> data;
+    in property <string> game;
+    callback decide(string, bool);
+    private property <bool> card: data.media == RecoveryMedia.card;
+    private property <string> target: card ? Labels.card-name(data) : @tr("Game\n{}", root.game);
+    private property <string> warning:
+        data.missing ? @tr("This card is missing. Restore the whole card, including every game on it. The selected copy and previous versions stay in place.")
+        : data.incomplete ? (card
+            ? @tr("This card is incomplete. Restoring replaces every game on the card. Pinch64 keeps the remaining bytes in history and leaves your copy in place.")
+            : @tr("This cartridge save is incomplete. Pinch64 keeps the remaining bytes in history and leaves your copy in place."))
+        : card ? @tr("Restore the entire card for every game on it. A numbered copy may be damaged. Pinch64 keeps displaced data in history and leaves your copy in place.")
+        : @tr("Replace the stored cartridge save. Pinch64 keeps displaced data in history and leaves your copy in place.");
+    private property <string> retention: data.incomplete
+        ? @tr("Back up the short file separately before restoring. Leave it in place and keep the selected copy. Later writes can remove history.")
+        : card ? @tr("Later writes can remove older history. Keep a separate backup.")
+        : @tr("Later saves can remove history. To keep both versions, cancel and use Open paused… then Copy saves… before importing. After a .raw import, repeat before playing.");
+    private property <string> selected: card ? @tr("Selected card copy\n{}", data.source)
+        : data.media == RecoveryMedia.foreign ? @tr("Selected save from another emulator, converted for this game\n{}", data.source)
+        : @tr("Selected save copy\n{}", data.source);
+    private property <string> stored: data.missing ? @tr("Missing Controller Pak\n{}", data.destination)
+        : data.incomplete ? (card ? @tr("Incomplete Controller Pak\n{}", data.destination)
+            : @tr("Incomplete cartridge save\n{}", data.destination))
+        : card ? @tr("Stored Controller Pak\n{}", data.destination)
+        : @tr("Stored cartridge save\n{}", data.destination);
+    private property <string> description: @tr("{}\n{}\n{}\n{}\n{}", target, warning, retention, selected, stored);
+    background: Theme.surface;
+    border-radius: 12px;
+    border-color: Theme.divider;
+    border-width: 1px;
+
+    FocusScope {
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                let step = max(8px, details.visible-height - 24px);
+                details.content-y = min(0px, max(details.visible-height - details.content-height,
+                    details.content-y + (event.text == Key.DownArrow ? -step : step)));
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Line {
+                text: root.card ? @tr("Restore previous card?") : @tr("Replace cartridge save?");
+                font-size: 20px;
+                font-weight: 700;
+            }
+            details := ScrollView {
+                horizontal-scrollbar-policy: always-off;
+                content-height: items.preferred-height;
+                items := VerticalLayout {
+                    width: details.visible-width;
+                    padding-right: 18px;
+                    spacing: 8px;
+                    alignment: start;
+                    Line { text: root.target; font-weight: 700; }
+                    Line { text: root.warning; }
+                    Line { text: root.retention; color: Theme.secondary; }
+                    Line { text: root.selected; }
+                    Line { text: root.stored; }
+                }
+            }
+            Line {
+                text: @tr("Up/down to scroll · Tab or D-pad left/right to choose");
+                color: Theme.secondary;
+            }
+            Button {
+                property <string> token;
+                text: @tr("Cancel");
+                accessible-description: root.description;
+                init => { self.token = root.data.key; details.content-y = 0px; self.focus(); }
+                clicked => { root.decide(self.token, false); }
+            }
+            Button {
+                property <string> token;
+                text: root.card ? @tr("Restore whole card") : @tr("Replace cartridge save");
+                init => { self.token = root.data.key; }
+                enabled: root.data.armed;
+                accessible-description: root.description;
+                clicked => { root.decide(self.token, true); }
+            }
+        }
+    }
+}

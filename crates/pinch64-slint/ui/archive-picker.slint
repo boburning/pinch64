@@ -7,6 +7,9 @@ import { Theme } from "theme.slint";
 export component ArchivePicker inherits Rectangle {
     in property <[StandardListViewItem]> members;
     in property <string> request-key;
+    in property <bool> importing;
+    private property <string> warning: importing
+        ? @tr("Import creates a missing save immediately. You can review any replacement first.") : "";
     callback choose(string, int);
     callback cancel();
 
@@ -30,13 +33,22 @@ export component ArchivePicker inherits Rectangle {
             padding: 18px;
             spacing: 12px;
             Text {
-                text: @tr("Choose a game from the ZIP");
+                text: root.importing ? @tr("Choose the matching game") : @tr("Choose a game from the ZIP");
                 color: Theme.text;
                 font-size: 21px;
                 font-weight: 700;
                 wrap: word-wrap;
             }
+            if root.importing : Text {
+                text: root.warning;
+                color: Theme.text;
+                wrap: word-wrap;
+                min-width: 0px;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
             list := StandardListView {
+                accessible-description: root.warning;
                 accessible-label: @tr("Games in this ZIP");
                 model: root.members;
                 vertical-stretch: 1;
@@ -50,7 +62,8 @@ export component ArchivePicker inherits Rectangle {
                     clicked => { root.cancel(); }
                 }
                 Button {
-                    text: @tr("Open selected game");
+                    text: root.importing ? @tr("Import save") : @tr("Open selected game");
+                    accessible-description: root.warning;
                     enabled: list.current-item >= 0;
                     primary: true;
                     clicked => { root.choose(root.request-key, list.current-item); }

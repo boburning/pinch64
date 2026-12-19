@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Button, Palette, ScrollView } from "std-widgets.slint";
+import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryView } from "recovery-panel.slint";
+export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { Theme } from "theme.slint";
 import { CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
@@ -22,6 +24,12 @@ export global PlayerMessages {
     out property <string> buffered-title: @tr("Open homebrew with buffered EEPROM");
     out property <string> game-filter: @tr("Cartridge images and ZIP files");
     out property <string> all-files: @tr("All files");
+    out property <string> import-title: @tr("Select a cartridge save or a previous version");
+    out property <string> match-title: @tr("Choose the matching game to import the save");
+    out property <string> save-filter: @tr("Cartridge saves and history");
+    out property <string> restore-title: @tr("Select a previous card or a verified copy");
+    out property <string> card-filter: @tr("Controller Paks and history");
+    out property <string> recovery-failed: @tr("Couldn’t start recovery. Choose the copy again.");
     out property <string> open-failed: @tr("Couldn’t start opening this game.");
     out property <string> picker-failed: @tr("Couldn’t open the file chooser. You can open a game from the command line.");
     out property <string> read-game: @tr("Couldn’t read this game. Check the file and try again.");
@@ -84,6 +92,8 @@ export component AppWindow inherits Window {
         : root.pak-hint == "" ? root.memory-hint : @tr("{} {}", root.memory-hint, root.pak-hint);
     callback gamepad-command(GamepadCommand);
     in property <string> game-name;
+    in property <RecoveryView> recovery;
+    callback review-recovery(string, bool);
     in property <string> settings-warning;
     in property <image> game-image;
     in property <image> app-icon;
@@ -161,6 +171,10 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (event.text == Key.Escape) {
+                if (root.recovery.key != "") {
+                    root.review-recovery(root.recovery.key, false);
+                    return accept;
+                }
                 if (root.screen.opening || root.screen.choosing) {
                     root.request(Intent.cancel-open);
                     return accept;
@@ -286,10 +300,18 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                if root.recovery.key != "" : RecoveryPanel {
+                    width: min(stage.width - 32px, 620px);
+                    height: min(stage.height - 24px, 560px);
+                    data: root.recovery;
+                    game: root.game-name;
+                    decide(token, replace) => { root.review-recovery(token, replace); }
+                }
                 if root.screen.choosing : ArchivePicker {
                     width: min(stage.width - 32px, 660px);
                     height: min(stage.height - 24px, 480px);
                     request-key: root.archive-key;
+                    importing: root.recovery.importing;
                     members: root.members;
                     choose(token, row) => { root.choose(token, row); }
                     cancel => { root.request(Intent.cancel-open); }
@@ -338,7 +360,7 @@ export component AppWindow inherits Window {
                         copy-saves(intent, key) => { root.copy-saves(intent, key); }
                     }
                 }
-                if root.screen.home && !root.screen.choosing && !root.configuring && !root.reporting && !root.gamepads.showing : Rectangle {
+                if root.screen.home && root.recovery.key == "" && !root.screen.choosing && !root.configuring && !root.reporting && !root.gamepads.showing : Rectangle {
                     background: transparent;
                     panel := Rectangle {
                         x: (parent.width - self.width) / 2;
@@ -358,6 +380,7 @@ export component AppWindow inherits Window {
                                 spacing: root.height < 500px ? 8px : 14px;
                                 Text {
                                     text: root.screen.failed ? @tr("Session stopped")
+                                        : root.recovery.status == RecoveryStatus.working ? @tr("Checking and saving progress…")
                                         : root.screen.opening ? @tr("Opening game…")
                                         : @tr("Open a game");
                                     color: Theme.text;
@@ -374,6 +397,9 @@ export component AppWindow inherits Window {
                                     text: root.settings-warning;
                                     color: Theme.error;
                                     wrap: word-wrap;
+                                }
+                                if root.recovery.status != RecoveryStatus.idle && root.recovery.status != RecoveryStatus.working : RecoveryFeedback {
+                                    data: root.recovery;
                                 }
                                 if root.screen.copied-folder != "" : Text {
                                     text: @tr("Session ended. Your latest progress is in {} in the folder you chose. Reopening the game uses the profile saves.", root.screen.copied-folder);

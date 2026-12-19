@@ -696,11 +696,20 @@ fn confirmation_for_an_earlier_recovery_cannot_replace_a_different_card() {
         }));
         let prompt = complete(player);
         assert_eq!(prompt.pending, Pending::ConfirmingRecovery);
+        assert!(prompt.card_recovery);
+        let paths = prompt.recovery_paths.unwrap();
+        // The prompt shows the resolved paths. Windows can add a verbatim
+        // prefix even when the selected file has no links in its path.
+        assert_eq!(paths.source, fs::canonicalize(&sources[i]).unwrap());
+        let expected = &[&first, &second][i].data;
+        assert_eq!(paths.destination, fs::canonicalize(expected).unwrap());
         prompt.revision.request
     };
     let old = prepare(&mut player, 0);
     assert!(player.cancel_open());
-    assert_eq!(complete(&mut player).pending, Pending::None);
+    let canceled = complete(&mut player);
+    assert_eq!(canceled.pending, Pending::None);
+    assert!(canceled.recovery_paths.is_none());
     let current = prepare(&mut player, 1);
     assert_ne!(old, current);
     assert!(!player.request(Action::ConfirmRecovery { request: old }));
@@ -709,7 +718,19 @@ fn confirmation_for_an_earlier_recovery_cannot_replace_a_different_card() {
         assert_eq!(fs::read(&paths.data).unwrap(), before);
     }
     assert!(player.request(Action::ConfirmRecovery { request: current }));
-    assert_eq!(complete(&mut player).recovery, Recovery::Imported);
+    let restored = complete(&mut player);
+    assert_eq!(restored.recovery, Recovery::Imported);
+    assert!(restored.card_recovery);
+    assert!(restored.recovery_paths.is_none());
     assert_eq!(fs::read(&first.data).unwrap(), before);
     assert_eq!(fs::read(&second.data).unwrap(), after);
+
+    assert!(player.request(Action::RecoverCard {
+        profile: profile.to_owned(),
+        source: profile.join("not-a-card"),
+    }));
+    let rejected = complete(&mut player);
+    assert_eq!(rejected.recovery, Recovery::Invalid);
+    assert!(rejected.card_recovery);
+    assert!(rejected.recovery_paths.is_none());
 }

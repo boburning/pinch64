@@ -5,7 +5,7 @@ import { Theme } from "theme.slint";
 
 export enum SetupPage { closed, overview, memory, connection, accessory }
 export enum SetupAction {
-    back, memory, connection, accessory, choose, pause, defaults, save, clear, open-paused, open-buffered,
+    back, memory, connection, accessory, choose, pause, defaults, save, clear, import-save, restore-card, open-paused, open-buffered,
 }
 export enum SetupChoice {
     inherit, auto, standard, expansion, connected, empty, no-pak, controller, rumble, game-card, numbered
@@ -66,6 +66,7 @@ component Detail inherits Text {
 // captured on press so the controller rejects a stale release.
 component Setting inherits FocusScope {
     in property <string> text;
+    in property <string> note;
     in property <string> key;
     callback clicked(string);
     accessible-role: button;
@@ -108,7 +109,7 @@ component Setting inherits FocusScope {
         label := Text {
             width: parent.width - 18px;
             color: !root.enabled ? Theme.disabled-text : root.pressed ? Theme.selection-text : Theme.text;
-            text: root.text;
+            text: root.note == "" ? root.text : @tr("{}\n{}", root.text, root.note);
             horizontal-alignment: center;
             vertical-alignment: center;
             wrap: word-wrap;
@@ -147,6 +148,8 @@ export component SetupPanel inherits Rectangle {
     in property <SetupView> setup;
     callback action(SetupAction, int, SetupChoice, string);
     private property <bool> busy: setup.status == SetupStatus.saving || setup.status == SetupStatus.choosing;
+    private property <string> import-hint: @tr("Choose a save, then the matching game. Selecting the game or ZIP entry creates a missing save immediately. Review any replacement first.");
+    private property <string> restore-hint: @tr("Choose a .raw from this profile’s .mpk.previous folder or a .mpk with complete.sha256. Review the original slot and both paths before restoring the whole card.");
     private property <string> paused-hint: @tr("Start paused to copy saves before the game runs.");
     private property <string> buffered-hint: @tr("For homebrew that needs consecutive EEPROM writes. Start paused and skip the programming delay for this session only.");
     private property <bool> overview: setup.page == SetupPage.overview;
@@ -191,7 +194,7 @@ export component SetupPanel inherits Rectangle {
             : root.setup.uncertain ? @tr("Couldn’t save. Showing earlier settings. Check the profile folder and reopen the game.")
             : status == SetupStatus.failed ? @tr("Couldn’t save. Check the profile folder. If another window changed the defaults, restart the player.")
             : status == SetupStatus.unsynced ? @tr("Settings updated. Storage could not confirm the save. Check your settings next time.")
-            : status == SetupStatus.choosing ? @tr("Choose a game in the file picker.")
+            : status == SetupStatus.choosing ? @tr("Choose a file in the picker.")
             : status == SetupStatus.picker-failed ? @tr("Couldn’t open the file chooser. Try again.")
             : status == SetupStatus.unavailable ? @tr("That choice is no longer available.")
             : status == SetupStatus.cleared ? @tr("Port overrides cleared. The game’s choices now take priority over the profile.")
@@ -393,6 +396,28 @@ export component SetupPanel inherits Rectangle {
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.save, 0, SetupChoice.auto, token); }
+                }
+                if root.overview && !root.setup.game : Setting {
+                    text: @tr("Import cartridge save…");
+                    preferred: root.setup.focus == SetupAction.import-save;
+                    viewport: scroll.visible-height;
+                    enabled: !root.busy;
+                    note: root.import-hint;
+                    accessible-description: root.import-hint;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.import-save, 0, SetupChoice.auto, token); }
+                }
+                if root.overview && !root.setup.game : Setting {
+                    text: @tr("Restore previous card…");
+                    preferred: root.setup.focus == SetupAction.restore-card;
+                    viewport: scroll.visible-height;
+                    enabled: !root.busy;
+                    note: root.restore-hint;
+                    accessible-description: root.restore-hint;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.restore-card, 0, SetupChoice.auto, token); }
                 }
                 if root.overview && !root.setup.game : Detail {
                     text: root.paused-hint;

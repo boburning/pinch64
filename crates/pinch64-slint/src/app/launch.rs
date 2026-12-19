@@ -15,6 +15,70 @@ pub(super) enum Launch {
     Play,
     Paused,
     Buffered,
+    Import,
+    Restore,
+}
+
+// Hold paths only until the one picker transaction ends. Import never asks
+// the worker to open the game if either selection was cancelled.
+enum Selection {
+    Game(PathBuf),
+    Import { game: PathBuf, source: PathBuf },
+    Card(PathBuf),
+}
+
+async fn choose(
+    ui: &AppWindow,
+    desktop: &std::rc::Weak<RefCell<Desktop>>,
+    mode: Launch,
+) -> Option<Selection> {
+    let text = ui.global::<PlayerMessages>();
+    let dialog = |title: SharedString, filter: SharedString, formats: &[&str]| {
+        rfd::AsyncFileDialog::new()
+            .set_parent(&ui.window().window_handle())
+            .set_title(title.as_str())
+            .add_filter(filter.as_str(), formats)
+            .add_filter(text.get_all_files().as_str(), &["*"])
+    };
+    let mut source = None;
+    let title = match mode {
+        Launch::Play => text.get_open_title(),
+        Launch::Paused => text.get_paused_title(),
+        Launch::Buffered => text.get_buffered_title(),
+        Launch::Restore => {
+            let card = dialog(
+                text.get_restore_title(),
+                text.get_card_filter(),
+                &["mpk", "raw"],
+            )
+            .pick_file()
+            .await?;
+            return Some(Selection::Card(card.path().to_owned()));
+        }
+        Launch::Import => {
+            let save = dialog(
+                text.get_import_title(),
+                text.get_save_filter(),
+                &["sav", "raw", "eep", "sra", "fla", "srm"],
+            )
+            .pick_file()
+            .await?;
+            if desktop.upgrade()?.borrow().closing {
+                return None;
+            }
+            source = Some(save.path().to_owned());
+            text.get_match_title()
+        }
+    };
+    let game = dialog(title, text.get_game_filter(), &["z64", "n64", "v64", "zip"])
+        .pick_file()
+        .await?
+        .path()
+        .to_owned();
+    Some(match source {
+        None => Selection::Game(game),
+        Some(source) => Selection::Import { game, source },
+    })
 }
 
 impl Desktop {
@@ -22,6 +86,7 @@ impl Desktop {
         if !self.idle() {
             return;
         }
+        self.recovery = Default::default();
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -65,6 +130,7 @@ impl Desktop {
             return;
         };
         desktop.picking = true;
+        desktop.recovery = Default::default();
         desktop.message = SharedString::default();
         desktop.menu.invalidate();
         desktop.publish_keys();
@@ -73,32 +139,14 @@ impl Desktop {
             desktop.finish_pick(ui, mode, Err(()));
             return;
         }
-        let messages = ui.global::<PlayerMessages>();
-        let title = match mode {
-            Launch::Play => messages.get_open_title(),
-            Launch::Paused => messages.get_paused_title(),
-            Launch::Buffered => messages.get_buffered_title(),
-        };
-        let games = messages.get_game_filter();
-        let all = messages.get_all_files();
         // rfd copies the raw handles. Retain the actual owner until the dialog
         // resolves. Closing the window during a pick invalidates the selection.
         let parent = ui.clone_strong();
         let weak = Rc::downgrade(state);
         let task = slint::spawn_local(async move {
-            let file = rfd::AsyncFileDialog::new()
-                .set_parent(&parent.window().window_handle())
-                .set_title(title.as_str())
-                .add_filter(games.as_str(), &["z64", "n64", "v64", "zip"])
-                .add_filter(all.as_str(), &["*"])
-                .pick_file()
-                .await;
+            let file = choose(&parent, &weak, mode).await;
             if let Some(state) = weak.upgrade() {
-                state.borrow_mut().finish_pick(
-                    &parent,
-                    mode,
-                    Ok(file.map(|f| f.path().to_owned())),
-                );
+                state.borrow_mut().finish_pick(&parent, mode, Ok(file));
             }
         });
         if task.is_err() {
@@ -106,13 +154,17 @@ impl Desktop {
         }
     }
 
-    fn finish_pick(&mut self, ui: &AppWindow, mode: Launch, file: Result<Option<PathBuf>, ()>) {
+    fn finish_pick(&mut self, ui: &AppWindow, mode: Launch, file: Result<Option<Selection>, ()>) {
         self.picking = false;
         self.menu.invalidate();
         if !self.closing && (mode == Launch::Play || self.setup.finish_launch(&self.view, &file)) {
             match file {
-                Ok(Some(path)) if self.idle() => {
-                    self.open(ui, path, mode);
+                Ok(Some(file)) if self.idle() => {
+                    match file {
+                        Selection::Game(path) => self.open(ui, path, mode),
+                        Selection::Import { game, source } => self.recover(ui, source, Some(game)),
+                        Selection::Card(source) => self.recover(ui, source, None),
+                    }
                     return;
                 }
                 Err(()) if mode == Launch::Play => {

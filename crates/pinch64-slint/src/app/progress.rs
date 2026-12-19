@@ -109,10 +109,7 @@ impl Progress {
         {
             return false;
         }
-        // Read the already active backend's interval when opening the
-        // confirmation. Its exact-version API is confined to this call.
-        let Ok(interval) = i_slint_backend_selector::with_platform(|p| Ok(p.click_interval()))
-        else {
+        let Some(delay) = super::confirmation_delay() else {
             return false;
         };
         self.serial += 1;
@@ -120,7 +117,7 @@ impl Progress {
             question,
             revision: view.revision,
             issued: Instant::now(),
-            delay: interval.max(Duration::from_millis(500)),
+            delay,
             destination,
         });
         true

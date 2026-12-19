@@ -339,6 +339,10 @@ pub struct Observation {
     pub state_result: StateResult,
     pub pak_result: PakResult,
     pub recovery: Recovery,
+    /// Whether the observed recovery concerns a Controller Pak.
+    pub card_recovery: bool,
+    /// Private local paths, only during ConfirmingRecovery. Exclude from reports.
+    pub recovery_paths: Option<Arc<crate::RecoveryPaths>>,
     pub save_copy: Option<Result<u32, ()>>,
     pub copy_target: Option<Profile>,
     pub guest_ticks: u64,
@@ -713,6 +717,8 @@ struct Output {
     state_result: StateResult,
     pak_result: PakResult,
     recovery: Recovery,
+    card_recovery: bool,
+    recovery_paths: Option<Arc<crate::RecoveryPaths>>,
     save_copy: Option<Result<u32, ()>>,
     copy_target: Option<Profile>,
     timeline: u64,
@@ -1569,12 +1575,14 @@ impl Player {
             _ => return false,
         };
         if let Action::Open(request) = &action {
+            output.card_recovery = false;
             output.recovery = if request.recovery.is_some() {
                 Recovery::Selecting
             } else {
                 Recovery::None
             };
         } else if matches!(action, Action::RecoverCard { .. }) {
+            output.card_recovery = true;
             output.recovery = Recovery::Selecting;
         }
         let prepare_input = matches!(
@@ -1597,6 +1605,7 @@ impl Player {
             self.session += 1;
         }
         output.pending = pending;
+        output.recovery_paths = None;
         if matches!(pending, Pending::LoadingState | Pending::Restarting) {
             // The worker may retire this device before the next GUI poll.
             output.vulkan = None;
@@ -1849,6 +1858,8 @@ impl Player {
                     state_result: output.state_result,
                     pak_result: output.pak_result,
                     recovery: output.recovery,
+                    card_recovery: output.card_recovery,
+                    recovery_paths: output.recovery_paths.clone(),
                     save_copy: output.save_copy,
                     copy_target: output.copy_target,
                     guest_ticks: output.guest_ticks,
@@ -2730,8 +2741,9 @@ fn recovery_prompt(
     digest: [u8; 32],
     result: Result<(), crate::progress::RecoveryError>,
 ) -> Output {
+    let card_recovery = matches!(media, RecoveryMedia::Card { .. });
     let Err(crate::progress::RecoveryError::Confirm(replacement)) = result else {
-        return recovery_result(digest, result);
+        return recovery_result(digest, result, card_recovery);
     };
     let recovery = if replacement.missing_card() {
         Recovery::MissingCard
@@ -2740,6 +2752,7 @@ fn recovery_prompt(
     } else {
         Recovery::Selecting
     };
+    let paths = Arc::new(replacement.paths());
     *choice = Some(RecoveryChoice {
         media,
         digest,
@@ -2748,12 +2761,18 @@ fn recovery_prompt(
     Output {
         pending: Pending::ConfirmingRecovery,
         recovery,
+        card_recovery,
+        recovery_paths: Some(paths),
         save_digest: digest,
         ..Output::default()
     }
 }
 
-fn recovery_result(digest: [u8; 32], result: Result<(), crate::progress::RecoveryError>) -> Output {
+fn recovery_result(
+    digest: [u8; 32],
+    result: Result<(), crate::progress::RecoveryError>,
+    card_recovery: bool,
+) -> Output {
     use crate::progress::RecoveryError;
     let recovery = match result {
         Ok(()) => Recovery::Imported,
@@ -2766,6 +2785,7 @@ fn recovery_result(digest: [u8; 32], result: Result<(), crate::progress::Recover
     };
     Output {
         recovery,
+        card_recovery,
         save_digest: digest,
         ..Output::default()
     }
@@ -2845,8 +2865,9 @@ fn run(
             Action::ConfirmRecovery { .. } => {
                 let selected = recovery_choice.take().expect("a replacement is pending");
                 let digest = selected.digest;
+                let card_recovery = matches!(selected.media, RecoveryMedia::Card { .. });
                 let result = selected.commit(&exchange.cancel_open);
-                *exchange.output.lock().unwrap() = recovery_result(digest, result);
+                *exchange.output.lock().unwrap() = recovery_result(digest, result, card_recovery);
             }
             action @ (Action::Open(_) | Action::Select { .. } | Action::CancelChoice { .. }) => {
                 let mut member = None;

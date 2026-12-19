@@ -258,15 +258,28 @@ fn unreadable_defaults(profile: &std::path::Path) {
     ui.invoke_setup_action(SetupAction::Pause, 0, SetupChoice::Auto, ui.get_setup().key);
     assert!(ui.get_setup().pause_on_disconnect);
     check();
-    // The disabled button is below the last focusable row.
-    let row = button(&ui, "Console memory · Auto").absolute_position();
-    ui.window()
-        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-            position: slint::LogicalPosition::new(row.x + 8., row.y + 8.),
-            delta_x: 0.,
-            delta_y: -1000.,
-        });
-    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
+    // A disabled button is skipped by Tab. Scroll until the whole row
+    // is visible, independently of the launch options below it.
+    let list = ElementHandle::find_by_element_id(&ui, "SetupPanel::scroll")
+        .next()
+        .unwrap();
+    let start = list.absolute_position();
+    for _ in 0..30 {
+        if let Some(row) = ElementHandle::find_by_accessible_label(&ui, "Save as defaults").next() {
+            let top = row.absolute_position().y - start.y;
+            if top >= 0. && top + row.size().height <= list.size().height {
+                break;
+            }
+        }
+        ui.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(start.x + 12., start.y + 16.),
+                delta_x: 0.,
+                delta_y: -60.,
+            });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
+    }
+    within_scroll(&ui, "SetupPanel", "Save as defaults");
     inside(&ui, "Save as defaults");
     assert_eq!(
         button(&ui, "Save as defaults").accessible_enabled(),
@@ -337,13 +350,15 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     button(ui, "Game setup…").invoke_accessible_default_action();
     inside(ui, "Done");
     inside(ui, "Console memory · Auto");
-    // There is no native chooser on this backend. Both real controls
+    // There is no native chooser on this backend. All four controls
     // must report that failure and stay on Home without starting a game.
     let stale = ui.get_setup().key;
     settle();
     for (label, intent, hint) in [
         ("Open buffered…", Act::OpenBuffered, "homebrew"),
         ("Open paused…", Act::OpenPaused, "copy saves"),
+        ("Restore previous card…", Act::RestoreCard, "whole card"),
+        ("Import cartridge save…", Act::ImportSave, "immediately"),
     ] {
         tap(Key::Backtab);
         within_scroll(ui, "SetupPanel", label);
@@ -410,8 +425,9 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
         ui.invoke_setup_action(intent, 0, Choice::Auto, stale.clone());
         assert_eq!(ui.get_setup().key, after.key);
     }
-    tap(Key::Tab);
-    tap(Key::Tab);
+    for _ in 0..4 {
+        tap(Key::Tab);
+    }
     assert!(!profile.exists());
     // Default focus goes to Done. A delayed callback should fail on a
     // different page and on the same overview after a window-only edit.
@@ -930,6 +946,128 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     ui.set_progress(ProgressView::default());
 }
 
+fn recovery_actions() {
+    use crate::{RecoveryMedia as Media, RecoveryView};
+    use pinch64_player::{MenuCommand::*, Pending, Phase};
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_screen(Screen {
+        home: true,
+        waiting: true,
+        ..Default::default()
+    });
+    ui.set_game_name("Matching game".into());
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let target = events.clone();
+    ui.on_review_recovery(move |key, replace| target.borrow_mut().push((key, replace)));
+    ui.show().unwrap();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    let navigate =
+        |commands| app::menu::navigate(&ui, Phase::Home, Pending::ConfirmingRecovery, commands);
+    for (number, (media, identity, warning, action)) in [
+        (
+            Media::Cartridge,
+            "Matching game",
+            "incomplete",
+            "Replace cartridge save",
+        ),
+        (
+            Media::Foreign,
+            "Matching game",
+            "another emulator",
+            "Replace cartridge save",
+        ),
+        (Media::Card, "Card 2", "missing", "Restore whole card"),
+        (
+            Media::Card,
+            "Game card for Cartridge",
+            "every game",
+            "Restore whole card",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key: slint::SharedString = (number + 1).to_string().into();
+        let source = format!("{}copy", "a long source folder/".repeat(14));
+        let destination = format!("{}destination", "another long folder/".repeat(16));
+        ui.set_recovery(RecoveryView {
+            key: key.clone(),
+            media,
+            source: source.as_str().into(),
+            destination: destination.as_str().into(),
+            number: if number == 2 { 2 } else { 0 },
+            title: if number == 3 {
+                "Cartridge".into()
+            } else {
+                Default::default()
+            },
+            missing: number == 2,
+            incomplete: number == 0,
+            ..Default::default()
+        });
+        inside(&ui, "Cancel");
+        inside(&ui, action);
+        settle();
+        assert_eq!(button(&ui, action).accessible_enabled(), Some(false));
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, "Open game").count(),
+            0
+        );
+        for label in ["Cancel", action] {
+            let message = button(&ui, label).accessible_description().unwrap();
+            if number == 0 {
+                assert!(message.contains("Back up the short file separately"));
+                assert!(!message.contains("Open paused"));
+            }
+            for fragment in [identity, warning, source.as_str(), destination.as_str()] {
+                assert!(message.contains(fragment), "{fragment}");
+            }
+        }
+        navigate(vec![Activate, Next, Activate]);
+        assert_eq!(events.take(), [(key.clone(), false)]);
+        ui.set_recovery(RecoveryView {
+            armed: true,
+            ..ui.get_recovery()
+        });
+        settle();
+        let heading = ElementHandle::find_by_accessible_label(
+            &ui,
+            if media == Media::Card {
+                identity.to_owned()
+            } else {
+                format!("Game\n{identity}")
+            }
+            .as_str(),
+        )
+        .next()
+        .unwrap_or_else(|| panic!("missing recovery heading for {identity}"));
+        // A clipped item may disappear from the accessible traversal.
+        let offset = || heading.absolute_position().y;
+        let top = offset();
+        navigate(vec![ScrollDown]);
+        settle();
+        assert!(offset() < top);
+        navigate(vec![ScrollUp]);
+        settle();
+        assert!((offset() - top).abs() < 1.);
+        navigate(vec![Next, Activate]);
+        assert_eq!(events.take(), [(key.clone(), true)]);
+        navigate(vec![Previous, Activate]);
+        assert_eq!(events.take(), [(key.clone(), false)]);
+        navigate(vec![TogglePause]);
+        assert_eq!(events.take(), [(key, false)]);
+        ui.set_recovery(RecoveryView::default());
+        settle();
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, action).count(),
+            0
+        );
+    }
+    ui.hide().unwrap();
+}
+
 fn opening_transfers_focus_to_the_game() {
     use slint::platform::{Key, WindowEvent};
 
@@ -1007,6 +1145,7 @@ fn opening_transfers_focus_to_the_game() {
 fn desktop_controls_on_the_semantic_backend() {
     i_slint_backend_testing::init_no_event_loop();
     opening_transfers_focus_to_the_game();
+    recovery_actions();
     let ui = AppWindow::new().unwrap();
     let profile = std::env::temp_dir().join(format!("pinch64-ui-test-{}", std::process::id()));
     assert!(!profile.exists());
@@ -1369,6 +1508,23 @@ fn desktop_controls_on_the_semantic_backend() {
     });
     inside(&ui, "Open selected game");
     inside(&ui, "Cancel");
+    ui.set_recovery(crate::RecoveryView {
+        importing: true,
+        ..Default::default()
+    });
+    inside(&ui, "Import save");
+    inside(&ui, "Cancel");
+    assert!(
+        button(&ui, "Import save")
+            .accessible_description()
+            .unwrap()
+            .contains("creates a missing save immediately")
+    );
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&ui, "Open selected game").count(),
+        0
+    );
+    ui.set_recovery(crate::RecoveryView::default());
     ui.set_screen(Screen {
         home: true,
         failed: true,
