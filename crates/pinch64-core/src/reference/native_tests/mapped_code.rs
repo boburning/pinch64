@@ -109,6 +109,25 @@ const KSEG0_LOAD: Layout = Layout {
     },
 };
 
+/// The loop stores its pass count to a KSEG0 word through s2.
+const KSEG0_STORE: Layout = Layout {
+    entry: 0,
+    head: 0x20,
+    words: |_| {
+        let mut words = vec![0; 8];
+        words.extend([
+            0x2529_0001, // loop: addiu t1, t1, 1
+            0xae49_0000, // sw t1, 0(s2)
+            0x4019_6000, // mfc0 t9, Status
+            0x254a_0001, // addiu t2, t2, 1
+            0x000c_68c0, // sll t5, t4, 3
+            0x1000_fffa, // b loop
+            0,
+        ]);
+        words
+    },
+};
+
 fn entry_lo(frame: u32, cached: bool) -> u64 {
     // Cached noncoherent or uncached, dirty, valid, not global.
     let attribute = if cached { 3 } else { 2 };
@@ -328,8 +347,32 @@ fn a_mapped_block_reads_kseg0_data_through_the_cache_only_while_k0_is_cached() {
         let cop0 = machine.cop0.as_mut().unwrap();
         cop0.config = cop0.config & !7 | 2;
     }
-    let (passes, added, _) = engines.run(50_000);
+    let (passes, added, native) = engines.run(50_000);
     assert_eq!(added, 5 * passes);
+    // Block prefixes before the refused load still run natively.
+    assert!(native > 0);
+}
+
+/// The same for a store: after K0 becomes uncached, it must reach RAM and
+/// take the uncached timing, not update the resident line.
+#[test]
+fn a_mapped_block_stores_kseg0_data_through_the_cache_only_while_k0_is_cached() {
+    let mut engines = Engines::new(&KSEG0_STORE);
+    for machine in engines.machines() {
+        machine.cpu.gpr[18] = 0xffff_ffff_8000_2000;
+    }
+    let (_, _, native) = engines.run(200_000);
+    assert!(native > 50_000, "{native}");
+    for machine in engines.machines() {
+        let cop0 = machine.cop0.as_mut().unwrap();
+        cop0.config = cop0.config & !7 | 2;
+    }
+    let (passes, _, native) = engines.run(50_000);
+    assert!(native > 0);
+    // The engines already agree on time and every byte of RAM.
+    let stored = engines.native.observe_word(crate::PhysicalAddress(0x2000));
+    assert_eq!(stored, Some(engines.native.cpu.gpr[9] as u32));
+    assert!(passes > 0);
 }
 
 fn follow_remaps(layout: &Layout) {
