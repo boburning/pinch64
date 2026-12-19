@@ -1994,6 +1994,30 @@ against the main span instead of the longest exit, or the full-run ticks
 against the main span's exit, fails this test and no other. Shifting each
 alternate's exit positions by one span fails it and several authored tests.
 
+`generated_functions_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases whose head calls a small generated function and returns
+through s4. The function is a tree of pieces nested at most two deep:
+- straight integer, memory and product words;
+- diamonds on `andi s3, counter, mask` with `beq`, `bne`, `beql` or `bnel`
+  whose sides merge after `b join`;
+- counted loops of one to four passes closed by `bne` or `bnel`.
+
+A function ends with `jr ra`. Diamonds test s2, which counts calls, or the
+innermost loop counter. Bodies draw no COP1 words, because blocks that rejoin
+planned words hold none. Warmup scales with the longest pass through the
+function, loops included, so call heads also reach the block threshold. Cuts
+are shorter than 240 instructions, as for split blocks. Three quarters of the
+cases must compile a block, run generated code after warmup and enter blocks
+with rejoining spans. Two thirds must have a run that retired more than its
+static count, through a rejoined loop pass or a merge from a diamond's
+longer side. Annulled likely slots only subtract. The test-only
+`REJOIN_ENTRIES` and `COUNTED_REJOINS` in `native.rs` count both. Rejoining a
+word whose interlock producer differs from the main route's, which drops the
+producer check in `rejoin_at`, fails this test and no other. A guard boundary
+shifted past 64 bits, for a guard near the end of a 64-word main path, fails
+it and other tests. Ignoring rejoined routes when a fill's clocks are owed is
+not caught by any test.
+
 `a_mapped_block_follows_a_tlb_remap_and_an_asid_change` runs one mapped loop
 that crosses from an even page into an odd page, under native, reference and
 stepped execution, and compares every request. After the loop's block runs,

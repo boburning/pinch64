@@ -80,6 +80,11 @@ thread_local! {
     pub(super) static LINE_ITERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // Block entries that ended in an alternate span.
     pub(super) static ALTERNATE_EXITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Entries of blocks with spans that rejoin planned words, and of
+    // those whose run retired more than its static count: a rejoined
+    // loop pass or a merge from a longer side. Annulled slots subtract.
+    pub(super) static REJOIN_ENTRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static COUNTED_REJOINS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Copy, Debug, Default)]
