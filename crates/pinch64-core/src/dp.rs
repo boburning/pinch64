@@ -1143,6 +1143,12 @@ impl Dpc {
         blocks
     }
 
+    /// Whether a guest `access` to `range` would make deferred output
+    /// pending, as [`Self::publish_before`] does, without changing anything.
+    pub(crate) fn output_blocks(&self, range: &std::ops::Range<usize>, access: Access) -> bool {
+        self.stage == OutputStage::Deferred && self.footprint.blocks(range, access)
+    }
+
     /// Make deferred output pending, before an access whose RDRAM effect is
     /// not bounded here or a refused access that asked for it. Returns whether
     /// it did.

@@ -3152,7 +3152,9 @@ each access, including cacheability and store permission.
 
 A KSEG0 data miss can retire in the same run when each installed RDRAM
 byte maps to its own physical address at stable current, the requested
-line and any dirty victim lie in that RAM, and no RDP output is deferred.
+line and any dirty victim lie in that RAM, and deferred RDP output, if
+any, could neither write the line nor read or write the victim's line. The
+stepping fill would stop for the host to publish exactly in that case.
 Use the ordinary fill at the issue tick, including dirty writeback,
 hidden bits, row history and the resulting wait. An SW that writes back
 over its successor still fetches the old instruction first. Leave mapped
