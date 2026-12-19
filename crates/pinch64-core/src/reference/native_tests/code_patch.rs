@@ -2,8 +2,8 @@
 
 //! A host code patch in RDRAM, such as a cheat store that no D-cache
 //! line holds, reaches running code only when the program next fills
-//! the instruction-cache line. Native and resident code run from the
-//! I-cache, so they keep the old word until then and must switch to the
+//! the instruction-cache line. Native code and the reference engine run
+//! from the I-cache, so they keep the old word until then and must switch to the
 //! new one with stepping after.
 
 use super::{LOOP_PC, Machine, NativeCpu, RunRequest, boot_payload_at, budget, copy};
@@ -117,6 +117,9 @@ fn patch_and_refill(third: u32) -> (NativeCpuStats, NativeCpuStats) {
         machine
             .store_for_host(patch, &ADD_TWO.to_be_bytes(), true)
             .unwrap();
+        // No D-cache line holds code, so RDRAM takes the patch.
+        let at = patch.0 as usize;
+        assert_eq!(machine.ram[at..at + 4], ADD_TWO.to_be_bytes());
     }
     // The line stays resident, so every engine keeps the old word.
     let (passes, added, native) = engines.run(40_000);

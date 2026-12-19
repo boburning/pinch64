@@ -3800,8 +3800,8 @@ never produced a picture. A cached store writes the D-cache line that holds
 the address, so a program that keeps a value in a dirty line sees it. Unlike
 a CPU store, a cached store with no holding line writes RDRAM instead of
 allocating a line; the program's later loads see the same value. An uncached
-store writes RDRAM. No store takes guest time or invalidates the I-cache, as
-with the device's own CPU stores. A code patch in RDRAM reaches the program when
+store writes RDRAM. Like the device's CPU stores, no store invalidates the
+I-cache. Unlike them, no store takes guest time. A code patch in RDRAM reaches the program when
 it next fills that I-cache line, and code still in the cache runs unchanged until
 then, so a patch to code that never leaves the cache may never take effect. A
 patch held in a D-cache line waits for that line's writeback. A cached store
