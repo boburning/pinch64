@@ -463,3 +463,57 @@ fn cached_call_poll_cannot_cover_a_temporary_interrupt_enable() {
     assert_eq!(m.state_digest(), control.state_digest());
     assert_eq!(m.idle_ticks_skipped(), 0);
 }
+
+// loop: lui v0, base; lw v0, 0x2000(v0); beqz v0, loop; nop
+fn short_poll(base: u32) -> Machine {
+    let program = [0x3c02_0000 | base, 0x8c42_2000, 0x1040_fffd, 0];
+    let code: Vec<_> = program.into_iter().flat_map(u32::to_be_bytes).collect();
+    let mut machine = Machine::load_kernel_test_program(CODE, LOOP_PC, &code).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
+    machine.cpu_stall = Some(Default::default());
+    // Fill both caches, then end at the loop head.
+    let warm = machine.run_integer_ir(budget(8)).run;
+    assert_eq!(warm.retired, 8);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    machine
+}
+
+#[test]
+fn a_short_cached_ram_poll_batches_like_stepping() {
+    let machine = short_poll(0x8000);
+    let start = machine.cpu.time.ticks();
+    let mut armed = copy(&machine);
+    let cop0 = armed.cop0.as_mut().unwrap();
+    cop0.status = 0x8001; // IE and IM7.
+    cop0.compare = (start / 2 + 2000) as u32;
+    for (machine, cuts) in [
+        (&machine, [(3, None), (1000, Some(401)), (5000, None)]),
+        (&armed, [(2, None), (999, Some(800)), (5000, None)]),
+    ] {
+        let mut candidate = copy(machine);
+        let mut reference = copy(machine);
+        for (instructions, event) in cuts {
+            let request = RunRequest {
+                event_at: event
+                    .map(|ticks| GuestTime::from_ticks(reference.cpu.time.ticks() + ticks)),
+                ..budget(instructions)
+            };
+            let expected = reference.run_integer_ir(request).run;
+            assert_eq!(candidate.run(request), expected);
+            assert_eq!(candidate.state_digest(), reference.state_digest());
+        }
+        assert!(candidate.idle_ticks_skipped() > 1000);
+        assert!(candidate.stall_ticks_skipped() > 200);
+    }
+}
+
+#[test]
+fn a_short_uncached_ram_poll_is_stepped() {
+    // The KSEG1 load sees DMA writes, so every lap must run.
+    let mut candidate = short_poll(0xa000);
+    let mut reference = copy(&candidate);
+    let expected = reference.run_integer_ir(budget(2000)).run;
+    assert_eq!(candidate.run(budget(2000)), expected);
+    assert_eq!(candidate.state_digest(), reference.state_digest());
+    assert_eq!(candidate.idle_ticks_skipped(), 0);
+}

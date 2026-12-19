@@ -233,7 +233,8 @@ impl Machine {
             return None;
         }
         let head = self.cached_kernel_instruction(start)?;
-        if !matches!(head >> 26, 0x23 | 0x03) {
+        // A load, a call, or LUI forming the load's address.
+        if !matches!(head >> 26, 0x23 | 0x03 | 0x0f) {
             // Only look through an immediate argument on evidence of
             // a JAL in the loop. The link is a hint, never a proof.
             let link = self.cpu.gpr[31];
@@ -422,10 +423,10 @@ impl Machine {
             }
             // A store before a call owes no interlock. Require a clean
             // boundary if the final instruction produces any other result.
-            // A register wait can pay for checking even a short loop.
+            // Earlier idle forms take the loops they cover. A short loop
+            // left here, such as a cached flag reload, has the same proof.
             // Do not extend other idle projections to an active RSP.
             if needs_status
-                || !leading && retired <= 24
                 || sample.is_some()
                 || producer.is_some_and(|p| p.internal_wait(head) != 0)
                 || cop0.status != initial.status
