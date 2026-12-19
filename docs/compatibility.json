@@ -1768,6 +1768,25 @@
             "https://github.com/boburning/pinch64/issues/370#issuecomment-7848992355",
             "https://github.com/boburning/pinch64/releases/tag/v0.1.0-preview.4"
           ]
+        },
+        {
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "id": "oot-us-v10-seed-save",
+          "setup": "Cold boot from a copy of the pinned RetroPie USA v1.0 SRAM after the documented word reversal. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Load the saved file, save it from the pause map, then cold boot from the written SRAM and load the file again.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The file entered Kokiri Forest with 20 hearts. Save then Yes reported “Game saved.” and changed 8 SRAM bytes. A second cold boot from those exact bytes loaded the same file and position, and the save stayed unchanged.",
+          "limits": "One save and one cold return from an advanced file. Earlier progress, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7861902556"
+          ]
         }
       ],
       "game": "zelda-ocarina-of-time",
@@ -2831,6 +2850,25 @@
             "https://github.com/boburning/pinch64/issues/1264#issuecomment-7778407236"
           ],
           "compared_with": "sm64-us-first-star-windows-player"
+        },
+        {
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "id": "sm64-us-120-star-seed",
+          "setup": "Cold boot from a copy of the pinned RetroPie 120-star EEPROM, used unchanged. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Press Start at the title, check file select, then start file A.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "File select showed file A with 120 stars and the other files new. Starting file A opened the castle grounds with the star counter at 120. The EEPROM bytes were unchanged.",
+          "limits": "This route reads the save and writes nothing, so it shows save recognition, not new progress. Moving Mario, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7861902556"
+          ]
         }
       ],
       "game": "super-mario-64",
@@ -7573,6 +7611,25 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7779269345",
             "https://github.com/boburning/pinch64/issues/1264#issuecomment-7776006917"
+          ]
+        },
+        {
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "id": "mk64-us-completed-seed",
+          "setup": "Cold boot from a copy of the pinned N64GameSaves completed EEPROM, used unchanged. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Press Start through the title to the 1P Mario GP class choice.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Game Select offered 50cc, 100cc, 150cc and the Extra class, which the game unlocks after the 150cc cups. A repeat run matched the final state digest. The EEPROM bytes were unchanged.",
+          "limits": "This route reads the save and writes nothing. Racing, ghosts, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7861902556"
           ]
         }
       ],
