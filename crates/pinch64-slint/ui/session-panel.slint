@@ -25,10 +25,13 @@ component Explanation inherits Text {
 export component SessionPanel inherits Rectangle {
     in property <Screen> screen;
     in property <string> reconnect-hint;
+    in property <string> hardware-hint;
     in property <ProgressView> progress;
     in property <bool> return-to-report;
     in property <bool> return-to-gamepads;
     in property <bool> return-to-keyboard;
+    in property <bool> return-to-setup;
+    private property <bool> returning: root.return-to-setup || root.return-to-gamepads || root.return-to-keyboard || root.return-to-report;
     callback diagnostics();
     callback request(Intent);
     callback confirm(string);
@@ -96,6 +99,10 @@ export component SessionPanel inherits Rectangle {
                         : @tr("The game stopped while saving. Ending now will lose the unfinished write. Previously completed saves will be kept.");
                     color: Theme.error;
                 }
+                if !root.asking && !root.progress.showing && root.hardware-hint != "" : Explanation {
+                    text: root.hardware-hint;
+                    color: Theme.error;
+                }
                 if !root.asking && !root.progress.showing && root.screen.pad-missing : Explanation {
                     text: root.screen.paused ? @tr("{} You can also open Gamepads.", root.reconnect-hint)
                         : root.reconnect-hint;
@@ -128,7 +135,7 @@ export component SessionPanel inherits Rectangle {
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     text: @tr("Resume");
                     enabled: root.idle && root.screen.can-resume;
-                    preferred: root.progress.focus == Intent.resume && !root.return-to-keyboard;
+                    preferred: !root.returning && root.progress.focus == Intent.resume;
                     primary: true;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.resume); }
@@ -136,30 +143,37 @@ export component SessionPanel inherits Rectangle {
                 if !root.asking && !root.progress.showing && root.screen.can-retry : MenuButton {
                     text: @tr("Retry");
                     enabled: root.idle;
-                    preferred: root.progress.focus == Intent.retry;
+                    preferred: !root.returning && root.progress.focus == Intent.retry;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.retry); }
                 }
                 if !root.asking && !root.progress.showing : MenuButton {
                     text: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
                     enabled: root.idle;
-                    preferred: root.progress.focus == Intent.fullscreen;
+                    preferred: !root.returning && root.progress.focus == Intent.fullscreen;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.fullscreen); }
                 }
                 if !root.asking && !root.progress.showing : MenuButton {
                     text: root.progress.programming ? @tr("End session…") : @tr("End game");
                     enabled: root.idle;
-                    preferred: root.progress.focus == Intent.end-game;
+                    preferred: !root.returning && root.progress.focus == Intent.end-game;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.end-game); }
                 }
                 if !root.asking && !root.progress.showing : MenuButton {
                     text: @tr("Game progress…");
                     enabled: root.idle;
-                    preferred: root.progress.focus == Intent.progress;
+                    preferred: !root.returning && root.progress.focus == Intent.progress;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.progress); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    text: @tr("Game setup…");
+                    enabled: root.idle;
+                    preferred: root.return-to-setup;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    clicked => { root.request(Intent.setup); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     text: @tr("Keyboard…");

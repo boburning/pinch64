@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button, Palette } from "std-widgets.slint";
+import { Button, Palette, ScrollView } from "std-widgets.slint";
 import { ArchivePicker } from "archive-picker.slint";
 import { Theme } from "theme.slint";
 import { Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
+import { SetupAction, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
+export { SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
 import { SessionPanel } from "session-panel.slint";
 import { KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
 export { KeyboardAction, KeyboardStatus, KeyboardView }
@@ -13,6 +15,38 @@ import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.
 export { ReportAction, ReportStep, ReportView }
 export { Intent, PointStatus, ProgressView, Question, Screen, Theme }
 
+// Keep service decisions typed. Only the interface supplies the translated text.
+export global PlayerMessages {
+    out property <string> read-game: @tr("Couldn’t read this game. Check the file and try again.");
+    out property <string> boot: @tr("Couldn’t start this cartridge. Try a supported N64 cartridge image or ZIP.");
+    out property <string> renderer: @tr("The game renderer could not start. Check Vulkan support and your graphics driver.");
+    out property <string> game-stopped: @tr("The game stopped unexpectedly.");
+    out property <string> read-save: @tr("Couldn’t read this game’s save or open its folder. Check the profile folder before trying again.");
+    out property <string> write-save: @tr("Couldn’t save progress. Check the profile folder and try again.");
+    out property <string> game-in-use: @tr("This game is open in another window. End that session before opening it here.");
+    out property <string> worker: @tr("The session stopped unexpectedly. Progress may be incomplete. Close Pinch64 and check your saves before starting again.");
+    out property <string> read-controller-pak: @tr("Couldn’t read the Controller Pak. Check the profile folder or choose No accessory in Game setup.");
+    out property <string> controller-pak-in-use: @tr("Another window is using this Controller Pak. End that session or choose No accessory in Game setup.");
+    out property <string> read-archive: @tr("Couldn’t open this ZIP. Check the archive and try again.");
+    out property <string> unsupported-archive: @tr("Choose a ZIP using Store or Deflate without a password.");
+    out property <string> archive-limit: @tr("The file exceeds the loading limits. Try the original cartridge image or a smaller ZIP.");
+    out property <string> archive-no-game: @tr("This ZIP contains no supported N64 cartridge image.");
+    out property <string> archive-changed: @tr("The ZIP or its selection changed. Choose the ZIP again.");
+    out property <string> optional-expansion-renderer: @tr("Graphics couldn’t start. Try Standard (4 MB) in Game setup or check your Vulkan graphics driver.");
+    out property <string> unmatched-save: @tr("A save already exists, but no cartridge save hardware was detected. Keep the file and try the version that saved it.");
+    out property <string> save-size: @tr("The cartridge save has the wrong size. Keep the original file and check your backup before trying again.");
+    out property <string> missing-card: @tr("The saved card is missing. Restore the original card or choose No accessory in Game setup.");
+    out property <string> card-conflict: @tr("Two controllers request the same card. Choose No accessory on one port in Game setup, then edit this game’s settings while paused.");
+    out property <string> unreadable-card-binding: @tr("Couldn’t read this game’s controller settings. In Game setup, choose No accessory or select Controller Pak again to use the card matching that port.");
+    out property <string> buffered-eeprom-unavailable: @tr("Buffered EEPROM requires a game declaring 4 or 16 Kbit EEPROM. Open the game normally to use standard saves.");
+    out property <string> game-card-unavailable: @tr("The game’s Controller Pak is unavailable.");
+    out property <string> missing-save-with-history: @tr("The cartridge save is missing. Keep its backups in the saves folder and restore the original before reopening.");
+    out property <string> missing-card-with-history: @tr("A card is missing. Preserve its backups in the paks folder. To play without the card, choose No accessory in Game setup.");
+    out property <string> save-conflict: @tr("Progress changed outside Pinch64. Your game is still open.");
+    out property <string> card-risk: @tr("Check the Controller Pak before resuming.");
+    out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
+}
+
 export component AppWindow inherits Window {
     in property <Screen> screen;
     in property <ProgressView> progress;
@@ -20,12 +54,21 @@ export component AppWindow inherits Window {
     in property <ReportView> report;
     private property <bool> reporting: report.step != ReportStep.closed;
     callback report-action(ReportAction, string);
+    in property <SetupView> setup;
+    private property <bool> configuring: root.setup.page != SetupPage.closed;
+    callback setup-action(SetupAction, int, SetupChoice, string);
     in property <KeyboardView> keyboard;
     callback keyboard-action(KeyboardAction, int, string);
     in property <GamepadView> gamepads;
     private property <string> reconnect-hint: root.screen.primary-missing
         ? @tr("To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad.")
         : @tr("Gamepad disconnected.");
+    private property <string> memory-hint: root.screen.memory-conflict
+        ? @tr("Expansion Pak required. End the game and choose Auto in Game setup.") : "";
+    private property <string> pak-hint: root.screen.missing-pak > 0
+        ? @tr("Saving needs a Controller Pak on controller {}. Check Game setup.", root.screen.missing-pak) : "";
+    private property <string> hardware-hint: root.memory-hint == "" ? root.pak-hint
+        : root.pak-hint == "" ? root.memory-hint : @tr("{} {}", root.memory-hint, root.pak-hint);
     callback gamepad-command(GamepadCommand);
     in property <string> game-name;
     in property <string> settings-warning;
@@ -76,6 +119,13 @@ export component AppWindow inherits Window {
         focus-on-click: false;
         key-pressed(event) => {
             if (root.screen.modal || event.repeat) {
+                return reject;
+            }
+            if (root.configuring) {
+                if (event.text == Key.Escape) {
+                    root.setup-action(SetupAction.back, 0, SetupChoice.auto, root.setup.key);
+                    return accept;
+                }
                 return reject;
             }
             if (root.keyboard.showing) {
@@ -186,7 +236,7 @@ export component AppWindow inherits Window {
                     color: #f7ecdf;
                     horizontal-alignment: center;
                 }
-                if root.screen.playing && (root.screen.save-blocked || root.screen.no-audio || root.screen.pad-missing) : Rectangle {
+                if root.screen.playing && (root.screen.save-blocked || root.screen.no-audio || root.screen.pad-missing || root.hardware-hint != "") : Rectangle {
                     height: notices.preferred-height + 16px;
                     y: stage.height - self.height;
                     background: #18151ce6;
@@ -199,6 +249,14 @@ export component AppWindow inherits Window {
                             text: root.screen.conflict ? @tr("Progress changed outside Pinch64. Pause for recovery steps.")
                                 : root.screen.save-blocked ? @tr("Saving needs attention. Pause for recovery steps.")
                                 : @tr("Audio unavailable");
+                            wrap: word-wrap;
+                            color: #f7ecdf;
+                            horizontal-alignment: center;
+                            accessible-role: text;
+                            accessible-label: self.text;
+                        }
+                        if root.hardware-hint != "" : Text {
+                            text: root.hardware-hint;
                             wrap: word-wrap;
                             color: #f7ecdf;
                             horizontal-alignment: center;
@@ -223,6 +281,12 @@ export component AppWindow inherits Window {
                     choose(token, row) => { root.choose(token, row); }
                     cancel => { root.request(Intent.cancel-open); }
                 }
+                if root.configuring : SetupPanel {
+                    width: min(stage.width - 32px, 540px);
+                    height: min(stage.height - 24px, 620px);
+                    setup: root.setup;
+                    action(kind, index, value, key) => { root.setup-action(kind, index, value, key); }
+                }
                 if root.keyboard.showing : KeyboardPanel {
                     width: min(stage.width - 32px, 500px);
                     height: min(stage.height - 24px, 580px);
@@ -242,7 +306,7 @@ export component AppWindow inherits Window {
                     modal: root.screen.modal;
                     request(action, preview) => { root.report-action(action, preview); }
                 }
-                if !root.keyboard.showing && !root.gamepads.showing && !root.reporting && (root.screen.paused || root.screen.interrupted) : Rectangle {
+                if !root.configuring && !root.keyboard.showing && !root.gamepads.showing && !root.reporting && (root.screen.paused || root.screen.interrupted) : Rectangle {
                     background: #100d159e;
                     SessionPanel {
                         width: min(stage.width - 32px, 500px);
@@ -252,13 +316,15 @@ export component AppWindow inherits Window {
                         return-to-report: root.report.return-focus;
                         return-to-gamepads: root.gamepads.return-focus;
                         return-to-keyboard: root.keyboard.return-focus;
+                        return-to-setup: root.setup.return-focus;
                         reconnect-hint: root.reconnect-hint;
+                        hardware-hint: root.hardware-hint;
                         diagnostics => { root.report-action(ReportAction.show, ""); }
                         request(intent) => { root.request(intent); }
                         confirm(token) => { root.confirm(token); }
                     }
                 }
-                if root.screen.home && !root.screen.choosing && !root.reporting && !root.gamepads.showing : Rectangle {
+                if root.screen.home && !root.screen.choosing && !root.configuring && !root.reporting && !root.gamepads.showing : Rectangle {
                     background: transparent;
                     panel := Rectangle {
                         x: (parent.width - self.width) / 2;
@@ -269,8 +335,11 @@ export component AppWindow inherits Window {
                         border-width: 1px;
                         border-color: Theme.divider;
                         background: Theme.surface;
-                        VerticalLayout {
+                        home := ScrollView {
+                            horizontal-scrollbar-policy: always-off;
+                            content-height: content.preferred-height;
                             content := VerticalLayout {
+                                width: home.visible-width;
                                 padding: root.height < 500px ? 14px : 24px;
                                 spacing: root.height < 500px ? 8px : 14px;
                                 Text {
@@ -304,9 +373,15 @@ export component AppWindow inherits Window {
                                     // retires this button. Its enabled handler must only take
                                     // focus when the player actually returns to Home.
                                     enabled: root.screen.home && !root.screen.failed && !root.busy;
-                                    init => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus) { self.focus(); } }
-                                    changed enabled => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus) { self.focus(); } }
+                                    init => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus && !root.setup.return-focus) { self.focus(); } }
+                                    changed enabled => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus && !root.setup.return-focus) { self.focus(); } }
                                     clicked => { root.request(Intent.open-game); }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : Button {
+                                    text: @tr("Game setup…");
+                                    enabled: !root.busy;
+                                    init => { if (root.setup.return-focus) { self.focus(); } }
+                                    clicked => { root.request(Intent.setup); }
                                 }
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed : Button {
                                     text: @tr("Gamepads…");

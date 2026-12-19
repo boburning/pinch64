@@ -242,6 +242,16 @@ pub enum FrameUpdate {
     Replace(Frame),
 }
 
+/// A resolved preference for the next launch. No accessory file has
+/// been opened or locked by this observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortPlan {
+    pub presence: Presence,
+    pub pak: PakChoice,
+    /// One-based shared card number. A dedicated game card has no number.
+    pub card: Option<u8>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameSettings {
     pub presence: [Option<Presence>; gamepad::PORTS],
@@ -304,6 +314,10 @@ pub struct Observation {
     pub save_board: Option<SaveBoard>,
     pub presence: [Presence; gamepad::PORTS],
     pub game_settings: Option<GameSettings>,
+    /// Available while paused with readable game settings, until a failed
+    /// edit makes the next launch uncertain. A card conflict can still
+    /// prevent these choices from being used together.
+    pub next_ports: Option<[PortPlan; gamepad::PORTS]>,
     pub missing_save_card: Option<u32>,
     pub game_card_available: bool,
     pub card_risk: CardRisk,
@@ -468,6 +482,15 @@ struct LaunchPorts {
 }
 
 impl LaunchPorts {
+    fn plans(&self) -> [PortPlan; gamepad::PORTS] {
+        std::array::from_fn(|port| PortPlan {
+            presence: self.presence[port],
+            pak: self.paks[port],
+            card: (self.paks[port] == PakChoice::Controller)
+                .then(|| (self.assigned[port].unwrap_or(port) + 1) as u8),
+        })
+    }
+
     fn resolve(
         home_presence: [Presence; gamepad::PORTS],
         session_ports: u32,
@@ -678,6 +701,7 @@ struct Output {
     save_board: Option<SaveBoard>,
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
+    game_ports_uncertain: bool,
     game_card_available: bool,
     card_risk: CardRisk,
     cards: [u8; gamepad::PORTS],
@@ -1146,16 +1170,14 @@ impl Player {
         true
     }
 
-    pub fn save_setup(&mut self, path: &std::path::Path) -> crate::EditResult {
-        use crate::EditResult;
-
+    pub fn save_setup(&mut self, path: &std::path::Path) -> bool {
         let Some(previous) = self.saved_setup else {
-            return EditResult::Failed;
+            return false;
         };
         {
             let output = self.exchange.observation();
             if output.phase != Phase::Home || output.pending != Pending::None {
-                return EditResult::Invalid;
+                return false;
             }
         }
         let setup = Setup {
@@ -1164,9 +1186,13 @@ impl Player {
             presence: self.presence.map(|v| v as u8),
             paks: self.requested_paks.map(PakPreference::code),
         };
-        EditResult::publish(setup.save(path, &previous), || {
-            self.saved_setup = Some(setup)
-        })
+        self.queue_settings(
+            path,
+            Change::Defaults {
+                old: previous,
+                next: setup,
+            },
+        )
     }
 
     pub(crate) fn sticks(&self) -> StickSettings {
@@ -1274,46 +1300,53 @@ impl Player {
         profile: &std::path::Path,
         port: usize,
         choice: GameChoice,
-    ) -> crate::EditResult {
-        use crate::EditResult;
+    ) -> bool {
         let (digest, current) = {
             let output = self.exchange.observation();
             if output.phase != Phase::Paused
                 || output.pending != Pending::None
                 || port >= gamepad::PORTS
             {
-                return EditResult::Invalid;
+                return false;
             }
             let Some(current) = output.game_ports else {
-                return EditResult::Failed;
+                return false;
             };
             if let GameChoice::MountedCard(card) = choice
                 && (card >= gamepad::PORTS
                     || card == port
                     || usize::from(output.cards[port]) != card + 1)
             {
-                return EditResult::Invalid;
+                return false;
             }
             (output.save_digest, current)
         };
         let mut next = current;
         match choice {
             GameChoice::Pak(Some(PakPreference::Manual(PakChoice::GameCard))) => {
-                return EditResult::Invalid;
+                return false;
             }
             GameChoice::Connection(mode) => next.presence[port] = mode,
             GameChoice::Pak(pak) => next.paks[port] = pak.map(PakPreference::code),
             GameChoice::MountedCard(card) => {
-                if !Progress::card_exists(profile, card) {
-                    return EditResult::Failed;
-                }
                 next.paks[port] = GamePorts::card_code(card);
             }
         }
         // The worker is paused. Preserve active topology and temporary state.
-        EditResult::publish(next.save(profile, digest, current), || {
-            self.exchange.observation().game_ports = Some(next);
-        })
+        let mounted = if let GameChoice::MountedCard(card) = choice {
+            Some(card)
+        } else {
+            None
+        };
+        self.queue_settings(
+            profile,
+            Change::Game {
+                old: current,
+                next,
+                digest,
+                mounted,
+            },
+        )
     }
 
     pub fn set_pak(&mut self, port: usize, requested: PakPreference) {
@@ -1473,7 +1506,9 @@ impl Player {
                 self.exchange.cancel_open.store(true, Ordering::Relaxed);
                 Pending::Opening
             }
-            (Action::SaveSettings(_), Phase::Paused, Pending::None) => Pending::SavingSettings,
+            (Action::SaveSettings(_), Phase::Paused | Phase::Home, Pending::None) => {
+                Pending::SavingSettings
+            }
             (Action::Pause, Phase::Playing, Pending::None) => Pending::Pausing,
             (Action::Resume, Phase::Paused, Pending::None) => Pending::Resuming,
             (Action::ResumeForPaks, Phase::Paused, Pending::None)
@@ -1689,8 +1724,15 @@ impl Player {
             let edit_result = output.settings.take().map(|(result, change)| {
                 debug_assert_eq!(output.pending, Pending::SavingSettings);
                 output.pending = Pending::None;
+                if matches!(change, Change::Game { .. }) {
+                    // Keep the old settings for the next checked write.
+                    // They may no longer describe the file on disk.
+                    output.game_ports_uncertain = !result.replaced();
+                }
                 if result.replaced() {
                     match change {
+                        Change::Defaults { next, .. } => self.saved_setup = Some(next),
+                        Change::Game { next, .. } => output.game_ports = Some(next),
                         Change::Keys { next, .. } => self.key_bindings = next,
                         Change::Buttons { next, .. } => self.pad_bindings = next,
                         Change::Range { next, .. } => {
@@ -1710,7 +1752,9 @@ impl Player {
             };
             let recommendations = pinch64_host::AutoPak::for_cartridge(output.save_digest);
             let automatic = recommendations.map(PakChoice::automatic);
-            let next_card_conflict = if output.phase == Phase::Paused && output.game_ports.is_some()
+            let (next_ports, next_card_conflict) = if output.phase == Phase::Paused
+                && output.game_ports.is_some()
+                && !output.game_ports_uncertain
             {
                 let next = LaunchPorts::resolve(
                     self.presence,
@@ -1720,9 +1764,12 @@ impl Player {
                     output.game_ports,
                     automatic,
                 );
-                Progress::card_conflict(next.paks, next.assigned)
+                (
+                    Some(next.plans()),
+                    Progress::card_conflict(next.paks, next.assigned),
+                )
             } else {
-                None
+                (None, None)
             };
             let (guest, work) = output.work_budget.last_window().unwrap_or_default();
             let frame = if std::mem::take(&mut output.frame_changed) {
@@ -1778,6 +1825,7 @@ impl Player {
                     save_board: output.save_board,
                     presence,
                     game_settings: output.game_ports.map(Into::into),
+                    next_ports,
                     next_card_conflict,
                     game_card_available: output.game_card_available,
                     card_risk: output.card_risk,
@@ -2906,6 +2954,7 @@ fn run(
                         output.native_rsp = Some(session.session.native_rsp());
                         output.active_presence = session.presence;
                         output.game_ports = game_ports;
+                        output.game_ports_uncertain = false;
                         output.expansion_active = session.session.hardware().expansion_pak;
                         output.buffered_eeprom =
                             session.session.hardware().eeprom_mode == EepromMode::Buffered;
@@ -3366,6 +3415,83 @@ mod tests {
         session.change_pak(0, PakChange::Remove).unwrap();
         output.inspect_progress(&session, None);
         assert_eq!(output.card_risk, CardRisk::None);
+    }
+
+    #[test]
+    fn planned_ports_respect_separate_masks_and_identify_shared_cards() {
+        use PakChoice::{Controller, GameCard, NoPak, Rumble};
+        use PakPreference::{Auto, Manual};
+        use Presence::{Auto as Detect, Connected, Empty};
+
+        let title = GamePorts {
+            presence: [Some(Empty), Some(Connected), Some(Connected), None],
+            paks: [
+                Some(GamePorts::AUTO_PAK),
+                GamePorts::card_code(3),
+                Some(2),
+                None,
+            ],
+        };
+        let plan = LaunchPorts::resolve(
+            [Connected, Detect, Empty, Detect],
+            0b0101,
+            [Manual(NoPak), Auto, Auto, Manual(Controller)],
+            0,
+            Some(title),
+            [GameCard, NoPak, Rumble, NoPak],
+        )
+        .plans();
+        assert_eq!(
+            plan,
+            [
+                PortPlan {
+                    presence: Connected,
+                    pak: GameCard,
+                    card: None
+                },
+                PortPlan {
+                    presence: Connected,
+                    pak: Controller,
+                    card: Some(4)
+                },
+                PortPlan {
+                    presence: Empty,
+                    pak: NoPak,
+                    card: None
+                },
+                PortPlan {
+                    presence: Detect,
+                    pak: Controller,
+                    card: Some(4)
+                },
+            ]
+        );
+        // A Pak override alone changes the card without changing presence.
+        let next = LaunchPorts::resolve(
+            [Detect; 4],
+            0,
+            [Manual(Controller); 4],
+            0b0010,
+            Some(title),
+            [NoPak; 4],
+        )
+        .plans();
+        assert_eq!(
+            next[1],
+            PortPlan {
+                presence: Connected,
+                pak: Controller,
+                card: Some(2)
+            }
+        );
+        assert_eq!(
+            next[0],
+            PortPlan {
+                presence: Empty,
+                pak: NoPak,
+                card: None
+            }
+        );
     }
 
     #[test]

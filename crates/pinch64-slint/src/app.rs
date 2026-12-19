@@ -27,6 +27,7 @@ mod gamepad;
 mod keyboard;
 pub(crate) mod menu;
 mod progress;
+mod setup;
 use progress::Progress;
 
 /// The callback runs on the session worker. Only one wakeup may be waiting
@@ -68,7 +69,40 @@ pub struct Desktop {
     progress: Progress,
     gamepads: gamepad::Editor,
     keyboard: keyboard::Editor,
+    setup: setup::Editor,
     diagnostics: diagnostics::Diagnostics,
+}
+
+pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString {
+    let text = ui.global::<crate::PlayerMessages>();
+    match problem {
+        Problem::None => SharedString::default(),
+        Problem::ReadGame => text.get_read_game(),
+        Problem::Boot => text.get_boot(),
+        Problem::Renderer => text.get_renderer(),
+        Problem::GameStopped => text.get_game_stopped(),
+        Problem::ReadSave => text.get_read_save(),
+        Problem::WriteSave => text.get_write_save(),
+        Problem::GameInUse => text.get_game_in_use(),
+        Problem::Worker => text.get_worker(),
+        Problem::ReadControllerPak => text.get_read_controller_pak(),
+        Problem::ControllerPakInUse => text.get_controller_pak_in_use(),
+        Problem::ReadArchive => text.get_read_archive(),
+        Problem::UnsupportedArchive => text.get_unsupported_archive(),
+        Problem::ArchiveLimit => text.get_archive_limit(),
+        Problem::ArchiveNoGame => text.get_archive_no_game(),
+        Problem::ArchiveChanged => text.get_archive_changed(),
+        Problem::OptionalExpansionRenderer => text.get_optional_expansion_renderer(),
+        Problem::UnmatchedSave => text.get_unmatched_save(),
+        Problem::SaveSize => text.get_save_size(),
+        Problem::MissingCard => text.get_missing_card(),
+        Problem::CardConflict => text.get_card_conflict(),
+        Problem::UnreadableCardBinding => text.get_unreadable_card_binding(),
+        Problem::BufferedEepromUnavailable => text.get_buffered_eeprom_unavailable(),
+        Problem::GameCardUnavailable => text.get_game_card_unavailable(),
+        Problem::MissingSaveWithHistory => text.get_missing_save_with_history(),
+        Problem::MissingCardWithHistory => text.get_missing_card_with_history(),
+    }
 }
 
 impl Desktop {
@@ -99,6 +133,7 @@ impl Desktop {
             progress: Progress::default(),
             gamepads: gamepad::Editor::new(&settings),
             keyboard: keyboard::Editor::new(settings.keyboard),
+            setup: setup::Editor::new(settings.hardware),
             diagnostics: diagnostics::Diagnostics::default(),
         }));
 
@@ -108,9 +143,7 @@ impl Desktop {
             && settings.toggles
             && settings.hardware)
         {
-            ui.set_settings_warning(
-                "Some settings could not be read. Check the profile folder.".into(),
-            );
+            ui.set_settings_warning(ui.global::<crate::PlayerMessages>().get_read_settings());
         }
         if let Some(dir) = launch.brand {
             let image = |name: &str| Image::load_from_path(&dir.join(name)).unwrap_or_default();
@@ -142,6 +175,14 @@ impl Desktop {
                 } else {
                     state.borrow_mut().request(&ui, intent);
                 }
+            }
+        });
+        let (state, window) = weak();
+        ui.on_setup_action(move |action, port, value, key| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                state
+                    .borrow_mut()
+                    .setup_action(&ui, action, port, value, key);
             }
         });
         let (state, window) = weak();
@@ -240,6 +281,7 @@ impl Desktop {
             && !self.diagnostics.showing()
             && !self.gamepads.showing()
             && !self.keyboard.showing()
+            && !self.setup.showing()
     }
 
     fn can_resume(&self) -> bool {
@@ -425,11 +467,13 @@ impl Desktop {
             || self.diagnostics.showing()
             || self.gamepads.showing()
             || self.keyboard.showing()
+            || self.setup.showing()
         {
             return;
         }
         self.diagnostics.clear_focus();
         self.keyboard.clear_focus();
+        self.setup.clear_focus();
         self.gamepads.clear_focus();
         // A queued shortcut or activation cannot reach another page or
         // approve a destructive action. Confirmation has its own callback.
@@ -451,6 +495,7 @@ impl Desktop {
                 self.closing = true;
                 true
             }
+            Intent::Setup => self.setup.open(&self.view),
             Intent::Keyboard => self.keyboard.open(&self.player, &self.view),
             Intent::Gamepads if self.gamepads.open(&self.view) => {
                 self.ensure_timer(ui);
@@ -509,6 +554,7 @@ impl Desktop {
             || self.diagnostics.showing()
             || self.gamepads.showing()
             || self.keyboard.showing()
+            || self.setup.showing()
         {
             return;
         }
@@ -623,12 +669,16 @@ impl Desktop {
         }
         if next.phase != self.view.phase || next.pending != Pending::None {
             self.gamepads.clear_focus();
+            self.setup.clear_focus();
         }
         if let Some(pads) = self.gamepads.observe(&mut self.player, &next, devices) {
             if pads.key != ui.get_gamepads().key {
                 self.menu.invalidate();
             }
             ui.set_gamepads(pads);
+        }
+        if self.setup.observe(ui, &next, self.closing) {
+            self.menu.invalidate();
         }
         self.keyboard.reconcile(&self.player, &next, self.closing);
         self.progress.reconcile(&next, self.closing);
@@ -666,26 +716,17 @@ impl Desktop {
 
     fn project(&mut self, ui: &AppWindow) {
         let view = &self.view;
+        let text = ui.global::<crate::PlayerMessages>();
         let status = if !self.message.is_empty() {
             self.message.clone()
+        } else if view.save_blocked && view.conflicts != 0 {
+            text.get_save_conflict()
+        } else if view.save_blocked {
+            text.get_write_save()
+        } else if view.problem == Problem::None && view.card_risk != CardRisk::None {
+            text.get_card_risk()
         } else {
-            match view.problem {
-                _ if view.save_blocked && view.conflicts != 0 => "Progress changed outside Pinch64. Your game is still open.",
-                _ if view.save_blocked => "Couldn’t save progress. Check the profile folder and try again.",
-                Problem::GameStopped => "The game stopped unexpectedly.",
-                Problem::GameCardUnavailable => "The game’s Controller Pak is unavailable.",
-                Problem::None if view.card_risk != CardRisk::None => "Check the Controller Pak before resuming.",
-                Problem::None => "",
-                Problem::ReadGame => "Couldn’t read this game. Check the file and try again.",
-                Problem::ReadArchive | Problem::ArchiveNoGame | Problem::ArchiveChanged
-                | Problem::UnsupportedArchive | Problem::ArchiveLimit => "Couldn’t open this ZIP. Check the archive and try again.",
-                Problem::Renderer | Problem::OptionalExpansionRenderer =>
-                    "The game renderer could not start. Check Vulkan support and your graphics driver.",
-                Problem::GameInUse => "This game is open in another window.",
-                Problem::WriteSave => "Couldn’t save progress. Check the profile folder and try again.",
-                Problem::Worker => "The session stopped unexpectedly. Progress may be incomplete. Close Pinch64 and check your saves before starting again.",
-                _ => "Couldn’t continue the game. Check the game and its progress files.",
-            }.into()
+            problem_message(ui, view.problem)
         };
         let screen = Screen {
             home: view.phase == Phase::Home,
@@ -701,6 +742,8 @@ impl Desktop {
             modal: self.picking || self.closing,
             full: ui.window().is_fullscreen(),
             no_audio: view.audio_unavailable,
+            memory_conflict: view.expansion_conflict,
+            missing_pak: view.missing_save_card.unwrap_or_default() as i32,
             no_picture: view.picture == Picture::Missing,
             primary_missing: view.missing_gamepads & 1 != 0,
             pad_missing: view.missing_gamepads != 0,
