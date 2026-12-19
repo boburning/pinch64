@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 50
     permissions:
       contents: read
-      checks: read
+      actions: read
       issues: read
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
@@ -57,22 +57,8 @@ jobs:
             echo "- $1" >> "$GITHUB_STEP_SUMMARY"
             failed=1
           }
-          # The state of Required on commit $1 as pushed to main: success,
-          # running, failed or missing. A pull request's run tested its merge
-          # ref, not the commit, so only main's push runs count.
           required() {
-            local runs id suite status conclusion
-            runs=$(gh api "repos/$REPOSITORY/commits/$1/check-runs?check_name=Required&per_page=100" \
-              --jq '.check_runs[] | select(.app.slug == "github-actions") | "\(.check_suite.id) \(.status) \(.conclusion)"')
-            state=missing
-            while read -r id status conclusion; do
-              [[ -n $id ]] || continue
-              suite=$(gh api "repos/$REPOSITORY/check-suites/$id" --jq .head_branch)
-              [[ $suite == main ]] || continue
-              if [[ $conclusion == success ]]; then state=success; return; fi
-              if [[ $status != completed ]]; then state=running
-              elif [[ $state == missing ]]; then state=failed; fi
-            done <<< "$runs"
+            state=$(python3 -IB tools/ci/preview_ci.py "$1")
           }
           if [[ $EVENT == push ]]; then
             # A pushed tag names its commit.
@@ -133,24 +119,19 @@ jobs:
             for attempt in $(seq 40); do
               required "$commit"
               [[ $state == running || $state == missing ]] || break
-              if [[ $state == missing && $attempt -gt 5 && $started == false ]]; then
-                # Parallel CI creates Required only after its dependencies finish.
-                # The selector on main can extend the wait, never pass the gate.
-                suites=$(gh api "repos/$REPOSITORY/commits/$commit/check-runs?check_name=Select%20native%20checks&per_page=100" \
-                  --jq '.check_runs[] | select(.app.slug == "github-actions") | .check_suite.id')
-                while read -r id; do
-                  [[ -n $id ]] || continue
-                  branch=$(gh api "repos/$REPOSITORY/check-suites/$id" --jq .head_branch)
-                  if [[ $branch == main ]]; then started=true; break; fi
-                done <<< "$suites"
-                [[ $started == true ]] || break
+              # A push in progress can still be waiting for parallel jobs.
+              # Allow five minutes for GitHub to list the run itself.
+              if [[ $state == running ]]; then
+                started=true
+              elif [[ $attempt -gt 5 && $started == false ]]; then
+                break
               fi
               [[ $attempt -lt 40 ]] || break
               echo "Required is $state on main for $commit (check $attempt)."
               sleep 60
             done
             if [[ $state != success ]]; then
-              fail "Required has not passed on main for $commit ($state). Re-run CI on that commit, then push the tag again."
+              fail "Required has not passed on main for $commit ($state). Re-run the main push CI for that commit, then push the tag again."
             fi
           fi
           # Gate: the commit is on main.
