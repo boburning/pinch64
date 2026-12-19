@@ -1267,12 +1267,15 @@ Line 3 is `render off`, or the `--render-scale` used with `--render`;
 rendering writes guest memory, so it is part of the run. Then come the
 controller script that the run used in the recording format, from `program`
 and `start boot` (memory choices, save, clock and Pak identities at boot)
-to `end N`, a `trace` line and the N trace rows. The file holds no image,
+to `end N`, one `pak REQUEST PORT none|rumble|controller SHA256` line per
+`--pak-change` at the request where it took effect (after any wait for the
+guest's serial work), a `trace` line and the N trace rows. The file holds no image,
 save or card bytes. JSON `movie_out` gives `requests` (the requests the run
 performed), `written` and the file's `sha256`, or `null`; text prints
 `Movie written N requests SHA-256 …` or `Movie not written`. A halted run
-writes nothing and fails. Recording excludes
-`--poll-input`, `--pak-change`, `--roundtrip-after`, `--sd-card`,
+writes nothing and fails, and so does a run with a refused, skipped or
+unfinished Pak change. Recording excludes
+`--poll-input`, `--roundtrip-after`, `--sd-card`,
 `--is-viewer`, `--verify-trace`, `--movie` and the `--until-*` objectives.
 
 ```sh
@@ -1284,7 +1287,10 @@ pinch64 cartridge run --movie run.movie --save start.sav --render \
 
 `--movie MOVIE` replaces `--input`, `--verify-trace` and `--fields` (a
 matching `--fields` is accepted). Supply the same image, starting save and
-Paks, memory choices (`--expansion-pak`, `--buffered-eeprom`) and rendering.
+Paks, memory choices (`--expansion-pak`, `--buffered-eeprom`) and rendering,
+and one `--pak-change REQUEST:PORT=…` per `pak` line at the request it names,
+with a card file of the named SHA-256 for `controller`. Other Pak changes are
+refused before the first request, with the movie's list in the message.
 A damaged file or another `render` value is refused before boot; the
 script's identity lines refuse other content, media or memory choices
 before the first request. `--engine` is not bound, so one movie can check

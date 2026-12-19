@@ -3,6 +3,7 @@
 //! Cold-boot accessories, scripted Pak changes between requests and explicit final card exports.
 //! Each port gets an independent copy. Nothing is written back to an input file.
 
+use pinch64_host::movie::{PakEvent, PakSlot};
 use pinch64_host::script::Pak;
 use pinch64_host::{Accessory, CONTROLLER_PAK_BYTES, CartridgeSession, sha256_hex};
 use std::path::{Path, PathBuf};
@@ -385,6 +386,51 @@ pub fn apply(
         }
     }
     reports
+}
+
+/// The planned changes as movie events, in the order a movie lists them.
+pub fn planned_events(changes: &[Change]) -> Vec<PakEvent> {
+    changes
+        .iter()
+        .map(|change| PakEvent {
+            request: change.planned,
+            port: change.port as u8 + 1,
+            slot: match (&change.card, change.rumble) {
+                (Some(card), _) => PakSlot::Controller(sha256_hex(&card[..])),
+                (None, true) => PakSlot::Rumble,
+                (None, false) => PakSlot::Empty,
+            },
+        })
+        .collect()
+}
+
+/// The changes a run made, as movie events at the requests where they took
+/// effect, or why the run has no complete record of them: a change that was
+/// refused, skipped or never made.
+pub fn made_events(changes: &[Change], reports: &[ChangeReport]) -> Result<Vec<PakEvent>, String> {
+    if let Some(report) = reports.iter().find(|report| report.outcome != "done") {
+        return Err(format!(
+            "the --pak-change {}:{}={} was {}",
+            report.planned, report.port, report.change, report.outcome
+        ));
+    }
+    if changes.iter().any(|change| !change.done) {
+        return Err("a --pak-change was not made".to_owned());
+    }
+    let mut events: Vec<PakEvent> = reports
+        .iter()
+        .map(|report| PakEvent {
+            request: report.request,
+            port: report.port as u8,
+            slot: match (report.change, &report.inserted_sha256) {
+                ("controller", Some(sha256)) => PakSlot::Controller(sha256.clone()),
+                ("rumble", _) => PakSlot::Rumble,
+                _ => PakSlot::Empty,
+            },
+        })
+        .collect();
+    events.sort_by_key(|event| (event.request, event.port));
+    Ok(events)
 }
 
 /// Changes that never took effect, for the run's problems, after `ran`
