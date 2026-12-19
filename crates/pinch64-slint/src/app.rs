@@ -33,7 +33,7 @@ pub(crate) mod menu;
 mod progress;
 mod recovery;
 mod setup;
-use launch::Launch;
+use launch::{GameOpen, Launch};
 use progress::Progress;
 
 /// The callback runs on the session worker. Only one wakeup may be waiting
@@ -304,7 +304,7 @@ impl Desktop {
             let (state, window) = weak();
             Timer::single_shot(Duration::ZERO, move || {
                 if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
-                    state.borrow_mut().open(&ui, game, Launch::Play);
+                    state.borrow_mut().open(&ui, game, GameOpen::CommandLine);
                 }
             });
         }
@@ -415,7 +415,7 @@ impl Desktop {
                 }
             }
             WindowEvent::DroppedFile(path) if self.idle() => {
-                self.open(ui, path.to_owned(), Launch::Play);
+                self.open(ui, path.to_owned(), GameOpen::Drop);
                 return EventResult::PreventDefault;
             }
             _ => {}

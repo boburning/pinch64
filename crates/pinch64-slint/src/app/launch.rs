@@ -20,6 +20,24 @@ pub(super) enum Launch {
     Cards,
 }
 
+// A drop can precede the startup timer, or follow a failed command-line
+// open before the first redraw. Only the command-line request may wait.
+pub(super) enum GameOpen {
+    CommandLine,
+    Drop,
+    Picker(Launch),
+}
+
+impl GameOpen {
+    fn plan(self, awaiting_window: bool) -> (Launch, bool) {
+        match self {
+            Self::CommandLine => (Launch::Play, awaiting_window),
+            Self::Drop => (Launch::Play, false),
+            Self::Picker(mode) => (mode, false),
+        }
+    }
+}
+
 // Hold paths only until the one picker transaction ends. Import never asks
 // the worker to open the game if either selection was cancelled.
 enum Selection {
@@ -94,7 +112,7 @@ async fn choose(
 }
 
 impl Desktop {
-    pub(super) fn open(&mut self, ui: &AppWindow, path: PathBuf, launch: Launch) {
+    pub(super) fn open(&mut self, ui: &AppWindow, path: PathBuf, source: GameOpen) {
         if !self.idle() {
             return;
         }
@@ -104,7 +122,8 @@ impl Desktop {
             .to_string_lossy()
             .into_owned();
         self.message = SharedString::default();
-        let accepted = if launch == Launch::Play && self.awaiting_window {
+        let (launch, wait) = source.plan(self.awaiting_window);
+        let accepted = if wait {
             self.player.open_during_startup(path, self.profile.clone())
         } else {
             self.player.open(
@@ -179,7 +198,7 @@ impl Desktop {
             match file {
                 Ok(Some(Selection::Cards(source))) => self.import_cards(source),
                 Ok(Some(Selection::Game(path))) if self.idle() => {
-                    self.open(ui, path, mode);
+                    self.open(ui, path, GameOpen::Picker(mode));
                     return;
                 }
                 Ok(Some(Selection::Import { game, source })) if self.idle() => {
@@ -198,4 +217,21 @@ impl Desktop {
         }
         self.observe(ui, false);
     }
+}
+
+#[test]
+fn a_retry_before_the_first_redraw_does_not_inherit_the_startup_wait() {
+    assert!(matches!(
+        GameOpen::CommandLine.plan(true),
+        (Launch::Play, true)
+    ));
+    assert!(matches!(GameOpen::Drop.plan(true), (Launch::Play, false)));
+    for mode in [Launch::Play, Launch::Paused, Launch::Buffered] {
+        let (launch, wait) = GameOpen::Picker(mode).plan(true);
+        assert!(launch == mode && !wait);
+    }
+    assert!(matches!(
+        GameOpen::CommandLine.plan(false),
+        (Launch::Play, false)
+    ));
 }
