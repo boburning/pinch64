@@ -170,11 +170,13 @@ impl Desktop {
                     && !desktop.diagnostics.showing()
                     && !desktop.gamepads.showing()
                     && !desktop.keyboard.showing()
+                    && !desktop.setup.showing()
                     && !desktop.progress.open
                     && !desktop.progress.confirming() =>
             {
                 desktop.gamepads.clear_focus();
                 desktop.keyboard.clear_focus();
+                desktop.setup.clear_focus();
                 desktop.diagnostics.begin(ui);
                 desktop.ensure_timer(ui);
             }

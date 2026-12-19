@@ -304,6 +304,109 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
 }
 
 #[test]
+fn defaults_and_title_writes_preserve_overrides_and_active_hardware() {
+    let scratch = Scratch::new("setup");
+    let profile = &scratch.0;
+    let (posted, wake) = mpsc::channel();
+    let (mut player, status) = Player::connect(profile, move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    assert!(status.hardware);
+    let wait = |player: &mut Player, expected| {
+        wake.recv_timeout(Duration::from_secs(10)).unwrap();
+        let view = player.observe(false);
+        assert_eq!(view.edit_result, Some(expected));
+        assert_eq!(view.pending, Pending::None);
+        view
+    };
+
+    player.set_expansion_pak(Some(false));
+    player.set_pause_on_disconnect(true);
+    player.set_presence(3, Presence::Connected);
+    player.set_pak(3, PakPreference::Manual(PakChoice::Rumble));
+    assert!(player.save_setup(profile));
+    assert!(!player.clear_controller_overrides());
+    assert!(!player.reset_setup());
+    assert!(!player.save_setup(profile));
+    let saved = wait(&mut player, EditResult::Saved);
+    assert_eq!((saved.session_ports, saved.session_paks), (8, 8));
+    assert_eq!(
+        fs::read(profile.join("setup.bin")).unwrap(),
+        b"P64SET\x04\x00\x00\x00\x00\x01\x04\x04\x04\x02\x01"
+    );
+    assert!(player.reset_setup());
+    assert!(player.clear_controller_overrides());
+    let defaults = player.observe(false);
+    assert_eq!(defaults.presence[3], Presence::Connected);
+    assert_eq!(
+        defaults.requested_paks[3],
+        PakPreference::Manual(PakChoice::Rumble)
+    );
+
+    let digest = [0xab; 32];
+    let title = profile.join(format!("ports-{}.bin", "ab".repeat(32)));
+    let connect = GameChoice::Connection(Some(Presence::Connected));
+    assert!(!player.save_game_port(profile, 1, connect));
+    {
+        let mut output = player.exchange.observation();
+        output.phase = Phase::Paused;
+        output.save_digest = digest;
+        output.game_ports = Some(GamePorts::default());
+        output.has_state = true;
+        output.active_presence[1] = Presence::Empty;
+        output.cards[0] = 3;
+    }
+    assert!(!player.save_setup(profile));
+    assert!(!player.save_game_port(profile, 4, connect));
+    assert!(player.save_game_port(profile, 1, connect));
+    assert!(!player.request(Action::Resume));
+    let view = wait(&mut player, EditResult::Saved);
+    assert_eq!(
+        view.game_settings.unwrap().presence[1],
+        Some(Presence::Connected)
+    );
+    assert_eq!(view.next_ports.unwrap()[1].presence, Presence::Connected);
+    assert_eq!(view.presence[1], Presence::Empty);
+    assert!(view.has_state);
+    let mut record = b"P64PRT\x01".to_vec();
+    record.extend(digest);
+    record.extend([3, 1, 3, 3]);
+    assert_eq!(fs::read(&title).unwrap(), record);
+
+    // Another window selects card 4 for controller 2. The replacement
+    // must survive, and the old title file cannot predict the next launch.
+    let mut external = b"P64PRT\x04".to_vec();
+    external.extend(digest);
+    external.extend([3, 1, 3, 3, 3, 9, 3, 3]);
+    fs::write(&title, &external).unwrap();
+    assert_eq!(GamePorts::load(profile, digest).unwrap().paks[1], Some(9));
+    assert!(player.save_game_port(profile, 1, GameChoice::Connection(None)));
+    let refused = wait(&mut player, EditResult::Failed);
+    assert_eq!(refused.game_settings, view.game_settings);
+    assert_eq!(refused.cards[0], 3);
+    assert_eq!(refused.cards, view.cards);
+    assert_eq!(refused.presence[1], Presence::Empty);
+    assert!(refused.has_state);
+    assert!(refused.next_ports.is_none());
+    assert!(player.observe(false).next_ports.is_none());
+    assert_eq!(fs::read(&title).unwrap(), external);
+
+    // A new checked write can establish the preview again.
+    fs::write(&title, &record).unwrap();
+    assert!(player.save_game_port(profile, 1, connect));
+    let fresh = wait(&mut player, EditResult::Saved);
+    assert_eq!(fresh.next_ports, view.next_ports);
+
+    // A numbered card must still exist at write time.
+    assert!(player.save_game_port(profile, 0, GameChoice::MountedCard(2)));
+    let unchanged = wait(&mut player, EditResult::Failed);
+    assert_eq!(unchanged.game_settings, view.game_settings);
+    assert_eq!(fs::read(&title).unwrap(), record);
+    player.finish().unwrap();
+}
+
+#[test]
 fn settings_reserve_the_paused_session_through_the_ui_handoff() {
     let scratch = Scratch::new("settings");
     let profile = &scratch.0;

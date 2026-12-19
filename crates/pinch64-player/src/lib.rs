@@ -33,7 +33,8 @@ pub use pinch64_sdl::gamepad::PORTS;
 pub use player::{
     Action, CardRisk, Frame, FrameUpdate, GameChoice, GameSettings, InputSampling, MenuCommand,
     NativeActivity, Observation, PacingHealth, PakChoice, PakPreference, PakResult, Pending, Phase,
-    Picture, Player, Presence, Problem, Recovery, Revision, StateResult, VulkanDevice, WorkerRun,
+    Picture, Player, PortPlan, Presence, Problem, Recovery, Revision, StateResult, VulkanDevice,
+    WorkerRun,
 };
 pub use progress::{CopiedCards, ImportError, WriteStatus, game_card_title};
 pub use settings::{EditResult, SettingsStatus};

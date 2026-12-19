@@ -94,7 +94,9 @@ fn within_scroll(ui: &AppWindow, panel: &str, label: &str) {
     let top = row.absolute_position().y - list.absolute_position().y;
     assert!(
         top >= -1. && top + row.size().height <= list.size().height + 1.,
-        "{label} is outside the scroll area"
+        "{label} spans {top}..{} in a {} pixel scroll area",
+        top + row.size().height,
+        list.size().height
     );
 }
 
@@ -224,6 +226,252 @@ fn gamepad_controls(ui: &AppWindow) {
     inside(ui, "Open game");
 }
 
+fn unreadable_defaults(profile: &std::path::Path) {
+    assert!(!profile.exists());
+    std::fs::create_dir(profile).unwrap();
+    let path = profile.join("setup.bin");
+    std::fs::write(&path, b"broken defaults").unwrap();
+    let ui = AppWindow::new().unwrap();
+    let app = app::Desktop::connect(
+        &ui,
+        Startup {
+            profile: profile.into(),
+            brand: None,
+            game: None,
+        },
+    )
+    .unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.show().unwrap();
+    button(&ui, "Game setup…").invoke_accessible_default_action();
+    inside(&ui, "Done");
+    let check = || {
+        let warning = button(&ui, "Done").accessible_description().unwrap();
+        assert!(warning.contains("Couldn’t read the defaults."), "{warning}");
+        assert!(!warning.contains("Save as defaults"));
+        assert!(!ui.get_setup().readable);
+        let key = ui.get_setup().key;
+        ui.invoke_setup_action(SetupAction::Save, 0, SetupChoice::Auto, key.clone());
+        assert_eq!(ui.get_setup().key, key);
+    };
+    check();
+    ui.invoke_setup_action(SetupAction::Pause, 0, SetupChoice::Auto, ui.get_setup().key);
+    assert!(ui.get_setup().pause_on_disconnect);
+    check();
+    // The disabled button is below the last focusable row.
+    let row = button(&ui, "Console memory · Auto").absolute_position();
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(row.x + 8., row.y + 8.),
+            delta_x: 0.,
+            delta_y: -1000.,
+        });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
+    inside(&ui, "Save as defaults");
+    assert_eq!(
+        button(&ui, "Save as defaults").accessible_enabled(),
+        Some(false)
+    );
+    app::Desktop::finish(app).unwrap();
+    ui.hide().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"broken defaults");
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(profile).unwrap();
+}
+
+fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
+    use SetupAction as Act;
+    use SetupChoice as Choice;
+    use SetupPage as Page;
+    use slint::platform::{Key, WindowEvent};
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
+    let tap = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        settle();
+    };
+    let hold = |label: &str| {
+        inside(ui, label);
+        let control = button(ui, label);
+        let origin = control.absolute_position();
+        let position = slint::LogicalPosition::new(
+            origin.x + control.size().width / 2.,
+            origin.y + control.size().height / 2.,
+        );
+        let left = slint::platform::PointerEventButton::Left;
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: left,
+        });
+        settle();
+        WindowEvent::PointerReleased {
+            position,
+            button: left,
+        }
+    };
+    let setup = profile.join("setup.bin");
+    let action = |kind, port, value| {
+        ui.invoke_setup_action(kind, port, value, ui.get_setup().key);
+        // This backend doesn't dispatch the worker wake automatically.
+        let start = std::time::Instant::now();
+        while ui.get_setup().status == SetupStatus::Saving {
+            assert!(start.elapsed() < std::time::Duration::from_secs(30));
+            ui.invoke_observe(false);
+            std::thread::yield_now();
+        }
+        inside(
+            ui,
+            if ui.get_setup().page == Page::Overview {
+                "Done"
+            } else {
+                "Back"
+            },
+        );
+        settle();
+    };
+    button(ui, "Game setup…").invoke_accessible_default_action();
+    inside(ui, "Done");
+    inside(ui, "Console memory · Auto");
+    // Default focus goes to Done. A delayed callback should fail on a
+    // different page and on the same overview after a window-only edit.
+    let first = ui.get_setup().key;
+    settle();
+    tap(Key::Tab);
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().page, Page::Memory);
+    inside(ui, "Back");
+    ui.invoke_setup_action(Act::Choose, 0, Choice::Auto, first.clone());
+    ui.invoke_request(Intent::OpenGame);
+    ui.invoke_report_action(ReportAction::Show, "".into());
+    assert_eq!(ui.get_setup().page, Page::Memory);
+    assert_eq!(ui.get_report().step, ReportStep::Closed);
+    // Back and Done occupy the same spot across a page change.
+    let release = hold("Back");
+    tap(Key::Escape);
+    ui.window().dispatch_event(release);
+    settle();
+    assert_eq!(ui.get_setup().page, Page::Overview);
+    let release = hold("Done");
+    button(ui, "Console memory · Auto").invoke_accessible_default_action();
+    settle();
+    ui.window().dispatch_event(release);
+    settle();
+    assert_eq!(ui.get_setup().page, Page::Memory);
+    button(ui, "Standard (4 MB)").invoke_accessible_default_action();
+    inside(ui, "Done");
+    settle();
+    within_scroll(ui, "SetupPanel", "Console memory · Standard (4 MB)");
+    // Consecutive keyboard moves must not run past the focused row.
+    for port in 1..=4 {
+        for control in ["Controller", "Pak"] {
+            tap(Key::Tab);
+            within_scroll(ui, "SetupPanel", &format!("{control} {port} · Auto"));
+        }
+    }
+    let second = ui.get_setup().key;
+    assert_ne!(second, first);
+    ui.invoke_setup_action(Act::Save, 0, Choice::Auto, first);
+    assert_eq!(ui.get_setup().key, second);
+    assert_eq!(ui.get_setup().status, SetupStatus::Changed);
+    action(Act::Accessory, 3, Choice::Auto);
+    let old = ui.get_setup().key;
+    action(Act::Back, 0, Choice::Auto);
+    action(Act::Accessory, 3, Choice::Auto);
+    ui.invoke_setup_action(Act::Choose, 3, Choice::Controller, old);
+    assert_eq!(ui.get_setup().page, Page::Accessory);
+    inside(ui, "Back");
+    action(Act::Choose, 3, Choice::Rumble);
+    inside(ui, "Done");
+    settle();
+    within_scroll(ui, "SetupPanel", "Pak 4 · Rumble Pak");
+    action(Act::Connection, 3, Choice::Auto);
+    action(Act::Choose, 3, Choice::Empty);
+    let port = || ui.get_setup().ports.row_data(3).unwrap();
+    assert_eq!(port().mode, Choice::Empty);
+    assert_eq!(port().pak, Choice::NoPak);
+    action(Act::Accessory, 3, Choice::Auto);
+    assert_eq!(ui.get_setup().page, Page::Overview);
+    // Move past the disabled Pak of the empty fourth controller.
+    tap(Key::Tab);
+    within_scroll(ui, "SetupPanel", "Pause on disconnect · Off");
+    ui.window().set_size(LogicalSize::new(1100., 1030.));
+    settle();
+    within_scroll(ui, "SetupPanel", "Pause on disconnect · Off");
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    settle();
+    within_scroll(ui, "SetupPanel", "Pause on disconnect · Off");
+    let pause = ui.get_setup().key;
+    tap(Key::Return);
+    ui.invoke_setup_action(Act::Pause, 0, Choice::Auto, pause);
+    assert!(ui.get_setup().pause_on_disconnect);
+    assert!(
+        button(ui, "Pause on disconnect · On")
+            .accessible_description()
+            .unwrap()
+            .contains("solo play")
+    );
+    assert!(!profile.exists());
+    std::fs::create_dir(profile).unwrap();
+    // Saving must refer to what was shown on pointer down. Another input
+    // can change the overview without replacing the visible Save button.
+    ui.window().set_size(LogicalSize::new(1100., 1030.));
+    settle();
+    let release = hold("Save as defaults");
+    button(ui, "Pause on disconnect · On").invoke_accessible_default_action();
+    settle();
+    assert!(!ui.get_setup().pause_on_disconnect);
+    ui.window().dispatch_event(release);
+    settle();
+    assert_eq!(ui.get_setup().status, SetupStatus::Changed);
+    assert!(!setup.exists());
+    button(ui, "Pause on disconnect · Off").invoke_accessible_default_action();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    settle();
+    action(Act::Save, 0, Choice::Auto);
+    let expected = b"P64SET\x04\x00\x00\x00\x00\x02\x04\x04\x04\x02\x01";
+    assert_eq!(std::fs::read(&setup).unwrap(), expected);
+    assert_eq!(ui.get_setup().status, SetupStatus::SavedDefaults);
+    action(Act::Defaults, 0, Choice::Auto);
+    assert_eq!(ui.get_setup().memory, Choice::Auto);
+    assert!(port().override_mode && port().override_pak);
+    action(Act::Clear, 0, Choice::Auto);
+    assert!(!port().override_mode && !port().override_pak);
+    assert_eq!(port().mode, Choice::Empty);
+    action(Act::Connection, 3, Choice::Auto);
+    action(Act::Choose, 3, Choice::Connected);
+    assert_eq!(port().pak, Choice::Rumble);
+    assert!(port().override_mode && !port().override_pak);
+    // Simulate a different window saving a valid but newer setup.
+    let mut other = *expected;
+    other[7] = 1;
+    std::fs::write(&setup, other).unwrap();
+    action(Act::Save, 0, Choice::Auto);
+    assert_eq!(ui.get_setup().status, SetupStatus::Failed);
+    assert!(
+        button(ui, "Done")
+            .accessible_description()
+            .unwrap()
+            .contains("restart")
+    );
+    assert_eq!(std::fs::read(&setup).unwrap(), other);
+    tap(Key::Escape);
+    assert_eq!(ui.get_setup().page, Page::Closed);
+    inside(ui, "Game setup…");
+    settle();
+    tap(Key::Return);
+    inside(ui, "Done");
+    button(ui, "Done").invoke_accessible_default_action();
+    inside(ui, "Open game");
+    std::fs::remove_file(setup).unwrap();
+    std::fs::remove_file(profile.join("setup.lock")).unwrap();
+    std::fs::remove_dir(profile).unwrap();
+}
+
 fn report_preview(ui: &AppWindow) {
     inside(ui, "Diagnostics…");
     button(ui, "Diagnostics…").invoke_accessible_default_action();
@@ -269,7 +517,8 @@ fn report_preview(ui: &AppWindow) {
 fn return_from_gamepads(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     use pinch64_player::{MenuCommand::*, Pending, Phase};
     let route = |commands| app::menu::navigate(ui, Phase::Paused, Pending::None, commands);
-    let settle = || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
     ui.set_progress(ProgressView {
         focus: Intent::Resume,
         ..Default::default()
@@ -311,8 +560,14 @@ fn return_from_gamepads(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     settle();
     route(vec![TogglePause]);
     assert!(!ui.get_gamepads().showing);
-    inside(ui, "Gamepads…");
+    // Realize the compact menu before its focus callback scrolls down.
+    assert!(
+        ElementHandle::find_by_element_id(ui, "SessionPanel::scroll")
+            .next()
+            .is_some()
+    );
     settle();
+    within_scroll(ui, "SessionPanel", "Gamepads…");
     requested.set(Intent::Quit);
     route(vec![Activate]);
     assert_eq!(requested.get(), Intent::Gamepads);
@@ -505,6 +760,14 @@ fn desktop_controls_on_the_semantic_backend() {
     ui.show().unwrap();
     assert!(ui.get_screen().home);
     assert_eq!(ui.get_settings_warning(), "");
+    let problem = |problem| app::problem_message(&ui, problem);
+    use pinch64_player::Problem;
+    assert!(problem(Problem::OptionalExpansionRenderer).contains("Standard (4 MB)"));
+    assert!(!problem(Problem::Renderer).contains("4 MB"));
+    assert!(problem(Problem::Renderer).contains("Vulkan"));
+    assert!(problem(Problem::CardConflict).contains("No accessory"));
+    assert!(problem(Problem::MissingCardWithHistory).contains("backups"));
+    assert!(problem(Problem::None).is_empty());
     inside(&ui, "Open game");
 
     // The real callback must fail visibly when the backend has no parent
@@ -517,8 +780,11 @@ fn desktop_controls_on_the_semantic_backend() {
     gamepad_controls(&ui);
     report_preview(&ui);
     assert!(!profile.exists());
+    setup_controls(&ui, &profile);
     app::Desktop::finish(app).unwrap();
     ui.hide().unwrap();
+
+    unreadable_defaults(&profile);
 
     // An unreadable toggle file warns at startup like the other settings,
     // and the file stays as it was.
@@ -591,9 +857,13 @@ fn desktop_controls_on_the_semantic_backend() {
             .next()
             .is_some()
     };
+    let memory = "Expansion Pak required. End the game and choose Auto in Game setup.";
+    let card = "Saving needs a Controller Pak on controller 2. Check Game setup.";
     ui.set_screen(Screen {
         playing: true,
         full: true,
+        memory_conflict: true,
+        missing_pak: 2,
         pad_missing: true,
         primary_missing: true,
         conflict: true,
@@ -601,17 +871,27 @@ fn desktop_controls_on_the_semantic_backend() {
         ..Screen::default()
     });
     assert!(shown(&format!("{reconnect} Press Esc for Gamepads.")));
+    let hardware = format!("{memory} {card}");
+    assert!(shown(&hardware));
+    let info = ElementHandle::find_by_accessible_label(&ui, &hardware)
+        .next()
+        .unwrap();
+    assert!(info.absolute_position().y >= 0.);
+    assert!(info.absolute_position().y + info.size().height <= 400.);
     assert!(shown(
         "Progress changed outside Pinch64. Pause for recovery steps."
     ));
     ui.set_screen(Screen {
         paused: true,
+        memory_conflict: true,
+        missing_pak: 2,
         pad_missing: true,
         primary_missing: true,
         can_resume: true,
         ..Screen::default()
     });
     assert!(shown(&format!("{reconnect} You can also open Gamepads.")));
+    assert!(shown(&hardware));
     ui.set_screen(Screen {
         interrupted: true,
         pad_missing: true,
@@ -619,6 +899,7 @@ fn desktop_controls_on_the_semantic_backend() {
         ..Screen::default()
     });
     assert!(shown(reconnect));
+    assert!(!shown(&hardware));
     assert!(!shown("Gamepads…"));
     ui.set_screen(Screen {
         paused: true,

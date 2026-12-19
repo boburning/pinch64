@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use pinch64_host::WriteStateError;
-use pinch64_sdl::{keyboard, pad_bindings, stick_settings, toggles};
+use pinch64_sdl::{
+    game_ports::GamePorts, keyboard, pad_bindings, setup::Setup, stick_settings, toggles,
+};
 
 use crate::{Action, Player};
 
@@ -28,14 +30,6 @@ impl EditResult {
     pub(crate) fn replaced(self) -> bool {
         matches!(self, Self::Saved | Self::Unsynced)
     }
-
-    pub(crate) fn publish(result: Result<(), WriteStateError>, apply: impl FnOnce()) -> Self {
-        let status = Self::from_write(result);
-        if status.replaced() {
-            apply();
-        }
-        status
-    }
 }
 
 /// Only the service can prepare a write. The worker gets both versions and
@@ -46,6 +40,16 @@ pub struct SettingsWrite {
 }
 
 pub(crate) enum Change {
+    Defaults {
+        old: Setup,
+        next: Setup,
+    },
+    Game {
+        old: GamePorts,
+        next: GamePorts,
+        digest: [u8; 32],
+        mounted: Option<usize>,
+    },
     Keys {
         old: keyboard::Bindings,
         next: keyboard::Bindings,
@@ -67,6 +71,20 @@ pub(crate) enum Change {
 impl SettingsWrite {
     pub(crate) fn save(self) -> (EditResult, Change) {
         let result = match &self.change {
+            Change::Defaults { old, next } => next.save(&self.profile, old),
+            Change::Game {
+                old,
+                next,
+                digest,
+                mounted,
+            } => {
+                if mounted.is_some_and(|card| {
+                    !crate::progress::Progress::card_exists(&self.profile, card)
+                }) {
+                    return (EditResult::Failed, self.change);
+                }
+                next.save(&self.profile, *digest, *old)
+            }
             Change::Keys { old, next } => next.save(&self.profile, *old),
             Change::Buttons { old, next } => next.save(&self.profile, *old),
             Change::Range { old, next } => next.save(&self.profile, *old),
