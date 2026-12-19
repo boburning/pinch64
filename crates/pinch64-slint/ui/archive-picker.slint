@@ -210,8 +210,8 @@ export component ArchivePicker inherits Rectangle {
 
         VerticalLayout {
             // Leave room for the save warning and a usable list at double text size.
-            padding: root.importing ? 8px : 18px;
-            spacing: root.importing ? 6px : 12px;
+            padding: root.importing ? 5px : 18px;
+            spacing: root.importing ? 4px : 12px;
             Text {
                 horizontal-alignment: Theme.reading;
                 text: root.importing ? @tr("Choose the matching game") : @tr("Choose a game from the ZIP");
@@ -252,7 +252,7 @@ export component ArchivePicker inherits Rectangle {
                 flex-direction: Theme.row;
                 flex-wrap: wrap;
                 alignment: stretch;
-                spacing: 12px;
+                spacing: root.importing ? 4px : 12px;
                 Button {
                     text: @tr("Cancel");
                     revision: root.request-key;
