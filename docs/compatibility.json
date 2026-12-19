@@ -1316,7 +1316,7 @@
       "title": "Mario Tennis",
       "kind": "retail",
       "summary": "An existing save listed 18 characters on Player Select. No match was played.",
-      "answer": "Too early to count on. An existing save loads its unlocked characters on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
+      "answer": "Too early to count on. An existing save lists its unlocked characters on Player Select on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
       "sources": [
         "mario-tennis-us-retropie-seed"
       ],
@@ -4287,7 +4287,7 @@
           "scenario": "Press Start through the title to the file select, then press A on Game 1.",
           "level": "Title/menu",
           "outcome": "passed",
-          "result": "File select showed Game 1 with a time of 20:21:01 and 90 Jiggies. Pressing A loaded an outdoor area with Banjo and Kazooie on screen. The EEPROM bytes were unchanged.",
+          "result": "File select showed Game 1 with a time of 20:21:01 and 90 Jiggies. Pressing A loaded an outdoor area with Banjo on screen. The EEPROM bytes were unchanged.",
           "limits": "This route reads the save and writes nothing. Moving Banjo, saving in the game, audio playback and speed remain unchecked.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/38#issuecomment-7864185726"
