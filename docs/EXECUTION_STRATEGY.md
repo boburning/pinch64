@@ -348,12 +348,12 @@ completed branch slots and longer stalls, behind the existing accelerators.
 The stall check can identify an entry even when a request or a restore
 resumes partway through the wait. All outstanding clocks are still due.
 
-Blocks start in cached KSEG0 or, in kernel mode, in the mapped 32-bit user
+In kernel mode, blocks start in cached KSEG0 or in the mapped 32-bit user
 segment. Their loads and stores still serve only KSEG0. A TLB write or an ASID
 change can give a mapped PC other words, or none, without changing the
 I-cache. So only a complete KSEG0 block may skip its word checks while the
-I-cache view is unchanged. A mapped block reads every word again through the
-live translation and the resident I-cache line at each entry.
+I-cache view is unchanged. A mapped block reads every word it will run again
+through the live translation and the resident I-cache line at each entry.
 
 Within the [resident interpreter](../crates/pinch64-core/src/reference/resident.rs),
 a block miss can use the same entry history without returning to dispatch.
@@ -521,7 +521,8 @@ A refused slot retains the link and the pending call target. A prefix ending
 before the call leaves the link untouched.
 
 When the caller through the slot is too short for a block, discovery can
-continue at the direct callee in cached KSEG0. Both spans need live
+continue at the direct callee in the same segment, cached KSEG0 or mapped
+32-bit user space. Both spans need live
 instruction checks. The callee can precede or overlap the caller. Count
 the first visit to a stop PC, and complete the call even if the first
 callee access refuses.
@@ -566,9 +567,10 @@ entry. An unavailable or unsupported first successor word leaves the
 branch terminal.
 
 A block can follow one nonsequential edge within cached KSEG0 or within the
-mapped 32-bit user segment. Check the two resident spans separately up to the selected prefix. Skipped words neither retire
-nor limit a pass. A stop among those words still applies on an exit to
-the skipped path. Price a slot interlock against its actual successor.
+mapped 32-bit user segment. Check the two resident spans separately up to
+the selected prefix. Skipped words neither retire nor limit a pass. A stop
+among those words still applies on an exit to the skipped path. Price a slot
+interlock against its actual successor.
 
 Generated code tests the saved predicate after the slot and returns on
 the other outcome. Each exit records the sequential PC offset of its

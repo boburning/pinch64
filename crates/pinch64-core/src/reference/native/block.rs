@@ -1070,8 +1070,8 @@ impl Machine {
                 stats.observation_boundary += 1;
                 return None;
             };
-        // The PC, kernel mode and cached KSEG0 mapping have been
-        // checked above. Only an unchanged, fully checked instruction
+        // The PC, kernel mode and, for KSEG0, its cached mapping have
+        // been checked above. Only an unchanged, fully checked instruction
         // view covers all prefixes of this block. A TLB write can remap
         // mapped code without touching the I-cache, so a block with
         // mapped words never records a view and always reads them again.

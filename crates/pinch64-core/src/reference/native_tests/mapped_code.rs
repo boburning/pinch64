@@ -10,12 +10,14 @@ use super::{LOOP_PC, Machine, NativeCpu, RunRequest, boot_payload_at, budget, co
 use crate::tlb::{Tlb, TlbOperation};
 use crate::{ExecutionExit, VirtualAddress};
 
-// The loop's page and the two frames it can map to.
+// The loop's first word ends the even page of a pair; the rest fill the
+// start of the odd page. The odd page can map to either of two frames.
 const CODE_VA: u64 = 0x0040_0000;
-const MAPPED_LOOP: VirtualAddress = VirtualAddress(CODE_VA + 0x20);
-const FRAME_ONE: u32 = 0x0010_0000;
-const FRAME_TWO: u32 = 0x0010_5000;
-const SPARE_FRAME: u32 = 0x0010_7000;
+const ENTRY_OFFSET: u32 = 0xfdc;
+const MAPPED_LOOP: VirtualAddress = VirtualAddress(CODE_VA + 0xffc);
+const EVEN_FRAME: u32 = 0x0010_0000;
+const ODD_ONE: u32 = 0x0010_5000;
+const ODD_TWO: u32 = 0x0010_7000;
 const ASID: u64 = 0x2a;
 // The refill handler counts in s0 and restores the loop's ASID, then
 // retries the fetch.
@@ -36,11 +38,19 @@ const HANDLER: [u32; 5] = [
     0x4200_0018, // eret
 ];
 
-/// Eight NOPs warm the line, then the loop adds `step` to t2 each pass.
-/// Loop regions refuse the Status read, so blocks run the loop.
-fn program(step: u16) -> Vec<u32> {
-    let mut words = vec![0; 8];
-    words.extend([
+/// Eight NOPs, then the loop, which adds `step` to t2 each pass.
+/// Loop regions refuse the Status read, so blocks run the loop. Only the
+/// odd page's words differ between the two steps.
+fn program(step: u16) -> [u32; 16] {
+    [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
         0x2529_0001,                   // loop: addiu t1, t1, 1
         0x254a_0000 | u32::from(step), // addiu t2, t2, step
         0x4019_6000,                   // mfc0 t9, Status
@@ -49,21 +59,22 @@ fn program(step: u16) -> Vec<u32> {
         0x01ab_7023,                   // subu t6, t5, t3
         0x1000_fff9,                   // b loop
         0,
-    ]);
-    words
+    ]
 }
 
-fn entry_lo(frame: u32) -> u64 {
-    // Cached noncoherent, dirty, valid, not global.
-    u64::from((frame >> 12) << 6 | 3 << 3 | 1 << 2 | 1 << 1)
+fn entry_lo(frame: u32, cached: bool) -> u64 {
+    // Cached noncoherent or uncached, dirty, valid, not global.
+    let attribute = if cached { 3 } else { 2 };
+    u64::from((frame >> 12) << 6 | attribute << 3 | 1 << 2 | 1 << 1)
 }
 
-fn map(tlb: &mut Tlb, frame: u32) {
+/// Map the pair, with `odd` behind the loop's second page.
+fn map(tlb: &mut Tlb, odd: u32, cached: bool) {
     assert!(
         tlb.write_word(0, 0)
             && tlb.write_word(10, CODE_VA | ASID)
-            && tlb.write_word(2, entry_lo(frame))
-            && tlb.write_word(3, entry_lo(SPARE_FRAME))
+            && tlb.write_word(2, entry_lo(EVEN_FRAME, true))
+            && tlb.write_word(3, entry_lo(odd, cached))
             && tlb.write_word(5, 0)
             && tlb.execute(TlbOperation::WriteIndexed)
     );
@@ -83,10 +94,18 @@ impl Engines {
         let mut native = boot_payload_at(&[0; 10], LOOP_PC);
         let at = (LOOP_PC.0 as u32 & 0x1fff_ffff) as usize;
         native.ram[at..at + 4].copy_from_slice(&0x0360_0008u32.to_be_bytes()); // jr k1
-        for (frame, step) in [(FRAME_ONE, 1), (FRAME_TWO, 2)] {
-            for (i, word) in program(step).into_iter().enumerate() {
-                let at = frame as usize + 4 * i;
-                native.ram[at..at + 4].copy_from_slice(&word.to_be_bytes());
+        // The even page holds the NOPs and the loop's first word.
+        let mut write = |at: u32, word: u32| {
+            let at = at as usize;
+            native.ram[at..at + 4].copy_from_slice(&word.to_be_bytes());
+        };
+        for i in 0..16 {
+            let offset = ENTRY_OFFSET + 4 * i as u32;
+            if offset < 0x1000 {
+                write(EVEN_FRAME + offset, program(1)[i]);
+            } else {
+                write(ODD_ONE + offset - 0x1000, program(1)[i]);
+                write(ODD_TWO + offset - 0x1000, program(2)[i]);
             }
         }
         // Refills of 32-bit user addresses use the vector at 0. Other
@@ -99,9 +118,9 @@ impl Engines {
         }
         let cop0 = native.cop0.as_mut().unwrap();
         cop0.status = 0x3000_0000;
-        map(&mut cop0.tlb, FRAME_ONE);
+        map(&mut cop0.tlb, ODD_ONE, true);
         native.cpu.gpr[8..17].fill(0);
-        native.cpu.gpr[27] = CODE_VA;
+        native.cpu.gpr[27] = CODE_VA + u64::from(ENTRY_OFFSET);
         Self {
             reference: copy(&native),
             stepped: copy(&native),
@@ -196,10 +215,16 @@ fn a_mapped_block_follows_a_tlb_remap_and_an_asid_change() {
     set_asid(&mut engines, ASID ^ 0x15);
     refused(&mut engines);
     set_asid(&mut engines, ASID);
-    // Same virtual PC, other frame. The resident line keeps the old
-    // physical tag.
+    // The same frame, uncached. The resident line's tag still matches,
+    // but the fetch must bypass it.
     for machine in engines.machines() {
-        map(&mut machine.cop0.as_mut().unwrap().tlb, FRAME_TWO);
+        map(&mut machine.cop0.as_mut().unwrap().tlb, ODD_ONE, false);
+    }
+    refused(&mut engines);
+    // The second page alone moves to another frame. The entry page and
+    // the resident lines are unchanged.
+    for machine in engines.machines() {
+        map(&mut machine.cop0.as_mut().unwrap().tlb, ODD_TWO, true);
     }
     refused(&mut engines);
     let changed = engines.engine.stats().changed_code;

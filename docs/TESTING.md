@@ -1935,11 +1935,13 @@ interrupts keep some heads below the threshold. Deliberate defects in the block,
 region and resident deadlines fail this test.
 
 `a_mapped_block_follows_a_tlb_remap_and_an_asid_change` runs one mapped loop
-under native, reference and stepped execution and compares every request. After
-the loop's block runs, a different ASID and then a remap of the same page to
-another frame are installed without touching the I-cache. A direct entry
-attempt must refuse the block both times and leave the machine unchanged. The
-remapped loop then runs natively again with the other frame's words. A later
+that crosses from an even page into an odd page, under native, reference and
+stepped execution, and compares every request. After the loop's block runs,
+three changes are installed without touching the I-cache: a different ASID,
+the odd page's frame marked uncached, and the odd page alone moved to another
+frame. A direct entry attempt must refuse the block each time and leave the
+machine unchanged. The loop then runs natively again with the other frame's
+words. A later
 guest fetch under the wrong ASID takes one refill exception, whose handler
 restores the ASID. Recording an I-cache view for mapped blocks, or refusing
 mapped entry PCs, fails this test.
