@@ -475,12 +475,9 @@ impl Desktop {
             Intent::Pause => self.player.request(Action::Pause),
             Intent::ReviewCard => self.progress.ask(Question::Card, &self.view),
             Intent::Resume if self.can_resume() => self.player.request(Action::Resume),
-            Intent::EndGame if stopped && self.view.save_programming => {
-                self.progress.ask(Question::End, &self.view)
-            }
-            Intent::EndGame if stopped => self.player.request(Action::Return {
-                discard_programming: false,
-            }),
+            Intent::EndGame if stopped => self
+                .progress
+                .end(&self.view, |action| self.player.request(action)),
             Intent::SaveDetails if stopped && self.view.save_failures().next().is_some() => {
                 self.progress.page = progress::Page::SaveDetails;
                 true

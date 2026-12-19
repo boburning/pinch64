@@ -131,6 +131,21 @@ impl Progress {
         }
     }
 
+    pub fn end(&mut self, view: &Observation, submit: impl FnOnce(Action) -> bool) -> bool {
+        if view.save_programming {
+            return self.ask(Question::End, view);
+        }
+        let accepted = submit(Action::Return {
+            discard_programming: false,
+        });
+        // Keep Retry selected if saving fails again. A fast refusal
+        // can finish between observations of the worker.
+        if accepted && view.save_blocked {
+            self.focus = Intent::EndGame;
+        }
+        accepted
+    }
+
     pub fn ask(&mut self, question: Question, view: &Observation) -> bool {
         self.review(question, view, None)
     }
@@ -310,6 +325,64 @@ mod tests {
         view.has_state = true;
         view.save_programming = true;
         view
+    }
+
+    #[test]
+    fn retry_focus_survives_a_failed_return_even_if_the_busy_state_is_missed() {
+        use crate::{AppWindow, Screen, app::menu};
+        use pinch64_player::MenuCommand;
+        use slint::ComponentHandle;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        let mut progress = Progress::default();
+        let mut view = paused();
+        view.save_programming = false;
+        view.save_blocked = true;
+        view.conflicts = 1;
+        let present = |progress: &mut Progress, view: &Observation| {
+            progress.reconcile(view, false);
+            ui.set_progress(progress.project(view));
+            ui.set_screen(Screen {
+                paused: true,
+                save_alert: true,
+                save_blocked: true,
+                can_resume: true,
+                waiting: view.pending != Pending::None,
+                ..Default::default()
+            });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(350));
+        };
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let requests = seen.clone();
+        ui.on_request(move |intent| requests.borrow_mut().push(intent));
+        present(&mut progress, &view);
+        ui.show().unwrap();
+        assert_eq!(ui.get_progress().focus, Intent::SaveDetails);
+        assert!(!progress.end(&view, |_| false));
+        assert_eq!(progress.project(&view).focus, Intent::SaveDetails);
+        for _ in 0..3 {
+            menu::navigate(&ui, view.phase, view.pending, vec![MenuCommand::Next]);
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(350));
+        }
+        for busy in [true, false, true] {
+            menu::navigate(&ui, view.phase, view.pending, vec![MenuCommand::Activate]);
+            assert_eq!(seen.take(), [Intent::EndGame]);
+            assert!(progress.end(&view, |action| matches!(
+                action,
+                Action::Return {
+                    discard_programming: false
+                }
+            )));
+            if busy {
+                view.pending = Pending::Returning;
+                present(&mut progress, &view);
+            }
+            view.pending = Pending::None;
+            present(&mut progress, &view);
+            assert_eq!(ui.get_progress().focus, Intent::EndGame);
+        }
+        ui.hide().unwrap();
     }
 
     #[test]
