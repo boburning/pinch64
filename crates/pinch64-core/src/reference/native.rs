@@ -104,6 +104,8 @@ pub struct NativeCpuStats {
     pub writes: u64,
     pub doubleword_reads: u64,
     pub doubleword_writes: u64,
+    /// Data cache lines that generated blocks filled on a miss.
+    pub data_fills: u64,
     pub compiled_regions: u64,
     pub compiled_bytes: u64,
     /// CPU compiler calls, including unsuccessful attempts.

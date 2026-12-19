@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::NativeCpu;
+use super::block::refuse_fills;
 use crate::tlb::TlbOperation;
 use crate::{
     Access, CartridgeImage, DelaySlot, ExecutionExit, GuestTime, Machine, PhysicalAddress,
     RunReport, RunRequest, SoftwareException, TlbFault, VirtualAddress,
 };
 
+#[path = "native_tests/block_fill.rs"]
+mod block_fill;
 #[path = "native_tests/branch_slot.rs"]
 mod branch_slot;
 #[path = "native_tests/byte_update.rs"]

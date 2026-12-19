@@ -195,6 +195,7 @@ fn native_hot_backedge_reserves_each_pass_before_an_event_or_budget() {
 
 #[test]
 fn native_hot_backedge_retries_a_cold_first_access_after_a_productive_pass() {
+    super::refuse_fills();
     let (mut machine, mut engine) = warm();
     machine.cpu.gpr[13] = 32; // the next slot redirects the pointer to a cold line
     let mut reference = copy(&machine);
@@ -355,6 +356,7 @@ fn warm_six(body: [u32; 6], data: [u32; 4]) -> (Machine, NativeCpu) {
 
 #[test]
 fn native_hot_backedge_checks_the_live_address_on_a_refused_head() {
+    super::refuse_fills();
     let (warm, mut engine) = warm_six(
         [
             0x8d48_0000, // lw t0, 0(t2)

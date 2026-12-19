@@ -97,7 +97,7 @@ pub enum Step {
     },
 }
 
-type Transfer<F> = extern "C" fn(&mut F, u32, u64, &mut u64) -> u32;
+type Transfer<F> = extern "C" fn(&mut F, u32, u32, u64, &mut u64) -> u32;
 type Entry<F> =
     unsafe extern "C" fn(*mut u64, &mut F, &Handlers<F>, u32, *mut u64, *mut u64) -> u32;
 
@@ -118,7 +118,7 @@ const fn transfer_slot(tag: u32) -> usize {
 
 const fn handlers<F>() -> Handlers<F>
 where
-    F: FnMut(u32, u64, u64) -> Option<u64>,
+    F: FnMut(u32, u32, u64, u64) -> Option<u64>,
 {
     // The native ABI represents a function pointer as one pointer word.
     const {
@@ -198,14 +198,15 @@ fn progress(
 extern "C" fn transfer<F, const TAG: u32>(
     memory: &mut F,
     tag: u32,
+    position: u32,
     address: u64,
     operand: &mut u64,
 ) -> u32
 where
-    F: FnMut(u32, u64, u64) -> Option<u64>,
+    F: FnMut(u32, u32, u64, u64) -> Option<u64>,
 {
     let tag = if TAG == GENERIC { tag } else { TAG };
-    match memory(tag, address, *operand) {
+    match memory(tag, position, address, *operand) {
         Some(value) => {
             *operand = value;
             1
@@ -368,7 +369,7 @@ impl CompiledBlock {
         let mut access = module.make_signature();
         access
             .params
-            .extend([ptr, types::I32, types::I64, ptr].map(AbiParam::new));
+            .extend([ptr, types::I32, types::I32, types::I64, ptr].map(AbiParam::new));
         access.returns.push(AbiParam::new(types::I32));
 
         let mut frontend = FunctionBuilderContext::new();
@@ -610,6 +611,9 @@ impl CompiledBlock {
                         .ins()
                         .load(ptr, MemFlagsData::trusted(), table, offset);
                     let tag = builder.ins().iconst(types::I32, i64::from(tag));
+                    // The step's place in the run, in the encoding of
+                    // BlockProgress: earlier passes above the retired count.
+                    let position = progress(&mut builder, prior, index_at, None);
                     let operand = match step {
                         Step::MergeLoad { output, .. } => builder.use_var(variables[output]),
                         Step::Store { source, .. } => {
@@ -622,7 +626,7 @@ impl CompiledBlock {
                     let call = builder.ins().call_indirect(
                         signature,
                         handler,
-                        &[memory, tag, address, scratch],
+                        &[memory, tag, position, address, scratch],
                     );
                     let ok = builder.inst_results(call)[0];
                     let completed = progress(&mut builder, prior, index_at, flag);
@@ -704,6 +708,9 @@ impl CompiledBlock {
     /// Return earlier passes and the completed prefix, excluding a refused
     /// transfer. A guard boundary must be in this block. Refuse an
     /// invalid cut before entering generated code.
+    /// The handler receives the tag, the step's position, its address or
+    /// argument and its operand. The position counts earlier passes in the
+    /// upper half and steps before this one in the lower half.
     /// The handler must return None before any effect if it cannot perform the
     /// access. It runs through the platform C ABI and must not unwind.
     pub fn run<F>(
@@ -714,7 +721,7 @@ impl CompiledBlock {
         mut memory: F,
     ) -> BlockProgress
     where
-        F: FnMut(u32, u64, u64) -> Option<u64>,
+        F: FnMut(u32, u32, u64, u64) -> Option<u64>,
     {
         let control = match limit {
             BlockLimit::Passes(passes) => u32::from(passes),
@@ -792,7 +799,7 @@ mod tests {
                 &mut registers,
                 [&mut 0, &mut 0],
                 BlockLimit::GuardBoundary(cut),
-                |_, _, _| unreachable!(),
+                |_, _, _, _| unreachable!(),
             );
             assert_eq!(
                 done,
@@ -846,7 +853,7 @@ mod tests {
             ] {
                 let mut registers = [0; REGISTER_COUNT];
                 registers[1] = r1;
-                let done = code.run(&mut registers, [&mut 0, &mut 0], limit, |_, _, _| None);
+                let done = code.run(&mut registers, [&mut 0, &mut 0], limit, |_, _, _, _| None);
                 assert_eq!(
                     done,
                     BlockProgress {
@@ -922,7 +929,7 @@ mod tests {
                 &mut registers,
                 [&mut 0, &mut 0],
                 BlockLimit::Passes(1),
-                |tag, address, value| {
+                |tag, _, address, value| {
                     seen.push((tag, address, value));
                     Some(0)
                 },
@@ -940,7 +947,7 @@ mod tests {
                 &mut registers,
                 [&mut 0, &mut 0],
                 BlockLimit::Passes(1),
-                |_, _, _| {
+                |_, _, _, _| {
                     attempts += 1;
                     (attempts != 2).then_some(0)
                 },
@@ -984,7 +991,7 @@ mod tests {
                 &mut registers,
                 [&mut 0, &mut 0],
                 BlockLimit::Passes(limit),
-                |tag, address, value| {
+                |tag, _, address, value| {
                     trace.push((tag, address, value));
                     if tag == 5 { predicate } else { reply }
                 },
@@ -1032,7 +1039,7 @@ mod tests {
                 &mut registers,
                 [&mut 0, &mut 0],
                 BlockLimit::Passes(limit),
-                |_, value, _| {
+                |_, _, value, _| {
                     address = Some(value);
                     reply
                 },
@@ -1070,7 +1077,7 @@ mod tests {
                     &mut registers,
                     [&mut 0, &mut 0],
                     BlockLimit::Passes(u16::from(active)),
-                    |tag, address, _| {
+                    |tag, _, address, _| {
                         calls.push((tag, address));
                         reply
                     },
@@ -1122,7 +1129,7 @@ mod tests {
                 &mut registers,
                 [&mut 0, &mut 0],
                 BlockLimit::Passes(limit),
-                |_, _, _| None,
+                |_, _, _, _| None,
             );
             assert_eq!(registers[1], count);
             assert_eq!(registers[2], if limit == 0 { 1 } else { slot });
@@ -1164,7 +1171,7 @@ mod tests {
                 &mut registers,
                 [&mut 0, &mut 0],
                 BlockLimit::Passes(1),
-                |tag, _, value| {
+                |tag, _, _, value| {
                     stores.push((tag, value));
                     Some(0)
                 },
@@ -1201,7 +1208,7 @@ mod tests {
             &mut registers,
             [&mut 0, &mut 0],
             BlockLimit::Passes(3),
-            |_, _, old| {
+            |_, _, _, old| {
                 operands.push(old);
                 Some((old << 8) | 0xab)
             },
@@ -1211,6 +1218,74 @@ mod tests {
         assert_eq!(progress.prior_passes, 1);
         assert_eq!(progress.retired, 3);
         assert!(!progress.condition);
+    }
+
+    #[test]
+    fn each_transfer_learns_its_pass_and_step() {
+        // Fixed-tag handlers (0x23, 0x2b) and the generic one (9) see the
+        // same position encoding as the returned progress.
+        let block = CompiledBlock::compile(&[
+            Step::Write {
+                output: 4,
+                expression: Expression::Binary(Binary::WordAdd, Register(4), Immediate(u64::MAX)),
+            },
+            Step::Load {
+                output: 5,
+                address: Expression::Value(Immediate(0)),
+                tag: 0x23,
+            },
+            Step::Branch {
+                condition: Expression::Value(Register(4)),
+                repeat_when: Some(true),
+            },
+            Step::Store {
+                source: Register(5),
+                address: Expression::Value(Immediate(0)),
+                tag: 0x2b,
+            },
+        ])
+        .unwrap();
+        let slot = Step::Effect {
+            argument: Expression::Value(Immediate(0)),
+            tag: 9,
+        };
+        let generic = CompiledBlock::compile(&[slot, slot]).unwrap();
+        let mut registers = [0; REGISTER_COUNT];
+        registers[4] = 3;
+        let mut seen = Vec::new();
+        let progress = block.run(
+            &mut registers,
+            [&mut 0, &mut 0],
+            BlockLimit::Passes(3),
+            |tag, position, _, _| {
+                seen.push((tag, position));
+                Some(0)
+            },
+        );
+        let pass = |n: u32| n << 16;
+        assert_eq!(
+            seen,
+            [
+                (0x23, 1),
+                (0x2b, 3),
+                (0x23, pass(1) | 1),
+                (0x2b, pass(1) | 3),
+                (0x23, pass(2) | 1),
+                (0x2b, pass(2) | 3),
+            ]
+        );
+        assert_eq!((progress.prior_passes, progress.retired), (2, 4));
+        seen.clear();
+        generic.run(
+            &mut registers,
+            [&mut 0, &mut 0],
+            BlockLimit::Passes(1),
+            |tag, position, _, _| {
+                seen.push((tag, position));
+                Some(0)
+            },
+        );
+        assert_eq!(seen, [(9, 0), (9, 1)]);
     }
 
     #[test]
@@ -1252,7 +1327,7 @@ mod tests {
                 &mut registers,
                 [&mut 0, &mut 0],
                 BlockLimit::Passes(1),
-                |tag, address, value| {
+                |tag, _, address, value| {
                     calls.push((tag, address, value));
                     (tag < stop).then_some(0x7fff_ffff)
                 },

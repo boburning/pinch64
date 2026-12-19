@@ -534,6 +534,7 @@ fn native_hot_cop1_carries_a_double_result_from_a_slot_and_replays_a_trap_there(
 
 #[test]
 fn native_hot_cop1_retires_a_four_word_return_and_preserves_a_cold_reload() {
+    super::refuse_fills();
     let caller = VirtualAddress(LOOP_PC.0 + 16);
     let mut machine = boot_payload_at(
         &[

@@ -99,6 +99,7 @@ fn native_hot_cop1_doublewords_follow_live_pairs_without_interpreting_the_bits()
 
 #[test]
 fn native_hot_cop1_doubleword_refusal_keeps_the_destination_and_accounts_for_the_store() {
+    super::refuse_fills();
     let (hot, mut engine) = warm();
     // The cold access still needs the data port. A watched read
     // takes its exception before using it (boot/tests/store_busy.rs).
