@@ -26,6 +26,8 @@ on:
       - "rust-toolchain.toml"
       - "tools/package/qt.py"
       - "tools/package/package_inputs.py"
+      - "tools/package/appimage.py"
+      - "tools/package/appimage/**"
   pull_request:
     paths:
       - ".github/workflows/qt-player.yml"
@@ -45,6 +47,8 @@ on:
       - "rust-toolchain.toml"
       - "tools/package/qt.py"
       - "tools/package/package_inputs.py"
+      - "tools/package/appimage.py"
+      - "tools/package/appimage/**"
   workflow_dispatch:
   # The release workflow builds, checks and keeps a player for one commit.
   workflow_call:
@@ -217,6 +221,22 @@ jobs:
           python3 -I -B tools/package/qt.py --sdk "$QT_SDK" --revision "${COMMIT:-HEAD}" --tests --verify \
             --qt-sources "$RUNNER_TEMP/qtsrc" --out "$RUNNER_TEMP/player"
           echo "QT_TEST_DIR=$RUNNER_TEMP/player/build" >> "$GITHUB_ENV"
+      - name: Build the AppImage runtime from pinned source twice
+        if: env.QT_CANDIDATE == 'true'
+        # Docker runs the pinned Alpine root that appimage.py imports. The
+        # root and the archives the runtime is built from are checked by
+        # SHA-256, and the two builds must give the same bytes.
+        run: |
+          python3 -I -B tools/package/appimage.py fetch "$RUNNER_TEMP/appimage-sources"
+          python3 -I -B tools/package/appimage.py runtime "$RUNNER_TEMP/appimage-sources" "$RUNNER_TEMP/appimage-runtime"
+      - name: Pack the Linux player as an AppImage twice and compare
+        if: env.QT_CANDIDATE == 'true'
+        run: |
+          sudo apt-get -o Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources \
+            -o Dir::Etc::SourceParts=- install --yes -q --no-install-recommends squashfs-tools fuse3
+          tarball=$(echo "$RUNNER_TEMP"/player/pinch64-qt-*.tar.gz)
+          python3 -I -B tools/package/appimage.py pack --verify "$tarball" "$RUNNER_TEMP/appimage-runtime" \
+            "$RUNNER_TEMP/appimage-sources" "${tarball%.tar.gz}.AppImage"
       - name: Run the native player workflow offscreen
         env:
           QT_QPA_PLATFORM: offscreen
@@ -236,12 +256,25 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1280x960x24" \
             python3 -I -B tools/package/check_qt.py "$RUNNER_TEMP"/player/pinch64-qt-*.tar.gz --boot
-      - name: Collect the player and the Qt and ICU sources
+      - name: Boot a guest in the AppImage and check its release files
+        if: env.QT_CANDIDATE == 'true'
+        # The runtime mounts the image with FUSE, as on a player's desktop.
+        run: |
+          xvfb-run -a -s "-screen 0 1280x960x24" \
+            python3 -I -B tools/package/check_qt.py "$RUNNER_TEMP"/player/pinch64-qt-*.AppImage --boot
+      - name: Collect the players and the Qt, ICU and AppImage runtime sources
         if: inputs.artifact != ''
         run: |
           mkdir "$RUNNER_TEMP/release-qt"
-          cp "$RUNNER_TEMP"/player/pinch64-qt-*.tar.gz "$RUNNER_TEMP"/qtsrc/* "$RUNNER_TEMP/release-qt/"
-      - name: Keep the player and the Qt and ICU sources for the release
+          cp "$RUNNER_TEMP"/player/pinch64-qt-*.tar.gz "$RUNNER_TEMP"/player/pinch64-qt-*.AppImage \
+            "$RUNNER_TEMP"/qtsrc/* "$RUNNER_TEMP/release-qt/"
+          # The sources of the AppImage runtime, which a release must offer too.
+          mapfile -t published < <(python3 -I -B tools/package/appimage.py published)
+          (( ${#published[@]} > 0 ))
+          for name in "${published[@]}"; do
+            cp "$RUNNER_TEMP/appimage-sources/$name" "$RUNNER_TEMP/release-qt/"
+          done
+      - name: Keep the players and the sources for the release
         if: inputs.artifact != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
