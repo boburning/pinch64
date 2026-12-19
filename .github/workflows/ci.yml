@@ -354,11 +354,39 @@ jobs:
           test "$(grep -c "RDRAM mirrored" "$log")" -eq 3
           if grep -q "RDRAM imported" "$log"; then exit 1; fi
 
+  arm64:
+    name: Arm64 native checks
+    # GitHub's standard Arm64 runner, free for public repositories. The
+    # generated CPU and RSP code runs on a physical Arm64 CPU here; the
+    # other jobs only run x86-64 code.
+    runs-on: ubuntu-24.04-arm
+    needs: scope
+    if: needs.scope.outputs.native != 'false'
+    timeout-minutes: 20
+    steps:
+      - name: Check out the tested source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Restore the Cargo dependency cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Execute generated CPU and RSP code on Arm64
+        # The core's native comparisons, with both runtime switches on in
+        # the tests that use them, and the backend's own tests.
+        run: |
+          cargo test --locked -p pinch64-core --features native-cpu,native-rsp --lib
+          cargo test --locked -p pinch64-native
+
   required:
     name: Required
     # Report on every run, including after a failure or cancellation above.
     if: always()
-    needs: [scope, checks, lint, tests, rendered]
+    needs: [scope, checks, lint, tests, rendered, arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -376,14 +404,14 @@ jobs:
             exit 1
           }
           # Every job of this workflow, so a job dropped from `needs` fails.
-          jq -e 'keys == ["checks", "lint", "rendered", "scope", "tests"]' <<<"$NEEDS" >/dev/null ||
+          jq -e 'keys == ["arm64", "checks", "lint", "rendered", "scope", "tests"]' <<<"$NEEDS" >/dev/null ||
             unreadable
           entries="$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS")" || unreadable
           scope="$(jq -er .scope.result <<<"$NEEDS")" || unreadable
           status=0
           while read -r job result; do
             if [[ "$result" == success ]]; then continue; fi
-            if [[ "$result" == skipped && "$job" =~ ^(lint|tests|rendered)$ &&
+            if [[ "$result" == skipped && "$job" =~ ^(lint|tests|rendered|arm64)$ &&
               "$scope" == success && "$NATIVE" == false ]]; then
               continue
             fi
