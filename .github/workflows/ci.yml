@@ -26,11 +26,16 @@ jobs:
     runs-on: ubuntu-24.04
     # The desktop adapter builds SDL 3 from source with CMake, and pinch64-rdp
     # builds the pinned paraLLEl-RDP export with the C++ compiler.
-    timeout-minutes: 20
+    # Allow slow Required runs during the Slint migration. Restore 20
+    # minutes after the cutover and Qt removal (#370).
+    timeout-minutes: 25
     env:
       # The emulator tests run for minutes unoptimized. Level 1 keeps debug
       # assertions and overflow checks and costs less to compile than it saves.
       CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+      # Keep file, line and function names in test backtraces. Full Rust
+      # debug info adds build time for each CPU and renderer configuration.
+      CARGO_PROFILE_TEST_DEBUG: "limited"
     steps:
       - name: Check out the tested source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -153,7 +158,11 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint the workspace
         if: steps.scope.outputs.native != 'false'
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        # Resolve the UI package separately. Even with its binary disabled,
+        # its dev dependencies change shared features and rebuild Cranelift.
+        run: |
+          cargo clippy --locked --workspace --exclude pinch64-slint --all-targets -- -D warnings
+          cargo clippy --locked -p pinch64-slint --all-targets -- -D warnings
       - name: Lint the renderer integrations and standalone player service
         if: steps.scope.outputs.native != 'false'
         run: >-
@@ -185,7 +194,10 @@ jobs:
         run: cargo build --locked -p pinch64-headless
       - name: Run the workspace tests
         if: steps.scope.outputs.native != 'false'
-        run: cargo test --locked --workspace --exclude pinch64-rdp
+        # Keep the same separation here. The enabled UI runs in player.yml.
+        run: |
+          cargo test --locked --workspace --exclude pinch64-rdp --exclude pinch64-slint
+          cargo test --locked -p pinch64-slint
       - name: Run the paraLLEl-RDP fixtures on a Vulkan device
         if: steps.scope.outputs.native != 'false'
         # Each fixture prints the executing device; lavapipe is a CPU
