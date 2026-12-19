@@ -43,8 +43,9 @@ use sha2::{Digest, Sha256};
 use std::cell::Cell;
 
 use crate::{
-    ExecutionExit, GuestTime,
-    dcache::DataCache,
+    ExecutionExit, GuestTime, PhysicalAddress, VirtualAddress,
+    dcache::{self, DataCache},
+    hidden_rdram::Rdram,
     reference::{
         native::{LINE_ITERATIONS, REGION_ITERATIONS},
         resident::{MAPPED_DATA, MAPPED_RETIRED},
@@ -863,8 +864,10 @@ struct Reach {
     resident_retired: u64,
     data_served: u64,
     native_after_warmup: u32,
-    // Cases where generated code served a load or store after warmup.
+    // Cases where generated code served a load or store after warmup,
+    // and cases where it filled a line after warmup.
     native_data: u32,
+    native_fills: u32,
     // Cases that took a timer interrupt after warmup, and cases where a
     // request that retired generated code ended at one.
     interrupted: u32,
@@ -948,6 +951,12 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     let mut native_settings = [false; 2];
     let setting = |machine: &Machine, bits| machine.cop0.as_ref().unwrap().status & bits != 0;
     for (i, &(count, ticks)) in case.cuts.iter().enumerate() {
+        // Every fourth cut starts with a cold D-cache, so that accesses
+        // in generated code also miss.
+        if i % 4 == 2 {
+            evict(&mut native);
+            evict(&mut stepped);
+        }
         let request = RunRequest {
             event_at: ticks.map(|t| GuestTime::from_ticks(native.cpu.time.ticks() + t)),
             ..budget(count)
@@ -1010,9 +1019,30 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     reach.native_after_warmup += u32::from(end.retired > warm.retired);
     reach.side_exits += u32::from(end.side_exits > warm.side_exits);
     reach.native_data += u32::from(data_accesses(&end) > data_accesses(&warm));
+    reach.native_fills += u32::from(end.data_fills > warm.data_fills);
     reach.retired += end.retired + end.reference_retired;
     reach.native_retired += end.retired;
     Ok(())
+}
+
+/// Write back and invalidate every D-cache line, as an Index Writeback
+/// Invalidate D sweep would, but without guest time.
+fn evict(machine: &mut Machine) {
+    let layout = machine.rdram_map();
+    let Some(cache) = machine.dcache.as_mut() else {
+        return;
+    };
+    let mut ram = Rdram {
+        data: &mut machine.ram,
+        hidden: machine.hidden_rdram.as_mut(),
+    };
+    for line in (0..8 * 1024).step_by(dcache::LINE_BYTES) {
+        let address = VirtualAddress(0xffff_ffff_8000_0000 | line as u64);
+        let unanswered = cache
+            .index_write_back_invalidate(address, PhysicalAddress(line as u32), &mut ram, layout)
+            .expect("lines in RAM");
+        assert!(!unanswered);
+    }
 }
 
 fn data_accesses(stats: &crate::NativeCpuStats) -> u64 {
@@ -1050,7 +1080,7 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
     let reach = reach.into_inner();
     eprintln!(
         "generated blocks ({family:?}): {} of {cases} compiled blocks, {} ran generated \
-         code after warmup ({} with loads or stores), {} took a timer interrupt after warmup, {} ended generated \
+         code after warmup ({} with loads or stores, {} with fills), {} took a timer interrupt after warmup, {} ended generated \
          code at one, {} flipped Status bits after warmup, {} ran generated code under \
          both settings, {} had a loop region ({} iterated after warmup, {} through one line), \
          {} left a block early after warmup, {} ran mapped \
@@ -1059,6 +1089,7 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
         reach.compiled,
         reach.native_after_warmup,
         reach.native_data,
+        reach.native_fills,
         reach.interrupted,
         reach.timer_bounded,
         reach.toggled,
@@ -1088,6 +1119,8 @@ fn generated_hot_blocks_match_stepped_execution_at_short_requests_and_event_cuts
         "{}",
         reach.native_after_warmup
     );
+    // After an evicted cut, blocks fill lines themselves.
+    assert!(reach.native_fills >= CASES / 2, "{}", reach.native_fills);
 }
 
 /// A longer run of every family, e.g.
@@ -1139,6 +1172,8 @@ fn generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cu
     // Their loads and stores at mapped addresses run there too, through
     // a cached, valid translation for the current ASID.
     assert!(reach.native_data >= CASES / 3, "{}", reach.native_data);
+    // Including fills through a mapped data page.
+    assert!(reach.native_fills >= CASES / 3, "{}", reach.native_fills);
 }
 
 #[test]

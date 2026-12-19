@@ -1898,7 +1898,11 @@ and event cuts. Each cut checks the run report, PC, time, GPRs, HI/LO,
 exception registers, FPRs, FCSR, the data window and the D-cache. The state
 digest is checked every eighth cut and at the end. At least three quarters of the
 cases must compile a block beyond any loop region and retire generated work
-after warmup.
+after warmup. Every fourth cut starts after a host writeback and invalidation
+of the whole D-cache in both machines, so accesses miss inside blocks too.
+Half the cases must fill a line in generated code after warmup. Charging no
+fill clocks, leaving a final fill's clocks out of the next issue's wait, or
+timing a fill without earlier COP1 waits fails this test.
 
 Discovery and the oracle share integer IR lowering. Blocks also call the shared
 COP1 operations. The comparison checks their plumbing, timing and exits, and the
@@ -1916,7 +1920,7 @@ refill vector. This family compares the resident path's translation,
 permission and cache choices with stepping. Native blocks also compile mapped
 code and serve its mapped loads and stores, so at least half of the cases must
 compile a block and run generated code after warmup, and a third must serve a
-load or store there.
+load or store there, and a third must fill a line there.
 Test-only counters see resident runs that start at a mapped PC and loads and
 stores that the resident path serves at mapped addresses. After warmup, at least
 three quarters of the cases must retire mapped code there and half must serve
@@ -2001,6 +2005,30 @@ read the new frame. The data entry then moves to another ASID while its line
 stays resident: a direct block entry may run only the word before the load, and
 every guest load takes a refill. Refusing mapped data addresses fails it, and
 so does a data translation that ignores the ASID.
+
+`block_misses_fill_lines_with_the_stepping_clocks` runs three KSEG0 loops that
+miss on every pass, natively and by reference, and compares the run report,
+time, stall state and state digest after requests that end at each position of
+a pass. Loads walk twice the D-cache, and stores go to the indices of later
+loads, so loads replace clean and dirty lines. One loop loads a byte in its
+final slot, whose fill stays owed when a request ends after it. Another puts an
+SW to a resident line right after a missing LW, which blocks must refuse.
+Dropping that refusal, timing every pass as the first, or charging earlier fills
+late fails it, as does charging a final fill at once.
+`block_fills_stop_before_a_video_read` runs a load walk during an active 16-bit
+scanout. Letting a fill issue after a VI read has fallen due fails it, because
+the run applies that read to the RDRAM rows only at its end.
+`block_fills_inside_an_alternate_span` puts a missing load first on a guard's
+cold side, which a block holds as an alternate span, and compares the same
+way; passing word indexes instead of exit positions to the handler fails it.
+`native_hot_branch_runs_either_side_to_its_own_backedge` and
+`native_alternate_keeps_cop1_waits_across_the_guard_and_at_its_exit` cover
+alternate runs, budget cuts at the guard and COP1 waits across it. The SW victim
+refusal is untested. It matters when the SW is a slot or the last word, whose
+successor can lie outside the block and the I-cache. Within a block, the
+successor's line is resident, so stepping's fetch there changes nothing. Tests
+of refused transfers in other files keep a cold line cold with a test-only
+switch.
 
 Out of scope in the generated families: ASID or mapping changes during a run,
 mapped accesses at EXL or ERL, user, supervisor and 64-bit addressing, page

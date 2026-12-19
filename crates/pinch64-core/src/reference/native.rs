@@ -78,6 +78,8 @@ impl Compilation {
 thread_local! {
     pub(super) static REGION_ITERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(super) static LINE_ITERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Block entries that ended in an alternate span.
+    pub(super) static ALTERNATE_EXITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -102,6 +104,8 @@ pub struct NativeCpuStats {
     pub writes: u64,
     pub doubleword_reads: u64,
     pub doubleword_writes: u64,
+    /// Data cache lines that generated blocks filled on a miss.
+    pub data_fills: u64,
     pub compiled_regions: u64,
     pub compiled_bytes: u64,
     /// CPU compiler calls, including unsuccessful attempts.
