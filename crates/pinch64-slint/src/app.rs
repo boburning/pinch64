@@ -469,6 +469,7 @@ impl Desktop {
             }
             Intent::CancelOpen => self.player.cancel_open(),
             Intent::Pause => self.player.request(Action::Pause),
+            Intent::ReviewCard => self.progress.ask(Question::Card, &self.view),
             Intent::Resume if self.can_resume() => self.player.request(Action::Resume),
             Intent::EndGame if stopped && self.view.save_programming => {
                 self.progress.ask(Question::End, &self.view)
@@ -707,7 +708,10 @@ impl Desktop {
             text.get_save_conflict()
         } else if view.save_blocked {
             text.get_write_save()
-        } else if view.problem == Problem::None && view.card_risk != CardRisk::None {
+        } else if view.problem == Problem::None
+            && view.card_risk != CardRisk::None
+            && progress::card_warning(view).is_none()
+        {
             text.get_card_risk()
         } else {
             problem_message(ui, view.problem)

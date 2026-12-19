@@ -1040,6 +1040,12 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         vec![Previous, Activate, Next, Activate],
     );
     assert_eq!(requested.get(), Intent::Restart);
+    // The same physical Down and Up that scroll a confirmation must
+    // still navigate between Restart and Back in the ordinary menu.
+    sample(&mut menu, true, plain, vec![ScrollDown, Activate]);
+    assert_eq!(requested.get(), Intent::Back);
+    sample(&mut menu, true, plain, vec![ScrollUp, Activate]);
+    assert_eq!(requested.get(), Intent::Restart);
     menu.project(
         ui,
         ProgressView {
@@ -1056,6 +1062,149 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     sample(&mut menu, true, plain, vec![Activate]);
     assert_eq!(requested.get(), Intent::Back);
     ui.set_progress(ProgressView::default());
+}
+
+#[test]
+fn controller_reads_the_warning_without_selecting_resume() {
+    use pinch64_player::{MenuCommand::*, Pending, Phase};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_text_size(26.);
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        key: "review".into(),
+        warning: CardWarning {
+            port: 1,
+            card: 5,
+            game_card: true,
+            note: true,
+        },
+        question: Question::Card,
+        ready: true,
+        ..Default::default()
+    });
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = requests.clone();
+    ui.on_request(move |action| log.borrow_mut().push(action));
+    let approvals = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = approvals.clone();
+    ui.on_confirm(move |token| log.borrow_mut().push(token.to_string()));
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    let navigate = |command| {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+        settle();
+    };
+    ui.show().unwrap();
+    settle();
+    let warning = button(&ui, "Stay paused").accessible_description().unwrap();
+    assert!(warning.contains("FREEDOOM") && warning.contains("copy saves"));
+    let text = ElementHandle::find_by_accessible_label(&ui, &warning)
+        .next()
+        .unwrap();
+    let scroll = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let offset = || text.absolute_position().y - scroll.absolute_position().y;
+    let top = offset();
+    let bottom = || offset() + text.size().height;
+    assert!(top >= 0. && bottom() > scroll.size().height);
+    let mut steps = 0;
+    for _ in 0..32 {
+        if bottom() <= scroll.size().height + 1. {
+            break;
+        }
+        let before = offset();
+        navigate(ScrollDown);
+        steps += 1;
+        assert!(offset() < before, "D-pad Down did not scroll the warning");
+    }
+    assert!(bottom() <= scroll.size().height + 1.);
+    navigate(Activate);
+    assert_eq!(requests.take(), [Intent::Back]);
+    assert!(approvals.borrow().is_empty());
+    // The callback recorder leaves the original panel open.
+    for _ in 0..steps {
+        navigate(ScrollUp);
+    }
+    assert!((offset() - top).abs() < 1.);
+    navigate(Next);
+    navigate(Activate);
+    assert_eq!(approvals.take(), ["review"]);
+    ui.hide().unwrap();
+}
+
+fn card_confirmation() {
+    use pinch64_player::{MenuCommand::*, Pending, Phase};
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = requests.clone();
+    ui.on_request(move |intent| log.borrow_mut().push(intent));
+    let approvals = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = approvals.clone();
+    ui.on_confirm(move |token| log.borrow_mut().push(token.to_string()));
+    let key = "9007199254740999";
+    let approve = "Resume and risk erasing saves";
+    ui.show().unwrap();
+    for (note, game_card, media, risk) in [
+        (false, false, "Card 4", "format"),
+        (true, false, "Card 4", "FREEDOOM"),
+        (false, true, "this game’s card", "format"),
+    ] {
+        let mut page = ProgressView {
+            focus: Intent::Resume,
+            warning: CardWarning {
+                port: 1,
+                card: if game_card { 5 } else { 4 },
+                note,
+                game_card,
+            },
+            ..Default::default()
+        };
+        ui.set_progress(page.clone());
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, "Resume")
+                .next()
+                .is_none()
+        );
+        let open = button(&ui, "Review card warning…");
+        let detail = open.accessible_description().unwrap();
+        assert!(detail.contains(risk) && detail.contains(media) && detail.contains("controller 1"));
+        open.invoke_accessible_default_action();
+        assert_eq!(requests.take(), [Intent::ReviewCard]);
+        page.question = Question::Card;
+        page.key = key.into();
+        ui.set_progress(page.clone());
+        for label in ["Stay paused", approve] {
+            inside(&ui, label);
+            let detail = button(&ui, label).accessible_description().unwrap();
+            assert!(detail.contains(risk) && detail.contains(media));
+        }
+        button(&ui, approve).invoke_accessible_default_action();
+        page.ready = true;
+        ui.set_progress(page);
+        app::menu::navigate(
+            &ui,
+            Phase::Paused,
+            Pending::None,
+            vec![Activate, Next, Activate],
+        );
+        assert_eq!(requests.take(), [Intent::Back]);
+        assert!(approvals.borrow().is_empty());
+        button(&ui, approve).invoke_accessible_default_action();
+        assert_eq!(approvals.take(), [key]);
+    }
+    ui.hide().unwrap();
 }
 
 fn recovery_actions() {
@@ -1283,6 +1432,7 @@ fn desktop_controls_on_the_semantic_backend() {
     i_slint_backend_testing::init_no_event_loop();
     opening_transfers_focus_to_the_game();
     recovery_actions();
+    card_confirmation();
     let ui = AppWindow::new().unwrap();
     let profile = std::env::temp_dir().join(format!("pinch64-ui-test-{}", std::process::id()));
     assert!(!profile.exists());

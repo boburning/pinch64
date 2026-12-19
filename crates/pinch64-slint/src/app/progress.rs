@@ -2,10 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use pinch64_player::{Action, Observation, Pending, Phase, Revision, StateResult};
+use pinch64_player::{
+    Action, CardRisk, Observation, PORTS, PakChoice, Pending, Phase, Revision, StateResult,
+};
 
 use super::copies;
-use crate::{Intent, PointStatus, ProgressView, Question};
+use crate::{CardWarning, Intent, PointStatus, ProgressView, Question};
 
 /// Local navigation never owns the guest, its temporary state or the outcome
 /// of an operation. A confirmation applies only to the observed paused point.
@@ -29,7 +31,33 @@ impl Default for Progress {
     }
 }
 
+// A live swap can change the warning on a paused timeline. Bind consent
+// to the exact port, card and kind of loss, as well as the session revision.
+pub(super) fn card_warning(view: &Observation) -> Option<CardWarning> {
+    let (port, note) = match view.card_risk {
+        CardRisk::None => return None,
+        CardRisk::Format(port) => (port, false),
+        CardRisk::Note(port) => (port, true),
+    };
+    let index = port.checked_sub(1)? as usize;
+    let card = usize::from(*view.cards.get(index)?);
+    let game_card = card == PORTS + 1;
+    if view.phase != Phase::Paused
+        || view.installed_paks[index] != PakChoice::Controller
+        || !((1..=PORTS).contains(&card) || game_card && !note)
+    {
+        return None;
+    }
+    Some(CardWarning {
+        port: port as i32,
+        card: card as i32,
+        game_card,
+        note,
+    })
+}
+
 struct Review {
+    warning: Option<CardWarning>,
     question: Question,
     revision: Revision,
     issued: Instant,
@@ -38,6 +66,12 @@ struct Review {
 }
 
 impl Review {
+    fn applies(&self, view: &Observation) -> bool {
+        self.revision == view.revision
+            && available(self.question, view)
+            && self.warning == card_warning(view)
+    }
+
     fn ready(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.issued) >= self.delay
     }
@@ -47,6 +81,7 @@ fn available(question: Question, view: &Observation) -> bool {
     view.pending == Pending::None
         && match question {
             Question::None => false,
+            Question::Card => card_warning(view).is_some(),
             Question::CopyEnd => copies::can_end(view) && view.save_programming,
             Question::Replace => view.phase == Phase::Paused && view.has_state,
             Question::Restart => view.phase == Phase::Paused && !view.save_blocked,
@@ -115,6 +150,7 @@ impl Progress {
         self.serial += 1;
         self.review = Some(Review {
             question,
+            warning: card_warning(view),
             revision: view.revision,
             issued: Instant::now(),
             delay,
@@ -126,6 +162,7 @@ impl Progress {
     pub fn back(&mut self) -> bool {
         if let Some(review) = self.review.take() {
             self.focus = match review.question {
+                Question::Card => Intent::Resume,
                 Question::End => Intent::EndGame,
                 Question::CopyEnd => Intent::CopyEnd,
                 Question::Replace => Intent::Capture,
@@ -143,11 +180,7 @@ impl Progress {
 
     pub fn review_action(&mut self, view: &Observation, key: u64, now: Instant) -> Option<Action> {
         let review = self.review.as_mut()?;
-        if key != self.serial
-            || review.revision != view.revision
-            || !available(review.question, view)
-            || !review.ready(now)
-        {
+        if key != self.serial || !review.applies(view) || !review.ready(now) {
             return None;
         }
         let action = match review.question {
@@ -161,6 +194,7 @@ impl Progress {
             },
             Question::Replace => Action::CaptureState,
             Question::Restart => Action::Restart,
+            Question::Card => Action::Resume,
             Question::None => return None,
         };
         self.back();
@@ -174,11 +208,7 @@ impl Progress {
             self.open = false;
             self.focus = Intent::Resume;
             self.review = None;
-        } else if self
-            .review
-            .as_ref()
-            .is_some_and(|r| r.revision != view.revision || !available(r.question, view))
-        {
+        } else if self.review.as_ref().is_some_and(|r| !r.applies(view)) {
             self.back();
         }
     }
@@ -188,7 +218,7 @@ impl Progress {
         let focus = match self.focus {
             Intent::Resume
                 if view.phase == Phase::Interrupted
-                    || view.card_risk != pinch64_player::CardRisk::None =>
+                    || view.card_risk != CardRisk::None && card_warning(view).is_none() =>
             {
                 Intent::Progress
             }
@@ -204,6 +234,7 @@ impl Progress {
         };
         ProgressView {
             showing: self.open,
+            warning: card_warning(view).unwrap_or_default(),
             focus,
             has_state: view.has_state,
             programming: view.save_programming,
@@ -290,10 +321,11 @@ mod tests {
 
     fn reviewing(view: &Observation, question: Question, at: Instant) -> Progress {
         Progress {
-            open: question != Question::End,
+            open: !matches!(question, Question::End | Question::Card),
             serial: (1 << 53) + 7,
             review: Some(Review {
                 question,
+                warning: card_warning(view),
                 revision: view.revision,
                 issued: at,
                 delay: Duration::from_millis(760),
@@ -301,6 +333,56 @@ mod tests {
             }),
             ..Progress::default()
         }
+    }
+
+    #[test]
+    fn consent_is_for_this_card_and_warning_only() {
+        let mut view = paused();
+        let now = Instant::now();
+        let ready = now + Duration::from_millis(760);
+        assert!(!available(Question::Card, &view));
+        view.card_risk = CardRisk::Format(2);
+        assert!(!available(Question::Card, &view));
+        view.installed_paks[1] = PakChoice::Controller;
+        view.cards[1] = 3;
+        let mut progress = reviewing(&view, Question::Card, now);
+        let key = progress.serial;
+        assert_eq!(
+            progress.project(&view).warning,
+            CardWarning {
+                port: 2,
+                card: 3,
+                game_card: false,
+                note: false
+            }
+        );
+        assert!(progress.review_action(&view, key, now).is_none());
+        assert!(progress.review_action(&view, key - 1, ready).is_none());
+        view.cards[1] = 1;
+        assert!(progress.review_action(&view, key, ready).is_none());
+        view.cards[1] = 3;
+        view.card_risk = CardRisk::Note(2);
+        assert!(progress.review_action(&view, key, ready).is_none());
+        progress.reconcile(&view, false);
+        assert!(!progress.confirming());
+        assert!(progress.project(&view).warning.note);
+        assert_eq!(progress.project(&view).focus, Intent::Resume);
+
+        let mut consent = reviewing(&view, Question::Card, now);
+        assert!(matches!(
+            consent.review_action(&view, key, ready),
+            Some(Action::Resume)
+        ));
+        assert!(consent.review_action(&view, key, ready).is_none());
+        view.cards[1] = 5;
+        assert!(!available(Question::Card, &view));
+        view.card_risk = CardRisk::Format(2);
+        assert!(progress.project(&view).warning.game_card);
+        view.pending = Pending::ChangingPak;
+        assert!(!available(Question::Card, &view));
+        view.pending = Pending::None;
+        view.phase = Phase::Interrupted;
+        assert!(!available(Question::Card, &view));
     }
 
     #[test]
