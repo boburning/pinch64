@@ -85,6 +85,43 @@ pub(crate) trait DpcPort {
 /// A local issue prefix checks the live opcode before using this port.
 struct NoLocalDpc;
 
+/// MFC0 of DPC_CURRENT with only the destination unspecified.
+fn current_read(word: u32) -> bool {
+    word & 0xffe0_ffff == 0x4000_5000
+}
+
+/// The DPC as a local prefix sees it: DPC_CURRENT at the issuing tick.
+/// The prefix issues nothing else through this port.
+struct CurrentDpc<'a> {
+    view: &'a crate::dp::CurrentView,
+    tick: u64,
+}
+
+impl DpcPort for CurrentDpc<'_> {
+    fn read(&mut self, register: u32) -> Option<u32> {
+        debug_assert_eq!(register, 0x08, "only DPC_CURRENT reads are local");
+        Some(self.view.read(self.tick))
+    }
+
+    fn write(
+        &mut self,
+        _: u32,
+        _: u32,
+        _: &SpLocalMemory,
+        _: [Option<crate::dp::DmaSpan>; 2],
+    ) -> bool {
+        unreachable!("local RSP slice excludes DPC writes")
+    }
+
+    fn refuse_dma(&mut self, _: crate::dp::DmaSpan) -> bool {
+        unreachable!("local RSP slice excludes DMA starts")
+    }
+
+    fn output_pending(&self) -> bool {
+        unreachable!("local RSP slice cannot submit output")
+    }
+}
+
 impl DpcPort for NoLocalDpc {
     fn read(&mut self, _: u32) -> Option<u32> {
         unreachable!("local RSP slice excludes DPC reads")
@@ -690,15 +727,39 @@ impl Rsp {
         limit: u64,
         blocks: &mut Blocks,
     ) -> (u64, Option<ExecutionExit>) {
-        self.run_local_clocks_mode::<true>(now, limit, blocks)
+        self.run_local_clocks_reading::<true>(now, limit, blocks, None)
+    }
+
+    /// Like [`Self::run_local_clocks`], also issuing DPC_CURRENT reads
+    /// from `current`, which must hold until the end of the window.
+    pub(crate) fn run_local_clocks_with_current(
+        &mut self,
+        now: GuestTime,
+        limit: u64,
+        blocks: &mut Blocks,
+        current: &crate::dp::CurrentView,
+    ) -> (u64, Option<ExecutionExit>) {
+        let current = current.known().then_some(current);
+        self.run_local_clocks_reading::<true>(now, limit, blocks, current)
     }
 
     // Tests also instantiate the ordinary single-issue path.
+    #[cfg(test)]
     fn run_local_clocks_mode<const BATCH_VECTORS: bool>(
         &mut self,
         now: GuestTime,
         limit: u64,
         blocks: &mut Blocks,
+    ) -> (u64, Option<ExecutionExit>) {
+        self.run_local_clocks_reading::<BATCH_VECTORS>(now, limit, blocks, None)
+    }
+
+    fn run_local_clocks_reading<const BATCH_VECTORS: bool>(
+        &mut self,
+        now: GuestTime,
+        limit: u64,
+        blocks: &mut Blocks,
+        current: Option<&crate::dp::CurrentView>,
     ) -> (u64, Option<ExecutionExit>) {
         debug_assert!(self.local_clock_ready());
         let (mut next, mut step) = Self::clock_offsets(now);
@@ -738,10 +799,17 @@ impl Rsp {
                 };
                 word = fallback;
             }
-            if !self.local_issue(word) {
+            let issued = if self.local_issue(word) {
+                self.cpu_clock_instruction(word, &mut NoLocalDpc)
+            } else if let Some(view) = current.filter(|_| current_read(word)) {
+                // A DPC_CURRENT read is scalar: any partner is a local
+                // vector computation.
+                let tick = now.ticks() + next;
+                self.cpu_clock_instruction(word, &mut CurrentDpc { view, tick })
+            } else {
                 return (next - 1, None);
-            }
-            match self.cpu_clock_instruction(word, &mut NoLocalDpc) {
+            };
+            match issued {
                 Ok(issued) => blocks.record_tick(issued),
                 Err(exit) => return (next, Some(exit)),
             }

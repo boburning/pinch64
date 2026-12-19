@@ -3730,8 +3730,8 @@ fn native_loop_preserves_sp_dma_beats_while_interrupts_are_masked() {
 }
 
 #[test]
-fn native_fallback_observes_the_lockstep_rsp_at_sp_and_xbus_accesses() {
-    use crate::reference::rsp_lead_tests::{compare, compare_xbus};
+fn native_fallback_observes_the_lockstep_rsp_at_sp_xbus_and_current_accesses() {
+    use crate::reference::rsp_lead_tests::{compare, compare_current_polls, compare_xbus};
     let mut native = NativeCpu::default();
     for observed in [0, 0x4_0010, 0x8_0000] {
         for delay in [1, 200] {
@@ -3741,6 +3741,7 @@ fn native_fallback_observes_the_lockstep_rsp_at_sp_and_xbus_accesses() {
         }
     }
     compare_xbus(|m, request| m.run_native(request, &mut native));
+    compare_current_polls(|m, request| m.run_native(request, &mut native));
     assert_eq!(native.stats().entries, 0);
 }
 
