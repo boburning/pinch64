@@ -381,6 +381,13 @@ jobs:
         run: |
           cargo test --locked -p pinch64-core --features native-cpu,native-rsp --lib
           cargo test --locked -p pinch64-native
+      - name: Run the long generated-code comparisons on Arm64
+        # Ignored elsewhere for time. Here they use the job's spare minutes.
+        run: >-
+          cargo test --locked -p pinch64-core --features native-cpu,native-rsp --lib --
+          --ignored --exact
+          reference::native::tests::generated_blocks::generated_hot_blocks_match_stepped_execution_on_many_cases
+          rsp::blocks::tests::compiled_blocks_match_the_interpreter_on_many_seeds
 
   required:
     name: Required
