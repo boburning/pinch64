@@ -443,21 +443,19 @@ impl Machine {
 
     /// Read `output.len()` bytes (1, 2, 4 or 8, aligned to that size) of
     /// installed RDRAM at `address` as a cached CPU load would see them
-    /// between requests: from a data-cache line that holds the address,
-    /// otherwise from RDRAM. Nothing changes, including cache state.
+    /// between requests: from a data-cache line that holds the address (the
+    /// line at the address's KSEG0 index first, then its alias), otherwise
+    /// from RDRAM as the RDRAM interface currently returns it. Nothing
+    /// changes, including cache state.
     pub fn load_for_host(
-        &mut self,
+        &self,
         address: PhysicalAddress,
         output: &mut [u8],
     ) -> Result<(), HostAccessError> {
         let range = self.host_access_range(address, output.len())?;
-        let cached = self
-            .dcache
-            .as_mut()
-            .and_then(|cache| cache.holding(address).next().map(|line| *line));
-        match cached {
+        match self.dcache.as_ref().and_then(|cache| cache.held(address)) {
             Some(line) => output.copy_from_slice(line.read_bytes(address, output.len())),
-            None => output.copy_from_slice(&self.ram[range]),
+            None => self.rdram_map().copy_read(&self.ram, range, output),
         }
         Ok(())
     }
@@ -466,15 +464,17 @@ impl Machine {
     /// at `address` between requests, on behalf of something outside the
     /// guest program, such as a cheat device.
     ///
-    /// With `cached`, the store lands as a cached CPU store would for the
-    /// program's later accesses: every data-cache line that holds the
-    /// address takes the bytes and becomes dirty. Otherwise, and for an
-    /// address no line holds, RDRAM takes them, and the renderer's record
-    /// of written RDRAM includes them; a line that holds the address keeps
-    /// its older bytes, as after an uncached store. The store takes no
-    /// guest time, allocates no line and leaves the instruction cache and
-    /// RDRAM timing state alone: code already in the instruction cache runs
-    /// unchanged until it is refilled, as on the console.
+    /// With `cached`, every data-cache line that holds the address takes
+    /// the bytes and becomes dirty, so the program's later loads see them.
+    /// Unlike a CPU store, an address no line holds does not allocate a
+    /// line: RDRAM takes the bytes instead, which the program's later loads
+    /// also see. Without `cached`, RDRAM takes them and a line that holds
+    /// the address keeps its older bytes, as after an uncached store. Bytes
+    /// written to RDRAM join the renderer's record of written RDRAM. The
+    /// store takes no guest time and leaves the instruction cache and RDRAM
+    /// timing state alone: code already in the instruction cache runs
+    /// unchanged until it is refilled, as on the console. Call it only
+    /// between requests.
     pub fn store_for_host(
         &mut self,
         address: PhysicalAddress,

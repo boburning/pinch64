@@ -127,6 +127,16 @@ impl DataCache {
     /// virtual address bits 4 to 12 and a mapped page keeps only bits 0 to
     /// 11, so a physical address can sit at two indices, through different
     /// virtual aliases.
+    /// The line that holds `physical`, checking the index a KSEG0 address
+    /// selects before its alias.
+    pub(crate) fn held(&self, physical: PhysicalAddress) -> Option<&DataLine> {
+        let index = Self::index(VirtualAddress(u64::from(physical.0)));
+        [index, index ^ (LINE_COUNT / 2)]
+            .into_iter()
+            .map(|index| &self.lines[index])
+            .find(|line| line.matches(physical))
+    }
+
     pub(crate) fn holding(
         &mut self,
         physical: PhysicalAddress,

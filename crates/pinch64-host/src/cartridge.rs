@@ -1008,15 +1008,19 @@ impl CartridgeSession {
             .expect("a booted image boots again");
     }
 
-    /// Remove or insert a standard Pak on port 0–3 between guest requests.
-    /// Remove first, then let the guest poll the empty slot before inserting
-    /// to observe both transitions. Busy SI work must finish before retrying.
-    /// Apply player cheats between field requests. Call it before each
-    /// request the cheats cover.
+    /// Apply player cheats at the boundary between requests. Call it before
+    /// each request the cheats cover. A halted session, which may have
+    /// stopped inside an unfinished tick, applies nothing.
     pub fn apply_cheats(&mut self, cheats: &crate::cheats::Cheats) -> crate::cheats::Applied {
+        if self.halted.is_some() {
+            return crate::cheats::Applied::default();
+        }
         cheats.apply(&mut self.machine)
     }
 
+    /// Remove or insert a standard Pak on port 0–3 between guest requests.
+    /// Remove first, then let the guest poll the empty slot before inserting
+    /// to observe both transitions. Busy SI work must finish before retrying.
     /// An adapter owns durable storage and haptics. Preserve a removed card's
     /// returned bytes and stop the host motor on successful removal.
     pub fn change_pak(

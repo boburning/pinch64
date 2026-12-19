@@ -5687,6 +5687,23 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     assert_eq!(report["stores"], 2);
     assert_eq!(report["skipped"], 0);
     assert_eq!((seen, rdram), (word(0x63), word(0)));
+    // The text report names the file and what it did.
+    let text = scratch.file("text.cht", b"80003003 0063\n");
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "3",
+        "--cheats",
+        text.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert!(output.status.success());
+    let expected = format!(
+        "Cheats 1 codes SHA-256 {} stores 2 skipped 0",
+        sha256_hex(b"80003003 0063\n")
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&expected));
     // An uncached store reaches RDRAM only; the program keeps its line.
     let (_, seen, rdram) = run("uncached.cht", "A0003003 0063\n");
     assert_eq!((seen, rdram), (word(3), word(0x63)));

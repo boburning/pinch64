@@ -6,9 +6,9 @@
 //! A cheat file holds one code per line, `XXXXXXXX YYYY` in hexadecimal
 //! (either case), and `#` starts a comment. Codes apply in file order each
 //! time [`Cheats::apply`] runs. The headless runner calls it before every
-//! field request once the game has delivered its first field, which matches
-//! the device's habit of running its code list once per video interrupt
-//! after the game has started. Supported types, with `AAAAAA` a physical
+//! field request once the game has delivered its first field. That start is
+//! a deterministic host choice; the device runs its list from the game's
+//! interrupt handling once the game is running. Supported types, with `AAAAAA` a physical
 //! RDRAM address:
 //!
 //! | Code | Effect |
