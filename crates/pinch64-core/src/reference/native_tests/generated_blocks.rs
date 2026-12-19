@@ -13,14 +13,17 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError, TestRunner};
 
 use super::{LOOP_PC, Machine, NativeCpu, RunRequest, boot_payload_at, budget, copy};
-use crate::GuestTime;
+use sha2::{Digest, Sha256};
+
+use crate::{GuestTime, dcache::DataCache};
 
 const CASES: u32 = 24;
 const MAX_BODY: usize = 20;
-// s0 and s1 view overlapping RAM, cached and uncached.
+// s0 and s1 view overlapping RAM, cached and uncached, at offsets
+// below 0x88.
 const CACHED_BASE: u64 = 0xffff_ffff_8000_2400;
-const UNCACHED_BASE: u64 = 0xffff_ffff_a000_2480;
-const WINDOW: std::ops::Range<usize> = 0x2400..0x2580;
+const UNCACHED_BASE: u64 = 0xffff_ffff_a000_2440;
+const WINDOW: std::ops::Range<usize> = 0x2400..0x24c8;
 const HANDLER: [u32; 5] = [
     0x401a_7000, // mfc0 k0, EPC
     0x275a_0004, // addiu k0, k0, 4
@@ -195,14 +198,16 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-// A Count read or a refused word ends a block early. Insert at most one,
+// A refused word, or a Count read after a block's first word, ends the
+// block early. A Status read is accepted anywhere. Insert at most one,
 // after enough words that the prefix before it can still compile.
 fn stopper() -> impl Strategy<Value = Option<(usize, u32)>> {
     prop::option::weighted(0.4, (6..MAX_BODY, prop_oneof![cop0_read(), refused()]))
 }
 
 /// Encode a loop body followed by its backedge and slot. A branch keeps
-/// its target inside the body and is never placed in another slot.
+/// its target and slot inside the body, so a last-word branch becomes a
+/// NOP, and a branch is never placed in another slot.
 fn encode(ops: &[Op], slot: u32) -> Vec<u32> {
     let mut words = Vec::with_capacity(ops.len() + 2);
     let mut previous_branch = false;
@@ -214,17 +219,16 @@ fn encode(ops: &[Op], slot: u32) -> Vec<u32> {
                 previous_branch = skip != 0;
                 if skip == 0 { 0 } else { word | u32::from(skip) }
             }
-            Op::Branch { .. } => 0,
+            Op::Branch { .. } => {
+                previous_branch = false;
+                0
+            }
             Op::Word(word) => {
                 previous_branch = false;
                 word
             }
         };
         words.push(word);
-    }
-    if previous_branch {
-        // Keep the backedge out of a delay slot.
-        *words.last_mut().unwrap() = 0;
     }
     let back = -(words.len() as i32 + 1);
     words.push(0x1000_0000 | (back as u32 & 0xffff));
@@ -291,6 +295,12 @@ fn start(template: &Machine, case: &Case) -> Machine {
     machine
 }
 
+fn cache(machine: &Machine) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    DataCache::hash_state(machine.dcache.as_deref(), &mut hash);
+    hash.finalize().into()
+}
+
 #[derive(Default)]
 struct Reach {
     compiled: u32,
@@ -320,8 +330,16 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     }
     prop_assert_eq!(native.state_digest(), stepped.state_digest());
     let warm = engine.stats();
-    // Charges count block attempts. Loops can also compile as regions.
-    reach.compiled += u32::from(warm.compiled_regions != 0 && engine.blocks.has_charges());
+    // Backedges try loop regions first. Count a case only if some
+    // successful compilation was not a loop region.
+    let loops = engine
+        .regions
+        .iter()
+        .chain(&engine.displaced)
+        .flatten()
+        .filter(|region| matches!(region.plan, crate::reference::native::Plan::Ready(_)))
+        .count() as u64;
+    reach.compiled += u32::from(engine.blocks.has_charges() && warm.compiled_regions > loops);
     for (i, &(count, ticks)) in case.cuts.iter().enumerate() {
         let request = RunRequest {
             event_at: ticks.map(|t| GuestTime::from_ticks(native.cpu.time.ticks() + t)),
@@ -336,8 +354,17 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
             "cut {}",
             i
         );
-        // Hashing all of RAM dominates an unoptimized build.
-        if i % 8 == 7 {
+        prop_assert_eq!(
+            native.debug_registers(),
+            stepped.debug_registers(),
+            "cut {}",
+            i
+        );
+        prop_assert_eq!(&native.ram[WINDOW], &stepped.ram[WINDOW], "cut {}", i);
+        prop_assert_eq!(cache(&native), cache(&stepped), "cut {}", i);
+        // Hashing all of RAM dominates an unoptimized build. The final
+        // check below covers the last cut.
+        if i % 8 == 3 {
             prop_assert_eq!(native.state_digest(), stepped.state_digest(), "cut {}", i);
         }
     }
@@ -368,7 +395,7 @@ fn sweep(cases: u32, seed: u64) -> Reach {
         .unwrap();
     let reach = reach.into_inner();
     eprintln!(
-        "generated blocks: {} of {cases} compiled blocks, {} retired natively after \
+        "generated blocks: {} of {cases} compiled blocks, {} ran generated code after \
          warmup, {} of {} retired natively",
         reach.compiled, reach.native_after_warmup, reach.native_retired, reach.retired
     );

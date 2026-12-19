@@ -1800,17 +1800,21 @@ semantics distinct; this pilot does not require a general fuzzer or every opcode
 - Report the generator's reach, execution cost and maintenance burden, then retain,
   narrow, defer or reject it. A pilot disposition creates no new beta gate.
 
-The second family is the CPU block engine. `generated_hot_blocks_match_stepped_execution_at_short_requests_and_event_cuts`
+The first pilot (#938) covered halfword copies. The CPU block engine is the
+second family. `generated_hot_blocks_match_stepped_execution_at_short_requests_and_event_cuts`
 draws 24 fixed-seed loop bodies from the decoder's accepted families: ALU and
-checked arithmetic, word products and HI/LO reads, cached and uncached loads and
-stores of every width including LWL/LWR, forward and likely branches. It also
-inserts a Count or Status read or a refused word. A small handler resumes after
-overflow, also from a branch slot. After warmup past the block threshold it
-compares stepped integer IR over 40 short requests and event cuts. It checks
-every run report, PC, time, GPRs and exception registers, and the state digest
-at every eighth cut and at the end. At least three quarters of the cases must
-compile a block and retire generated work after warmup. COP1, TLB-mapped and
-self-modifying code are out of scope. For a longer replay, run the ignored
+checked arithmetic, word products and HI/LO reads, loads and stores of every
+width including LWL/LWR through a cached and an overlapping uncached view, and
+forward and likely branches. In 40% of cases it inserts a Count or Status read
+or a refused word. A small handler resumes after overflow, also from a branch
+slot. After warmup past the block threshold it compares stepped integer IR over
+40 short requests and event cuts. Every request checks the run report, PC, time,
+GPRs, HI/LO, exception registers, the data window and the D-cache. The state
+digest is checked every eighth cut and at the end. At least three quarters of the
+cases must compile a block beyond any loop region and retire generated work after
+warmup. Discovery and the oracle share integer IR lowering, so a lowering defect
+would not show. COP1, TLB-mapped and self-modifying code and interrupts are out of
+scope. For a longer replay, run the ignored
 `generated_hot_blocks_match_stepped_execution_on_many_cases` with
 `PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.
 
