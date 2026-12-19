@@ -142,8 +142,9 @@ and `squashfs-tools` 4.6 or later for the image.
 ```sh
 python3 -I -B tools/package/appimage.py fetch target/ai-src
 python3 -I -B tools/package/appimage.py runtime target/ai-src target/ai-runtime
-python3 -I -B tools/package/appimage.py pack --verify target/pc/pinch64-player-*.tar.gz \
-  target/ai-runtime target/ai-src target/pc/Pinch64.AppImage
+player="target/pc/pinch64-player-$(git rev-parse HEAD | cut -c1-12)-x86_64-unknown-linux-gnu"
+python3 -I -B tools/package/appimage.py pack --verify "$player.tar.gz" \
+  target/ai-runtime target/ai-src "$player.AppImage"
 ```
 
 1. `fetch` downloads the pinned Alpine 3.21.10 minirootfs and the release
@@ -167,8 +168,10 @@ python3 -I -B tools/package/appimage.py pack --verify target/pc/pinch64-player-*
    archive's `SOURCE_DATE_EPOCH` for every time. The runtime goes in front of
    it. The command reads the image back and compares its contents, links,
    modes, owners and times with the tree. `--verify` packs again under
-   another path and requires the same bytes. The squashfs-tools version can
-   change the bytes; CI uses Ubuntu 24.04's.
+   another path and requires the same bytes. It records the SHA-256 of the
+   player tarball, image and six runtime source archives in a private
+   `.AppImage.inputs.json` receipt. The squashfs-tools version can change
+   the bytes. CI uses Ubuntu 24.04's.
 
 The runtime statically links libfuse (LGPL-2.1) and musl, so a release with
 the AppImage must also offer every archive `appimage.py published` names.
@@ -251,8 +254,12 @@ Pass the Linux core artifact folder first. Keep each player's
 `.source-sha256` beside it. Assembly checks both players against the actual
 source archive from the Linux core job, including the renderer and vendored
 crates. This comparison covers file paths and bytes across hosts. Permissions
-and archive compression can differ. The release publishes the six
-archives and checksums. The notes become the release description.
+and archive compression can differ. In the Linux player folder include
+the AppImage, its `.inputs.json` receipt and each archive named by
+`appimage.py published`. Assembly checks the receipt against the player
+tarball, image and all six archives. The release publishes those files,
+the other player and cores, common source, symbols and checksums. The
+receipts stay private. The notes become the release description.
 
 ### What the libretro command does
 

@@ -33,6 +33,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import appimage
 import libretro
 from package_inputs import Failure
 
@@ -107,9 +108,12 @@ LINUX = "x86_64-unknown-linux-gnu"
 PLAYER = "pinch64-player-candidate/v1"
 CORE = "pinch64-libretro-package/v1"
 LINUX_CORE = "pinch64_libretro-{c12}-linux-x86_64.zip"
+LINUX_PLAYER = "pinch64-player-{c12}-x86_64-unknown-linux-gnu.tar.gz"
+IMAGE = "pinch64-player-{c12}-x86_64-unknown-linux-gnu.AppImage"
+IMAGE_NAME = "Pinch64-{v}-Linux-x64.AppImage"
 PACKAGES = (
     ("pinch64-player-{c12}-x86_64-pc-windows-msvc.zip", "Pinch64-{v}-Windows-x64.zip", WINDOWS, PLAYER),
-    ("pinch64-player-{c12}-x86_64-unknown-linux-gnu.tar.gz", "Pinch64-{v}-Linux-x64.tar.gz", LINUX, PLAYER),
+    (LINUX_PLAYER, "Pinch64-{v}-Linux-x64.tar.gz", LINUX, PLAYER),
     ("pinch64_libretro-{c12}-windows-x86_64.zip", "Pinch64-RetroArch-core-{v}-Windows-x64.zip", WINDOWS, CORE),
     (LINUX_CORE, "Pinch64-RetroArch-core-{v}-Linux-x64.zip", LINUX, CORE),
 )
@@ -124,21 +128,21 @@ SYMBOLS_NAME = "Pinch64-{v}-debug-symbols.zip"
 
 
 def asset_names(c12):
-    """The input file names one release needs, built ones first."""
-    built = [name for name, *_ in PACKAGES] + [SOURCE] + [name for name, *_ in SYMBOLS]
+    """Files copied unchanged, in publication order. Core symbols merge separately."""
+    built = [name for name, *_ in PACKAGES] + [SOURCE, IMAGE, *appimage.PUBLISHED]
     return [name.format(c12=c12) for name in built]
 
 
 def public_names(tag):
     """The published release asset names for `tag`, without SHA256SUMS."""
-    names = [name for _, name, *_ in PACKAGES] + [SOURCE_NAME, SYMBOLS_NAME]
+    names = [name for _, name, *_ in PACKAGES] + [SOURCE_NAME, IMAGE_NAME, *appimage.PUBLISHED, SYMBOLS_NAME]
     return [name.format(v=tag.removeprefix("v")) for name in names]
 
 
 def find_assets(c12, inputs):
     """Require the shared source from the Linux core job, even if another
     platform built a source archive with the same name."""
-    names = asset_names(c12)
+    names = [name.format(c12=c12) for name, *_ in PACKAGES + SYMBOLS] + [SOURCE.format(c12=c12)]
     linux_inputs = {name.format(c12=c12) for name in (LINUX_CORE, SOURCE)}
     chosen = {}
     for name in names:
@@ -151,6 +155,12 @@ def find_assets(c12, inputs):
     missing = [name for name in names if name not in chosen]
     if missing:
         raise Failure("missing release assets: " + ", ".join(missing))
+    player_dir = chosen[LINUX_PLAYER.format(c12=c12)].parent
+    for name in (IMAGE.format(c12=c12), *appimage.PUBLISHED):
+        path = player_dir / name
+        if not path.is_file():
+            raise Failure(f"missing AppImage input from the Linux player job: {name}")
+        chosen[name] = path
     return chosen
 
 
@@ -220,6 +230,12 @@ def check_inputs(commit, chosen):
         expected = f"{hashlib.sha256(path.read_bytes()).hexdigest()} {inputs}\n".encode()
         if not receipt.is_file() or receipt.read_bytes() != expected:
             raise Failure(f"{path.name} does not match the offline rebuild and source")
+    image = chosen[IMAGE.format(c12=c12)]
+    receipt = image.with_name(image.name + ".inputs.json")
+    digests = {name: appimage.sha256(chosen[name]) for name in appimage.PUBLISHED}
+    expected = appimage.pack_receipt(chosen[LINUX_PLAYER.format(c12=c12)], image, digests)
+    if not receipt.is_file() or receipt.read_bytes() != expected:
+        raise Failure("AppImage does not match the verified player and runtime sources")
     return slint
 
 
@@ -258,6 +274,7 @@ def notes(tag, commit, slint):
     def get(name):
         return f"[`{name}`]({REPOSITORY}/releases/download/{tag}/{name})"
 
+    runtime_sources = ", ".join(get(name) for name in appimage.PUBLISHED)
     return f"""Preview build of Pinch64 from `main`. Previews pass automated checks. Expect bugs and missing features, and back up your saves.
 
 ### Which download do I need?
@@ -265,18 +282,21 @@ def notes(tag, commit, slint):
 | To play on | Download |
 | --- | --- |
 | Windows (64-bit) | {get(f"Pinch64-{v}-Windows-x64.zip")} |
-| Linux (64-bit) | {get(f"Pinch64-{v}-Linux-x64.tar.gz")} |
+| Linux (64-bit) with FUSE | {get(IMAGE_NAME.format(v=v))} |
+| Linux (64-bit) archive | {get(f"Pinch64-{v}-Linux-x64.tar.gz")} |
 | RetroArch or another libretro frontend, with its video driver set to Vulkan | {get(f"Pinch64-RetroArch-core-{v}-Windows-x64.zip")} or {get(f"Pinch64-RetroArch-core-{v}-Linux-x64.zip")} |
 
 You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS.
 
-- **Player** — Extract the whole archive into a new folder. Run `pinch64.exe` on Windows or `./bin/pinch64` on Linux. Use `--profile` with a new writable folder to try the preview separately. Keep using that path to see the same progress. The [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) covers setup, controls, saves and display troubleshooting.
+- **AppImage** — Run `chmod +x Pinch64-{v}-Linux-x64.AppImage` and then `./Pinch64-{v}-Linux-x64.AppImage --profile "$HOME/Pinch64 test"`. If FUSE is unavailable, use the Linux archive.
+- **Player archives** — Extract the whole archive into a new folder. Run `pinch64.exe` on Windows or `./bin/pinch64` on Linux. Use `--profile` with a new writable folder to try the preview separately. Keep using that path to see the same progress. The [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) covers setup, controls, saves and display troubleshooting.
 - **RetroArch core** — See the [libretro core guide]({REPOSITORY}/blob/{commit}/crates/pinch64-libretro/README.md) for setup, options and limits.
 
 ### For developers
 
 - Preview `{tag}` passed the [release gates]({REPOSITORY}/blob/{commit}/docs/DEVELOPMENT.md#preview-releases) at commit [{c12}]({REPOSITORY}/commit/{commit}). The release checks built each player and core twice with the same host toolchain and compared the archives byte for byte.
 - {get(f"Pinch64-{v}-source.tar.gz")} contains the corresponding source for both players and cores, including vendored crates and the paraLLEl-RDP export. Follow `SOURCE.md` inside it for offline builds and see the [packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md) for host requirements.
+- The AppImage contains the same Linux player. The runtime and its linked libraries use these additional sources and patches, also listed in `licenses/AppImage-runtime/` inside the image. Download {runtime_sources}.
 - Pinch64 source uses GPL-3.0-or-later. The combined player with Slint {slint} uses GPL-3.0-only. Each binary package includes licenses, notices and an SBOM. The Windows player includes the Microsoft Visual C++ runtime DLLs.
 - {get(f"Pinch64-{v}-debug-symbols.zip")} holds both cores' symbols under `linux-x64/` and `windows-x64/` for crash reports, matched by build ID or link stamp.
 - To check a download against {get("SHA256SUMS")}, run `sha256sum -c --ignore-missing SHA256SUMS` beside it on Linux, or compare `Get-FileHash FILE` in PowerShell.
@@ -295,7 +315,7 @@ def assemble(commit, tag, out, inputs):
     release_dir = Path(out) / "release"
     release_dir.mkdir(parents=True, exist_ok=True)
     paths = [release_dir / name for name in public_names(tag)]
-    for built, target in zip(asset_names(c12), paths[:-1]):
+    for built, target in zip(asset_names(c12), paths[:-1], strict=True):
         shutil.copyfile(chosen[built], target)
     parts = [(chosen[built.format(c12=c12)], folder) for built, folder, _ in SYMBOLS]
     merge_symbols(parts, paths[-1])

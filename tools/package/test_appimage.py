@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -148,6 +149,14 @@ class Pack(unittest.TestCase):
     def test_packing_twice_gives_the_same_checked_appimage(self):
         out = self.temp / "Pinch64.AppImage"
         appimage.pack(self.player, self.runtime, self.sources, out, verify=True)
+        self.assertEqual(json.loads((self.temp / "Pinch64.AppImage.inputs.json").read_bytes()), {
+            "player": hashlib.sha256(self.player.read_bytes()).hexdigest(),
+            "image": hashlib.sha256(out.read_bytes()).hexdigest(),
+            "sources": {
+                name: hashlib.sha256((self.sources / name).read_bytes()).hexdigest()
+                for name in appimage.PUBLISHED
+            },
+        })
         self.assertEqual(out.read_bytes()[: len(runtime())], runtime())
         binary = check_player.check_package(out, self.temp / "checked")
         self.assertTrue(os.access(binary, os.X_OK))
@@ -166,6 +175,7 @@ class Pack(unittest.TestCase):
             old = os.umask(mask)
             try:
                 appimage.pack(self.player, self.runtime, self.sources, out, verify=False)
+                self.assertFalse(out.with_name(out.name + ".inputs.json").exists())
             finally:
                 os.umask(old)
             digests.append(appimage.sha256(out))

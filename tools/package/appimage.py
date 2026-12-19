@@ -444,6 +444,12 @@ def image_listing(appimage):
     return listing
 
 
+def pack_receipt(player, image, source_hashes):
+    """Bind a verified image to the exact player and redistributable runtime inputs."""
+    digests = {"player": sha256(player), "image": sha256(image), "sources": source_hashes}
+    return (json.dumps(digests, sort_keys=True) + "\n").encode()
+
+
 def pack(player, runtime_dir, sources, out, verify):
     check_sources(sources)
     built = json.loads((runtime_dir / "runtime.json").read_text())
@@ -459,6 +465,8 @@ def pack(player, runtime_dir, sources, out, verify):
             if sha256(first) != sha256(second):
                 raise Failure("a second AppImage from the same inputs differs")
         first.rename(out)
+    if verify:
+        out.with_name(out.name + ".inputs.json").write_bytes(pack_receipt(player, out, expected["sources"]))
     print(f"{sha256(out)}  {out.name}" + (" (packed twice, identical)" if verify else ""))
 
 

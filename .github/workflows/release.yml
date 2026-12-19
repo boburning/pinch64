@@ -266,8 +266,8 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t assets < <(sed -n 's|^release/||p' "$RUNNER_TEMP/assets.txt")
-          if (( ${#assets[@]} != 7 )); then
-            echo "::error::Expected seven release assets, found ${#assets[@]}. Nothing was published."
+          if (( ${#assets[@]} != 14 )); then
+            echo "::error::Expected fourteen release assets, found ${#assets[@]}. Nothing was published."
             echo "No release: unexpected assembled assets." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi

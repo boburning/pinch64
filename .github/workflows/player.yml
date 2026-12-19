@@ -192,7 +192,8 @@ jobs:
           release="$RUNNER_TEMP/release-player"
           mkdir "$release"
           cp "$RUNNER_TEMP"/player/pinch64-player-*.tar.gz "$RUNNER_TEMP"/player/pinch64-player-*.tar.gz.source-sha256 \
-            "$RUNNER_TEMP"/player/pinch64-player-*.AppImage "$release/"
+            "$RUNNER_TEMP"/player/pinch64-player-*.AppImage \
+            "$RUNNER_TEMP"/player/pinch64-player-*.AppImage.inputs.json "$release/"
           python3 -I -B tools/package/appimage.py published > "$RUNNER_TEMP/appimage-published"
           test -s "$RUNNER_TEMP/appimage-published"
           while IFS= read -r name; do

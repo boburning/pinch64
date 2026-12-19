@@ -89,12 +89,22 @@ class Cli(unittest.TestCase):
 
 
 TAG = "v0.1.0-preview.4"
+RUNTIME_SOURCES = [
+    "type2-runtime-fedfad51acc2.tar.gz",
+    "fuse-3.15.0.tar.xz",
+    "squashfuse-0.5.2.tar.gz",
+    "zstd-1.5.7.tar.gz",
+    "musl-1.2.5.tar.gz",
+    "alpine-musl-1.2.5-r12.tar.gz",
+]
 PUBLIC = [
     "Pinch64-0.1.0-preview.4-Windows-x64.zip",
     "Pinch64-0.1.0-preview.4-Linux-x64.tar.gz",
     "Pinch64-RetroArch-core-0.1.0-preview.4-Windows-x64.zip",
     "Pinch64-RetroArch-core-0.1.0-preview.4-Linux-x64.zip",
     "Pinch64-0.1.0-preview.4-source.tar.gz",
+    "Pinch64-0.1.0-preview.4-Linux-x64.AppImage",
+    *RUNTIME_SOURCES,
     "Pinch64-0.1.0-preview.4-debug-symbols.zip",
     "SHA256SUMS",
 ]
@@ -162,6 +172,19 @@ class Assemble(unittest.TestCase):
             receipt = package.with_name(package.name + ".source-sha256")
             binary = hashlib.sha256(package.read_bytes()).hexdigest()
             receipt.write_bytes(f"{binary} {inputs.hexdigest()}\n".encode())
+        player = self.players["linux"]
+        self.image = player.with_name(f"pinch64-player-{A[:12]}-x86_64-unknown-linux-gnu.AppImage")
+        self.image.write_bytes(b"packed player")
+        self.sources = [player.with_name(name) for name in RUNTIME_SOURCES]
+        for path in self.sources:
+            path.write_bytes(path.name.encode())
+        self.image_receipt = self.image.with_name(self.image.name + ".inputs.json")
+        self.proof = {
+            "player": hashlib.sha256(player.read_bytes()).hexdigest(),
+            "image": hashlib.sha256(self.image.read_bytes()).hexdigest(),
+            "sources": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in self.sources},
+        }
+        self.image_receipt.write_bytes((json.dumps(self.proof, sort_keys=True) + "\n").encode())
         # Never publish a different source archive from a different job.
         (self.inputs[2] / self.source.name).write_bytes(b"second source")
 
@@ -192,14 +215,14 @@ class Assemble(unittest.TestCase):
     def assemble(self):
         return release.assemble(A, TAG, self.out, self.inputs)
 
-    def test_only_the_seven_public_files_and_notes_are_staged(self):
+    def test_only_the_fourteen_public_files_and_notes_are_staged(self):
         published = self.assemble()
         folder = self.out / "release"
         self.assertEqual(list(self.out.iterdir()), [folder])
         self.assertEqual(published, [folder / name for name in PUBLIC])
         self.assertCountEqual(folder.iterdir(), [*published, folder / "NOTES.md"])
         inputs = [self.players["windows"], self.players["linux"],
-                  self.cores["windows"], self.cores["linux"], self.source]
+                  self.cores["windows"], self.cores["linux"], self.source, self.image, *self.sources]
         for path, original in zip(published, inputs):
             self.assertEqual(path.read_bytes(), original.read_bytes())
         self.assertEqual(published[-1].read_text().splitlines(), [
@@ -212,7 +235,7 @@ class Assemble(unittest.TestCase):
         for name in PUBLIC:
             self.assertIn(f"[`{name}`](https://github.com/boburning/pinch64/releases/download/{TAG}/{name})", text)
         for detail in ("Slint 1.19.1", "GPL-3.0-only", "GPL-3.0-or-later", "SOURCE.md",
-                       "pinch64.exe", "./bin/pinch64", "--profile"):
+                       "pinch64.exe", "./bin/pinch64", "--profile", "chmod +x", "FUSE"):
             self.assertIn(detail, text)
         for obsolete in ("Qt", "ICU", "qt-sources", "Pinch64 package:"):
             self.assertNotIn(obsolete, text)
@@ -221,8 +244,8 @@ class Assemble(unittest.TestCase):
         first = self.assemble()
         self.out = self.out.parent / "second"
         second = self.assemble()
-        self.assertEqual(first[5].read_bytes(), second[5].read_bytes())
-        with zipfile.ZipFile(first[5]) as merged:
+        self.assertEqual(first[-2].read_bytes(), second[-2].read_bytes())
+        with zipfile.ZipFile(first[-2]) as merged:
             self.assertEqual(merged.namelist(), [
                 "linux-x64/SYMBOLS.json", "linux-x64/key/core.debug",
                 "windows-x64/SYMBOLS.json", "windows-x64/key/core.debug",
@@ -287,6 +310,25 @@ class Assemble(unittest.TestCase):
             with self.assertRaisesRegex(release.Failure, "offline rebuild"):
                 self.assemble()
             self.write_record(path, self.records[path])
+
+    def test_image_and_all_six_sources_must_travel_with_the_verified_player(self):
+        for path in [self.image, *self.sources, self.image_receipt]:
+            with self.subTest(path=path.name):
+                other = path.rename(self.inputs[2] / path.name)
+                with self.assertRaisesRegex(release.Failure, "AppImage"):
+                    self.assemble()
+                path.write_bytes(b"changed after the build")
+                with self.assertRaisesRegex(release.Failure, "AppImage"):
+                    self.assemble()
+                other.replace(path)
+        self.assertFalse(self.out.exists())
+
+    def test_image_must_come_from_the_exact_linux_player_archive(self):
+        proof = {**self.proof, "player": hashlib.sha256(b"other archive").hexdigest()}
+        self.image_receipt.write_bytes((json.dumps(proof, sort_keys=True) + "\n").encode())
+        with self.assertRaisesRegex(release.Failure, "AppImage"):
+            self.assemble()
+        self.assertFalse(self.out.exists())
 
     def test_missing_players_cores_or_symbols_stop_assembly(self):
         for path in self.records:
@@ -354,13 +396,17 @@ class ReleaseWorkflow(unittest.TestCase):
             self.assertIn(f"artifact: release-{job}", block)
             player = (release.ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
             self.assertIn(".source-sha256", player)
+            if job == "player-linux":
+                self.assertIn("appimage.py pack --verify", player)
+                self.assertIn("pinch64-player-*.AppImage.inputs.json", player)
+                self.assertIn("appimage.py published", player)
         publish = workflow.split("\n  publish:\n")[1]
         self.assertIn("needs: [plan, linux, windows, player-linux, player-windows]", publish)
         self.assertIn('ref: ${{ needs.plan.outputs.commit }}', publish)
         self.assertIn('--out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux"', publish)
         for job in ("player-linux", "windows", "player-windows"):
             self.assertIn(f'"$RUNNER_TEMP/built/release-{job}"', publish)
-        self.assertIn("${#assets[@]} != 7", publish)
+        self.assertIn("${#assets[@]} != 14", publish)
         self.assertIn("sha256sum -c SHA256SUMS", publish)
         self.assertIn("labels=release-blocker", publish)
         self.assertIn("--verify-tag", publish)
