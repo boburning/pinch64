@@ -34,6 +34,11 @@
 //! the block guards the branch and compiles the taken side as an
 //! alternate span. Both sides leave through a shared tail rather than
 //! repeating the block.
+//!
+//! A seventh family calls small generated functions: straight work,
+//! diamonds on a counter that merge again, counted inner loops, nesting
+//! of both, ordinary and likely branches, and a final `jr ra`. Native
+//! blocks cover such functions with alternates that rejoin planned words.
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError, TestRunner};
@@ -47,7 +52,9 @@ use crate::{
     dcache::{self, DataCache},
     hidden_rdram::Rdram,
     reference::{
-        native::{ALTERNATE_EXITS, LINE_ITERATIONS, REGION_ITERATIONS},
+        native::{
+            ALTERNATE_EXITS, COUNTED_REJOINS, LINE_ITERATIONS, REGION_ITERATIONS, REJOIN_ENTRIES,
+        },
         resident::{MAPPED_DATA, MAPPED_RETIRED},
     },
     tlb::{Tlb, TlbOperation},
@@ -511,6 +518,146 @@ fn encode_split(split: &Split) -> Vec<u32> {
     words
 }
 
+// The function family's code limit, caller included.
+const FUNCTION_WORDS: usize = 112;
+
+#[derive(Clone, Debug)]
+enum Piece {
+    Straight(Vec<u32>),
+    // Branch on `andi s3, counter, mask`; `other` runs when s3 is zero
+    // for BEQ(L), nonzero for BNE(L). A likely branch annuls its slot on
+    // the `then` side.
+    Diamond {
+        mask: u16,
+        not_equal: bool,
+        likely: bool,
+        slot: u32,
+        then: Vec<Piece>,
+        other: Vec<Piece>,
+    },
+    // `count` passes, closed by BNE(L) on its own counter.
+    Loop {
+        count: u16,
+        likely: bool,
+        slot: u32,
+        body: Vec<Piece>,
+    },
+}
+
+// Rejoining blocks hold no COP1 words, so functions draw none.
+fn function_op() -> impl Strategy<Value = u32> {
+    prop_oneof![
+        12 => alu(),
+        2 => checked(),
+        6 => memory(),
+        2 => product(),
+    ]
+}
+
+fn function() -> impl Strategy<Value = Vec<Piece>> {
+    let straight = prop::collection::vec(function_op(), 1..=6).prop_map(Piece::Straight);
+    let piece = straight.prop_recursive(2, 16, 3, |inner| {
+        let pieces = prop::collection::vec(inner, 1..=3);
+        prop_oneof![
+            (
+                prop::sample::select(vec![1u16, 3, 7]),
+                any::<bool>(),
+                prop::bool::weighted(0.2),
+                alu().prop_map(unchecked),
+                pieces.clone(),
+                prop::collection::vec(
+                    prop::collection::vec(function_op(), 1..=6).prop_map(Piece::Straight),
+                    0..=2
+                ),
+            )
+                .prop_map(|(mask, not_equal, likely, slot, then, other)| {
+                    Piece::Diamond {
+                        mask,
+                        not_equal,
+                        likely,
+                        slot,
+                        then,
+                        other,
+                    }
+                }),
+            (
+                1..=4u16,
+                prop::bool::weighted(0.2),
+                alu().prop_map(unchecked),
+                pieces,
+            )
+                .prop_map(|(count, likely, slot, body)| Piece::Loop {
+                    count,
+                    likely,
+                    slot,
+                    body,
+                }),
+        ]
+    });
+    prop::collection::vec(piece, 1..=4)
+}
+
+/// Lay out a caller at the loop head and the function after it. The
+/// caller returns through s4, as in the split family. Diamonds test the
+/// innermost loop counter, or s2, which counts calls. Loops nest at most
+/// two deep and count in s5 and s6. Faults come only from straight
+/// words, so the handler resumes inside the same piece.
+fn encode_function(pieces: &[Piece]) -> Vec<u32> {
+    fn lay(words: &mut Vec<u32>, pieces: &[Piece], counter: u32) {
+        for piece in pieces {
+            match piece {
+                Piece::Straight(body) => words.extend_from_slice(body),
+                Piece::Diamond {
+                    mask,
+                    not_equal,
+                    likely,
+                    slot,
+                    then,
+                    other,
+                } => {
+                    words.push(immediate(0x0c, counter, 19, *mask)); // andi s3, counter, mask
+                    let branch = words.len();
+                    let op = match (likely, not_equal) {
+                        (false, false) => 0x04,
+                        (false, true) => 0x05,
+                        (true, false) => 0x14,
+                        (true, true) => 0x15,
+                    };
+                    words.extend([op << 26 | 19 << 21, *slot]);
+                    lay(words, then, counter);
+                    let to_join = words.len();
+                    words.extend([0x1000_0000, 0]); // b join
+                    words[branch] |= (words.len() - branch - 1) as u32;
+                    lay(words, other, counter);
+                    words[to_join] |= (words.len() - to_join - 1) as u32;
+                }
+                Piece::Loop {
+                    count,
+                    likely,
+                    slot,
+                    body,
+                } => {
+                    let inner = if counter == 21 { 22 } else { 21 };
+                    words.push(immediate(0x09, 0, inner, *count)); // addiu counter, zero, count
+                    let top = words.len();
+                    lay(words, body, inner);
+                    words.push(immediate(0x09, inner, inner, 0xffff)); // addiu counter, counter, -1
+                    let back = (top as i64 - words.len() as i64 - 1) as u32 & 0xffff;
+                    let op = if *likely { 0x15 } else { 0x05 }; // bne(l) counter, zero
+                    words.extend([op << 26 | inner << 21 | back, *slot]);
+                }
+            }
+        }
+    }
+    let function = (LOOP_PC.0 as u32 + 16) >> 2 & 0x03ff_ffff;
+    // jal function; nop; jr s4; nop
+    let mut words = vec![0x0c00_0000 | function, 0, 0x0280_0008, 0];
+    words.push(0x2652_0001); // addiu s2, s2, 1
+    lay(&mut words, pieces, 18);
+    words.extend([0x03e0_0008, 0]); // jr ra
+    words
+}
+
 /// How a TLB lookup for a data pair resolves.
 #[derive(Clone, Copy, Debug)]
 enum Tag {
@@ -612,7 +759,7 @@ struct Case {
     toggle: Option<u32>,
     // Words that s0 starts past the window's first line.
     shift: u64,
-    // The split family returns from its tail through s4.
+    // The split and function families return to the head through s4.
     split: bool,
 }
 
@@ -624,6 +771,7 @@ enum Family {
     Status,
     Region,
     Split,
+    Function,
 }
 
 fn case(family: Family) -> impl Strategy<Value = Case> {
@@ -681,7 +829,7 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
         prop::collection::vec(any::<u8>(), WINDOW.len()),
         // An alternate span runs only in a request long enough for the
         // whole block, so the split family draws longer cuts.
-        if family == Family::Split {
+        if matches!(family, Family::Split | Family::Function) {
             prop::collection::vec((1..240u64, prop::option::weighted(0.2, 1..400u64)), 40).boxed()
         } else {
             prop::collection::vec((1..48u64, prop::option::weighted(0.3, 1..160u64)), 40).boxed()
@@ -709,6 +857,15 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
         } else {
             Just(None).boxed()
         },
+        if family == Family::Function {
+            function()
+                .prop_map(|pieces| encode_function(&pieces))
+                .prop_filter("function too long", |words| words.len() <= FUNCTION_WORDS)
+                .prop_map(Some)
+                .boxed()
+        } else {
+            Just(None).boxed()
+        },
     )
         .prop_map(
             move |(
@@ -723,9 +880,13 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                 timer,
                 toggle,
                 split,
+                function,
             )| {
+                let returns = split.is_some() || function.is_some();
                 let mut words = if let Some(split) = &split {
                     encode_split(split)
+                } else if let Some(words) = function {
+                    words
                 } else {
                     if let Some((at, word)) = stopper.filter(|_| family != Family::Region) {
                         ops.insert(at.min(ops.len()), Op::Word(word));
@@ -757,7 +918,7 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                     timer,
                     toggle: toggle.map(|(bits, _)| bits),
                     shift,
-                    split: split.is_some(),
+                    split: returns,
                 }
             },
         )
@@ -882,6 +1043,10 @@ struct Reach {
     line_iterations: u32,
     // Cases that left a block from its alternate span after warmup.
     alternates: u32,
+    // Cases that entered blocks with rejoining spans after warmup, and
+    // cases where such a run changed its count, as a loop does.
+    rejoined: u32,
+    counted_rejoins: u32,
     retired: u64,
     native_retired: u64,
 }
@@ -943,6 +1108,10 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     };
     let warm_regions = regions();
     let warm_alternates = ALTERNATE_EXITS.with(Cell::get);
+    let warm_rejoins = (
+        REJOIN_ENTRIES.with(Cell::get),
+        COUNTED_REJOINS.with(Cell::get),
+    );
     let mut interrupted = false;
     let mut settings = [false; 2];
     let mut native_settings = [false; 2];
@@ -1008,6 +1177,8 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     reach.resident_data += u32::from(after.1 > resident.1);
     reach.resident_retired += after.0 - before.0;
     reach.alternates += u32::from(ALTERNATE_EXITS.with(Cell::get) > warm_alternates);
+    reach.rejoined += u32::from(REJOIN_ENTRIES.with(Cell::get) > warm_rejoins.0);
+    reach.counted_rejoins += u32::from(COUNTED_REJOINS.with(Cell::get) > warm_rejoins.1);
     reach.data_served += after.1 - before.1;
     prop_assert_eq!(native.state_digest(), stepped.state_digest());
     let end = engine.stats();
@@ -1076,7 +1247,7 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
          code after warmup ({} with loads or stores, {} with fills), {} took a timer interrupt after warmup, {} ended generated \
          code at one, {} flipped Status bits after warmup, {} ran generated code under \
          both settings, {} had a loop region ({} iterated after warmup, {} through one line), \
-         {} left a block from an alternate span after warmup, {} ran mapped \
+         {} left a block from an alternate span after warmup, {} entered blocks that rejoin ({} changing the count), {} ran mapped \
          resident code ({} retired), {} served mapped data there ({} accesses), {} of {} \
          retired natively",
         reach.compiled,
@@ -1091,6 +1262,8 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
         reach.region_iterations,
         reach.line_iterations,
         reach.alternates,
+        reach.rejoined,
+        reach.counted_rejoins,
         reach.resident_code,
         reach.resident_retired,
         reach.resident_data,
@@ -1136,6 +1309,7 @@ fn generated_hot_blocks_match_stepped_execution_on_many_cases() {
         Family::Status,
         Family::Region,
         Family::Split,
+        Family::Function,
     ] {
         sweep(cases, seed, family);
     }
@@ -1236,4 +1410,23 @@ fn generated_split_blocks_match_stepped_execution_at_short_requests_and_event_cu
     // warmup. Only requests long enough for the whole block enter it, and
     // a likely branch ends the block instead of guarding.
     assert!(reach.alternates >= CASES * 2 / 3, "{}", reach.alternates);
+}
+
+#[test]
+fn generated_functions_match_stepped_execution_at_short_requests_and_event_cuts() {
+    let reach = sweep(CASES, 0x0f0c_7100, Family::Function);
+    assert!(reach.compiled >= CASES * 3 / 4, "{}", reach.compiled);
+    assert!(
+        reach.native_after_warmup >= CASES * 3 / 4,
+        "{}",
+        reach.native_after_warmup
+    );
+    // Most cases must also enter blocks whose spans rejoin planned
+    // words, and most of those must change their count, as loops do.
+    assert!(reach.rejoined >= CASES * 3 / 4, "{}", reach.rejoined);
+    assert!(
+        reach.counted_rejoins >= CASES * 2 / 3,
+        "{}",
+        reach.counted_rejoins
+    );
 }

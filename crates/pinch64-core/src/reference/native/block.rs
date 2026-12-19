@@ -1925,8 +1925,16 @@ impl Machine {
         }
         let exit = &block.exits[completed];
         #[cfg(test)]
-        if completed > full {
-            super::ALTERNATE_EXITS.with(|n| n.set(n.get() + 1));
+        {
+            if completed > full {
+                super::ALTERNATE_EXITS.with(|n| n.set(n.get() + 1));
+            }
+            if block.rejoins {
+                super::REJOIN_ENTRIES.with(|n| n.set(n.get() + 1));
+            }
+            if progress.retired_adjust != 0 {
+                super::COUNTED_REJOINS.with(|n| n.set(n.get() + 1));
+            }
         }
         let total = (prior * full as u64 + u64::from(exit.retired))
             .checked_add_signed(i64::from(progress.retired_adjust))
