@@ -81,7 +81,7 @@ export component PakPanel inherits FocusScope {
     };
 
     function reveal(top: length, size: length) {
-        if (top + scroll.content-y < 0px || size > scroll.visible-height) {
+        if (top + scroll.content-y < 0px || size + 4px > scroll.visible-height) {
             scroll.content-y = min(0px, 4px - top);
         } else if (top + size + scroll.content-y > scroll.visible-height) {
             scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, scroll.visible-height - top - size - 4px));

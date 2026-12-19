@@ -587,11 +587,30 @@ fn setup_wheel(over_bar: bool) {
     ui.set_text_size(56.);
     draw(&ui, false);
     assert!(import.size().height > list.size().height);
+    // Focus it again with the layout already at the larger size.
+    setup_tap(&ui, Key::UpArrow);
+    hide();
+    setup_tap(&ui, Key::Backtab);
+    let focused = import.absolute_position().y - list.absolute_position().y;
+    assert!((-1.0..=5.0).contains(&focused), "focused at {focused}");
+
     hide();
     setup_tap(&ui, Key::Return);
     assert!(called.borrow().is_empty());
-    let top = import.absolute_position().y - list.absolute_position().y;
-    assert!((-1. ..=5.).contains(&top), "revealed at {top}");
+    let row_top = || import.absolute_position().y - list.absolute_position().y;
+    assert!(
+        (-1.0..=5.0).contains(&row_top()),
+        "revealed at {}",
+        row_top()
+    );
+
+    // The warning can fill the viewport after the label has left it.
+    scroll(-100_000.);
+    assert!(row_top() < -5.);
+    assert!(row_top() + import.size().height >= list.size().height - 5.);
+    setup_tap(&ui, Key::Return);
+    assert!(called.borrow().is_empty(), "activated without the label");
+    assert!((-1.0..=5.0).contains(&row_top()));
     setup_tap(&ui, Key::Return);
     assert_eq!(called.take(), [SetupAction::ImportCards]);
     ui.hide().unwrap();

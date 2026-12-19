@@ -148,10 +148,11 @@ export component Setting inherits ReleaseScope {
     // The fixed Back and Done buttons have no viewport.
     private property <length> top: self.absolute-position.y - root.viewport.top;
     private property <length> exposed: min(root.viewport.height, root.top + root.height) - max(0px, root.top);
-    // Allow the 4px reveal margin for a row taller than the list,
-    // plus one pixel of rounding on scaled displays.
+    // Require the start of the label even on oversized rows. Allow the
+    // 4px reveal margin and one pixel of rounding on scaled displays.
     private property <bool> readable: root.viewport.height == 0px
-        || (root.exposed > 0px && root.exposed + 1px >= min(root.height, root.viewport.height - 4px));
+        || (root.top >= -1px && root.exposed > 0px
+            && root.exposed + 1px >= min(root.height, root.viewport.height - 4px));
     active: root.has-focus && root.readable;
     key-pressed(event) => {
         if (!root.readable && (event.text == Key.Return || event.text == Key.Space)) {
@@ -167,9 +168,13 @@ export component Setting inherits ReleaseScope {
         if (!self.enabled) { root.cancel(); }
         else if (self.preferred) { self.focus(); }
     }
-    // Slint scrolls to the newly focused item. Applying the same move
-    // during that animation can push the row past the opposite edge.
-    // Only correct the position when the layout changes under focus.
+    // Slint scrolls a newly focused item into view only if it fits.
+    // Avoid competing with that animation on ordinary rows.
+    private property <bool> oversized-focus: root.has-focus
+        && root.viewport.height > 0px && root.height > root.viewport.height;
+    changed oversized-focus => {
+        if (self.oversized-focus) { self.reveal(self.y, self.height); }
+    }
     changed viewport => { if (self.has-focus) { self.reveal(self.y, self.height); } }
     changed y => { if (self.has-focus) { self.reveal(self.y, self.height); } }
 }
@@ -259,7 +264,7 @@ export component SetupPanel inherits FocusScope {
     };
 
     function reveal(top: length, size: length) {
-        if (top + scroll.content-y < 0px || size > scroll.visible-height) {
+        if (top + scroll.content-y < 0px || size + 4px > scroll.visible-height) {
             scroll.content-y = min(0px, 4px - top);
         } else if (top + size + scroll.content-y > scroll.visible-height) {
             scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, scroll.visible-height - top - size - 4px));
