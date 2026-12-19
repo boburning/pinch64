@@ -496,6 +496,8 @@ unsafe extern "C" {
     fn retro_serialize_size() -> usize;
     fn retro_serialize(data: *mut c_void, size: usize) -> bool;
     fn retro_unserialize(data: *const c_void, size: usize) -> bool;
+    fn retro_cheat_reset();
+    fn retro_cheat_set(index: c_uint, enabled: bool, code: *const c_char);
     fn retro_get_memory_data(id: c_uint) -> *mut c_void;
     fn retro_get_memory_size(id: c_uint) -> usize;
     fn retro_get_system_av_info(info: *mut AvInfo);
@@ -5049,4 +5051,109 @@ fn the_state_size_holds_from_load_to_unload_and_nothing_else_offers_a_state() {
     no_state_offered(&previous);
     // Dropping unloads again, which does nothing, then deinitializes.
     drop(core);
+}
+
+/// A guest that shows video, stores 3 through the cache at 0x8000_3000 so
+/// the word lives in a dirty data-cache line over zeroed RDRAM, then copies
+/// the word it reads there to the first SRAM word forever.
+fn cheat_target() -> Vec<u8> {
+    let mut code = Vec::new();
+    configure_ntsc_vi(&mut code);
+    code.extend([
+        0x3c08_8000,          // lui t0, 0x8000
+        0x3508_3000,          // ori t0, t0, 0x3000
+        0x2409_0003,          // addiu t1, zero, 3
+        0xad09_0000,          // sw t1, 0(t0)
+        0x3c0c_a460,          // lui t4, PI
+        0x3c0d_a000,          // lui t5, uncached RDRAM
+        0x3c0a_0800,          // lui t2, SRAM (PI address 0x0800_0000)
+        0x340e_0000 | BUFFER, // ori t6, zero, BUFFER
+        0x340f_0003,          // ori t7, zero, four bytes minus one
+        // loop:
+        0x8d0b_0000,          // lw t3, 0(t0)
+        0xadab_0000 | BUFFER, // sw t3, BUFFER(t5)
+        0xad8e_0000,          // PI_DRAM_ADDR
+        0xad8a_0004,          // PI_CART_ADDR
+        0xad8f_0008,          // PI_RD_LEN copies RDRAM to SRAM
+        0x8d98_0010,          // lw t8, PI_STATUS
+        0x3318_0001,          // andi t8, t8, DMA_BUSY
+        0x1700_fffd,          // bnez t8, back to the status read
+        0,
+        0x3418_0002, // ori t8, zero, 2
+        0xad98_0010, // clear the PI interrupt
+        0x1000_fff4, // b loop
+        0,
+    ]);
+    compatibility_rom(code, true)
+}
+
+fn set_cheat(index: c_uint, enabled: bool, code: &std::ffi::CStr) {
+    // SAFETY: `code` is a NUL-terminated string for the call.
+    unsafe { retro_cheat_set(index, enabled, code.as_ptr()) };
+}
+
+#[test]
+fn frontend_cheats_reach_the_value_the_game_keeps_in_its_cache() {
+    // The guest reads its own 3 without a cheat.
+    let mut core = Core::load(&cheat_target()).unwrap();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 3);
+    drop(core);
+
+    let mut core = Core::load_with(&cheat_target(), || {
+        // The state load below rolls back saved progress.
+        *PROTECT_OPTION.lock().unwrap() = Some(c"allow rollback");
+        *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+            accepts_legacy: true,
+            ..MessageFrontend::default()
+        });
+    })
+    .unwrap();
+    // The first field starts with the VI blank while the boot code runs, so
+    // codes wait and the game copies its own 3.
+    set_cheat(0, true, c"80003003 0063");
+    core.run(1);
+    assert_eq!(core.first_word(), 3);
+    let before = serialize();
+    // A cached store reaches the dirty line the game reads. A disabled
+    // entry and an entry with an unsupported code apply nothing, and the
+    // refusal is reported once.
+    set_cheat(1, false, c"80003002 0011");
+    set_cheat(2, true, c"80003001 0022+F1003000 0001");
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0x63);
+    {
+        let messages = MESSAGES.lock().unwrap();
+        let notices = &messages.as_ref().unwrap().notifications;
+        assert_eq!(notices.len(), 1, "one refusal notice");
+        assert!(notices[0].text.contains("unsupported code"));
+    }
+    // Removing the cheats does not undo the store: the game keeps it.
+    // SAFETY: content is loaded.
+    unsafe { retro_cheat_reset() };
+    core.run(2);
+    assert_eq!(core.first_word(), 0x63);
+    // Codes in index order: entry 1 runs after entry 0, so its value stays.
+    set_cheat(1, true, c"80003003 0011");
+    set_cheat(0, true, c"80003003 0063");
+    core.run(2);
+    assert_eq!(core.first_word(), 0x11);
+    // A conditional reads what the game would: 0x11 matches, then the
+    // store changes it.
+    // SAFETY: content is loaded.
+    unsafe { retro_cheat_reset() };
+    set_cheat(0, true, c"D0003003 0011 80003003 0044");
+    core.run(2);
+    assert_eq!(core.first_word(), 0x44);
+    // An earlier state, whose line still holds 3, loads with the entries
+    // still set, and they apply to the restored game.
+    assert!(unserialize(&before));
+    set_cheat(0, true, c"80003003 0055");
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0x55);
+    // A console reset boots the game again; codes wait for its video, then
+    // apply.
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0x55);
 }

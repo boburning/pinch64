@@ -3761,11 +3761,13 @@ code type, text that is not two hex fields, a byte value above `00FF`, an odd
 halfword address or repeat step, a conditional or repeater not followed by a
 store, or an address outside installed RDRAM (8 MiB with `--expansion-pak`).
 
-Codes apply in file order before every field request once the game has
-delivered its first video field. This start is a deterministic host choice;
-the device runs its list from the game's interrupt handling. Applying codes
-from boot let boot code and early setup see the writes, and one retail game
-never produced a picture. A cached store writes the D-cache line that holds
+Codes apply in file order before every field request, but only while the
+game displays video (`VI_CTRL` selects a pixel type). This rule is a
+deterministic host choice that reads guest state alone, so a restored
+snapshot or a replay applies codes at the same requests; the device runs
+its list from the game's interrupt handling. Applying codes from boot let
+boot code and early setup see the writes, and one retail game never
+produced a picture. A cached store writes the D-cache line that holds
 the address, so a program that keeps a value in a dirty line sees it. Unlike
 a CPU store, a cached store with no holding line writes RDRAM instead of
 allocating a line; the program's later loads see the same value. An uncached
@@ -3775,10 +3777,14 @@ A conditional reads what the program would load. A store to RDRAM that is not
 mapped yet is skipped and counted. The report adds
 `Cheats N codes SHA-256 X stores S skipped K` (JSON `cheats`).
 
-The pilot does not cover movies, traces or replay (`--cheats` conflicts with
-`--movie`, `--movie-out`, `--verify-trace` and `--code-verify`, whose files
-do not record cheats), snapshots, the libretro cheat interface,
-boot-time or button-activated codes, or a player toggle.
+The libretro core applies the frontend's cheat entries with the same
+parser and rule (see its [README](../crates/pinch64-libretro/README.md#cheats));
+`frontend_cheats_reach_the_value_the_game_keeps_in_its_cache` covers entry
+order, refusal, removal, state load and reset. The pilot does not cover
+movies, traces or replay (`--cheats` conflicts with `--movie`, `--movie-out`,
+`--verify-trace` and `--code-verify`, whose files do not record cheats),
+cheat identity in snapshots, boot-time or button-activated codes, or a
+standalone player toggle.
 
 ### Image clarity comparisons
 

@@ -1009,10 +1009,18 @@ impl CartridgeSession {
     }
 
     /// Apply player cheats at the boundary between requests. Call it before
-    /// each request the cheats cover. A halted session, which may have
-    /// stopped inside an unfinished tick, applies nothing.
+    /// every request. Codes apply only while the game displays video
+    /// (`VI_CTRL` selects a pixel type): boot code and early setup run with
+    /// the VI blank, and a write then can stop a game from starting. The
+    /// rule reads guest state alone, so a restored snapshot or a replayed
+    /// run applies codes at the same requests. A halted session, which may
+    /// have stopped inside an unfinished tick, applies nothing.
     pub fn apply_cheats(&mut self, cheats: &crate::cheats::Cheats) -> crate::cheats::Applied {
-        if self.halted.is_some() {
+        let displaying = self
+            .machine
+            .video_registers()
+            .is_some_and(|registers| registers[0] & 3 != 0);
+        if self.halted.is_some() || !displaying {
             return crate::cheats::Applied::default();
         }
         cheats.apply(&mut self.machine)

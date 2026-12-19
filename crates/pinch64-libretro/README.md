@@ -296,6 +296,29 @@ play. Reset and state load do not rearm it. A halt or a restore that
 discards activity before the next visible field can prevent the warning.
 The frontend controls message display and save file writes.
 
+### Cheats
+
+The frontend's cheat list (in RetroArch, **Quick Menu > Cheats**) accepts
+GameShark codes of the form `XXXXXXXX YYYY`, as N64 cheat files and the
+libretro cheat database write them; codes in one entry can be joined with
+`+`. The core supports 80/81 and A0/A1 stores, D0–D3 conditionals and the
+50 repeater, the same subset as `pinch64 cartridge run --cheats` (see
+[Cheat pilot](../../docs/TESTING.md#cheat-pilot)). An entry with any other
+code, such as a boot-time F0/F1 or button 88/89 code, or an address beyond
+installed RDRAM, applies none of its codes; the log names the entry and
+the reason, and the frontend shows one notice.
+
+Enabled entries apply in index order before every field, but only while
+the game shows video, so boot code never sees them. Turning a cheat off
+or removing every cheat does not undo values already written: reset, or
+load a state saved without it, for a clean game. Entries stay set across
+reset and state loads, and the frontend sets them again for each game it
+loads. A cheat can change saved progress; keep a backup save.
+
+The core does not patch code the game has already fetched, so codes that
+rewrite game code may not take effect. Netplay and run-ahead stay
+unavailable (the core info does not declare deterministic states).
+
 ### Protect saves from state loads
 
 **Protect saves from state loads** is **enabled** by default. An older
@@ -487,7 +510,7 @@ texels with a host scanout and rechecks them after later deliveries and
 renderer destruction.
 
 Not provided: cartridge video without `--features rdp`, memory maps other
-than save memory, cheats, special content, core options beyond those listed above, rendering on a
+than save memory, cheat code types beyond those [listed](#cheats), special content, core options beyond those listed above, rendering on a
 frontend-created Vulkan device without negotiation, and frontend-independent pacing. The
 frontend owns pacing, presentation, audio buffering and state files.
 

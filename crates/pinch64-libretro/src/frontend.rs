@@ -1398,6 +1398,19 @@ struct Frontend {
     refusal_streak: Option<&'static CStr>,
     /// A state load was refused since the last run.
     refused_since_run: bool,
+    /// The frontend's cheat entries by index, applied in index order.
+    cheats: std::collections::BTreeMap<c_uint, CheatEntry>,
+    /// Whether `cheats` was checked against the loaded cartridge's RDRAM
+    /// since the entries or the cartridge last changed.
+    cheats_checked: bool,
+}
+
+/// One `retro_cheat_set` entry.
+struct CheatEntry {
+    enabled: bool,
+    code: String,
+    /// The entry's codes once checked; `None` while disabled or refused.
+    checked: Option<host::cheats::Cheats>,
 }
 
 static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
@@ -1414,6 +1427,8 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     state_notice: None,
     refusal_streak: None,
     refused_since_run: false,
+    cheats: std::collections::BTreeMap::new(),
+    cheats_checked: false,
 });
 
 /// Keep region queries and every AV announcement on the same boot profile.
@@ -1796,6 +1811,9 @@ fn unload(state: &mut Frontend) -> [Option<MotorCommand>; PORTS] {
     state.state_notice = None;
     state.refusal_streak = None;
     state.refused_since_run = false;
+    // The frontend sets each game's cheats again after loading it.
+    state.cheats.clear();
+    state.cheats_checked = false;
     match state.content.take() {
         Some(Content::Cartridge(cartridge)) => {
             cartridge.motors.map(|mut motor| motor.request(false))
@@ -1966,6 +1984,7 @@ pub unsafe extern "C" fn retro_run() {
     let mut renderer_refused = false;
     let mut pak_notice = None;
     let mut eeprom_notice = false;
+    let mut cheat_refusals = Vec::new();
     #[cfg(feature = "native-cpu")]
     let mut native_report = None;
     let mut pak_report = None;
@@ -2051,6 +2070,11 @@ pub unsafe extern "C" fn retro_run() {
                 let travel = cartridge.stick_deadzone.travel();
                 let ports =
                     ports.map(|port| port.map(|pad| travel.gameplay(pad, Default::default())));
+                cheat_refusals = Frontend::apply_cheats(
+                    &mut state.cheats,
+                    &mut state.cheats_checked,
+                    &mut cartridge.session,
+                );
                 #[cfg(not(feature = "native-cpu"))]
                 let outcome = cartridge.session.run_field_with_ports(ports);
                 #[cfg(feature = "native-cpu")]
@@ -2164,6 +2188,17 @@ pub unsafe extern "C" fn retro_run() {
         && let Some(environment) = environment()
     {
         notify_warning(environment, message);
+    }
+    for refusal in &cheat_refusals {
+        warn_text(refusal);
+    }
+    if !cheat_refusals.is_empty()
+        && let Some(environment) = environment()
+    {
+        notify_warning(
+            environment,
+            c"A cheat uses an unsupported code and was not applied. The log names it.",
+        );
     }
     if let Some((message, notice)) = halted {
         warn_text(&message);
@@ -2904,11 +2939,75 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     }
 }
 
+/// Remove every cheat entry. Earlier stores stay in guest memory.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn retro_cheat_reset() {}
+pub unsafe extern "C" fn retro_cheat_reset() {
+    let mut state = frontend();
+    state.cheats.clear();
+    state.cheats_checked = false;
+}
 
+/// Set entry `index` to the GameShark codes in `code`, enabled or not. The
+/// codes are checked against the loaded cartridge before the next field;
+/// an entry with any unsupported code applies none of them.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn retro_cheat_set(_index: c_uint, _enabled: bool, _code: *const c_char) {}
+pub unsafe extern "C" fn retro_cheat_set(index: c_uint, enabled: bool, code: *const c_char) {
+    let code = if code.is_null() {
+        String::new()
+    } else {
+        // SAFETY: a non-null `code` is a NUL-terminated string for this
+        // call (libretro API).
+        unsafe { CStr::from_ptr(code) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    let mut state = frontend();
+    state.cheats.insert(
+        index,
+        CheatEntry {
+            enabled,
+            code,
+            checked: None,
+        },
+    );
+    state.cheats_checked = false;
+}
+
+impl Frontend {
+    /// Check entries changed since the last field against the cartridge's
+    /// installed RDRAM, apply every enabled entry in index order, and
+    /// return the refusals to report.
+    fn apply_cheats(
+        cheats: &mut std::collections::BTreeMap<c_uint, CheatEntry>,
+        checked: &mut bool,
+        session: &mut CartridgeSession,
+    ) -> Vec<String> {
+        let mut refusals = Vec::new();
+        if !std::mem::replace(checked, true) {
+            let rdram_bytes = if session.hardware().expansion_pak {
+                8 << 20
+            } else {
+                4 << 20
+            };
+            for (index, entry) in cheats.iter_mut() {
+                entry.checked = None;
+                if !entry.enabled {
+                    continue;
+                }
+                match host::cheats::Cheats::parse_entry(&entry.code, rdram_bytes) {
+                    Ok(codes) => entry.checked = Some(codes),
+                    Err(reason) => refusals.push(format!(
+                        "Pinch64: cheat {index} was not applied: {reason}\n"
+                    )),
+                }
+            }
+        }
+        for codes in cheats.values().filter_map(|entry| entry.checked.as_ref()) {
+            session.apply_cheats(codes);
+        }
+        refusals
+    }
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> bool {
@@ -3100,6 +3199,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             let max = (cfg!(feature = "rdp") && matches!(content, Content::Cartridge(_)))
                 .then_some((MAX_WIDTH as u16, CARTRIDGE_MAX_HEIGHT));
             state.content = Some(content);
+            state.cheats_checked = false;
             state.state_notice = None;
             state.refusal_streak = None;
             state.refused_since_run = false;
