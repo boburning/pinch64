@@ -67,6 +67,7 @@ fn compare(callee: [u32; 3]) -> crate::NativeCpuStats {
     crate::NativeCpuStats {
         entries: after.entries - before.entries,
         retired: after.retired - before.retired,
+        data_guard: after.data_guard - before.data_guard,
         ..after
     }
 }
@@ -91,4 +92,6 @@ fn a_changed_link_leaves_at_the_return() {
         0x0009_1040, // sll v0, t1, 1
     ]);
     assert!(stats.entries > 0, "{stats:?}");
+    // A changed link is a control decision, not a refused access.
+    assert_eq!(stats.data_guard, 0, "{stats:?}");
 }

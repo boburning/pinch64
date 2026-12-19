@@ -125,8 +125,9 @@ struct Exit {
     branch: Option<Branch>,
 }
 
-// One branch or direct call can join a second span after its slot.
-// The callee can precede the caller in guest memory.
+// A branch, a direct call or a return to a followed call joins the next
+// piece of the main path after its slot. A callee can precede its caller
+// in guest memory.
 #[derive(Clone, Copy)]
 struct TakenPath {
     prefix: usize,
@@ -513,8 +514,8 @@ fn is_mapped_code(pc: VirtualAddress) -> bool {
 
 /// Whether a taken path from `pc` to `dest` stays in one segment, so that
 /// its words use the same kind of instruction check. Discovery joins only
-/// forward branches and direct calls, which cannot leave either segment
-/// today. A backward join from low user addresses would wrap into
+/// forward branches, direct calls and returns to those calls' links, which
+/// cannot leave either segment today. A backward join from low user addresses would wrap into
 /// TLB-mapped KSEG3, whose entry PCs blocks refuse.
 fn same_segment(pc: VirtualAddress, dest: VirtualAddress) -> bool {
     if pc.is_kseg0() {
@@ -1546,8 +1547,13 @@ impl Machine {
             } else {
                 // Refusal at the first target word leaves the branch
                 // complete. The opposite outcome also leaves the path,
-                // but does not count as a failed guard.
-                taken != block.joins.iter().any(|p| p.prefix == completed)
+                // but does not count as a failed guard. Neither does a
+                // return whose live link differs from the followed call.
+                let joined = block.joins.iter().find(|p| p.prefix == completed);
+                match (b.target, joined) {
+                    (Target::LinkRegister, Some(p)) => self.cpu.gpr[31] != p.target.0,
+                    _ => taken != joined.is_some(),
+                }
             }
         });
         stats.entries += 1;

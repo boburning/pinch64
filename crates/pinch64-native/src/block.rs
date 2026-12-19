@@ -310,8 +310,9 @@ impl CompiledBlock {
                             "a followed call needs a non-branch slot and a successor".into()
                         );
                     }
+                    // A cut before a call at the entry would retire nothing.
                     if index < main {
-                        guard_boundaries |= (1 << index) | (1 << (index + 2));
+                        guard_boundaries |= (u32::from(index > 0) << index) | (1 << (index + 2));
                     }
                 }
                 Step::Likely { condition, .. } => {
@@ -867,6 +868,9 @@ mod tests {
         }
         // The call needs a non-branch slot and a successor.
         assert!(CompiledBlock::compile(&steps[..3]).is_err());
+        // A call at the entry offers no empty cut before it.
+        let entry = CompiledBlock::compile(&steps[1..]).unwrap();
+        assert_eq!(entry.guard_boundaries().collect::<Vec<_>>(), [2]);
     }
 
     #[test]
