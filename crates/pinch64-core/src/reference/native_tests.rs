@@ -25,6 +25,8 @@ mod direct_call;
 mod dma_overlay;
 #[path = "native_tests/fallthrough.rs"]
 mod fallthrough;
+#[path = "native_tests/generated_blocks.rs"]
+mod generated_blocks;
 #[path = "native_tests/halfword_copy.rs"]
 mod halfword_copy;
 #[path = "native_tests/halfword_scan.rs"]
