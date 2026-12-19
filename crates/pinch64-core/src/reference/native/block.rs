@@ -1832,7 +1832,10 @@ impl Machine {
                 let by_time = 1 + (ticks - duration).saturating_sub(filling) / (stride + filling);
                 // Each annulled slot adjusts the 16-bit signed counts once
                 // per pass.
-                let by_annuls = i16::MAX as u64 / (u64::from(block.annuls) + 1);
+                let by_annuls = match block.annuls {
+                    0 => u64::MAX,
+                    n => i16::MAX as u64 / (u64::from(n) + 1),
+                };
                 let passes = u16::try_from((room / full as u64).min(by_time).min(by_annuls))
                     .unwrap_or(u16::MAX);
                 let pass_ticks = if self.cpu_stall.is_some() {
