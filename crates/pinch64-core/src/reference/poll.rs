@@ -164,7 +164,7 @@ impl Poll {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Producer {
     Load(usize),
     #[cfg(feature = "native-cpu")]

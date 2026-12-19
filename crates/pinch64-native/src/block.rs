@@ -104,7 +104,7 @@ pub enum Step {
 
 type Transfer<F> = extern "C" fn(&mut F, u32, u32, u64, &mut u64) -> u32;
 type Entry<F> =
-    unsafe extern "C" fn(*mut u64, &mut F, &Handlers<F>, u32, *mut u64, *mut u64) -> u32;
+    unsafe extern "C" fn(*mut u64, &mut F, &Handlers<F>, u32, *mut u64, *mut u64, u64) -> u64;
 
 // The core's integer loads and stores have fixed six-bit tags. Give
 // their synchronous handlers a constant tag so LLVM can combine the
@@ -161,12 +161,38 @@ pub struct Alternate {
     pub guard: usize,
     /// Index in `steps` of the alternate's first step.
     pub start: usize,
+    /// Continue in the main span after the alternate's last step
+    /// instead of exiting there.
+    pub rejoin: Option<Rejoin>,
+}
+
+/// An edge from the end of an alternate back into the main span, at an
+/// earlier word (a loop) or a later one (a merge). Exit positions in the
+/// main span describe the route along the main span. The edge adds the
+/// difference between its route and that one to the run's adjustments,
+/// and is taken only while they stay within the run's slack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rejoin {
+    /// Main-span index of the next step.
+    pub target: usize,
+    /// Retired words and clocks on this route minus those that the
+    /// target's exit position counts.
+    pub retired: i32,
+    pub clocks: i32,
+}
+
+/// What a run may spend beyond the worst case of its exit positions:
+/// retired words, and retired words plus clocks. Only rejoins spend it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Slack {
+    pub retired: u16,
+    pub ticks: u16,
 }
 
 // Reuse the scalar pass limit. No complete-pass count can request a cut.
 const GUARD_BOUNDARY: u32 = 1 << 16;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct BlockProgress {
     /// Complete passes before the final (possibly empty) prefix.
     pub prior_passes: u16,
@@ -176,6 +202,10 @@ pub struct BlockProgress {
     /// when its slot refused a transfer. A call reports true. False before
     /// the first branch or call.
     pub condition: bool,
+    /// Retired words and clocks that rejoins added to the static counts
+    /// of the exit position. Zero without rejoins.
+    pub retired_adjust: i32,
+    pub clock_adjust: i32,
 }
 
 // The low bits count at most 32 retirements. Keep the sampled predicate
@@ -250,7 +280,8 @@ impl CompiledBlock {
         }
         for (i, alternate) in alternates.iter().enumerate() {
             let end = alternates.get(i + 1).map_or(steps.len(), |a| a.start);
-            if alternate.start >= end
+            if (alternate.start >= end && alternate.rejoin.is_none())
+                || alternate.start > end
                 || alternate.guard + 2 >= main
                 || !matches!(steps[alternate.guard], Step::Guard { .. })
                 || alternates[..i].iter().any(|a| a.guard == alternate.guard)
@@ -258,7 +289,33 @@ impl CompiledBlock {
                 return Err("an alternate needs a main-span guard and its own words".into());
             }
             span_ends[i] = alternate.start;
+            if let Some(rejoin) = alternate.rejoin {
+                let target = rejoin.target;
+                // Arrive before an ordinary step of the main span: not a
+                // slot, and not the step whose exit tests a guard.
+                let before = |n: usize| target.checked_sub(n).map(|k| steps[k]);
+                let follows_transfer =
+                    matches!(before(1), Some(Step::Guard { .. } | Step::Link { .. }))
+                        || matches!(before(2), Some(Step::Guard { .. }));
+                // The alternate's last step continues: no terminal transfer.
+                let last = (alternate.start < end).then(|| steps[end - 1]);
+                if target >= main
+                    || follows_transfer
+                    || matches!(
+                        last,
+                        Some(
+                            Step::Branch { .. }
+                                | Step::Likely { .. }
+                                | Step::Call { .. }
+                                | Step::Test { .. }
+                        )
+                    )
+                {
+                    return Err("a rejoin needs an ordinary main-span step".into());
+                }
+            }
         }
+        let rejoins = alternates.iter().any(|a| a.rejoin.is_some());
         let span_end = |index: usize| {
             *span_ends
                 .iter()
@@ -387,8 +444,8 @@ impl CompiledBlock {
         let mut signature = module.make_signature();
         signature
             .params
-            .extend([ptr, ptr, ptr, types::I32, ptr, ptr].map(AbiParam::new));
-        signature.returns.push(AbiParam::new(types::I32));
+            .extend([ptr, ptr, ptr, types::I32, ptr, ptr, types::I64].map(AbiParam::new));
+        signature.returns.push(AbiParam::new(types::I64));
         let id = module
             .declare_anonymous_function(&signature)
             .map_err(|e| e.to_string())?;
@@ -410,8 +467,28 @@ impl CompiledBlock {
         let retired = builder.append_block_param(exit, types::I32);
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
-        let [registers, memory, table, pass_limit, hi, lo] =
+        let [registers, memory, table, pass_limit, hi, lo, slack] =
             builder.block_params(entry).try_into().expect("signature");
+        // Rejoins accumulate what their routes add to the static counts.
+        let adjust = rejoins.then(|| {
+            let zero = builder.ins().iconst(types::I32, 0);
+            let retired = builder.declare_var(types::I32);
+            let clocks = builder.declare_var(types::I32);
+            builder.def_var(retired, zero);
+            builder.def_var(clocks, zero);
+            let low = builder.ins().ireduce(types::I32, slack);
+            let high = builder.ins().ushr_imm_u(slack, 32);
+            let high = builder.ins().ireduce(types::I32, high);
+            (retired, clocks, low, high)
+        });
+        let targets: Vec<_> = (0..main)
+            .map(|index| {
+                alternates
+                    .iter()
+                    .any(|a| a.rejoin.is_some_and(|r| r.target == index))
+                    .then(|| builder.create_block())
+            })
+            .collect();
         let variables = used.variables(&mut builder, registers, false);
         if uses_hi_lo {
             // Separate live locations keep GPR writes in place across short exits.
@@ -449,13 +526,53 @@ impl CompiledBlock {
         // Positions in alternate `i` are offset by `i + 1`.
         let mut span = 0;
 
-        for (index, &step) in steps.iter().enumerate() {
-            if let Some(i) = alternates.iter().position(|a| a.start == index) {
-                let done = progress(&mut builder, prior, index + span, flag);
+        // End the current span at `index`: exit, or rejoin the main span.
+        let close = |builder: &mut FunctionBuilder, span: usize, index: usize, flag| {
+            let done = progress(builder, prior, index + span, flag);
+            let rejoin = span.checked_sub(1).and_then(|i| alternates[i].rejoin);
+            let (Some(rejoin), Some((retired, clocks, retired_room, tick_room))) = (rejoin, adjust)
+            else {
                 builder.ins().jump(exit, &[done.into()]);
-                builder.switch_to_block(spans[i]);
-                span = i + 1;
-                flag = guard_flags[alternates[i].guard];
+                return;
+            };
+            let r = builder.use_var(retired);
+            let c = builder.use_var(clocks);
+            let r = builder.ins().iadd_imm_u(r, i64::from(rejoin.retired));
+            let c = builder.ins().iadd_imm_u(c, i64::from(rejoin.clocks));
+            let ticks = builder.ins().iadd(r, c);
+            let fits = builder
+                .ins()
+                .icmp(IntCC::SignedLessThanOrEqual, r, retired_room);
+            let in_time = builder
+                .ins()
+                .icmp(IntCC::SignedLessThanOrEqual, ticks, tick_room);
+            let take = builder.ins().band(fits, in_time);
+            let go = builder.create_block();
+            builder.ins().brif(take, go, &[], exit, &[done.into()]);
+            builder.switch_to_block(go);
+            builder.def_var(retired, r);
+            builder.def_var(clocks, c);
+            builder
+                .ins()
+                .jump(targets[rejoin.target].expect("rejoin target"), &[]);
+        };
+        let mut opened = 0;
+        for (index, &step) in steps.iter().enumerate() {
+            while let Some(alternate) = alternates.get(opened).filter(|a| a.start == index) {
+                close(&mut builder, span, index, flag);
+                builder.switch_to_block(spans[opened]);
+                span = opened + 1;
+                flag = guard_flags[alternate.guard];
+                opened += 1;
+            }
+            if span == 0
+                && let Some(Some(target)) = targets.get(index)
+            {
+                // Each route arrives with its own adjustments. No branch
+                // decision before this step is still pending.
+                builder.ins().jump(*target, &[]);
+                builder.switch_to_block(*target);
+                flag = None;
             }
             let index_at = index + span;
             // A refused slot has already exited with the pending
@@ -641,7 +758,16 @@ impl CompiledBlock {
                     let tag = builder.ins().iconst(types::I32, i64::from(tag));
                     // The step's place in the run, in the encoding of
                     // BlockProgress: earlier passes above the retired count.
-                    let position = progress(&mut builder, prior, index_at, None);
+                    let mut position = progress(&mut builder, prior, index_at, None);
+                    if let Some((retired, clocks, ..)) = adjust {
+                        // Without passes the upper half carries the clocks
+                        // and words that rejoins added before this step.
+                        let r = builder.use_var(retired);
+                        let c = builder.use_var(clocks);
+                        let extra = builder.ins().iadd(r, c);
+                        let extra = builder.ins().ishl_imm_u(extra, 16);
+                        position = builder.ins().bor(position, extra);
+                    }
                     let operand = match step {
                         Step::MergeLoad { output, .. } => builder.use_var(variables[output]),
                         Step::Store { source, .. } => {
@@ -682,8 +808,21 @@ impl CompiledBlock {
                 );
             }
         }
-        let completed = progress(&mut builder, prior, steps.len() + span, flag);
-        if let Some((block, pass, when)) = header {
+        if !alternates.is_empty() {
+            // The last span, then any empty alternates after it.
+            while let Some(alternate) = alternates.get(opened) {
+                close(&mut builder, span, steps.len(), flag);
+                builder.switch_to_block(spans[opened]);
+                span = opened + 1;
+                flag = guard_flags[alternate.guard];
+                opened += 1;
+            }
+            close(&mut builder, span, steps.len(), flag);
+        }
+        if !alternates.is_empty() {
+            // Every span has closed.
+        } else if let Some((block, pass, when)) = header {
+            let completed = progress(&mut builder, prior, steps.len() + span, flag);
             let next = builder.ins().iadd_imm_u(pass, 1);
             let room = builder
                 .ins()
@@ -697,10 +836,21 @@ impl CompiledBlock {
                 .ins()
                 .brif(again, block, &[next.into()], exit, &[completed.into()]);
         } else {
+            let completed = progress(&mut builder, prior, steps.len() + span, flag);
             builder.ins().jump(exit, &[completed.into()]);
         }
         builder.switch_to_block(exit);
-        builder.ins().return_(&[retired]);
+        let mut result = builder.ins().uextend(types::I64, retired);
+        if let Some((r, c, ..)) = adjust {
+            for (variable, shift) in [(r, 32), (c, 48)] {
+                let value = builder.use_var(variable);
+                let value = builder.ins().band_imm_u(value, 0xffff);
+                let value = builder.ins().uextend(types::I64, value);
+                let value = builder.ins().ishl_imm_u(value, shift);
+                result = builder.ins().bor(result, value);
+            }
+        }
+        builder.ins().return_(&[result]);
         builder.seal_all_blocks();
         builder.finalize(target);
         let (entry, code_bytes) = finish_code(module, id, &mut context)?;
@@ -744,8 +894,26 @@ impl CompiledBlock {
     pub fn run<F>(
         &self,
         registers: &mut [u64; REGISTER_COUNT],
+        hi_lo: [&mut u64; 2],
+        limit: BlockLimit,
+        memory: F,
+    ) -> BlockProgress
+    where
+        F: FnMut(u32, u32, u64, u64) -> Option<u64>,
+    {
+        self.run_with_slack(registers, hi_lo, limit, Slack::default(), memory)
+    }
+
+    /// Like `run`, letting rejoins spend `slack`. In a block with rejoins
+    /// the upper half of a handler's position carries, instead of passes,
+    /// the retired words plus clocks that rejoins added before the step,
+    /// as a 16-bit two's complement value.
+    pub fn run_with_slack<F>(
+        &self,
+        registers: &mut [u64; REGISTER_COUNT],
         [hi, lo]: [&mut u64; 2],
         limit: BlockLimit,
+        slack: Slack,
         mut memory: F,
     ) -> BlockProgress
     where
@@ -755,11 +923,7 @@ impl CompiledBlock {
             BlockLimit::Passes(passes) => u32::from(passes),
             BlockLimit::GuardBoundary(n) => {
                 if n >= 32 || self.guard_boundaries & (1 << n) == 0 {
-                    return BlockProgress {
-                        prior_passes: 0,
-                        retired: 0,
-                        condition: false,
-                    };
+                    return BlockProgress::default();
                 }
                 GUARD_BOUNDARY + n as u32
             }
@@ -782,12 +946,15 @@ impl CompiledBlock {
                 control,
                 hi,
                 lo,
+                u64::from(slack.retired) | (u64::from(slack.ticks) << 32),
             )
         };
         BlockProgress {
-            prior_passes: (result >> 16) as u16,
-            retired: (result & (CONDITION - 1)) as usize,
-            condition: result & CONDITION != 0,
+            prior_passes: (result as u32 >> 16) as u16,
+            retired: (result as u32 & (CONDITION - 1)) as usize,
+            condition: result as u32 & CONDITION != 0,
+            retired_adjust: i32::from((result >> 32) as u16 as i16),
+            clock_adjust: i32::from((result >> 48) as u16 as i16),
         }
     }
 }
@@ -834,10 +1001,164 @@ mod tests {
                 BlockProgress {
                     prior_passes: 0,
                     retired,
-                    condition
+                    condition,
+                    ..BlockProgress::default()
                 }
             );
             assert_eq!(registers[1], u64::from(retired == 0));
+        }
+    }
+
+    #[test]
+    fn a_rejoin_loops_within_its_slack_and_merges_after_a_diamond() {
+        let add = |output, left, right| Step::Write {
+            output,
+            expression: Expression::Binary(Binary::DoublewordAdd, left, right),
+        };
+        let set = |output, value| Step::Write {
+            output,
+            expression: Expression::Value(Immediate(value)),
+        };
+        // A loop: the guard's other side returns to the first step.
+        let looping = [
+            add(2, Register(2), Register(1)),
+            add(1, Register(1), Immediate(u64::MAX)),
+            Step::Guard {
+                condition: Expression::Value(Register(1)),
+                exit_when: true,
+                allow_prefix: false,
+            },
+            add(3, Register(3), Immediate(1)),
+            set(4, 7),
+        ];
+        let back = Alternate {
+            guard: 2,
+            start: 5,
+            rejoin: Some(Rejoin {
+                target: 0,
+                retired: 4,
+                clocks: 1,
+            }),
+        };
+        let code = CompiledBlock::compile_region(&looping, &[back]).unwrap();
+        for (slack, retired, adjust, r1) in [
+            (
+                Slack {
+                    retired: 100,
+                    ticks: 100,
+                },
+                5,
+                8,
+                0,
+            ),
+            // The second edge needs 8 words; only one fits.
+            (
+                Slack {
+                    retired: 4,
+                    ticks: 100,
+                },
+                6,
+                4,
+                1,
+            ),
+            // Clocks count against ticks only.
+            (
+                Slack {
+                    retired: 100,
+                    ticks: 9,
+                },
+                6,
+                4,
+                1,
+            ),
+            (
+                Slack {
+                    retired: 100,
+                    ticks: 10,
+                },
+                5,
+                8,
+                0,
+            ),
+        ] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = 3;
+            let done = code.run_with_slack(
+                &mut registers,
+                [&mut 0, &mut 0],
+                BlockLimit::Passes(1),
+                slack,
+                |_, _, _, _| unreachable!(),
+            );
+            assert_eq!(done.retired, retired);
+            assert_eq!(done.retired_adjust, adjust);
+            assert_eq!(done.clock_adjust, adjust / 4);
+            assert_eq!(registers[1], r1);
+            assert_eq!(registers[2], [3, 5, 6][(adjust / 4) as usize]);
+            assert_eq!(registers[3], 1 + (adjust / 4) as u64);
+            assert_eq!(registers[4], if r1 == 0 { 7 } else { 0 });
+        }
+        // Without slack, as from `run`, the guard's side exits.
+        let mut registers = [0; REGISTER_COUNT];
+        registers[1] = 3;
+        let done = code.run(
+            &mut registers,
+            [&mut 0, &mut 0],
+            BlockLimit::Passes(1),
+            |_, _, _, _| None,
+        );
+        assert_eq!((done.retired, done.retired_adjust), (6, 0));
+
+        // A diamond: either side reaches the merge, then the shared tail.
+        let diamond = [
+            Step::Guard {
+                condition: Expression::Value(Register(1)),
+                exit_when: true,
+                allow_prefix: false,
+            },
+            set(5, 1),
+            set(2, 10),
+            set(3, 20),
+            set(4, 30),
+            set(2, 99),
+        ];
+        let merge = Alternate {
+            guard: 0,
+            start: 5,
+            rejoin: Some(Rejoin {
+                target: 3,
+                retired: 0,
+                clocks: 0,
+            }),
+        };
+        let code = CompiledBlock::compile_region(&diamond, &[merge]).unwrap();
+        for side in [0, 1] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = side;
+            let done = code.run_with_slack(
+                &mut registers,
+                [&mut 0, &mut 0],
+                BlockLimit::Passes(1),
+                Slack::default(),
+                |_, _, _, _| unreachable!(),
+            );
+            assert_eq!((done.retired, done.retired_adjust), (5, 0));
+            assert_eq!(
+                registers[2..=5],
+                [if side == 0 { 10 } else { 99 }, 20, 30, 1]
+            );
+        }
+        // A rejoin may not arrive at a slot, after one, or at a later span.
+        for target in [1, 2, 5] {
+            let merge = Alternate {
+                rejoin: Some(Rejoin {
+                    target,
+                    retired: 0,
+                    clocks: 0,
+                }),
+                ..merge
+            };
+            assert!(CompiledBlock::compile_region(&diamond, &[merge]).is_err());
         }
     }
 
@@ -900,7 +1221,11 @@ mod tests {
                 first,
                 write(6, 9),
             ];
-            let alternate = Alternate { guard: 0, start: 4 };
+            let alternate = Alternate {
+                guard: 0,
+                start: 4,
+                rejoin: None,
+            };
             let code = CompiledBlock::compile_region(&steps, &[alternate]).unwrap();
             assert_eq!(code.guard_boundaries().collect::<Vec<_>>(), [2, 0]);
             for (r1, limit, retired) in [
@@ -920,6 +1245,7 @@ mod tests {
                         prior_passes: 0,
                         retired,
                         condition: r1 != 0 && retired != 0,
+                        ..BlockProgress::default()
                     },
                     "r1 {r1} retired {retired}"
                 );
@@ -949,19 +1275,49 @@ mod tests {
         let steps = [guard, write, write, write, write];
         for alternates in [
             // Not a guard.
-            vec![Alternate { guard: 1, start: 3 }],
+            vec![Alternate {
+                guard: 1,
+                start: 3,
+                rejoin: None,
+            }],
             // Inside the guard's own successor.
-            vec![Alternate { guard: 0, start: 2 }],
+            vec![Alternate {
+                guard: 0,
+                start: 2,
+                rejoin: None,
+            }],
             // Empty, then repeated.
-            vec![Alternate { guard: 0, start: 5 }],
+            vec![Alternate {
+                guard: 0,
+                start: 5,
+                rejoin: None,
+            }],
             vec![
-                Alternate { guard: 0, start: 3 },
-                Alternate { guard: 0, start: 4 },
+                Alternate {
+                    guard: 0,
+                    start: 3,
+                    rejoin: None,
+                },
+                Alternate {
+                    guard: 0,
+                    start: 4,
+                    rejoin: None,
+                },
             ],
         ] {
             assert!(CompiledBlock::compile_region(&steps, &alternates).is_err());
         }
-        assert!(CompiledBlock::compile_region(&steps, &[Alternate { guard: 0, start: 3 }]).is_ok());
+        assert!(
+            CompiledBlock::compile_region(
+                &steps,
+                &[Alternate {
+                    guard: 0,
+                    start: 3,
+                    rejoin: None
+                }]
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -1149,7 +1505,8 @@ mod tests {
                     BlockProgress {
                         prior_passes: 0,
                         retired,
-                        condition: active && predicate != 0
+                        condition: active && predicate != 0,
+                        ..BlockProgress::default()
                     }
                 );
                 assert_eq!(registers[3], reply.unwrap_or(predicate));
