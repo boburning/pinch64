@@ -325,7 +325,10 @@ impl NativeCpu {
 fn decode(
     word: u32,
     op: IntegerOp,
+    // Exit position before the word, and the position a COP1 result
+    // must have reached for this word to consume it.
     index: usize,
+    follows: usize,
     cop1: &mut floating::Operations,
     count_register: &mut Option<usize>,
 ) -> Option<(Step, Option<Producer>)> {
@@ -394,15 +397,15 @@ fn decode(
         // doubleword move forms are also available.
         Action::Cop1Transfer(transfer) => (cop1.transfer(transfer), None),
         Action::Cop1Binary(op) => (
-            cop1.arithmetic(index, word, Cop1Arithmetic::Binary(op)),
+            cop1.arithmetic(index, follows, word, Cop1Arithmetic::Binary(op)),
             None,
         ),
         Action::Cop1Unary(op) => (
-            cop1.arithmetic(index, word, Cop1Arithmetic::Unary(op)),
+            cop1.arithmetic(index, follows, word, Cop1Arithmetic::Unary(op)),
             None,
         ),
         Action::Cop1Condition(Cop1Condition::Compare(op)) => (
-            cop1.arithmetic(index, word, Cop1Arithmetic::Compare(op)),
+            cop1.arithmetic(index, follows, word, Cop1Arithmetic::Compare(op)),
             None,
         ),
         Action::Cop1Memory {
@@ -647,7 +650,7 @@ fn discover(
                     Action::Store { .. } => true,
                     _ => false,
                 })
-                && let Some((step, producer)) = decode(slot, slot_op, i + 1, &mut cop1, &mut count_register)
+                && let Some((step, producer)) = decode(slot, slot_op, i + 1 + span, i + 1 + span, &mut cop1, &mut count_register)
                 {
                     let branch = Some(Branch {
                         slot: i + 1 + span,
@@ -799,7 +802,14 @@ fn discover(
                 }
                 break;
             }
-            let Some((step, producer)) = decode(word, op, i, &mut cop1, &mut count_register) else {
+            // An alternate's first word follows its guard's slot.
+            let follows = match alternates.last() {
+                Some(alternate) if alternate.start == i => alternate.guard + 2,
+                _ => i + span,
+            };
+            let Some((step, producer)) =
+                decode(word, op, i + span, follows, &mut cop1, &mut count_register)
+            else {
                 break;
             };
             clocks += previous.map_or(0, |p| p.internal_wait(word));

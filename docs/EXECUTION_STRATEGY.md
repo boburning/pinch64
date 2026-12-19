@@ -585,12 +585,15 @@ a later branch, even after several passes around a loop.
 
 A block whose main path does not repeat can also compile up to four
 alternate spans. Each starts on the other side of a main-path decision
-whose other successor stays in the same segment. It is decided like the
-main path for at most 16 words, without joins, decisions or repeats. A run
-enters an alternate only with no stop address and with budget and clocks
-for the longest path. Otherwise the decision exits as before. Exits are
-numbered by position across all spans and record the words their own path
-retired. Entry checks each alternate's words at its own address.
+whose other successor stays in the same segment. It is discovered like the
+main path for at most 16 words, without joins, inner decisions or repeats,
+and can end in one terminal branch. A run enters an alternate only with no
+stop address, with budget and clocks for the longest path, and with COP1
+usable if any span uses it. Otherwise the decision exits as before. Exits
+are numbered by position across all spans and record the words their own
+path retired. A COP1 result in the decision's slot still interlocks with
+the alternate's first word. Entry checks each alternate's words at its own
+address.
 
 When extending a prefix that could already compile, keep exits immediately
 before the decision and immediately after its slot. The core can select a
