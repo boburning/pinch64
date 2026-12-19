@@ -3,6 +3,9 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod app;
+mod contrast;
+#[cfg(all(test, slint_inspection))]
+mod contrast_tests;
 mod input;
 mod report;
 mod startup;
@@ -22,6 +25,7 @@ fn run(startup: Startup) -> Result<(), Box<dyn std::error::Error>> {
     let ui = AppWindow::new()?;
     slint::set_xdg_app_id("io.github.boburning.pinch64")?;
     let app = app::Desktop::connect(&ui, startup)?;
+    let _contrast = contrast::watch(&ui);
     let result = ui.show().and_then(|()| slint::run_event_loop());
     // The UI is a weak observer. The worker always joins, including when
     // the event loop exits with an error and queued callbacks never run.

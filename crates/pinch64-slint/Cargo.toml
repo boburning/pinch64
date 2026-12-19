@@ -15,6 +15,7 @@ required-features = ["player"]
 [features]
 player = [
     "dep:clap", "dep:dirs", "dep:i-slint-backend-selector", "dep:pinch64-player", "dep:rfd",
+    "dep:futures-lite", "dep:windows", "dep:zbus",
     "dep:serde_json", "dep:sha2", "dep:slint", "dep:slint-build", "dep:tempfile", "dep:toml",
 ]
 native-cpu = ["player", "pinch64-player/native-cpu"]
@@ -36,9 +37,18 @@ slint = { version = "~1.19.1", optional = true, default-features = false, featur
     "unstable-wgpu-30",
 ] }
 
+# Use the desktop facilities already built for the Slint player. Only query
+# contrast preferences and subscribe to changes on the relevant system.
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-lite = { version = "2.7.0", optional = true }
+zbus = { version = "5.19.0", default-features = false, features = ["async-io"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Foundation", "UI_ViewManagement"], optional = true }
+
 [build-dependencies]
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"], optional = true }
 slint-build = { version = "~1.19.1", optional = true }
 
 [dev-dependencies]
-i-slint-backend-testing = "=1.19.1"
+i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }

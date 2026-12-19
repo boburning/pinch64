@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button, ScrollView } from "std-widgets.slint";
+import { Button } from "button.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 export enum KeyboardAction { choose, reset, back }
@@ -91,7 +92,7 @@ export component KeyboardPanel inherits Rectangle {
                     horizontal-stretch: 1;
                     text: @tr("{} · {}", name, root.key-name(root.keyboard.keys[index]));
                     enabled: root.keyboard.readable && !root.capturing && !root.saving;
-                    accessible-description: feedback-text.text;
+                    description: feedback-text.text;
                     private property <bool> selected: root.keyboard.capture == index + 1;
                     changed selected => {
                         if (!self.selected && root.keyboard.showing) {
@@ -108,7 +109,7 @@ export component KeyboardPanel inherits Rectangle {
             spacing: 10px;
             Button {
                 text: @tr("Reset all keys");
-                accessible-description: feedback-text.text;
+                description: feedback-text.text;
                 enabled: root.keyboard.readable && !root.capturing && !root.saving;
                 private property <bool> restoring: root.saving && root.keyboard.capture == 0;
                 changed restoring => { if (!self.restoring && root.keyboard.showing) { self.focus(); } }
@@ -118,7 +119,7 @@ export component KeyboardPanel inherits Rectangle {
             Button {
                 enabled: !root.saving;
                 text: root.capturing ? @tr("Cancel") : @tr("Done");
-                accessible-description: feedback-text.text;
+                description: feedback-text.text;
                 min-height: 36px;
                 primary: true;
                 init => { self.focus(); }

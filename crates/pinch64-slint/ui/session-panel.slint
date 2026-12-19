@@ -1,43 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button, Palette, ScrollView } from "std-widgets.slint";
+import { WrappedButton } from "button.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { CopyStatus, Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
-
-// The standard button keeps its label on one line. Keep its input, focus
-// and accessibility behavior, and size the label to the available width.
-component WrappedButton inherits Rectangle {
-    in property <string> caption;
-    in property <string> description;
-    in property <bool> enabled: true;
-    in property <bool> primary;
-    out property <bool> has-focus: control.has-focus;
-    callback clicked();
-
-    forward-focus: control;
-    min-width: 0px;
-    height: max(36px, label.preferred-height + 12px);
-    control := Button {
-        width: parent.width;
-        height: parent.height;
-        enabled: root.enabled;
-        primary: root.primary;
-        accessible-label: root.caption;
-        accessible-description: root.description;
-        clicked => { root.clicked(); }
-    }
-    label := Text {
-        width: max(1px, parent.width - 24px);
-        height: parent.height - 12px;
-        text: root.caption;
-        color: !root.enabled ? Theme.disabled-text
-            : root.primary ? Palette.accent-foreground : Palette.control-foreground;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        wrap: word-wrap;
-        accessible-role: none;
-    }
-}
 
 component MenuButton inherits WrappedButton {
     in property <bool> preferred;

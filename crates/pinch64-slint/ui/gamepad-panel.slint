@@ -89,8 +89,18 @@ component GamepadButton inherits Rectangle {
     min-width: 0px;
     height: max(38px, content.preferred-height);
     border-radius: 6px;
-    border-width: target.has-focus ? 3px : 1px;
-    border-color: target.has-focus ? Theme.focus-ring : Theme.control-line;
+    private property <bool> inset: Theme.high-contrast && target.has-focus && (root.primary || pointer.pressed);
+    border-width: target.has-focus && !root.inset ? 3px : 1px;
+    border-color: !target.has-focus || root.inset ? Theme.control-line : Theme.focus-ring;
+    if root.inset : Rectangle {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-width: 2px;
+        border-radius: 4px;
+        border-color: pointer.pressed ? Theme.selection-text : Theme.action-text;
+    }
     background: pointer.pressed ? Theme.selection : root.primary ? Theme.action
         : pointer.has-hover ? Theme.hover : Theme.raised;
 
@@ -113,7 +123,7 @@ component GamepadButton inherits Rectangle {
         alignment: center;
         Text {
             text: root.label;
-            color: pointer.pressed ? Theme.selection-text : root.primary ? Theme.action-text : Theme.text;
+            color: pointer.pressed ? Theme.selection-text : root.primary ? Theme.action-text : Theme.control-text;
             horizontal-alignment: center;
             wrap: word-wrap;
             min-width: 0px;
@@ -121,7 +131,8 @@ component GamepadButton inherits Rectangle {
         }
         if root.detail != "" : Text {
             text: root.detail;
-            color: pointer.pressed ? Theme.selection-text : Theme.secondary;
+            color: pointer.pressed ? Theme.selection-text : root.primary ? Theme.action-text
+                : Theme.high-contrast ? Theme.control-text : Theme.secondary;
             horizontal-alignment: center;
             overflow: elide;
             min-width: 0px;
