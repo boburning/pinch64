@@ -12,7 +12,7 @@ export global SaveMessages {
     out property <string> owner: @tr("This game’s card owner file");
 
     out property <string> changed: @tr("The file changed outside Pinch64. To keep both versions, move the file to a safe place before retrying.");
-    out property <string> changed-owner: @tr("The owner file changed or is missing. Restore the original owner file before retrying.");
+    out property <string> changed-owner: @tr("Pinch64 couldn’t verify the owner file. Make sure the original owner file is in place and readable before retrying.");
     out property <string> full: @tr("Not enough space. Free space on the profile drive.");
     out property <string> unconfirmed: @tr("The file was replaced, but storage couldn’t confirm the change. Keep the drive connected.");
     out property <string> write: @tr("Save failed. Check the profile folder and drive.");

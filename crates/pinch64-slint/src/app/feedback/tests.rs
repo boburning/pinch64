@@ -120,7 +120,7 @@ fn save_details_distinguish_the_clock_from_blocking_progress() {
             ),
             (
                 "This game’s card owner file",
-                "The owner file changed",
+                "Pinch64 couldn’t verify the owner file",
                 "paks",
                 format!("{}.owner", "ad".repeat(32)),
             ),
