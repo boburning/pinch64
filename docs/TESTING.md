@@ -761,6 +761,20 @@ cargo run --locked --release -p pinch64-headless -- cartridge boot crash.z64 \
   --instruction-budget 4000000 --symbols crash.elf
 ```
 
+`cartridge boot --trace-budget N` records up to N retired instruction PCs
+(`trace` in JSON, `Trace RETIRED PC` lines in text), each with the number
+of instructions retired before it. `--trace-from-retired R` starts the
+trace after R instructions, so a rerun with R a few instructions below an
+untraced run's `retired` shows the instructions that led to its stop.
+Guest time is deterministic, so the rerun reaches the same stop. With
+`--symbols`, each PC is named and checked as above at the stop. Tracing
+steps one instruction at a time and needs `--engine reference`; it leaves
+the PC, retired count, stop and state digest unchanged. With
+`--until-output`, output is still checked at the untraced run's slice
+boundaries, so the traced run stops where the untraced one did. On the crash
+fixture, the last two traced instructions are the call at `main+0x2c` and
+its delay slot, the caller frame libdragon's own backtrace reports.
+
 `cartridge run --symbols ELF` does the same for a field run, where the
 guest's own handler runs. It names the final PC and the first exception
 the guest took (`symbols.first_exception` with its request index),
