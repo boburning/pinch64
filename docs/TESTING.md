@@ -1975,20 +1975,21 @@ regions (streams, fills, scans, lookups and cache walks) keep their authored
 tests.
 
 `generated_split_blocks_match_stepped_execution_at_short_requests_and_event_cuts`
-runs 48 KSEG0 cases whose hot block counts passes in s2 and branches early, with
-`beq` or sometimes `beql`, on `s2 & mask` for a mask of 3, 7 or 15. The taken
-side still runs on too few passes to be warm when the block compiles, so the
-block guards the branch and compiles that side as an alternate span. Both sides
-draw straight words, with either one the longer, and leave through a shared tail
-that returns to the head through s4. A direct branch back would join the tail
-to the head as one repeating block, which keeps no alternate. An alternate runs
-only in a request long enough for the whole block, so this family draws cuts of
-up to 240 instructions. Three quarters of the cases must compile a block and run
-generated code after warmup. Two thirds must leave a block from its alternate
-span after warmup, counted by the test-only `ALTERNATE_EXITS` in `native.rs`.
-Checking the full-run budget against the main span instead of the longest exit,
-or the full-run ticks against the main span's exit, fails this test and no other.
-Offsetting alternate exit positions wrongly fails it and three authored tests.
+runs 48 KSEG0 cases whose hot block counts passes in s2 and branches early on
+`s2 & mask` for a mask of 3, 7 or 15. The taken side still runs on too few passes
+to be warm when the block compiles. For `beq` the block guards the branch and
+compiles that side as an alternate span. A tenth of the cases draw `beql`, which
+ends the block instead. Both sides draw straight words, with either one the
+longer, and leave through a shared tail that returns to the head through s4. A
+direct branch back would join the tail to the head as one repeating block, which
+keeps no alternate. An alternate runs only in a request long enough for the
+whole block, so this family draws cuts of fewer than 240 instructions. Three
+quarters of the cases must compile a block and run generated code after warmup.
+Two thirds must leave a block from its alternate span after warmup, counted by
+the test-only `ALTERNATE_EXITS` in `native.rs`. Checking the full-run budget
+against the main span instead of the longest exit, or the full-run ticks
+against the main span's exit, fails this test and no other. Shifting each
+alternate's exit positions by one span fails it and several authored tests.
 
 `a_mapped_block_follows_a_tlb_remap_and_an_asid_change` runs one mapped loop
 that crosses from an even page into an odd page, under native, reference and

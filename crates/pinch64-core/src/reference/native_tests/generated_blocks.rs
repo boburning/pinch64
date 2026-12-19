@@ -69,9 +69,9 @@ const HANDLER: [u32; 5] = [
 ];
 const WORK: [u32; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
 // The split family's longest layout: a head of at most 2 + 4 words, a
-// fallthrough of at most 14 + 4, an alternate of at most 12 + 4 and the
+// fallthrough of at most 14 + 2, an alternate of at most 12 + 2 and the
 // shared tail. Either side can be the longer one.
-const SPLIT_WORDS: usize = 6 + 18 + 16 + 2;
+const SPLIT_WORDS: usize = 6 + 16 + 14 + 2;
 // The timer family's handler: set Compare `delta` increments past the
 // Count it reads on an interrupt, and skip the faulting word on any
 // other exception.
@@ -477,8 +477,8 @@ fn split() -> impl Strategy<Value = Split> {
 /// branches on its low bits to the alternate side. Each side ends with a
 /// branch to the tail, which returns to the head through s4. A direct
 /// return would join the tail to the head as one repeating block, which
-/// keeps no alternate span. A fault in a branch slot resumes in the slot
-/// without the branch, so a second branch to the tail follows it.
+/// keeps no alternate span. Faults come only from body words, so the
+/// handler resumes on the same side.
 fn encode_split(split: &Split) -> Vec<u32> {
     const TO_TAIL: u32 = 0x1000_0000;
     let mut words = split.head.clone();
@@ -495,10 +495,8 @@ fn encode_split(split: &Split) -> Vec<u32> {
     let mut tails = Vec::new();
     let mut side = |words: &mut Vec<u32>, body: &[u32]| {
         words.extend_from_slice(body);
-        for _ in 0..2 {
-            tails.push(words.len());
-            words.extend([TO_TAIL, 0]);
-        }
+        tails.push(words.len());
+        words.extend([TO_TAIL, 0]);
     };
     side(&mut words, &split.fallthrough);
     let alternate = words.len();
@@ -681,7 +679,13 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
             prop::bool::weighted(0.5),
         ),
         prop::collection::vec(any::<u8>(), WINDOW.len()),
-        prop::collection::vec((1..48u64, prop::option::weighted(0.3, 1..160u64)), 40),
+        // An alternate span runs only in a request long enough for the
+        // whole block, so the split family draws longer cuts.
+        if family == Family::Split {
+            prop::collection::vec((1..240u64, prop::option::weighted(0.2, 1..400u64)), 40).boxed()
+        } else {
+            prop::collection::vec((1..48u64, prop::option::weighted(0.3, 1..160u64)), 40).boxed()
+        },
         // Last, so that the KSEG0 family draws the same cases as before.
         if family == Family::Mapped {
             mapping().prop_map(Some).boxed()
@@ -700,15 +704,8 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
         } else {
             Just(None).boxed()
         },
-        // The alternate side runs only in requests long enough for the
-        // whole block, so the split family also draws longer cuts.
         if family == Family::Split {
-            (
-                split(),
-                prop::collection::vec((1..240u64, prop::option::weighted(0.2, 1..400u64)), 40),
-            )
-                .prop_map(Some)
-                .boxed()
+            split().prop_map(Some).boxed()
         } else {
             Just(None).boxed()
         },
@@ -727,7 +724,7 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                 toggle,
                 split,
             )| {
-                let mut words = if let Some((split, _)) = &split {
+                let mut words = if let Some(split) = &split {
                     encode_split(split)
                 } else {
                     if let Some((at, word)) = stopper.filter(|_| family != Family::Region) {
@@ -755,7 +752,7 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                     fcsr,
                     full,
                     data,
-                    cuts: split.as_ref().map_or(cuts, |(_, cuts)| cuts.clone()),
+                    cuts,
                     mapping,
                     timer,
                     toggle: toggle.map(|(bits, _)| bits),
@@ -883,11 +880,8 @@ struct Reach {
     regions: u32,
     region_iterations: u32,
     line_iterations: u32,
-    // Cases whose blocks left early after warmup, at a guard or a data
     // Cases that left a block from its alternate span after warmup.
     alternates: u32,
-    // guard.
-    side_exits: u32,
     retired: u64,
     native_retired: u64,
 }
@@ -1021,7 +1015,6 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     reach.region_iterations += u32::from(end_regions.0 > warm_regions.0);
     reach.line_iterations += u32::from(end_regions.1 > warm_regions.1);
     reach.native_after_warmup += u32::from(end.retired > warm.retired);
-    reach.side_exits += u32::from(end.side_exits > warm.side_exits);
     reach.native_data += u32::from(data_accesses(&end) > data_accesses(&warm));
     reach.native_fills += u32::from(end.data_fills > warm.data_fills);
     reach.retired += end.retired + end.reference_retired;
@@ -1063,11 +1056,7 @@ fn data_accesses(stats: &crate::NativeCpuStats) -> u64 {
 fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
     // Eight NOPs warm the line before the loop. The body replaces the
     // zeros after them, which the stop leaves unfetched.
-    let template = if family == Family::Split {
-        boot_payload_at(&[0; 8 + SPLIT_WORDS], LOOP_PC)
-    } else {
-        boot_payload_at(&[0; 8 + MAX_BODY + 5], LOOP_PC)
-    };
+    let template = boot_payload_at(&[0; 8 + MAX_BODY + 5], LOOP_PC);
     let mut runner = TestRunner::new(Config {
         cases,
         failure_persistence: None,
@@ -1087,7 +1076,7 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
          code after warmup ({} with loads or stores, {} with fills), {} took a timer interrupt after warmup, {} ended generated \
          code at one, {} flipped Status bits after warmup, {} ran generated code under \
          both settings, {} had a loop region ({} iterated after warmup, {} through one line), \
-         {} left a block early after warmup ({} from an alternate span), {} ran mapped \
+         {} left a block from an alternate span after warmup, {} ran mapped \
          resident code ({} retired), {} served mapped data there ({} accesses), {} of {} \
          retired natively",
         reach.compiled,
@@ -1101,7 +1090,6 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
         reach.regions,
         reach.region_iterations,
         reach.line_iterations,
-        reach.side_exits,
         reach.alternates,
         reach.resident_code,
         reach.resident_retired,
@@ -1244,8 +1232,8 @@ fn generated_split_blocks_match_stepped_execution_at_short_requests_and_event_cu
         "{}",
         reach.native_after_warmup
     );
-    // Most cases must also leave blocks from the alternate span after
-    // warmup. Only requests long enough for the whole block enter it.
-    assert!(reach.side_exits >= CASES / 2, "{}", reach.side_exits);
+    // Two thirds must also leave blocks from the alternate span after
+    // warmup. Only requests long enough for the whole block enter it, and
+    // a likely branch ends the block instead of guarding.
     assert!(reach.alternates >= CASES * 2 / 3, "{}", reach.alternates);
 }
