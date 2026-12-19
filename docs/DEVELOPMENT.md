@@ -822,9 +822,14 @@ workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. It runs for PRs, `main` pushes, weekly
 advisory rechecks, and manual dispatch, as parallel jobs on standard hosted
 runners: check selection, repository checks, lint (with the libretro checks,
-to balance the jobs), tests and rendered checks.
-Each native job runs the shared [native setup](../.github/actions/native-setup/action.yml)
-and keeps its own dependency cache, which only `main` saves. The `Required` job
+to balance the jobs), tests, rendered checks and Arm64 native checks.
+The x86-64 native jobs run the shared [native setup](../.github/actions/native-setup/action.yml).
+The Arm64 job runs the core's generated CPU and RSP code comparisons, their
+long ignored sweeps at default sizes, and the native backend's tests on GitHub's standard `ubuntu-24.04-arm` runner, which is
+free for public repositories; it needs no system packages. This is unit-level
+execution of AArch64 generated code on a cloud server CPU, not Arm64 or Android
+qualification. Each native job
+keeps its own dependency cache, which only `main` saves. The `Required` job
 passes only when every job passed, or when the selection skipped the native
 jobs; a failed, cancelled or unexpectedly skipped job fails it. Keep each
 long job well under its 20-minute timeout: when one grows near it, move steps
