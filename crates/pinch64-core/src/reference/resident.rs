@@ -331,12 +331,15 @@ impl Machine {
     /// Fill an instruction line from installed, linear RAM as the ordinary
     /// fetch would: same RDRAM row release and fill clocks. Leave other
     /// sources, deferred RDP output and code observers to stepping.
+    /// Run entry already excludes the MI repeat mode that the ordinary
+    /// line range refuses, and kernel mode never reverses byte lanes.
     #[inline(never)]
     fn resident_instruction_fill(
         &mut self,
         address: VirtualAddress,
         physical: PhysicalAddress,
     ) -> Option<InstructionFill> {
+        debug_assert!(!self.mi_repeat_active());
         if self.code_observer.is_some()
             || self.rdp_output_deferred()
             || !self.rdram_map().is_identity(self.ram.len())
