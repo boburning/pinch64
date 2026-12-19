@@ -99,7 +99,7 @@ default. Until `uinput` loads, `/dev/uinput` is only a placeholder node and udev
 does not apply the rule. That is why the setup loads both modules at boot. On
 WSL 2, the udev rule and `modules-load.d` take effect only with systemd enabled
 (`systemd=true` under `[boot]` in `/etc/wsl.conf`). SDL's build packages are the
-`Required` list in its [native setup](../../.github/actions/native-setup/action.yml).
+package list in the CI [native setup](../../.github/actions/native-setup/action.yml).
 
 ## Run
 

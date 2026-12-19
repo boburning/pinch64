@@ -368,11 +368,18 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           NATIVE: ${{ needs.scope.outputs.native }}
         # Only the native jobs may be skipped, and only when the selection
-        # said so. Every job this one needs is checked, including new ones.
+        # said so. A new job must join `needs`, the job list below and, if
+        # the selection can skip it, the skippable pattern.
         run: |
-          # The shell stops here if the results cannot be read.
-          entries="$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS")"
-          scope="$(jq -er .scope.result <<<"$NEEDS")"
+          unreadable() {
+            echo "::error::cannot read the job results"
+            exit 1
+          }
+          # Every job of this workflow, so a job dropped from `needs` fails.
+          jq -e 'keys == ["checks", "lint", "rendered", "scope", "tests"]' <<<"$NEEDS" >/dev/null ||
+            unreadable
+          entries="$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS")" || unreadable
+          scope="$(jq -er .scope.result <<<"$NEEDS")" || unreadable
           status=0
           while read -r job result; do
             if [[ "$result" == success ]]; then continue; fi
