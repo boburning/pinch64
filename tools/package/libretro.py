@@ -64,11 +64,12 @@ PACKAGE_ARGS = ["-p", "pinch64-libretro", "--features", "rdp"]
 # /DEBUG:NONE and its symbols are the linker map. Windows also builds without
 # --target, so both hosts use one layout and the linker flags reach every
 # artifact the same way.
-SYMBOL_ARGS = [] if WINDOWS else [
+LINUX_SYMBOL_ARGS = [
     "--config", 'profile.release.debug="line-tables-only"',
     "--config", 'profile.release.strip="none"',
 ]
-CARGO_ARGS = ["--locked", "--release", *PACKAGE_ARGS, *SYMBOL_ARGS]
+BASE_ARGS = ["--locked", "--release", *PACKAGE_ARGS]
+CARGO_ARGS = BASE_ARGS if WINDOWS else [*BASE_ARGS, *LINUX_SYMBOL_ARGS]
 MAP_FILE = CORE + ".map"
 
 
@@ -89,7 +90,7 @@ def checkout(repo, commit, dest):
     module = repo / SUBMODULE
     try:
         exported = subprocess.run(
-            ["git", "archive", "--format=tar", pinned],
+            ["git", "-c", "core.autocrlf=false", "archive", "--format=tar", pinned],
             cwd=module,
             check=True,
             stdout=subprocess.PIPE,
@@ -462,11 +463,14 @@ Build the core without the network, using the Rust toolchain that
 uses to apply the pinned paraLLEl-RDP patches:
 
 ```sh
-cargo build {command_line(["--offline", *CARGO_ARGS])}
+# Linux
+cargo build {shlex.join(["--offline", *BASE_ARGS, *LINUX_SYMBOL_ARGS])}
+
+# Windows (x64 MSVC developer prompt)
+cargo build {subprocess.list2cmdline(["--offline", *BASE_ARGS])}
 ```
 
-This is the command line `libretro.py` uses on the host that wrote this
-archive, and it builds for that host. The libretro package keeps the core's
+Use the command for your host. The libretro package keeps the core's
 symbols (Linux debug information, the Windows linker map) in a separate
 symbols archive.
 
@@ -493,7 +497,7 @@ requirements.
 def git_tar(cwd, commit):
     try:
         return subprocess.run(
-            ["git", "archive", "--format=tar", commit],
+            ["git", "-c", "core.autocrlf=false", "archive", "--format=tar", commit],
             cwd=cwd,
             check=True,
             stdout=subprocess.PIPE,
@@ -549,6 +553,40 @@ def source_entries(repo, commit, module_commit, vendor_dir):
     add(".cargo/config.toml", False, VENDOR_CONFIG.encode())
     add("SOURCE.md", False, source_note(commit, module_commit))
     return entries
+
+
+def source_digest(archive, commit, renderer):
+    """Bind a rebuild to the ordered paths and bytes of the published source.
+
+    Vendor permissions, tar metadata and gzip streams can vary between hosts.
+    The archive writer sorts the regular files and emits no directory entries.
+    """
+    prefix = f"pinch64-{commit[:12]}/"
+    required = {
+        "Cargo.toml", "Cargo.lock", ".cargo/config.toml", "SOURCE.md",
+        "crates/pinch64-libretro/Cargo.toml", "crates/pinch64-player/Cargo.toml",
+        "crates/pinch64-slint/Cargo.toml", "vendor/", SUBMODULE + "/",
+    }
+    previous = ""
+    digest = hashlib.sha256()
+    with tarfile.open(archive, "r|gz") as tar:
+        for entry in tar:
+            name = entry.name.removeprefix(prefix)
+            if name == entry.name or not entry.isfile() or name <= previous:
+                raise Failure(f"{archive.name} has an unexpected source entry {entry.name}")
+            previous = name
+            required.discard(name)
+            if name.startswith("vendor/"):
+                required.discard("vendor/")
+            if name.startswith(SUBMODULE + "/"):
+                required.discard(SUBMODULE + "/")
+            data = tar.extractfile(entry).read()
+            if name == "SOURCE.md" and data != source_note(commit, renderer):
+                raise Failure(f"{archive.name} has a mismatched SOURCE.md")
+            digest.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
+    if required:
+        raise Failure(f"{archive.name} is missing source inputs {sorted(required)}")
+    return digest.hexdigest()
 
 
 def source_archive(entries, root, out, epoch):

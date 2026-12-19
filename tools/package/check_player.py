@@ -157,6 +157,13 @@ def wait_for_picture(session, player, save, expected, timeout):
     raise Failure("Did not find the guest picture in the player window")
 
 
+def check_renderer(output):
+    """Check Slint's own renderer identification, including startup fallback."""
+    records = [line for line in output.splitlines() if line.startswith(b"Slint: Build config: ")]
+    if not records or any(not line.endswith(b"; Backend: software") for line in records):
+        raise Failure("Did not observe the Slint software renderer")
+
+
 def boot(binary, directory, timeout=120):
     """Boot the public guest and let the player finish a normal window close."""
     from Xlib import X, display, protocol
@@ -169,7 +176,8 @@ def boot(binary, directory, timeout=120):
     expected = SAVED.to_bytes(4, "big") + b"\xff" * (32768 - 4)
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("SLINT_", "PINCH64_", "SDL_", "WGPU_", "LD_", "WAYLAND_"))}
-    env.update(SDL_AUDIO_DRIVER="dummy", SLINT_BACKEND="winit-software")
+    env.update(SDL_AUDIO_DRIVER="dummy", SLINT_BACKEND="winit-software",
+               SLINT_DEBUG_PERFORMANCE="refresh_lazy,console")
     session = display.Display()
     try:
         with (directory / "boot.log").open("xb") as log:
@@ -191,6 +199,8 @@ def boot(binary, directory, timeout=120):
                     raise Failure(f"Player closed with {player.returncode}")
                 if save.read_bytes() != expected:
                     raise Failure("Progress changed on close")
+                check_renderer((directory / "boot.log").read_bytes())
+                print("Observed the Slint software renderer")
                 return red
             finally:
                 if player.poll() is None:

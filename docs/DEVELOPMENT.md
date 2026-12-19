@@ -1363,7 +1363,9 @@ exact commit:
   red on purpose.
 - Both cores and both players rebuild byte-identically offline from their
   corresponding source on the same host. The player jobs run
-  `player.py --source --verify --tests`.
+  `player.py --source --verify --tests`. Assembly matches both player archives
+  to the verified builds and compares every source path and file body with
+  the common source archive from the Linux core job.
 - Each package holds exactly the files its manifest lists, with matching
   digests. This includes the SBOM and notices, and no license text may be
   missing.
@@ -1381,6 +1383,7 @@ exact commit:
   32 KiB save must match before and after a normal close. The Windows
   runner opens and closes Home from another folder with the software UI.
   It must load the Visual C++ runtime DLLs from the installed package.
+  Both runners check Slint's own identification of the software renderer.
 
 **Failure.** A failed gate leaves a red run with a summary and creates no tag.
 Publish creates the tag through the API before it uploads anything, so a tag

@@ -32,12 +32,12 @@ import tomllib
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import libretro
+from package_inputs import Failure
+
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "https://github.com/boburning/pinch64"
-
-
-class Failure(Exception):
-    pass
 
 
 def workspace_version(cargo_toml):
@@ -178,18 +178,6 @@ def record(path, name, schema, commit, target):
     return data
 
 
-def check_source(source, commit, renderer):
-    # SOURCE.md precedes the vendored crates. Read only up to that point.
-    with tarfile.open(source, "r|gz") as archive:
-        for entry in archive:
-            if entry.name == f"pinch64-{commit[:12]}/SOURCE.md" and entry.isfile():
-                note = archive.extractfile(entry).read().decode("utf-8")
-                if re.findall(r"`([0-9a-f]{40})`", note)[:2] == [commit, renderer]:
-                    return
-                break
-    raise Failure(f"{source.name} needs a SOURCE.md matching the release commit and renderer")
-
-
 def check_inputs(commit, chosen):
     """The build jobs check contents and launch. Bind their results to one
     full release commit and renderer before assigning the public names."""
@@ -223,7 +211,15 @@ def check_inputs(commit, chosen):
         symbols = record(path, "SYMBOLS.json", "pinch64-libretro-symbols/v1", commit, target)
         if not symbols.get("build_id") or symbols["build_id"] != cores[target].get("build_id"):
             raise Failure(f"{path.name} does not match its core")
-    check_source(chosen[SOURCE.format(c12=c12)], commit, renderer)
+    inputs = libretro.source_digest(chosen[SOURCE.format(c12=c12)], commit, renderer)
+    for built, _, _, schema in PACKAGES:
+        if schema == CORE:
+            continue
+        path = chosen[built.format(c12=c12)]
+        receipt = path.with_name(path.name + ".source-sha256")
+        expected = f"{hashlib.sha256(path.read_bytes()).hexdigest()} {inputs}\n".encode()
+        if not receipt.is_file() or receipt.read_bytes() != expected:
+            raise Failure(f"{path.name} does not match the offline rebuild and source")
     return slint
 
 

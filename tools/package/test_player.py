@@ -334,7 +334,11 @@ class Rebuild(TemporaryFiles):
         def write_source(repo, source, env, commit, renderer, epoch, where, dest):
             archive = dest / f"pinch64-{commit[:12]}-source.tar.gz"
             entries = libretro.source_entries(repo, commit, renderer, where / "vendor")
-            digest = libretro.source_archive(entries, "pinch64", archive, epoch)
+            for name in ("Cargo.lock", "Cargo.toml", "vendor/test-1/Cargo.toml",
+                         "crates/pinch64-slint/Cargo.toml", "crates/pinch64-libretro/Cargo.toml",
+                         "crates/pinch64-player/Cargo.toml"):
+                entries[name] = (0o644, b"contents")
+            digest = libretro.source_archive(entries, f"pinch64-{commit[:12]}", archive, epoch)
             return archive, digest, "index"
 
         def build(source, where, commit, renderer, epoch, offline):
@@ -353,7 +357,11 @@ class Rebuild(TemporaryFiles):
                 contextlib.redirect_stdout(io.StringIO()):
             player.candidate(repo, "HEAD", work, True, True)
         self.assertEqual(built.call_count, 2)
-        self.assertTrue((work / "pinch64-0123456789ab-source.tar.gz").is_file())
+        archive = work / "pinch64-0123456789ab-source.tar.gz"
+        self.assertTrue(archive.is_file())
+        inputs = libretro.source_digest(archive, COMMIT, RENDERER)
+        self.assertEqual((work / "package.source-sha256").read_text(),
+                         f"{player.sha256(work / 'package')} {inputs}\n")
 
     def test_different_second_archive_fails_verification(self):
         repo = self.root / "repo"

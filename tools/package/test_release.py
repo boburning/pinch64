@@ -153,12 +153,34 @@ class Assemble(unittest.TestCase):
             self.write_record(path, record)
         self.source = self.inputs[0] / f"pinch64-{A[:12]}-source.tar.gz"
         self.write_source(A, B)
-        # A different SOURCE.md can accompany a Windows build. Never publish it.
+        # Calculate the expected digest independently of the release reader.
+        inputs = hashlib.sha256()
+        for path, content in sorted(self.entries.items()):
+            inputs.update(path.encode() + b"\0")
+            inputs.update(hashlib.sha256(content).digest())
+        for package in self.players.values():
+            receipt = package.with_name(package.name + ".source-sha256")
+            binary = hashlib.sha256(package.read_bytes()).hexdigest()
+            receipt.write_bytes(f"{binary} {inputs.hexdigest()}\n".encode())
+        # Never publish a different source archive from a different job.
         (self.inputs[2] / self.source.name).write_bytes(b"second source")
 
     def write_source(self, commit, renderer):
-        note = libretro.source_note(commit, renderer)
-        write_archive(self.source, [(f"pinch64-{A[:12]}/SOURCE.md", note)])
+        self.entries = {
+            ".cargo/config.toml": b"vendored", "Cargo.toml": b"root", "Cargo.lock": b"lock",
+            "SOURCE.md": libretro.source_note(commit, renderer),
+            "crates/pinch64-libretro/Cargo.toml": b"core",
+            "crates/pinch64-player/Cargo.toml": b"player",
+            "crates/pinch64-slint/Cargo.toml": b"slint",
+            "third_party/parallel-rdp-standalone/input": b"renderer",
+            "vendor/log-1/lib.rs": b"crate",
+        }
+        self.pack()
+
+    def pack(self):
+        write_archive(self.source, [
+            (f"pinch64-{A[:12]}/{path}", data) for path, data in sorted(self.entries.items())
+        ])
 
     def write_record(self, path, record):
         data = json.dumps(record).encode()
@@ -232,6 +254,40 @@ class Assemble(unittest.TestCase):
             with self.assertRaisesRegex(release.Failure, "SOURCE.md"):
                 self.assemble()
 
+    def test_valid_note_does_not_cover_missing_or_replaced_build_inputs(self):
+        for name in ("vendor/log-1/lib.rs", "third_party/parallel-rdp-standalone/input",
+                     "Cargo.lock", "crates/pinch64-player/Cargo.toml"):
+            with self.subTest(name):
+                saved = self.entries.pop(name)
+                self.pack()
+                with self.assertRaisesRegex(release.Failure, "missing source inputs"):
+                    self.assemble()
+                self.entries[name] = b"changed"
+                self.pack()
+                with self.assertRaisesRegex(release.Failure, "offline rebuild"):
+                    self.assemble()
+                self.entries[name] = saved
+
+    def test_duplicate_source_names_cannot_hide_a_replacement(self):
+        root = f"pinch64-{A[:12]}"
+        write_archive(self.source, [(f"{root}/Cargo.lock", value)
+                                    for value in (b"lock", b"replacement")])
+        with self.assertRaisesRegex(release.Failure, "unexpected source entry"):
+            self.assemble()
+
+    def test_both_player_archives_need_their_own_rebuild_receipt(self):
+        for path in self.players.values():
+            receipt = path.with_name(path.name + ".source-sha256")
+            saved = receipt.read_bytes()
+            receipt.unlink()
+            with self.assertRaisesRegex(release.Failure, "offline rebuild"):
+                self.assemble()
+            receipt.write_bytes(saved)
+            self.write_record(path, {**self.records[path], "new": True})
+            with self.assertRaisesRegex(release.Failure, "offline rebuild"):
+                self.assemble()
+            self.write_record(path, self.records[path])
+
     def test_missing_players_cores_or_symbols_stop_assembly(self):
         for path in self.records:
             with self.subTest(path=path.name):
@@ -296,6 +352,8 @@ class ReleaseWorkflow(unittest.TestCase):
             self.assertIn(f"uses: ./.github/workflows/{filename}", block)
             self.assertIn("commit: ${{ needs.plan.outputs.commit }}", block)
             self.assertIn(f"artifact: release-{job}", block)
+            player = (release.ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
+            self.assertIn(".source-sha256", player)
         publish = workflow.split("\n  publish:\n")[1]
         self.assertIn("needs: [plan, linux, windows, player-linux, player-windows]", publish)
         self.assertIn('ref: ${{ needs.plan.outputs.commit }}', publish)

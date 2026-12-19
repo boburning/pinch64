@@ -87,6 +87,14 @@ class PlayerArchive(unittest.TestCase):
 
 
 class WindowPixels(unittest.TestCase):
+    def test_software_is_observed_even_when_the_request_can_fall_back(self):
+        software = b"Slint: Build config: release; Backend: software\r\n"
+        gpu = b"Slint: Build config: debug; Backend: FemtoVG renderer with WGPU backend\n"
+        check.check_renderer(b"irrelevant\n" + software)
+        for output in (b"", b"SLINT_BACKEND=winit-software", gpu, software + gpu):
+            with self.subTest(output), self.assertRaisesRegex(check.Failure, "software renderer"):
+                check.check_renderer(output)
+
     def test_known_red_fraction(self):
         for little, red, black in [(True, b"\0\0\xf8\xff", b"\0\0\0\xff"),
                                    (False, b"\xff\xf8\0\0", b"\xff\0\0\0")]:

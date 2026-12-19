@@ -73,7 +73,9 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   the Cargo cache. With `--verify` the script rebuilds it offline under a
   second path with an empty Cargo home and compares the complete player
   archives. Without `--source`, verification repeats the Git export.
-  Compare on the same host with the same toolchain.
+  Compare on the same host with the same toolchain. A successful offline
+  comparison writes a `.source-sha256` file next to the player with the
+  player archive digest and the digest of every source path and file body.
 - The outputs are `pinch64-player-<commit12>-x86_64-pc-windows-msvc.zip`
   or `pinch64-player-<commit12>-x86_64-unknown-linux-gnu.tar.gz`, plus
   `pinch64-<commit12>-source.tar.gz` when requested. Keep build directories
@@ -98,7 +100,8 @@ The player starts from a different working directory, with its software
 UI, dummy audio and a fresh profile. A public boot guest must paint red
 in the player's own mapped window and write the expected 32 KiB SRAM.
 The checker requests a normal window close, requires a successful exit
-and checks the save again. This covers the X11 path. For a local development
+and checks the save again. Slint must report the software renderer in
+its startup diagnostics on both runners. This covers the X11 path. For a local development
 build the same guest check is available with `--executable target/debug/pinch64`.
 
 The Windows candidate workflow extracts to a path containing a space,
@@ -112,7 +115,8 @@ An owner-selected `player-candidate-*` tag or manual dispatch of the two
 workflows exercises both candidate paths. Check the tested SHA before
 comparing evidence. Only the release workflow requests retained player
 artifacts. It takes the matching source from the Linux libretro job. The
-Linux and Windows player jobs upload only their player archives.
+Linux and Windows player jobs each upload a player archive and its rebuild
+receipt. The receipts stay internal to assembly.
 
 `MANIFEST.json` records the commit, renderer revision, toolchain, Slint
 version, selected features and file hashes. See `THIRD_PARTY.md`, the
@@ -191,7 +195,11 @@ the host, because without one the core delivers no VI picture.
 remote tags. `release.py assemble` checks the input identities for one
 commit and writes both players, both cores, the common source archive, a
 merged core symbols ZIP, `SHA256SUMS` and the notes under `OUT/release`.
-Pass the Linux core artifact folder first. The release publishes the six
+Pass the Linux core artifact folder first. Keep each player's
+`.source-sha256` beside it. Assembly checks both players against the actual
+source archive from the Linux core job, including the renderer and vendored
+crates. This comparison covers file paths and bytes across hosts. Permissions
+and archive compression can differ. The release publishes the six
 archives and checksums. The notes become the release description.
 
 ### What the libretro command does
@@ -351,8 +359,8 @@ The parsing and archive steps have unit tests:
 - Before publishing a package, publish the source archive from `--source` for
   the same commit beside it. `THIRD_PARTY.md` only links to the sources.
   Keep the symbols archive of every published package with it, unpublished or
-  published separately. On Dec 17, 2026 the
-  compressed source archive written on Linux was about 62 MB.
+  published separately. The compressed source archive on Linux grew from about 62 MB
+  on Dec 17, 2026 to 131 MB with the Slint workspace at `fff632f566cd`.
 - On Dec 13, 2026, on Ubuntu 24.04 x86-64 (GCC 13.3.0, binutils 2.42,
   Rust 1.100.1), two builds in different directories were byte-identical
   (core SHA-256 `aaae61d5…87b76b` at `cf52cbc` and script revisions up to

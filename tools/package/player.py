@@ -466,6 +466,10 @@ def candidate(repo, revision, work, with_source, verify, tests=False):
         if sha256(first) != sha256(second):
             compare_entries(inventory(work / "unpacked"), inventory(other / "unpacked"))
             raise Failure(f"second archive differs from {first.name}")
+        if with_source:
+            inputs = libretro.source_digest(source_out, commit, renderer)
+            receipt = first.with_name(first.name + ".source-sha256")
+            receipt.write_bytes(f"{sha256(first)} {inputs}\n".encode())
         origin = "offline from the source archive" if with_source else "under another path"
         print(f"verified: a second build {origin} is byte-identical to {first.name}")
 
