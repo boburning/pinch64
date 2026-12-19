@@ -5,12 +5,17 @@ import { ArchivePicker } from "archive-picker.slint";
 import { Theme } from "theme.slint";
 import { Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
 import { SessionPanel } from "session-panel.slint";
+import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
+export { ReportAction, ReportStep, ReportView }
 export { Intent, PointStatus, ProgressView, Question, Screen, Theme }
 
 export component AppWindow inherits Window {
     in property <Screen> screen;
     in property <ProgressView> progress;
     callback confirm(string);
+    in property <ReportView> report;
+    private property <bool> reporting: report.step != ReportStep.closed;
+    callback report-action(ReportAction, string);
     in property <string> game-name;
     in property <string> settings-warning;
     in property <image> game-image;
@@ -60,6 +65,13 @@ export component AppWindow inherits Window {
         focus-on-click: false;
         key-pressed(event) => {
             if (root.screen.modal || event.repeat) {
+                return reject;
+            }
+            if (root.reporting) {
+                if (event.text == Key.Escape) {
+                    root.report-action(ReportAction.back, "");
+                    return accept;
+                }
                 return reject;
             }
             if (event.modifiers.control && (event.text == "q" || event.text == "Q") && root.screen.home && !root.busy) {
@@ -176,18 +188,27 @@ export component AppWindow inherits Window {
                     choose(token, row) => { root.choose(token, row); }
                     cancel => { root.request(Intent.cancel-open); }
                 }
-                if root.screen.paused || root.screen.interrupted : Rectangle {
+                if root.reporting : ReportPanel {
+                    width: min(stage.width - 32px, 720px);
+                    height: min(stage.height - 24px, 620px);
+                    report: root.report;
+                    modal: root.screen.modal;
+                    request(action, preview) => { root.report-action(action, preview); }
+                }
+                if !root.reporting && (root.screen.paused || root.screen.interrupted) : Rectangle {
                     background: #100d159e;
                     SessionPanel {
                         width: min(stage.width - 32px, 500px);
                         height: min(stage.height - 24px, 440px);
                         screen: root.screen;
                         progress: root.progress;
+                        return-to-report: root.report.return-focus;
+                        diagnostics => { root.report-action(ReportAction.show, ""); }
                         request(intent) => { root.request(intent); }
                         confirm(token) => { root.confirm(token); }
                     }
                 }
-                if root.screen.home && !root.screen.choosing : Rectangle {
+                if root.screen.home && !root.screen.choosing && !root.reporting : Rectangle {
                     background: transparent;
                     panel := Rectangle {
                         width: min(520px, stage.width - 40px);
@@ -228,9 +249,15 @@ export component AppWindow inherits Window {
                                     text: @tr("Open game");
                                     primary: true;
                                     enabled: !root.busy;
-                                    init => { if (self.enabled) { self.focus(); } }
-                                    changed enabled => { if (self.enabled) { self.focus(); } }
+                                    init => { if (self.enabled && !root.report.return-focus) { self.focus(); } }
+                                    changed enabled => { if (self.enabled && !root.report.return-focus) { self.focus(); } }
                                     clicked => { root.request(Intent.open-game); }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : Button {
+                                    text: @tr("Diagnostics…");
+                                    enabled: !root.busy;
+                                    init => { if (root.report.return-focus) { self.focus(); } }
+                                    clicked => { root.report-action(ReportAction.show, ""); }
                                 }
                                 if root.screen.failed : Button {
                                     text: @tr("Close Pinch64");

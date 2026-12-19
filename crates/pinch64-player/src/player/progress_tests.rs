@@ -75,6 +75,25 @@ fn flash_guest(profile: &Path, fill: u8) -> Active {
     active
 }
 
+#[test]
+fn observed_rsp_follows_the_machine_across_timeline_changes() {
+    let scratch = Scratch::new("observed-rsp");
+    let mut active = flash_guest(&scratch.0, 0xff);
+    let mut player = Player::new(|| {}).unwrap();
+    assert_eq!(player.observe(false).native_rsp, None);
+    for enabled in [false, true, false] {
+        active.session.set_native_rsp(enabled);
+        player
+            .exchange
+            .output
+            .lock()
+            .unwrap()
+            .retire_frame(&active.session);
+        assert_eq!(player.observe(false).native_rsp, Some(enabled));
+    }
+    player.finish().unwrap();
+}
+
 fn step(active: &mut Active) -> u64 {
     assert_eq!(
         active.session.run_field_with_ports([None; gamepad::PORTS]),

@@ -1,0 +1,492 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use pinch64_player::{
+    AudioHealth, Frame, FrameUpdate, NativeActivity, PacingHealth, Player, PullHealth, SaveBoard,
+    WorkerRun, WriteStatus,
+};
+use std::fs;
+
+const UI: Ui = Ui {
+    window_system: "x11",
+    backend: "winit",
+    renderer: "software",
+    graphics_api: "software",
+};
+
+// Use real Home defaults, then supply authored worker observations. No game,
+// hardware, personal profile or display is needed.
+fn home() -> Observation {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut player, _) = Player::connect(profile.path(), || {}).unwrap();
+    let view = player.observe(false);
+    player.finish().unwrap();
+    view
+}
+
+fn queue() -> QueueHealth {
+    QueueHealth {
+        queued_frames: 93,
+        pulls: PullHealth {
+            requests: 140,
+            low_after_pull: 83,
+            short_pulls: 12,
+            missing_frames: 241,
+            failed_writes: 2,
+            failed_write_frames: 37,
+            trimmed_frames: 15,
+        },
+    }
+}
+
+fn capture(view: &Observation) -> Value {
+    Snapshot::capture(view, queue(), UI, false).0
+}
+
+#[test]
+fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
+    let mut view = home();
+    view.phase = Phase::Paused;
+    view.native_cpu = None;
+    view.native_rsp = Some(true);
+    view.vulkan = Some(VulkanDevice {
+        api_version: 4_206_592,
+        vendor_id: 1,
+        device_id: 2,
+        device_type: 4,
+        driver_id: 3,
+        driver_version: u32::MAX,
+        rdram_imported: false,
+        render_scale: 2,
+    });
+    view.presence = [
+        Presence::Empty,
+        Presence::Connected,
+        Presence::Auto,
+        Presence::Auto,
+    ];
+    view.requested_paks = [
+        PakPreference::Auto,
+        PakPreference::Manual(PakChoice::NoPak),
+        PakPreference::Manual(PakChoice::Controller),
+        PakPreference::Manual(PakChoice::Rumble),
+    ];
+    view.installed_paks = [
+        PakChoice::Controller,
+        PakChoice::NoPak,
+        PakChoice::Rumble,
+        PakChoice::NoPak,
+    ];
+    view.expansion_active = true;
+    view.picture = Picture::Missing;
+    view.archive_labels = ["private/game.z64".to_owned()].into();
+    view.save_digest = [0xba; 32];
+    view.notes[0][3].name = *b"private pak note";
+    view.frame = FrameUpdate::Replace(Frame {
+        width: 1,
+        height: 1,
+        pixels: vec![[133; 4]],
+    });
+    let snapshot = Snapshot::capture(&view, queue(), UI, false);
+    view.phase = Phase::Home;
+    assert!(capture(&view)["backend"].get("guest_vulkan").is_none());
+    drop(view);
+    let preview = std::thread::spawn(move || snapshot.render())
+        .join()
+        .unwrap();
+    assert!(!preview.contains("private"));
+    assert!(!preview.contains(&"ba".repeat(32)));
+    let report: Value = serde_json::from_str(&preview).unwrap();
+    assert_eq!(report["scope"], "pinch64-slint-player");
+    assert_eq!(report["schema"], 1);
+    assert_eq!(report["outcome"], "observed");
+    assert_eq!(report["failure_category"], "none");
+    let hash = report["build"]["executable_sha256"].as_str().unwrap();
+    assert_eq!(hash.len(), 64);
+    assert!(
+        hash.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    assert!(
+        !report["build"]["slint_version"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        report["backend"],
+        json!({
+            "window_system": "x11", "slint_backend": "winit", "slint_renderer": "software",
+            "slint_graphics": "software", "configured_guest_renderer": "parallel-rdp-vulkan",
+            "guest_vulkan": {
+                "api_version": 4206592, "vendor_id": 1, "device_id": 2, "device_type": "cpu",
+                "driver_id": 3, "driver_version": 4294967295_u64, "rdram": "mirrored",
+            },
+        })
+    );
+    let session = &report["session"];
+    assert_eq!(session["phase"], "Paused");
+    assert_eq!(session["cpu_engine"], "reference");
+    assert_eq!(session["rsp_engine"], "native");
+    assert_eq!(
+        session["controller_modes"],
+        json!(["Empty", "Connected", "Auto", "Auto"])
+    );
+    assert_eq!(
+        session["requested_paks"],
+        json!(["AutoPak", "NoPak", "ControllerPak", "RumblePak"])
+    );
+    assert_eq!(
+        session["active_paks"],
+        json!(["ControllerPak", "NoPak", "RumblePak", "NoPak"])
+    );
+    assert_eq!(session["requested_controller_pak"], false);
+    assert_eq!(session["active_controller_pak"], true);
+    assert_eq!(session.get("requested_memory_mib"), Some(&Value::Null));
+    assert_eq!(session["active_memory_mib"], 8);
+    assert_eq!(session["first_picture"], "missing");
+    assert_eq!(
+        session["picture_quality"],
+        json!({
+            "mode": "fixed", "scale": 2, "reason": "development_setting", "limit": null
+        })
+    );
+    for key in [
+        "archive_labels",
+        "save_digest",
+        "notes",
+        "frame",
+        "input_sha256",
+        "native_cpu",
+        "save_board",
+        "eeprom_activity",
+        "save_failures",
+        "worker_run",
+        "worker_window",
+    ] {
+        assert!(session.get(key).is_none(), "{key}");
+    }
+}
+
+#[test]
+fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
+    let mut view = home();
+    view.phase = Phase::Playing;
+    view.native_rsp = Some(false);
+    view.native_cpu = Some(NativeActivity {
+        retired: 65,
+        reference_retired: 11,
+        entries: 3,
+        zero_retirement_entries: 1,
+        compiled_regions: 2,
+        compiled_bytes: 1024,
+        compilation_ns: 815,
+        reused_blocks: 1,
+        reused_retired: 27,
+    });
+    view.input_digest = Some([0x0d; 32]);
+    view.guest_ticks = (1 << 55) + 7;
+    view.pacing_health = PacingHealth {
+        requests: 190,
+        late_requests: 11,
+        rebases: 2,
+        max_late_ns: 29,
+        work_ns: 912_000_000,
+        requested_wait_ns: 321,
+        elapsed_wait_ns: 317,
+    };
+    view.worker_run = WorkerRun {
+        requests: 177,
+        work_over_period: 9,
+        work_over_two_periods: 3,
+        work_over_four_periods: 1,
+        max_work_ns: 23_000_000,
+        max_work_request: 17,
+        late_requests: 7,
+        late_bursts: 4,
+        consecutive_late: 2,
+        longest_late_burst: 3,
+        max_late_ns: 19,
+        max_late_request: 49,
+    };
+    view.window_guest_ns = 1_000_000_011;
+    view.window_work_ns = 890_000_000;
+    view.sustained_over_budget = true;
+    view.keyboard_sampling = InputSampling {
+        samples: 2,
+        superseded: 1,
+        last_request: 54,
+        last_wait_ns: 5,
+        max_wait_ns: 7,
+        total_wait_ns: 12,
+    };
+    view.audio_health = AudioHealth {
+        batches: 79,
+        dry_restarts: 4,
+        startup_silence_frames: 2400,
+        recovery_silence_frames: 733,
+        dropped_frames: 27,
+        peak_frames: 3600,
+        unavailable_batches: 7,
+        low_at_step_start: 31,
+    };
+
+    let report = capture(&view);
+    let session = &report["session"];
+    assert_eq!(session["cpu_engine"], "native");
+    assert_eq!(session["rsp_engine"], "reference");
+    assert_eq!(session["input_sha256"], "0d".repeat(32));
+    assert_eq!(
+        session["native_cpu"],
+        json!({
+            "native_retired":65, "reference_retired":11, "entries":3, "zero_retirement_entries":1,
+            "compiled_regions":2, "compiled_bytes":1024, "compilation_ns":815, "reused_blocks":1,
+            "reused_retired":27,
+        })
+    );
+    assert_eq!(
+        session["worker_pacing"],
+        json!({
+            "guest_ticks":36028797018963975_u64, "requests":190, "late_requests":11, "rebases":2,
+            "max_late_ns":29, "work_ns":912000000, "requested_wait_ns":321, "elapsed_wait_ns":317,
+        })
+    );
+    assert_eq!(
+        session["worker_run"],
+        json!({
+            "requests":177, "work_over_period":9, "work_over_two_periods":3, "work_over_four_periods":1,
+            "max_work_ns":23000000, "max_work_request":17, "late_requests":7, "late_bursts":4,
+            "consecutive_late":2, "longest_late_burst":3, "max_late_ns":19, "max_late_request":49,
+        })
+    );
+    assert_eq!(
+        session["worker_window"],
+        json!({
+            "guest_ns":1000000011, "work_ns":890000000, "sustained_over_budget":true,
+        })
+    );
+    assert_eq!(
+        session["input_sampling"]["keyboard"],
+        json!({
+            "samples":2, "superseded":1, "last_request":54, "last_wait_ns":5, "max_wait_ns":7,
+            "total_wait_ns":12,
+        })
+    );
+    assert_eq!(session["input_sampling"]["gamepads"]["samples"], 0);
+    assert_eq!(
+        session["audio_producer"],
+        json!({
+            "batches":79, "dry_restarts":4, "startup_silence_frames":2400, "recovery_silence_frames":733,
+            "dropped_frames":27, "peak_queued_frames":3600, "unavailable_batches":7,
+        })
+    );
+    assert_eq!(
+        session["audio_callback"],
+        json!({
+            "queued_frames":93, "requests":140, "low_after_pull":83, "short_pulls":12,
+            "missing_frames":241, "failed_writes":2, "failed_write_frames":37, "trimmed_frames":15,
+            "low_at_step_start":31,
+        })
+    );
+}
+
+#[test]
+fn board_identification_can_survive_an_open_error_but_activity_needs_a_game() {
+    let mut view = home();
+    view.problem = Problem::MissingSaveWithHistory;
+    view.save_board = Some(SaveBoard {
+        device: SaveDevice::Eeprom,
+        bytes: 512,
+        source: SaveSource::HeaderHint,
+    });
+    view.requested_expansion = Some(false);
+    view.eeprom_writes_accepted = 72;
+    view.eeprom_reads_busy = 13;
+    view.eeprom_writes_busy = 9;
+    let ui = Ui {
+        renderer: "unavailable",
+        graphics_api: "unavailable",
+        ..UI
+    };
+    let report = Snapshot::capture(&view, queue(), ui, false).0;
+    assert_eq!(report["backend"]["slint_renderer"], "unavailable");
+    assert_eq!(report["backend"]["slint_graphics"], "unavailable");
+    assert_eq!(report["outcome"], "error");
+    assert_eq!(report["failure_category"], "missing_save_with_history");
+    assert_eq!(report["session"]["requested_memory_mib"], 4);
+    assert_eq!(
+        report["session"]["save_board"],
+        json!({
+            "device":"eeprom", "bytes":512, "source":"header_hint"
+        })
+    );
+    assert!(report["backend"].get("guest_vulkan").is_none());
+    for key in [
+        "audio_callback",
+        "audio_producer",
+        "worker_pacing",
+        "input_sampling",
+        "cpu_engine",
+        "rsp_engine",
+        "eeprom_activity",
+        "picture_quality",
+    ] {
+        assert!(report["session"].get(key).is_none(), "{key}");
+    }
+
+    view.phase = Phase::Paused;
+    view.problem = Problem::None;
+    assert_eq!(
+        capture(&view)["session"]["eeprom_activity"],
+        json!({
+            "writes_accepted":72, "writes_busy":9, "reads_busy":13,
+        })
+    );
+    view.buffered_eeprom = true;
+    assert_eq!(
+        capture(&view)["session"]["eeprom_activity"]["buffered"],
+        true
+    );
+}
+
+#[test]
+fn state_failures_and_save_conflicts_keep_their_priority_and_each_medium() {
+    let mut view = home();
+    view.phase = Phase::Interrupted;
+    view.conflicts = 1 << 5;
+    let clock = capture(&view);
+    assert_eq!(clock["outcome"], "observed");
+    assert_eq!(
+        clock["session"]["save_failures"],
+        json!({"cartridge_clock":"conflict"})
+    );
+
+    view.save_blocked = true;
+    view.writes = WriteStatus {
+        full: 0b0001_0000,
+        unconfirmed: 0b0100_0000,
+        other: 0b1000_0000,
+    };
+    assert_eq!(capture(&view)["failure_category"], "write_save");
+    view.problem = Problem::Renderer;
+    view.state_result = StateResult::RecoverRenderer;
+    let load = capture(&view);
+    assert_eq!(load["failure_category"], "load_state");
+    assert_eq!(load["session"]["temporary_state"], "RecoverRenderer");
+    assert!(load["backend"].get("guest_vulkan").is_none());
+    assert_eq!(load["session"]["picture_quality"]["reason"], "unavailable");
+    view.state_result = StateResult::RestartFailed;
+    assert_eq!(capture(&view)["failure_category"], "restart_game");
+    view.conflicts |= 1 | (1 << 2);
+    let conflict = capture(&view);
+    assert_eq!(conflict["outcome"], "error");
+    assert_eq!(conflict["failure_category"], "save_conflict");
+    assert_eq!(
+        conflict["session"]["save_failures"],
+        json!({
+            "cartridge":"conflict", "card_2":"conflict", "card_4":"storage_full",
+            "cartridge_clock":"conflict", "game_card":"replacement_unconfirmed",
+            "game_card_owner":"write_failed",
+        })
+    );
+}
+
+#[test]
+fn only_failed_recovery_discloses_the_type_of_medium() {
+    let mut view = home();
+    for (recovery, expected) in [
+        (Recovery::Invalid, "recovery_invalid_copy"),
+        (Recovery::Occupied, "recovery_occupied"),
+        (Recovery::Storage, "recovery_storage"),
+        (Recovery::Unconfirmed, "recovery_unconfirmed"),
+        (Recovery::InUse, "recovery_in_use"),
+        (Recovery::Changed, "recovery_changed"),
+    ] {
+        view.recovery = recovery;
+        let card = Snapshot::capture(&view, queue(), UI, true).0;
+        assert_eq!(card["outcome"], "error");
+        assert_eq!(card["failure_category"], expected);
+        assert_eq!(card["session"]["recovery_target"], "controller_pak");
+        assert_eq!(capture(&view)["session"]["recovery_target"], "cartridge");
+    }
+    for state in [
+        Recovery::Selecting,
+        Recovery::MissingCard,
+        Recovery::Incomplete,
+        Recovery::Imported,
+    ] {
+        view.recovery = state;
+        let report = capture(&view);
+        assert_eq!(report["outcome"], "observed");
+        assert!(report["session"].get("recovery_target").is_none());
+    }
+}
+
+#[test]
+fn digest_is_lowercase_sha256() {
+    assert_eq!(
+        digest(&b"abc"[..]).unwrap(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[test]
+fn publish_the_preview_verbatim_or_leave_no_report() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("résumé.JsOn");
+    let preview = "{\n    \"label\": \"ä\"\n}\n";
+    assert_eq!(save(&path, ""), Err(SaveError::WriteError));
+    assert_eq!(
+        save(&path.with_extension("sav"), preview),
+        Err(SaveError::NeedsJson)
+    );
+    assert_eq!(
+        save(&folder.path().join("absent/report.json"), preview),
+        Err(SaveError::WriteError)
+    );
+    save(&path, preview).unwrap();
+    assert_eq!(save(&path, "{}"), Err(SaveError::AlreadyExists));
+    assert_eq!(fs::read(path).unwrap(), preview.as_bytes());
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn racing_exports_publish_only_the_winning_preview() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("same-name.json");
+    let start = std::sync::Barrier::new(2);
+    let write = |preview| {
+        start.wait();
+        save(&path, preview)
+    };
+    let first = "{\"first\":true}\n";
+    let second = "{\"second\":true}\n";
+    let result = std::thread::scope(|scope| {
+        let other = scope.spawn(|| write(first));
+        let here = write(second);
+        (other.join().unwrap(), here)
+    });
+    let expected = match result {
+        (Ok(()), Err(SaveError::AlreadyExists)) => first,
+        (Err(SaveError::AlreadyExists), Ok(())) => second,
+        _ => panic!("unexpected publication results {result:?}"),
+    };
+    assert_eq!(fs::read(path).unwrap(), expected.as_bytes());
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn export_refuses_live_and_dangling_symlinks() {
+    let folder = tempfile::tempdir().unwrap();
+    let target = folder.path().join("original.sav");
+    let path = folder.path().join("alias.json");
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    assert_eq!(save(&path, "{}"), Err(SaveError::AlreadyExists));
+    assert!(!target.exists());
+    fs::write(&target, b"original").unwrap();
+    assert_eq!(save(&path, "{}"), Err(SaveError::AlreadyExists));
+    assert_eq!(fs::read(&target).unwrap(), b"original");
+    assert_eq!(fs::read_link(path).unwrap(), target);
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+}
