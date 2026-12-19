@@ -271,3 +271,33 @@ fn a_repeating_block_annuls_its_likely_slot_on_many_passes() {
     }
     assert!(engine.stats().iterations > 50_000, "{:?}", engine.stats());
 }
+
+/// A likely loop whose slot loads stays in one block: the annulled exit
+/// continues past the loop, and the taken side rejoins the loop head,
+/// which does not wait for the loaded value.
+#[test]
+fn a_block_runs_a_likely_loop_with_a_load_in_its_slot() {
+    let function = Layout {
+        name: "likely loop with a slot load",
+        body: &[
+            0x240c_0003, // function: addiu t4, zero, 3
+            0x020a_2021, // inner: addu a0, s0, t2
+            0x258c_ffff, // addiu t4, t4, -1
+            0x254a_0010, // addiu t2, t2, 16
+            0x5580_fffc, // bnel t4, zero, inner
+            0x8c88_0000, // lw t0, 0(a0)
+            0x314a_3ff0, // andi t2, t2, 0x3ff0
+            0x0128_4821, // addu t1, t1, t0
+            0x03e0_0008, // jr ra: back to the function
+            0,
+        ],
+        fills: false,
+        native: 100_000,
+    };
+    // A slot load that the block cannot serve still leaves it there.
+    let stats = compare(&function, false);
+    assert!(
+        stats.retired > 9 * (stats.entries - stats.side_exits),
+        "{stats:?}"
+    );
+}
