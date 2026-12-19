@@ -72,6 +72,60 @@ impl StickTravel {
     }
 }
 
+/// Every controller button bit a host may latch: all reported bits except
+/// the reset bit (0x0080) and the reserved bit (0x0040).
+pub const LATCHABLE_BUTTONS: u16 = 0xFF3F;
+
+/// Hold assistance for one controller port. A button marked as a toggle
+/// latches on a new press and releases on the next one, so the player does
+/// not have to keep it held. Other buttons and the stick pass through.
+///
+/// This is host state. Observe each host sample when it is published, so a
+/// press and release between two guest reads still toggles. The guest sees
+/// only the resulting buttons at its ordinary sample point.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ButtonLatch {
+    toggles: u16,
+    latched: u16,
+    held: u16,
+}
+
+impl ButtonLatch {
+    /// A latch for the `toggles` buttons, with none latched. The first
+    /// observed sample sets the baseline: a button held in it must be
+    /// released before its next press counts.
+    pub fn new(toggles: u16) -> Option<Self> {
+        (toggles & !LATCHABLE_BUTTONS == 0).then_some(Self {
+            toggles,
+            latched: 0,
+            held: u16::MAX,
+        })
+    }
+
+    pub fn toggles(self) -> u16 {
+        self.toggles
+    }
+
+    /// Record the buttons the host devices hold now.
+    pub fn observe(&mut self, held: u16) {
+        self.latched ^= held & !self.held & self.toggles;
+        self.held = held;
+    }
+
+    /// Replace the toggle buttons of a host sample with their latched state.
+    pub fn apply(self, mut state: ControllerState) -> ControllerState {
+        state.buttons = state.buttons & !self.toggles | self.latched;
+        state
+    }
+
+    /// Release every latched button, as when gameplay input stops. The
+    /// next observed sample sets a new baseline, as after [`Self::new`].
+    pub fn release(&mut self) {
+        self.latched = 0;
+        self.held = u16::MAX;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,5 +172,50 @@ mod tests {
             let output = travel.gameplay(pad, ControllerState::default());
             assert_eq!([output.x, output.y], [guest_x, guest_y]);
         }
+    }
+
+    #[test]
+    fn toggles_latch_on_press_and_leave_other_buttons_alone() {
+        const A: u16 = 0x8000;
+        const B: u16 = 0x4000;
+        assert_eq!(ButtonLatch::new(0x0040), None);
+        assert_eq!(ButtonLatch::new(0x0080), None);
+        let mut latch = ButtonLatch::new(A).unwrap();
+        let sample = |buttons| ControllerState {
+            buttons,
+            x: 40,
+            y: -3,
+        };
+
+        // A button held when the latch starts doesn't count until released.
+        latch.observe(A);
+        assert_eq!(latch.apply(sample(A)).buttons, 0);
+        latch.observe(0);
+        // A tap between two guest reads latches; the stick passes through.
+        latch.observe(A);
+        latch.observe(0);
+        assert_eq!(latch.apply(sample(0)), sample(A));
+        latch.observe(B);
+        assert_eq!(latch.apply(sample(B)).buttons, A | B);
+        latch.observe(A | B);
+        assert_eq!(latch.apply(sample(A | B)).buttons, B);
+        latch.observe(0);
+        assert_eq!(latch.apply(sample(0)).buttons, 0);
+
+        latch.observe(A);
+        latch.release();
+        assert_eq!(latch.apply(sample(A)).buttons, 0);
+        latch.observe(A);
+        assert_eq!(latch.apply(sample(A)).buttons, 0);
+        latch.observe(0);
+        latch.observe(A);
+        assert_eq!(latch.apply(sample(A)).buttons, A);
+        assert_eq!(latch.toggles(), A);
+
+        // Focus returns while a button is held that was up when it left.
+        latch.observe(0);
+        latch.release();
+        latch.observe(A);
+        assert_eq!(latch.apply(sample(A)).buttons, 0);
     }
 }

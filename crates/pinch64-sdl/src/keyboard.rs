@@ -20,11 +20,34 @@ pub struct Bindings(pub [u8; KEY_COUNT]);
 
 impl Default for Bindings {
     fn default() -> Self {
-        Self(*b"<>v^TGFHXCASZIKJL\r")
+        Self::layout(Layout::Default)
     }
 }
 
+/// Complete keyboard layouts the player can choose before remapping keys.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Layout {
+    /// The arrow keys drive the stick, with buttons on the letters.
+    Default,
+    /// Every control within reach of the left hand: the stick on W A S D,
+    /// A on Space, the C buttons on T F G H, the D-pad on 1 to 4 and Start
+    /// on R.
+    LeftHand,
+    /// Every control within reach of the right hand: the stick on I J K L,
+    /// A on Space, the C buttons on Y G H B, the D-pad on 7 to 0 and Start
+    /// on Enter.
+    RightHand,
+}
+
 impl Bindings {
+    pub const fn layout(layout: Layout) -> Self {
+        Self(*match layout {
+            Layout::Default => b"<>v^TGFHXCASZIKJL\r",
+            Layout::LeftHand => b"ADSW1234 EZXQTGFHR",
+            Layout::RightHand => b"JLKI7890 UNMOYBGH\r",
+        })
+    }
+
     pub fn load(profile: &Path) -> io::Result<Self> {
         let mut bindings = Self::default();
         SETTINGS.load(profile, &mut bindings.0)?;
@@ -65,6 +88,23 @@ mod tests {
     use super::*;
     use crate::bindings::TestProfile;
     use std::fs;
+
+    #[test]
+    fn one_handed_layouts_bind_every_control_to_a_distinct_supported_key() {
+        for layout in [Layout::Default, Layout::LeftHand, Layout::RightHand] {
+            let bindings = Bindings::layout(layout);
+            assert!(bindings.valid(), "{layout:?}");
+            // Each layout stays editable key by key.
+            assert!(bindings.bind(8, b'5').is_some(), "{layout:?}");
+        }
+        // The stick (left, right, down, up), A, B and Start of each hand.
+        let left = Bindings::layout(Layout::LeftHand).0;
+        assert_eq!([left[0], left[1], left[2], left[3]], *b"ADSW");
+        assert_eq!([left[8], left[9], left[17]], *b" ER");
+        let right = Bindings::layout(Layout::RightHand).0;
+        assert_eq!([right[0], right[1], right[2], right[3]], *b"JLKI");
+        assert_eq!([right[8], right[9], right[17]], *b" U\r");
+    }
 
     #[test]
     fn bind_swaps_and_rejects_unrecognized_keys() {
