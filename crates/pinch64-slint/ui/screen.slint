@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 export enum Intent { open-game, cancel-open, pause, resume, end-game, fullscreen, retry, quit,
-    progress, back, capture, load, restart }
+    progress, back, capture, load, restart, gamepads }
 export enum Question { none, restart, replace, end }
 export enum PointStatus {
     idle, capturing, loading, restarting, captured, loaded, unavailable, save-pending,
@@ -33,6 +33,8 @@ export struct Screen {
     full: bool,
     no-audio: bool,
     no-picture: bool,
+    primary-missing: bool,
+    pad-missing: bool,
     can-resume: bool,
     can-retry: bool,
     status: string,

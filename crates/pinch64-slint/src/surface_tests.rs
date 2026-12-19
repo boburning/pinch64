@@ -5,7 +5,7 @@
 
 use super::*;
 use i_slint_backend_testing::ElementHandle;
-use slint::{LogicalSize, ModelRc, StandardListViewItem, VecModel};
+use slint::{LogicalSize, Model, ModelRc, StandardListViewItem, VecModel};
 
 fn button(ui: &AppWindow, label: &str) -> ElementHandle {
     let mut buttons = ElementHandle::find_by_accessible_label(ui, label)
@@ -86,6 +86,41 @@ fn report_controls(ui: &AppWindow) {
     inside(ui, "Game progress…");
 }
 
+fn gamepad_controls(ui: &AppWindow) {
+    use slint::platform::{Key, WindowEvent};
+    let tap = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    };
+    inside(ui, "Gamepads…");
+    button(ui, "Gamepads…").invoke_accessible_default_action();
+    assert_eq!(ui.get_gamepads().page, GamepadPage::Home);
+    inside(ui, "Close");
+    inside(ui, "Pause on disconnect · Off");
+    assert!(
+        ElementHandle::find_by_accessible_label(ui, "Open game")
+            .next()
+            .is_none()
+    );
+    let stale = ui.get_gamepads().commands.row_data(0).unwrap();
+    tap(Key::Tab);
+    tap(Key::Return);
+    inside(ui, "Pause on disconnect · On");
+    ui.invoke_gamepad_command(stale);
+    assert!(ui.get_gamepads().pause_on_disconnect);
+    tap(Key::Escape);
+    assert!(!ui.get_gamepads().showing);
+    inside(ui, "Gamepads…");
+    tap(Key::Return);
+    inside(ui, "Pause on disconnect · On");
+    button(ui, "Pause on disconnect · On").invoke_accessible_default_action();
+    inside(ui, "Pause on disconnect · Off");
+    button(ui, "Close").invoke_accessible_default_action();
+    inside(ui, "Open game");
+}
+
 fn report_preview(ui: &AppWindow) {
     inside(ui, "Diagnostics…");
     button(ui, "Diagnostics…").invoke_accessible_default_action();
@@ -124,6 +159,61 @@ fn report_preview(ui: &AppWindow) {
     button(ui, "Close report").invoke_accessible_default_action();
     assert_eq!(ui.get_report().step, ReportStep::Closed);
     inside(ui, "Open game");
+}
+
+// Escape can close the panel while a repeated device row owns focus.
+// Settle Slint change callbacks before the next controller press.
+fn return_from_gamepads(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
+    use pinch64_player::{MenuCommand::*, Pending, Phase};
+    let route = |commands| app::menu::navigate(ui, Phase::Paused, Pending::None, commands);
+    let settle = || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
+    ui.set_progress(ProgressView {
+        focus: Intent::Resume,
+        ..Default::default()
+    });
+    let window = ui.as_weak();
+    ui.on_gamepad_command(move |cmd| {
+        assert_eq!(cmd.action, GamepadAction::Back);
+        window.unwrap().set_gamepads(GamepadView {
+            return_focus: true,
+            ..Default::default()
+        });
+    });
+    ui.set_gamepads(GamepadView {
+        showing: true,
+        key: "3".into(),
+        page: GamepadPage::Assignments,
+        focus_row: 2,
+        selected: -1,
+        reconnect: -1,
+        devices: [
+            GamepadDevice::default(),
+            GamepadDevice::default(),
+            GamepadDevice::default(),
+            GamepadDevice::default(),
+        ]
+        .into(),
+        commands: ModelRc::new(VecModel::from(
+            (0..4)
+                .map(|index| GamepadCommand {
+                    action: GamepadAction::Edit,
+                    index,
+                    key: "3".into(),
+                })
+                .collect::<Vec<_>>(),
+        )),
+        ..Default::default()
+    });
+    inside(ui, "Close");
+    settle();
+    route(vec![TogglePause]);
+    assert!(!ui.get_gamepads().showing);
+    inside(ui, "Gamepads…");
+    settle();
+    requested.set(Intent::Quit);
+    route(vec![Activate]);
+    assert_eq!(requested.get(), Intent::Gamepads);
+    ui.set_gamepads(GamepadView::default());
 }
 
 fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
@@ -248,6 +338,7 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(failed.status.contains("file chooser"));
     assert!(failed.home && !failed.modal && !failed.waiting);
     assert_eq!(button(&ui, "Open game").accessible_enabled(), Some(true));
+    gamepad_controls(&ui);
     report_preview(&ui);
     assert!(!profile.exists());
     app::Desktop::finish(app).unwrap();
@@ -298,6 +389,33 @@ fn desktop_controls_on_the_semantic_backend() {
         text: Key::F11.into(),
     });
     assert_eq!(requests.get(), 2);
+    let reconnect = "To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad.";
+    let shown = |text: &str| {
+        ElementHandle::find_by_accessible_label(&ui, text)
+            .next()
+            .is_some()
+    };
+    ui.set_screen(Screen {
+        playing: true,
+        full: true,
+        pad_missing: true,
+        primary_missing: true,
+        conflict: true,
+        save_blocked: true,
+        ..Screen::default()
+    });
+    assert!(shown(&format!("{reconnect} Press Esc for Gamepads.")));
+    assert!(shown(
+        "Progress changed outside Pinch64. Pause for recovery steps."
+    ));
+    ui.set_screen(Screen {
+        paused: true,
+        pad_missing: true,
+        primary_missing: true,
+        can_resume: true,
+        ..Screen::default()
+    });
+    assert!(shown(&format!("{reconnect} You can also open Gamepads.")));
     ui.set_screen(Screen {
         paused: true,
         can_resume: true,
@@ -314,6 +432,7 @@ fn desktop_controls_on_the_semantic_backend() {
     let requested = std::rc::Rc::new(std::cell::Cell::new(Intent::OpenGame));
     let events = requested.clone();
     ui.on_request(move |intent| events.set(intent));
+    return_from_gamepads(&ui, &requested);
     controller_boundaries(&ui, &requested);
     report_controls(&ui);
     button(&ui, "Game progress…").invoke_accessible_default_action();

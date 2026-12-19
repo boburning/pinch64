@@ -168,9 +168,11 @@ impl Desktop {
                 if desktop.view.pending == Pending::None
                     && desktop.view.phase != Phase::Playing
                     && !desktop.diagnostics.showing()
+                    && !desktop.gamepads.showing()
                     && !desktop.progress.open
                     && !desktop.progress.confirming() =>
             {
+                desktop.gamepads.clear_focus();
                 desktop.diagnostics.begin(ui);
                 desktop.ensure_timer(ui);
             }

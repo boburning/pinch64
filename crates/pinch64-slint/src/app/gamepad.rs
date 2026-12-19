@@ -1,0 +1,614 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::path::Path;
+
+use pinch64_player::{
+    EditResult, Observation, PORTS, Pending, Phase, Player, Presence, Problem, Revision,
+    SettingsStatus,
+};
+use slint::{ModelRc, SharedString, VecModel};
+
+use crate::{
+    GamepadAction as Action, GamepadCommand, GamepadDevice, GamepadPage as Page,
+    GamepadStatus as Status, GamepadView,
+};
+
+const ACTIONS: usize = 14;
+const SOURCES: usize = 17;
+
+// Device names are display strings. Even two identical names can refer to
+// different connections. Keep the entire observation scope on the Rust side.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Observed {
+    phase: Phase,
+    revision: Revision,
+    assignments: u32,
+    missing: u32,
+    reconnect: Option<usize>,
+    presence: [Presence; PORTS],
+    pause: bool,
+}
+
+impl Observed {
+    fn read(view: &Observation) -> Option<Self> {
+        (matches!(view.phase, Phase::Home | Phase::Paused)
+            && view.pending == Pending::None
+            && view.problem != Problem::Worker)
+            .then_some(Self {
+                phase: view.phase,
+                revision: view.revision,
+                assignments: view.gamepad_revision,
+                missing: view.missing_gamepads,
+                reconnect: view.reconnect_port,
+                presence: view.presence,
+                pause: view.pause_on_disconnect,
+            })
+    }
+}
+
+fn assignment(
+    devices: &[GamepadDevice; PORTS],
+    index: usize,
+    selected: Option<usize>,
+    reconnect: Option<usize>,
+) -> Option<Action> {
+    let device = &devices[index];
+    if device.missing && (selected.is_none() || device.empty) {
+        return Some(if reconnect == Some(index) {
+            Action::CancelReconnect
+        } else {
+            Action::Reconnect
+        });
+    }
+    if let Some(first) = selected {
+        return if first == index {
+            Some(Action::Deselect)
+        } else if device.connected {
+            Some(Action::Swap)
+        } else if device.empty {
+            None
+        } else if device.missing {
+            Some(Action::Replace)
+        } else {
+            Some(Action::Move)
+        };
+    }
+    let destination = devices
+        .iter()
+        .enumerate()
+        .any(|(i, other)| i != index && (other.connected || !other.empty));
+    (device.connected && destination).then_some(Action::Select)
+}
+
+fn limits(action: Action, [dead, full]: [u8; 2]) -> Option<[u8; 2]> {
+    match action {
+        Action::DeadZone => Some([
+            match dead {
+                0 => 12,
+                12 => 24,
+                24 => 0,
+                _ => return None,
+            },
+            full,
+        ]),
+        Action::FullTravel => Some([
+            dead,
+            match full {
+                127 => 111,
+                111 => 95,
+                95 => 127,
+                _ => return None,
+            },
+        ]),
+        Action::ResetStick => Some([12, 127]),
+        _ => None,
+    }
+}
+
+fn edit_status(result: EditResult, saved: Status) -> Status {
+    match result {
+        EditResult::Saved => saved,
+        EditResult::Unsynced => Status::Unconfirmed,
+        EditResult::Invalid => Status::Unavailable,
+        EditResult::Failed => Status::Unchanged,
+    }
+}
+
+pub(super) struct Editor {
+    observed: Option<Observed>,
+    serial: u64,
+    dirty: bool,
+    selected: Option<usize>,
+    port: usize,
+    binding: usize,
+    focus: Option<(Action, usize)>,
+    // The Slint model is shared with the UI. Keep command authorization private.
+    choices: Vec<(Action, usize)>,
+    moved: u32,
+    view: GamepadView,
+}
+
+impl Editor {
+    pub fn new(settings: &SettingsStatus) -> Self {
+        Self {
+            observed: None,
+            serial: 0,
+            dirty: false,
+            selected: None,
+            port: 0,
+            binding: 0,
+            focus: None,
+            choices: Vec::new(),
+            moved: 0,
+            view: GamepadView {
+                pad_warning: !settings.pads,
+                stick_warning: !settings.sticks,
+                ..GamepadView::default()
+            },
+        }
+    }
+
+    pub fn showing(&self) -> bool {
+        self.observed.is_some()
+    }
+
+    pub fn clear_focus(&mut self) {
+        if self.view.return_focus {
+            self.view.return_focus = false;
+            self.dirty = true;
+        }
+    }
+
+    pub fn open(&mut self, view: &Observation) -> bool {
+        let Some(observed) = Observed::read(view) else {
+            return false;
+        };
+        if self.showing() {
+            return false;
+        }
+        self.observed = Some(observed);
+        self.view.showing = true;
+        self.view.page = if observed.phase == Phase::Home {
+            Page::Home
+        } else {
+            Page::Assignments
+        };
+        self.dirty = true;
+        true
+    }
+
+    pub fn close(&mut self, player: &mut Player) {
+        let Some(previous) = self.observed.take() else {
+            return;
+        };
+        if previous.phase == Phase::Paused {
+            player.cancel_stick_travel();
+            player.reconnect_gamepad(None, previous.assignments);
+        }
+        self.selected = None;
+        self.focus = None;
+        self.choices.clear();
+        self.moved = 0;
+        self.view = GamepadView {
+            pad_warning: self.view.pad_warning,
+            stick_warning: self.view.stick_warning,
+            ..GamepadView::default()
+        };
+        self.dirty = true;
+    }
+
+    // Only rebuild the small models on an actual transition. The regular
+    // input pump can continue sampling a sweep without allocating UI rows.
+    pub fn observe(
+        &mut self,
+        player: &mut Player,
+        view: &Observation,
+        sampled: bool,
+    ) -> Option<GamepadView> {
+        if let Some(previous) = self.observed {
+            if let Some(now) = Observed::read(view)
+                && now.phase == previous.phase
+                && now.revision == previous.revision
+            {
+                if now != previous {
+                    if now.phase == Phase::Paused
+                        && (now.assignments != previous.assignments
+                            || now.missing != previous.missing
+                            || now.presence != previous.presence)
+                    {
+                        if self.view.page == Page::Travel {
+                            player.cancel_stick_travel();
+                        }
+                        self.assignments_changed(previous, now);
+                    }
+                    self.observed = Some(now);
+                    self.dirty = true;
+                }
+                if self.dirty {
+                    self.project(player, now);
+                }
+                // A command can move a device between service ticks. The
+                // assignment revision is current immediately, but only a
+                // device poll replaces the cached stick mask.
+                if sampled && self.view.page == Page::Assignments {
+                    self.identify(view.moving_gamepad_sticks);
+                }
+            } else {
+                self.close(player);
+            }
+        }
+        std::mem::take(&mut self.dirty).then(|| self.view.clone())
+    }
+
+    fn assignments_changed(&mut self, previous: Observed, now: Observed) {
+        self.moved = 0;
+        self.view.moved_ports = SharedString::default();
+        self.view.moved_count = 0;
+        if self.dirty && matches!(self.view.status, Status::Moved | Status::Swapped) {
+            // A successful guarded move itself advances the SDL revision.
+            return;
+        }
+        let interrupted = self.selected.is_some()
+            || self.view.page != Page::Assignments
+            || (self.dirty && self.view.status == Status::Changed);
+        self.focus = None;
+        self.selected = None;
+        self.view.page = Page::Assignments;
+        self.view.status = if interrupted {
+            Status::Changed
+        } else {
+            Status::Idle
+        };
+        if let Some(port) = previous.reconnect
+            && now.reconnect.is_none()
+            && now.missing & (1 << port) == 0
+        {
+            self.view.destination = port as i32;
+            self.view.status = Status::Reconnected;
+            self.focus = Some((Action::Edit, port));
+        }
+    }
+
+    fn identify(&mut self, moving: u32) {
+        if moving == 0 || moving == self.moved {
+            return;
+        }
+        self.moved = moving;
+        let ports = (0..PORTS)
+            .filter(|i| moving & (1 << i) != 0)
+            .map(|i| (i + 1).to_string())
+            .collect::<Vec<_>>();
+        self.view.moved_count = ports.len() as i32;
+        self.view.moved_ports = ports.join(", ").into();
+        self.dirty = true;
+    }
+
+    fn project(&mut self, player: &Player, now: Observed) {
+        let ui = &mut self.view;
+        self.serial += 1;
+        ui.key = self.serial.to_string().into();
+        ui.pause_on_disconnect = now.pause;
+        ui.reconnect = now.reconnect.map_or(-1, |i| i as i32);
+        ui.selected = self.selected.map_or(-1, |i| i as i32);
+        ui.port = self.port as i32;
+        ui.binding = self.binding as i32;
+        self.choices.clear();
+        let mut add = |action, index| self.choices.push((action, index));
+        let port = self.port;
+        match ui.page {
+            Page::Home => add(Action::TogglePause, 0),
+            Page::Assignments => {
+                let devices = std::array::from_fn(|index| {
+                    let name = player.gamepad_name(index);
+                    GamepadDevice {
+                        connected: name.is_some(),
+                        name: name.unwrap_or_default().into(),
+                        missing: now.missing & (1 << index) != 0,
+                        empty: now.presence[index] == Presence::Empty,
+                        forced: now.presence[index] == Presence::Connected,
+                    }
+                });
+                ui.connected = devices.iter().any(|device| device.connected);
+                ui.missing = now.missing != 0;
+                ui.can_select = false;
+                for index in 0..PORTS {
+                    add(Action::Edit, index);
+                    if let Some(action) = assignment(&devices, index, self.selected, now.reconnect)
+                    {
+                        ui.can_select |= action == Action::Select;
+                        add(action, index);
+                    }
+                }
+                ui.devices = devices.into();
+            }
+            Page::Controls | Page::Source => {
+                let sources = (0..ACTIONS)
+                    .map(|action| player.pad_source(port, action).map_or(-1, i32::from))
+                    .collect::<Vec<_>>();
+                if ui.page == Page::Controls {
+                    ui.has_stick = player.has_left_stick(port);
+                    ui.centered = player.has_stick_center(port);
+                    ui.measured = player.has_stick_travel(port);
+                    if ui.has_stick {
+                        add(Action::CaptureCenter, port);
+                        if ui.centered {
+                            add(Action::ClearCenter, port);
+                        }
+                        add(Action::BeginTravel, port);
+                        if ui.measured {
+                            add(Action::ClearTravel, port);
+                        }
+                    }
+                    if let Some([dead, full]) = player.stick_range(port) {
+                        ui.dead_zone = i32::from(dead);
+                        ui.full_travel = i32::from(full);
+                        add(Action::DeadZone, port);
+                        add(Action::FullTravel, port);
+                        add(Action::ResetStick, port);
+                    }
+                    for action in 0..ACTIONS {
+                        add(Action::Choose, action);
+                    }
+                    add(Action::AskReset, port);
+                    ui.sources = ModelRc::new(VecModel::from(sources));
+                } else {
+                    let mut used = vec![-1; SOURCES];
+                    for (action, &source) in sources.iter().enumerate() {
+                        if let Some(slot) = used.get_mut(source as usize) {
+                            *slot = action as i32;
+                        }
+                    }
+                    for source in 0..SOURCES {
+                        add(Action::Bind, source);
+                    }
+                    ui.used_by = ModelRc::new(VecModel::from(used));
+                }
+            }
+            Page::Reset => add(Action::ConfirmReset, port),
+            Page::Travel => add(Action::ApplyTravel, port),
+        }
+        ui.focus_row = self
+            .focus
+            .and_then(|target| self.choices.iter().position(|&choice| choice == target))
+            .map_or(-1, |row| row as i32);
+        let commands = self
+            .choices
+            .iter()
+            .map(|&(action, index)| GamepadCommand {
+                action,
+                index: index as i32,
+                key: ui.key.clone(),
+            })
+            .collect::<Vec<_>>();
+        ui.commands = ModelRc::new(VecModel::from(commands));
+    }
+
+    fn accepts(&self, now: Observed, cmd: &GamepadCommand) -> bool {
+        let Ok(index) = usize::try_from(cmd.index) else {
+            return false;
+        };
+        !self.dirty
+            && self.observed == Some(now)
+            && cmd.key == self.view.key
+            && ((cmd.action == Action::Back && cmd.index == 0)
+                || self.choices.contains(&(cmd.action, index)))
+    }
+
+    fn back(&mut self, player: &mut Player) {
+        let port = self.port;
+        match self.view.page {
+            Page::Home | Page::Assignments => {
+                self.close(player);
+                self.view.return_focus = true;
+            }
+            Page::Controls => {
+                self.view.page = Page::Assignments;
+                self.focus = Some((Action::Edit, port));
+            }
+            Page::Travel => {
+                player.cancel_stick_travel();
+                self.view.page = Page::Controls;
+                self.view.status = Status::Canceled;
+                self.focus = Some((Action::BeginTravel, port));
+            }
+            Page::Source => {
+                self.view.page = Page::Controls;
+                self.focus = Some((Action::Choose, self.binding));
+            }
+            Page::Reset => {
+                self.view.page = Page::Controls;
+                self.focus = Some((Action::AskReset, port));
+            }
+        }
+    }
+
+    /// The desktop pumps pending device events immediately before dispatch.
+    /// Every accepted click consumes its key, including a failed profile edit.
+    pub fn request(
+        &mut self,
+        player: &mut Player,
+        observation: &Observation,
+        profile: &Path,
+        cmd: GamepadCommand,
+    ) {
+        let Some(now) = Observed::read(observation) else {
+            self.close(player);
+            return;
+        };
+        if !self.accepts(now, &cmd) {
+            if self.showing() && !self.dirty {
+                self.view.status = Status::Unavailable;
+                self.dirty = true;
+            }
+            return;
+        }
+        let index = cmd.index as usize;
+        let port = self.port;
+        self.dirty = true;
+        self.view.status = Status::Idle;
+        self.focus = Some((cmd.action, index));
+        if now.reconnect.is_some() && matches!(cmd.action, Action::Edit | Action::Select) {
+            player.reconnect_gamepad(None, now.assignments);
+        }
+        match cmd.action {
+            Action::Back => self.back(player),
+            Action::TogglePause => player.set_pause_on_disconnect(!now.pause),
+            Action::Edit => {
+                self.selected = None;
+                self.port = index;
+                self.view.page = Page::Controls;
+                let first = if player.has_left_stick(index) {
+                    Action::CaptureCenter
+                } else {
+                    Action::DeadZone
+                };
+                self.focus = Some((first, index));
+            }
+            Action::Select => {
+                self.selected = Some(index);
+                self.focus = Some((Action::Deselect, index));
+            }
+            Action::Deselect => {
+                self.selected = None;
+                self.focus = Some((Action::Select, index));
+            }
+            Action::Move | Action::Swap | Action::Replace => {
+                let Some(first) = self.selected.take() else {
+                    self.view.status = Status::Unavailable;
+                    return;
+                };
+                self.view.origin = first as i32;
+                self.view.destination = index as i32;
+                self.view.status = if !player.swap_gamepads(
+                    first,
+                    index,
+                    now.assignments,
+                    cmd.action == Action::Replace,
+                ) {
+                    Status::Changed
+                } else if cmd.action == Action::Swap {
+                    Status::Swapped
+                } else {
+                    Status::Moved
+                };
+                self.focus = Some((Action::Edit, index));
+            }
+            Action::Reconnect | Action::CancelReconnect => {
+                self.selected = None;
+                let arm = cmd.action == Action::Reconnect;
+                if !player.reconnect_gamepad(arm.then_some(index), now.assignments) {
+                    self.view.status = Status::Changed;
+                }
+                self.focus = Some((
+                    if arm {
+                        Action::CancelReconnect
+                    } else {
+                        Action::Reconnect
+                    },
+                    index,
+                ));
+            }
+            Action::Choose => {
+                self.binding = index;
+                self.view.page = Page::Source;
+                self.focus = player
+                    .pad_source(port, index)
+                    .map(|s| (Action::Bind, usize::from(s)));
+            }
+            Action::AskReset => {
+                self.view.page = Page::Reset;
+                self.focus = None;
+            }
+            Action::Bind | Action::ConfirmReset => {
+                let binding = (cmd.action == Action::Bind).then_some((self.binding, index as u8));
+                let saved = if binding.is_some() {
+                    Status::Bound
+                } else {
+                    Status::Restored
+                };
+                let result = player.change_pad(profile, port, binding);
+                if matches!(result, EditResult::Saved | EditResult::Unsynced) {
+                    self.view.pad_warning = false;
+                }
+                if result == EditResult::Saved {
+                    self.back(player);
+                }
+                self.view.status = edit_status(result, saved);
+            }
+            Action::DeadZone | Action::FullTravel | Action::ResetStick => {
+                let result = player
+                    .stick_range(port)
+                    .and_then(|current| limits(cmd.action, current))
+                    .map_or(EditResult::Invalid, |[dead, full]| {
+                        player.change_stick(profile, port, dead, full)
+                    });
+                if matches!(result, EditResult::Saved | EditResult::Unsynced) {
+                    self.view.stick_warning = false;
+                }
+                self.view.status = edit_status(result, Status::RangeSaved);
+            }
+            Action::CaptureCenter | Action::ClearCenter => {
+                let reset = cmd.action == Action::ClearCenter;
+                self.view.status = match (player.center_stick(port, now.assignments, reset), reset)
+                {
+                    (true, true) => Status::CenterCleared,
+                    (true, false) => Status::Centered,
+                    (false, true) => Status::Changed,
+                    (false, false) => Status::Release,
+                };
+                self.focus = Some((Action::CaptureCenter, port));
+            }
+            Action::BeginTravel => {
+                if player.begin_stick_travel(port, now.assignments) {
+                    self.view.page = Page::Travel;
+                    self.focus = Some((Action::ApplyTravel, port));
+                } else {
+                    self.view.status = Status::Changed;
+                }
+            }
+            Action::ApplyTravel => match player.apply_stick_travel(port, now.assignments) {
+                Some(0) => {
+                    self.view.page = Page::Controls;
+                    self.view.status = Status::Measured;
+                    self.focus = Some((Action::BeginTravel, port));
+                }
+                Some(mask) => {
+                    self.view.directions = i32::from(mask);
+                    self.view.status = Status::Incomplete;
+                }
+                None => {
+                    self.back(player);
+                    self.view.status = Status::Changed;
+                }
+            },
+            Action::ClearTravel => {
+                self.view.status = if player.clear_stick_travel(port, now.assignments) {
+                    Status::TravelCleared
+                } else {
+                    Status::Changed
+                };
+                self.focus = Some((Action::BeginTravel, port));
+            }
+        }
+    }
+}
+
+impl super::Desktop {
+    pub(super) fn gamepad_command(&mut self, ui: &crate::AppWindow, cmd: GamepadCommand) {
+        if !self.gamepads.showing() || self.closing || self.picking {
+            return;
+        }
+        // Consume hotplug events before validating the displayed key. A
+        // replacement with the same name still has a different revision.
+        self.observe(ui, true);
+        if !self.gamepads.showing() || self.closing {
+            return;
+        }
+        self.gamepads
+            .request(&mut self.player, &self.view, &self.profile, cmd);
+        self.observe(ui, false);
+    }
+}
+
+#[cfg(test)]
+mod tests;
