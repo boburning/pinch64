@@ -240,3 +240,34 @@ fn a_block_merges_a_decision_and_loops_inside_a_function() {
     assert_eq!(stats.compiled_regions, 2, "{stats:?}");
     assert!(stats.side_exits < 10, "{stats:?}");
 }
+
+/// A repeating block's annulled slots adjust its counts on every pass.
+/// Requests of any length match stepping. Events bound the passes here,
+/// below the cap that keeps those adjustments within 16 bits.
+#[test]
+fn a_repeating_block_annuls_its_likely_slot_on_many_passes() {
+    let payload: Vec<u32> = SETUP
+        .iter()
+        .chain(&[
+            0x254a_0010, // loop: addiu t2, t2, 16
+            0x5151_0002, // beql t2, s1, skip: never taken
+            0x2529_0001, // addiu t1, t1, 1, annulled
+            0x314a_3ff0, // skip: andi t2, t2, 0x3ff0
+            0x1000_fffb, // b loop
+            0,
+        ])
+        .copied()
+        .collect();
+    let mut native = boot_payload_at(&payload, LOOP_PC);
+    let mut reference = copy(&native);
+    let mut engine = NativeCpu::default();
+    for count in [40_000, 400_000, 3] {
+        let ran = native.run_native(budget(count), &mut engine);
+        assert_eq!(ran.retired, count);
+        assert_eq!(reference.run(budget(count)), ran);
+        assert_eq!(native.cpu.time, reference.cpu.time);
+        assert_eq!(native.cpu_stall, reference.cpu_stall);
+        assert_eq!(native.state_digest(), reference.state_digest());
+    }
+    assert!(engine.stats().iterations > 50_000, "{:?}", engine.stats());
+}

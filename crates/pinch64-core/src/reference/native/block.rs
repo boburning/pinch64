@@ -156,6 +156,8 @@ struct Block {
     longest: u32,
     duration: u32,
     rejoins: bool,
+    // Annulling guards, each adjusting the counts once per pass.
+    annuls: u16,
     cop1: floating::Operations,
     writes_status: bool,
     words: Box<[u32]>,
@@ -1237,6 +1239,14 @@ fn discover_with(
         previous = after_slot.producer;
         limit = max_steps.min(words.len() + max_alternate_words);
     }
+    // A loop guard that ended the main path but got no alternate, as
+    // when earlier sides filled the steps, ends the block as a branch.
+    if main >= 2
+        && !alternates.iter().any(|span| span.guard + 2 == main)
+        && let Some(last) = ending(steps[main - 2])
+    {
+        steps[main - 2] = last;
+    }
     let rejoined = alternates.iter().any(|span| span.rejoin.is_some());
     if rejoined && (cop1.required() || count_register.is_some()) {
         return Some(Plan::WithoutRejoins);
@@ -1268,6 +1278,10 @@ fn discover_with(
         .map_or(0, |p| p.internal_wait(words[0]));
     Some(Plan::Ready(Box::new(Block {
         rejoins: rejoined,
+        annuls: steps
+            .iter()
+            .filter(|step| matches!(step, Step::Guard { annul: true, .. }))
+            .count() as u16,
         joins: joins.into(),
         main,
         alternates: alternates.into(),
@@ -1385,7 +1399,9 @@ impl Fill<'_> {
             let n = progress.retired;
             let main_route = (n > 0).then(|| at(block.path_end(n) - 1, adjust));
             let rejoined = block.alternates.iter().enumerate().filter_map(|(k, span)| {
-                let rejoin = span.rejoin.filter(|r| r.target == n)?;
+                let rejoin = span
+                    .rejoin
+                    .filter(|r| position(&block.alternates, r.target) == n)?;
                 let end = block
                     .alternates
                     .get(k + 1)
@@ -1814,7 +1830,11 @@ impl Machine {
                 let stride = duration + u64::from(block.backedge_wait);
                 let filling = u64::from(block.fill_clocks);
                 let by_time = 1 + (ticks - duration).saturating_sub(filling) / (stride + filling);
-                let passes = u16::try_from((room / full as u64).min(by_time)).unwrap_or(u16::MAX);
+                // Each annulled slot adjusts the 16-bit signed counts once
+                // per pass.
+                let by_annuls = i16::MAX as u64 / (u64::from(block.annuls) + 1);
+                let passes = u16::try_from((room / full as u64).min(by_time).min(by_annuls))
+                    .unwrap_or(u16::MAX);
                 let pass_ticks = if self.cpu_stall.is_some() {
                     stride
                 } else {
@@ -2011,6 +2031,8 @@ impl Machine {
             self.cpu_stall.as_mut().expect("timed fill").pending += fp.owed;
         }
         if annulled && let Some(stall) = self.cpu_stall.as_mut() {
+            // The discarded slot neither fills nor produces.
+            debug_assert!(fp.owed == 0 && fp.last.is_none());
             stall.pending = 1;
         }
         Some((total, completed_slot))

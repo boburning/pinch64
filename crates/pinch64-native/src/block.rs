@@ -179,7 +179,7 @@ pub struct Alternate {
 /// and is taken only while they stay within the run's slack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rejoin {
-    /// Main-span index of the next step.
+    /// Step index of the next step, in any span.
     pub target: usize,
     /// Retired words and clocks on this route minus those that the
     /// target's exit position counts.
@@ -311,9 +311,17 @@ impl CompiledBlock {
                 // Arrive before an ordinary step of any span: not a slot,
                 // and not the step whose exit tests a guard.
                 let before = |n: usize| target.checked_sub(n).map(|k| steps[k]);
-                let follows_transfer =
-                    matches!(before(1), Some(Step::Guard { .. } | Step::Link { .. }))
-                        || matches!(before(2), Some(Step::Guard { .. }));
+                let follows_transfer = matches!(
+                    before(1),
+                    Some(
+                        Step::Guard { .. }
+                            | Step::Link { .. }
+                            | Step::Branch { .. }
+                            | Step::Likely { .. }
+                            | Step::Call { .. }
+                            | Step::Test { .. }
+                    )
+                ) || matches!(before(2), Some(Step::Guard { .. }));
                 // The alternate's last step continues: no terminal transfer.
                 let last = (alternate.start < end).then(|| steps[end - 1]);
                 if target >= steps.len()
@@ -363,7 +371,10 @@ impl CompiledBlock {
                         return Err("a guard needs a non-branch slot".into());
                     }
                     if allow_prefix && index < main {
-                        guard_boundaries |= (1 << index) | (1 << (index + 2));
+                        guard_boundaries |= 1 << index;
+                        if index + 2 < MAX_MAIN {
+                            guard_boundaries |= 1 << (index + 2);
+                        }
                     }
                     used.expression(condition)?;
                 }
@@ -1320,6 +1331,44 @@ mod tests {
                 );
                 assert_eq!(registers[2], u64::from(!annulled));
             }
+        }
+    }
+
+    #[test]
+    fn a_full_main_span_can_end_in_a_guard_with_a_side() {
+        let add = Step::Write {
+            output: 2,
+            expression: Expression::Binary(Binary::DoublewordAdd, Register(2), Immediate(1)),
+        };
+        let mut steps = vec![add; MAX_MAIN - 2];
+        steps.extend([
+            Step::Guard {
+                condition: Expression::Value(Register(1)),
+                exit_when: true,
+                allow_prefix: true,
+                annul: false,
+            },
+            add,
+        ]);
+        steps.push(add);
+        let alternate = Alternate {
+            guard: MAX_MAIN - 2,
+            start: MAX_MAIN,
+            rejoin: None,
+        };
+        let code = CompiledBlock::compile_region(&steps, &[alternate]).unwrap();
+        assert_eq!(code.guard_boundaries().collect::<Vec<_>>(), [MAX_MAIN - 2]);
+        for taken in [0, 1] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = taken;
+            let done = code.run(
+                &mut registers,
+                [&mut 0, &mut 0],
+                BlockLimit::Passes(1),
+                |_, _, _, _| None,
+            );
+            assert_eq!(registers[2], MAX_MAIN as u64 - 1 + taken);
+            assert_eq!(done.retired, MAX_MAIN + 2 * taken as usize);
         }
     }
 
