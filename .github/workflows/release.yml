@@ -129,9 +129,22 @@ jobs:
           if [[ $EVENT == push ]]; then
             # Wait for the tagged commit's Required run, which may not have
             # started yet right after a merge.
+            started=false
             for attempt in $(seq 40); do
               required "$commit"
-              [[ $state == running || ($state == missing && $attempt -le 5) ]] || break
+              [[ $state == running || $state == missing ]] || break
+              if [[ $state == missing && $attempt -gt 5 && $started == false ]]; then
+                # Parallel CI creates Required only after its dependencies finish.
+                # The selector on main can extend the wait, never pass the gate.
+                suites=$(gh api "repos/$REPOSITORY/commits/$commit/check-runs?check_name=Select%20native%20checks&per_page=100" \
+                  --jq '.check_runs[] | select(.app.slug == "github-actions") | .check_suite.id')
+                while read -r id; do
+                  [[ -n $id ]] || continue
+                  branch=$(gh api "repos/$REPOSITORY/check-suites/$id" --jq .head_branch)
+                  if [[ $branch == main ]]; then started=true; break; fi
+                done <<< "$suites"
+                [[ $started == true ]] || break
+              fi
               [[ $attempt -lt 40 ]] || break
               echo "Required is $state on main for $commit (check $attempt)."
               sleep 60
