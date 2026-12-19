@@ -2,8 +2,8 @@
 
 //! Clocking a local RSP ahead of the CPU.
 //!
-//! When the RSP's due tick is local (no SP DMA, not halted or stepped, its
-//! next issue local to SP, and no XBUS command fetch from DMEM),
+//! When the RSP's due tick is local (no SP DMA, not halted or stepped, and
+//! its next issue local to SP),
 //! reference execution (including native fallback) clocks local ticks with
 //! [`Rsp::run_local_clocks_with_current`], then lets the CPU catch up. Until
 //! the first external RSP operation, those ticks change only SP local memory
@@ -109,12 +109,9 @@ impl Machine {
     pub(super) fn start_rsp_lead(&mut self) -> bool {
         let now = self.cpu.time.ticks();
         let lead = &mut self.rsp_lead;
-        // DPC writes catch up before an XBUS fetch reads DMEM, so refusing
-        // under XBUS is a second guard, not a requirement.
-        if !lead.allowed
-            || now < lead.retry_at
-            || self.dp.as_ref().is_some_and(crate::dp::Dpc::xbus)
-        {
+        // The DPC fetches commands only at a DPC write, and a CPU DPC
+        // write catches up first, so an XBUS fetch reads the lockstep DMEM.
+        if !lead.allowed || now < lead.retry_at {
             return false;
         }
         let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.next_issue_local()) else {
