@@ -1268,8 +1268,10 @@ rendering writes guest memory, so it is part of the run. Then come the
 controller script that the run used in the recording format, from `program`
 and `start boot` (memory choices, save, clock and Pak identities at boot)
 to `end N`, a `trace` line and the N trace rows. The file holds no image,
-save or card bytes. JSON `movie_out` gives `requests`, `written` and the
-file's `sha256`. A halted run writes nothing and fails. Recording excludes
+save or card bytes. JSON `movie_out` gives `requests` (the requests the run
+performed), `written` and the file's `sha256`, or `null`; text prints
+`Movie written N requests SHA-256 …` or `Movie not written`. A halted run
+writes nothing and fails. Recording excludes
 `--poll-input`, `--pak-change`, `--roundtrip-after`, `--sd-card`,
 `--is-viewer` and the `--until-*` objectives.
 
@@ -1282,14 +1284,20 @@ pinch64 cartridge run --movie run.movie --save start.sav --render \
 
 `--movie MOVIE` replaces `--input`, `--verify-trace` and `--fields` (a
 matching `--fields` is accepted). Supply the same image, starting save and
-Paks, memory choices and rendering. The script's identity lines refuse
-others before boot, and so does another `render` value. The run then
+Paks, memory choices (`--expansion-pak`, `--buffered-eeprom`) and rendering.
+A damaged file or another `render` value is refused before boot; the
+script's identity lines refuse other content, media or memory choices
+before the first request. `--engine` is not bound, so one movie can check
+both CPU engines. The run then
 verifies each request as `--verify-trace` does and reports JSON `movie`
-(text lines `Verify`) with the same `result`, `requests`, `matched` and
+(text lines `Verify`, after `Movie core same|differs recorded … running …`)
+with the same `result`, `requests`, `matched` and
 `divergence`. JSON `input` is `{"source": "movie", "movie_sha256": ...}`.
 `movie.core` gives the `recorded` and `running` core identities and whether
-they are the `same`. A movie from another core build is verified, not
-refused: its first divergence shows where that build first behaves
+they are the `same`. The identity covers only the `pinch64-core` sources and
+features: the same core does not mean the same host, renderer or headless
+build, so compare `pinch64_version` and the build too. A movie from another
+core build is verified, not refused: its first divergence shows where that build first behaves
 differently. The state digest also changes when the core's canonical state
 encoding does, so treat a `state`-only divergence from another build with
 care. The video column depends on the renderer and Vulkan device, as for
@@ -1496,10 +1504,10 @@ For example, when the build lacks the requested renderer, the result is
 
 Check `format` before interpreting a report. Startup stages are
 `output_paths` (destination checks, including an existing
-`--sd-card-out` or `--code-record`), `read_image` (also the `--sd-card` image), `read_save`,
+`--sd-card-out`, `--code-record` or `--movie-out`), `read_image` (also the `--sd-card` image), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
-(including image or save rejection), `input` (script loading or validation, or
-a roundtrip boundary outside the request budget)
+(including image or save rejection), `input` (script or movie loading or validation, a movie whose request
+count differs from `--fields`, or a roundtrip boundary outside the request budget)
 and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
 `error`. Details on stderr can include local paths. A halt during the first

@@ -28,6 +28,7 @@ const TAG: &[u8; 20] = b"pinch64/snapshot/v2\0";
 const SCHEMA: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/snapshot_schema.rs"));
 const DIGEST_BYTES: usize = 32;
 const TRAILER_BYTES: usize = 4;
+const HEADER_BYTES: usize = TAG.len() + DIGEST_BYTES + 2 * (1 + DIGEST_BYTES) + 8;
 
 /// The schema digest this build writes into snapshots: SHA-256 of the
 /// core's sources and enabled features. Equal digests mean the same core
@@ -35,7 +36,6 @@ const TRAILER_BYTES: usize = 4;
 pub fn schema() -> [u8; 32] {
     SCHEMA
 }
-const HEADER_BYTES: usize = TAG.len() + DIGEST_BYTES + 2 * (1 + DIGEST_BYTES) + 8;
 
 /// The content a snapshot names but does not carry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

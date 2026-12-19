@@ -120,8 +120,8 @@ struct InputArgs {
     #[arg(long, value_name = "TRACE")]
     verify_trace: Option<PathBuf>,
     /// Replay and verify a --movie-out movie: its request count, controller
-    /// script and trace rows. Supply the same image, save and controller
-    /// accessories and the same rendering. Stop at the first request that
+    /// script and trace rows. Supply the same image, save, controller
+    /// accessories, memory choices and rendering. Stop at the first request that
     /// differs. Succeed only when every request matches. A movie from
     /// another core build is reported, not refused.
     #[arg(long, value_name = "MOVIE", conflicts_with_all = ["input", "poll_input", "verify_trace", "pak_change"])]

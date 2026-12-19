@@ -67,24 +67,26 @@ pub struct Movie {
 }
 
 impl Movie {
-    /// Assemble a movie from a recorded script and its trace rows, checking
-    /// them as [`Movie::parse`] would.
+    /// Assemble a movie from a recorded script and its trace rows. The
+    /// result is checked by [`Movie::parse`], so it always reads back.
     pub fn new(
         core: &[u8; 32],
         render: Render,
-        script_text: String,
-        trace: Vec<String>,
+        script_text: &str,
+        trace: &[String],
     ) -> Result<Self, String> {
-        let core = core.iter().map(|byte| format!("{byte:02x}")).collect();
-        let script = check_script(&script_text, trace.len())?;
-        check_rows(&trace)?;
-        Ok(Self {
-            core,
-            render,
-            script_text,
-            script,
-            trace,
-        })
+        let core: String = core.iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut text = format!("{HEADER}\ncore {core}\nrender {render}\n{script_text}");
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(TRACE);
+        text.push('\n');
+        for row in trace {
+            text.push_str(row);
+            text.push('\n');
+        }
+        Self::parse(&text)
     }
 
     /// Parse a movie, or say which line is wrong.
@@ -96,7 +98,7 @@ impl Movie {
         let core = lines
             .next()
             .and_then(|line| line.strip_prefix("core "))
-            .filter(|hex| is_sha256(hex))
+            .filter(|hex| crate::is_sha256(hex))
             .ok_or("line 2 is not `core` and 64 lowercase hexadecimal digits")?
             .to_owned();
         let render = match lines.next().and_then(|line| line.strip_prefix("render ")) {
@@ -152,28 +154,22 @@ impl Movie {
         self.render
     }
 
-    /// The controller script's text, from `program` to `end`.
-    pub fn script_text(&self) -> &str {
-        &self.script_text
-    }
-
-    pub fn script(&self) -> &Script {
-        &self.script
-    }
-
-    /// The recorded trace row of each request, in order.
-    pub fn trace(&self) -> &[String] {
-        &self.trace
-    }
-
     /// The number of field requests the movie covers.
     pub fn requests(&self) -> u32 {
         u32::try_from(self.trace.len()).expect("checked against the script's end")
     }
+
+    /// The parsed controller script and the recorded trace row of each
+    /// request, in order.
+    pub fn into_parts(self) -> (Script, Vec<String>) {
+        (self.script, self.trace)
+    }
 }
 
 fn check_script(text: &str, rows: usize) -> Result<Script, String> {
-    let script = Script::parse(text).map_err(|error| format!("controller script: {error}"))?;
+    // Script lines count from the first line after `render`, file line 4.
+    let script = Script::parse(text)
+        .map_err(|error| format!("controller script (line 1 is file line 4): {error}"))?;
     if script.program().is_none() {
         return Err("the controller script names no program".to_owned());
     }
@@ -205,10 +201,6 @@ fn check_rows(trace: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn is_sha256(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,7 +221,7 @@ mod tests {
 
     #[test]
     fn a_movie_reads_back_what_it_writes() {
-        let movie = Movie::new(&[0xab; 32], Render::Scale(1), script(2), rows(2)).unwrap();
+        let movie = Movie::new(&[0xab; 32], Render::Scale(1), &script(2), &rows(2)).unwrap();
         let text = movie.to_text();
         assert!(text.starts_with("pinch64-movie 1\ncore abab"), "{text}");
         assert!(text.contains("\nrender 1\nprogram "), "{text}");
@@ -239,22 +231,28 @@ mod tests {
         assert_eq!(read.core(), "ab".repeat(32));
         assert_eq!(read.render(), Render::Scale(1));
         assert_eq!(read.requests(), 2);
-        assert_eq!(read.trace(), rows(2).as_slice());
-        assert_eq!(read.script(), &Script::parse(&script(2)).unwrap());
+        let (parsed, trace) = read.into_parts();
+        assert_eq!(trace, rows(2));
+        assert_eq!(parsed, Script::parse(&script(2)).unwrap());
         assert!(matches!(
-            read.script().start(),
+            parsed.start(),
             Some(Start::Boot {
                 expansion_pak: true,
                 ..
             })
         ));
-        let off = Movie::new(&[0; 32], Render::Off, script(2), rows(2)).unwrap();
+        // CRLF line ends read as the same movie.
+        let crlf = Movie::parse(&text.replace('\n', "\r\n")).unwrap();
+        assert_eq!(crlf.to_text(), text);
+        // A script without a final newline still reads back.
+        let off = Movie::new(&[0; 32], Render::Off, script(2).trim_end(), &rows(2)).unwrap();
         assert!(off.to_text().contains("\nrender off\n"));
+        assert!(off.to_text().contains("\nend 2\ntrace\n"));
     }
 
     #[test]
     fn incomplete_or_inconsistent_movies_are_refused() {
-        let good = Movie::new(&[1; 32], Render::Off, script(2), rows(2))
+        let good = Movie::new(&[1; 32], Render::Off, &script(2), &rows(2))
             .unwrap()
             .to_text();
         let row_1 = &rows(2)[1];
@@ -288,7 +286,7 @@ mod tests {
             ),
             (
                 good.replacen("0 0x1000 0 0", "0 0x1000 0", 1),
-                "controller script",
+                "file line 4): line 3",
             ),
         ] {
             let error = Movie::parse(&bad).unwrap_err();
@@ -298,6 +296,7 @@ mod tests {
             "{HEADER}\ncore {DIGEST}\nrender off\nprogram {DIGEST}\nstart boot\nend 0\ntrace\n"
         );
         assert!(Movie::parse(&empty).unwrap_err().contains("1 to"));
-        assert!(Movie::new(&[0; 32], Render::Off, script(3), rows(2)).is_err());
+        assert!(Movie::new(&[0; 32], Render::Off, &script(3), &rows(2)).is_err());
+        assert!(Movie::new(&[0; 32], Render::Scale(3), &script(2), &rows(2)).is_err());
     }
 }

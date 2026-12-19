@@ -3156,7 +3156,7 @@ fn a_movie_records_a_run_and_verifies_its_replay() {
     let rom = scratch.file("poll.z64", &rom_bytes);
     let input = scratch.file(
         "play.script",
-        b"0 0x1000 0 0\n1 port 3 0x8000 5 -7\n2 0x8000 -2 9\n",
+        b"0 0x1000 0 0\n1 port 3 0x8000 5 -7\n1 port 4 0x0001 0 0\n2 0x8000 -2 9\n3 none\n3 port 2 0x0020 1 1\n",
     );
     let path = |name: &str| scratch.0.join(name).to_str().unwrap().to_owned();
     let movie = path("run.movie");
@@ -3193,19 +3193,22 @@ fn a_movie_records_a_run_and_verifies_its_replay() {
         "{text}"
     );
     assert_eq!(
-        lines[2..10],
+        lines[2..13],
         [
             "render off",
             &format!("program {}", sha256_hex(&rom_bytes)),
             "start boot",
             "0 0x1000 0 0",
             "1 port 3 0x8000 5 -7",
+            "1 port 4 0x0001 0 0",
             "2 0x8000 -2 9",
+            "3 none",
+            "3 port 2 0x0020 1 1",
             "end 4",
             "trace",
         ]
     );
-    assert_eq!(lines[10..], rows);
+    assert_eq!(lines[13..], rows);
 
     // The movie alone drives the same run, also across a restore, and every
     // request matches. The report names the movie and the core builds.
@@ -3264,7 +3267,7 @@ fn a_movie_records_a_run_and_verifies_its_replay() {
     );
 
     // Other launch choices, media, rendering, request counts or a damaged
-    // file are refused before boot.
+    // file are refused before the first request.
     let truncated = scratch.file("short.movie", &text.as_bytes()[..text.len() - 20]);
     let no_rows = edited("rows.movie", &format!("{}\n", rows[3]), "");
     let rendered = edited("render.movie", "render off", "render 1");
