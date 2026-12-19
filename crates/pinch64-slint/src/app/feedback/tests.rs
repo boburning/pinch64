@@ -32,6 +32,22 @@ fn save_details_distinguish_the_clock_from_blocking_progress() {
     };
     {
         let mut app = state.borrow_mut();
+        // A failed read of the dedicated card owner holds the session
+        // open without establishing that any progress bytes changed.
+        app.view.phase = Phase::Playing;
+        app.view.save_blocked = true;
+        app.view.conflicts = 1 << 7;
+        app.project(&ui);
+        assert!(visible("Saving needs attention. Pause for recovery steps."));
+        assert!(!visible(
+            "Progress changed outside Pinch64. Pause for recovery steps."
+        ));
+        app.view.phase = Phase::Paused;
+        app.project(&ui);
+        assert!(ui.get_screen().status.contains("Couldn’t save progress"));
+        assert!(visible("Retry save and end"));
+        app.view.save_blocked = false;
+
         app.view.phase = Phase::Playing;
         app.view.conflicts = 1 << 5;
         app.view.save_digest = [0xad; 32];

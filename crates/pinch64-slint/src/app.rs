@@ -711,9 +711,10 @@ impl Desktop {
     fn project(&mut self, ui: &AppWindow) {
         let view = &self.view;
         let text = ui.global::<crate::PlayerMessages>();
+        let changed = view.save_blocked && feedback::progress_changed(view);
         let status = if !self.message.is_empty() {
             self.message.clone()
-        } else if view.save_blocked && view.blocking_save_conflict() {
+        } else if changed {
             text.get_save_conflict()
         } else if view.save_blocked {
             text.get_write_save()
@@ -734,7 +735,7 @@ impl Desktop {
             },
             failed: view.problem == Problem::Worker,
             save_blocked: view.save_blocked,
-            conflict: view.blocking_save_conflict(),
+            conflict: changed,
             save_alert: matches!(view.phase, Phase::Paused | Phase::Interrupted)
                 && view.save_failures().next().is_some(),
             playing: view.phase == Phase::Playing,
