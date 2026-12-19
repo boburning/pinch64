@@ -52,6 +52,7 @@ pub struct Desktop {
     keys: Keys,
     modifiers: ModifiersState,
     focused: bool,
+    game_focused: bool,
     picking: bool,
     closing: bool,
     ending: bool,
@@ -59,6 +60,13 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    pub fn finish(state: Rc<RefCell<Self>>) -> std::io::Result<()> {
+        let desktop = Rc::into_inner(state)
+            .ok_or_else(|| std::io::Error::other("Player still in use at shutdown."))?
+            .into_inner();
+        desktop.player.finish()
+    }
+
     pub fn connect(ui: &AppWindow, launch: Startup) -> std::io::Result<Rc<RefCell<Self>>> {
         let (mut player, settings) = Player::connect(&launch.profile, wakeup(ui.as_weak()))?;
         let view = player.observe(false);
@@ -70,6 +78,7 @@ impl Desktop {
             keys: Keys::default(),
             modifiers: ModifiersState::empty(),
             focused: false,
+            game_focused: false,
             picking: false,
             closing: false,
             ending: false,
@@ -104,17 +113,31 @@ impl Desktop {
                 }
             }
         });
-        let (state, window) = weak();
-        ui.on_choose(move |row| {
-            if let (Some(state), Some(ui), Ok(index)) =
-                (state.upgrade(), window.upgrade(), usize::try_from(row))
+        let state = Rc::downgrade(&desktop);
+        ui.on_game_focus_changed(move |focused| {
+            // Showing a new screen can transfer focus synchronously. In that
+            // case observe() also reads back the new focus before returning.
+            if let Some(state) = state.upgrade()
+                && let Ok(mut desktop) = state.try_borrow_mut()
             {
+                desktop.game_focused = focused;
+                desktop.publish_keys();
+            }
+        });
+        let (state, window) = weak();
+        ui.on_choose(move |token, row| {
+            if let (Some(state), Some(ui), Ok(request), Ok(index)) = (
+                state.upgrade(),
+                window.upgrade(),
+                token.parse::<u64>(),
+                usize::try_from(row),
+            ) {
                 let mut desktop = state.borrow_mut();
                 if desktop.view.pending == Pending::Choosing
                     && !desktop.closing
                     && !desktop.picking
                     && let Some(name) = desktop.view.archive_labels.get(index).cloned()
-                    && desktop.player.request(Action::Select(index))
+                    && desktop.player.request(Action::Select { request, index })
                 {
                     ui.set_game_name(name.into());
                     desktop.observe(&ui, false);
@@ -153,23 +176,22 @@ impl Desktop {
 
     fn idle(&self) -> bool {
         self.view.phase == Phase::Home
+            && self.view.problem != Problem::Worker
             && self.view.pending == Pending::None
             && !self.picking
             && !self.closing
     }
 
     fn can_resume(&self) -> bool {
-        self.view.phase == Phase::Paused
-            && !self.view.save_blocked
-            && self.view.card_risk == CardRisk::None
+        self.view.phase == Phase::Paused && self.view.card_risk == CardRisk::None
     }
 
     fn context(&self) -> Context {
-        if !self.focused || self.picking || self.closing {
+        if !self.focused || self.picking || self.closing || self.view.problem == Problem::Worker {
             return Context::Blocked;
         }
         match (self.view.phase, self.view.pending) {
-            (Phase::Playing, Pending::None) => Context::Game,
+            (Phase::Playing, Pending::None) if self.game_focused => Context::Game,
             (_, Pending::None | Pending::Choosing | Pending::ConfirmingRecovery) => Context::Menu,
             _ => Context::Blocked,
         }
@@ -201,6 +223,18 @@ impl Desktop {
                 is_synthetic,
                 ..
             } => {
+                // Opening blocks gameplay, but its Cancel shortcut still
+                // belongs to Slint. Never turn a repeated or synthetic
+                // press into a fresh activation.
+                if self.focused
+                    && !self.picking
+                    && !self.closing
+                    && self.view.pending == Pending::Opening
+                    && !*is_synthetic
+                    && event.logical_key == slint::winit_030::winit::keyboard::NamedKey::Escape
+                {
+                    return EventResult::Propagate;
+                }
                 if let PhysicalKey::Code(key) = event.physical_key {
                     let used = match event.state {
                         ElementState::Pressed => self.keys.press(
@@ -312,6 +346,10 @@ impl Desktop {
         self.message = SharedString::default();
         let accepted = match intent {
             Intent::OpenGame => return,
+            Intent::Quit if self.idle() || self.view.problem == Problem::Worker => {
+                self.closing = true;
+                true
+            }
             Intent::CancelOpen => self.player.cancel_open(),
             Intent::Pause => self.player.request(Action::Pause),
             Intent::Resume if self.can_resume() => self.player.request(Action::Resume),
@@ -372,15 +410,24 @@ impl Desktop {
 
     fn observe(&mut self, ui: &AppWindow, devices: bool) {
         let mut next = self.player.observe(devices);
-        if next.quit_requested {
+        if next.problem == Problem::Worker {
+            if self.view.problem != Problem::Worker {
+                // A failed worker can no longer flush the game. Show the
+                // uncertain outcome even when an End or Close was in flight.
+                self.closing = false;
+                self.ending = false;
+                self.message = SharedString::default();
+            }
+        } else if next.quit_requested {
             self.closing = true;
         }
         if !Arc::ptr_eq(&next.archive_labels, &self.view.archive_labels) {
             let rows = next
                 .archive_labels
                 .iter()
-                .map(|s| SharedString::from(s.as_str()))
+                .map(|s| slint::StandardListViewItem::from(s.as_str()))
                 .collect::<Vec<_>>();
+            ui.set_archive_key(next.revision.request.to_string().into());
             ui.set_members(ModelRc::new(VecModel::from(rows)));
         }
         let previous = self.view.revision;
@@ -407,16 +454,23 @@ impl Desktop {
             ui.window().set_fullscreen(false);
         }
         let menu = std::mem::take(&mut next.menu_commands);
+        let enter_game = next.phase == Phase::Playing
+            && next.pending == Pending::None
+            && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         self.view = next;
-        if self.keys.context(self.context()) {
-            self.publish_keys();
-        }
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home { 250 } else { 8 });
         if self.timer.running() && self.timer.interval() != interval {
             self.timer.set_interval(interval);
         }
         self.project(ui);
+        if enter_game && !self.closing {
+            ui.invoke_focus_game();
+        }
+        self.game_focused = ui.get_game_focused();
+        if self.keys.context(self.context()) {
+            self.publish_keys();
+        }
         if self.closing {
             self.close(ui);
             return;
@@ -441,6 +495,8 @@ impl Desktop {
             self.message.clone()
         } else {
             match view.problem {
+                _ if view.save_blocked && view.conflicts != 0 => "Progress changed outside Pinch64. Your game is still open.",
+                _ if view.save_blocked => "Couldn’t save progress. Check the profile folder and try again.",
                 Problem::None if view.save_programming => "The game is still writing progress.",
                 Problem::None if view.card_risk != CardRisk::None => "Check the Controller Pak before resuming.",
                 Problem::None => "",
@@ -451,12 +507,15 @@ impl Desktop {
                     "The game renderer could not start. Check Vulkan support and your graphics driver.",
                 Problem::GameInUse => "This game is open in another window.",
                 Problem::WriteSave => "Couldn’t save progress. Check the profile folder and try again.",
-                Problem::Worker => "The session stopped unexpectedly. Restart Pinch64.",
+                Problem::Worker => "The session stopped unexpectedly. Progress may be incomplete. Close Pinch64 and check your saves before starting again.",
                 _ => "Couldn’t continue the game. Check the game and its progress files.",
             }.into()
         };
         let screen = Screen {
             home: view.phase == Phase::Home,
+            failed: view.problem == Problem::Worker,
+            save_blocked: view.save_blocked,
+            conflict: view.conflicts != 0,
             playing: view.phase == Phase::Playing,
             paused: view.phase == Phase::Paused,
             interrupted: view.phase == Phase::Interrupted,

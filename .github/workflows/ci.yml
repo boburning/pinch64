@@ -154,14 +154,12 @@ jobs:
       - name: Lint the workspace
         if: steps.scope.outputs.native != 'false'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Lint the renderer integrations and Qt player Rust adapter
+      - name: Lint the renderer integrations and standalone player service
         if: steps.scope.outputs.native != 'false'
-        # The Rust adapter does not need a Qt SDK. The native player workflow is
-        # qualified separately with CMake and Qt.
         run: >-
           cargo clippy --locked -p pinch64-host -p pinch64-desktop -p pinch64-headless
-          -p pinch64-libretro -p pinch64-qt
-          --features pinch64-host/rdp,pinch64-desktop/rdp,pinch64-headless/rdp,pinch64-libretro/rdp,pinch64-qt/player
+          -p pinch64-libretro -p pinch64-player
+          --features pinch64-host/rdp,pinch64-desktop/rdp,pinch64-headless/rdp,pinch64-libretro/rdp
           --all-targets -- -D warnings
       - name: Lint headless with only the host renderer feature
         if: steps.scope.outputs.native != 'false'
@@ -280,9 +278,9 @@ jobs:
           PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 PINCH64_RDP_DEFER=0 "${host[@]}" --test cartridge -- rendered:: --nocapture 2>&1 | tee "$log"
           grep -q "RDRAM mirrored" "$log"
           if grep -q "RDRAM imported" "$log"; then exit 1; fi
-      - name: Run the Qt player Rust adapter tests without the Qt SDK
+      - name: Run the standalone player service tests without Slint
         if: steps.scope.outputs.native != 'false'
-        run: cargo test --locked -p pinch64-qt --features player --lib
+        run: cargo test --locked -p pinch64-player --lib
       - name: Run desktop cartridges with paraLLEl-RDP
         if: steps.scope.outputs.native != 'false'
         run: cargo test --locked -p pinch64-desktop --features rdp,native-cpu --test cartridge --test control -- --nocapture

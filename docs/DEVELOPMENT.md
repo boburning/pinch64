@@ -177,7 +177,7 @@ cargo test --locked -p pinch64-libretro --features rdp --test cartridge -- --noc
 compiler and loads Vulkan at run time. It is outside the workspace's default
 members and only `pinch64-host`'s optional `rdp` feature depends on it (the
 desktop's, headless executable's and libretro core's `rdp` features forward
-to it, as does the Qt Rust adapter's `player` feature). Plain
+to it, and `pinch64-player` always enables the host feature). Plain
 `cargo build`/`cargo test` need no renderer submodule or Vulkan. The full
 workspace, `-p pinch64-rdp` and builds enabling `pinch64-host/rdp` include
 the renderer. The host feature's cartridge sessions render authored guest
@@ -843,8 +843,9 @@ does not change independent review or feature acceptance.
 Dedicated runs cover opt-in native CPU
 execution and Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. The libretro CPU check exercises native progress,
-reset and restore without a renderer. CI also lints and tests the opt-in Qt
-Rust adapter without the Qt SDK. The [native Qt workflow](../frontend/qt/README.md#build-and-stage)
+reset and restore without a renderer. CI lints the standalone player service and
+runs `cargo test --locked -p pinch64-player --lib` independently of Slint.
+The [native Qt workflow](../frontend/qt/README.md#build-and-stage)
 uses CMake and the Qt SDK. The separate, optional
 [Qt player workflow](../.github/workflows/qt-player.yml) builds the player with
 CMake and runs its offscreen workflow test when the player or the crates it links
@@ -870,11 +871,13 @@ runs when a PR changes that workflow or on manual dispatch. Use
 MSVC check. Verify the run's SHA, toolchain, selected tests and outcome.
 It exercises generated code in the core, headless cartridge sessions and
 offscreen SDL control with virtual pads. It also checks overlapping SDL
-saves and runs the full Qt Rust player library without a Qt SDK. That
+saves and runs the standalone service tests without Slint. That
 covers profile conflicts, recovery of numbered and game-specific cards, and
-SDL virtual-pad stick center, disconnect pause and seat reconnect. The renderer
-submodule builds without a Qt SDK. It does not exercise rendered native CPU
-sessions, Qt UI, physical devices or release packaging.
+SDL virtual-pad stick center, disconnect pause and seat reconnect. The separate
+`cargo test --locked -p pinch64-slint --features player --bin pinch64` step
+compiles the generated UI and requires a passing semantic control test. This
+uses Slint's testing backend with fixed text metrics and no pixels. Rendered
+native CPU sessions, physical devices and release packaging need separate evidence.
 
 On PRs that change `renovate.json` or `ci.yml` (or where the PR diff cannot be
 determined), the pinned Renovate validator runs with npm install scripts disabled.

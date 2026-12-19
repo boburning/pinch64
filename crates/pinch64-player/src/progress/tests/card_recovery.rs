@@ -661,3 +661,54 @@ fn release_labels_require_the_exact_dedicated_card_name() {
     assert_eq!(label("Free64Doom.mpk"), None);
     assert_eq!(label("controller-1.mpk"), None);
 }
+
+#[test]
+fn confirmation_for_an_earlier_recovery_cannot_replace_a_different_card() {
+    use crate::{Action, Pending, Player, Recovery};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let root = scratch("stale-recovery");
+    let profile = &root.0;
+    let first = SavePaths::pak(profile, 1);
+    let second = SavePaths::pak(profile, 2);
+    let before = vec![0x56; CONTROLLER_PAK_BYTES];
+    let after = vec![0x79; CONTROLLER_PAK_BYTES];
+    let mut sources = Vec::new();
+    for paths in [&first, &second] {
+        sources.push(retain(paths, &after));
+        fs::write(&paths.data, &before).unwrap();
+    }
+    let (wake, events) = mpsc::channel();
+    let (mut player, _) = Player::connect(profile, move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    let complete = |player: &mut Player| {
+        events.recv_timeout(Duration::from_secs(5)).unwrap();
+        player.observe(false)
+    };
+    let prepare = |player: &mut Player, i: usize| {
+        assert!(player.request(Action::RecoverCard {
+            profile: profile.to_owned(),
+            source: sources[i].clone(),
+        }));
+        let prompt = complete(player);
+        assert_eq!(prompt.pending, Pending::ConfirmingRecovery);
+        prompt.revision.request
+    };
+    let old = prepare(&mut player, 0);
+    assert!(player.cancel_open());
+    assert_eq!(complete(&mut player).pending, Pending::None);
+    let current = prepare(&mut player, 1);
+    assert_ne!(old, current);
+    assert!(!player.request(Action::ConfirmRecovery { request: old }));
+    assert_eq!(player.observe(false).pending, Pending::ConfirmingRecovery);
+    for paths in [&first, &second] {
+        assert_eq!(fs::read(&paths.data).unwrap(), before);
+    }
+    assert!(player.request(Action::ConfirmRecovery { request: current }));
+    assert_eq!(complete(&mut player).recovery, Recovery::Imported);
+    assert_eq!(fs::read(&first.data).unwrap(), before);
+    assert_eq!(fs::read(&second.data).unwrap(), after);
+}

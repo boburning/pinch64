@@ -400,13 +400,21 @@ fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
 
 pub enum Action {
     Open(OpenGame),
-    Select(usize),
+    Select {
+        request: u64,
+        index: usize,
+    },
     RecoverCard {
         profile: PathBuf,
         source: PathBuf,
     },
-    ConfirmRecovery,
-    CancelChoice,
+    /// Only the operation whose media comparison the user reviewed.
+    ConfirmRecovery {
+        request: u64,
+    },
+    CancelChoice {
+        request: u64,
+    },
     Pause,
     Resume,
     ResumeForPaks,
@@ -814,6 +822,29 @@ struct Exchange {
     cancel_open: AtomicBool,
 }
 
+impl Output {
+    fn worker_failure() -> Self {
+        Self {
+            problem: Problem::Worker,
+            frame_changed: true,
+            ..Self::default()
+        }
+    }
+}
+
+impl Exchange {
+    fn observation(&self) -> std::sync::MutexGuard<'_, Output> {
+        self.output.lock().unwrap_or_else(|poisoned| {
+            // Never expose a partially published result to an observer. The
+            // failed worker is terminal, so no guest work may use this value.
+            let mut output = poisoned.into_inner();
+            *output = Output::worker_failure();
+            self.output.clear_poison();
+            output
+        })
+    }
+}
+
 /// Only the latest mapped state can reach a worker request. Keep the
 /// publication time with that state under the existing input mutex.
 #[derive(Clone, Copy, Default)]
@@ -914,7 +945,7 @@ pub struct Player {
     pause_on_disconnect: bool,
     exchange: Arc<Exchange>,
     requests: Option<Sender<Action>>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<std::io::Result<()>>>,
     sdl: Option<DesktopIo>,
     controller_pause_available: bool,
     moving_gamepad_sticks: u32,
@@ -942,12 +973,18 @@ impl Player {
     }
 
     fn new(wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
+        Self::spawn(move |exchange, requests| run(exchange, requests, &wake))
+    }
+
+    fn spawn(
+        task: impl FnOnce(&Exchange, &Receiver<Action>) -> std::io::Result<()> + Send + 'static,
+    ) -> std::io::Result<Self> {
         let exchange = Arc::new(Exchange::default());
         let (send, requests) = mpsc::channel();
         let worker_exchange = Arc::clone(&exchange);
         let worker = thread::Builder::new()
             .name("pinch64-session".into())
-            .spawn(move || run(&worker_exchange, &requests, &wake))?;
+            .spawn(move || task(&worker_exchange, &requests))?;
         Ok(Self {
             exchange,
             pad_bindings: PadBindings::default(),
@@ -1007,7 +1044,7 @@ impl Player {
     }
 
     pub(crate) fn apply_setup(&mut self, setup: Setup) -> bool {
-        let output = self.exchange.output.lock().unwrap();
+        let output = self.exchange.observation();
         if output.phase != Phase::Home || output.pending != Pending::None {
             return false;
         }
@@ -1035,7 +1072,7 @@ impl Player {
             return EditResult::Failed;
         };
         {
-            let output = self.exchange.output.lock().unwrap();
+            let output = self.exchange.observation();
             if output.phase != Phase::Home || output.pending != Pending::None {
                 return EditResult::Invalid;
             }
@@ -1059,8 +1096,8 @@ impl Player {
         self.exchange.input.lock().unwrap().sticks = settings;
     }
 
-    pub(crate) fn can_edit_pad(&self) -> bool {
-        let output = self.exchange.output.lock().unwrap();
+    pub(crate) fn can_edit_bindings(&self) -> bool {
+        let output = self.exchange.observation();
         output.phase == Phase::Paused && output.pending == Pending::None
     }
 
@@ -1098,7 +1135,7 @@ impl Player {
     }
 
     pub fn cancel_open(&mut self) -> bool {
-        let output = self.exchange.output.lock().unwrap();
+        let output = self.exchange.observation();
         match output.pending {
             Pending::Opening => {
                 self.exchange.cancel_open.store(true, Ordering::Relaxed);
@@ -1106,7 +1143,9 @@ impl Player {
             }
             Pending::Choosing | Pending::ConfirmingRecovery => {
                 drop(output);
-                self.request(Action::CancelChoice)
+                self.request(Action::CancelChoice {
+                    request: self.request,
+                })
             }
             _ => false,
         }
@@ -1117,21 +1156,21 @@ impl Player {
     }
 
     pub fn set_pause_on_disconnect(&mut self, enabled: bool) {
-        let output = self.exchange.output.lock().unwrap();
+        let output = self.exchange.observation();
         if output.phase == Phase::Home && output.pending == Pending::None {
             self.pause_on_disconnect = enabled;
         }
     }
 
     pub fn set_expansion_pak(&mut self, requested: Option<bool>) {
-        let output = self.exchange.output.lock().unwrap();
+        let output = self.exchange.observation();
         if output.phase == Phase::Home && output.pending == Pending::None {
             self.expansion = requested;
         }
     }
 
     pub fn set_presence(&mut self, port: usize, mode: Presence) {
-        let output = self.exchange.output.lock().unwrap();
+        let output = self.exchange.observation();
         if output.phase == Phase::Home
             && output.pending == Pending::None
             && let Some(slot) = self.presence.get_mut(port)
@@ -1149,7 +1188,7 @@ impl Player {
     ) -> crate::EditResult {
         use crate::EditResult;
         let (digest, current) = {
-            let output = self.exchange.output.lock().unwrap();
+            let output = self.exchange.observation();
             if output.phase != Phase::Paused
                 || output.pending != Pending::None
                 || port >= gamepad::PORTS
@@ -1184,12 +1223,12 @@ impl Player {
         }
         // The worker is paused. Preserve active topology and temporary state.
         EditResult::publish(next.save(profile, digest, current), || {
-            self.exchange.output.lock().unwrap().game_ports = Some(next);
+            self.exchange.observation().game_ports = Some(next);
         })
     }
 
     pub fn set_pak(&mut self, port: usize, requested: PakPreference) {
-        let output = self.exchange.output.lock().unwrap();
+        let output = self.exchange.observation();
         if output.phase == Phase::Home
             && output.pending == Pending::None
             && let Some(slot) = self.requested_paks.get_mut(port)
@@ -1217,7 +1256,7 @@ impl Player {
         revision: u32,
         replace: bool,
     ) -> bool {
-        let output = self.exchange.output.lock().unwrap();
+        let output = self.exchange.observation();
         if output.phase != Phase::Paused || output.pending != Pending::None {
             return false;
         }
@@ -1285,7 +1324,7 @@ impl Player {
         let Some(port) = port else {
             return true;
         };
-        let output = self.exchange.output.lock().unwrap();
+        let output = self.exchange.observation();
         if output.phase != Phase::Paused || output.pending != Pending::None || !self.window_focused
         {
             return false;
@@ -1304,24 +1343,41 @@ impl Player {
     }
 
     pub fn request(&mut self, action: Action) -> bool {
-        let mut output = self.exchange.output.lock().unwrap();
+        let mut output = self.exchange.observation();
+        if output.problem == Problem::Worker
+            || self.worker.as_ref().is_none_or(JoinHandle::is_finished)
+        {
+            return false;
+        }
+        // A delayed click must not target a newer choice, even if the new
+        // archive has the same number of rows or the same card is selected.
+        match &action {
+            Action::Select { request, .. }
+            | Action::ConfirmRecovery { request }
+            | Action::CancelChoice { request }
+                if *request != self.request =>
+            {
+                return false;
+            }
+            _ => {}
+        }
         let pending = match (&action, output.phase, output.pending) {
             (Action::Open(_), Phase::Home, Pending::None) => {
                 self.exchange.cancel_open.store(false, Ordering::Relaxed);
                 Pending::Opening
             }
-            (Action::Select(index), Phase::Home, Pending::Choosing)
+            (Action::Select { index, .. }, Phase::Home, Pending::Choosing)
                 if *index < output.archive_labels.len() =>
             {
                 self.exchange.cancel_open.store(false, Ordering::Relaxed);
                 Pending::Opening
             }
             (Action::RecoverCard { .. }, Phase::Home, Pending::None)
-            | (Action::ConfirmRecovery, Phase::Home, Pending::ConfirmingRecovery) => {
+            | (Action::ConfirmRecovery { .. }, Phase::Home, Pending::ConfirmingRecovery) => {
                 Pending::Recovering
             }
             (
-                Action::CancelChoice,
+                Action::CancelChoice { .. },
                 Phase::Home,
                 Pending::Choosing | Pending::ConfirmingRecovery,
             ) => {
@@ -1398,17 +1454,17 @@ impl Player {
         }
         let prepare_input = matches!(
             &action,
-            Action::Open(_) | Action::Select(_) | Action::RecoverCard { .. }
+            Action::Open(_) | Action::Select { .. } | Action::RecoverCard { .. }
         );
         let importing = output.recovery == Recovery::Selecting;
         let entering_game = !importing
             && matches!(
                 &action,
-                Action::Resume | Action::ResumeForPaks | Action::Select(_)
+                Action::Resume | Action::ResumeForPaks | Action::Select { .. }
             );
         let starts_session = matches!(action, Action::Open(_));
         if self.requests.as_ref().unwrap().send(action).is_err() {
-            output.problem = Problem::Worker;
+            *output = Output::worker_failure();
             return false;
         }
         self.request += 1;
@@ -1486,7 +1542,11 @@ impl Player {
             ControllerState::default()
         };
         {
-            let mut input = self.exchange.input.lock().unwrap();
+            let mut input = self
+                .exchange
+                .input
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !active {
                 input.clear_changes();
                 release_controls(&mut input.gamepads);
@@ -1529,12 +1589,11 @@ impl Player {
     /// device tick. Worker wakeups can pull without waiting for that tick.
     pub fn observe(&mut self, service_io: bool) -> Observation {
         let (mut view, rumble_motors) = {
-            let mut output = self.exchange.output.lock().unwrap();
-            if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
-                *output = Output {
-                    problem: Problem::Worker,
-                    ..Output::default()
-                };
+            let mut output = self.exchange.observation();
+            if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
+                && output.problem != Problem::Worker
+            {
+                *output = Output::worker_failure();
             }
             let presence = if output.phase == Phase::Home {
                 self.presence
@@ -1733,13 +1792,34 @@ impl Player {
     }
 }
 
-impl Drop for Player {
-    fn drop(&mut self) {
+impl Player {
+    /// Stop accepting work, wait for persistence and join without requiring
+    /// another event-loop turn. Propagate failure to the process exit status.
+    pub fn finish(mut self) -> std::io::Result<()> {
+        self.stop()
+    }
+
+    fn stop(&mut self) -> std::io::Result<()> {
+        let Some(worker) = self.worker.take() else {
+            return Ok(());
+        };
         self.set_keys(0, false, false);
         self.exchange.cancel_open.store(true, Ordering::Relaxed);
         drop(self.requests.take());
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        // The worker owns every writer. Even a failed join is terminal and
+        // must not be reported as an ordinary return to Home.
+        let result = worker.join();
+        self.sdl = None;
+        result.map_err(|_| {
+            std::io::Error::other("Session worker failed. Progress may be incomplete.")
+        })?
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        if let Err(error) = self.stop() {
+            report_error!("player shutdown: {error}");
         }
     }
 }
@@ -2533,7 +2613,7 @@ fn recovery_result(digest: [u8; 32], result: Result<(), crate::progress::Recover
     }
 }
 
-fn run(exchange: &Exchange, requests: &Receiver<Action>, wake: &Wake) {
+fn run(exchange: &Exchange, requests: &Receiver<Action>, wake: &Wake) -> std::io::Result<()> {
     let mut active: Option<Active> = None;
     let mut pak_wait = 0;
     let mut choice: Option<(OpenGame, ArchiveChoices)> = None;
@@ -2596,13 +2676,13 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, wake: &Wake) {
                 );
                 *exchange.output.lock().unwrap() = output;
             }
-            Action::ConfirmRecovery => {
+            Action::ConfirmRecovery { .. } => {
                 let selected = recovery_choice.take().expect("a replacement is pending");
                 let digest = selected.digest;
                 let result = selected.commit(&exchange.cancel_open);
                 *exchange.output.lock().unwrap() = recovery_result(digest, result);
             }
-            action @ (Action::Open(_) | Action::Select(_) | Action::CancelChoice) => {
+            action @ (Action::Open(_) | Action::Select { .. } | Action::CancelChoice { .. }) => {
                 let mut member = None;
                 let prepared = match action {
                     Action::Open(request) => {
@@ -2625,7 +2705,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, wake: &Wake) {
                             Err(err) => Err(content_problem(err)),
                         }
                     }
-                    Action::Select(row) => {
+                    Action::Select { index: row, .. } => {
                         member = Some(row);
                         let (request, archive) =
                             choice.take().expect("an archive choice is pending");
@@ -2634,7 +2714,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, wake: &Wake) {
                             .map(|image| (request, image))
                             .map_err(content_problem)
                     }
-                    Action::CancelChoice => {
+                    Action::CancelChoice { .. } => {
                         choice = None;
                         recovery_choice = None;
                         Err(Problem::None)
@@ -2919,8 +2999,11 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, wake: &Wake) {
     if let Some(mut active) = active
         && !active.sync_closing()
     {
-        report_error!("game progress was not written before shutdown");
+        return Err(std::io::Error::other(
+            "Game progress was not written before shutdown.",
+        ));
     }
+    Ok(())
 }
 
 fn content_problem(error: content::Error) -> Problem {

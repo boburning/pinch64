@@ -227,3 +227,39 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
     ));
     assert_eq!(fs::read(&ports).unwrap(), damaged);
 }
+
+#[test]
+fn keyboard_changes_belong_to_an_idle_paused_session() {
+    use crate::EditResult;
+
+    let scratch = Scratch::new("keyboard");
+    let mut player = Player::new(|| {}).unwrap();
+    let map = scratch.0.join("keyboard.bin");
+    let original = *player.keys();
+    let edit = Some((8, b'9'));
+    assert_ne!(original[8], b'9');
+    assert_eq!(player.change_key(&scratch.0, edit), EditResult::Invalid);
+    assert_eq!(*player.keys(), original);
+    assert!(!map.exists());
+    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    assert_eq!(player.change_key(&scratch.0, edit), EditResult::Saved);
+    let before = fs::read(&map).unwrap();
+    let remapped = *player.keys();
+    assert_eq!(remapped[8], b'9');
+    for (phase, pending) in [
+        (Phase::Paused, Pending::Resuming),
+        (Phase::Playing, Pending::None),
+        (Phase::Home, Pending::None),
+    ] {
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = phase;
+            output.pending = pending;
+        }
+        for request in [None, Some((4, b'8'))] {
+            assert_eq!(player.change_key(&scratch.0, request), EditResult::Invalid);
+            assert_eq!(*player.keys(), remapped);
+            assert_eq!(fs::read(&map).unwrap(), before);
+        }
+    }
+}

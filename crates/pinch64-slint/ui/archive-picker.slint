@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Button, StandardListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+// The action bar stays outside the scrolling area, even for large ZIPs.
+export component ArchivePicker inherits Rectangle {
+    in property <[StandardListViewItem]> members;
+    in property <string> request-key;
+    callback choose(string, int);
+    callback cancel();
+
+    background: Theme.surface;
+    border-color: Theme.divider;
+    border-width: 1px;
+    border-radius: 12px;
+    forward-focus: list;
+    init => { list.focus(); }
+
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return && list.has-focus && !event.repeat && list.current-item >= 0) {
+                root.choose(root.request-key, list.current-item);
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+            Text {
+                text: @tr("Choose a game from the ZIP");
+                color: Theme.text;
+                font-size: 21px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            list := StandardListView {
+                accessible-label: @tr("Games in this ZIP");
+                model: root.members;
+                vertical-stretch: 1;
+                min-height: 60px;
+                min-width: 0px;
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Button {
+                    text: @tr("Cancel");
+                    clicked => { root.cancel(); }
+                }
+                Button {
+                    text: @tr("Open selected game");
+                    enabled: list.current-item >= 0;
+                    primary: true;
+                    clicked => { root.choose(root.request-key, list.current-item); }
+                }
+            }
+        }
+    }
+}
