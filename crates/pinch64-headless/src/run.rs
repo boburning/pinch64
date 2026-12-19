@@ -522,14 +522,20 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
         (None, None) => unreachable!("clap requires --fields without --movie"),
     };
-    // Keep the core identity for the report; the run takes the rest.
-    let (movie_core, movie) = match movie {
+    // Keep the core identity for the report and the resolved cartridge for
+    // the check after boot; the run takes the rest.
+    let (movie_core, movie_cartridge, movie) = match movie {
         Some((movie, sha256)) => {
             let core = movie.core().to_owned();
+            let cartridge = movie.cartridge();
             let (script, paks, trace) = movie.into_parts();
-            (Some(core), Some((script, paks, trace, sha256)))
+            (
+                Some(core),
+                Some(cartridge),
+                Some((script, paks, trace, sha256)),
+            )
         }
-        None => (None, None),
+        None => (None, None, None),
     };
     #[cfg(feature = "native-cpu")]
     if options
@@ -619,8 +625,24 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             ));
         }
     }
+    let image = pinch64_core::CartridgeImage::from_bytes(bytes)
+        .map_err(pinch64_host::CartridgeLoadError::Image)
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
+        .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    // Compare before boot, which refuses a save that does not fit the board
+    // this build resolves, so that the reason names the movie.
+    let cartridge = pinch64_host::movie::Cartridge::of(&image);
+    if let Some(recorded) = movie_cartridge
+        && recorded != cartridge
+    {
+        options.format.startup_failure(StartupStage::Input);
+        return Err(format!(
+            "--movie {}: the movie was recorded where the core resolved this image as `{recorded}`, but this build resolves `{cartridge}`; it would run another machine, so record the run again with this build",
+            options.movie.expect("read").display()
+        ));
+    }
     let mut session =
-        CartridgeSession::boot_with_accessory(bytes, save, options.hardware, accessories[0].take())
+        CartridgeSession::boot_image(image, save, options.hardware, accessories[0].take())
             .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
             .map_err(|error| format!("{}: {error}", options.image.display()))?;
     // Workspace builds unify `native-rsp` into the host through the player
@@ -1159,6 +1181,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             recorder,
             complete.map(|paks| (paks, movie_rows)),
             options.render.then_some(options.render_scale),
+            cartridge,
             &mut problems,
         )
         .unwrap_or(MovieOut {
@@ -1874,6 +1897,7 @@ fn write_movie(
     recorder: Recorder,
     complete: Result<(Vec<pinch64_host::movie::PakEvent>, Vec<String>), String>,
     render: Option<u32>,
+    cartridge: pinch64_host::movie::Cartridge,
     problems: &mut Vec<String>,
 ) -> Option<MovieOut> {
     use pinch64_host::movie::{Movie, Render};
@@ -1889,6 +1913,7 @@ fn write_movie(
     let movie = Movie::new(
         &pinch64_core::snapshot_schema(),
         render.map_or(Render::Off, Render::Scale),
+        cartridge,
         &script,
         &paks,
         &rows,

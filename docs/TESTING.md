@@ -1261,10 +1261,14 @@ off when measuring throughput.
 
 To share or keep a run as one file, add `--movie-out MOVIE` (a new file).
 After a run that performs every requested field without a halt, it writes
-a `pinch64-movie 1` text file. Line 2 is `core` and the SHA-256 that
+a `pinch64-movie 2` text file. Line 2 is `core` and the SHA-256 that
 identifies the core build's sources and features (the snapshot schema).
 Line 3 is `render off`, or the `--render-scale` used with `--render`;
-rendering writes guest memory, so it is part of the run. Then come the
+rendering writes guest memory, so it is part of the run. Line 4,
+`cartridge save KIND television ntsc|pal clock no|yes`, is what the core
+resolved from the image's header and its tables: the save board (`none`,
+`eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
+the boot television and the Joybus clock. Then come the
 controller script that the run used in the recording format, from `program`
 and `start boot` (memory choices, save, clock and Pak identities at boot)
 to `end N`, one `pak REQUEST PORT none|rumble|controller SHA256` line per
@@ -1295,9 +1299,16 @@ ports 1–4, come in request then port order, at most one per port and request.
 A replayed change that takes effect at another request than its line names
 fails the run with a problem on stderr; JSON shows it as a `pak_changes`
 entry whose `request` differs from `planned`, even when every trace row matches.
-A damaged file or another `render` value is refused before boot; the
-script's identity lines refuse other content, media or memory choices
-before the first request. `--engine` is not bound, so one movie can check
+A damaged file, a version 1 file (which has no `cartridge` line) or another
+`render` value is refused before boot. So is a `cartridge` line that differs
+from what this build resolves for the image: a core update that resolves
+the image's save board (which can come from the header-hint table),
+television or clock differently would run another machine. The message
+names both lines, even when the save supplied would no longer fit the
+board, and no save, Pak or SD card output is written. Record the run again
+with the new build. The script's identity lines refuse other content, media
+or memory choices before the first request. `--engine` is not bound, so one
+movie can check
 both CPU engines. The run then
 verifies each request as `--verify-trace` does and reports JSON `movie`
 (text lines `Verify`, after `Movie core same|differs recorded … running …`)

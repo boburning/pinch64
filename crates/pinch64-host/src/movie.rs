@@ -4,9 +4,10 @@
 //! what the run produced, so that the run can be shared and verified.
 //!
 //! ```text
-//! pinch64-movie 1
+//! pinch64-movie 2
 //! core SHA256
 //! render off|1|2
+//! cartridge save KIND television ntsc|pal clock no|yes
 //! program SHA256
 //! start boot ...
 //! ...controller changes...
@@ -23,6 +24,12 @@
 //!   trace come from that build.
 //! - `render` says whether the run rendered RDP work (`off`) or at which
 //!   launch scale. Rendering writes guest memory, so it changes the run.
+//! - `cartridge` is what the recording core resolved from the image's
+//!   header and its tables: the save board (`none`, `eeprom-BYTES`,
+//!   `sram-BYTES` or `flashram-MODEL-BYTES`), the boot television and
+//!   whether a Joybus clock is fitted. A later build whose tables resolve
+//!   the image differently would run another machine, so a replay
+//!   compares this line before the first request.
 //! - The lines from `program` to `end` are a [controller script](crate::script)
 //!   in the recording format. It must name the program, declare a cartridge
 //!   `start boot` and end at the run's request count `N`, which is at
@@ -40,9 +47,12 @@
 //! them, and the start line refuses others.
 
 use crate::script::{Script, Start};
+use pinch64_core::{BootTelevision, CartridgeImage, FlashModel, SaveDevice};
 
-/// The first line of a version 1 movie.
-pub const HEADER: &str = "pinch64-movie 1";
+/// The first line of a version 2 movie.
+pub const HEADER: &str = "pinch64-movie 2";
+/// Version 1 had no `cartridge` line.
+const VERSION_1: &str = "pinch64-movie 1";
 /// The line between the controller script and the trace rows.
 const TRACE: &str = "trace";
 
@@ -60,6 +70,99 @@ impl std::fmt::Display for Render {
             Self::Off => write!(f, "off"),
             Self::Scale(scale) => write!(f, "{scale}"),
         }
+    }
+}
+
+/// What the core resolved from a cartridge image before boot. The save
+/// board comes from a homebrew declaration or the core's header-hint table,
+/// so a table update can change it for the same image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cartridge {
+    /// The save board's device and capacity in bytes, if the image has one.
+    pub save: Option<(SaveDevice, usize)>,
+    /// Whether the boot code reports a PAL television.
+    pub pal: bool,
+    /// Whether a Joybus real-time clock is fitted.
+    pub clock: bool,
+}
+
+impl Cartridge {
+    /// What the running core resolves for `image`.
+    pub fn of(image: &CartridgeImage) -> Self {
+        Self {
+            save: image.save_board().map(|board| (board.device, board.bytes)),
+            // Name every television so that a new one needs its own spelling.
+            pal: match image.boot_television() {
+                BootTelevision::PalDestination => true,
+                BootTelevision::NtscDefault | BootTelevision::NtscRegionFree => false,
+            },
+            clock: image.has_joybus_clock(),
+        }
+    }
+
+    /// Parse a `cartridge` line, which must be in the form [`Display`]
+    /// writes, so that one value has one spelling.
+    ///
+    /// [`Display`]: std::fmt::Display
+    fn parse(line: &str) -> Option<Self> {
+        let words: Vec<&str> = line.split(' ').collect();
+        let [
+            "cartridge",
+            "save",
+            save,
+            "television",
+            television,
+            "clock",
+            clock,
+        ] = words[..]
+        else {
+            return None;
+        };
+        let bytes = |text: &str| text.parse::<usize>().ok().filter(|&bytes| bytes > 0);
+        let save = match save.split('-').collect::<Vec<_>>()[..] {
+            ["none"] => None,
+            ["eeprom", count] => Some((SaveDevice::Eeprom, bytes(count)?)),
+            ["sram", count] => Some((SaveDevice::Sram, bytes(count)?)),
+            ["flashram", "matsushita", count] => {
+                Some((SaveDevice::FlashRam(FlashModel::Matsushita), bytes(count)?))
+            }
+            ["flashram", "mx29l1100", count] => {
+                Some((SaveDevice::FlashRam(FlashModel::Mx29l1100), bytes(count)?))
+            }
+            _ => return None,
+        };
+        let pal = match television {
+            "ntsc" => false,
+            "pal" => true,
+            _ => return None,
+        };
+        let clock = match clock {
+            "no" => false,
+            "yes" => true,
+            _ => return None,
+        };
+        let cartridge = Self { save, pal, clock };
+        (cartridge.to_string() == line).then_some(cartridge)
+    }
+}
+
+impl std::fmt::Display for Cartridge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cartridge save ")?;
+        match self.save {
+            None => write!(f, "none"),
+            Some((SaveDevice::Eeprom, bytes)) => write!(f, "eeprom-{bytes}"),
+            Some((SaveDevice::Sram, bytes)) => write!(f, "sram-{bytes}"),
+            Some((SaveDevice::FlashRam(FlashModel::Matsushita), bytes)) => {
+                write!(f, "flashram-matsushita-{bytes}")
+            }
+            Some((SaveDevice::FlashRam(FlashModel::Mx29l1100), bytes)) => {
+                write!(f, "flashram-mx29l1100-{bytes}")
+            }
+        }?;
+        let television = if self.pal { "pal" } else { "ntsc" };
+        let clock = if self.clock { "yes" } else { "no" };
+        write!(f, " television {television} clock {clock}")
     }
 }
 
@@ -123,6 +226,7 @@ impl PakEvent {
 pub struct Movie {
     core: String,
     render: Render,
+    cartridge: Cartridge,
     script_text: String,
     script: Script,
     paks: Vec<PakEvent>,
@@ -135,12 +239,14 @@ impl Movie {
     pub fn new(
         core: &[u8; 32],
         render: Render,
+        cartridge: Cartridge,
         script_text: &str,
         paks: &[PakEvent],
         trace: &[String],
     ) -> Result<Self, String> {
         let core: String = core.iter().map(|byte| format!("{byte:02x}")).collect();
-        let mut text = format!("{HEADER}\ncore {core}\nrender {render}\n{script_text}");
+        let mut text =
+            format!("{HEADER}\ncore {core}\nrender {render}\n{cartridge}\n{script_text}");
         if !text.ends_with('\n') {
             text.push('\n');
         }
@@ -159,7 +265,13 @@ impl Movie {
     /// Parse a movie, or say which line is wrong.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut lines = text.lines();
-        if lines.next() != Some(HEADER) {
+        let first = lines.next();
+        if first == Some(VERSION_1) {
+            return Err(format!(
+                "this is a version 1 movie, which does not record the cartridge's save board, television or clock; record the run again to make a `{HEADER}` file"
+            ));
+        }
+        if first != Some(HEADER) {
             return Err(format!("the first line is not `{HEADER}`"));
         }
         let core = lines
@@ -174,6 +286,9 @@ impl Movie {
             Some("2") => Render::Scale(2),
             _ => return Err("line 3 is not `render off`, `render 1` or `render 2`".to_owned()),
         };
+        let cartridge = lines.next().and_then(Cartridge::parse).ok_or(
+            "line 4 is not `cartridge save none|eeprom-BYTES|sram-BYTES|flashram-MODEL-BYTES television ntsc|pal clock no|yes`",
+        )?;
         let mut script_text = String::new();
         let mut paks = Vec::new();
         let mut found_trace = false;
@@ -187,7 +302,7 @@ impl Movie {
                 let event = PakEvent::parse(line).ok_or_else(|| {
                     format!(
                         "line {}: expected `pak REQUEST PORT none|rumble|controller SHA256`",
-                        index + 4
+                        index + 5
                     )
                 })?;
                 paks.push(event);
@@ -206,6 +321,7 @@ impl Movie {
         Ok(Self {
             core,
             render,
+            cartridge,
             script_text,
             script,
             paks,
@@ -216,8 +332,8 @@ impl Movie {
     /// The movie as text, which [`Movie::parse`] reads back unchanged.
     pub fn to_text(&self) -> String {
         let mut text = format!(
-            "{HEADER}\ncore {}\nrender {}\n{}",
-            self.core, self.render, self.script_text
+            "{HEADER}\ncore {}\nrender {}\n{}\n{}",
+            self.core, self.render, self.cartridge, self.script_text
         );
         for event in &self.paks {
             text.push_str(&format!("{event}\n"));
@@ -240,6 +356,11 @@ impl Movie {
         self.render
     }
 
+    /// What the recording core resolved from the cartridge image.
+    pub fn cartridge(&self) -> Cartridge {
+        self.cartridge
+    }
+
     /// The number of field requests the movie covers.
     pub fn requests(&self) -> u32 {
         u32::try_from(self.trace.len()).expect("checked against the script's end")
@@ -258,9 +379,9 @@ impl Movie {
 }
 
 fn check_script(text: &str, rows: usize) -> Result<Script, String> {
-    // Script lines count from the first line after `render`, file line 4.
+    // Script lines count from the first line after `cartridge`, file line 5.
     let script = Script::parse(text)
-        .map_err(|error| format!("controller script (line 1 is file line 4): {error}"))?;
+        .map_err(|error| format!("controller script (line 1 is file line 5): {error}"))?;
     if script.program().is_none() {
         return Err("the controller script names no program".to_owned());
     }
@@ -316,6 +437,11 @@ mod tests {
     use super::*;
 
     const DIGEST: &str = "87dbc3d1060a5c16d8dfaf64ff2043d93ecdc05b828d05b96052b4cf96daad99";
+    const CART: Cartridge = Cartridge {
+        save: Some((SaveDevice::Eeprom, 512)),
+        pal: false,
+        clock: false,
+    };
 
     fn script(end: u32) -> String {
         format!(
@@ -331,15 +457,29 @@ mod tests {
 
     #[test]
     fn a_movie_reads_back_what_it_writes() {
-        let movie = Movie::new(&[0xab; 32], Render::Scale(1), &script(2), &[], &rows(2)).unwrap();
+        let movie = Movie::new(
+            &[0xab; 32],
+            Render::Scale(1),
+            CART,
+            &script(2),
+            &[],
+            &rows(2),
+        )
+        .unwrap();
         let text = movie.to_text();
-        assert!(text.starts_with("pinch64-movie 1\ncore abab"), "{text}");
-        assert!(text.contains("\nrender 1\nprogram "), "{text}");
+        assert!(text.starts_with("pinch64-movie 2\ncore abab"), "{text}");
+        assert!(
+            text.contains(
+                "\nrender 1\ncartridge save eeprom-512 television ntsc clock no\nprogram "
+            ),
+            "{text}"
+        );
         assert!(text.contains("\nend 2\ntrace\n0 "), "{text}");
         let read = Movie::parse(&text).unwrap();
         assert_eq!(read.to_text(), text);
         assert_eq!(read.core(), "ab".repeat(32));
         assert_eq!(read.render(), Render::Scale(1));
+        assert_eq!(read.cartridge(), CART);
         assert_eq!(read.requests(), 2);
         let (parsed, paks, trace) = read.into_parts();
         assert!(paks.is_empty());
@@ -356,21 +496,33 @@ mod tests {
         let crlf = Movie::parse(&text.replace('\n', "\r\n")).unwrap();
         assert_eq!(crlf.to_text(), text);
         // A script without a final newline still reads back.
-        let off = Movie::new(&[0; 32], Render::Off, script(2).trim_end(), &[], &rows(2)).unwrap();
+        let off = Movie::new(
+            &[0; 32],
+            Render::Off,
+            CART,
+            script(2).trim_end(),
+            &[],
+            &rows(2),
+        )
+        .unwrap();
         assert!(off.to_text().contains("\nrender off\n"));
         assert!(off.to_text().contains("\nend 2\ntrace\n"));
     }
 
     #[test]
     fn incomplete_or_inconsistent_movies_are_refused() {
-        let good = Movie::new(&[1; 32], Render::Off, &script(2), &[], &rows(2))
+        let good = Movie::new(&[1; 32], Render::Off, CART, &script(2), &[], &rows(2))
             .unwrap()
             .to_text();
         let row_1 = &rows(2)[1];
         for (bad, reason) in [
             (
-                good.replacen("pinch64-movie 1", "pinch64-movie 2", 1),
+                good.replacen("pinch64-movie 2", "pinch64-movie 3", 1),
                 "first line",
+            ),
+            (
+                good.replacen("pinch64-movie 2", "pinch64-movie 1", 1),
+                "version 1 movie",
             ),
             (good.replacen("core 0101", "core 0x01", 1), "line 2"),
             (good.replacen("core ", "kore ", 1), "line 2"),
@@ -397,18 +549,18 @@ mod tests {
             ),
             (
                 good.replacen("0 0x1000 0 0", "0 0x1000 0", 1),
-                "file line 4): line 3",
+                "file line 5): line 3",
             ),
         ] {
             let error = Movie::parse(&bad).unwrap_err();
             assert!(error.contains(reason), "{error} for:\n{bad}");
         }
         let empty = format!(
-            "{HEADER}\ncore {DIGEST}\nrender off\nprogram {DIGEST}\nstart boot\nend 0\ntrace\n"
+            "{HEADER}\ncore {DIGEST}\nrender off\n{CART}\nprogram {DIGEST}\nstart boot\nend 0\ntrace\n"
         );
         assert!(Movie::parse(&empty).unwrap_err().contains("1 to"));
-        assert!(Movie::new(&[0; 32], Render::Off, &script(3), &[], &rows(2)).is_err());
-        assert!(Movie::new(&[0; 32], Render::Scale(3), &script(2), &[], &rows(2)).is_err());
+        assert!(Movie::new(&[0; 32], Render::Off, CART, &script(3), &[], &rows(2)).is_err());
+        assert!(Movie::new(&[0; 32], Render::Scale(3), CART, &script(2), &[], &rows(2)).is_err());
     }
 
     #[test]
@@ -430,7 +582,7 @@ mod tests {
                 slot: PakSlot::Rumble,
             },
         ];
-        let movie = Movie::new(&[2; 32], Render::Off, &script(2), &paks, &rows(2)).unwrap();
+        let movie = Movie::new(&[2; 32], Render::Off, CART, &script(2), &paks, &rows(2)).unwrap();
         let text = movie.to_text();
         assert!(
             text.contains(&format!(
@@ -448,23 +600,85 @@ mod tests {
             ),
             (text.replace("pak 1 4 rumble", "pak 0 1 rumble"), "order"),
             (text.replace("pak 1 4 rumble", "pak 1 1 rumble"), "order"),
-            (text.replace("pak 1 4 rumble", "pak 1 5 rumble"), "line 11"),
+            (text.replace("pak 1 4 rumble", "pak 1 5 rumble"), "line 12"),
             (
                 text.replace("pak 1 4 rumble", "pak 1 4 rumble x"),
-                "line 11",
+                "line 12",
             ),
             (
                 text.replace("pak 1 4 rumble", "pak 1 4 controller"),
-                "line 11",
+                "line 12",
             ),
-            (text.replace("pak 1 4 rumble", "pak -1 4 rumble"), "line 11"),
+            (text.replace("pak 1 4 rumble", "pak -1 4 rumble"), "line 12"),
             (
                 text.replace("pak 1 4 rumble\n", "pak 1 4 rumble\n0 0x0000 0 0\n"),
-                "line 12",
+                "line 13",
             ),
         ] {
             let error = Movie::parse(&bad).unwrap_err();
             assert!(error.contains(reason), "{error} for:\n{bad}");
+        }
+    }
+
+    #[test]
+    fn the_cartridge_line_has_one_spelling_per_board() {
+        use pinch64_core::FlashModel;
+        for (cartridge, line) in [
+            (
+                Cartridge {
+                    save: None,
+                    pal: true,
+                    clock: false,
+                },
+                "cartridge save none television pal clock no",
+            ),
+            (
+                Cartridge {
+                    save: Some((SaveDevice::Sram, 98304)),
+                    pal: false,
+                    clock: true,
+                },
+                "cartridge save sram-98304 television ntsc clock yes",
+            ),
+            (
+                Cartridge {
+                    save: Some((SaveDevice::FlashRam(FlashModel::Matsushita), 131072)),
+                    pal: false,
+                    clock: false,
+                },
+                "cartridge save flashram-matsushita-131072 television ntsc clock no",
+            ),
+            (
+                Cartridge {
+                    save: Some((SaveDevice::FlashRam(FlashModel::Mx29l1100), 131072)),
+                    pal: true,
+                    clock: false,
+                },
+                "cartridge save flashram-mx29l1100-131072 television pal clock no",
+            ),
+        ] {
+            assert_eq!(cartridge.to_string(), line);
+            assert_eq!(Cartridge::parse(line), Some(cartridge));
+        }
+        let good = Movie::new(&[1; 32], Render::Off, CART, &script(2), &[], &rows(2))
+            .unwrap()
+            .to_text();
+        for bad in [
+            "cartridge save eeprom-0512 television ntsc clock no",
+            "cartridge save eeprom-0 television ntsc clock no",
+            "cartridge save eeprom television ntsc clock no",
+            "cartridge save flashram-131072 television ntsc clock no",
+            "cartridge save none television mpal clock no",
+            "cartridge save none television ntsc clock maybe",
+            "cartridge save none television ntsc",
+            "cartridge save none  television ntsc clock no",
+        ] {
+            let text = good.replacen(&CART.to_string(), bad, 1);
+            let error = Movie::parse(&text).unwrap_err();
+            assert!(
+                error.starts_with("line 4 is not `cartridge"),
+                "{error} for {bad}"
+            );
         }
     }
 }
