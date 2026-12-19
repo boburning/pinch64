@@ -17,6 +17,7 @@ pub(super) enum Launch {
     Buffered,
     Import,
     Restore,
+    Cards,
 }
 
 // Hold paths only until the one picker transaction ends. Import never asks
@@ -24,7 +25,8 @@ pub(super) enum Launch {
 enum Selection {
     Game(PathBuf),
     Import { game: PathBuf, source: PathBuf },
-    Card(PathBuf),
+    Restore(PathBuf),
+    Cards(PathBuf),
 }
 
 async fn choose(
@@ -45,6 +47,16 @@ async fn choose(
         Launch::Play => text.get_open_title(),
         Launch::Paused => text.get_paused_title(),
         Launch::Buffered => text.get_buffered_title(),
+        Launch::Cards => {
+            let file = dialog(
+                text.get_cards_title(),
+                text.get_cards_filter(),
+                &["mpk", "raw", "srm"],
+            )
+            .pick_file()
+            .await?;
+            return Some(Selection::Cards(file.path().to_owned()));
+        }
         Launch::Restore => {
             let card = dialog(
                 text.get_restore_title(),
@@ -53,7 +65,7 @@ async fn choose(
             )
             .pick_file()
             .await?;
-            return Some(Selection::Card(card.path().to_owned()));
+            return Some(Selection::Restore(card.path().to_owned()));
         }
         Launch::Import => {
             let save = dialog(
@@ -160,12 +172,17 @@ impl Desktop {
         self.menu.invalidate();
         if !self.closing && (mode == Launch::Play || self.setup.finish_launch(&self.view, &file)) {
             match file {
-                Ok(Some(file)) if self.idle() => {
-                    match file {
-                        Selection::Game(path) => self.open(ui, path, mode),
-                        Selection::Import { game, source } => self.recover(ui, source, Some(game)),
-                        Selection::Card(source) => self.recover(ui, source, None),
-                    }
+                Ok(Some(Selection::Cards(source))) => self.import_cards(source),
+                Ok(Some(Selection::Game(path))) if self.idle() => {
+                    self.open(ui, path, mode);
+                    return;
+                }
+                Ok(Some(Selection::Import { game, source })) if self.idle() => {
+                    self.recover(ui, source, Some(game));
+                    return;
+                }
+                Ok(Some(Selection::Restore(source))) if self.idle() => {
+                    self.recover(ui, source, None);
                     return;
                 }
                 Err(()) if mode == Launch::Play => {

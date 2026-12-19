@@ -177,6 +177,36 @@ fn a_project64_card_imports_to_a_free_slot() {
 /// Mupen64Plus formats all four cards in its `.mpk`; RetroArch's combined
 /// `.srm` keeps four cards at `0x800`. Only cards with saves are copied.
 #[test]
+fn a_foreign_set_in_a_history_folder_cannot_claim_the_missing_card() {
+    let game = Game::new("migrate-reserved-card", 0x10);
+    let slot = SavePaths::pak(&game.profile, 0);
+    let history = slot.data.with_added_extension("previous");
+    fs::create_dir_all(&history).unwrap();
+    let original = [0x37; 32768];
+    let retained = history.join(pinch64_host::previous_save_name(&original));
+    fs::write(&retained, original).unwrap();
+
+    // A foreign set still has a source path for collision checks. It is
+    // not a retained generation of this slot even when stored beside one.
+    let source = history.join("foreign.mpk");
+    let mut set = vec![0; 4 * 32768];
+    set[32768..65536].fill(0x5a);
+    fs::write(&source, &set).unwrap();
+    let (copied, result) = import_foreign_cards(&game.profile, &source);
+    assert_eq!(result, Ok(()));
+    assert_eq!(copied, [None, Some(2), None, None]);
+    assert!(!slot.data.exists());
+    assert_eq!(
+        fs::read(SavePaths::pak(&game.profile, 1).data).unwrap(),
+        &set[32768..65536]
+    );
+    assert_eq!(fs::read(&retained).unwrap(), original);
+    assert_eq!(fs::read(source).unwrap(), set);
+    assert_eq!(import_card(&game.profile, &retained), Ok(1));
+    assert_eq!(fs::read(slot.data).unwrap(), original);
+}
+
+#[test]
 fn cards_with_saves_import_from_a_four_card_file() {
     let game = Game::new("migrate-mpk", 0x10);
     let empty = pinch64_host::new_controller_pak(1);

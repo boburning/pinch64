@@ -22,6 +22,7 @@ use crate::input::{Context, Keys};
 use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
+mod cards;
 mod copies;
 mod diagnostics;
 mod gamepad;
@@ -204,6 +205,7 @@ impl Desktop {
                         | crate::SetupAction::OpenBuffered
                         | crate::SetupAction::ImportSave
                         | crate::SetupAction::RestoreCard
+                        | crate::SetupAction::ImportCards
                 ) {
                     Self::pick(&state, &ui, Some((action, key)));
                 } else {
@@ -634,9 +636,10 @@ impl Desktop {
         // Keep the editor around until the matching write completes.
         // Don't dismiss a failure or unconfirmed replacement on a queued close.
         if self.closing
-            && next
-                .edit_result
-                .is_some_and(|result| result != pinch64_player::EditResult::Saved)
+            && (next.card_install.is_some_and(cards::failed)
+                || next
+                    .edit_result
+                    .is_some_and(|result| result != pinch64_player::EditResult::Saved))
         {
             self.closing = false;
         }

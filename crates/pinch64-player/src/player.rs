@@ -67,6 +67,7 @@ pub enum Pending {
     Choosing,
     ChangingPak,
     SavingSettings,
+    InstallingCards,
     CopyingSaves,
     Recovering,
     Restarting,
@@ -279,6 +280,8 @@ pub struct Observation {
     /// Delivered once, on the observation which publishes the new setting
     /// or reports a failed write. Until then SavingSettings reserves the player.
     pub edit_result: Option<EditResult>,
+    /// Delivered once, including any slots filled before a partial failure.
+    pub card_install: Option<crate::CardInstall>,
     pub problem: Problem,
     pub archive_labels: Arc<[String]>,
     pub menu_commands: Vec<MenuCommand>,
@@ -430,6 +433,13 @@ fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
 pub enum Action {
     Open(OpenGame),
     SaveSettings(SettingsWrite),
+    CreateCard {
+        profile: PathBuf,
+    },
+    ImportCards {
+        profile: PathBuf,
+        source: PathBuf,
+    },
     Select {
         request: u64,
         index: usize,
@@ -680,6 +690,7 @@ impl CardRisk {
 #[derive(Default)]
 struct Output {
     settings: Option<(EditResult, Change)>,
+    card_install: Option<crate::CardInstall>,
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
     worker_run: WorkerRun,
@@ -1512,6 +1523,12 @@ impl Player {
                 self.exchange.cancel_open.store(true, Ordering::Relaxed);
                 Pending::Opening
             }
+            (Action::CreateCard { .. }, Phase::Home | Phase::Paused, Pending::None)
+                if !output.save_blocked =>
+            {
+                Pending::InstallingCards
+            }
+            (Action::ImportCards { .. }, Phase::Home, Pending::None) => Pending::InstallingCards,
             (Action::SaveSettings(_), Phase::Paused | Phase::Home, Pending::None) => {
                 Pending::SavingSettings
             }
@@ -1728,6 +1745,13 @@ impl Player {
             {
                 *output = Output::worker_failure();
             }
+            // Keep the player reserved until the UI has the complete receipt.
+            // A later port can fail after earlier cards have been installed.
+            let card_install = output.card_install.take();
+            if card_install.is_some() {
+                debug_assert_eq!(output.pending, Pending::InstallingCards);
+                output.pending = Pending::None;
+            }
             // A completed write remains reserved until this event-thread
             // handoff. Never resume against the old bindings after replacement.
             let edit_result = output.settings.take().map(|(result, change)| {
@@ -1800,6 +1824,7 @@ impl Player {
                     phase: output.phase,
                     pending: output.pending,
                     edit_result,
+                    card_install,
                     problem: output.problem,
                     archive_labels: Arc::clone(&output.archive_labels),
                     menu_commands: Vec::new(),
@@ -2848,6 +2873,14 @@ fn run(
         let _completed = Completed(wake);
         pak_wait = 0;
         match action {
+            Action::CreateCard { profile } => {
+                let result = crate::create_card(&profile);
+                exchange.observation().card_install = Some(crate::CardInstall::Created(result));
+            }
+            Action::ImportCards { profile, source } => {
+                let result = crate::import_cards(&profile, &source);
+                exchange.observation().card_install = Some(result);
+            }
             Action::SaveSettings(write) => {
                 let completion = write.save();
                 exchange.observation().settings = Some(completion);

@@ -318,8 +318,12 @@ fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u
     // An explicit recovery should work with the game's existing card
     // assignment even when a lower slot happens to be free. Only use
     // this hint for ordering. Check ownership again under the slot lock.
+    // A foreign set can sit beside retained data. Its path still matters
+    // for collision checks, but only a matching generation can reclaim a slot.
+    let retained =
+        source.filter(|path| *path == path.with_file_name(pinch64_host::previous_save_name(bytes)));
     let own_history = |paths: &SavePaths| {
-        source.and_then(Path::parent).is_some_and(|folder| {
+        retained.and_then(Path::parent).is_some_and(|folder| {
             let history = paths.data.with_added_extension("previous");
             // Require positive identity. A conservative collision check
             // can fold distinct Windows directory names together.
@@ -336,7 +340,7 @@ fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u
         .into_iter()
         .chain(other_slots)
         .map(|card| (card, &cards[card], None));
-    let game = source.and_then(|path| game_card::retained(profile, path));
+    let game = retained.and_then(|path| game_card::retained(profile, path));
     let dedicated = game
         .as_ref()
         .filter(|(paths, _)| own_history(paths))

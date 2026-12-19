@@ -51,23 +51,27 @@ fn new_serial() -> Result<u64, ImportError> {
     }
 }
 
-pub fn create_card(profile: &Path) -> Result<u8, ImportError> {
+fn create_card(profile: &Path) -> Result<u8, ImportError> {
     progress::create_card(profile, new_serial()?)
 }
 
-pub enum CardImport {
-    Single(Result<u8, ImportError>),
+/// One worker completion. The slot after the four numbered cards
+/// represents an import back into a missing game card's own history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CardInstall {
+    Created(Result<u8, ImportError>),
+    Imported(Result<u8, ImportError>),
     /// Preserve the copied port assignments even if a later port failed.
     Several(CopiedCards, Result<(), ImportError>),
 }
 
-pub fn import_cards(profile: &Path, source: &Path) -> CardImport {
+fn import_cards(profile: &Path, source: &Path) -> CardInstall {
     if std::fs::symlink_metadata(source)
         .is_ok_and(|m| m.len() == pinch64_core::CONTROLLER_PAK_BYTES as u64)
     {
-        CardImport::Single(progress::import_card(profile, source))
+        CardInstall::Imported(progress::import_card(profile, source))
     } else {
         let (cards, result) = progress::import_foreign_cards(profile, source);
-        CardImport::Several(cards, result)
+        CardInstall::Several(cards, result)
     }
 }
