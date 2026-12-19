@@ -33,7 +33,7 @@ pub(crate) mod menu;
 mod progress;
 mod recovery;
 mod setup;
-use launch::Launch;
+use launch::{GameOpen, Launch};
 use progress::Progress;
 
 /// The callback runs on the session worker. Only one wakeup may be waiting
@@ -74,6 +74,7 @@ pub struct Desktop {
     modifiers: ModifiersState,
     focused: bool,
     game_focused: bool,
+    awaiting_window: bool,
     picking: bool,
     closing: bool,
     ending: bool,
@@ -139,6 +140,7 @@ impl Desktop {
             modifiers: ModifiersState::empty(),
             focused: false,
             game_focused: false,
+            awaiting_window: launch.game.is_some(),
             picking: false,
             closing: false,
             ending: false,
@@ -302,7 +304,7 @@ impl Desktop {
             let (state, window) = weak();
             Timer::single_shot(Duration::ZERO, move || {
                 if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
-                    state.borrow_mut().open(&ui, game, Launch::Play);
+                    state.borrow_mut().open(&ui, game, GameOpen::CommandLine);
                 }
             });
         }
@@ -348,6 +350,10 @@ impl Desktop {
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
         match event {
+            WindowEvent::RedrawRequested if self.awaiting_window => {
+                self.awaiting_window = false;
+                self.player.window_ready();
+            }
             WindowEvent::Focused(active) => {
                 self.menu.invalidate();
                 self.focused = *active;
@@ -409,7 +415,7 @@ impl Desktop {
                 }
             }
             WindowEvent::DroppedFile(path) if self.idle() => {
-                self.open(ui, path.to_owned(), Launch::Play);
+                self.open(ui, path.to_owned(), GameOpen::Drop);
                 return EventResult::PreventDefault;
             }
             _ => {}

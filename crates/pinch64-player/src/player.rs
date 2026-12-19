@@ -473,9 +473,15 @@ pub enum Action {
     LoadState,
 }
 
+enum Start {
+    Play,
+    Paused,
+    AwaitWindow(Receiver<()>),
+}
+
 pub struct OpenGame {
     card_serial: u64,
-    start_paused: bool,
+    start: Start,
     eeprom_mode: EepromMode,
     recovery: Option<PathBuf>,
     game: PathBuf,
@@ -1067,6 +1073,7 @@ pub struct Player {
     pause_on_disconnect: bool,
     exchange: Arc<Exchange>,
     requests: Option<Sender<Action>>,
+    startup: Option<Sender<()>>,
     worker: Option<JoinHandle<std::io::Result<()>>>,
     sdl: Option<DesktopIo>,
     controller_pause_available: bool,
@@ -1116,6 +1123,7 @@ impl Player {
             saved_setup: None,
             pause_on_disconnect: false,
             requests: Some(send),
+            startup: None,
             worker: Some(worker),
             sdl: None,
             controller_pause_available: false,
@@ -1241,7 +1249,42 @@ impl Player {
         start_paused: bool,
         buffered: bool,
     ) -> bool {
-        if buffered && (recovery.is_some() || !start_paused) {
+        let start = if start_paused {
+            Start::Paused
+        } else {
+            Start::Play
+        };
+        self.launch(game, profile, recovery, start, buffered)
+    }
+
+    /// Prepare a positional launch while the desktop is still coming up.
+    /// Only this request needs a signal before playing. Normal opens and
+    /// paused starts do not depend on the existence of a window.
+    pub fn open_during_startup(&mut self, game: PathBuf, profile: PathBuf) -> bool {
+        let (ready, wait) = mpsc::channel();
+        if !self.launch(game, profile, None, Start::AwaitWindow(wait), false) {
+            return false;
+        }
+        self.startup = Some(ready);
+        true
+    }
+
+    /// Let the startup game run when the window requests its first redraw.
+    /// Dropping the sender works before or after preparation. Repeated
+    /// calls do nothing.
+    pub fn window_ready(&mut self) {
+        self.startup = None;
+    }
+
+    fn launch(
+        &mut self,
+        game: PathBuf,
+        profile: PathBuf,
+        recovery: Option<PathBuf>,
+        start: Start,
+        buffered: bool,
+    ) -> bool {
+        if buffered && (recovery.is_some() || !matches!(start, Start::Paused)) {
             return false;
         }
         let Ok(card_serial) = crate::new_serial() else {
@@ -1249,7 +1292,7 @@ impl Player {
         };
         self.request(Action::Open(OpenGame {
             card_serial,
-            start_paused,
+            start,
             eeprom_mode: if buffered {
                 EepromMode::Buffered
             } else {
@@ -1271,6 +1314,7 @@ impl Player {
         match output.pending {
             Pending::Opening => {
                 self.exchange.cancel_open.store(true, Ordering::Relaxed);
+                self.startup = None;
                 true
             }
             Pending::Choosing | Pending::ConfirmingRecovery => {
@@ -1999,6 +2043,7 @@ impl Player {
         };
         self.set_keys(0, false, false);
         self.exchange.cancel_open.store(true, Ordering::Relaxed);
+        self.startup = None;
         drop(self.requests.take());
         // The worker owns every writer. Even a failed join is terminal and
         // must not be reported as an ordinary return to Home.
@@ -2992,15 +3037,23 @@ fn run(
                     );
                     board = plan.save_board;
                     Active::open(image, &request, plan)
-                        .map(|opened| (opened, plan.expansion_use, request.start_paused))
+                        .map(|opened| (opened, plan.expansion_use, request.start))
                 });
+                if let Ok((_, _, Start::AwaitWindow(ready))) = &result {
+                    // Preparation overlaps the first paint. Wait without the
+                    // output lock so the UI can still observe and cancel
+                    // Opening. A minimized window might never redraw. Bound
+                    // this one wait, then use the usual final cancel check.
+                    // Live pacing and audio never wait on a redraw.
+                    let _ = ready.recv_timeout(Duration::from_secs(3));
+                }
                 let mut output = exchange.output.lock().unwrap();
                 *output = Output::default();
                 if exchange.cancel_open.load(Ordering::Relaxed) {
                     continue;
                 }
                 match result {
-                    Ok(((mut session, game_ports), usage, start_paused)) => {
+                    Ok(((mut session, game_ports), usage, start)) => {
                         if std::env::var_os("PINCH64_INPUT_DIGEST").is_some_and(|v| v == "1") {
                             output.input_digest = Some(pinch64_host::InputDigest::default());
                         }
@@ -3021,7 +3074,7 @@ fn run(
                         exchange.audio.begin_session();
                         // Publish the mounted media before the worker can run a field.
                         // A later pause request could race a save during startup.
-                        if start_paused
+                        if matches!(start, Start::Paused)
                             || output.card_at_risk(&session.session, None) != CardRisk::None
                         {
                             output.inspect_progress(&session.session, None);
