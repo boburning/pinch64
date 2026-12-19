@@ -1910,6 +1910,15 @@ fn mounted_card_controls() {
     ui.set_setup(panel.clone());
     let enabled = |name| button(&ui, name).accessible_enabled().unwrap();
     inside(&ui, "Back to pause menu");
+    let reminder = || {
+        ElementHandle::find_by_accessible_label(&ui, "To load the temporary state, use the same Paks on the same controllers as when you saved it.").count()
+    };
+    assert_eq!(reminder(), 0);
+    ui.set_progress(ProgressView {
+        has_state: true,
+        ..Default::default()
+    });
+    assert_eq!(reminder(), 1);
     assert!(!enabled("Controller 3 · Empty in game"));
     send(vec![Next, Activate]);
     assert_eq!(
@@ -1925,6 +1934,7 @@ fn mounted_card_controls() {
             .is_none()
     );
     inside(&ui, "Back to Paks");
+    assert_eq!(reminder(), 1);
     button(&ui, "Insert Card 4").invoke_accessible_default_action();
     assert_eq!(
         actions.take(),

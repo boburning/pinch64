@@ -6,6 +6,7 @@ import { Detail, Directory, PakFeedback, Setting, SetupAction, SetupChoice, Setu
 
 export component PakPanel inherits FocusScope {
     in property <SetupView> setup;
+    in property <bool> has-state;
     callback action(SetupAction, int, SetupChoice, string);
     private property <bool> detail: setup.page == SetupPage.slot;
     private property <SetupPort> active: setup.ports[setup.port];
@@ -129,6 +130,9 @@ export component PakPanel inherits FocusScope {
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.wait-idle, 0, SetupChoice.auto, token); }
+                }
+                if root.has-state : Detail {
+                    text: @tr("To load the temporary state, use the same Paks on the same controllers as when you saved it.");
                 }
                 for port[i] in root.detail ? [] : root.setup.ports : Setting {
                     text: root.controller(i, port);

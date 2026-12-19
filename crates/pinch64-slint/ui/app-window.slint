@@ -323,6 +323,7 @@ export component AppWindow inherits Window {
                     cancel => { root.request(Intent.cancel-open); }
                 }
                 if root.live-paks : PakPanel {
+                    has-state: root.progress.has-state;
                     width: min(stage.width - 32px, 540px);
                     height: min(stage.height - 24px, 620px);
                     setup: root.setup;
