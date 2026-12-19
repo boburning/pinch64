@@ -4,12 +4,15 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 export enum SetupPage { closed, overview, memory, connection, accessory }
-export enum SetupAction { back, memory, connection, accessory, choose, pause, defaults, save, clear }
+export enum SetupAction {
+    back, memory, connection, accessory, choose, pause, defaults, save, clear, open-paused, open-buffered,
+}
 export enum SetupChoice {
     inherit, auto, standard, expansion, connected, empty, no-pak, controller, rumble, game-card, numbered
 }
 export enum SetupStatus {
-    ready, saving, changed, saved-defaults, saved-game, overridden, failed, unsynced, unavailable, cleared, reset
+    ready, saving, changed, saved-defaults, saved-game, overridden, failed, unsynced, unavailable, cleared, reset,
+    choosing, picker-failed,
 }
 export struct SetupPort {
     mode: SetupChoice,
@@ -69,12 +72,30 @@ component Setting inherits FocusScope {
     accessible-label: root.text;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.clicked(root.key); } }
+    // Opening a native chooser on key-down can send held repeats to it.
+    // Keep the same target until release, including the overview revision.
+    private property <string> held;
+    private property <string> held-key;
+    private property <bool> pressed: pointer.pressed || (root.held != "" && root.held-key == root.key);
+    focus-changed-event => { if (!self.has-focus) { root.held = ""; } }
     key-pressed(event) => {
-        if (root.enabled && (event.text == Key.Space || event.text == Key.Return)) {
-            root.clicked(root.key);
-            return accept;
+        if (event.text != Key.Space && event.text != Key.Return) { return reject; }
+        if (!event.repeat) {
+            let plain = !event.modifiers.control && !event.modifiers.alt
+                && !event.modifiers.shift && !event.modifiers.meta;
+            root.held = root.enabled && plain && root.held == "" ? event.text : "";
+            root.held-key = root.key;
         }
-        return reject;
+        return accept;
+    }
+    key-released(event) => {
+        if (event.text != Key.Space && event.text != Key.Return) { return reject; }
+        if (!event.repeat) {
+            let activate = root.enabled && root.has-focus && root.held == event.text && root.key == root.held-key;
+            root.held = "";
+            if (activate) { root.clicked(root.held-key); }
+        }
+        return accept;
     }
     min-width: 0px;
     height: max(36px, label.preferred-height + 16px);
@@ -82,11 +103,11 @@ component Setting inherits FocusScope {
         border-width: root.has-focus ? 3px : 1px;
         border-color: root.has-focus ? Theme.focus-ring : Theme.control-line;
         border-radius: 6px;
-        background: !root.enabled ? Theme.surface : pointer.pressed ? Theme.selection
+        background: !root.enabled ? Theme.surface : root.pressed ? Theme.selection
             : pointer.has-hover ? Theme.hover : Theme.raised;
         label := Text {
             width: parent.width - 18px;
-            color: !root.enabled ? Theme.disabled-text : pointer.pressed ? Theme.selection-text : Theme.text;
+            color: !root.enabled ? Theme.disabled-text : root.pressed ? Theme.selection-text : Theme.text;
             text: root.text;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -110,7 +131,10 @@ component Setting inherits FocusScope {
 
     horizontal-stretch: 1;
     init => { if (self.enabled && self.preferred) { self.focus(); } }
-    changed enabled => { if (self.enabled && self.preferred) { self.focus(); } }
+    changed enabled => {
+        if (!self.enabled) { root.held = ""; }
+        else if (self.preferred) { self.focus(); }
+    }
     // Slint scrolls to the newly focused item. Applying the same move
     // during that animation can push the row past the opposite edge.
     // Only correct the position when the layout changes under focus.
@@ -122,7 +146,9 @@ component Setting inherits FocusScope {
 export component SetupPanel inherits Rectangle {
     in property <SetupView> setup;
     callback action(SetupAction, int, SetupChoice, string);
-    private property <bool> saving: setup.status == SetupStatus.saving;
+    private property <bool> busy: setup.status == SetupStatus.saving || setup.status == SetupStatus.choosing;
+    private property <string> paused-hint: @tr("Start paused to copy saves before the game runs.");
+    private property <string> buffered-hint: @tr("For homebrew that needs consecutive EEPROM writes. Start paused and skip the programming delay for this session only.");
     private property <bool> overview: setup.page == SetupPage.overview;
     private property <bool> defaults-unreadable: root.overview && !root.setup.game && !root.setup.readable;
     private property <bool> memory: setup.page == SetupPage.memory;
@@ -165,6 +191,8 @@ export component SetupPanel inherits Rectangle {
             : root.setup.uncertain ? @tr("Couldn’t save. Showing earlier settings. Check the profile folder and reopen the game.")
             : status == SetupStatus.failed ? @tr("Couldn’t save. Check the profile folder. If another window changed the defaults, restart the player.")
             : status == SetupStatus.unsynced ? @tr("Settings updated. Storage could not confirm the save. Check your settings next time.")
+            : status == SetupStatus.choosing ? @tr("Choose a game in the file picker.")
+            : status == SetupStatus.picker-failed ? @tr("Couldn’t open the file chooser. Try again.")
             : status == SetupStatus.unavailable ? @tr("That choice is no longer available.")
             : status == SetupStatus.cleared ? @tr("Port overrides cleared. The game’s choices now take priority over the profile.")
             : status == SetupStatus.reset ? @tr("Using the built-in setup for this window.")
@@ -228,7 +256,7 @@ export component SetupPanel inherits Rectangle {
                 spacing: 8px;
                 alignment: start;
                 if !root.overview && root.setup.game : Setting {
-                    enabled: !root.saving;
+                    enabled: !root.busy;
                     text: @tr("Use profile");
                     viewport: scroll.visible-height;
                     reveal(top, size) => { root.reveal(top, size); }
@@ -236,7 +264,7 @@ export component SetupPanel inherits Rectangle {
                     clicked(token) => { root.action(SetupAction.choose, root.seat, SetupChoice.inherit, token); }
                 }
                 for value in root.overview ? [] : root.options : Setting {
-                    enabled: !root.saving;
+                    enabled: !root.busy;
                     text: value == SetupChoice.auto && root.setup.game && !root.connection
                         ? root.automatic(root.setup.ports[root.seat].automatic) : root.label(value, 0);
                     viewport: scroll.visible-height;
@@ -273,7 +301,7 @@ export component SetupPanel inherits Rectangle {
                     color: Theme.error;
                 }
                 if root.overview && !root.setup.game : Setting {
-                    enabled: !root.saving;
+                    enabled: !root.busy;
                     text: @tr("Console memory · {}", root.label(root.setup.memory, 0));
                     preferred: root.setup.focus == SetupAction.memory;
                     viewport: scroll.visible-height;
@@ -292,7 +320,7 @@ export component SetupPanel inherits Rectangle {
                     Setting {
                         text: root.setup.available ? @tr("Controller {} · {}", index + 1, root.label(group.seat.mode, 0))
                             : @tr("Controller {} · Unavailable", index + 1);
-                        enabled: !root.saving && root.setup.available;
+                        enabled: !root.busy && root.setup.available;
                         preferred: root.setup.focus == SetupAction.connection && root.seat == index;
                         viewport: scroll.visible-height;
                         accessible-description: message.text;
@@ -305,7 +333,7 @@ export component SetupPanel inherits Rectangle {
                             ? @tr("Pak {} · {}", index + 1, root.setup.game && group.seat.pak == SetupChoice.auto
                                 ? root.automatic(group.seat.automatic) : root.label(group.seat.pak, group.seat.number))
                             : @tr("Pak {} · Unavailable", index + 1);
-                        enabled: !root.saving && root.setup.available && (root.setup.game || group.seat.mode != SetupChoice.empty);
+                        enabled: !root.busy && root.setup.available && (root.setup.game || group.seat.mode != SetupChoice.empty);
                         preferred: root.setup.focus == SetupAction.accessory && root.seat == index;
                         viewport: scroll.visible-height;
                         accessible-description: message.text;
@@ -329,7 +357,7 @@ export component SetupPanel inherits Rectangle {
                         text: @tr("Pause only during solo play if the gamepad on port 1 disconnects.");
                     }
                     Setting {
-                        enabled: !root.saving;
+                        enabled: !root.busy;
                         text: root.setup.pause-on-disconnect ? @tr("Pause on disconnect · On") : @tr("Pause on disconnect · Off");
                         viewport: scroll.visible-height;
                         accessible-description: @tr("{} {}", disconnect.text, message.text);
@@ -339,7 +367,7 @@ export component SetupPanel inherits Rectangle {
                     }
                 }
                 if root.overview && !root.setup.game : Setting {
-                    enabled: !root.saving;
+                    enabled: !root.busy;
                     text: @tr("Use built-in setup");
                     viewport: scroll.visible-height;
                     accessible-description: message.text;
@@ -348,7 +376,7 @@ export component SetupPanel inherits Rectangle {
                     clicked(token) => { root.action(SetupAction.defaults, 0, SetupChoice.auto, token); }
                 }
                 if root.overview && !root.setup.game : Setting {
-                    enabled: !root.saving;
+                    enabled: !root.busy;
                     text: @tr("Clear port overrides");
                     viewport: scroll.visible-height;
                     accessible-description: message.text;
@@ -360,16 +388,42 @@ export component SetupPanel inherits Rectangle {
                     text: @tr("Save as defaults");
                     preferred: root.setup.focus == SetupAction.save;
                     viewport: scroll.visible-height;
-                    enabled: !root.saving && root.setup.readable;
+                    enabled: !root.busy && root.setup.readable;
                     accessible-description: message.text;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.save, 0, SetupChoice.auto, token); }
                 }
+                if root.overview && !root.setup.game : Detail {
+                    text: root.paused-hint;
+                }
+                if root.overview && !root.setup.game : Setting {
+                    text: @tr("Open paused…");
+                    preferred: root.setup.focus == SetupAction.open-paused;
+                    viewport: scroll.visible-height;
+                    enabled: !root.busy;
+                    accessible-description: root.paused-hint;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.open-paused, 0, SetupChoice.auto, token); }
+                }
+                if root.overview && !root.setup.game : Detail {
+                    text: root.buffered-hint;
+                }
+                if root.overview && !root.setup.game : Setting {
+                    text: @tr("Open buffered…");
+                    preferred: root.setup.focus == SetupAction.open-buffered;
+                    viewport: scroll.visible-height;
+                    enabled: !root.busy;
+                    accessible-description: root.buffered-hint;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.open-buffered, 0, SetupChoice.auto, token); }
+                }
             }
         }
         bottom := Setting {
-            enabled: !root.saving;
+            enabled: !root.busy;
             text: root.overview ? @tr("Done") : @tr("Back");
             accessible-description: message.text;
             preferred: root.setup.focus == SetupAction.back;

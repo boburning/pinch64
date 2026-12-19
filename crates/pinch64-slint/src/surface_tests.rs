@@ -337,6 +337,82 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     button(ui, "Game setup…").invoke_accessible_default_action();
     inside(ui, "Done");
     inside(ui, "Console memory · Auto");
+    // There is no native chooser on this backend. Both real controls
+    // must report that failure and stay on Home without starting a game.
+    let stale = ui.get_setup().key;
+    settle();
+    for (label, intent, hint) in [
+        ("Open buffered…", Act::OpenBuffered, "homebrew"),
+        ("Open paused…", Act::OpenPaused, "copy saves"),
+    ] {
+        tap(Key::Backtab);
+        within_scroll(ui, "SetupPanel", label);
+        assert!(
+            button(ui, label)
+                .accessible_description()
+                .unwrap()
+                .contains(hint)
+        );
+        // A held Enter must never repeat into the native chooser.
+        // Moving focus away and back disarms the original press.
+        let before = ui.get_setup();
+        let press = |text| ui.window().dispatch_event(WindowEvent::KeyPressed { text });
+        let release = |text| {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text })
+        };
+        let unchanged = || {
+            settle();
+            assert_eq!(ui.get_setup().status, before.status);
+            assert_eq!(ui.get_setup().key, before.key);
+            assert!(!ui.get_screen().modal);
+        };
+        press(Key::Return.into());
+        unchanged();
+        tap(Key::Tab);
+        tap(Key::Backtab);
+        ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
+            text: Key::Return.into(),
+        });
+        release(Key::Return.into());
+        unchanged();
+        // Hold an action from a retired projection. Restoring the current
+        // view before release must not turn it into a new launch.
+        ui.set_setup(SetupView {
+            key: "retired".into(),
+            ..before.clone()
+        });
+        press(Key::Return.into());
+        ui.set_setup(before.clone());
+        release(Key::Return.into());
+        unchanged();
+        press(Key::Control.into());
+        tap(Key::Return);
+        release(Key::Control.into());
+        unchanged();
+        let key = if intent == Act::OpenPaused {
+            Key::Return.into()
+        } else {
+            slint::SharedString::from(" ")
+        };
+        press(key.clone());
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressRepeated { text: key.clone() });
+        unchanged();
+        release(key);
+        settle();
+        let after = ui.get_setup();
+        assert_ne!(after.key, before.key);
+        assert_eq!(after.focus, intent);
+        assert_eq!(after.status, SetupStatus::PickerFailed);
+        assert_eq!(after.page, Page::Overview);
+        assert!(ui.get_screen().home && !ui.get_screen().modal);
+        ui.invoke_setup_action(intent, 0, Choice::Auto, stale.clone());
+        assert_eq!(ui.get_setup().key, after.key);
+    }
+    tap(Key::Tab);
+    tap(Key::Tab);
+    assert!(!profile.exists());
     // Default focus goes to Done. A delayed callback should fail on a
     // different page and on the same overview after a window-only edit.
     let first = ui.get_setup().key;
@@ -1088,6 +1164,22 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(shown(reconnect));
     assert!(!shown(&hardware));
     assert!(!shown("Gamepads…"));
+    for buffered in [true, false] {
+        ui.set_screen(Screen {
+            paused: true,
+            can_resume: true,
+            buffered,
+            rejected_write: !buffered,
+            ..Screen::default()
+        });
+        let notice = button(&ui, "Resume").accessible_description().unwrap();
+        assert!(notice.contains(if buffered {
+            "same save file"
+        } else {
+            "rejected some save writes"
+        }));
+        assert!(shown(&notice));
+    }
     ui.set_screen(Screen {
         paused: true,
         can_resume: true,

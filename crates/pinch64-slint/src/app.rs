@@ -26,9 +26,11 @@ mod copies;
 mod diagnostics;
 mod gamepad;
 mod keyboard;
+mod launch;
 pub(crate) mod menu;
 mod progress;
 mod setup;
+use launch::Launch;
 use progress::Progress;
 
 /// The callback runs on the session worker. Only one wakeup may be waiting
@@ -172,7 +174,7 @@ impl Desktop {
         ui.on_request(move |intent| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                 if intent == Intent::OpenGame {
-                    Self::pick(&state, &ui);
+                    Self::pick(&state, &ui, None);
                 } else {
                     state.borrow_mut().request(&ui, intent);
                 }
@@ -181,9 +183,16 @@ impl Desktop {
         let (state, window) = weak();
         ui.on_setup_action(move |action, port, value, key| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
-                state
-                    .borrow_mut()
-                    .setup_action(&ui, action, port, value, key);
+                if matches!(
+                    action,
+                    crate::SetupAction::OpenPaused | crate::SetupAction::OpenBuffered
+                ) {
+                    Self::pick(&state, &ui, Some((action, key)));
+                } else {
+                    state
+                        .borrow_mut()
+                        .setup_action(&ui, action, port, value, key);
+                }
             }
         });
         let (state, window) = weak();
@@ -272,7 +281,7 @@ impl Desktop {
             let (state, window) = weak();
             Timer::single_shot(Duration::ZERO, move || {
                 if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
-                    state.borrow_mut().open(&ui, game);
+                    state.borrow_mut().open(&ui, game, Launch::Play);
                 }
             });
         }
@@ -378,7 +387,7 @@ impl Desktop {
                 }
             }
             WindowEvent::DroppedFile(path) if self.idle() => {
-                self.open(ui, path.to_owned());
+                self.open(ui, path.to_owned(), Launch::Play);
                 return EventResult::PreventDefault;
             }
             _ => {}
@@ -395,76 +404,6 @@ impl Desktop {
                         ui.invoke_observe(true);
                     }
                 });
-        }
-    }
-
-    fn open(&mut self, ui: &AppWindow, path: PathBuf) {
-        if !self.idle() {
-            return;
-        }
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        self.message = SharedString::default();
-        if self
-            .player
-            .open(path, self.profile.clone(), None, false, false)
-        {
-            ui.set_game_name(name.into());
-            self.ensure_timer(ui);
-        } else {
-            self.message = "Couldn’t start opening this game.".into();
-        }
-        self.observe(ui, false);
-    }
-
-    fn pick(state: &Rc<RefCell<Self>>, ui: &AppWindow) {
-        let mut desktop = state.borrow_mut();
-        if !desktop.idle() {
-            return;
-        }
-        if !ui.window().has_winit_window() {
-            desktop.message =
-                "The native file chooser is unavailable. Open a game from the command line.".into();
-            desktop.project(ui);
-            return;
-        }
-        desktop.picking = true;
-        desktop.message = SharedString::default();
-        desktop.publish_keys();
-        desktop.project(ui);
-        // rfd copies the raw handles. Retain the actual owner until the dialog
-        // resolves. Closing the window during a pick invalidates the selection.
-        let parent = ui.clone_strong();
-        let weak = Rc::downgrade(state);
-        let task = slint::spawn_local(async move {
-            let file = rfd::AsyncFileDialog::new()
-                .set_parent(&parent.window().window_handle())
-                .set_title("Open game")
-                .add_filter(
-                    "Cartridge images and ZIP files",
-                    &["z64", "n64", "v64", "zip"],
-                )
-                .add_filter("All files", &["*"])
-                .pick_file()
-                .await;
-            let Some(state) = weak.upgrade() else { return };
-            let mut desktop = state.borrow_mut();
-            desktop.picking = false;
-            if let Some(file) = file
-                && desktop.idle()
-            {
-                desktop.open(&parent, file.path().to_owned());
-            } else {
-                desktop.observe(&parent, false);
-            }
-        });
-        if task.is_err() {
-            desktop.picking = false;
-            desktop.message = "Couldn’t start the file chooser.".into();
-            desktop.observe(ui, false);
         }
     }
 
@@ -766,6 +705,8 @@ impl Desktop {
             modal: self.picking || self.closing,
             full: ui.window().is_fullscreen(),
             no_audio: view.audio_unavailable,
+            buffered: view.buffered_eeprom,
+            rejected_write: view.eeprom_writes_busy != 0,
             memory_conflict: view.expansion_conflict,
             missing_pak: view.missing_save_card.unwrap_or_default() as i32,
             no_picture: view.picture == Picture::Missing,

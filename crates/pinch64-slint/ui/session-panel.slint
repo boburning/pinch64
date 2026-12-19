@@ -40,6 +40,11 @@ export component SessionPanel inherits Rectangle {
     private property <bool> asking: progress.question != Question.none;
     private property <bool> paused: screen.paused && root.idle;
     private property <bool> can-load: (root.paused && progress.has-state) || (screen.can-retry && root.idle);
+    private property <string> save-hint: root.screen.rejected-write
+        ? @tr("The cartridge was busy and rejected some save writes. The game may have retried. Keep an earlier backup until you check your progress after reopening.")
+        : root.screen.buffered
+            ? @tr("Buffered EEPROM is on for this session. Writes finish without the usual delay. This uses the same save file. Copy saves before resuming to keep an earlier version.")
+            : "";
     private property <string> feedback:
         progress.copy-result.status == CopyStatus.copying ? @tr("Copying saves…")
         : progress.copy-result.status == CopyStatus.copied ? @tr("Copied to {} in the folder you chose. Your profile is unchanged.", progress.copy-result.folder)
@@ -153,8 +158,13 @@ export component SessionPanel inherits Rectangle {
                         : @tr("The game’s Controller Pak is unavailable. The current game is still paused.");
                     color: Theme.text;
                 }
+                if !root.asking && !root.progress.showing && root.save-hint != "" : Explanation {
+                    text: root.save-hint;
+                    color: root.screen.rejected-write ? Theme.error : Theme.text;
+                }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     text: @tr("Resume");
+                    accessible-description: root.save-hint;
                     enabled: root.idle && root.screen.can-resume;
                     preferred: !root.returning && root.progress.focus == Intent.resume;
                     primary: true;

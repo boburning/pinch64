@@ -127,6 +127,7 @@ fn scope(view: &Observation) -> Option<(Phase, u64)> {
 pub(super) struct Editor {
     scope: Option<(Phase, u64)>,
     serial: u64,
+    launch_focus: Option<Action>,
     saving: Option<Status>,
     view: SetupView,
     dirty: bool,
@@ -137,6 +138,7 @@ impl Editor {
         Self {
             scope: None,
             serial: 0,
+            launch_focus: None,
             saving: None,
             view: SetupView {
                 readable,
@@ -148,6 +150,82 @@ impl Editor {
 
     pub fn showing(&self) -> bool {
         self.scope.is_some()
+    }
+
+    pub fn begin_launch(
+        &mut self,
+        view: &Observation,
+        action: Action,
+        key: SharedString,
+    ) -> Option<super::Launch> {
+        if self.scope.is_none()
+            || self.scope != scope(view)
+            || view.phase != Phase::Home
+            || self.view.page != Page::Overview
+            || self.view.key != key
+            || self.saving.is_some()
+        {
+            return None;
+        }
+        let mode = match action {
+            Action::OpenPaused => super::Launch::Paused,
+            Action::OpenBuffered => super::Launch::Buffered,
+            _ => return None,
+        };
+        self.view.focus = action;
+        self.view.status = Status::Choosing;
+        self.dirty = true;
+        Some(mode)
+    }
+
+    pub fn finish_launch(
+        &mut self,
+        view: &Observation,
+        file: &Result<Option<std::path::PathBuf>, ()>,
+    ) -> bool {
+        if self.scope.is_none() || self.scope != scope(view) || self.view.status != Status::Choosing
+        {
+            return false;
+        }
+        self.dirty = true;
+        self.view.status = match file {
+            Err(()) => Status::PickerFailed,
+            Ok(None) => Status::Ready,
+            Ok(Some(_)) => {
+                self.view.page = Page::Closed;
+                self.scope = None;
+                Status::Ready
+            }
+        };
+        true
+    }
+
+    pub fn launched(&mut self, launch: super::Launch) {
+        self.launch_focus = match launch {
+            super::Launch::Paused => Some(Action::OpenPaused),
+            super::Launch::Buffered => Some(Action::OpenBuffered),
+            super::Launch::Play => None,
+        };
+    }
+
+    // After cancelling a ZIP choice, retrying with Space must not run the
+    // guest before Pause. Keep only the focus target until the worker reports
+    // whether cancellation won. Opening a fresh panel retires the old key.
+    fn restore_launch_focus(&mut self, next: &Observation, closing: bool) {
+        if !closing
+            && next.phase == Phase::Home
+            && matches!(next.pending, Pending::Opening | Pending::Choosing)
+        {
+            return;
+        }
+        if let Some(focus) = self.launch_focus.take()
+            && !closing
+            && next.phase == Phase::Home
+            && next.problem == Problem::None
+            && self.open(next)
+        {
+            self.view.focus = focus;
+        }
     }
 
     fn submitted(&mut self, accepted: bool, success: Status) -> Status {
@@ -180,6 +258,7 @@ impl Editor {
     }
 
     pub fn observe(&mut self, ui: &AppWindow, next: &Observation, closing: bool) -> bool {
+        self.restore_launch_focus(next, closing);
         let waiting = self.saving.is_some() && next.pending == Pending::SavingSettings;
         if self.scope.is_some() && !waiting && (closing || self.scope != scope(next)) {
             self.saving = None;
@@ -359,4 +438,54 @@ impl super::Desktop {
         self.setup.dirty = true;
         self.observe(ui, false);
     }
+}
+
+#[test]
+fn zip_retry_restores_only_the_cancelled_setup_launch() {
+    use super::Launch;
+    let profile = tempfile::tempdir().unwrap();
+    let (mut player, settings) = pinch64_player::Player::connect(profile.path(), || {}).unwrap();
+    let mut view = player.observe(false);
+    for (mode, focus) in [
+        (Launch::Paused, Action::OpenPaused),
+        (Launch::Buffered, Action::OpenBuffered),
+    ] {
+        for (phase, problem, closing, retry) in [
+            (Phase::Home, Problem::None, false, true),
+            (Phase::Paused, Problem::None, false, false),
+            (Phase::Home, Problem::ArchiveChanged, false, false),
+            (Phase::Home, Problem::None, true, false),
+        ] {
+            let mut editor = Editor::new(settings.hardware);
+            editor.launched(mode);
+            for pending in [Pending::Opening, Pending::Choosing, Pending::Opening] {
+                view.pending = pending;
+                editor.restore_launch_focus(&view, false);
+                assert!(!editor.showing());
+            }
+            view.pending = Pending::None;
+            view.phase = phase;
+            view.problem = problem;
+            editor.restore_launch_focus(&view, closing);
+            assert_eq!(editor.showing(), retry);
+            if retry {
+                assert_eq!(editor.view.focus, focus);
+                assert_eq!(editor.view.page, Page::Overview);
+                assert!(editor.dirty);
+            }
+            assert!(editor.launch_focus.is_none());
+            view.phase = Phase::Home;
+            view.problem = Problem::None;
+            if !retry {
+                // A later return Home cannot revive an earlier mode.
+                editor.restore_launch_focus(&view, false);
+                assert!(!editor.showing());
+            }
+        }
+    }
+    let mut ordinary = Editor::new(settings.hardware);
+    ordinary.launched(Launch::Play);
+    ordinary.restore_launch_focus(&view, false);
+    assert!(!ordinary.showing());
+    player.finish().unwrap();
 }
