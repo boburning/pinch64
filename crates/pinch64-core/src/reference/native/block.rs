@@ -875,12 +875,14 @@ impl Memory<'_> {
         }
         let address = VirtualAddress(raw);
         let (access, alignment) = cpu_stall::data_transfer(opcode)?;
-        // Entry checks Config K0 only for KSEG0 code. A mapped block can
-        // still reach KSEG0 data, which is cached only while K0 says so.
-        if !address.is_kseg0() || !self.cop0.cached_kseg0() || !raw.is_multiple_of(alignment) {
+        if !raw.is_multiple_of(alignment) {
             return None;
         }
-        let physical = address.direct_physical(true)?;
+        // Cached KSEG0 while Config K0 says so, which entry checks only for
+        // KSEG0 code, or a valid cached TLB mapping for the current ASID.
+        // A store also needs the Dirty bit. Any fault or uncached access
+        // leaves the access to stepping.
+        let physical = Machine::cached_kernel_physical(self.cop0, address, access)?;
         if physical.0 as usize >= self.ram || self.cop0.watch_matches(physical, access) {
             return None;
         }

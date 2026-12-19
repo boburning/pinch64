@@ -90,7 +90,7 @@ const JOINED: Layout = Layout {
     },
 };
 
-/// The loop adds a KSEG0 data word, read through s2, to t2 each pass.
+/// The loop adds a data word, read through s2, to t2 each pass.
 const KSEG0_LOAD: Layout = Layout {
     entry: 0,
     head: 0x20,
@@ -373,6 +373,54 @@ fn a_mapped_block_stores_kseg0_data_through_the_cache_only_while_k0_is_cached() 
     let stored = engines.native.observe_word(crate::PhysicalAddress(0x2000));
     assert_eq!(stored, Some(engines.native.cpu.gpr[9] as u32));
     assert!(passes > 0);
+}
+
+/// A mapped block's loads from a mapped data page use the live
+/// translation at every access, so a remap between requests reaches them.
+#[test]
+fn a_mapped_block_loads_through_a_remapped_data_page() {
+    const DATA_VA: u64 = 0x0060_0000;
+    const FRAMES: [u32; 2] = [0x0011_0000, 0x0011_2000];
+    let mut engines = Engines::new(&KSEG0_LOAD);
+    let map_data = |engines: &mut Engines, frame: u32| {
+        for machine in engines.machines() {
+            let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
+            assert!(
+                tlb.write_word(0, 1)
+                    && tlb.write_word(10, DATA_VA | ASID)
+                    && tlb.write_word(2, entry_lo(frame, true))
+                    && tlb.write_word(3, 0)
+                    && tlb.write_word(5, 0)
+                    && tlb.execute(TlbOperation::WriteIndexed)
+            );
+            machine.cpu.gpr[18] = DATA_VA;
+        }
+    };
+    for machine in engines.machines() {
+        for (frame, value) in FRAMES.into_iter().zip([1u32, 3]) {
+            for (i, byte) in value.to_be_bytes().into_iter().enumerate() {
+                machine
+                    .record_test_write(crate::PhysicalAddress(frame + i as u32), byte)
+                    .unwrap();
+            }
+        }
+    }
+    map_data(&mut engines, FRAMES[0]);
+    let reads = |engines: &Engines| engines.engine.stats().reads;
+    let (passes, added, native) = engines.run(200_000);
+    assert_eq!(added, passes);
+    assert!(native > 50_000, "{native}");
+    let before = reads(&engines);
+    let (passes, added, _) = engines.run(50_000);
+    assert_eq!(added, passes);
+    assert!(reads(&engines) > before);
+    // The same virtual page, another frame.
+    map_data(&mut engines, FRAMES[1]);
+    let before = reads(&engines);
+    let (passes, added, native) = engines.run(200_000);
+    assert_eq!(added, 3 * passes);
+    assert!(native > 20_000, "{native}");
+    assert!(reads(&engines) > before);
 }
 
 fn follow_remaps(layout: &Layout) {

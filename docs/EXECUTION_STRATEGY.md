@@ -349,13 +349,15 @@ The stall check can identify an entry even when a request or a restore
 resumes partway through the wait. All outstanding clocks are still due.
 
 In kernel mode, blocks start in cached KSEG0 or in the mapped 32-bit user
-segment. Their loads and stores still serve only cached KSEG0, which each
-access checks against Config K0, because entry checks K0 only for KSEG0
-code. A TLB write or an ASID change can give a mapped PC other words, or
-none, without changing the I-cache. So only a complete KSEG0 block may skip
-its word checks while the I-cache view is unchanged. A mapped block reads
-every word it will run again through the live translation and the resident
-I-cache line at each entry.
+segment. Their loads and stores use cached KSEG0, which each access checks
+against Config K0 because entry checks K0 only for KSEG0 code, or a valid
+cached TLB mapping for the current ASID, with Dirty set for a store. They
+hit only D-cache lines with the translated physical tag; misses, faults and
+uncached accesses go to stepping. A TLB write or an ASID change can give a
+mapped PC other words, or none, without changing the I-cache. So only a
+complete KSEG0 block may skip its word checks while the I-cache view is
+unchanged. A mapped block reads every word it will run again through the
+live translation and the resident I-cache line at each entry.
 
 Within the [resident interpreter](../crates/pinch64-core/src/reference/resident.rs),
 a block miss can use the same entry history without returning to dispatch.
