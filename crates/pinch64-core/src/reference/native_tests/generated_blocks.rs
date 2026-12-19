@@ -13,7 +13,8 @@
 //! reached through generated mappings. It compares the resident path's
 //! translation, permission and cache choices, and the faults it leaves to
 //! stepping. Native blocks also run mapped code, with every word checked
-//! through the live translation at each entry.
+//! through the live translation at each entry, and serve its mapped loads
+//! and stores.
 //!
 //! A third family runs the KSEG0 loops with the Count/Compare timer
 //! interrupt enabled. Timer ticks then fall within spans that block,
@@ -746,6 +747,8 @@ struct Reach {
     resident_retired: u64,
     data_served: u64,
     native_after_warmup: u32,
+    // Cases where generated code served a load or store after warmup.
+    native_data: u32,
     // Cases that took a timer interrupt after warmup, and cases where a
     // request that retired generated code ended at one.
     interrupted: u32,
@@ -886,9 +889,21 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     reach.region_iterations += u32::from(end_regions.0 > warm_regions.0);
     reach.line_iterations += u32::from(end_regions.1 > warm_regions.1);
     reach.native_after_warmup += u32::from(end.retired > warm.retired);
+    reach.native_data += u32::from(data_accesses(&end) > data_accesses(&warm));
     reach.retired += end.retired + end.reference_retired;
     reach.native_retired += end.retired;
     Ok(())
+}
+
+fn data_accesses(stats: &crate::NativeCpuStats) -> u64 {
+    stats.byte_reads
+        + stats.byte_writes
+        + stats.halfword_reads
+        + stats.halfword_writes
+        + stats.reads
+        + stats.writes
+        + stats.doubleword_reads
+        + stats.doubleword_writes
 }
 
 fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
@@ -911,13 +926,14 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
     let reach = reach.into_inner();
     eprintln!(
         "generated blocks ({family:?}): {} of {cases} compiled blocks, {} ran generated \
-         code after warmup, {} took a timer interrupt after warmup, {} ended generated \
+         code after warmup ({} with loads or stores), {} took a timer interrupt after warmup, {} ended generated \
          code at one, {} flipped Status bits after warmup, {} ran generated code under \
          both settings, {} had a loop region ({} iterated after warmup, {} through one line), {} ran mapped \
          resident code ({} retired), {} served mapped data there ({} accesses), {} of {} \
          retired natively",
         reach.compiled,
         reach.native_after_warmup,
+        reach.native_data,
         reach.interrupted,
         reach.timer_bounded,
         reach.toggled,
@@ -993,6 +1009,9 @@ fn generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cu
         "{}",
         reach.native_after_warmup
     );
+    // Their loads and stores at mapped addresses run there too, through
+    // a cached, valid translation for the current ASID.
+    assert!(reach.native_data >= CASES / 3, "{}", reach.native_data);
 }
 
 #[test]
