@@ -1934,22 +1934,35 @@ compile a block and run generated code after warmup, because frequent
 interrupts keep some heads below the threshold. Deliberate defects in the block,
 region and resident deadlines fail this test.
 
+`generated_status_changes_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases whose body flips FR, CU1 or both with `xor` and
+`mtc0 Status` at a generated position. Blocks compiled under one setting then
+run under the other, and resident runs, which end at the MTC0, start under
+both. With CU1 clear, COP1 words and BC1 trap to the handler. When FR flips,
+doubleword compares use even sources. Two thirds of the cases must end cuts
+after warmup under both settings of the flipped bit. An eighth must run
+generated code in cuts that start and end under each setting. Three quarters
+must compile a block and run generated code after warmup. Dropping the CU1
+check at block entry or in either resident COP1 path fails this test, and so
+does a block that keeps the FR setting it was compiled under. The generated bodies don't reach a guard prefix
+with CU1 clear. An authored fallthrough case covers that choice.
+
 `a_mapped_block_follows_a_tlb_remap_and_an_asid_change` runs one mapped loop
 that crosses from an even page into an odd page, under native, reference and
 stepped execution, and compares every request. After the loop's block runs,
-three changes are installed without touching the I-cache: a different ASID,
-the odd page's frame marked uncached, and the odd page alone moved to another
-frame. A direct entry attempt must refuse the block each time and leave the
-machine unchanged. The loop then runs natively again with the other frame's
-words. A later
-guest fetch under the wrong ASID takes one refill exception, whose handler
+three changes are installed without touching the I-cache: a different ASID, the
+odd page's frame marked uncached, and the odd page alone moved to another frame.
+A direct entry attempt must refuse the block each time and leave the machine
+unchanged. The loop then runs natively again with the other frame's words. A
+later guest fetch under the wrong ASID takes one refill exception, whose handler
 restores the ASID. Recording an I-cache view for mapped blocks, or refusing
 mapped entry PCs, fails this test.
 
 Out of scope in the generated families: ASID or mapping changes during a run,
 mapped accesses at EXL or ERL, user, supervisor and 64-bit addressing, page
 sizes other than 4 KiB, multiple matches and TLB shutdown, RCP and software
-interrupts, interrupt-enable changes inside a loop, and self-modifying code. For
+interrupts, interrupt-enable changes inside a loop, FPRs 16 to 31 as operands,
+and self-modifying code. For
 a longer replay of every family, run the ignored
 `generated_hot_blocks_match_stepped_execution_on_many_cases` with
 `PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.
