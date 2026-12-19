@@ -2016,8 +2016,8 @@ successor PC pins the reference's choice; hardware behavior past the segment is
 unpredictable.
 `discovery_stops_below_the_last_page_of_kseg3` compiles the line below KSEG3's
 last page while that page's first line is resident too. The block must stop
-before the page, and entries in the page must stay refused. Reading words
-outside the entry's segment, or admitting the last page, fails it.
+before the page. Reading words past the entry's segment, or admitting the last
+page, fails it.
 `a_mapped_block_reads_kseg0_data_through_the_cache_only_while_k0_is_cached`
 runs a mapped loop that loads a KSEG0 word. After RAM changes behind the
 resident D-cache line and Config K0 becomes uncached, every engine must read

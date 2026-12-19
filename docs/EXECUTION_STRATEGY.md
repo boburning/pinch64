@@ -351,8 +351,8 @@ resumes partway through the wait. All outstanding clocks are still due.
 In kernel mode, blocks start in cached KSEG0 or in a TLB-mapped 32-bit
 segment: the user segment, or KSSEG and KSEG3 without KSEG3's last page,
 so that no successor PC passes the top of the address space. Discovery
-reads no word outside the entry's segment. Their loads and stores use
-cached KSEG0, which each access checks against Config K0 because entry
+reads no word outside the entry's segment, except a delay slot, which can
+occupy that last page. Their loads and stores use cached KSEG0, which each access checks against Config K0 because entry
 checks K0 only for KSEG0 code, or a valid cached TLB mapping for the current ASID, with Dirty set for a store. A miss
 fills its line under the preconditions of a resident fill: no deferred RDP
 output, an identity RDRAM map and a dirty victim in RAM. It uses the

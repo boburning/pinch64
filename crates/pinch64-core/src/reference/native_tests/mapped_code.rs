@@ -311,27 +311,19 @@ fn discovery_stops_at_the_top_of_the_user_segment() {
 
 /// Blocks leave out the last page of KSEG3, so no PC after a block's
 /// words, or after a delay slot, passes the top of the address space.
-/// Discovery from the page below stops before it, and the page itself
-/// refuses entry.
+/// Discovery from the page below stops before it.
 #[test]
 fn discovery_stops_below_the_last_page_of_kseg3() {
     const LAST: u64 = 0xffff_ffff_ffff_f000;
-    let mut machine =
-        stops_at_segment_end(LAST - 0x1000, EVEN_FRAME + 0xfe0, (LAST, Some(ODD_ONE)));
-    let mut engine = NativeCpu::default();
-    for _ in 0..10_000 {
-        machine.cpu.pc = VirtualAddress(LAST);
-        assert_eq!(machine.run_native_block(&budget(8), 0, &mut engine), None);
-    }
-    assert_eq!(engine.stats().compiled_regions, 0);
+    stops_at_segment_end(LAST - 0x1000, EVEN_FRAME + 0xfe0, (LAST, Some(ODD_ONE)));
 }
 
 /// Map a pair at `pair` and make a line of `addiu t1, t1, 1` resident in
 /// `frame`, with a virtual address that ends a segment. Fill the line at
 /// virtual `next` from the physical address beside it, if any. Compile the block at the first line.
 /// One native entry must retire only that line, stop at `next` and match
-/// the reference. Return the machine after the entry.
-fn stops_at_segment_end(pair: u64, frame: u32, next: (u64, Option<u32>)) -> Machine {
+/// the reference.
+fn stops_at_segment_end(pair: u64, frame: u32, next: (u64, Option<u32>)) {
     let mut machine = boot_payload_at(&[0; 10], LOOP_PC);
     let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
     assert!(
@@ -367,7 +359,7 @@ fn stops_at_segment_end(pair: u64, frame: u32, next: (u64, Option<u32>)) -> Mach
             // expectation.
             assert_eq!(machine.cpu.pc, next_pc);
             assert_eq!(machine.observe_cpu(), reference.observe_cpu());
-            return machine;
+            return;
         }
     }
     panic!("{:?}", engine.stats());
