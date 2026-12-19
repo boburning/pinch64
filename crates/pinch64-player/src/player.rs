@@ -176,16 +176,16 @@ enum ControllerMenu {
 fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
     match (menu, button) {
         (_, Button::Back) => MenuCommand::TogglePause,
-        (ControllerMenu::Recovery, Button::DPadUp) => MenuCommand::ScrollUp,
-        (ControllerMenu::Recovery, Button::DPadDown) => MenuCommand::ScrollDown,
-        (ControllerMenu::Recovery, Button::DPadLeft) => MenuCommand::Previous,
-        (ControllerMenu::Recovery, Button::DPadRight) => MenuCommand::Next,
-        (ControllerMenu::Pause | ControllerMenu::Archive, Button::DPadUp | Button::DPadLeft) => {
-            MenuCommand::Previous
+        // A paused confirmation can have scrollable help above the
+        // actions. Preserve both axes until the UI knows which is visible.
+        (ControllerMenu::Pause | ControllerMenu::Recovery, Button::DPadUp) => MenuCommand::ScrollUp,
+        (ControllerMenu::Pause | ControllerMenu::Recovery, Button::DPadDown) => {
+            MenuCommand::ScrollDown
         }
-        (ControllerMenu::Pause | ControllerMenu::Archive, Button::DPadDown | Button::DPadRight) => {
-            MenuCommand::Next
-        }
+        (ControllerMenu::Pause | ControllerMenu::Recovery, Button::DPadLeft)
+        | (ControllerMenu::Archive, Button::DPadUp | Button::DPadLeft) => MenuCommand::Previous,
+        (ControllerMenu::Pause | ControllerMenu::Recovery, Button::DPadRight)
+        | (ControllerMenu::Archive, Button::DPadDown | Button::DPadRight) => MenuCommand::Next,
         (
             ControllerMenu::Pause | ControllerMenu::Archive | ControllerMenu::Recovery,
             Button::South,
@@ -4287,7 +4287,7 @@ mod tests {
     }
 
     #[test]
-    fn recovery_details_scroll_without_selecting_replace() {
+    fn confirmation_details_scroll_without_selecting_an_action() {
         for (button, command) in [
             (Button::DPadUp, MenuCommand::ScrollUp),
             (Button::DPadDown, MenuCommand::ScrollDown),
@@ -4297,6 +4297,7 @@ mod tests {
             (Button::Back, MenuCommand::TogglePause),
         ] {
             assert_eq!(menu_command(ControllerMenu::Recovery, button), command);
+            assert_eq!(menu_command(ControllerMenu::Pause, button), command);
         }
     }
 

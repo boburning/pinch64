@@ -71,6 +71,7 @@ export global PlayerMessages {
 }
 
 export component AppWindow inherits Window {
+    in property <length> text-size <=> root.default-font-size;
     in property <Screen> screen;
     in property <ProgressView> progress;
     callback confirm(string);

@@ -62,10 +62,26 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::ScrollDown) => Key::DownArrow,
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::Previous) => Key::Backtab,
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::Next) => Key::Tab,
-            (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::Previous) => {
-                Key::Backtab
+            (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::ScrollUp)
+                if ui.get_progress().question != crate::Question::None =>
+            {
+                Key::UpArrow
             }
-            (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::Next) => Key::Tab,
+            (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::ScrollDown)
+                if ui.get_progress().question != crate::Question::None =>
+            {
+                Key::DownArrow
+            }
+            (
+                Pending::None,
+                Phase::Paused | Phase::Interrupted,
+                MenuCommand::Previous | MenuCommand::ScrollUp,
+            ) => Key::Backtab,
+            (
+                Pending::None,
+                Phase::Paused | Phase::Interrupted,
+                MenuCommand::Next | MenuCommand::ScrollDown,
+            ) => Key::Tab,
             (Pending::Choosing, _, MenuCommand::Previous) => Key::UpArrow,
             (Pending::Choosing, _, MenuCommand::Next) => Key::DownArrow,
             (Pending::Choosing | Pending::ConfirmingRecovery, _, MenuCommand::Activate)
