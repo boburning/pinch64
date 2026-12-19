@@ -113,11 +113,15 @@ fn contrast_controls_keep_text_and_focus_visible() {
         StandardListViewItem::from(first),
         StandardListViewItem::from(second),
     ])));
+    let first = "1 of 2. First cartridge";
+    let second = "2 of 2. Second cartridge";
     let silver = Color::from_rgb_u8(192, 192, 192);
     for (window, text, highlight, highlighted_text) in [
         (black, white, white, black),
         (white, black, black, white),
         (white, black, silver, black),
+        (black, white, black, white),
+        (white, black, white, black),
     ] {
         theme.set_system_colors(SystemColors {
             active: true,
@@ -144,6 +148,39 @@ fn contrast_controls_keep_text_and_focus_visible() {
         check_margin(&ui, "Games in this ZIP", text);
         tap(&ui, Key::Tab);
         check_margin(&ui, "Games in this ZIP", window);
+        if highlight == window {
+            // After Tab the list has lost focus. When selection and
+            // surface colors match, the outline still marks the choice.
+            let image = ui.window().take_snapshot().unwrap();
+            for (label, expected) in [(first, highlighted_text), (second, window)] {
+                let row = find(&ui, label);
+                let p = row.absolute_position();
+                let y = (p.y + row.size().height / 2.).round() as usize;
+                let x = p.x.round() as usize;
+                let pixel = image.as_slice()[y * image.width() as usize + x];
+                assert_eq!(
+                    [pixel.r, pixel.g, pixel.b],
+                    [expected.red(), expected.green(), expected.blue()],
+                    "{label}"
+                );
+            }
+        }
+
+        // Button and window palettes can have *opposite* contrast.
+        let original = theme.get_system_colors();
+        let mut opposite = original.clone();
+        opposite.button = text;
+        opposite.button_text = window;
+        theme.set_system_colors(opposite);
+        let row = find(&ui, second);
+        let mut position = row.absolute_position();
+        position.x += 50.;
+        position.y += 10.;
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        readable(&ui, second);
+        ui.window().dispatch_event(WindowEvent::PointerExited);
+        theme.set_system_colors(original);
         ui.set_screen(Screen {
             home: true,
             ..Default::default()

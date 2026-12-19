@@ -53,9 +53,9 @@ export global Theme {
     out property <color> error: use-system ? system-colors.text : pick(#ffae9a, #9e2729, #ff9999, #9e0000);
 }
 
-// Fluent's list rows and editor have translucent backgrounds and fixed
-// foregrounds. Keep their native selection, scrolling and accessibility
-// on a matching opaque surface, even with an opposite Windows palette.
+// Fluent's editor has a translucent background and fixed foreground.
+// Preserve native selection, scrolling and accessibility on a matching
+// opaque surface, even with an opposite Windows palette.
 export component ControlSurface inherits Rectangle {
     in property <bool> focused;
     background: Theme.paint-controls ? Palette.background : transparent;
