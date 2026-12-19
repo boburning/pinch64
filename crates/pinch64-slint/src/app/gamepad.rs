@@ -121,6 +121,7 @@ pub(super) struct Editor {
     selected: Option<usize>,
     port: usize,
     binding: usize,
+    saving: Option<Status>,
     focus: Option<(Action, usize)>,
     // The Slint model is shared with the UI. Keep command authorization private.
     choices: Vec<(Action, usize)>,
@@ -137,6 +138,7 @@ impl Editor {
             selected: None,
             port: 0,
             binding: 0,
+            saving: None,
             focus: None,
             choices: Vec::new(),
             moved: 0,
@@ -188,6 +190,7 @@ impl Editor {
         self.selected = None;
         self.focus = None;
         self.choices.clear();
+        self.saving = None;
         self.moved = 0;
         self.view = GamepadView {
             pad_warning: self.view.pad_warning,
@@ -205,7 +208,17 @@ impl Editor {
         view: &Observation,
         sampled: bool,
     ) -> Option<GamepadView> {
-        if let Some(previous) = self.observed {
+        if let Some(mut previous) = self.observed {
+            // Only this editor can have queued a write. Keep its projection
+            // disabled until the worker and the service have both finished.
+            if self.saving.is_some() && view.pending == Pending::SavingSettings {
+                return std::mem::take(&mut self.dirty).then(|| self.view.clone());
+            }
+            let completion = self.saving.take().zip(view.edit_result);
+            if completion.is_some() {
+                previous.revision.request = view.revision.request;
+                self.observed = Some(previous);
+            }
             if let Some(now) = Observed::read(view)
                 && now.phase == previous.phase
                 && now.revision == previous.revision
@@ -222,6 +235,25 @@ impl Editor {
                         self.assignments_changed(previous, now);
                     }
                     self.observed = Some(now);
+                    self.dirty = true;
+                }
+                if let Some((saved, result)) = completion {
+                    if matches!(result, EditResult::Saved | EditResult::Unsynced) {
+                        if saved == Status::RangeSaved {
+                            self.view.stick_warning = false;
+                        } else {
+                            self.view.pad_warning = false;
+                        }
+                    }
+                    // Hotplug can retire a control during the save. Stay
+                    // at Assignments in that case, but still report errors.
+                    let changed = self.view.page == Page::Assignments;
+                    if !changed && result == EditResult::Saved && saved != Status::RangeSaved {
+                        self.back(player);
+                    }
+                    if !changed || result != EditResult::Saved {
+                        self.view.status = edit_status(result, saved);
+                    }
                     self.dirty = true;
                 }
                 if self.dirty {
@@ -388,10 +420,21 @@ impl Editor {
             return false;
         };
         !self.dirty
+            && self.saving.is_none()
             && self.observed == Some(now)
             && cmd.key == self.view.key
             && ((cmd.action == Action::Back && cmd.index == 0)
                 || self.choices.contains(&(cmd.action, index)))
+    }
+
+    fn submitted(&mut self, accepted: bool, saved: Status) {
+        if accepted {
+            self.saving = Some(saved);
+            self.view.status = Status::Saving;
+            self.view.key = SharedString::default();
+        } else {
+            self.view.status = Status::Unavailable;
+        }
     }
 
     fn back(&mut self, player: &mut Player) {
@@ -431,6 +474,9 @@ impl Editor {
         profile: &Path,
         cmd: GamepadCommand,
     ) {
+        if self.saving.is_some() {
+            return;
+        }
         let Some(now) = Observed::read(observation) else {
             self.close(player);
             return;
@@ -526,26 +572,14 @@ impl Editor {
                 } else {
                     Status::Restored
                 };
-                let result = player.change_pad(profile, port, binding);
-                if matches!(result, EditResult::Saved | EditResult::Unsynced) {
-                    self.view.pad_warning = false;
-                }
-                if result == EditResult::Saved {
-                    self.back(player);
-                }
-                self.view.status = edit_status(result, saved);
+                self.submitted(player.change_pad(profile, port, binding), saved);
             }
             Action::DeadZone | Action::FullTravel | Action::ResetStick => {
-                let result = player
+                let accepted = player
                     .stick_range(port)
                     .and_then(|current| limits(cmd.action, current))
-                    .map_or(EditResult::Invalid, |[dead, full]| {
-                        player.change_stick(profile, port, dead, full)
-                    });
-                if matches!(result, EditResult::Saved | EditResult::Unsynced) {
-                    self.view.stick_warning = false;
-                }
-                self.view.status = edit_status(result, Status::RangeSaved);
+                    .is_some_and(|[dead, full]| player.change_stick(profile, port, dead, full));
+                self.submitted(accepted, Status::RangeSaved);
             }
             Action::CaptureCenter | Action::ClearCenter => {
                 let reset = cmd.action == Action::ClearCenter;

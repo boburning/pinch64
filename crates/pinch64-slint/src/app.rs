@@ -574,7 +574,16 @@ impl Desktop {
         } else if next.phase != self.view.phase || next.pending != Pending::None {
             self.diagnostics.clear_focus();
         }
-        if self.closing {
+        // Keep the editor around until the matching write completes.
+        // Don't dismiss a failure or unconfirmed replacement on a queued close.
+        if self.closing
+            && next
+                .edit_result
+                .is_some_and(|result| result != pinch64_player::EditResult::Saved)
+        {
+            self.closing = false;
+        }
+        if self.closing && next.pending != Pending::SavingSettings {
             self.gamepads.close(&mut self.player);
         }
         if next.phase != self.view.phase || next.pending != Pending::None {

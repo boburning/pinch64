@@ -12,7 +12,7 @@ export enum GamepadAction {
 export enum GamepadStatus {
     idle, moved, swapped, reconnected, changed, unavailable, unchanged, unconfirmed,
     bound, restored, range-saved, centered, center-cleared, release, measured, travel-cleared,
-    incomplete, canceled,
+    incomplete, canceled, saving,
 }
 export struct GamepadCommand {
     key: string,
@@ -263,7 +263,8 @@ export component GamepadPanel inherits Rectangle {
             let vertical = root.join(mod(floor(mask / 4), 2) == 1 ? @tr("down") : "", mask >= 8 ? @tr("up") : "");
             return @tr("Move farther {} and apply again.", root.join(horizontal, vertical));
         }
-        return result == GamepadStatus.moved ? @tr("Gamepad moved to controller {}.", root.gamepads.destination + 1)
+        return result == GamepadStatus.saving ? @tr("Saving gamepad settings…")
+            : result == GamepadStatus.moved ? @tr("Gamepad moved to controller {}.", root.gamepads.destination + 1)
             : result == GamepadStatus.swapped ? @tr("Gamepads {} and {} swapped.", root.gamepads.origin + 1, root.gamepads.destination + 1)
             : result == GamepadStatus.reconnected ? @tr("Gamepad {} reconnected.", root.gamepads.destination + 1)
             : result == GamepadStatus.changed ? @tr("Check the connection and choose a controller again.")
@@ -324,6 +325,7 @@ export component GamepadPanel inherits Rectangle {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         key-pressed(event) => {
+            if (root.gamepads.key == "") { return accept; }
             if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) { return reject; }
             if (event.text == Key.Escape) {
                 if (!event.repeat) { root.activate(-1); }
@@ -401,7 +403,7 @@ export component GamepadPanel inherits Rectangle {
                             : @tr("This gamepad does not report both left stick axes.");
                     }
                     for cmd[row] in root.gamepads.commands : GamepadButton {
-                        key: cmd.key;
+                        key: root.gamepads.key == "" ? "" : cmd.key;
                         label: root.label(cmd);
                         detail: cmd.action == GamepadAction.edit ? root.device(cmd.index) : "";
                         description: cmd.action == GamepadAction.dead-zone ? @tr("Cycle through 0%, 9% and 19%.")

@@ -4,6 +4,46 @@ use super::*;
 use slint::Model;
 
 #[test]
+fn saving_disables_old_commands_and_handles_hotplug_before_completion() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-save-{}", std::process::id()));
+    assert!(!profile.exists());
+    let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+    let mut view = player.observe(false);
+    view.phase = Phase::Paused;
+    let mut editor = Editor::new(&settings);
+    assert!(editor.open(&view));
+    let seats = editor.observe(&mut player, &view, true).unwrap();
+    editor.request(
+        &mut player,
+        &view,
+        &profile,
+        command(&seats, Action::Edit, 2),
+    );
+    let controls = editor.observe(&mut player, &view, true).unwrap();
+    let old = command(&controls, Action::DeadZone, 2);
+    editor.dirty = true;
+    editor.submitted(true, Status::RangeSaved);
+    view.revision.request += 1;
+    view.pending = Pending::SavingSettings;
+    let saving = editor.observe(&mut player, &view, false).unwrap();
+    assert!(saving.key.is_empty());
+    assert_eq!(saving.status, Status::Saving);
+    editor.request(&mut player, &view, &profile, old.clone());
+    assert!(editor.showing());
+    assert!(editor.observe(&mut player, &view, true).is_none());
+    view.gamepad_revision += 1;
+    view.pending = Pending::None;
+    view.edit_result = Some(EditResult::Unsynced);
+    let updated = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(updated.page, Page::Assignments);
+    assert_eq!(updated.status, Status::Unconfirmed);
+    assert_ne!(old.key, updated.key);
+    assert!(!editor.accepts(Observed::read(&view).unwrap(), &old));
+    player.finish().unwrap();
+    assert!(!profile.exists());
+}
+
+#[test]
 fn identical_names_never_choose_a_device_or_consume_a_reservation() {
     let mut seats = std::array::from_fn(|i| GamepadDevice {
         connected: i < 2,

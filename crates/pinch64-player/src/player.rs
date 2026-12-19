@@ -7,6 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::{
+    EditResult,
+    settings::{Change, SettingsWrite},
+};
 use pinch64_core::{CartridgeImage, ControllerState, EepromActivity, EepromMode, SaveBoard};
 pub use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
@@ -61,6 +65,7 @@ pub enum Pending {
     LoadingState,
     Choosing,
     ChangingPak,
+    SavingSettings,
     CopyingSaves,
     Recovering,
     Restarting,
@@ -260,6 +265,9 @@ pub struct Observation {
     pub revision: Revision,
     pub phase: Phase,
     pub pending: Pending,
+    /// Delivered once, on the observation which publishes the new setting
+    /// or reports a failed write. Until then SavingSettings reserves the player.
+    pub edit_result: Option<EditResult>,
     pub problem: Problem,
     pub archive_labels: Arc<[String]>,
     pub menu_commands: Vec<MenuCommand>,
@@ -402,6 +410,7 @@ fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
 
 pub enum Action {
     Open(OpenGame),
+    SaveSettings(SettingsWrite),
     Select {
         request: u64,
         index: usize,
@@ -642,6 +651,7 @@ impl CardRisk {
 
 #[derive(Default)]
 struct Output {
+    settings: Option<(EditResult, Change)>,
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
     worker_run: WorkerRun,
@@ -1388,6 +1398,7 @@ impl Player {
                 self.exchange.cancel_open.store(true, Ordering::Relaxed);
                 Pending::Opening
             }
+            (Action::SaveSettings(_), Phase::Paused, Pending::None) => Pending::SavingSettings,
             (Action::Pause, Phase::Playing, Pending::None) => Pending::Pausing,
             (Action::Resume, Phase::Paused, Pending::None) => Pending::Resuming,
             (Action::ResumeForPaks, Phase::Paused, Pending::None)
@@ -1607,6 +1618,21 @@ impl Player {
             {
                 *output = Output::worker_failure();
             }
+            // A completed write remains reserved until this event-thread
+            // handoff. Never resume against the old bindings after replacement.
+            let edit_result = output.settings.take().map(|(result, change)| {
+                debug_assert_eq!(output.pending, Pending::SavingSettings);
+                output.pending = Pending::None;
+                if result.replaced() {
+                    match change {
+                        Change::Buttons { next, .. } => self.pad_bindings = next,
+                        Change::Range { next, .. } => {
+                            self.exchange.input.lock().unwrap().sticks = next
+                        }
+                    }
+                }
+                result
+            });
             let presence = if output.phase == Phase::Home {
                 self.presence
             } else {
@@ -1647,6 +1673,7 @@ impl Player {
                     },
                     phase: output.phase,
                     pending: output.pending,
+                    edit_result,
                     problem: output.problem,
                     archive_labels: Arc::clone(&output.archive_labels),
                     menu_commands: Vec::new(),
@@ -2683,6 +2710,10 @@ fn run(
         let _completed = Completed(wake);
         pak_wait = 0;
         match action {
+            Action::SaveSettings(write) => {
+                let completion = write.save();
+                exchange.observation().settings = Some(completion);
+            }
             Action::RecoverCard { profile, source } => {
                 let result = crate::progress::recover_card(&profile, &source, None);
                 let output = recovery_prompt(
