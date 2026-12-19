@@ -1065,6 +1065,31 @@ fn recovery_actions() {
             0
         );
     }
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    for media in [Media::Cartridge, Media::Card] {
+        ui.set_recovery(RecoveryView {
+            media,
+            status: crate::RecoveryStatus::Occupied,
+            ..Default::default()
+        });
+        settle();
+        let message = ElementHandle::find_by_element_type_name(&ui, "RecoveryFeedback")
+            .find_map(|item| item.accessible_label())
+            .unwrap();
+        if media == Media::Card {
+            assert!(message.contains("card"));
+            assert!(!message.contains(".sav"));
+        } else {
+            assert!(message.contains("leave it in place"));
+            assert!(message.contains("complete.sha256"));
+            assert!(message.contains(".raw"));
+        }
+        inside(&ui, "Open game");
+        inside(&ui, "Game setup…");
+    }
     ui.hide().unwrap();
 }
 
@@ -1169,6 +1194,18 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(problem(Problem::Renderer).contains("Vulkan"));
     assert!(problem(Problem::CardConflict).contains("No accessory"));
     assert!(problem(Problem::MissingCardWithHistory).contains("backups"));
+    for issue in [
+        Problem::MissingCard,
+        Problem::MissingCardWithHistory,
+        Problem::GameCardUnavailable,
+    ] {
+        assert!(problem(issue).contains("Restore previous card…"));
+        assert!(problem(issue).contains("No accessory"));
+    }
+    for issue in [Problem::MissingSaveWithHistory, Problem::SaveSize] {
+        assert!(problem(issue).contains("Import cartridge save…"));
+    }
+    assert!(problem(Problem::SaveSize).contains("leave it in place"));
     assert!(problem(Problem::None).is_empty());
     inside(&ui, "Open game");
 

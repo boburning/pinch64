@@ -38,8 +38,16 @@ pub(super) struct Import {
 // Preserve ordinary native paths. Show escaped bytes for names that could
 // otherwise collapse to the same text or break up the labels on the dialog.
 fn display(path: &Path) -> SharedString {
+    fn needs_escape(ch: char) -> bool {
+        ch.is_control()
+            || matches!(
+                ch,
+                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            )
+    }
+
     match path.to_str() {
-        Some(s) if !s.chars().any(char::is_control) => s.into(),
+        Some(s) if !s.chars().any(needs_escape) => s.into(),
         _ => format!("{path:?}").into(),
     }
 }
@@ -216,6 +224,21 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_each_path_on_one_line_without_direction_overrides() {
+        let name = "Récupération/ゲーム/backup.raw";
+        assert_eq!(display(Path::new(name)), name);
+        for separator in [
+            '\n', '\u{061c}', '\u{200f}', '\u{2028}', '\u{2029}', '\u{202e}', '\u{2067}',
+        ] {
+            let name = format!("folder{separator}other/backup.raw");
+            let shown = display(Path::new(&name));
+            assert!(!shown.contains(separator));
+            assert!(shown.contains(&separator.escape_debug().to_string()));
+            assert!(shown.contains("other/backup.raw"));
+        }
+    }
 
     #[test]
     fn arm_only_the_reviewed_request_after_the_full_delay() {

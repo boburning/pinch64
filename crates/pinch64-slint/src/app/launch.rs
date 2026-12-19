@@ -86,7 +86,6 @@ impl Desktop {
         if !self.idle() {
             return;
         }
-        self.recovery = Default::default();
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -100,6 +99,7 @@ impl Desktop {
             launch != Launch::Play,
             launch == Launch::Buffered,
         ) {
+            self.recovery = None;
             self.setup.launched(launch);
             ui.set_game_name(name.into());
             self.ensure_timer(ui);
@@ -130,7 +130,8 @@ impl Desktop {
             return;
         };
         desktop.picking = true;
-        desktop.recovery = Default::default();
+        // A canceled chooser must not dismiss a storage warning. Replace
+        // the previous result only when the worker accepts a new request.
         desktop.message = SharedString::default();
         desktop.menu.invalidate();
         desktop.publish_keys();
