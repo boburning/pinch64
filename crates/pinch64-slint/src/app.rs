@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pinch64_player::{
-    Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, StateResult,
+    Action, CardRisk, FrameUpdate, Observation, Pending, Phase, Picture, Player, Problem,
+    StateResult,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{ModifiersState, PhysicalKey};
@@ -20,7 +20,11 @@ use slint::{
 
 use crate::input::{Context, Keys};
 use crate::startup::Startup;
-use crate::{AppWindow, Intent, Screen, video};
+use crate::{AppWindow, Intent, Question, Screen, video};
+
+pub(crate) mod menu;
+mod progress;
+use progress::Progress;
 
 /// The callback runs on the session worker. Only one wakeup may be waiting
 /// on the event loop. Rearm before the UI pulls, so a racing publish cannot
@@ -50,6 +54,7 @@ pub struct Desktop {
     profile: PathBuf,
     timer: Timer,
     keys: Keys,
+    menu: menu::Menu,
     modifiers: ModifiersState,
     focused: bool,
     game_focused: bool,
@@ -57,6 +62,7 @@ pub struct Desktop {
     closing: bool,
     ending: bool,
     message: SharedString,
+    progress: Progress,
 }
 
 impl Desktop {
@@ -76,6 +82,7 @@ impl Desktop {
             profile: launch.profile,
             timer: Timer::default(),
             keys: Keys::default(),
+            menu: menu::Menu::default(),
             modifiers: ModifiersState::empty(),
             focused: false,
             game_focused: false,
@@ -83,6 +90,7 @@ impl Desktop {
             closing: false,
             ending: false,
             message: SharedString::default(),
+            progress: Progress::default(),
         }));
 
         if !(settings.keyboard && settings.pads && settings.sticks && settings.hardware) {
@@ -100,7 +108,16 @@ impl Desktop {
         let (state, window) = weak();
         ui.on_observe(move |devices| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
-                state.borrow_mut().observe(&ui, devices);
+                let (phase, pending, commands) = {
+                    let mut desktop = state.borrow_mut();
+                    desktop.observe(&ui, devices);
+                    (
+                        desktop.view.phase,
+                        desktop.view.pending,
+                        std::mem::take(&mut desktop.view.menu_commands),
+                    )
+                };
+                menu::navigate(&ui, phase, pending, commands);
             }
         });
         let (state, window) = weak();
@@ -111,6 +128,14 @@ impl Desktop {
                 } else {
                     state.borrow_mut().request(&ui, intent);
                 }
+            }
+        });
+        let (state, window) = weak();
+        ui.on_confirm(move |token| {
+            if let (Some(state), Some(ui), Ok(key)) =
+                (state.upgrade(), window.upgrade(), token.parse::<u64>())
+            {
+                state.borrow_mut().confirm(&ui, key);
             }
         });
         let state = Rc::downgrade(&desktop);
@@ -162,7 +187,7 @@ impl Desktop {
             EventResult::Propagate
         });
 
-        desktop.borrow().project(ui);
+        desktop.borrow_mut().project(ui);
         if let Some(game) = launch.game {
             let (state, window) = weak();
             Timer::single_shot(Duration::ZERO, move || {
@@ -210,6 +235,7 @@ impl Desktop {
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
         match event {
             WindowEvent::Focused(active) => {
+                self.menu.invalidate();
                 self.focused = *active;
                 if !active {
                     self.keys.clear();
@@ -217,12 +243,19 @@ impl Desktop {
                 }
                 self.publish_keys();
             }
-            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.menu.invalidate();
+                self.modifiers = modifiers.state();
+            }
+            WindowEvent::MouseInput { .. } => self.menu.invalidate(),
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic,
                 ..
             } => {
+                if self.context() == Context::Menu {
+                    self.menu.invalidate();
+                }
                 // Opening blocks gameplay, but its Cancel shortcut still
                 // belongs to Slint. Never turn a repeated or synthetic
                 // press into a fresh activation.
@@ -343,6 +376,19 @@ impl Desktop {
         if self.picking || self.closing {
             return;
         }
+        // A queued shortcut or activation cannot reach another page or
+        // approve a destructive action. Confirmation has its own callback.
+        if self.progress.confirming() && intent != Intent::Back
+            || self.progress.open
+                && !matches!(
+                    intent,
+                    Intent::Back | Intent::Capture | Intent::Load | Intent::Restart
+                )
+        {
+            return;
+        }
+        let stopped = matches!(self.view.phase, Phase::Paused | Phase::Interrupted)
+            && self.view.pending == Pending::None;
         self.message = SharedString::default();
         let accepted = match intent {
             Intent::OpenGame => return,
@@ -353,9 +399,35 @@ impl Desktop {
             Intent::CancelOpen => self.player.cancel_open(),
             Intent::Pause => self.player.request(Action::Pause),
             Intent::Resume if self.can_resume() => self.player.request(Action::Resume),
-            Intent::EndGame => self.player.request(Action::Return {
+            Intent::EndGame if stopped && self.view.save_programming => {
+                self.progress.ask(Question::End, &self.view)
+            }
+            Intent::EndGame if stopped => self.player.request(Action::Return {
                 discard_programming: false,
             }),
+            Intent::Progress if stopped => {
+                self.progress.open = true;
+                self.progress.focus = Intent::Back;
+                true
+            }
+            Intent::Back if stopped => {
+                self.progress.back() || self.can_resume() && self.player.request(Action::Resume)
+            }
+            Intent::Capture if stopped && self.progress.open => {
+                self.progress.focus = Intent::Capture;
+                if self.view.has_state {
+                    self.progress.ask(Question::Replace, &self.view)
+                } else {
+                    self.player.request(Action::CaptureState)
+                }
+            }
+            Intent::Load if stopped && self.progress.open => {
+                self.progress.focus = Intent::Load;
+                self.player.request(Action::LoadState)
+            }
+            Intent::Restart if stopped && self.progress.open => {
+                self.progress.ask(Question::Restart, &self.view)
+            }
             Intent::Retry if self.view.state_result == StateResult::RecoverRenderer => {
                 self.player.request(Action::LoadState)
             }
@@ -369,6 +441,19 @@ impl Desktop {
             self.message = "That action is no longer available.".into();
         }
         self.observe(ui, false);
+    }
+
+    fn confirm(&mut self, ui: &AppWindow, key: u64) {
+        if self.picking || self.closing {
+            return;
+        }
+        if let Some(action) = self.progress.review_action(&self.view, key, Instant::now()) {
+            self.message = SharedString::default();
+            if !self.player.request(action) {
+                self.message = "That action is no longer available.".into();
+            }
+            self.observe(ui, false);
+        }
     }
 
     fn close(&mut self, ui: &AppWindow) {
@@ -453,7 +538,7 @@ impl Desktop {
         {
             ui.window().set_fullscreen(false);
         }
-        let menu = std::mem::take(&mut next.menu_commands);
+        self.progress.reconcile(&next, self.closing);
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
@@ -464,6 +549,12 @@ impl Desktop {
             self.timer.set_interval(interval);
         }
         self.project(ui);
+        self.menu.sample(
+            devices,
+            self.focused && !self.picking && !self.closing,
+            self.modifiers,
+            &mut self.view.menu_commands,
+        );
         if enter_game && !self.closing {
             ui.invoke_focus_game();
         }
@@ -473,23 +564,10 @@ impl Desktop {
         }
         if self.closing {
             self.close(ui);
-            return;
-        }
-        if self.focused && !self.picking {
-            for command in menu {
-                if command == MenuCommand::TogglePause {
-                    match self.view.phase {
-                        Phase::Playing => self.request(ui, Intent::Pause),
-                        Phase::Paused if self.can_resume() => self.request(ui, Intent::Resume),
-                        _ => {}
-                    }
-                    break;
-                }
-            }
         }
     }
 
-    fn project(&self, ui: &AppWindow) {
+    fn project(&mut self, ui: &AppWindow) {
         let view = &self.view;
         let status = if !self.message.is_empty() {
             self.message.clone()
@@ -497,7 +575,8 @@ impl Desktop {
             match view.problem {
                 _ if view.save_blocked && view.conflicts != 0 => "Progress changed outside Pinch64. Your game is still open.",
                 _ if view.save_blocked => "Couldn’t save progress. Check the profile folder and try again.",
-                Problem::None if view.save_programming => "The game is still writing progress.",
+                Problem::GameStopped => "The game stopped unexpectedly.",
+                Problem::GameCardUnavailable => "The game’s Controller Pak is unavailable.",
                 Problem::None if view.card_risk != CardRisk::None => "Check the Controller Pak before resuming.",
                 Problem::None => "",
                 Problem::ReadGame => "Couldn’t read this game. Check the file and try again.",
@@ -531,6 +610,9 @@ impl Desktop {
                 && view.state_result == StateResult::RecoverRenderer,
             status,
         };
+        if screen.paused || screen.interrupted {
+            self.menu.project(ui, self.progress.project(view));
+        }
         if ui.get_screen() != screen {
             ui.set_screen(screen);
         }

@@ -3809,6 +3809,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dirs",
+ "i-slint-backend-selector",
  "i-slint-backend-testing",
  "pinch64-player",
  "rfd",
