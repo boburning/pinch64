@@ -1975,7 +1975,10 @@ does the same for a store, which must then reach RAM with uncached timing.
 `a_mapped_block_loads_through_a_remapped_data_page` runs a mapped loop that
 loads through a mapped data page, then maps the page to another frame between
 requests. Blocks must serve the loads before and after, and every engine must
-read the new frame. Refusing mapped data addresses fails it.
+read the new frame. The data entry then moves to another ASID while its line
+stays resident: a direct block entry may run only the word before the load, and
+every guest load takes a refill. Refusing mapped data addresses fails it, and
+so does a data translation that ignores the ASID.
 
 Out of scope in the generated families: ASID or mapping changes during a run,
 mapped accesses at EXL or ERL, user, supervisor and 64-bit addressing, page
