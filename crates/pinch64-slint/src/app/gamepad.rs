@@ -272,6 +272,10 @@ impl Editor {
         std::mem::take(&mut self.dirty).then(|| self.view.clone())
     }
 
+    fn save_warning(&self) -> bool {
+        matches!(self.view.status, Status::Unchanged | Status::Unconfirmed)
+    }
+
     fn assignments_changed(&mut self, previous: Observed, now: Observed) {
         self.moved = 0;
         self.view.moved_ports = SharedString::default();
@@ -286,6 +290,11 @@ impl Editor {
         self.focus = None;
         self.selected = None;
         self.view.page = Page::Assignments;
+        // A worker wake and an SDL poll can both arrive before one paint.
+        // Keep a save warning until the next accepted action.
+        if self.save_warning() {
+            return;
+        }
         self.view.status = if interrupted {
             Status::Changed
         } else {
@@ -482,7 +491,7 @@ impl Editor {
             return;
         };
         if !self.accepts(now, &cmd) {
-            if self.showing() && !self.dirty {
+            if self.showing() && !self.dirty && !self.save_warning() {
                 self.view.status = Status::Unavailable;
                 self.dirty = true;
             }

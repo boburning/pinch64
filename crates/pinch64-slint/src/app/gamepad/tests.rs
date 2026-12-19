@@ -39,6 +39,35 @@ fn saving_disables_old_commands_and_handles_hotplug_before_completion() {
     assert_eq!(updated.status, Status::Unconfirmed);
     assert_ne!(old.key, updated.key);
     assert!(!editor.accepts(Observed::read(&view).unwrap(), &old));
+
+    // A passive refresh or delayed click must not erase the warning.
+    view.edit_result = None;
+    view.gamepad_revision += 1;
+    let refreshed = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(refreshed.status, Status::Unconfirmed);
+    editor.request(&mut player, &view, &profile, old);
+    assert!(editor.observe(&mut player, &view, false).is_none());
+
+    // The worker wake can arrive just before the next SDL poll.
+    editor.request(
+        &mut player,
+        &view,
+        &profile,
+        command(&refreshed, Action::Edit, 2),
+    );
+    let controls = editor.observe(&mut player, &view, false).unwrap();
+    assert_eq!(controls.status, Status::Idle);
+    editor.submitted(true, Status::RangeSaved);
+    view.revision.request += 1;
+    view.edit_result = Some(EditResult::Failed);
+    let failed = editor.observe(&mut player, &view, false).unwrap();
+    assert_eq!(failed.status, Status::Unchanged);
+    assert_eq!(failed.page, Page::Controls);
+    view.edit_result = None;
+    view.gamepad_revision += 1;
+    let polled = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(polled.page, Page::Assignments);
+    assert_eq!(polled.status, Status::Unchanged);
     player.finish().unwrap();
     assert!(!profile.exists());
 }
