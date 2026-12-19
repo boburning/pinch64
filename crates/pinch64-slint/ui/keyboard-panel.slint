@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button } from "button.slint";
-import { ScrollView } from "std-widgets.slint";
+import { ActionList, Button } from "button.slint";
 import { Theme } from "theme.slint";
 
 export enum KeyboardAction { choose, reset, back }
@@ -49,14 +48,6 @@ export component KeyboardPanel inherits Rectangle {
             : @tr("Choose a control, then press a key. Used keys swap controls. Changes save immediately.");
     }
 
-    function reveal(top: length, size: length) {
-        if (top + scroll.content-y < 0px) {
-            scroll.content-y = min(0px, 4px - top);
-        } else if (top + size + scroll.content-y > scroll.visible-height) {
-            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, scroll.visible-height - top - size - 4px));
-        }
-    }
-
     background: Theme.surface;
     border-color: Theme.divider;
     border-width: 1px;
@@ -84,14 +75,15 @@ export component KeyboardPanel inherits Rectangle {
             accessible-role: text;
             accessible-label: self.text;
         }
-        scroll := ScrollView {
-            horizontal-scrollbar-policy: always-off;
+        scroll := ActionList {
             content-height: rows.preferred-height;
             rows := VerticalLayout {
                 width: scroll.visible-width;
                 spacing: 6px;
                 alignment: start;
                 for name[index] in root.names : Button {
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     min-height: 36px;
                     horizontal-stretch: 1;
                     text: @tr("{} · {}", name, root.key-name(root.keyboard.keys[index]));
@@ -101,10 +93,10 @@ export component KeyboardPanel inherits Rectangle {
                     changed selected => {
                         if (!self.selected && root.keyboard.showing) {
                             self.focus();
-                            root.reveal(self.y, self.height);
+                            scroll.reveal(self.absolute-position.y, self.height);
                         }
                     }
-                    changed has-focus => { if (self.has-focus) { root.reveal(self.y, self.height); } }
+                    changed has-focus => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
                     revision: root.keyboard.key;
                     clicked => { root.action(KeyboardAction.choose, index, root.keyboard.key); }
                 }

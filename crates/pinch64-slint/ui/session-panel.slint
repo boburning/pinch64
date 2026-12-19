@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { WrappedButton } from "button.slint";
-import { ScrollView } from "std-widgets.slint";
+import { ActionList, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
 import { CopyStatus, Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
 
 component MenuButton inherits WrappedButton {
     in property <bool> preferred;
-    callback reveal(length, length);
     horizontal-stretch: 1;
 
     init => { if (preferred && self.enabled) { self.focus(); } }
     changed enabled => { if (preferred && self.enabled) { self.focus(); } }
-    changed has-focus => { if (self.has-focus) { self.reveal(self.y, self.height); } }
+    changed has-focus => { if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); } }
 }
 
 component Explanation inherits Text {
@@ -74,14 +72,6 @@ export component SessionPanel inherits FocusScope {
         : progress.programming ? @tr("The cartridge is still saving. Restarting now will lose the unfinished write and unsaved play. Cancel and resume to let saving finish.")
         : @tr("Unsaved play will be lost. Cartridge and Controller Pak saves will be kept.");
 
-    function reveal(top: length, size: length) {
-        if (top + scroll.content-y < 0px) {
-            scroll.content-y = min(0px, 4px - top);
-        } else if (top + size + scroll.content-y > scroll.visible-height) {
-            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, scroll.visible-height - top - size - 4px));
-        }
-    }
-
     focus-on-tab-navigation: false;
     focus-on-click: false;
     key-pressed(event) => {
@@ -125,8 +115,7 @@ export component SessionPanel inherits FocusScope {
                 || root.progress.copy-result.status == CopyStatus.copied
                 || root.progress.copy-result.status == CopyStatus.exported ? Theme.text : Theme.error;
         }
-        scroll := ScrollView {
-            horizontal-scrollbar-policy: always-off;
+        scroll := ActionList {
             content-height: items.preferred-height;
             items := VerticalLayout {
                 width: scroll.visible-width;
@@ -197,21 +186,24 @@ export component SessionPanel inherits FocusScope {
                     enabled: root.idle && (root.card-alert || root.screen.can-resume);
                     preferred: !root.returning && root.progress.focus == Intent.resume;
                     primary: true;
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(root.card-alert ? Intent.review-card : Intent.resume); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.can-retry : MenuButton {
                     caption: @tr("Retry");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.retry;
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.retry); }
                 }
                 if !root.asking && !root.progress.showing : MenuButton {
                     caption: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.fullscreen;
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.fullscreen); }
                 }
                 if !root.asking && !root.progress.showing : MenuButton {
@@ -219,70 +211,80 @@ export component SessionPanel inherits FocusScope {
                         : root.screen.save-blocked ? @tr("Retry save and end") : @tr("End game");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.end-game;
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.end-game); }
                 }
                 if !root.asking && !root.progress.showing : MenuButton {
                     caption: @tr("Game progress…");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.progress;
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.progress); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: @tr("Game setup…");
                     enabled: root.idle;
                     preferred: root.return-to-setup;
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.setup); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: @tr("Paks…");
                     enabled: root.idle;
                     preferred: root.return-to-paks;
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.paks); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: @tr("Keyboard…");
                     enabled: root.idle;
                     preferred: root.return-to-keyboard;
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.keyboard); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: @tr("Gamepads…");
                     enabled: root.idle;
                     preferred: root.return-to-gamepads;
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.gamepads); }
                 }
                 if !root.asking && !root.progress.showing : MenuButton {
                     caption: @tr("Diagnostics…");
                     enabled: root.idle;
                     preferred: root.return-to-report;
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.diagnostics(); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
                     caption: root.progress.has-state ? @tr("Replace temporary state…") : @tr("Save temporary state");
                     enabled: root.paused;
                     preferred: root.progress.focus == Intent.capture;
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.capture); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
                     caption: root.screen.can-retry ? @tr("Recover current game") : @tr("Load temporary state");
                     enabled: root.can-load;
                     preferred: root.progress.focus == Intent.load;
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.load); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
                     caption: @tr("Restart game…");
                     enabled: root.paused && !root.screen.save-blocked;
                     preferred: root.progress.focus == Intent.restart;
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.restart); }
                 }
                 if !root.asking && root.progress.copies : Explanation {
@@ -308,7 +310,8 @@ export component SessionPanel inherits FocusScope {
                         : item == Intent.project ? @tr("Write cartridge files and a separate .mpk for each installed card for Project64.")
                         : item == Intent.retroarch ? @tr("Write one .srm for the Mupen64Plus-Next or ParaLLEl-N64 core in RetroArch.")
                         : @tr("Write to a new folder. Leave profile files unchanged.");
-                    reveal(top, size) => { root.reveal(top, size); }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
                     revision: "\{root.progress.copy-key}/\{self.caption}";
                     clicked => { root.copy-saves(item, root.progress.copy-key); }
                 }

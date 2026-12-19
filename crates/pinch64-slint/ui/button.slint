@@ -1,12 +1,43 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button as Control, Palette } from "std-widgets.slint";
+import { Button as Control, Palette, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 // One instance per window. A native focus loss and regain can arrive in
 // one event batch, before changed has-focus runs on a nested control.
 export global Activation {
     in-out property <int> generation;
+}
+
+export struct ActionViewport {
+    scrollable: bool,
+    top: length,
+    height: length,
+}
+
+// A button can sit inside another layout. Use window coordinates for
+// its position so rows and nested controls can share the same list.
+export component ActionList inherits ScrollView {
+    horizontal-scrollbar-policy: always-off;
+    out property <ActionViewport> bounds: {
+        scrollable: true,
+        top: root.absolute-position.y,
+        height: root.visible-height,
+    };
+
+    public function reveal(position: length, size: length) {
+        root.reveal-row(position - root.bounds.top - root.content-y, size);
+    }
+
+    public function reveal-row(top: length, size: length) {
+        let offset = top + root.content-y;
+        if (offset < 0px || size + 4px > root.visible-height) {
+            root.content-y = min(0px, max(root.visible-height - root.content-height, 4px - top));
+        } else if (offset + size > root.visible-height) {
+            root.content-y = min(0px, max(root.visible-height - root.content-height,
+                root.visible-height - top - size - 4px));
+        }
+    }
 }
 
 // Intercept before Fluent dispatches on key-down. A dialog opened by a
@@ -17,10 +48,31 @@ export component ReleaseScope inherits FocusScope {
     in property <string> revision;
     in property <bool> enter-only;
     callback activate();
+    in property <ActionViewport> viewport;
+    callback request-view();
     private property <string> held;
     private property <string> held-revision;
     private property <int> held-generation;
-    private property <bool> available: root.enabled && root.active;
+
+    // Scrolling with the mouse can leave keyboard focus outside the
+    // viewport. Reveal that action on the first press without arming it.
+    // Fixed controls have no viewport.
+    private property <length> top: self.absolute-position.y - root.viewport.top;
+    private property <length> exposed: min(root.viewport.height, root.top + root.height) - max(0px, root.top);
+    // Require the start of the label even on oversized rows. Allow the
+    // 4px reveal margin and one pixel of rounding on scaled displays.
+    private property <bool> readable: !root.viewport.scrollable
+        || (root.top >= -1px && root.exposed > 0px
+            && root.exposed + 1px >= min(root.height, root.viewport.height - 4px));
+    // Slint scrolls a newly focused item into view only if it fits.
+    // Avoid competing with that animation on ordinary rows.
+    private property <bool> oversized-focus: root.active
+        && root.viewport.height > 0px && root.height > root.viewport.height;
+    changed oversized-focus => {
+        if (self.oversized-focus) { root.request-view(); }
+    }
+
+    private property <bool> available: root.enabled && root.active && root.readable;
     out property <bool> armed: root.available && root.held-generation == Activation.generation
         && root.held != "" && root.held-revision == root.revision;
 
@@ -37,7 +89,12 @@ export component ReleaseScope inherits FocusScope {
         if (!event.repeat) {
             let plain = !event.modifiers.control && !event.modifiers.alt
                 && !event.modifiers.shift && !event.modifiers.meta;
-            root.held = root.enabled && plain && !root.armed ? event.text : "";
+            if (plain && root.enabled && !root.readable) {
+                root.cancel();
+                root.request-view();
+                return accept;
+            }
+            root.held = root.available && plain && !root.armed ? event.text : "";
             root.held-generation = Activation.generation;
             root.held-revision = root.revision;
         }
@@ -67,6 +124,8 @@ export component Button inherits Rectangle {
     in property <bool> primary;
     in property <bool> wrap-label;
     out property <bool> has-focus: control.has-focus;
+    in property <ActionViewport> viewport;
+    callback reveal(length, length);
     callback clicked();
 
     forward-focus: control;
@@ -81,6 +140,8 @@ export component Button inherits Rectangle {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         active: control.has-focus;
+        viewport: root.viewport;
+        request-view => { root.reveal(root.absolute-position.y, root.height); }
         enabled: root.enabled;
         revision: root.revision;
         activate => { root.clicked(); }
