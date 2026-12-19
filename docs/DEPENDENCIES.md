@@ -1650,6 +1650,52 @@ closing a deferred bot PR, check what future versions that would suppress and
 how to restore it from the dashboard. When alert access is unavailable, record
 the coverage gap and use available CI, dashboard, and upstream advisory evidence.
 
+### Freshness and capacity
+
+Keep five routine bot PRs available, with at most two new proposals per hour.
+An open PR is an available proposal, not an assignment or a demand to run a
+local build. Across runners, normally work on about two routine dependency
+deliveries at a time; use existing claims to coordinate selection and avoid
+duplicate reviews or builds. Unclaimed or explicitly held PRs do not consume
+active work slots. Increase active work when eligible backlog and idle capacity
+justify it, provided shared lockfiles and integration verification stay
+coordinated. Applicable security fixes take immediate priority and are exempt
+from the ordinary limits.
+
+At existing natural work-boundary triage, distinguish open, rate-limited,
+pending-status, awaiting-schedule and closed/ignored dashboard entries.
+Use upstream release eligibility (after the age gate and intentional schedule),
+not just PR creation date, to assess freshness. If the first eligible date
+cannot be established, record the first observed eligible date in the existing
+PR or dashboard thread; do not invent an age.
+
+- Prefer material fixes, then the oldest eligible, unblocked update or batch.
+  Aim to integrate eligible routine updates within seven days; at fourteen
+  days, record the cause, owner and dated next check in the existing thread.
+  These are targets, not permission to waive verification or force a version.
+- Keep eligible routine work moving while migrations are held. Resume a held
+  update on relevant new evidence, rather than repeatedly retrying its tests.
+  Before parking a PR by closing it, confirm Renovate's suppression scope and
+  restoration path, preserve the evidence and dated revisit, and verify it
+  appears in the dashboard's closed/ignored queue. If parking would hide
+  future fixes, keep it visible and recheck on new releases or advisories.
+- If eligible backlog persists across natural triage checks, compare the last
+  seven days of merged updates (including owned successors, excluding bot-only
+  or superseded closures), oldest eligible age, blockers and actual CI/review
+  load. Adjust the proposal limits through a normal reviewed config change
+  only when evidence warrants it. Increase capacity for persistent queue delay;
+  reduce waste first by grouping, avoiding duplicate work and not retrying
+  unchanged blockers. Do not reduce capacity merely to minimize open PR count.
+  There is no routine manual overflow procedure, polling service, scheduled
+  model task or additional CI workflow.
+
+Use existing PR or dashboard discussion for evidence and handoff. Dashboard
+controls remain available for recovery; do not force Pending Status Checks or
+Awaiting Schedule to bypass ordinary age or schedule. Check ordinary release age
+at review and resolution even for a manually restored proposal. The ordinary
+independent review, Required, exact-head squash and integrated-main
+verification remain mandatory.
+
 ### Automation coverage
 
 [`renovate.json`](../renovate.json) covers Cargo manifests and `Cargo.lock`,
@@ -1672,12 +1718,19 @@ exceptions in `deny.toml`.
 
 Qualify compatibility sets together when the change requires it, including SDL's
 resolved native source, AGP/Gradle/JDK/SDK/NDK, and the AndroidX coroutines runtime
-with its JVM test dependency. Keep unrelated actions and tooling independently
-reviewable. Routine proposals run throughout the week with three open PRs, one
-new PR per hour, and a three-day minimum for releases with usable timestamps in
-the configured datasources. Gitlinks are outside this rule. Only Cargo gets
-Monday lockfile maintenance. Keep ordinary Gradle and wrapper updates, the
-monthly validator window and conflict-driven rebases.
+with its JVM test dependency. Batch ordinary action minor/patch releases,
+selected Rust runtime patches and Rust test-only patches separately. Keep
+Android app updates focused on compatible, independently verifiable sets.
+Keep major upgrades, compiler/renderer and OS changes, native build inputs,
+the exact ZIP iterator pin, Android toolchains
+and unrelated tooling independently reviewable (except existing compatibility
+families). Split a batch into an owned successor if changes cannot be verified
+together; do not hold safe members behind an unrelated blocker. Routine
+proposals run throughout the week with five open PRs, two new PRs per
+hour, and a three-day minimum for releases with usable timestamps in the
+configured datasources. Gitlinks are outside this rule. Only Cargo gets Monday
+lockfile maintenance. Keep ordinary Gradle and wrapper updates, the monthly
+validator window and conflict-driven rebases.
 
 Compatible ranges let Cargo change direct as well as transitive versions without
 a manifest edit. Renovate's experimental [Cargo synchronization](https://docs.renovatebot.com/key-concepts/minimum-release-age/#cargo)
@@ -1702,8 +1755,10 @@ regeneration until the fix is eligible. Preserve required safe version bounds.
 Keep Dependabot vulnerability and malware alerts on, Dependabot update PRs off
 and Renovate automerge off. The weekly Cargo policy check also covers unchanged
 locks. Renovate's vulnerability path bypasses ordinary schedules, age and rate
-limits. Inspect the whole repair, including companion updates. Local Cargo
-settings can still apply. Act immediately on applicable alerts even without a
+limits. Inspect the whole repair, including companion updates. A security PR title is
+not proof that the fixed version resolved; compare the actual lock and affected
+paths with the advisory. Local Cargo settings and resolver age filtering can
+still apply, so prepare a targeted manual repair immediately if needed. Act immediately on applicable alerts even without a
 bot PR. Trace affected copies and parents, repair through a parent if needed,
 or contain an unpatched dependency. Verify the resolved paths and reconcile
 the alert after integration. Follow [private reporting](../SECURITY.md) for

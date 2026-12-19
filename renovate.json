@@ -19,7 +19,8 @@
   "labels": ["dependencies"],
   "dependencyDashboard": {
     "enabled": true,
-    "labels": ["dependencies"]
+    "labels": ["dependencies"],
+    "footer": "Routine queue: five open PRs; normally work on two at a time across runners. See [freshness and capacity](https://github.com/boburning/pinch64/blob/main/docs/DEPENDENCIES.md#freshness-and-capacity). Security fixes take precedence; never bypass the routine release-age gate."
   },
   "cargo": {
     "lockFileMaintenance": {
@@ -29,8 +30,8 @@
     "minimumReleaseAgePackageManagerSync": true,
     "minimumReleaseAgePackageManager": "3 days"
   },
-  "prConcurrentLimit": 3,
-  "prHourlyLimit": 1,
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
   "vulnerabilityAlerts": {
     "enabled": true,
     "automerge": false
@@ -57,6 +58,28 @@
       "matchDatasources": ["crate", "npm", "github-tags", "github-releases", "github-release-attachments", "github-runners", "rust-version", "gradle-version", "maven"],
       "minimumReleaseAge": "3 days",
       "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "Batch routine action minor and patch releases, excluding runner images and reusable workflows.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["action"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "GitHub Actions minor and patch updates"
+    },
+    {
+      "description": "Batch ordinary Rust runtime patch releases; keep tightly coupled and exact-sensitive inputs separate.",
+      "matchManagers": ["cargo"],
+      "matchDepTypes": ["dependencies", "workspace.dependencies"],
+      "matchPackageNames": ["clap", "crc32fast", "serde", "serde_json", "sha2", "same-file", "jiff", "flate2", "libc", "postcard"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "Rust runtime patch updates"
+    },
+    {
+      "description": "Keep Rust test-only patch updates apart from runtime inputs.",
+      "matchManagers": ["cargo"],
+      "matchDepTypes": ["dev-dependencies"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "Rust test patch updates"
     },
     {
       "description": "The SDL wrapper, native binding and bundled source must agree.",
