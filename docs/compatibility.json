@@ -3035,6 +3035,26 @@
             "https://github.com/boburning/pinch64/issues/38#issuecomment-7861902556",
             "https://github.com/boburning/pinch64/issues/38#issuecomment-7861958919"
           ]
+        },
+        {
+          "id": "sm64-us-120-star-seed-copy",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "9a06a703fd2bdd65d8b4e550453bc51ae6c60090",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318",
+          "adapter": "SDL desktop with offscreen video and disk audio, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Copy the pinned RetroPie 120-star EEPROM into a fresh directory and use it as the normal desktop --save file. Compiled RSP blocks at the default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "In Copy File, copy Mario A to the empty Mario B and let the session end. Start a new process with the same save file and check file select.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "The copy screen showed both files at 120 stars and the desktop writer replaced the save, changing 122 bytes. After a cold relaunch with that file, file select showed Mario B with 120 stars beside Mario A. The relaunch left the save unchanged.",
+          "limits": "This covers an orderly exit and ordinary EEPROM reload on one host. Copying a file is a menu operation, not new gameplay progress. Forced termination, the Slint player, physical controls and audible output remain untested here.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7862723816"
+          ],
+          "compared_with": "sm64-us-120-star-seed"
         }
       ],
       "game": "super-mario-64",
