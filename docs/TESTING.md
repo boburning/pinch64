@@ -1903,9 +1903,40 @@ after warmup.
 Discovery and the oracle share integer IR lowering. Blocks also call the shared
 COP1 operations. The comparison checks their plumbing, timing and exits, and the
 fast arithmetic paths that blocks take against the general ones that stepping
-takes. It is not evidence about floating-point hardware. TLB-mapped and
-self-modifying code and interrupts are out of scope. For a longer replay, run
-the ignored
+takes. It is not evidence about floating-point hardware.
+
+`generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 more cases of the same bodies from TLB-mapped code. A trampoline in KSEG0
+enters the loop at a user address. Some loops start near the end of an even page
+and continue in an odd page at an unrelated frame. s0 and s1 reach the window
+through two more pairs. Each pair is global, matches the current ASID or misses.
+It can be invalid, clean or uncached, and its window page can be even or odd.
+s1 starts at the same byte as s0 or 0x40 after it. The handler also serves the
+refill vector. Native blocks refuse mapped code, so this family compares the
+resident path's translation, permission and cache choices with stepping.
+Test-only counters see resident runs that start at a mapped PC and loads and
+stores that the resident path serves at mapped addresses. After warmup, at least
+three quarters of the cases must retire mapped code there and half must serve
+mapped data there. The resident path never fills a mapped D-cache line. It only
+hits lines that stepping filled.
+
+`generated_timer_interrupts_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases with IE and the timer line enabled. Compare starts 50 to 800
+Count increments ahead. The handler sets it that far past the Count it reads,
+and other exceptions still skip their word. Interrupts are delivered between
+steps, so timer ticks fall within spans that block, region and resident runs
+would otherwise cover, and each run's deadline must stop before the tick. At
+least three quarters of the cases must take an interrupt after warmup, and half
+must take one where a request that ran block or region code ends. Two thirds must
+compile a block and run generated code after warmup, because frequent
+interrupts keep some heads below the threshold. Deliberate defects in the block,
+region and resident deadlines fail this test.
+
+Out of scope: ASID or mapping changes during a run, mapped accesses at EXL or
+ERL, user, supervisor and 64-bit addressing, page sizes other than 4 KiB,
+multiple matches and TLB shutdown, RCP and software interrupts, interrupt-enable
+changes inside a loop, and self-modifying code. For a longer replay of every
+family, run the ignored
 `generated_hot_blocks_match_stepped_execution_on_many_cases` with
 `PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.
 
@@ -3774,8 +3805,18 @@ produced a picture. A cached store writes the D-cache line that holds
 the address, so a program that keeps a value in a dirty line sees it. Unlike
 a CPU store, a cached store with no holding line writes RDRAM instead of
 allocating a line; the program's later loads see the same value. An uncached
-store writes RDRAM. No store takes guest time or invalidates the I-cache, so
-the pilot does not support code patches that the program has already fetched.
+store writes RDRAM. Like the device's CPU stores, no store invalidates the
+I-cache. Unlike them, no store takes guest time. A code patch in RDRAM reaches the program when
+it next fills that I-cache line, and code still in the cache runs unchanged until
+then, so a patch to code that never leaves the cache may never take effect. A
+patch held in a D-cache line waits for that line's writeback. A cached store
+that no line holds reaches RDRAM sooner than the device's write-allocating CPU
+store would. Native loop regions and blocks check their words when the line
+changes, discard code built from the old words and warm up again. The core's
+`code_patch` tests patch a KSEG0 hot loop that a region or a block runs. Native,
+reference and stepped integer IR keep the old word while the line stays, then
+switch to the new one once the program invalidates the line, with matching state
+at every request. Guest stores to code and DMA overlays have their own tests.
 A conditional reads what the program would load. A store to RDRAM that is not
 mapped yet is skipped and counted. The report adds
 `Cheats N codes SHA-256 X stores S skipped K` (JSON `cheats`).

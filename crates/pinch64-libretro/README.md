@@ -327,8 +327,9 @@ removing every cheat does not undo values already written: reset, or load
 a state saved without it, for a clean game. A cheat can change saved
 progress; keep a backup save.
 
-The core does not patch code the game has already fetched, so codes that
-rewrite game code may not take effect. With the supplied info file,
+A code that patches game code takes effect when the game next loads that
+code into the CPU's instruction cache; code still in the cache runs
+unchanged until then, so such a patch may never take effect. With the supplied info file,
 netplay and run-ahead stay unavailable, because it does not declare
 deterministic states.
 

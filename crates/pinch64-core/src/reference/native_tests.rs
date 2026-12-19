@@ -17,6 +17,8 @@ mod cache_stream;
 mod call_loop;
 #[path = "native_tests/chain.rs"]
 mod chain;
+#[path = "native_tests/code_patch.rs"]
+mod code_patch;
 #[path = "native_tests/conditional.rs"]
 mod conditional;
 #[path = "native_tests/direct_call.rs"]
