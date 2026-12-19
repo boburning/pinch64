@@ -27,6 +27,11 @@
 //! A fifth family draws bodies that the loop region decoder accepts:
 //! integer work, word products and word loads and stores through s0
 //! within one span, which may cross a cached line.
+//!
+//! A sixth family splits the hot block at an early conditional branch on
+//! a loop counter. Its taken side runs less often than half the time, so
+//! the block keeps the other side and guards the branch. Both sides then
+//! leave through a shared tail rather than repeating the block.
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError, TestRunner};
@@ -60,6 +65,10 @@ const HANDLER: [u32; 5] = [
     0x4200_0018, // eret
 ];
 const WORK: [u32; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
+// The split family's longest layout: a head of at most 2 + 4 words, a
+// fallthrough of at most 16 + 4, an alternate of at most 10 + 4 and the
+// shared tail.
+const SPLIT_WORDS: usize = 6 + 20 + 14 + 2;
 // The timer family's handler: set Compare `delta` increments past the
 // Count it reads on an interrupt, and skip the faulting word on any
 // other exception.
@@ -419,6 +428,87 @@ fn encode(ops: &[Op], slot: u32) -> Vec<u32> {
     words
 }
 
+// Straight words for the split family: no branches or stoppers, so
+// each side runs to its exit.
+fn split_op() -> impl Strategy<Value = u32> {
+    prop_oneof![
+        12 => alu(),
+        2 => checked(),
+        6 => memory(),
+        2 => product(),
+        4 => floating(),
+    ]
+}
+
+#[derive(Clone, Debug)]
+struct Split {
+    head: Vec<u32>,
+    // The taken side runs on one pass in `mask + 1`.
+    mask: u16,
+    likely: bool,
+    slot: u32,
+    fallthrough: Vec<u32>,
+    alternate: Vec<u32>,
+}
+
+fn split() -> impl Strategy<Value = Split> {
+    (
+        prop::collection::vec(alu().prop_map(unchecked), 0..=2),
+        prop::sample::select(vec![3u16, 7, 15]),
+        prop::bool::weighted(0.1),
+        alu().prop_map(unchecked),
+        prop::collection::vec(split_op(), 4..=16),
+        prop::collection::vec(split_op(), 2..=10),
+    )
+        .prop_map(|(head, mask, likely, slot, fallthrough, alternate)| Split {
+            head,
+            mask,
+            likely,
+            slot,
+            fallthrough,
+            alternate,
+        })
+}
+
+/// Lay out the split family's loop: the head counts passes in s2 and
+/// branches on its low bits to the alternate side. Each side ends with a
+/// branch to the tail, which returns to the head. A fault in a branch
+/// slot resumes in the slot without the branch, so a second branch to
+/// the tail follows it.
+fn encode_split(split: &Split) -> Vec<u32> {
+    const TO_TAIL: u32 = 0x1000_0000;
+    let mut words = split.head.clone();
+    words.push(0x2652_0001); // addiu s2, s2, 1
+    words.push(0x3253_0000 | u32::from(split.mask)); // andi s3, s2, mask
+    let branch = words.len();
+    // beq s3, zero, alternate; or beql, which annuls a fallthrough slot.
+    words.push(if split.likely {
+        0x5260_0000
+    } else {
+        0x1260_0000
+    });
+    words.push(split.slot);
+    let mut tails = Vec::new();
+    let mut side = |words: &mut Vec<u32>, body: &[u32]| {
+        words.extend_from_slice(body);
+        for _ in 0..2 {
+            tails.push(words.len());
+            words.extend([TO_TAIL, 0]);
+        }
+    };
+    side(&mut words, &split.fallthrough);
+    let alternate = words.len();
+    side(&mut words, &split.alternate);
+    let tail = words.len();
+    words.extend([0x1000_0000 | (-(tail as i32 + 1) as u32 & 0xffff), 0]);
+    words[branch] |= (alternate - branch - 1) as u32;
+    for at in tails {
+        words[at] |= (tail - at - 1) as u32;
+    }
+    debug_assert!(words.len() <= SPLIT_WORDS);
+    words
+}
+
 /// How a TLB lookup for a data pair resolves.
 #[derive(Clone, Copy, Debug)]
 enum Tag {
@@ -529,6 +619,7 @@ enum Family {
     Timer,
     Status,
     Region,
+    Split,
 }
 
 fn case(family: Family) -> impl Strategy<Value = Case> {
@@ -603,6 +694,18 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
         } else {
             Just(None).boxed()
         },
+        // The alternate side runs only in requests long enough for the
+        // whole block, so the split family also draws longer cuts.
+        if family == Family::Split {
+            (
+                split(),
+                prop::collection::vec((1..240u64, prop::option::weighted(0.2, 1..400u64)), 40),
+            )
+                .prop_map(Some)
+                .boxed()
+        } else {
+            Just(None).boxed()
+        },
     )
         .prop_map(
             move |(
@@ -616,8 +719,11 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                 mapping,
                 timer,
                 toggle,
-            )| Case {
-                words: {
+                split,
+            )| {
+                let mut words = if let Some((split, _)) = &split {
+                    encode_split(split)
+                } else {
                     if let Some((at, word)) = stopper.filter(|_| family != Family::Region) {
                         ops.insert(at.min(ops.len()), Op::Word(word));
                     }
@@ -630,23 +736,25 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                     } else {
                         slot
                     };
-                    let mut words = encode(&ops, slot);
-                    // FR may be clear at any compare once the loop flips it.
-                    if !full || toggle.is_some_and(|(bits, _)| bits & FR != 0) {
-                        words.iter_mut().for_each(|w| *w = even_compare_sources(*w));
-                    }
-                    words
-                },
-                registers,
-                fprs,
-                fcsr,
-                full,
-                data,
-                cuts,
-                mapping,
-                timer,
-                toggle: toggle.map(|(bits, _)| bits),
-                shift,
+                    encode(&ops, slot)
+                };
+                // FR may be clear at any compare once the loop flips it.
+                if !full || toggle.is_some_and(|(bits, _)| bits & FR != 0) {
+                    words.iter_mut().for_each(|w| *w = even_compare_sources(*w));
+                }
+                Case {
+                    words,
+                    registers,
+                    fprs,
+                    fcsr,
+                    full,
+                    data,
+                    cuts: split.map_or(cuts, |(_, cuts)| cuts),
+                    mapping,
+                    timer,
+                    toggle: toggle.map(|(bits, _)| bits),
+                    shift,
+                }
             },
         )
 }
@@ -761,6 +869,9 @@ struct Reach {
     regions: u32,
     region_iterations: u32,
     line_iterations: u32,
+    // Cases whose blocks left early after warmup, at a guard or a data
+    // guard.
+    side_exits: u32,
     retired: u64,
     native_retired: u64,
 }
@@ -886,6 +997,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     reach.region_iterations += u32::from(end_regions.0 > warm_regions.0);
     reach.line_iterations += u32::from(end_regions.1 > warm_regions.1);
     reach.native_after_warmup += u32::from(end.retired > warm.retired);
+    reach.side_exits += u32::from(end.side_exits > warm.side_exits);
     reach.retired += end.retired + end.reference_retired;
     reach.native_retired += end.retired;
     Ok(())
@@ -894,7 +1006,11 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
 fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
     // Eight NOPs warm the line before the loop. The body replaces the
     // zeros after them, which the stop leaves unfetched.
-    let template = boot_payload_at(&[0; 8 + MAX_BODY + 5], LOOP_PC);
+    let template = if family == Family::Split {
+        boot_payload_at(&[0; 8 + SPLIT_WORDS], LOOP_PC)
+    } else {
+        boot_payload_at(&[0; 8 + MAX_BODY + 5], LOOP_PC)
+    };
     let mut runner = TestRunner::new(Config {
         cases,
         failure_persistence: None,
@@ -913,7 +1029,8 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
         "generated blocks ({family:?}): {} of {cases} compiled blocks, {} ran generated \
          code after warmup, {} took a timer interrupt after warmup, {} ended generated \
          code at one, {} flipped Status bits after warmup, {} ran generated code under \
-         both settings, {} had a loop region ({} iterated after warmup, {} through one line), {} ran mapped \
+         both settings, {} had a loop region ({} iterated after warmup, {} through one line), \
+         {} left a block early after warmup, {} ran mapped \
          resident code ({} retired), {} served mapped data there ({} accesses), {} of {} \
          retired natively",
         reach.compiled,
@@ -925,6 +1042,7 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
         reach.regions,
         reach.region_iterations,
         reach.line_iterations,
+        reach.side_exits,
         reach.resident_code,
         reach.resident_retired,
         reach.resident_data,
@@ -967,6 +1085,7 @@ fn generated_hot_blocks_match_stepped_execution_on_many_cases() {
         Family::Timer,
         Family::Status,
         Family::Region,
+        Family::Split,
     ] {
         sweep(cases, seed, family);
     }
@@ -1047,4 +1166,16 @@ fn generated_loop_regions_match_stepped_execution_at_short_requests_and_event_cu
         "{}",
         reach.line_iterations
     );
+}
+
+#[test]
+fn generated_split_blocks_match_stepped_execution_at_short_requests_and_event_cuts() {
+    let reach = sweep(CASES, 0x5b11_7000, Family::Split);
+    assert!(reach.compiled >= CASES * 3 / 4, "{}", reach.compiled);
+    assert!(
+        reach.native_after_warmup >= CASES * 3 / 4,
+        "{}",
+        reach.native_after_warmup
+    );
+    assert!(reach.side_exits >= CASES / 2, "{}", reach.side_exits);
 }
