@@ -226,6 +226,14 @@ export component SessionPanel inherits FocusScope {
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.end-game;
                     viewport: scroll.bounds;
+                    // A quick refusal can rewrap the status above Retry
+                    // without a focus change. Watch the row in the layout
+                    // so wheel scrolling alone never pulls the list back.
+                    changed y => {
+                        if (self.has-focus && root.screen.save-blocked) {
+                            scroll.reveal-row(self.y, self.height);
+                        }
+                    }
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.end-game); }
                 }

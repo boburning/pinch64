@@ -168,6 +168,63 @@ fn save_warning_leaves_room_to_act_and_stays_named_while_scrolling() {
 }
 
 #[test]
+fn a_fast_retry_stays_visible_when_the_warning_rewraps() {
+    let ui = compact();
+    ui.set_text_size(56.);
+    let messages = ui.global::<crate::PlayerMessages>();
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        save_alert: true,
+        save_blocked: true,
+        status: messages.get_still_open(),
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        focus: Intent::SaveDetails,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    for _ in 0..3 {
+        keystroke(&ui, Key::Tab);
+    }
+    let retry = "Retry save and end";
+    within_scroll(&ui, "SessionPanel", retry);
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [Intent::EndGame]);
+    // A failed return can complete between polls. The next status
+    // wraps differently, but the focused action never lost focus.
+    ui.set_progress(ProgressView {
+        focus: Intent::EndGame,
+        ..ui.get_progress()
+    });
+    ui.set_screen(Screen {
+        status: messages.get_save_conflict(),
+        ..ui.get_screen()
+    });
+    draw(&ui);
+    within_scroll(&ui, "SessionPanel", retry);
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::EndGame]);
+
+    // Scrolling away intentionally still requires a press to reveal it.
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let row = button(&ui, retry);
+    wheel(&ui, &list, false, 100_000.);
+    assert!(row.absolute_position().y >= list.absolute_position().y + list.size().height);
+    keystroke(&ui, Key::Space);
+    assert!(requests.borrow().is_empty());
+    within_scroll(&ui, "SessionPanel", retry);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn save_details_leave_reading_space_above_back() {
     let ui = compact();
     ui.set_text_size(56.);
