@@ -225,13 +225,17 @@ export component PakPanel inherits FocusScope {
                 }
             }
         }
-        back := Setting {
-            text: root.detail ? @tr("Back to Paks") : @tr("Back to pause menu");
-            enabled: !root.busy;
-            accessible-description: message.text;
-            preferred: root.setup.focus == SetupAction.back;
-            key: root.setup.key;
-            clicked(token) => { root.action(SetupAction.back, 0, SetupChoice.auto, token); }
+        HorizontalLayout {
+            alignment: Theme.rtl ? LayoutAlignment.start : LayoutAlignment.end;
+            back := Setting {
+                width: 320px;
+                text: root.detail ? @tr("Back to Paks") : @tr("Back to pause menu");
+                enabled: !root.busy;
+                accessible-description: message.text;
+                preferred: root.setup.focus == SetupAction.back;
+                key: root.setup.key;
+                clicked(token) => { root.action(SetupAction.back, 0, SetupChoice.auto, token); }
+            }
         }
     }
     // A fast worker can finish before a disabled button is painted.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button } from "button.slint";
+import { WrappedButton } from "button.slint";
 import { TextEdit } from "std-widgets.slint";
 import { ControlSurface, Theme } from "theme.slint";
 
@@ -18,6 +18,8 @@ export component ReportPanel inherits Rectangle {
     in property <ReportView> report;
     in property <bool> modal;
     callback request(ReportAction, string);
+    private property <bool> review: root.report.step == ReportStep.preview || root.report.step == ReportStep.choosing;
+    private property <string> privacy: @tr("No game names, paths or saves. Review before sharing.");
     private property <bool> working: root.report.step == ReportStep.preparing
         || root.report.step == ReportStep.writing;
     private property <bool> failed: root.report.step == ReportStep.failed
@@ -29,9 +31,15 @@ export component ReportPanel inherits Rectangle {
     border-radius: 12px;
     border-width: 1px;
     VerticalLayout {
+        // The panel is sized by the window. Size its action row from that
+        // width without contributing button widths back to the window.
+        x: 0px;
+        width: parent.width;
+        height: parent.height;
         padding: 16px;
         spacing: 10px;
         Text {
+            horizontal-alignment: Theme.reading;
             text: @tr("Diagnostics report");
             wrap: word-wrap;
             font-weight: 700;
@@ -41,49 +49,53 @@ export component ReportPanel inherits Rectangle {
             accessible-label: self.text;
         }
         Text {
-            text: @tr("This report omits game names, file paths and save data. Review it before sharing.");
+            horizontal-alignment: Theme.reading;
+            text: root.review ? root.privacy
+                : root.report.step == ReportStep.preparing ? @tr("Preparing report…")
+                : root.report.step == ReportStep.no-selection ? @tr("No file selected. Nothing saved.")
+                : root.report.step == ReportStep.writing ? @tr("Saving report…")
+                : root.report.step == ReportStep.saved ? @tr("Report saved.")
+                : root.report.step == ReportStep.needs-json ? @tr("Use a file name ending in .json.")
+                : root.report.step == ReportStep.exists ? @tr("That file already exists. Choose a new name.")
+                : root.report.step == ReportStep.no-dialog ? @tr("Couldn’t open the file chooser.")
+                : root.report.step == ReportStep.write-error ? @tr("Couldn’t save the report. Try another folder.")
+                : @tr("Couldn’t prepare the report.");
             wrap: word-wrap;
-            color: Theme.secondary;
+            color: root.failed ? Theme.error : root.review ? Theme.secondary : Theme.text;
             accessible-role: text;
             accessible-label: self.text;
         }
         ControlSurface {
             focused: preview.has-focus;
             preview := TextEdit {
+                min-height: 48px;
+                vertical-stretch: 1;
                 text: root.report.content;
                 enabled: !root.modal && !root.working && root.report.content != "";
                 read-only: true;
                 wrap: word-wrap;
                 accessible-label: @tr("Report contents");
+                accessible-description: root.privacy;
             }
         }
-        if root.report.step != ReportStep.preview && root.report.step != ReportStep.choosing : Text {
-            color: root.failed ? Theme.error : Theme.text;
-            wrap: word-wrap;
-            accessible-role: text;
-            accessible-label: self.text;
-            text: root.report.step == ReportStep.preparing ? @tr("Preparing report…")
-                : root.report.step == ReportStep.no-selection ? @tr("No destination selected. Nothing was saved this time.")
-                : root.report.step == ReportStep.writing ? @tr("Saving report…")
-                : root.report.step == ReportStep.saved ? @tr("Report saved.")
-                : root.report.step == ReportStep.needs-json ? @tr("Use a file name ending in .json.")
-                : root.report.step == ReportStep.exists ? @tr("That file already exists. Choose a new name.")
-                : root.report.step == ReportStep.no-dialog ? @tr("Couldn’t open the file chooser.")
-                : root.report.step == ReportStep.write-error ? @tr("Couldn’t save the report. Choose a writable folder and try again.")
-                : @tr("Couldn’t prepare the report.");
-        }
-        HorizontalLayout {
+        actions := FlexboxLayout {
+            height: max(close-report.wrapped-height, save-report.wrapped-height);
+            flex-direction: Theme.row;
+            flex-wrap: no-wrap;
+            alignment: stretch;
             spacing: 10px;
-            Button {
-                text: @tr("Close report");
+            close-report := WrappedButton {
+                width: (actions.width - actions.spacing) / 2;
+                caption: @tr("Close report");
                 enabled: !root.modal && !root.working;
                 private property <bool> preferred: self.enabled && (root.report.step == ReportStep.preview || root.report.step == ReportStep.failed);
                 init => { if (self.preferred) { self.focus(); } }
                 changed preferred => { if (self.preferred) { self.focus(); } }
                 clicked => { root.request(ReportAction.back, ""); }
             }
-            Button {
-                text: @tr("Save report…");
+            save-report := WrappedButton {
+                width: (actions.width - actions.spacing) / 2;
+                caption: @tr("Save report…");
                 primary: true;
                 enabled: preview.enabled && root.report.content == preview.text;
                 private property <bool> preferred: self.enabled && root.report.step != ReportStep.preview && root.report.step != ReportStep.choosing;

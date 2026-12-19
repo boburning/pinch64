@@ -3,6 +3,8 @@
 //! The internal testing backend exercises generated elements and callbacks.
 //! It has no native dialogs or presented pixels. Font metrics can differ by host.
 
+mod pseudolocale_tests;
+
 use super::*;
 use i_slint_backend_testing::ElementHandle;
 use slint::{LogicalSize, Model, ModelRc, StandardListViewItem, VecModel};
@@ -28,7 +30,10 @@ fn inside(ui: &AppWindow, label: &str) {
     );
     assert!(rect.width > 0. && rect.height > 0., "{label} is empty");
     assert!(origin.x + rect.width <= bounds.width + 1.);
-    assert!(origin.y + rect.height <= bounds.height + 1.);
+    assert!(
+        origin.y + rect.height <= bounds.height + 1.,
+        "{label} at {origin:?}, {rect:?} outside {bounds:?}"
+    );
 }
 
 // Use the controller's actual Slint dispatch path. Native picker ownership

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#[cfg(feature = "player")]
+#[path = "build/pseudolocale.rs"]
+mod pseudolocale;
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(slint_inspection)");
     #[cfg(feature = "player")]
@@ -23,6 +27,7 @@ fn main() {
 
         let config = CompilerConfiguration::new()
             .with_style("fluent".into())
+            .with_bundled_translations(pseudolocale::catalog())
             .embed_resources(EmbedResourcesKind::EmbedFiles);
         // ElementHandle needs compiler metadata even when Rust debug
         // symbols are stripped. Keep that metadata out of release players.

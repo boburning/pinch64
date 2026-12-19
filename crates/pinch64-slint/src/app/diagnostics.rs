@@ -189,10 +189,11 @@ impl Desktop {
                     let parent = ui.clone_strong();
                     let weak = Rc::downgrade(state);
                     let task = slint::spawn_local(async move {
+                        let text = parent.global::<crate::PlayerMessages>();
                         let choice = rfd::AsyncFileDialog::new()
                             .set_parent(&parent.window().window_handle())
-                            .set_title("Save diagnostics")
-                            .add_filter("JSON", &["json"])
+                            .set_title(text.get_report_title().as_str())
+                            .add_filter(text.get_report_filter().as_str(), &["json"])
                             .set_file_name("Pinch64-report.json")
                             .save_file()
                             .await;

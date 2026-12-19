@@ -16,6 +16,7 @@ component MenuButton inherits WrappedButton {
 }
 
 component Explanation inherits Text {
+    horizontal-alignment: Theme.reading;
     min-width: 0px;
     wrap: word-wrap;
     color: Theme.secondary;
@@ -103,6 +104,7 @@ export component SessionPanel inherits FocusScope {
         padding: 18px;
         spacing: 12px;
         Text {
+            horizontal-alignment: Theme.reading;
             text: root.progress.question == Question.card ? @tr("Controller Pak warning")
                 : root.progress.question == Question.copy-end ? @tr("Copy and end during a save?")
                 : root.progress.question == Question.end ? @tr("End during a save?")
@@ -314,13 +316,17 @@ export component SessionPanel inherits FocusScope {
         }
         // Initial focus must not scroll a warning out of view. Back remains
         // reachable even if an interruption disables the entire list.
-        if !root.asking && root.progress.showing : MenuButton {
-            caption: @tr("Back to pause menu");
-            enabled: root.idle;
-            preferred: root.progress.focus == Intent.back;
-            init => { if (self.preferred) { scroll.content-y = 0px; } }
-            description: root.feedback;
-            clicked => { root.request(Intent.back); }
+        if !root.asking && root.progress.showing : HorizontalLayout {
+            alignment: Theme.rtl ? LayoutAlignment.start : LayoutAlignment.end;
+            MenuButton {
+                width: 320px;
+                caption: @tr("Back to pause menu");
+                enabled: root.idle;
+                preferred: root.progress.focus == Intent.back;
+                init => { if (self.preferred) { scroll.content-y = 0px; } }
+                description: root.feedback;
+                clicked => { root.request(Intent.back); }
+            }
         }
         // Keep these actions away from scrollable content and make Cancel
         // the initial keyboard/controller target, even on a compact display.
