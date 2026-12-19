@@ -348,6 +348,34 @@ completed branch slots and longer stalls, behind the existing accelerators.
 The stall check can identify an entry even when a request or a restore
 resumes partway through the wait. All outstanding clocks are still due.
 
+In kernel mode, blocks start in cached KSEG0 or in a TLB-mapped 32-bit
+segment: the user segment, or KSSEG and KSEG3 without KSEG3's last page,
+so that no successor PC passes the top of the address space. Discovery
+reads no word outside the entry's segment, except a delay slot, which can
+occupy that last page. Their loads and stores use cached KSEG0, which each access checks against Config K0 because entry
+checks K0 only for KSEG0 code, or a valid cached TLB mapping for the current ASID, with Dirty set for a store. A miss
+fills its line under the preconditions of a resident fill: no deferred RDP
+output, an identity RDRAM map and a dirty victim in RAM. It uses the
+stepping path's line service and timing (`LineTiming`) at the issue tick of
+its word. That tick follows from the block's schedule, the pass and the
+step's exit position, which generated code passes to each transfer, plus the
+fills and COP1 waits earlier in the run. In an alternate span the position
+selects that path's own retired words and clocks. A timed fill must issue before the next device service
+(`device_deadlines.next`). Runs end before any service other than a VI scanout
+read, and apply those reads to the RDRAM row history only at their end, while
+stepping applies them when they fall due. A fill whose word retires last stays
+owed to the next issue, as after stepping. Each fill must fit the run's
+unreserved clocks at its longest service (`MAX_DATA_LINE_STALL`); a repeating
+block reserves room per pass for the fill clocks of its previous run. Two cases look past the
+block's words in stepping, so the block refuses them: an LW miss whose
+successor could be an SW (the Accu64 IRB1 refill), and an SW whose dirty
+KSEG0 victim may share the successor's instruction line. Faults and uncached
+accesses go to stepping. A TLB write or an ASID change can give a
+mapped PC other words, or none, without changing the I-cache. So only a
+complete KSEG0 block may skip its word checks while the I-cache view is
+unchanged. A mapped block reads every word it will run again through the
+live translation and the resident I-cache line at each entry.
+
 Within the [resident interpreter](../crates/pinch64-core/src/reference/resident.rs),
 a block miss can use the same entry history without returning to dispatch.
 Record the miss here only if the whole wait and another resident entry
@@ -513,11 +541,17 @@ same target calculation as the interpreter, with high bits from the slot PC.
 A refused slot retains the link and the pending call target. A prefix ending
 before the call leaves the link untouched.
 
-When the caller through the slot is too short for a block, discovery can
-continue at the direct callee in cached KSEG0. Both spans need live
-instruction checks. The callee can precede or overlap the caller. Count
-the first visit to a stop PC, and complete the call even if the first
-callee access refuses.
+On the main path, discovery continues at a direct callee in the same
+segment, cached KSEG0, the mapped user segment or mapped KSSEG and
+KSEG3. A call in an alternate span still ends it. Every piece needs live instruction checks. The
+callee can precede or overlap the caller. Count the first visit to a stop
+PC, and complete the call even if the first callee access refuses. Unlike
+a guard, a followed call always offers cuts after its slot and, unless it
+is the first word, before the call. A later JR through register 31
+continues in the caller after the innermost followed call. Generated code
+first compares the live register 31 with that link. On a mismatch the
+block exits after the return's slot and resumes at the live link, as a
+terminal return would.
 
 An observed loop can combine straight-line register work, JAL, a
 read-only leaf returning through JR 31, and the closing ordinary branch.
@@ -528,14 +562,15 @@ must survive the whole loop, including the work before the call. Count
 that work on early exits and use the actual call PC for the link and
 target. This local proof requires neither symbols nor a host call stack.
 
-A terminal JR through register 31 uses the live value produced by the
+A JR through register 31 with no followed call to return to ends the block.
+It uses the live value produced by the
 prefix. Only admit a slot proved to preserve register 31, so the value
 at exit is also the target sampled before the slot. A refused slot owes
 that same target. No call pairing or target alignment is assumed.
 A block ending this way needs at least four words, including the return
 and slot. This admits short leaves such as a cached COP1 store and
-reload. Other blocks still need six words. Other register jumps, conditional
-links and nested control flow remain outside this path.
+reload. Other blocks still need six words. Other register jumps and
+conditional links remain outside this path.
 
 A forward integer branch with a common slot can extend the block along
 one successor. A successor is warm when its exact PC has a block or is at
@@ -558,10 +593,11 @@ that starts with an ordinary non-link integer branch back to the block
 entry. An unavailable or unsupported first successor word leaves the
 branch terminal.
 
-A block can follow one nonsequential edge in cached KSEG0. Check the two resident
-spans separately up to the selected prefix. Skipped words neither retire
-nor limit a pass. A stop among those words still applies on an exit to
-the skipped path. Price a slot interlock against its actual successor.
+A block can join up to six nonsequential edges in all, counting followed
+branches, calls and returns, within one of those segments. Check each
+resident piece separately up to the selected prefix. Skipped words neither retire nor limit a pass. A stop
+among those words still applies on an exit to the skipped path. Price a slot
+interlock against its actual successor.
 
 Generated code tests the saved predicate after the slot and returns on
 the other outcome. Each exit records the sequential PC offset of its
@@ -569,6 +605,34 @@ last retirement. Apply the corresponding branch decision there, including
 when the first target instruction refuses. The slot is then complete
 and any exception belongs to the target. Earlier decisions cannot override
 a later branch, even after several passes around a loop.
+
+A block whose main path does not repeat can also compile up to four
+alternate spans. Each starts on the other side of a main-path decision
+whose other successor stays in the same segment. It is discovered like the
+main path for at most 16 words, without joins, inner decisions or repeats,
+and can end in one terminal branch. A run enters an alternate only with no
+stop address, with budget and clocks for the longest path, and with COP1
+usable if any span uses it. Otherwise the decision exits as before. Exits
+are numbered by position across all spans and record the words their own
+path retired. A COP1 result in the decision's slot still interlocks with
+the alternate's first word. Entry checks each alternate's words at its own
+address.
+
+A block without COP1 operations or a Count read can hold a function
+unit instead. Its main path holds up to 64 words, follows unconditional
+jumps in its segment, and continues past other direct branches, with the
+taken side as an alternate. Likely branches become annulling guards: the
+slot runs only on the side that leaves the main path, and the other side
+owes the discarded slot's clock. Up to 16 alternates may hold their own
+decisions. An alternate that reaches a planned word, or a backward
+branch to one, rejoins it. Generated code then adds the rejoining route's
+retirements and clocks to runtime adjustments. Each rejoin checks them
+against a slack: the instructions left beyond the longest exit position
+and half the clocks left after its reservation. Without slack it exits at
+the end of its span. A guard may end the main path when its side
+continues in an alternate. If discovery finds a rejoin in a block with
+COP1 operations or a Count read, it plans that block again without
+rejoins, because their timing keys on static exit positions.
 
 When extending a prefix that could already compile, keep exits immediately
 before the decision and immediately after its slot. The core can select a

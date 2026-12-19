@@ -293,6 +293,12 @@ pub(crate) fn clean_store_fill(now: u64, row: Option<RowAccess>) -> u32 {
     }
 }
 
+/// Bounds every data line service: the longest dirty refill wait (half of
+/// `u8::MAX` halves), the longest fill service, a visible picture line and
+/// a refill before a store. Generated blocks reserve it before a fill.
+pub(crate) const MAX_DATA_LINE_STALL: u32 =
+    (u8::MAX as u32).div_ceil(2) + ISOLATED_STORE_FILL + 1 + REFILL_BEFORE_STORE;
+
 /// Other data-cache fills (CEN64 `DCACHE_ACCESS_DELAY`, 46 - 2).
 pub(crate) const DATA_LINE_FILL: u32 = 44;
 /// Fallback dirty victim or Hit Writeback D without invalidation. CEN64 writes
@@ -585,5 +591,32 @@ impl CpuStall {
         if word & 0x30 != 0x30 {
             self.cop1_result = Some(((word >> 6) & 31) as u8);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_data_line_service_exceeds_the_block_reservation() {
+        let rows = [
+            None,
+            Some(RowAccess::Hit),
+            Some(RowAccess::Change),
+            Some(RowAccess::ChangeAfterWriteBack),
+        ];
+        let longest_wait = u32::from(u8::MAX.div_ceil(2));
+        for now in 0..3 {
+            for row in rows {
+                let store = longest_wait + clean_store_fill(now, row);
+                assert!(store <= MAX_DATA_LINE_STALL);
+                for (replacing, picture_line) in [(false, false), (true, true)] {
+                    let load = load_fill(now, longest_wait, row, replacing, picture_line);
+                    assert!(load + REFILL_BEFORE_STORE <= MAX_DATA_LINE_STALL);
+                }
+            }
+        }
+        const { assert!(DATA_LINE_FILL + DATA_LINE_WRITE_BACK <= MAX_DATA_LINE_STALL) };
     }
 }

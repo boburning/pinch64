@@ -22,6 +22,11 @@ thread_local! {
     pub(super) static MAPPED_DATA: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+struct InstructionFill {
+    line: crate::icache::InstructionLine,
+    row: Option<crate::ri::DisplacedRow>,
+}
+
 pub(super) struct Run {
     pub(super) retired: u64,
     pub(super) completed_slot: Result<Option<DelaySlot>, ExecutionExit>,
@@ -89,6 +94,9 @@ impl Machine {
         let mut count = 0;
         let mut elapsed = 0;
         let mut completed_slot = Ok(None);
+        // The line and RDRAM row that the latest fill replaced. Only the
+        // filled copy of the word's work below can return them.
+        let mut displaced = None;
         while count < budget && elapsed < room {
             let pc = self.cpu.pc;
             if !pc.0.is_multiple_of(4) {
@@ -97,159 +105,204 @@ impl Machine {
             let Some(physical) = self.resident_physical(pc, Access::Fetch) else {
                 break;
             };
+            // The word's work, in two copies. The hit copy carries no fill
+            // state. One shared copy with a runtime flag cost about 7% more
+            // host instructions on an all-hit loop. rustfmt leaves macro
+            // bodies alone, so keep this one wrapped by hand.
+            macro_rules! resident_word {
+                ($line:expr, $filled:expr) => {{
+                    let word = InstructionCache::instruction($line, physical);
+                    self.stall_accrued = if $filled {
+                        cpu_stall::INSTRUCTION_LINE_FILL
+                    } else {
+                        0
+                    };
+                    let slot = self.cpu.delay_slot;
+                    let op = word >> 26;
+                    self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
+                    let writeback = self.cpu_stall.expect("timed CPU").count_writeback;
+                    // The step path holds MFC0 Count after its own fill until the
+                    // refill target is known. Leave that word to stepping.
+                    if $filled && word & 0xffe0_ffff == 0x4000_4800 {
+                        self.restore_instruction_fill(pc, displaced.take());
+                        break;
+                    }
+                    let alu = register_alu(&mut self.cpu.gpr, word, true);
+                    if alu && slot.is_none() && writeback.is_none() && !$filled {
+                        // Only the first issue can consume a prior COP1 result. No
+                        // operation in this group can create a new one or owe a wait.
+                        self.cpu_stall.as_mut().expect("timed CPU").retire(word, 0);
+
+                        // A live I-cache line cannot cross a translation boundary.
+                        // Check the next line afresh, even for sequential code.
+                        let offset = physical.0 as usize & (LINE_BYTES - 1);
+                        let words = ((LINE_BYTES - offset) / 4) as u64;
+                        let limit = words.min(budget - count).min(room - elapsed);
+                        let mut n = 1;
+                        while n < limit {
+                            let address = PhysicalAddress(physical.0 + 4 * n as u32);
+                            let next = InstructionCache::instruction($line, address);
+                            if !register_alu(&mut self.cpu.gpr, next, true) {
+                                break;
+                            }
+                            n += 1;
+                        }
+                        self.cpu.pc = VirtualAddress(pc.0.wrapping_add(4 * n));
+                        count += n;
+                        elapsed += n;
+                        continue;
+                    }
+
+                    // A declined word returns any line it filled before stepping.
+                    macro_rules! decline {
+                        () => {{
+                            if $filled {
+                                self.restore_instruction_fill(pc, displaced.take());
+                            }
+                            break;
+                        }};
+                    }
+                    let flow = match op {
+                        // The operands were read before the deferred write. Finish
+                        // with the usual writeback and delay-slot ordering below.
+                        _ if alu => InstructionFlow::Sequential,
+                        0x20..=0x29 | 0x2b | 0x31 | 0x35 | 0x37 | 0x39 | 0x3d | 0x3f => {
+                            // Only the current interlock can use this word. An
+                            // I-cache line cannot cross a translation boundary.
+                            // A slot needs the actual resume PC instead of PC + 4.
+                            let next = (slot.is_none()
+                                && physical.0 as usize & (LINE_BYTES - 1) < LINE_BYTES - 4)
+                                .then(|| {
+                                    let address = PhysicalAddress(physical.0 + 4);
+                                    InstructionCache::instruction($line, address)
+                                });
+                            // Specialize LW, LBU, SB and SW so their access, width
+                            // and register bank are known through the hit path.
+                            let transfer = match op {
+                                0x23 => self.resident_transfer::<0x23>(word, next),
+                                0x24 => self.resident_transfer::<0x24>(word, next),
+                                0x28 => self.resident_transfer::<0x28>(word, next),
+                                0x2b => self.resident_transfer::<0x2b>(word, next),
+                                _ => self.resident_transfer::<0>(word, next),
+                            };
+                            if transfer.is_none() {
+                                decline!();
+                            }
+                            InstructionFlow::Sequential
+                        }
+                        // CACHE Index Writeback Invalidate D, as in a whole-cache
+                        // writeback loop. Only a KSEG0 operand whose dirty victim
+                        // stays in installed linear RAM is taken here.
+                        0x2f if (word >> 16) & 31 == 1 => {
+                            if !self.resident_index_write_back(word) {
+                                decline!();
+                            }
+                            InstructionFlow::Sequential
+                        }
+                        // Register operations, branches and traps. Restrict COP0
+                        // to MFC0 Count and Status. No continuing issue can read
+                        // Random, change the interrupt gate or move a deadline.
+                        0..=0x11 | 0x14..=0x19 => {
+                            if op == 0x10 {
+                                match word & 0xffe0_ffff {
+                                    0x4000_4800 if self.count_refill_target().is_none() => {}
+                                    0x4000_6000 => {}
+                                    _ => decline!(),
+                                }
+                            }
+                            // Leave a branch in a delay slot to ordinary stepping.
+                            if slot.is_some()
+                                && (matches!(op, 1..=7 | 0x14..=0x17)
+                                    || op == 0 && matches!(word & 63, 8 | 9)
+                                    || op == 0x11 && (word >> 21) & 31 == 8)
+                            {
+                                decline!();
+                            }
+                            // Only S and D arithmetic can use an exact shortcut.
+                            // Keep transfers on their existing decode path.
+                            if word & 0xffc0_0000 == 0x4600_0000
+                                && let Some(cop0) =
+                                    self.cop0.as_ref().filter(|cop0| cop0.cop1_usable())
+                                && let Some(result) =
+                                    self.cop1.resident_arithmetic(word, cop0.full_fpr_width())
+                            {
+                                self.finish_computation(result)
+                            } else {
+                                let Ok(flow) = self.execute_remaining(word) else {
+                                    decline!();
+                                };
+                                flow
+                            }
+                        }
+                        _ => decline!(),
+                    };
+                    if let Err(exit) = self.finish_instruction(word, flow, writeback, false) {
+                        // The exception is already delivered. Never reissue a
+                        // faulting computation or count its instruction.
+                        completed_slot = Err(exit);
+                        break;
+                    }
+                    count += 1;
+                    elapsed += 1;
+                    // Give native loops first choice of a backedge. Reference
+                    // execution returns for idle and store-loop probes instead.
+                    if let Some(slot) = slot
+                        && (NATIVE && slot.resume_pc.0 < slot.branch_pc.0
+                            || !NATIVE
+                                && (self.idle_hint
+                                    || self.store_loop_path(slot, word).is_some()))
+                    {
+                        completed_slot = Ok(Some(slot));
+                        break;
+                    }
+                    let stall = self.cpu_stall.as_mut().expect("timed CPU");
+                    let wait = u64::from(stall.pending);
+                    // Dispatch probes a block after a slot or a longer wait.
+                    // Record a miss here only if nothing else has priority and
+                    // there is room to re-enter after the complete wait. A lone
+                    // stall tick after a slot still goes through advance_tick.
+                    if NATIVE
+                        && (slot.is_some() || wait >= 2)
+                        && (self.idle_hint
+                            || self.cpu.delay_slot.is_some()
+                            || stall.count_writeback.is_some()
+                            || count == budget
+                            || wait == 1
+                            || room - elapsed < wait + 2
+                            || !block_missed(self.cpu.pc))
+                    {
+                        completed_slot = Ok(slot);
+                        break;
+                    }
+                    // If a cut can split a wait, leave the entire debt pending.
+                    if count == budget || wait >= room - elapsed {
+                        break;
+                    }
+                    elapsed += wait;
+                    stall.pending = 0;
+                }};
+            }
             let Some(line) = self
                 .icache
                 .as_ref()
                 .and_then(|cache| cache.line_bytes(pc, physical))
             else {
-                break;
-            };
-            let word = InstructionCache::instruction(line, physical);
-            self.stall_accrued = 0;
-            let slot = self.cpu.delay_slot;
-            let op = word >> 26;
-            self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
-            let writeback = self.cpu_stall.expect("timed CPU").count_writeback;
-            let alu = register_alu(&mut self.cpu.gpr, word, true);
-            if alu && slot.is_none() && writeback.is_none() {
-                // Only the first issue can consume a prior COP1 result. No
-                // operation in this group can create a new one or owe a wait.
-                self.cpu_stall.as_mut().expect("timed CPU").retire(word, 0);
-
-                // A live I-cache line cannot cross a translation boundary.
-                // Check the next line afresh, even for sequential code.
-                let offset = physical.0 as usize & (LINE_BYTES - 1);
-                let words = ((LINE_BYTES - offset) / 4) as u64;
-                let limit = words.min(budget - count).min(room - elapsed);
-                let mut n = 1;
-                while n < limit {
-                    let address = PhysicalAddress(physical.0 + 4 * n as u32);
-                    let next = InstructionCache::instruction(line, address);
-                    if !register_alu(&mut self.cpu.gpr, next, true) {
-                        break;
-                    }
-                    n += 1;
+                // A miss fills here as a step would, and the word then owes
+                // the same fill clocks. A word that declines to run here
+                // returns the line and RDRAM row, so its ordinary step
+                // misses and fills again.
+                if !self.resident_instruction_fill(pc, physical, &mut displaced) {
+                    break;
                 }
-                self.cpu.pc = VirtualAddress(pc.0.wrapping_add(4 * n));
-                count += n;
-                elapsed += n;
+                let line = self
+                    .icache
+                    .as_ref()
+                    .and_then(|cache| cache.line_bytes(pc, physical))
+                    .expect("filled line");
+                resident_word!(line, true);
                 continue;
-            }
-
-            let flow = match op {
-                // The operands were read before the deferred write. Finish
-                // with the usual writeback and delay-slot ordering below.
-                _ if alu => InstructionFlow::Sequential,
-                0x20..=0x29 | 0x2b | 0x31 | 0x35 | 0x37 | 0x39 | 0x3d | 0x3f => {
-                    // Only the current interlock can use this word. An
-                    // I-cache line cannot cross a translation boundary.
-                    // A slot needs the actual resume PC instead of PC + 4.
-                    let next = (slot.is_none()
-                        && physical.0 as usize & (LINE_BYTES - 1) < LINE_BYTES - 4)
-                        .then(|| {
-                            InstructionCache::instruction(line, PhysicalAddress(physical.0 + 4))
-                        });
-                    // Specialize LW, LBU, SB and SW so their access, width
-                    // and register bank are known through the hit path.
-                    let transfer = match op {
-                        0x23 => self.resident_transfer::<0x23>(word, next),
-                        0x24 => self.resident_transfer::<0x24>(word, next),
-                        0x28 => self.resident_transfer::<0x28>(word, next),
-                        0x2b => self.resident_transfer::<0x2b>(word, next),
-                        _ => self.resident_transfer::<0>(word, next),
-                    };
-                    if transfer.is_none() {
-                        break;
-                    }
-                    InstructionFlow::Sequential
-                }
-                // CACHE Index Writeback Invalidate D, as in a whole-cache
-                // writeback loop. Only a KSEG0 operand whose dirty victim
-                // stays in installed linear RAM is taken here.
-                0x2f if (word >> 16) & 31 == 1 => {
-                    if !self.resident_index_write_back(word) {
-                        break;
-                    }
-                    InstructionFlow::Sequential
-                }
-                // Register operations, branches and traps. Restrict COP0
-                // to MFC0 Count and Status. No continuing issue can read
-                // Random, change the interrupt gate or move a deadline.
-                0..=0x11 | 0x14..=0x19 => {
-                    if op == 0x10 {
-                        match word & 0xffe0_ffff {
-                            0x4000_4800 if self.count_refill_target().is_none() => {}
-                            0x4000_6000 => {}
-                            _ => break,
-                        }
-                    }
-                    // Leave a branch in a delay slot to ordinary stepping.
-                    if slot.is_some()
-                        && (matches!(op, 1..=7 | 0x14..=0x17)
-                            || op == 0 && matches!(word & 63, 8 | 9)
-                            || op == 0x11 && (word >> 21) & 31 == 8)
-                    {
-                        break;
-                    }
-                    // Only S and D arithmetic can use an exact shortcut.
-                    // Keep transfers on their existing decode path.
-                    if word & 0xffc0_0000 == 0x4600_0000
-                        && let Some(cop0) = self.cop0.as_ref().filter(|cop0| cop0.cop1_usable())
-                        && let Some(result) =
-                            self.cop1.resident_arithmetic(word, cop0.full_fpr_width())
-                    {
-                        self.finish_computation(result)
-                    } else {
-                        let Ok(flow) = self.execute_remaining(word) else {
-                            break;
-                        };
-                        flow
-                    }
-                }
-                _ => break,
             };
-            if let Err(exit) = self.finish_instruction(word, flow, writeback, false) {
-                // The exception is already delivered. Never reissue a
-                // faulting computation or count its instruction.
-                completed_slot = Err(exit);
-                break;
-            }
-            count += 1;
-            elapsed += 1;
-            // Give native loops first choice of a backedge. Reference
-            // execution returns for idle and store-loop probes instead.
-            if let Some(slot) = slot
-                && (NATIVE && slot.resume_pc.0 < slot.branch_pc.0
-                    || !NATIVE && (self.idle_hint || self.store_loop_path(slot, word).is_some()))
-            {
-                completed_slot = Ok(Some(slot));
-                break;
-            }
-            let stall = self.cpu_stall.as_mut().expect("timed CPU");
-            let wait = u64::from(stall.pending);
-            // Dispatch probes a block after a slot or a longer wait.
-            // Record a miss here only if nothing else has priority and
-            // there is room to re-enter after the complete wait. A lone
-            // stall tick after a slot still goes through advance_tick.
-            if NATIVE
-                && (slot.is_some() || wait >= 2)
-                && (self.idle_hint
-                    || self.cpu.delay_slot.is_some()
-                    || stall.count_writeback.is_some()
-                    || count == budget
-                    || wait == 1
-                    || room - elapsed < wait + 2
-                    || !block_missed(self.cpu.pc))
-            {
-                completed_slot = Ok(slot);
-                break;
-            }
-            // If a cut can split a wait, leave the entire debt pending.
-            if count == budget || wait >= room - elapsed {
-                break;
-            }
-            elapsed += wait;
-            stall.pending = 0;
+            resident_word!(line, false);
         }
         if count == 0 && completed_slot.is_ok() {
             return None;
@@ -291,6 +344,58 @@ impl Machine {
         match cop0.tlb.translate_cached(address, access) {
             Translation::Mapped(mapped) if mapped.cached => Some(mapped.physical),
             _ => None,
+        }
+    }
+
+    /// Fill an instruction line from installed, linear RAM as the ordinary
+    /// fetch would: same RDRAM row release and fill clocks. Leave other
+    /// sources, deferred RDP output and code observers to stepping.
+    /// Run entry already excludes the MI repeat mode that the ordinary
+    /// line range refuses, and kernel mode never reverses byte lanes.
+    /// Only a successful fill, which returns true, sets `displaced`.
+    #[cold]
+    #[inline(never)]
+    fn resident_instruction_fill(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        displaced: &mut Option<InstructionFill>,
+    ) -> bool {
+        debug_assert!(!self.mi_repeat_active());
+        if self.code_observer.is_some()
+            || self.rdp_output_deferred()
+            || !self.rdram_map().is_identity(self.ram.len())
+        {
+            return false;
+        }
+        let start = physical.0 as usize & !(LINE_BYTES - 1);
+        let Some(data) = start
+            .checked_add(LINE_BYTES)
+            .and_then(|end| self.ram.get(start..end))
+            .and_then(|bytes| <[u8; LINE_BYTES]>::try_from(bytes).ok())
+        else {
+            return false;
+        };
+        let row = self.ri.as_mut().and_then(|ri| ri.forget_read_row(start));
+        let line = self
+            .icache
+            .get_or_insert_with(Box::default)
+            .fill(address, physical, data);
+        *displaced = Some(InstructionFill { line, row });
+        true
+    }
+
+    #[cold]
+    fn restore_instruction_fill(&mut self, address: VirtualAddress, fill: Option<InstructionFill>) {
+        let Some(InstructionFill { line, row }) = fill else {
+            return;
+        };
+        self.icache
+            .as_mut()
+            .expect("cache filled here")
+            .restore_line(address, line);
+        if let Some(row) = row {
+            self.ri.as_mut().expect("RI at fill").restore_read_row(row);
         }
     }
 

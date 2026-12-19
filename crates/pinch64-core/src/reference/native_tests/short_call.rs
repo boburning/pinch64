@@ -210,24 +210,24 @@ fn short_call_to_its_own_head_stops_on_the_first_visit() {
     let mut stopped = copy(&machine);
     stopped.device_deadlines = stopped.next_device_deadlines();
     // The same JAL is word 3 and word 7. Stopping on the later
-    // occurrence would incorrectly allow the six-word prefix.
+    // occurrence would incorrectly allow the six-word prefix. The block
+    // can cut before the followed call instead.
     let stop = RunRequest {
         stop_at: Some(VirtualAddress(LOOP_PC.0 + 8)),
         ..budget(8)
     };
-    let before = engine.stats();
-    let digest = stopped.state_digest();
-    assert_eq!(stopped.run_native_block(&stop, 0, &mut engine), None);
     assert_eq!(
-        engine.stats().observation_boundary,
-        before.observation_boundary + 1
+        stopped.run_native_block(&stop, 0, &mut engine),
+        Some((2, None))
     );
-    assert_eq!(stopped.state_digest(), digest);
-    let result = stopped.run_native(stop, &mut engine);
-    assert_eq!(result.exit, ExecutionExit::ReachedPc);
-    assert_eq!(result.retired, 2);
+    assert_eq!(stopped.cpu.pc, VirtualAddress(LOOP_PC.0 + 8));
     assert_eq!(&stopped.cpu.gpr[9..12], &[1, 17, 0]);
     assert_eq!(stopped.cpu.gpr[31], 17);
+    let mut stepped = copy(&reference);
+    let result = stepped.run(stop);
+    assert_eq!(result.exit, ExecutionExit::ReachedPc);
+    assert_eq!(result.retired, 2);
+    assert_eq!(stopped.state_digest(), stepped.state_digest());
 
     let edge = DelaySlot {
         branch_pc: VirtualAddress(LOOP_PC.0 + 8),

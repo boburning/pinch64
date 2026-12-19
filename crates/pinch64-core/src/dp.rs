@@ -96,6 +96,7 @@ mod command;
 mod fill;
 mod freeze;
 mod intake;
+pub(crate) use intake::CurrentView;
 mod texture;
 mod tmem;
 
@@ -636,11 +637,6 @@ impl From<Submitter> for Source {
 }
 
 impl Dpc {
-    /// Whether the command fetch reads DMEM.
-    pub(crate) fn xbus(&self) -> bool {
-        self.xbus
-    }
-
     pub(crate) fn restoration_record(&self) -> Option<RdpStateRecord<'_>> {
         if self.output_pending() || self.output_deferred() {
             return None;
@@ -664,17 +660,21 @@ impl Dpc {
         (physical & 0xfff0_0000 == 0x0410_0000).then_some(physical & 0x1c)
     }
 
-    pub(crate) fn read(&self, register: u32, time: GuestTime) -> Option<u32> {
+    /// FREEZE holds a transfer whose fetch-ahead is not qualified. Without
+    /// a waiting END, hardware CURRENT stays inside the held transfer and
+    /// the model reports its lowest value, fetching nothing as ares does.
+    /// With an END waiting, a fetch-ahead may already have promoted it, so
+    /// CURRENT may be in the next transfer and the pending bits may differ.
+    fn current_unknown(&self) -> bool {
         let cursor = &self.cursor;
-        // FREEZE holds a transfer whose fetch-ahead is not qualified. Without
-        // a waiting END, hardware CURRENT stays inside the held transfer and
-        // the model reports its lowest value, fetching nothing as ares does.
-        // With an END waiting, a fetch-ahead may already have promoted it, so
-        // CURRENT may be in the next transfer and the pending bits may differ.
-        let unknown = self.freeze && cursor.current < cursor.run_end && cursor.end_pending;
+        self.freeze && cursor.current < cursor.run_end && cursor.end_pending
+    }
+
+    pub(crate) fn read(&self, register: u32, time: GuestTime) -> Option<u32> {
+        let unknown = self.current_unknown();
         match register {
-            0x00 => Some(cursor.start),
-            0x04 => Some(cursor.end),
+            0x00 => Some(self.cursor.start),
+            0x04 => Some(self.cursor.end),
             0x08 if !unknown => Some(self.reported_current(time.ticks())),
             0x0c if !unknown => Some(self.status(time.ticks())),
             0x10 => Some(counter_elapsed(rcp_counter_clock(time), self.clock_origin)),
@@ -842,6 +842,8 @@ impl Dpc {
             incoming,
         } = &mut *buffers;
         let deferred = self.stage == OutputStage::Deferred;
+        // Commands are fetched only here, during a register write: RSP leads
+        // rely on that to run while XBUS reads DMEM.
         if !freeze {
             loop {
                 let pending = cursor.start_pending;

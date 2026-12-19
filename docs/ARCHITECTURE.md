@@ -3188,14 +3188,24 @@ its individual ticks.
 
 Reference execution, including fallback in a native request, may clock
 a CPU-clocked RSP ahead of the CPU. While
-the RSP is running without SP DMA, single-step, a pending tick or XBUS
-command fetch, a request can clock up to 1,536 CPU ticks of local work at
-once, never past the request's event. Local issues change only SP local
-memory and RSP state. They include MFC0 from SP registers 0–7, including
+the RSP is running without SP DMA, single-step or a pending tick, a
+request can clock up to 1,536 CPU ticks of local work at once, never past
+the request's event. XBUS does not prevent a lead: the DPC fetches
+commands only at a DPC write, so an XBUS fetch reads DMEM after the CPU
+catches the lead up or at the RSP's own full tick. Local issues change
+only SP local memory and RSP state. They include MFC0 from SP registers 0–7, including
 the semaphore test and set, and MTC0 to the two DMA address registers and
 the semaphore. Length writes start DMA and status writes can halt or
-signal, so both require a full tick, as do all DPC moves and BREAK.
-A local word that pairs with one of these also waits for that full tick.
+signal, so both require a full tick, as do BREAK and DPC moves other
+than a read of DPC_CURRENT that FREEZE leaves known. A local word that
+pairs with one of these, or with a following read of DPC_CURRENT, also
+waits for that full tick.
+
+Microcode polls DPC_CURRENT while it waits for the RDP to drain an RDRAM
+command buffer. Only a DPC write changes what CURRENT reports at a tick,
+and a lead ends before any, so a lead reads CURRENT from a copy of the
+DPC intakes taken when it began. A replay reads the same copy: device
+ticks during the lead may retire intakes that earlier ticks still report.
 
 A CPU read of SP_STATUS, including through a mirror, sees the same bits
 throughout a lead. No local issue can change HALT, BROKE, DMA state,

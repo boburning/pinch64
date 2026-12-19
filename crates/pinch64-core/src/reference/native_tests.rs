@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::NativeCpu;
+use super::block::refuse_fills;
 use crate::tlb::TlbOperation;
 use crate::{
     Access, CartridgeImage, DelaySlot, ExecutionExit, GuestTime, Machine, PhysicalAddress,
     RunReport, RunRequest, SoftwareException, TlbFault, VirtualAddress,
 };
 
+#[path = "native_tests/block_fill.rs"]
+mod block_fill;
 #[path = "native_tests/branch_slot.rs"]
 mod branch_slot;
 #[path = "native_tests/byte_update.rs"]
@@ -15,6 +18,8 @@ mod byte_update;
 mod cache_stream;
 #[path = "native_tests/call_loop.rs"]
 mod call_loop;
+#[path = "native_tests/call_return.rs"]
+mod call_return;
 #[path = "native_tests/chain.rs"]
 mod chain;
 #[path = "native_tests/code_patch.rs"]
@@ -63,6 +68,8 @@ mod indexed;
 mod indirect_target;
 #[path = "native_tests/long_block.rs"]
 mod long_block;
+#[path = "native_tests/mapped_code.rs"]
+mod mapped_code;
 #[path = "poll_tests.rs"]
 mod poll;
 #[path = "receive_service_tests.rs"]
@@ -3730,8 +3737,8 @@ fn native_loop_preserves_sp_dma_beats_while_interrupts_are_masked() {
 }
 
 #[test]
-fn native_fallback_observes_the_lockstep_rsp_at_sp_and_xbus_accesses() {
-    use crate::reference::rsp_lead_tests::{compare, compare_xbus};
+fn native_fallback_observes_the_lockstep_rsp_at_sp_xbus_and_current_accesses() {
+    use crate::reference::rsp_lead_tests::{compare, compare_current_polls, compare_xbus};
     let mut native = NativeCpu::default();
     for observed in [0, 0x4_0010, 0x8_0000] {
         for delay in [1, 200] {
@@ -3741,7 +3748,10 @@ fn native_fallback_observes_the_lockstep_rsp_at_sp_and_xbus_accesses() {
         }
     }
     compare_xbus(|m, request| m.run_native(request, &mut native));
-    assert_eq!(native.stats().entries, 0);
+    compare_current_polls(|m, request| m.run_native(request, &mut native));
+    // Blocks may run the polling loops between the device accesses,
+    // which stepping still performs.
+    assert!(native.stats().reference_retired > 0);
 }
 
 #[test]

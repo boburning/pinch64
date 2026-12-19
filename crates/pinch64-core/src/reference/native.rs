@@ -71,6 +71,17 @@ impl Compilation {
     }
 }
 
+// On this thread, iterations of loop regions, and of the regions that
+// access one cached line. Generated tests use them to show that cases
+// run regions rather than repeating blocks, which also count iterations.
+#[cfg(test)]
+thread_local! {
+    pub(super) static REGION_ITERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static LINE_ITERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Block entries that ended in an alternate span.
+    pub(super) static ALTERNATE_EXITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NativeCpuStats {
     /// Calls into generated code, including guards that immediately exit.
@@ -93,6 +104,8 @@ pub struct NativeCpuStats {
     pub writes: u64,
     pub doubleword_reads: u64,
     pub doubleword_writes: u64,
+    /// Data cache lines that generated blocks filled on a miss.
+    pub data_fills: u64,
     pub compiled_regions: u64,
     pub compiled_bytes: u64,
     /// CPU compiler calls, including unsuccessful attempts.
@@ -796,6 +809,9 @@ impl Machine {
                 );
                 engine.stats.reads += u64::from(data.reads) * u64::from(progress.iterations);
                 engine.stats.writes += u64::from(data.writes) * u64::from(progress.iterations);
+                #[cfg(test)]
+                LINE_ITERATIONS
+                    .with(|total| total.set(total.get() + u64::from(progress.iterations)));
                 progress
             }
             RegionData::Scan(scan) => {
@@ -964,6 +980,8 @@ impl Machine {
         engine.stats.entries += 1;
         engine.stats.zero_retirement_entries += u64::from(count == 0);
         engine.stats.iterations += iterations;
+        #[cfg(test)]
+        REGION_ITERATIONS.with(|total| total.set(total.get() + iterations));
         engine.stats.retired += count;
         Some((count, observed_edge))
     }

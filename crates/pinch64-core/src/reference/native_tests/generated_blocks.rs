@@ -10,14 +10,30 @@
 //! precise exits. It is not evidence about hardware.
 //!
 //! A second family runs the same loops from TLB-mapped pages, with data
-//! reached through generated mappings. Native blocks refuse mapped code,
-//! so this family compares the resident path's translation, permission
-//! and cache choices, and the faults it leaves to stepping.
+//! reached through generated mappings. It compares the resident path's
+//! translation, permission and cache choices, and the faults it leaves to
+//! stepping. Native blocks also run mapped code, with every word checked
+//! through the live translation at each entry, and serve its mapped loads
+//! and stores.
 //!
 //! A third family runs the KSEG0 loops with the Count/Compare timer
 //! interrupt enabled. Timer ticks then fall within spans that block,
 //! region and resident runs would otherwise cover, so their deadlines
 //! must stop before each tick.
+//!
+//! A fourth family flips FR, CU1 or both with MTC0 Status inside the
+//! KSEG0 loops. Blocks compiled under one setting then run under the
+//! other, and COP1 words fault with CU1 clear.
+//!
+//! A fifth family draws bodies that the loop region decoder accepts:
+//! integer work, word products and word loads and stores through s0
+//! within one span, which may cross a cached line.
+//!
+//! A sixth family splits the hot block at an early conditional branch on
+//! a loop counter. Its taken side runs less often than half the time, so
+//! the block guards the branch and compiles the taken side as an
+//! alternate span. Both sides leave through a shared tail rather than
+//! repeating the block.
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError, TestRunner};
@@ -27,9 +43,13 @@ use sha2::{Digest, Sha256};
 use std::cell::Cell;
 
 use crate::{
-    ExecutionExit, GuestTime,
-    dcache::DataCache,
-    reference::resident::{MAPPED_DATA, MAPPED_RETIRED},
+    ExecutionExit, GuestTime, PhysicalAddress, VirtualAddress,
+    dcache::{self, DataCache},
+    hidden_rdram::Rdram,
+    reference::{
+        native::{ALTERNATE_EXITS, LINE_ITERATIONS, REGION_ITERATIONS},
+        resident::{MAPPED_DATA, MAPPED_RETIRED},
+    },
     tlb::{Tlb, TlbOperation},
 };
 
@@ -48,6 +68,10 @@ const HANDLER: [u32; 5] = [
     0x4200_0018, // eret
 ];
 const WORK: [u32; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
+// The split family's longest layout: a head of at most 2 + 4 words, a
+// fallthrough of at most 14 + 2, an alternate of at most 12 + 2 and the
+// shared tail. Either side can be the longer one.
+const SPLIT_WORDS: usize = 6 + 16 + 14 + 2;
 // The timer family's handler: set Compare `delta` increments past the
 // Count it reads on an interrupt, and skip the faulting word on any
 // other exception.
@@ -83,6 +107,13 @@ const DATA_VA: [u64; 2] = [0x0060_2000, 0x0080_4000];
 const WINDOW_FRAME: u32 = 0x2000;
 const SPARE_FRAME: u32 = 0x7000;
 const ASID: u64 = 0x2a;
+const FR: u32 = 1 << 26;
+const CU1: u32 = 1 << 29;
+// The status family keeps Status in k1 and the bits it flips in gp.
+const TOGGLE: [u32; 2] = [
+    0x037c_d826, // xor k1, k1, gp
+    0x409b_6000, // mtc0 k1, Status
+];
 
 fn special(rs: u32, rt: u32, rd: u32, sa: u32, funct: u32) -> u32 {
     rs << 21 | rt << 16 | rd << 11 | sa << 6 | funct
@@ -318,6 +349,34 @@ fn branch() -> impl Strategy<Value = Op> {
         .prop_map(|(word, skip)| Op::Branch { word, skip })
 }
 
+/// Regions refuse checked arithmetic. Use the unchecked form.
+fn unchecked(word: u32) -> u32 {
+    match (word >> 26, word & 0x3f) {
+        (0, 0x20 | 0x22 | 0x2c | 0x2e) => word | 1,
+        (0x08 | 0x18, _) => word | 1 << 26,
+        _ => word,
+    }
+}
+
+// Word loads and stores through s0 within one 16-byte span. It crosses
+// into the next D-cache line when s0 starts inside a line.
+fn line_access() -> impl Strategy<Value = u32> {
+    (
+        prop::sample::select(vec![0x23, 0x2b]),
+        prop::sample::select(WORK.to_vec()),
+        0..4u16,
+    )
+        .prop_map(|(op, rt, word)| immediate(op, 16, rt, 4 * word))
+}
+
+fn region_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        8 => alu().prop_map(|word| Op::Word(unchecked(word))),
+        4 => line_access().prop_map(Op::Word),
+        1 => product().prop_map(Op::Word),
+    ]
+}
+
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         12 => alu().prop_map(Op::Word),
@@ -369,6 +428,86 @@ fn encode(ops: &[Op], slot: u32) -> Vec<u32> {
     let back = -(words.len() as i32 + 1);
     words.push(0x1000_0000 | (back as u32 & 0xffff));
     words.push(0);
+    words
+}
+
+// Straight words for the split family: no branches or stoppers, so
+// each side runs to its exit.
+fn split_op() -> impl Strategy<Value = u32> {
+    prop_oneof![
+        12 => alu(),
+        2 => checked(),
+        6 => memory(),
+        2 => product(),
+        4 => floating(),
+    ]
+}
+
+#[derive(Clone, Debug)]
+struct Split {
+    head: Vec<u32>,
+    // The taken side runs on one pass in `mask + 1`.
+    mask: u16,
+    likely: bool,
+    slot: u32,
+    fallthrough: Vec<u32>,
+    alternate: Vec<u32>,
+}
+
+fn split() -> impl Strategy<Value = Split> {
+    (
+        prop::collection::vec(alu().prop_map(unchecked), 0..=2),
+        prop::sample::select(vec![3u16, 7, 15]),
+        prop::bool::weighted(0.1),
+        alu().prop_map(unchecked),
+        prop::collection::vec(split_op(), 2..=14),
+        prop::collection::vec(split_op(), 2..=12),
+    )
+        .prop_map(|(head, mask, likely, slot, fallthrough, alternate)| Split {
+            head,
+            mask,
+            likely,
+            slot,
+            fallthrough,
+            alternate,
+        })
+}
+
+/// Lay out the split family's loop: the head counts passes in s2 and
+/// branches on its low bits to the alternate side. Each side ends with a
+/// branch to the tail, which returns to the head through s4. A direct
+/// return would join the tail to the head as one repeating block, which
+/// keeps no alternate span. Faults come only from body words, so the
+/// handler resumes on the same side.
+fn encode_split(split: &Split) -> Vec<u32> {
+    const TO_TAIL: u32 = 0x1000_0000;
+    let mut words = split.head.clone();
+    words.push(0x2652_0001); // addiu s2, s2, 1
+    words.push(0x3253_0000 | u32::from(split.mask)); // andi s3, s2, mask
+    let branch = words.len();
+    // beq s3, zero, alternate; or beql, which annuls a fallthrough slot.
+    words.push(if split.likely {
+        0x5260_0000
+    } else {
+        0x1260_0000
+    });
+    words.push(split.slot);
+    let mut tails = Vec::new();
+    let mut side = |words: &mut Vec<u32>, body: &[u32]| {
+        words.extend_from_slice(body);
+        tails.push(words.len());
+        words.extend([TO_TAIL, 0]);
+    };
+    side(&mut words, &split.fallthrough);
+    let alternate = words.len();
+    side(&mut words, &split.alternate);
+    let tail = words.len();
+    words.extend([0x0280_0008, 0]); // jr s4
+    words[branch] |= (alternate - branch - 1) as u32;
+    for at in tails {
+        words[at] |= (tail - at - 1) as u32;
+    }
+    debug_assert!(words.len() <= SPLIT_WORDS);
     words
 }
 
@@ -469,6 +608,12 @@ struct Case {
     mapping: Option<Mapping>,
     // Count increments between timer interrupts.
     timer: Option<u16>,
+    // The Status bits that the loop flips.
+    toggle: Option<u32>,
+    // Words that s0 starts past the window's first line.
+    shift: u64,
+    // The split family returns from its tail through s4.
+    split: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -476,6 +621,9 @@ enum Family {
     Kseg0,
     Mapped,
     Timer,
+    Status,
+    Region,
+    Split,
 }
 
 fn case(family: Family) -> impl Strategy<Value = Case> {
@@ -509,8 +657,19 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
         any::<u64>(),
         prop::sample::select(vec![0, 1, u64::MAX, 0x7fff_ffff, 0xffff_ffff_8000_0000]),
     ];
+    // Region bodies may start s0 inside a line, so that some spans cross
+    // into the next one.
+    let body = if family == Family::Region {
+        (
+            prop::collection::vec(region_op(), 2..=MAX_BODY),
+            prop_oneof![3 => Just(0u64), 1 => 1..4u64],
+        )
+            .boxed()
+    } else {
+        (prop::collection::vec(op(), 6..=MAX_BODY), Just(0)).boxed()
+    };
     (
-        prop::collection::vec(op(), 6..=MAX_BODY),
+        body,
         stopper(),
         alu(),
         prop::array::uniform8(register),
@@ -520,7 +679,13 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
             prop::bool::weighted(0.5),
         ),
         prop::collection::vec(any::<u8>(), WINDOW.len()),
-        prop::collection::vec((1..48u64, prop::option::weighted(0.3, 1..160u64)), 40),
+        // An alternate span runs only in a request long enough for the
+        // whole block, so the split family draws longer cuts.
+        if family == Family::Split {
+            prop::collection::vec((1..240u64, prop::option::weighted(0.2, 1..400u64)), 40).boxed()
+        } else {
+            prop::collection::vec((1..48u64, prop::option::weighted(0.3, 1..160u64)), 40).boxed()
+        },
         // Last, so that the KSEG0 family draws the same cases as before.
         if family == Family::Mapped {
             mapping().prop_map(Some).boxed()
@@ -532,10 +697,22 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
         } else {
             Just(None).boxed()
         },
+        if family == Family::Status {
+            (prop::sample::select(vec![FR, CU1, FR | CU1]), 0..MAX_BODY)
+                .prop_map(Some)
+                .boxed()
+        } else {
+            Just(None).boxed()
+        },
+        if family == Family::Split {
+            split().prop_map(Some).boxed()
+        } else {
+            Just(None).boxed()
+        },
     )
         .prop_map(
-            |(
-                mut ops,
+            move |(
+                (mut ops, shift),
                 stopper,
                 slot,
                 registers,
@@ -544,25 +721,44 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                 cuts,
                 mapping,
                 timer,
-            )| Case {
-                words: {
-                    if let Some((at, word)) = stopper {
+                toggle,
+                split,
+            )| {
+                let mut words = if let Some(split) = &split {
+                    encode_split(split)
+                } else {
+                    if let Some((at, word)) = stopper.filter(|_| family != Family::Region) {
                         ops.insert(at.min(ops.len()), Op::Word(word));
                     }
-                    let mut words = encode(&ops, slot);
-                    if !full {
-                        words.iter_mut().for_each(|w| *w = even_compare_sources(*w));
+                    if let Some((_, at)) = toggle {
+                        let at = at.min(ops.len());
+                        ops.splice(at..at, TOGGLE.map(Op::Word));
                     }
-                    words
-                },
-                registers,
-                fprs,
-                fcsr,
-                full,
-                data,
-                cuts,
-                mapping,
-                timer,
+                    let slot = if family == Family::Region {
+                        unchecked(slot)
+                    } else {
+                        slot
+                    };
+                    encode(&ops, slot)
+                };
+                // FR may be clear at any compare once the loop flips it.
+                if !full || toggle.is_some_and(|(bits, _)| bits & FR != 0) {
+                    words.iter_mut().for_each(|w| *w = even_compare_sources(*w));
+                }
+                Case {
+                    words,
+                    registers,
+                    fprs,
+                    fcsr,
+                    full,
+                    data,
+                    cuts,
+                    mapping,
+                    timer,
+                    toggle: toggle.map(|(bits, _)| bits),
+                    shift,
+                    split: split.is_some(),
+                }
             },
         )
 }
@@ -616,8 +812,11 @@ fn start(template: &Machine, case: &Case) -> Machine {
         machine.cpu.gpr[27] = CODE_VA + mapping.code_offset;
     } else {
         write(&mut machine.ram[at..], &case.words);
-        machine.cpu.gpr[16] = CACHED_BASE;
+        machine.cpu.gpr[16] = CACHED_BASE + 4 * case.shift;
         machine.cpu.gpr[17] = UNCACHED_BASE;
+        if case.split {
+            machine.cpu.gpr[20] = LOOP_PC.0;
+        }
     }
     // CU1 and CU0 as at the boot handoff, with FR for full-width registers.
     let cop0 = machine.cop0.as_mut().unwrap();
@@ -627,6 +826,12 @@ fn start(template: &Machine, case: &Case) -> Machine {
         cop0.status |= TIMER_ENABLE;
         let count = cop0.read_word(9, machine.cpu.time, false).unwrap();
         cop0.compare = count.wrapping_add(u32::from(delta));
+    }
+    if let Some(bits) = case.toggle {
+        // The mapped family enters its code through k1.
+        debug_assert!(case.mapping.is_none());
+        machine.cpu.gpr[27] = cop0.status.into();
+        machine.cpu.gpr[28] = bits.into();
     }
     for (i, &value) in case.fprs.iter().enumerate() {
         machine.cop1.write_doubleword(2 * i, true, value);
@@ -656,10 +861,27 @@ struct Reach {
     resident_retired: u64,
     data_served: u64,
     native_after_warmup: u32,
+    // Cases where generated code served a load or store after warmup,
+    // and cases where it filled a line after warmup.
+    native_data: u32,
+    native_fills: u32,
     // Cases that took a timer interrupt after warmup, and cases where a
     // request that retired generated code ended at one.
     interrupted: u32,
     timer_bounded: u32,
+    // Cases that ended cuts after warmup with both settings of a flipped
+    // Status bit, and cases where generated code ran in cuts that started
+    // and ended under each setting.
+    toggled: u32,
+    native_both: u32,
+    // Cases with a compiled loop region after warmup, cases whose regions
+    // completed iterations after warmup, and cases whose one-line regions
+    // did.
+    regions: u32,
+    region_iterations: u32,
+    line_iterations: u32,
+    // Cases that left a block from its alternate span after warmup.
+    alternates: u32,
     retired: u64,
     native_retired: u64,
 }
@@ -711,17 +933,43 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
         .filter(|region| matches!(region.plan, crate::reference::native::Plan::Ready(_)))
         .count() as u64;
     reach.compiled += u32::from(engine.blocks.has_charges() && warm.compiled_regions > loops);
+    reach.regions += u32::from(loops > 0);
     let resident = mapped();
+    let regions = || {
+        (
+            REGION_ITERATIONS.with(Cell::get),
+            LINE_ITERATIONS.with(Cell::get),
+        )
+    };
+    let warm_regions = regions();
+    let warm_alternates = ALTERNATE_EXITS.with(Cell::get);
     let mut interrupted = false;
+    let mut settings = [false; 2];
+    let mut native_settings = [false; 2];
+    let setting = |machine: &Machine, bits| machine.cop0.as_ref().unwrap().status & bits != 0;
     for (i, &(count, ticks)) in case.cuts.iter().enumerate() {
+        // Every fourth cut starts with a cold D-cache, so that accesses
+        // in generated code also miss.
+        if i % 4 == 2 {
+            evict(&mut native);
+            evict(&mut stepped);
+        }
         let request = RunRequest {
             event_at: ticks.map(|t| GuestTime::from_ticks(native.cpu.time.ticks() + t)),
             ..budget(count)
         };
         let native_before = engine.stats().retired;
+        let setting_before = case.toggle.map(|bits| setting(&native, bits));
         let run = native.run_native(request, &mut engine);
         prop_assert_eq!(run, stepped.run_integer_ir(request).run, "cut {}", i);
         interrupted |= run.exit == ExecutionExit::InterruptDelivered;
+        if let (Some(bits), Some(before)) = (case.toggle, setting_before) {
+            let after = setting(&native, bits);
+            settings[usize::from(after)] = true;
+            if after == before && engine.stats().retired > native_before {
+                native_settings[usize::from(after)] = true;
+            }
+        }
         bounded |=
             run.exit == ExecutionExit::InterruptDelivered && engine.stats().retired > native_before;
         prop_assert_eq!(native.observe_cpu(), stepped.observe_cpu(), "cut {}", i);
@@ -753,17 +1001,56 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     }
     reach.interrupted += u32::from(interrupted);
     reach.timer_bounded += u32::from(bounded);
+    reach.toggled += u32::from(settings == [true; 2]);
+    reach.native_both += u32::from(native_settings == [true; 2]);
     let after = mapped();
     reach.resident_code += u32::from(after.0 > resident.0);
     reach.resident_data += u32::from(after.1 > resident.1);
     reach.resident_retired += after.0 - before.0;
+    reach.alternates += u32::from(ALTERNATE_EXITS.with(Cell::get) > warm_alternates);
     reach.data_served += after.1 - before.1;
     prop_assert_eq!(native.state_digest(), stepped.state_digest());
     let end = engine.stats();
+    let end_regions = regions();
+    reach.region_iterations += u32::from(end_regions.0 > warm_regions.0);
+    reach.line_iterations += u32::from(end_regions.1 > warm_regions.1);
     reach.native_after_warmup += u32::from(end.retired > warm.retired);
+    reach.native_data += u32::from(data_accesses(&end) > data_accesses(&warm));
+    reach.native_fills += u32::from(end.data_fills > warm.data_fills);
     reach.retired += end.retired + end.reference_retired;
     reach.native_retired += end.retired;
     Ok(())
+}
+
+/// Write back and invalidate every D-cache line, as an Index Writeback
+/// Invalidate D sweep would, but without guest time.
+fn evict(machine: &mut Machine) {
+    let layout = machine.rdram_map();
+    let Some(cache) = machine.dcache.as_mut() else {
+        return;
+    };
+    let mut ram = Rdram {
+        data: &mut machine.ram,
+        hidden: machine.hidden_rdram.as_mut(),
+    };
+    for line in (0..8 * 1024).step_by(dcache::LINE_BYTES) {
+        let address = VirtualAddress(0xffff_ffff_8000_0000 | line as u64);
+        let unanswered = cache
+            .index_write_back_invalidate(address, PhysicalAddress(line as u32), &mut ram, layout)
+            .expect("lines in RAM");
+        assert!(!unanswered);
+    }
+}
+
+fn data_accesses(stats: &crate::NativeCpuStats) -> u64 {
+    stats.byte_reads
+        + stats.byte_writes
+        + stats.halfword_reads
+        + stats.halfword_writes
+        + stats.reads
+        + stats.writes
+        + stats.doubleword_reads
+        + stats.doubleword_writes
 }
 
 fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
@@ -786,14 +1073,24 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
     let reach = reach.into_inner();
     eprintln!(
         "generated blocks ({family:?}): {} of {cases} compiled blocks, {} ran generated \
-         code after warmup, {} took a timer interrupt after warmup, {} ended generated \
-         code at one, {} ran mapped \
+         code after warmup ({} with loads or stores, {} with fills), {} took a timer interrupt after warmup, {} ended generated \
+         code at one, {} flipped Status bits after warmup, {} ran generated code under \
+         both settings, {} had a loop region ({} iterated after warmup, {} through one line), \
+         {} left a block from an alternate span after warmup, {} ran mapped \
          resident code ({} retired), {} served mapped data there ({} accesses), {} of {} \
          retired natively",
         reach.compiled,
         reach.native_after_warmup,
+        reach.native_data,
+        reach.native_fills,
         reach.interrupted,
         reach.timer_bounded,
+        reach.toggled,
+        reach.native_both,
+        reach.regions,
+        reach.region_iterations,
+        reach.line_iterations,
+        reach.alternates,
         reach.resident_code,
         reach.resident_retired,
         reach.resident_data,
@@ -815,6 +1112,8 @@ fn generated_hot_blocks_match_stepped_execution_at_short_requests_and_event_cuts
         "{}",
         reach.native_after_warmup
     );
+    // After an evicted cut, blocks fill lines themselves.
+    assert!(reach.native_fills >= CASES / 2, "{}", reach.native_fills);
 }
 
 /// A longer run of every family, e.g.
@@ -830,7 +1129,14 @@ fn generated_hot_blocks_match_stepped_execution_on_many_cases() {
     };
     let cases = read("PINCH64_CPU_BLOCK_CASES", 500) as u32;
     let seed = read("PINCH64_CPU_BLOCK_SEED", 1);
-    for family in [Family::Kseg0, Family::Mapped, Family::Timer] {
+    for family in [
+        Family::Kseg0,
+        Family::Mapped,
+        Family::Timer,
+        Family::Status,
+        Family::Region,
+        Family::Split,
+    ] {
         sweep(cases, seed, family);
     }
 }
@@ -848,6 +1154,19 @@ fn generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cu
         reach.resident_code
     );
     assert!(reach.resident_data >= CASES / 2, "{}", reach.resident_data);
+    // Blocks compile mapped code too, and their words are checked
+    // through the live translation at every entry.
+    assert!(reach.compiled >= CASES / 2, "{}", reach.compiled);
+    assert!(
+        reach.native_after_warmup >= CASES / 2,
+        "{}",
+        reach.native_after_warmup
+    );
+    // Their loads and stores at mapped addresses run there too, through
+    // a cached, valid translation for the current ASID.
+    assert!(reach.native_data >= CASES / 3, "{}", reach.native_data);
+    // Including fills through a mapped data page.
+    assert!(reach.native_fills >= CASES / 3, "{}", reach.native_fills);
 }
 
 #[test]
@@ -865,4 +1184,56 @@ fn generated_timer_interrupts_match_stepped_execution_at_short_requests_and_even
         "{}",
         reach.native_after_warmup
     );
+}
+
+#[test]
+fn generated_status_changes_match_stepped_execution_at_short_requests_and_event_cuts() {
+    let reach = sweep(CASES, 0x0574_70f1, Family::Status);
+    // Most cases must end cuts after warmup under both settings of a
+    // flipped bit, and still compile and run generated code. A branch can
+    // skip the flip. Some must run generated code in cuts that stay under
+    // each setting.
+    assert!(reach.toggled >= CASES * 2 / 3, "{}", reach.toggled);
+    assert!(reach.native_both >= CASES / 8, "{}", reach.native_both);
+    assert!(reach.compiled >= CASES * 3 / 4, "{}", reach.compiled);
+    assert!(
+        reach.native_after_warmup >= CASES * 3 / 4,
+        "{}",
+        reach.native_after_warmup
+    );
+}
+
+#[test]
+fn generated_loop_regions_match_stepped_execution_at_short_requests_and_event_cuts() {
+    let reach = sweep(CASES, 0x07e6_10a5, Family::Region);
+    // Most cases must compile a loop region by the end of warmup. A region
+    // whose span crosses a line never runs, and a refused one leaves the
+    // loop to repeating blocks. Many must still complete region iterations
+    // after warmup, also through a cached line.
+    assert!(reach.regions >= CASES * 3 / 4, "{}", reach.regions);
+    assert!(
+        reach.region_iterations >= CASES * 2 / 3,
+        "{}",
+        reach.region_iterations
+    );
+    assert!(
+        reach.line_iterations >= CASES / 2,
+        "{}",
+        reach.line_iterations
+    );
+}
+
+#[test]
+fn generated_split_blocks_match_stepped_execution_at_short_requests_and_event_cuts() {
+    let reach = sweep(CASES, 0x5b11_7000, Family::Split);
+    assert!(reach.compiled >= CASES * 3 / 4, "{}", reach.compiled);
+    assert!(
+        reach.native_after_warmup >= CASES * 3 / 4,
+        "{}",
+        reach.native_after_warmup
+    );
+    // Two thirds must also leave blocks from the alternate span after
+    // warmup. Only requests long enough for the whole block enter it, and
+    // a likely branch ends the block instead of guarding.
+    assert!(reach.alternates >= CASES * 2 / 3, "{}", reach.alternates);
 }

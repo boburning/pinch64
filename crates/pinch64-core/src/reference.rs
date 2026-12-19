@@ -1062,7 +1062,8 @@ impl Machine {
 
     /// Whole idle iterations change time and Random. A timed poll can
     /// also replace one unobserved Count sample in a dirty cache line.
-    /// A cached NOP prefix also advances PC. Leave the first possible
+    /// A cached NOP prefix also advances PC, and a counting slot its
+    /// register. Leave the first possible
     /// event to ordinary stepping. Polling stalls advance guest time
     /// without changing Random or consuming the retirement budget.
     #[cold]
@@ -1100,6 +1101,7 @@ impl Machine {
         let room = limit.saturating_sub(now.ticks() + 1);
         let available = room.min(budget_left);
         let mut stalls = 0;
+        let mut counted = None;
         let (ticks, advance_pc) = if let Some(fixed) = self.fixed_status_poll_len(cop0, request) {
             let (width, port) = fixed;
             // The uncached LW interlocks the CPU. A local RSP lead
@@ -1135,6 +1137,7 @@ impl Machine {
         } else if !leading && let Some(idle) = self.cached_idle_loop(cop0, pc) {
             let iterations = (room / idle.period()).min(budget_left / 2);
             stalls = iterations * (idle.period() - 2);
+            counted = Some(idle);
             (iterations * 2, false)
         } else if !leading && let Some(until) = self.count_wait_span(cop0, request) {
             // SUBU immediately consumes MFC0. Direct diagnostics have no
@@ -1161,6 +1164,9 @@ impl Machine {
         }
         if advance_pc {
             self.cpu.pc = VirtualAddress(pc.0 + 4 * ticks);
+        }
+        if let Some(idle) = counted {
+            idle.retire_slots(self, 0, ticks);
         }
         self.cop0
             .as_mut()
@@ -1605,6 +1611,7 @@ impl Machine {
                 issue
             } else {
                 elapsed += 1;
+                idle.retire_slots(self, elapsed - 1, elapsed);
                 let retirement = idle.set_phase(self, elapsed);
                 let time = crate::GuestTime::from_ticks(now.ticks() + elapsed);
                 self.cpu.time = time;
@@ -2644,7 +2651,18 @@ impl Machine {
                         .cached_kernel_instruction(slot.resume_pc)
                         .is_some_and(|word| word >> 26 == 0x23)
             }
-            0 => instruction == 0 || instruction >> 26 == 0x23,
+            // NOP, an interlocked LW, or a register counting itself.
+            0 => {
+                instruction == 0
+                    || instruction >> 26 == 0x23
+                    || idle::counts_itself(instruction)
+                        // A conditional countdown loop is not idle.
+                        && self
+                            .cached_kernel_instruction(slot.branch_pc)
+                            .is_some_and(|word| {
+                                word == IDLE_BRANCH || idle::is_self_jump(word, slot.branch_pc)
+                            })
+            }
             12 => instruction == 0,
             // A short caller usually returns straight to its branch.
             // During a local RSP lead also try callers that test the
@@ -4522,43 +4540,18 @@ impl Machine {
             )
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
         if self.cpu_stall.is_some() {
-            use dcache::LineService;
-            self.stall_accrued += match result.service {
-                LineService::Hit => 0,
-                LineService::RdramFill { start, replacing } => {
-                    // Both demand loads and allocating stores read the line.
-                    let row = self
-                        .ri
-                        .as_mut()
-                        .and_then(|ri| ri.read_fill(physical, start));
-                    let now = self.cpu.time.ticks();
-                    let wait = self.dirty_refill.wait(now);
-                    let admission = now.saturating_add(u64::from(wait));
-                    if access == Access::Store {
-                        wait + cpu_stall::clean_store_fill(admission, row)
-                    } else {
-                        let visible = self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line);
-                        cpu_stall::load_fill(admission, wait, row, replacing, visible)
-                            + u32::from(before_store) * cpu_stall::REFILL_BEFORE_STORE
-                    }
-                }
-                LineService::DirtyRdramFill { victim } if let Some(ri) = &mut self.ri => {
-                    let (row, same_bank) = ri.dirty_fill(physical, victim);
-                    self.dirty_refill.reserve(
-                        self.cpu.time.ticks(),
-                        row,
-                        same_bank,
-                        access == Access::Store,
-                    )
-                }
-                LineService::RegisterOrUnansweredFill => cpu_stall::DATA_LINE_FILL,
-                LineService::WriteBackAndFill | LineService::DirtyRdramFill { .. } => {
-                    if let Some(ri) = &mut self.ri {
-                        ri.forget_read_rows();
-                    }
-                    cpu_stall::DATA_LINE_FILL + cpu_stall::DATA_LINE_WRITE_BACK
-                }
+            let mut timing = LineTiming {
+                ri: self.ri.as_mut(),
+                dirty_refill: &mut self.dirty_refill,
+                picture_line: self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line),
             };
+            self.stall_accrued += timing.stall(
+                result.service,
+                physical,
+                access,
+                self.cpu.time.ticks(),
+                before_store,
+            );
         }
         if result.unanswered {
             // The result borrows the cache, so record through the RI field rather
@@ -5018,5 +5011,61 @@ fn register_alu(gpr: &mut [u64; 32], word: u32, vr4300: bool) -> bool {
 fn write_gpr(gpr: &mut [u64; 32], rd: usize, value: u64) {
     if rd != 0 {
         gpr[rd] = value;
+    }
+}
+
+/// The state that times a data line's service. Stepping borrows it at the
+/// access's issue tick. Generated blocks borrow it with the issue tick of
+/// the access's word, so a fill owes the same clocks on either engine.
+pub(in crate::reference) struct LineTiming<'a> {
+    pub(in crate::reference) ri: Option<&'a mut ri::RdramInterface>,
+    pub(in crate::reference) dirty_refill: &'a mut cpu_stall::DirtyRefill,
+    pub(in crate::reference) picture_line: bool,
+}
+
+impl LineTiming<'_> {
+    /// Stall clocks after the line access at `now`. `before_store` is the
+    /// Accu64 IRB1 load followed by an independent store to another line.
+    pub(in crate::reference) fn stall(
+        &mut self,
+        service: dcache::LineService,
+        physical: PhysicalAddress,
+        access: Access,
+        now: u64,
+        before_store: bool,
+    ) -> u32 {
+        use dcache::LineService;
+        let stall = match service {
+            LineService::Hit => 0,
+            LineService::RdramFill { start, replacing } => {
+                // Both demand loads and allocating stores read the line.
+                let row = self
+                    .ri
+                    .as_mut()
+                    .and_then(|ri| ri.read_fill(physical, start));
+                let wait = self.dirty_refill.wait(now);
+                let admission = now.saturating_add(u64::from(wait));
+                if access == Access::Store {
+                    wait + cpu_stall::clean_store_fill(admission, row)
+                } else {
+                    cpu_stall::load_fill(admission, wait, row, replacing, self.picture_line)
+                        + u32::from(before_store) * cpu_stall::REFILL_BEFORE_STORE
+                }
+            }
+            LineService::DirtyRdramFill { victim } if let Some(ri) = &mut self.ri => {
+                let (row, same_bank) = ri.dirty_fill(physical, victim);
+                self.dirty_refill
+                    .reserve(now, row, same_bank, access == Access::Store)
+            }
+            LineService::RegisterOrUnansweredFill => cpu_stall::DATA_LINE_FILL,
+            LineService::WriteBackAndFill | LineService::DirtyRdramFill { .. } => {
+                if let Some(ri) = &mut self.ri {
+                    ri.forget_read_rows();
+                }
+                cpu_stall::DATA_LINE_FILL + cpu_stall::DATA_LINE_WRITE_BACK
+            }
+        };
+        debug_assert!(stall <= cpu_stall::MAX_DATA_LINE_STALL);
+        stall
     }
 }

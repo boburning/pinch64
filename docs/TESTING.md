@@ -574,7 +574,10 @@ the stores after the loop.
 For a longer row, cut at a short beat interval and resume with the
 remaining countdown. Check DMEM ownership, hidden halfwords and audio
 frame observations through the cut. During a cached CPU wait compare
-a NOP slot with a live counter increment.
+a NOP slot with a live counter increment. A counting slot is applied
+once per completed slot: cut on both clock phases, at an event, at an
+interrupt and around SP DMA and local RSP prefixes, and check 32-bit
+and 64-bit wrap against stepped execution.
 
 For the same DMA service during cached CPU waits run
 `cargo test --locked -p pinch64-core --lib reference::active_idle_tests`.
@@ -1898,7 +1901,11 @@ and event cuts. Each cut checks the run report, PC, time, GPRs, HI/LO,
 exception registers, FPRs, FCSR, the data window and the D-cache. The state
 digest is checked every eighth cut and at the end. At least three quarters of the
 cases must compile a block beyond any loop region and retire generated work
-after warmup.
+after warmup. Every fourth cut starts after a host writeback and invalidation
+of the whole D-cache in both machines, so accesses miss inside blocks too.
+Half the cases must fill a line in generated code after warmup. Charging no
+fill clocks, leaving a final fill's clocks out of the next issue's wait, or
+timing a fill without earlier COP1 waits fails this test.
 
 Discovery and the oracle share integer IR lowering. Blocks also call the shared
 COP1 operations. The comparison checks their plumbing, timing and exits, and the
@@ -1912,8 +1919,11 @@ and continue in an odd page at an unrelated frame. s0 and s1 reach the window
 through two more pairs. Each pair is global, matches the current ASID or misses.
 It can be invalid, clean or uncached, and its window page can be even or odd.
 s1 starts at the same byte as s0 or 0x40 after it. The handler also serves the
-refill vector. Native blocks refuse mapped code, so this family compares the
-resident path's translation, permission and cache choices with stepping.
+refill vector. This family compares the resident path's translation,
+permission and cache choices with stepping. Native blocks also compile mapped
+code and serve its mapped loads and stores, so at least half of the cases must
+compile a block and run generated code after warmup, and a third must serve a
+load or store there, and a third must fill a line there.
 Test-only counters see resident runs that start at a mapped PC and loads and
 stores that the resident path serves at mapped addresses. After warmup, at least
 three quarters of the cases must retire mapped code there and half must serve
@@ -1932,11 +1942,126 @@ compile a block and run generated code after warmup, because frequent
 interrupts keep some heads below the threshold. Deliberate defects in the block,
 region and resident deadlines fail this test.
 
-Out of scope: ASID or mapping changes during a run, mapped accesses at EXL or
-ERL, user, supervisor and 64-bit addressing, page sizes other than 4 KiB,
-multiple matches and TLB shutdown, RCP and software interrupts, interrupt-enable
-changes inside a loop, and self-modifying code. For a longer replay of every
-family, run the ignored
+`generated_status_changes_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases whose body flips FR, CU1 or both with `xor` and
+`mtc0 Status` at a generated position. Blocks compiled under one setting then
+run under the other, and resident runs, which end at the MTC0, start under
+both. With CU1 clear, COP1 words and BC1 trap to the handler. When FR flips,
+doubleword compares use even sources. Two thirds of the cases must end cuts
+after warmup under both settings of the flipped bit. An eighth must run
+generated code in cuts that start and end under each setting. Three quarters
+must compile a block and run generated code after warmup. Dropping the CU1
+check at block entry or in either resident COP1 path fails this test, and so
+does a block that keeps the FR setting it was compiled under. The generated bodies don't reach a guard prefix
+with CU1 clear. An authored fallthrough case covers that choice.
+
+The other families never compile a loop region: `decode_loop` accepts only
+straight integer bodies and recognized idioms, and their bodies draw words
+it refuses, such as COP1, checked arithmetic, other widths and a second base.
+`generated_loop_regions_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases drawn for that decoder: unchecked integer work, including
+the backedge slot, word products and HI/LO reads, and signed word loads and
+stores through s0 within one 16-byte span. In a quarter of the cases s0
+starts one to three words into its line, so the span can cross into the next
+line. The region's data guard must then refuse every entry, and repeating
+blocks run the loop instead. Blocks also count iterations, so test-only
+counters in `native.rs` record region iterations and those of regions that
+access one cached line. At least three quarters of the cases must compile a
+loop region by the end of warmup, two thirds must complete region iterations
+after it, and half must complete them through a cached line. Dropping the
+line-span check fails this test, through the native layer's span assertion,
+and no other test. Refusing every one-line region and dropping the region's
+internal wait also fail it. Not caught here: a region store that leaves its
+line clean, because stepping has already dirtied the line during warmup, and
+the wait carried from the last operation into the next iteration. The idiom
+regions (streams, fills, scans, lookups and cache walks) keep their authored
+tests.
+
+`generated_split_blocks_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases whose hot block counts passes in s2 and branches early on
+`s2 & mask` for a mask of 3, 7 or 15. The taken side still runs on too few passes
+to be warm when the block compiles. For `beq` the block guards the branch and
+compiles that side as an alternate span. A tenth of the cases draw `beql`, which
+ends the block instead. Both sides draw straight words, with either one the
+longer, and leave through a shared tail that returns to the head through s4. A
+direct branch back would join the tail to the head as one repeating block, which
+keeps no alternate. An alternate runs only in a request long enough for the
+whole block, so this family draws cuts of fewer than 240 instructions. Three
+quarters of the cases must compile a block and run generated code after warmup.
+Two thirds must leave a block from its alternate span after warmup, counted by
+the test-only `ALTERNATE_EXITS` in `native.rs`. Checking the full-run budget
+against the main span instead of the longest exit, or the full-run ticks
+against the main span's exit, fails this test and no other. Shifting each
+alternate's exit positions by one span fails it and several authored tests.
+
+`a_mapped_block_follows_a_tlb_remap_and_an_asid_change` runs one mapped loop
+that crosses from an even page into an odd page, under native, reference and
+stepped execution, and compares every request. After the loop's block runs,
+three changes are installed without touching the I-cache: a different ASID, the
+odd page's frame marked uncached, and the odd page alone moved to another frame.
+A direct entry attempt must refuse the block each time and leave the machine
+unchanged. The loop then runs natively again with the other frame's words. A
+later guest fetch under the wrong ASID takes one refill exception, whose handler
+restores the ASID. Recording an I-cache view for mapped blocks, or refusing
+mapped entry PCs, fails this test.
+`a_joined_mapped_tail_follows_a_remap_of_its_page` repeats the changes for a
+block whose taken path joins a tail at the start of the odd page, so that only
+the joined span moves. Skipping the live check of that span fails it.
+`a_kseg3_block_follows_a_tlb_remap_and_an_asid_change` repeats both tests with
+the pair mapped in KSEG3. Refusing kernel-mapped entry PCs fails it.
+`discovery_stops_at_the_top_of_the_user_segment` compiles the last line below
+`0x8000_0000` and compares one native entry with the reference. Computing the
+block offset before reading the word fails it with a debug overflow. Its
+successor PC pins the reference's choice; hardware behavior past the segment is
+unpredictable.
+`discovery_stops_below_the_last_page_of_kseg3` compiles the line below KSEG3's
+last page while that page's first line is resident too. The block must stop
+before the page. Reading words past the entry's segment, or admitting the last
+page, fails it.
+`a_mapped_block_reads_kseg0_data_through_the_cache_only_while_k0_is_cached`
+runs a mapped loop that loads a KSEG0 word. After RAM changes behind the
+resident D-cache line and Config K0 becomes uncached, every engine must read
+the new word. Without the K0 check on block data accesses, the block reads the
+stale line. `a_mapped_block_stores_kseg0_data_through_the_cache_only_while_k0_is_cached`
+does the same for a store, which must then reach RAM with uncached timing.
+`a_mapped_block_loads_through_a_remapped_data_page` runs a mapped loop that
+loads through a mapped data page, then maps the page to another frame between
+requests. Blocks must serve the loads before and after, and every engine must
+read the new frame. The data entry then moves to another ASID while its line
+stays resident: a direct block entry may run only the word before the load, and
+every guest load takes a refill. Refusing mapped data addresses fails it, and
+so does a data translation that ignores the ASID.
+
+`block_misses_fill_lines_with_the_stepping_clocks` runs three KSEG0 loops that
+miss on every pass, natively and by reference, and compares the run report,
+time, stall state and state digest after requests that end at each position of
+a pass. Loads walk twice the D-cache, and stores go to the indices of later
+loads, so loads replace clean and dirty lines. One loop loads a byte in its
+final slot, whose fill stays owed when a request ends after it. Another puts an
+SW to a resident line right after a missing LW, which blocks must refuse.
+Dropping that refusal, timing every pass as the first, or charging earlier fills
+late fails it, as does charging a final fill at once.
+`block_fills_stop_before_a_video_read` runs a load walk during an active 16-bit
+scanout. Letting a fill issue after a VI read has fallen due fails it, because
+the run applies that read to the RDRAM rows only at its end.
+`block_fills_inside_an_alternate_span` puts a missing load first on a guard's
+cold side, which a block holds as an alternate span, and compares the same
+way; passing word indexes instead of exit positions to the handler fails it.
+`native_hot_branch_runs_either_side_to_its_own_backedge` and
+`native_alternate_keeps_cop1_waits_across_the_guard_and_at_its_exit` cover
+alternate runs, budget cuts at the guard and COP1 waits across it. The SW victim
+refusal is untested. It matters when the SW is a slot or the last word, whose
+successor can lie outside the block and the I-cache. Within a block, the
+successor's line is resident, so stepping's fetch there changes nothing. Tests
+of refused transfers in other files keep a cold line cold with a test-only
+switch.
+
+Out of scope in the generated families: ASID or mapping changes during a run,
+mapped accesses at EXL or ERL, user, supervisor and 64-bit addressing, page
+sizes other than 4 KiB, multiple matches and TLB shutdown, RCP and software
+interrupts, interrupt-enable changes inside a loop, FPRs 16 to 31 as operands,
+and self-modifying code. For
+a longer replay of every family, run the ignored
 `generated_hot_blocks_match_stepped_execution_on_many_cases` with
 `PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.
 
@@ -2215,6 +2340,13 @@ that an overflow at the target has a clear BD bit. Change each span
 independently, then check first-visit stops on a recursive call. Compare
 the [two-call workload](../tools/bench/README.md) with the single-call loops.
 
+The [call and return tests](../crates/pinch64-core/src/reference/native_tests/call_return.rs)
+run a loop whose block follows a call into a leaf and back into the caller.
+They compare requests ending at every word of two passes, and event cuts at
+each tick, with stepping. A leaf that changes its link must leave at the
+return. Dropping the return join, or comparing against a constant instead
+of the live link, fails them.
+
 Standalone return blocks require at least four words, including JR and
 its slot. The branch slot tests vary register 31 in the prefix of one cached JR
 block, including an unaligned target and a refused store. Verify the
@@ -2261,8 +2393,16 @@ no generated memory accesses, even on a miss later in the chain. If a
 previous row completed, count its reads and store once and compare the
 store wait and next load PC against ordinary execution.
 
-The reference and mixed engines share a skip for long cached polls.
+The reference and mixed engines share a skip for cached polls of any
+length. A lap starts at LW, at a call, or at a LUI that forms the base
+of the next LW, LHU or LD. A LUI-headed walk stops after a short lap.
 Compare them with integer IR and single-retirement reference requests.
+For short polls run the `short_cached_polls`, `short_uncached`,
+`only_a_lui` and `unstable_loop_under` core tests. Compare a flag
+reload, a likely branch, a call and an idle RSP's DMEM with stepping
+in runs. The masked Status lap in these tests is never hinted, so
+commit its proof directly. An uncached RAM poll must run every lap, and an unstable
+LUI-headed loop is walked only briefly.
 Check that a warm cached LW loop with a call and overlapping stack writes
 restores the complete register and D-cache state, including dirty bits.
 Compare its retirement count, load and store interlocks, guest time and state
@@ -3492,7 +3632,9 @@ For compiler and native experiments, measure three useful comparisons: controlle
 variants that account for common optimizations, the fastest qualified complete
 baseline, and the resulting player workload. In particular, account for the
 current [reference-only idle-loop shortcut](../crates/pinch64-core/src/reference.rs)
-when comparing reference and IR. It covers cached self-branches and the
+when comparing reference and IR. It covers cached self-branches and a `J`
+to its own address, each with a NOP slot or with an ADDIU or DADDIU slot
+that adds to its own register, and the
 cached kernel Count wait `MFC0 Count; SUBU; SLTU; BNE; NOP` when whole
 taken iterations preserve the register state before the next deadline.
 Compare the cartridge wait against stepped IR at both ends of the
