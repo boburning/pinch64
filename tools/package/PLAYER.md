@@ -6,16 +6,18 @@ profile before you try another version.
 
 ## Start with a separate profile
 
-Compare the archive's SHA-256 with `SHA256SUMS` from the release. Extract
-the entire archive into a new folder. Keep the files together. On Windows
-choose **Extract All**. On Linux use `tar -xzf` to preserve permissions.
+Compare the download's SHA-256 with `SHA256SUMS` from the release.
+On Windows choose **Extract All**. On Linux choose the AppImage if your
+system allows FUSE mounts, or extract the tar archive with `tar -xzf`.
+For either archive, extract everything into a new folder and keep the
+files together.
 
 Use an x64 desktop and a graphics driver with Vulkan support. On Linux,
 install the system Vulkan loader, fonts and Fontconfig. Use X11 or XWayland
 and a working desktop file portal for the game picker.
 
-For the first run, choose a **new** writable profile folder. From the
-extracted folder, run the command for your platform. You can append the
+For the first run, choose a **new** writable profile folder. Run the
+command for your download from its folder. You can append the
 path to a game in quotes to launch it directly.
 
 **Windows PowerShell**
@@ -24,7 +26,17 @@ path to a game in quotes to launch it directly.
 .\pinch64.exe --profile "$HOME\Pinch64 test"
 ```
 
-**Linux**
+**Linux AppImage**
+
+Use your downloaded filename in both commands. If mounting fails, use the
+tar archive with the same profile.
+
+```sh
+chmod +x Pinch64-0.1.0-preview.4-Linux-x64.AppImage
+./Pinch64-0.1.0-preview.4-Linux-x64.AppImage --profile "$HOME/Pinch64 test"
+```
+
+**Linux tar archive**
 
 ```sh
 ./bin/pinch64 --profile "$HOME/Pinch64 test"
@@ -76,7 +88,8 @@ Forcing the player to exit can lose pending writes.
 For display trouble, close the player and try a software-rendered interface
 in a new terminal. The game renderer still needs Vulkan. On Linux run
 `SLINT_BACKEND=winit-software ./bin/pinch64 --profile "$HOME/Pinch64 test"`.
-On Windows use a new PowerShell window and run
+For the AppImage, replace `./bin/pinch64` with `./` followed by the
+downloaded filename. On Windows use a new PowerShell window and run
 
 ```powershell
 $env:SLINT_BACKEND = "winit-software"
@@ -85,6 +98,8 @@ $env:SLINT_BACKEND = "winit-software"
 
 Close the terminal to return to normal startup.
 
-If you report a problem, include the commit and target from
-`MANIFEST.json`, the action, the symptom and any visible error. Remove
-personal paths. Keep your games, saves and private logs local.
+If you report a problem, include the action, symptom and any visible
+error. Include the commit and target from `MANIFEST.json` for an extracted
+archive. For the Linux x64 AppImage, include the commit from the release
+notes and mention the AppImage. Remove personal paths. Keep games, saves
+and private logs local.

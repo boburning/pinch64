@@ -1321,6 +1321,9 @@ theirs without knowing build targets. Each release includes these files.
 - `Pinch64-<v>-Windows-x64.zip` and `Pinch64-<v>-Linux-x64.tar.gz`, the
   player packages from `player.yml` and `windows-player.yml`. The Windows
   ZIP has `pinch64.exe` and the Visual C++ runtime DLLs at the top
+- `Pinch64-<v>-Linux-x64.AppImage`, the same Linux player with its runtime,
+  plus the six [runtime source archives](../tools/package/README.md#linux-appimage)
+  listed by `appimage.py published`
 - `Pinch64-RetroArch-core-<v>-Windows-x64.zip` and `-Linux-x64.zip`, the
   libretro core packages
 - `Pinch64-<v>-source.tar.gz`, the Linux build's corresponding source archive
@@ -1334,6 +1337,8 @@ details. The commit is in the notes and each package's `MANIFEST.json`.
 Assembly checks all four binary manifests against the full commit and
 platform, matches the renderer revision, both Slint versions and each
 core's symbols, and checks the Linux core job's common source archive.
+It also matches the image, runtime sources and Linux player tarball to the
+receipt from the verified AppImage build. The receipts stay out of the release.
 Slint sources are vendored with the other crates. Keep published
 `qt-sources-*` releases and their original files available to everyone
 using an earlier player. Those releases still supply the corresponding
@@ -1378,7 +1383,10 @@ exact commit:
   and progress results. `player.py` checks the archive after extraction.
   `check_player.py` checks its target, engines, inventory, license texts
   and required runtime files.
-- Under Xvfb the extracted Linux player must open the public guest in
+- Build the AppImage runtime twice from pinned sources and pack the Linux
+  player twice. Require identical bytes for each pair. Verify the mounted
+  image runs the packaged player from the mount.
+- Under Xvfb both the extracted and mounted Linux player must open the public guest in
   a fresh profile and show its red picture in the player window. A full
   32 KiB save must match before and after a normal close. The Windows
   runner opens and closes Home from another folder with the software UI.
