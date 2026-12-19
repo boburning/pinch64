@@ -22,6 +22,7 @@ use crate::input::{Context, Keys};
 use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
+mod copies;
 mod diagnostics;
 mod gamepad;
 mod keyboard;
@@ -201,6 +202,12 @@ impl Desktop {
         ui.on_report_action(move |action, visible| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                 Self::report_action(&state, &ui, action, visible);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_copy_saves(move |intent, key| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                Self::choose_copy(&state, &ui, intent, key);
             }
         });
         let (state, window) = weak();
@@ -512,7 +519,7 @@ impl Desktop {
             }),
             Intent::Progress if stopped => {
                 self.progress.open = true;
-                self.progress.focus = Intent::Back;
+                self.progress.select(Intent::Back);
                 true
             }
             Intent::Back if stopped => {
@@ -560,7 +567,14 @@ impl Desktop {
         }
         if let Some(action) = self.progress.review_action(&self.view, key, Instant::now()) {
             self.message = SharedString::default();
-            if !self.player.request(action) {
+            let copying = matches!(action, Action::CopySaves { .. });
+            if self.player.request(action) {
+                if copying {
+                    self.progress.receipt = copies::Receipt::Submitted;
+                }
+            } else if copying {
+                self.reject_copy(crate::CopyStatus::StartFailed);
+            } else {
                 self.message = "That action is no longer available.".into();
             }
             self.observe(ui, false);
@@ -616,6 +630,11 @@ impl Desktop {
             }
         } else if next.quit_requested {
             self.closing = true;
+        }
+        // A Close racing a copy cannot authorize another profile write or
+        // dismiss the result. Copy-and-end retires only on worker success.
+        if self.closing && !self.progress.allow_close(self.view.pending, next.pending) {
+            self.closing = false;
         }
         if !Arc::ptr_eq(&next.archive_labels, &self.view.archive_labels) {
             let rows = next
@@ -730,6 +749,11 @@ impl Desktop {
         };
         let screen = Screen {
             home: view.phase == Phase::Home,
+            copied_folder: if view.phase == Phase::Home && view.problem == Problem::None {
+                self.progress.receipt.result(view).folder
+            } else {
+                SharedString::default()
+            },
             failed: view.problem == Problem::Worker,
             save_blocked: view.save_blocked,
             conflict: view.conflicts != 0,
