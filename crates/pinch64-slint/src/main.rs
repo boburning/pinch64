@@ -5,6 +5,8 @@
 mod app;
 mod input;
 mod startup;
+#[cfg(all(test, slint_inspection))]
+mod surface_tests;
 mod video;
 
 use std::process::ExitCode;
@@ -19,12 +21,13 @@ fn run(startup: Startup) -> Result<(), Box<dyn std::error::Error>> {
     let ui = AppWindow::new()?;
     slint::set_xdg_app_id("io.github.boburning.pinch64")?;
     let app = app::Desktop::connect(&ui, startup)?;
-    ui.show()?;
-    let result = slint::run_event_loop();
+    let result = ui.show().and_then(|()| slint::run_event_loop());
     // The UI is a weak observer. The worker always joins, including when
     // the event loop exits with an error and queued callbacks never run.
-    drop(app);
-    ui.hide()?;
+    let finished = app::Desktop::finish(app);
+    let hidden = ui.hide();
+    finished?;
+    hidden?;
     Ok(result?)
 }
 
@@ -39,9 +42,10 @@ fn main() -> ExitCode {
     match run(startup) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!(
-                "Pinch64 could not run the player. {error}\nFor display problems, restart with SLINT_BACKEND=winit-software."
-            );
+            eprintln!("Pinch64 — {error}");
+            if error.is::<slint::PlatformError>() {
+                eprintln!("For display problems, restart with SLINT_BACKEND=winit-software.");
+            }
             ExitCode::FAILURE
         }
     }

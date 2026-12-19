@@ -61,6 +61,9 @@ impl Player {
     /// None restores the default keyboard map. Reassigning a key swaps the
     /// displaced action according to the shared bindings policy.
     pub fn change_key(&mut self, profile: &Path, binding: Option<(usize, u8)>) -> EditResult {
+        if !self.can_edit_bindings() {
+            return EditResult::Invalid;
+        }
         let old = self.key_bindings;
         let next = match binding {
             None => keyboard::Bindings::default(),
@@ -84,7 +87,7 @@ impl Player {
         port: usize,
         binding: Option<(usize, u8)>,
     ) -> EditResult {
-        if !self.can_edit_pad() {
+        if !self.can_edit_bindings() {
             return EditResult::Invalid;
         }
         let old = self.pad_bindings;
@@ -103,7 +106,7 @@ impl Player {
     }
 
     pub fn change_stick(&mut self, profile: &Path, port: usize, dead: u8, full: u8) -> EditResult {
-        if !self.can_edit_pad() {
+        if !self.can_edit_bindings() {
             return EditResult::Invalid;
         }
         let old = self.sticks();

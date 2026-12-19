@@ -749,6 +749,18 @@ pub(crate) fn recover_card(
     }
 }
 
+// Copies and exports must start in a new directory. Keep private
+// permissions on Unix and inherit the parent's ACL on Windows.
+fn create_export_folder(folder: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(folder)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir(folder)
+}
+
 impl Progress {
     /// One-based card and controller numbers for the first duplicate.
     pub(crate) fn card_conflict(
@@ -1160,12 +1172,9 @@ impl Progress {
             return Err(io::Error::other("no ordinary media or local destination"));
         }
 
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         for number in 1..=9999 {
             let folder = parent.join(format!("Pinch64-copy-{number}"));
-            match builder.create(&folder) {
+            match create_export_folder(&folder) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 result => result?,
             }
@@ -1236,12 +1245,9 @@ impl Progress {
             Profile::Project64 => "Project64",
             Profile::Combined => "RetroArch",
         };
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         for number in 1..=9999 {
             let folder = parent.join(format!("Pinch64-for-{emulator}-{number}"));
-            match builder.create(&folder) {
+            match create_export_folder(&folder) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 result => result?,
             }
