@@ -1932,11 +1932,22 @@ compile a block and run generated code after warmup, because frequent
 interrupts keep some heads below the threshold. Deliberate defects in the block,
 region and resident deadlines fail this test.
 
+`generated_status_changes_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases whose body flips FR, CU1 or both with `xor` and
+`mtc0 Status` at a generated position. Blocks and resident runs compiled or
+entered under one setting then meet the other. With CU1 clear, COP1 words
+and BC1 trap to the handler. Doubleword compares always use even sources. At
+least three quarters of the cases must end cuts after warmup under both
+settings of the flipped bit, and must compile a block and run generated code
+after warmup. Dropping the CU1 check at block entry or in either resident
+COP1 path fails this test. The generated bodies don't reach a guard prefix
+with CU1 clear. An authored fallthrough case covers that choice.
+
 Out of scope: ASID or mapping changes during a run, mapped accesses at EXL or
 ERL, user, supervisor and 64-bit addressing, page sizes other than 4 KiB,
 multiple matches and TLB shutdown, RCP and software interrupts, interrupt-enable
-changes inside a loop, and self-modifying code. For a longer replay of every
-family, run the ignored
+changes inside a loop, FPRs 16 to 31 as operands, and self-modifying code. For
+a longer replay of every family, run the ignored
 `generated_hot_blocks_match_stepped_execution_on_many_cases` with
 `PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.
 
