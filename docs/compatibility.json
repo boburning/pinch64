@@ -1234,7 +1234,7 @@
       "title": "Perfect Dark",
       "kind": "retail",
       "summary": "An existing save listed Mission 9 and both Special Assignments, each with three stars. No mission has been played.",
-      "answer": "Too early to count on. An existing save opens Mission Select on Linux with the Expansion Pak. Playing a mission, saving in the app, speed and sound are unchecked.",
+      "answer": "Too early to count on. An existing save lists its missions in Mission Select on Linux with the Expansion Pak. Playing a mission, saving in the app, speed and sound are unchecked.",
       "sources": [
         "pd-us-rev1-5gen-seed"
       ],
@@ -1274,7 +1274,7 @@
       "id": "zelda-majoras-mask",
       "title": "The Legend of Zelda: Majora’s Mask",
       "kind": "retail",
-      "summary": "An early saved file opened in South Clock Town on the first day. Link has not been moved.",
+      "summary": "An early saved file loaded into South Clock Town on the first day. Link has not been moved.",
       "answer": "Too early to count on. An existing early save loads on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
       "sources": [
         "mm-us-5gen-seed"
@@ -1296,7 +1296,7 @@
       },
       "ending": {
         "state": "not-checked",
-        "note": "Only the menus were checked.",
+        "note": "Only the file was loaded.",
         "sources": [
           "mm-us-5gen-seed"
         ]
@@ -1304,7 +1304,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "An automated run on Linux with the Expansion Pak opened an early saved file in South Clock Town. Movement is untested.",
+          "note": "An automated run on Linux with the Expansion Pak loaded an early saved file into South Clock Town. Movement is untested.",
           "sources": [
             "mm-us-5gen-seed"
           ]
@@ -9705,7 +9705,7 @@
           "level": "Title/menu",
           "outcome": "passed",
           "result": "File select listed an agent last on Attack Ship – Covert Assault and a new recruit. With the first agent, Mission Select listed Mission 9 and both Special Assignments, each with three stars. The game rewrote its EEPROM when the agent loaded. The run produced 437,164 guest PCM frames.",
-          "limits": "No mission was played. The Controller Pak member, multiplayer, audio playback and speed remain unchecked.",
+          "limits": "No mission was played, and the rewritten EEPROM was not reloaded. The Controller Pak member, multiplayer, audio playback and speed remain unchecked.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/38#issuecomment-7863746029"
           ]
@@ -13176,11 +13176,11 @@
           "cpu": "reference",
           "rdram_mib": 8,
           "setup": "Cold boot from a copy of the pinned 5Gen SummerCart64 FlashRAM member, used unchanged. Expansion Pak installed. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
-          "scenario": "Press Start through the title, open file 1 and confirm.",
+          "scenario": "Press Start through the title, open file 1 and confirm, then open the pause screen.",
           "level": "Title/menu",
           "outcome": "passed",
-          "result": "The file prompt showed File 1 with 3 hearts, 0 rupees and no masks. Opening it showed “Dawn of the First Day” and placed human Link in South Clock Town on the first day; the pause screen listed the Ocarina. The run produced 599,231 guest PCM frames. The FlashRAM bytes were unchanged.",
-          "limits": "This early file reads its save and writes nothing. Moving Link, later days, masks, audio playback and speed remain unchecked.",
+          "result": "The file prompt showed File 1 with 3 hearts, 0 rupees and a mask count of 0. Opening it showed “Dawn of the First Day” and placed human Link in South Clock Town on the first day; the pause screen listed the Ocarina. The run produced 599,231 guest PCM frames. The FlashRAM bytes were unchanged.",
+          "limits": "This route reads the save and writes nothing. Moving Link, later days, masks, audio playback and speed remain unchecked.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/38#issuecomment-7863746029"
           ]
