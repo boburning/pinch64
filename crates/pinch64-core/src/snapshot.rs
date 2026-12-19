@@ -30,6 +30,13 @@ const DIGEST_BYTES: usize = 32;
 const TRAILER_BYTES: usize = 4;
 const HEADER_BYTES: usize = TAG.len() + DIGEST_BYTES + 2 * (1 + DIGEST_BYTES) + 8;
 
+/// The schema digest this build writes into snapshots: SHA-256 of the
+/// core's sources and enabled features. Equal digests mean the same core
+/// build; other builds' snapshots are refused.
+pub fn schema() -> [u8; 32] {
+    SCHEMA
+}
+
 /// The content a snapshot names but does not carry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Identity {

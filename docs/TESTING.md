@@ -1259,6 +1259,52 @@ the trace, including on blank or halted requests. Text mode prefixes each
 row with `Trace `. Hashing state on every request costs time. Leave tracing
 off when measuring throughput.
 
+To share or keep a run as one file, add `--movie-out MOVIE` (a new file).
+After a run that performs every requested field without a halt, it writes
+a `pinch64-movie 1` text file. Line 2 is `core` and the SHA-256 that
+identifies the core build's sources and features (the snapshot schema).
+Line 3 is `render off`, or the `--render-scale` used with `--render`;
+rendering writes guest memory, so it is part of the run. Then come the
+controller script that the run used in the recording format, from `program`
+and `start boot` (memory choices, save, clock and Pak identities at boot)
+to `end N`, a `trace` line and the N trace rows. The file holds no image,
+save or card bytes. JSON `movie_out` gives `requests` (the requests the run
+performed), `written` and the file's `sha256`, or `null`; text prints
+`Movie written N requests SHA-256 …` or `Movie not written`. A halted run
+writes nothing and fails. Recording excludes
+`--poll-input`, `--pak-change`, `--roundtrip-after`, `--sd-card`,
+`--is-viewer`, `--verify-trace`, `--movie` and the `--until-*` objectives.
+
+```sh
+pinch64 cartridge run --fields 600 --input play.script --save start.sav \
+  --render --movie-out run.movie IMAGE.z64
+pinch64 cartridge run --movie run.movie --save start.sav --render \
+  --format json IMAGE.z64 > verify.json
+```
+
+`--movie MOVIE` replaces `--input`, `--verify-trace` and `--fields` (a
+matching `--fields` is accepted). Supply the same image, starting save and
+Paks, memory choices (`--expansion-pak`, `--buffered-eeprom`) and rendering.
+A damaged file or another `render` value is refused before boot; the
+script's identity lines refuse other content, media or memory choices
+before the first request. `--engine` is not bound, so one movie can check
+both CPU engines. The run then
+verifies each request as `--verify-trace` does and reports JSON `movie`
+(text lines `Verify`, after `Movie core same|differs recorded … running …`)
+with the same `result`, `requests`, `matched` and
+`divergence`. JSON `input` is `{"source": "movie", "movie_sha256": ...}`.
+`movie.core` gives the `recorded` and `running` core identities and whether
+they are the `same`. The identity covers only the `pinch64-core` sources and
+features: the same core does not mean the same host, renderer or headless
+build. Record the commit or binary that made each run. A movie from another
+core build is verified, not refused: its first divergence shows where that build first behaves
+differently. The state digest also changes when the core's canonical state
+encoding does, so treat a `state`-only divergence from another build with
+care. The video column depends on the renderer and Vulkan device, as for
+`--verify-trace`. `--roundtrip-after N` combines with `--movie` to check a
+restored continuation against the recording. A movie file is read up to
+64 MiB, which holds more than an hour of NTSC fields.
+
 To exercise the session codec at a specific boundary, add
 `--roundtrip-after N` to a second run with the same starting inputs. For
 example, replay the 30 requests above with a restore after request 12.
@@ -1458,10 +1504,10 @@ For example, when the build lacks the requested renderer, the result is
 
 Check `format` before interpreting a report. Startup stages are
 `output_paths` (destination checks, including an existing
-`--sd-card-out` or `--code-record`), `read_image` (also the `--sd-card` image), `read_save`,
+`--sd-card-out`, `--code-record` or `--movie-out`), `read_image` (also the `--sd-card` image), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
-(including image or save rejection), `input` (script loading or validation, or
-a roundtrip boundary outside the request budget)
+(including image or save rejection), `input` (script or movie loading or validation, a movie whose request
+count differs from `--fields`, or a roundtrip boundary outside the request budget)
 and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
 `error`. Details on stderr can include local paths. A halt during the first
@@ -1487,7 +1533,8 @@ The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
 `requested_fields`, `input` (`source`: `script` with `--input`, plus
 `script_sha256`, the SHA-256 of the script file's bytes including comments
-and `program`/`start`/`end` lines; or `default` for controller 1 connected
+and `program`/`start`/`end` lines; `movie` with `--movie`, plus
+`movie_sha256`; or `default` for controller 1 connected
 with nothing held and ports 2–4 empty. `input_sha256` (`--input-digest`)
 instead hashes the states delivered; more `source` values may be added),
 `fields[]` (`index`, `outcome`, `ticks`, `scanout`:

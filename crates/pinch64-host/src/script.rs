@@ -422,6 +422,11 @@ impl Script {
         })
     }
 
+    /// The program the script names, if it has a `program` line.
+    pub fn program(&self) -> Option<&str> {
+        self.program.as_deref()
+    }
+
     /// The start the script declares, if it has a `start` line.
     pub fn start(&self) -> Option<&Start> {
         self.start.as_ref()

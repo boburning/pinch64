@@ -76,6 +76,7 @@ pub use machine::{
 pub use rdp_footprint::rdp_texture_load_span;
 #[cfg(feature = "rdp-output-window")]
 pub use reference::RdpDrawProgress;
+pub use snapshot::schema as snapshot_schema;
 
 pub use ri::ExpansionPakError;
 #[cfg(feature = "native-rsp")]

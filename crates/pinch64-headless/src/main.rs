@@ -120,6 +120,18 @@ struct InputArgs {
     /// request matches.
     #[arg(long, value_name = "TRACE")]
     verify_trace: Option<PathBuf>,
+    /// Replay and verify a --movie-out movie: its request count, controller
+    /// script and trace rows. Supply the same image, save, controller
+    /// accessories, memory choices and rendering. Stop at the first request that
+    /// differs. Succeed only when every request matches. A movie from
+    /// another core build is reported, not refused.
+    #[arg(long, value_name = "MOVIE", conflicts_with_all = ["input", "poll_input", "verify_trace", "pak_change"])]
+    movie: Option<PathBuf>,
+    /// After a run that performs every requested field without a halt, write
+    /// a new movie file: the core build, rendering, the controller script
+    /// with the boot media identities, and each request's trace row.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["poll_input", "movie", "verify_trace", "roundtrip_after", "until_memory", "until_output", "pak_change", "sd_card", "is_viewer"])]
+    movie_out: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -267,8 +279,9 @@ enum CartridgeAction {
         image: PathBuf,
         /// Number of field requests. A request with a blank VI ends at the
         /// session's field budget and is reported as `no_field`.
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
-        fields: u32,
+        /// Required unless --movie supplies it.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..), required_unless_present = "movie")]
+        fields: Option<u32>,
         /// Select the CPU engine used by the cartridge session.
         #[cfg(feature = "native-cpu")]
         #[arg(long, value_enum, default_value_t = FieldEngine::Reference)]
@@ -733,6 +746,8 @@ fn main() -> ExitCode {
                     poll_input: inputs.poll_input.as_deref(),
                     input_digest: inputs.input_digest || inputs.poll_input.is_some(),
                     verify_trace: inputs.verify_trace.as_deref(),
+                    movie: inputs.movie.as_deref(),
+                    movie_out: inputs.movie_out.as_deref(),
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
                     code_record: code.code_record.as_deref(),

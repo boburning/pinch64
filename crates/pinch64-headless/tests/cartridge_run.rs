@@ -821,6 +821,20 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
     assert_eq!(json["halt"]["pc"], "0xFFFFFFFF8000043C");
     assert_eq!(json["halt"]["ticks"], fields[0]["ticks"]);
 
+    // A halted run records no movie.
+    let movie = scratch.0.join("halt.movie");
+    let (output, halted) = run_json(
+        &rom,
+        &["--fields", "3", "--movie-out", movie.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        halted["movie_out"],
+        serde_json::json!({"requests": 1, "written": false, "sha256": null})
+    );
+    assert!(!movie.exists());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("request 0 halted"));
+
     let (output, mut observed) = run_json(
         &rom,
         &[
@@ -3136,6 +3150,171 @@ fn a_recorded_trace_verifies_and_reports_the_first_changed_input() {
             "input",
         );
     }
+}
+
+#[test]
+fn a_movie_records_a_run_and_verifies_its_replay() {
+    let scratch = Scratch::new("movie");
+    let rom_bytes = controller_image();
+    let rom = scratch.file("poll.z64", &rom_bytes);
+    let input = scratch.file(
+        "play.script",
+        b"0 0x1000 0 0\n1 port 3 0x8000 5 -7\n1 port 4 0x0001 0 0\n2 0x8000 -2 9\n3 none\n3 port 2 0x0020 1 1\n",
+    );
+    let path = |name: &str| scratch.0.join(name).to_str().unwrap().to_owned();
+    let movie = path("run.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "4",
+            "--input",
+            input.to_str().unwrap(),
+            "--replay-trace",
+            "--movie-out",
+            &movie,
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert_eq!(
+        json["movie_out"],
+        serde_json::json!({"requests": 4, "written": true, "sha256": sha256_hex(text.as_bytes())})
+    );
+    // The movie names the build, rendering and start, then the script the
+    // run used and the trace rows it reported.
+    let rows: Vec<&str> = json["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field["replay_trace"].as_str().unwrap())
+        .collect();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "pinch64-movie 1");
+    assert!(
+        lines[1].starts_with("core ") && lines[1].len() == 69,
+        "{text}"
+    );
+    assert_eq!(
+        lines[2..13],
+        [
+            "render off",
+            &format!("program {}", sha256_hex(&rom_bytes)),
+            "start boot",
+            "0 0x1000 0 0",
+            "1 port 3 0x8000 5 -7",
+            "1 port 4 0x0001 0 0",
+            "2 0x8000 -2 9",
+            "3 none",
+            "3 port 2 0x0020 1 1",
+            "end 4",
+            "trace",
+        ]
+    );
+    assert_eq!(lines[13..], rows);
+
+    // The movie alone drives the same run, also across a restore, and every
+    // request matches. The report names the movie and the core builds.
+    for extra in [&[][..], &["--roundtrip-after", "2"], &["--fields", "4"]] {
+        let (output, json) = run_json(&rom, &[&["--movie", movie.as_str()], extra].concat());
+        assert!(output.status.success(), "{json}");
+        let report = &json["movie"];
+        assert_eq!(report["result"], "complete", "{report}");
+        assert_eq!(report["matched"], 4);
+        assert_eq!(report["core"]["same"], true);
+        assert_eq!(report["core"]["recorded"], &lines[1][5..]);
+        assert_eq!(json["requested_fields"], 4);
+        assert_eq!(
+            json["input"],
+            serde_json::json!({"source": "movie", "movie_sha256": sha256_hex(text.as_bytes())})
+        );
+        assert!(json.get("verify_trace").is_none());
+    }
+
+    let edited = |name: &str, from: &str, to: &str| {
+        assert!(text.contains(from), "{from}");
+        scratch.file(name, text.replacen(from, to, 1).as_bytes())
+    };
+    // Another button in request 2 diverges there, on the state column.
+    let changed = edited("changed.movie", "2 0x8000 -2 9", "2 0x4000 -2 9");
+    let (output, json) = run_json(&rom, &["--movie", changed.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["movie"]["result"], "diverged");
+    assert_eq!(json["movie"]["divergence"]["request"], 2);
+    assert_eq!(
+        json["movie"]["divergence"]["columns"],
+        serde_json::json!(["state"])
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--movie: request 2 differs in state")
+    );
+
+    // A movie from another core build still verifies, and says so.
+    let other_core = edited("core.movie", lines[1], &format!("core {}", "0".repeat(64)));
+    let text_run = pinch64(&[
+        "cartridge",
+        "run",
+        "--movie",
+        other_core.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert!(text_run.status.success());
+    let stdout = String::from_utf8(text_run.stdout).unwrap();
+    assert!(
+        stdout.contains(&format!("Movie core differs recorded {}", "0".repeat(64))),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Verify complete 4 of 4 requests matched"),
+        "{stdout}"
+    );
+
+    // Other launch choices, media, rendering, request counts or a damaged
+    // file are refused before the first request.
+    let truncated = scratch.file("short.movie", &text.as_bytes()[..text.len() - 20]);
+    let no_rows = edited("rows.movie", &format!("{}\n", rows[3]), "");
+    let rendered = edited("render.movie", "render off", "render 1");
+    let other_rom = edited("rom.movie", &sha256_hex(&rom_bytes), &"1".repeat(64));
+    let header = edited("header.movie", "pinch64-movie 1", "pinch64-movie 9");
+    let movie_arg = |movie: &Path| vec!["--movie".to_owned(), movie.to_str().unwrap().to_owned()];
+    let original = PathBuf::from(&movie);
+    for args in [
+        movie_arg(&truncated),
+        movie_arg(&no_rows),
+        movie_arg(&rendered),
+        movie_arg(&other_rom),
+        movie_arg(&header),
+        [movie_arg(&original), vec!["--expansion-pak".to_owned()]].concat(),
+        [movie_arg(&original), vec!["--rumble-pak".to_owned()]].concat(),
+        [
+            movie_arg(&original),
+            vec!["--fields".to_owned(), "3".to_owned()],
+        ]
+        .concat(),
+    ] {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        assert_startup_error(&rom, &args, "input");
+    }
+
+    // A recording never replaces a file, and needs a whole run.
+    assert_startup_error(
+        &rom,
+        &["--fields", "4", "--movie-out", &movie],
+        "output_paths",
+    );
+    let conflict = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "4",
+        "--roundtrip-after",
+        "2",
+        "--movie-out",
+        &path("restored.movie"),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(!scratch.0.join("restored.movie").exists());
 }
 
 #[test]
