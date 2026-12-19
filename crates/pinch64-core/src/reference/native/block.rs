@@ -472,7 +472,10 @@ fn is_mapped_code(pc: VirtualAddress) -> bool {
 }
 
 /// Whether a taken path from `pc` to `dest` stays in one segment, so that
-/// its words use the same kind of instruction check.
+/// its words use the same kind of instruction check. Discovery joins only
+/// forward branches and direct calls, which cannot leave either segment
+/// today. A backward join from low user addresses would wrap into
+/// TLB-mapped KSEG3, whose entry PCs blocks refuse.
 fn same_segment(pc: VirtualAddress, dest: VirtualAddress) -> bool {
     if pc.is_kseg0() {
         dest.is_kseg0()
@@ -540,13 +543,14 @@ fn discover(
             Some(path) => VirtualAddress(path.target.0 + (i - path.prefix) as u64 * 4),
             None => VirtualAddress(pc.0 + i as u64 * 4),
         };
-        // Both spans start in KSEG0, or both in mapped 32-bit user space,
-        // so even a backward call and the sequential PC after its last
-        // word fit a signed byte offset.
-        let offset = at.0 as i32 - pc.0 as i32;
         let Some(word) = machine.cached_kernel_instruction(at) else {
             break;
         };
+        // Both spans start in KSEG0, or both in mapped 32-bit user space,
+        // so a readable word, even in a backward call, and the sequential
+        // PC after it fit a signed byte offset. The address after the top
+        // of the user segment does not, and no word can be read there.
+        let offset = at.0 as i32 - pc.0 as i32;
         let Some(op) = IntegerOp::lower(word, Some(cop0)) else {
             break;
         };
@@ -872,7 +876,9 @@ impl Memory<'_> {
         }
         let address = VirtualAddress(raw);
         let (access, alignment) = cpu_stall::data_transfer(opcode)?;
-        if !address.is_kseg0() || !raw.is_multiple_of(alignment) {
+        // Entry checks Config K0 only for KSEG0 code. A mapped block can
+        // still reach KSEG0 data, which is cached only while K0 says so.
+        if !address.is_kseg0() || !self.cop0.cached_kseg0() || !raw.is_multiple_of(alignment) {
             return None;
         }
         let physical = address.direct_physical(true)?;
