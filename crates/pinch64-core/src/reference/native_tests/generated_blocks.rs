@@ -47,7 +47,7 @@ use crate::{
     dcache::{self, DataCache},
     hidden_rdram::Rdram,
     reference::{
-        native::{LINE_ITERATIONS, REGION_ITERATIONS},
+        native::{ALTERNATE_EXITS, LINE_ITERATIONS, REGION_ITERATIONS},
         resident::{MAPPED_DATA, MAPPED_RETIRED},
     },
     tlb::{Tlb, TlbOperation},
@@ -884,6 +884,8 @@ struct Reach {
     region_iterations: u32,
     line_iterations: u32,
     // Cases whose blocks left early after warmup, at a guard or a data
+    // Cases that left a block from its alternate span after warmup.
+    alternates: u32,
     // guard.
     side_exits: u32,
     retired: u64,
@@ -946,6 +948,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
         )
     };
     let warm_regions = regions();
+    let warm_alternates = ALTERNATE_EXITS.with(Cell::get);
     let mut interrupted = false;
     let mut settings = [false; 2];
     let mut native_settings = [false; 2];
@@ -1010,6 +1013,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     reach.resident_code += u32::from(after.0 > resident.0);
     reach.resident_data += u32::from(after.1 > resident.1);
     reach.resident_retired += after.0 - before.0;
+    reach.alternates += u32::from(ALTERNATE_EXITS.with(Cell::get) > warm_alternates);
     reach.data_served += after.1 - before.1;
     prop_assert_eq!(native.state_digest(), stepped.state_digest());
     let end = engine.stats();
@@ -1083,7 +1087,7 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
          code after warmup ({} with loads or stores, {} with fills), {} took a timer interrupt after warmup, {} ended generated \
          code at one, {} flipped Status bits after warmup, {} ran generated code under \
          both settings, {} had a loop region ({} iterated after warmup, {} through one line), \
-         {} left a block early after warmup, {} ran mapped \
+         {} left a block early after warmup ({} from an alternate span), {} ran mapped \
          resident code ({} retired), {} served mapped data there ({} accesses), {} of {} \
          retired natively",
         reach.compiled,
@@ -1098,6 +1102,7 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
         reach.region_iterations,
         reach.line_iterations,
         reach.side_exits,
+        reach.alternates,
         reach.resident_code,
         reach.resident_retired,
         reach.resident_data,
@@ -1239,5 +1244,8 @@ fn generated_split_blocks_match_stepped_execution_at_short_requests_and_event_cu
         "{}",
         reach.native_after_warmup
     );
+    // Most cases must also leave blocks from the alternate span after
+    // warmup. Only requests long enough for the whole block enter it.
     assert!(reach.side_exits >= CASES / 2, "{}", reach.side_exits);
+    assert!(reach.alternates >= CASES * 2 / 3, "{}", reach.alternates);
 }
