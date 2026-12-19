@@ -264,13 +264,20 @@ fn vi_deadline_excludes_the_first_observing_tick() {
 }
 
 #[test]
-fn a_non_nop_delay_slot_preserves_ordinary_retirements() {
-    let machine = setup(36, 0x2442_0001, &[0; 8]); // addiu $2, $2, 1
-    for end in advance(machine, 8, 7) {
-        assert_eq!(end.cpu.time.ticks(), 43);
-        expect_slot(&end);
-        assert_eq!(end.cpu.register(2), Some(4));
-        assert!(!end.idle_hint);
+fn other_delay_slots_preserve_ordinary_retirements() {
+    // A slot that counts in its own register is projected as an idle
+    // loop. One that writes from another register is stepped.
+    for (slot, value, projected) in [
+        (0x2442_0001, 4, true),                      // addiu $2, $2, 1
+        (0x2462_0001, 0xffff_ffff_8000_3001, false), // addiu $2, $3, 1
+    ] {
+        let machine = setup(36, slot, &[0; 8]);
+        for end in advance(machine, 8, 7) {
+            assert_eq!(end.cpu.time.ticks(), 43);
+            expect_slot(&end);
+            assert_eq!(end.cpu.register(2), Some(value));
+            assert_eq!(end.idle_hint, projected);
+        }
     }
 }
 

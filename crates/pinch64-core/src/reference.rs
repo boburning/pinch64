@@ -1100,6 +1100,7 @@ impl Machine {
         let room = limit.saturating_sub(now.ticks() + 1);
         let available = room.min(budget_left);
         let mut stalls = 0;
+        let mut counted = None;
         let (ticks, advance_pc) = if let Some(fixed) = self.fixed_status_poll_len(cop0, request) {
             let (width, port) = fixed;
             // The uncached LW interlocks the CPU. A local RSP lead
@@ -1135,6 +1136,7 @@ impl Machine {
         } else if !leading && let Some(idle) = self.cached_idle_loop(cop0, pc) {
             let iterations = (room / idle.period()).min(budget_left / 2);
             stalls = iterations * (idle.period() - 2);
+            counted = Some(idle);
             (iterations * 2, false)
         } else if !leading && let Some(until) = self.count_wait_span(cop0, request) {
             // SUBU immediately consumes MFC0. Direct diagnostics have no
@@ -1161,6 +1163,9 @@ impl Machine {
         }
         if advance_pc {
             self.cpu.pc = VirtualAddress(pc.0 + 4 * ticks);
+        }
+        if let Some(idle) = counted {
+            idle.retire_slots(self, 0, ticks);
         }
         self.cop0
             .as_mut()
@@ -1605,6 +1610,7 @@ impl Machine {
                 issue
             } else {
                 elapsed += 1;
+                idle.retire_slots(self, elapsed - 1, elapsed);
                 let retirement = idle.set_phase(self, elapsed);
                 let time = crate::GuestTime::from_ticks(now.ticks() + elapsed);
                 self.cpu.time = time;
@@ -2644,7 +2650,13 @@ impl Machine {
                         .cached_kernel_instruction(slot.resume_pc)
                         .is_some_and(|word| word >> 26 == 0x23)
             }
-            0 => instruction == 0 || instruction >> 26 == 0x23,
+            // NOP, an interlocked LW, or a register counting itself.
+            0 => {
+                instruction == 0
+                    || instruction >> 26 == 0x23
+                    || matches!(instruction >> 26, 0x09 | 0x19)
+                        && (instruction >> 21) & 31 == (instruction >> 16) & 31
+            }
             12 => instruction == 0,
             // A short caller usually returns straight to its branch.
             // During a local RSP lead also try callers that test the
