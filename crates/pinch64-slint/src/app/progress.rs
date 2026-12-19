@@ -9,10 +9,17 @@ use pinch64_player::{
 use super::copies;
 use crate::{CardWarning, Intent, PointStatus, ProgressView, Question};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Page {
+    Menu,
+    Progress,
+    SaveDetails,
+}
+
 /// Local navigation never owns the guest, its temporary state or the outcome
 /// of an operation. A confirmation applies only to the observed paused point.
 pub(super) struct Progress {
-    pub open: bool,
+    pub page: Page,
     pub focus: Intent,
     pub receipt: copies::Receipt,
     serial: u64,
@@ -22,7 +29,7 @@ pub(super) struct Progress {
 impl Default for Progress {
     fn default() -> Self {
         Self {
-            open: false,
+            page: Page::Menu,
             focus: Intent::Resume,
             receipt: copies::Receipt::Hidden,
             serial: 0,
@@ -117,11 +124,26 @@ impl Progress {
     }
 
     pub fn copy_key(&self, view: &Observation) -> slint::SharedString {
-        if self.open && !self.confirming() && copies::available(view) {
+        if self.page == Page::Progress && !self.confirming() && copies::available(view) {
             format!("{}-{}", self.serial, view.revision.request).into()
         } else {
             slint::SharedString::default()
         }
+    }
+
+    pub fn end(&mut self, view: &Observation, submit: impl FnOnce(Action) -> bool) -> bool {
+        if view.save_programming {
+            return self.ask(Question::End, view);
+        }
+        let accepted = submit(Action::Return {
+            discard_programming: false,
+        });
+        // Keep Retry selected if saving fails again. A fast refusal
+        // can finish between observations of the worker.
+        if accepted && view.save_blocked {
+            self.focus = Intent::EndGame;
+        }
+        accepted
     }
 
     pub fn ask(&mut self, question: Question, view: &Observation) -> bool {
@@ -129,7 +151,9 @@ impl Progress {
     }
 
     pub fn ask_copy_end(&mut self, folder: std::path::PathBuf, view: &Observation) -> bool {
-        folder.is_absolute() && self.open && self.review(Question::CopyEnd, view, Some(folder))
+        folder.is_absolute()
+            && self.page == Page::Progress
+            && self.review(Question::CopyEnd, view, Some(folder))
     }
 
     fn review(
@@ -139,6 +163,7 @@ impl Progress {
         destination: Option<std::path::PathBuf>,
     ) -> bool {
         if self.confirming()
+            || self.page == Page::SaveDetails
             || !available(question, view)
             || (question == Question::CopyEnd) != destination.is_some()
         {
@@ -169,9 +194,12 @@ impl Progress {
                 Question::Restart => Intent::Restart,
                 Question::None => unreachable!(),
             };
-        } else if self.open {
-            self.open = false;
-            self.focus = Intent::Progress;
+        } else if self.page != Page::Menu {
+            self.focus = match self.page {
+                Page::SaveDetails => Intent::SaveDetails,
+                _ => Intent::Progress,
+            };
+            self.page = Page::Menu;
         } else {
             return false;
         }
@@ -205,7 +233,7 @@ impl Progress {
         self.receipt.observe(view);
         if closing || !matches!(view.phase, Phase::Paused | Phase::Interrupted) {
             // Retain the serial across cancellation, End and a new game.
-            self.open = false;
+            self.page = Page::Menu;
             self.focus = Intent::Resume;
             self.review = None;
         } else if self.review.as_ref().is_some_and(|r| !r.applies(view)) {
@@ -216,6 +244,8 @@ impl Progress {
     pub fn project(&self, view: &Observation) -> ProgressView {
         let review = self.review.as_ref();
         let focus = match self.focus {
+            Intent::SaveDetails if view.save_failures().next().is_none() => Intent::Progress,
+            Intent::Resume if view.save_failures().next().is_some() => Intent::SaveDetails,
             Intent::Resume
                 if view.phase == Phase::Interrupted
                     || view.card_risk != CardRisk::None && card_warning(view).is_none() =>
@@ -233,12 +263,14 @@ impl Progress {
             other => other,
         };
         ProgressView {
-            showing: self.open,
+            showing: self.page == Page::Progress,
+            details: Default::default(),
             warning: card_warning(view).unwrap_or_default(),
             focus,
             has_state: view.has_state,
             programming: view.save_programming,
-            copies: self.open && (copies::available(view) || view.pending == Pending::CopyingSaves),
+            copies: self.page == Page::Progress
+                && (copies::available(view) || view.pending == Pending::CopyingSaves),
             copy_end: copies::can_end(view),
             copy_key: self.copy_key(view),
             copy_result: self.receipt.result(view),
@@ -296,10 +328,68 @@ mod tests {
     }
 
     #[test]
+    fn retry_focus_survives_a_failed_return_even_if_the_busy_state_is_missed() {
+        use crate::{AppWindow, Screen, app::menu};
+        use pinch64_player::MenuCommand;
+        use slint::ComponentHandle;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        let mut progress = Progress::default();
+        let mut view = paused();
+        view.save_programming = false;
+        view.save_blocked = true;
+        view.conflicts = 1;
+        let present = |progress: &mut Progress, view: &Observation| {
+            progress.reconcile(view, false);
+            ui.set_progress(progress.project(view));
+            ui.set_screen(Screen {
+                paused: true,
+                save_alert: true,
+                save_blocked: true,
+                can_resume: true,
+                waiting: view.pending != Pending::None,
+                ..Default::default()
+            });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(350));
+        };
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let requests = seen.clone();
+        ui.on_request(move |intent| requests.borrow_mut().push(intent));
+        present(&mut progress, &view);
+        ui.show().unwrap();
+        assert_eq!(ui.get_progress().focus, Intent::SaveDetails);
+        assert!(!progress.end(&view, |_| false));
+        assert_eq!(progress.project(&view).focus, Intent::SaveDetails);
+        for _ in 0..3 {
+            menu::navigate(&ui, view.phase, view.pending, vec![MenuCommand::Next]);
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(350));
+        }
+        for busy in [true, false, true] {
+            menu::navigate(&ui, view.phase, view.pending, vec![MenuCommand::Activate]);
+            assert_eq!(seen.take(), [Intent::EndGame]);
+            assert!(progress.end(&view, |action| matches!(
+                action,
+                Action::Return {
+                    discard_programming: false
+                }
+            )));
+            if busy {
+                view.pending = Pending::Returning;
+                present(&mut progress, &view);
+            }
+            view.pending = Pending::None;
+            present(&mut progress, &view);
+            assert_eq!(ui.get_progress().focus, Intent::EndGame);
+        }
+        ui.hide().unwrap();
+    }
+
+    #[test]
     fn restart_refusal_and_interruption_leave_distinct_actions() {
         let mut view = paused();
         let progress = Progress {
-            open: true,
+            page: Page::Progress,
             focus: Intent::Restart,
             ..Progress::default()
         };
@@ -321,7 +411,11 @@ mod tests {
 
     fn reviewing(view: &Observation, question: Question, at: Instant) -> Progress {
         Progress {
-            open: !matches!(question, Question::End | Question::Card),
+            page: if matches!(question, Question::End | Question::Card) {
+                Page::Menu
+            } else {
+                Page::Progress
+            },
             serial: (1 << 53) + 7,
             review: Some(Review {
                 question,
@@ -392,7 +486,7 @@ mod tests {
 
         let mut view = paused();
         let mut progress = Progress {
-            open: true,
+            page: Page::Progress,
             ..Progress::default()
         };
         let folder = std::env::temp_dir();
@@ -452,7 +546,7 @@ mod tests {
         let close = progress.allow_close(Pending::None, Pending::None);
         assert!(!close);
         progress.reconcile(&view, close);
-        assert!(progress.open && !progress.confirming());
+        assert!(progress.page == Page::Progress && !progress.confirming());
         assert_eq!(progress.focus, Intent::CopyEnd);
         assert!(
             progress
@@ -537,7 +631,7 @@ mod tests {
         view.installed_paks[0] = pinch64_player::PakChoice::Controller;
         view.save_copy = Some(Ok(7));
         let mut progress = Progress {
-            open: true,
+            page: Page::Progress,
             ..Progress::default()
         };
         progress.receipt = copies::Receipt::Submitted;
@@ -615,18 +709,18 @@ mod tests {
         let mut progress = reviewing(&view, Question::Replace, now);
         let key = progress.serial;
         assert!(progress.back());
-        assert!(progress.open);
+        assert_eq!(progress.page, Page::Progress);
         assert_eq!(progress.focus, Intent::Capture);
         assert!(progress.review_action(&view, key, after).is_none());
         assert!(progress.back());
-        assert!(!progress.open);
+        assert_eq!(progress.page, Page::Menu);
         assert_eq!(progress.focus, Intent::Progress);
 
         for question in [Question::Restart, Question::Replace, Question::End] {
             let mut review = reviewing(&view, question, now);
             review.reconcile(&view, true);
             assert!(review.review_action(&view, key, after).is_none());
-            assert!(!review.open);
+            assert_eq!(review.page, Page::Menu);
         }
         view.save_blocked = true;
         assert!(!available(Question::Restart, &view));

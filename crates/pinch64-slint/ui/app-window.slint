@@ -11,6 +11,8 @@ import { PakPanel } from "pak-panel.slint";
 import { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
 export { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
 import { SessionPanel } from "session-panel.slint";
+import { SaveDetails, SaveMessages } from "save-details.slint";
+export { SaveMessages }
 import { KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
 export { KeyboardAction, KeyboardStatus, KeyboardView }
 import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView } from "gamepad-panel.slint";
@@ -44,6 +46,10 @@ export global PlayerMessages {
     out property <string> game-stopped: @tr("The game stopped unexpectedly.");
     out property <string> read-save: @tr("Couldn’t read this game’s save or open its folder. Check the profile folder before trying again.");
     out property <string> write-save: @tr("Couldn’t save progress. Check the profile folder and try again.");
+    out property <string> action-unavailable: @tr("That action is no longer available.");
+    out property <string> could-not-end: @tr("Couldn’t end the game.");
+    out property <string> still-open: @tr("Progress still needs attention. The game is open.");
+    out property <string> invalid-picture: @tr("The game returned an invalid picture.");
     out property <string> game-in-use: @tr("This game is open in another window. End that session before opening it here.");
     out property <string> worker: @tr("The session stopped unexpectedly. Progress may be incomplete. Close Pinch64 and check your saves before starting again.");
     out property <string> read-controller-pak: @tr("Couldn’t read the Controller Pak. Check the profile folder or choose No accessory in Game setup.");
@@ -365,7 +371,14 @@ export component AppWindow inherits Window {
                 }
                 if !root.configuring && !root.keyboard.showing && !root.gamepads.showing && !root.reporting && (root.screen.paused || root.screen.interrupted) : Rectangle {
                     background: #100d159e;
-                    SessionPanel {
+                    if root.progress.details != "" : SaveDetails {
+                        width: min(stage.width - 32px, 600px);
+                        height: min(stage.height - 24px, 540px);
+                        details: root.progress.details;
+                        enabled: !root.busy;
+                        back => { root.request(Intent.back); }
+                    }
+                    if root.progress.details == "" : SessionPanel {
                         width: min(stage.width - 32px, 500px);
                         height: min(stage.height - 24px, 440px);
                         screen: root.screen;

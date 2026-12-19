@@ -203,7 +203,7 @@ impl Desktop {
             return;
         }
         let Some(folder) = folder else { return };
-        if !self.progress.open || self.progress.confirming() {
+        if self.progress.page != super::progress::Page::Progress || self.progress.confirming() {
             return;
         }
         let Some(action) = selection.action(&self.view, folder) else {

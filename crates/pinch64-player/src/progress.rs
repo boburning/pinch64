@@ -152,6 +152,73 @@ enum FileFailure {
 const CLOCK_SLOT: usize = 5;
 const GAME_CARD_SLOT: usize = 6;
 const OWNER_SLOT: usize = 7;
+
+/// Identities in the published save masks. A numbered card keeps its
+/// profile number even when it is moved to a different controller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveMedium {
+    Cartridge,
+    Card(usize),
+    Clock,
+    GameCard,
+    GameCardOwner,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveFault {
+    Conflict,
+    Full,
+    Unconfirmed,
+    Write,
+}
+
+impl crate::Observation {
+    /// Clock failures are reported alongside blocking work. Only
+    /// `save_blocked` decides whether progress prevents ending the game.
+    pub fn save_failures(&self) -> impl Iterator<Item = (SaveMedium, SaveFault)> + '_ {
+        (0..=OWNER_SLOT).filter_map(|slot| {
+            let bit = 1 << slot;
+            let fault = if self.conflicts & bit != 0 {
+                SaveFault::Conflict
+            } else if self.writes.full & bit != 0 {
+                SaveFault::Full
+            } else if self.writes.unconfirmed & bit != 0 {
+                SaveFault::Unconfirmed
+            } else if self.writes.other & bit != 0 {
+                SaveFault::Write
+            } else {
+                return None;
+            };
+            let medium = match slot {
+                0 => SaveMedium::Cartridge,
+                CLOCK_SLOT => SaveMedium::Clock,
+                GAME_CARD_SLOT => SaveMedium::GameCard,
+                OWNER_SLOT => SaveMedium::GameCardOwner,
+                _ => SaveMedium::Card(slot),
+            };
+            Some((medium, fault))
+        })
+    }
+
+    pub fn blocking_save_conflict(&self) -> bool {
+        self.conflicts & !(1 << CLOCK_SLOT) != 0
+    }
+
+    /// Display the affected path locally. Never include it in diagnostics.
+    pub fn save_path(&self, profile: &Path, medium: SaveMedium) -> PathBuf {
+        let cartridge = || SavePaths::by_digest(profile, self.save_digest);
+        match medium {
+            SaveMedium::Cartridge => cartridge().data,
+            SaveMedium::Clock => cartridge().data.with_extension("rtc"),
+            SaveMedium::Card(number) => SavePaths::numbered(profile, number).data,
+            SaveMedium::GameCard => SavePaths::card_for_save(profile, cartridge()).data,
+            SaveMedium::GameCardOwner => SavePaths::card_for_save(profile, cartridge())
+                .data
+                .with_extension("owner"),
+        }
+    }
+}
+
 /// Outside the four shared slots. The displayed card number is the index plus one.
 const GAME_CARD_INDEX: usize = PORTS;
 
@@ -1436,11 +1503,11 @@ fn controller_pak(session: &CartridgeSession, port: usize) -> Option<&[u8]> {
 
 impl SavePaths {
     fn cartridge(profile: &Path, image: &CartridgeImage) -> Self {
-        let stem: String = image
-            .sha256()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        Self::by_digest(profile, image.sha256())
+    }
+
+    fn by_digest(profile: &Path, digest: [u8; 32]) -> Self {
+        let stem: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         Self::new(profile.join("saves").join(format!("{stem}.sav")))
     }
 
@@ -1456,10 +1523,14 @@ impl SavePaths {
     }
 
     fn pak(profile: &Path, card: usize) -> Self {
+        Self::numbered(profile, card + 1)
+    }
+
+    fn numbered(profile: &Path, number: usize) -> Self {
         Self::new(
             profile
                 .join("paks")
-                .join(format!("controller-{}.mpk", card + 1)),
+                .join(format!("controller-{number}.mpk")),
         )
     }
 
