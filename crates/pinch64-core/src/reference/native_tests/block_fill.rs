@@ -15,8 +15,8 @@ const SETUP: [u32; 8] = [
     0x3c11_8000, // lui s1, 0x8000
     0x3631_3000, // ori s1, s1, 0x3000
     0x0000_4025, // or t0, zero, zero
-    0,
-    0,
+    0x3c1f_8000, // lui ra, 0x8000
+    0x37ff_0420, // ori ra, ra, 0x420: the first body word
 ];
 
 struct Layout {
@@ -177,25 +177,23 @@ fn block_fills_inside_an_alternate_span() {
 
     let cold = Layout {
         name: "load miss on the cold side of a guard",
-        // Both sides branch to a dispatch word, so the block at the loop
-        // does not repeat and can hold the cold side as an alternate.
+        // Both sides return to the loop through ra, which the setup
+        // points there. So the block at the loop does not repeat and
+        // holds the cold side as an alternate that ends at its return.
         body: &[
-            0x1000_0001, // dispatch: b loop
-            0,
             0x020a_2021, // loop: addu a0, s0, t2
             0x314b_0030, // andi t3, t2, 0x30
             0x254a_0010, // addiu t2, t2, 16
             0x314a_3ff0, // andi t2, t2, 0x3ff0
             0x1160_0003, // beq t3, zero, cold
             0,
-            0x1000_fff7, // b dispatch
+            0x03e0_0008, // jr ra
             0x0128_4821, // addu t1, t1, t0
             0x8c88_0000, // cold: lw t0, 0(a0)
-            0x1000_fff4, // b dispatch
+            0x03e0_0008, // jr ra
             0,
         ],
         fills: true,
-        // The dispatch pair is stepped on every iteration.
         native: 80_000,
     };
     let before = ALTERNATE_EXITS.with(Cell::get);
@@ -205,4 +203,71 @@ fn block_fills_inside_an_alternate_span() {
         "{stats:?}"
     );
     assert!(stats.data_fills > 1_000, "{stats:?}");
+}
+
+/// One block holds a whole function: both sides of a decision merge,
+/// and an inner loop branches back to a word inside the block. Every
+/// request length matches stepping.
+#[test]
+fn a_block_merges_a_decision_and_loops_inside_a_function() {
+    let function = Layout {
+        name: "merge and inner loop",
+        body: &[
+            0x020a_2021, // function: addu a0, s0, t2
+            0x314b_0010, // andi t3, t2, 0x10
+            0x1160_0004, // beq t3, zero, other
+            0,
+            0x2529_0001, // addiu t1, t1, 1
+            0x1000_0002, // b merge
+            0,
+            0x2529_0003, // other: addiu t1, t1, 3
+            0x240c_0004, // merge: addiu t4, zero, 4
+            0x258c_ffff, // inner: addiu t4, t4, -1
+            0x1580_fffe, // bnez t4, inner
+            0x012c_4821, // addu t1, t1, t4
+            0x254a_0010, // addiu t2, t2, 16
+            0x314a_3ff0, // andi t2, t2, 0x3ff0
+            0x03e0_0008, // jr ra: back to the function
+            0,
+        ],
+        fills: false,
+        native: 100_000,
+    };
+    // After warming, one entry runs either side, all four inner passes
+    // and the return. The loop region at the inner backedge runs only
+    // before the block compiles.
+    let stats = compare(&function, false);
+    assert_eq!(stats.compiled_regions, 2, "{stats:?}");
+    assert!(stats.side_exits < 10, "{stats:?}");
+}
+
+/// A repeating block's annulled slots adjust its counts on every pass.
+/// Requests of any length match stepping. Events bound the passes here,
+/// below the cap that keeps those adjustments within 16 bits.
+#[test]
+fn a_repeating_block_annuls_its_likely_slot_on_many_passes() {
+    let payload: Vec<u32> = SETUP
+        .iter()
+        .chain(&[
+            0x254a_0010, // loop: addiu t2, t2, 16
+            0x5151_0002, // beql t2, s1, skip: never taken
+            0x2529_0001, // addiu t1, t1, 1, annulled
+            0x314a_3ff0, // skip: andi t2, t2, 0x3ff0
+            0x1000_fffb, // b loop
+            0,
+        ])
+        .copied()
+        .collect();
+    let mut native = boot_payload_at(&payload, LOOP_PC);
+    let mut reference = copy(&native);
+    let mut engine = NativeCpu::default();
+    for count in [40_000, 400_000, 3] {
+        let ran = native.run_native(budget(count), &mut engine);
+        assert_eq!(ran.retired, count);
+        assert_eq!(reference.run(budget(count)), ran);
+        assert_eq!(native.cpu.time, reference.cpu.time);
+        assert_eq!(native.cpu_stall, reference.cpu_stall);
+        assert_eq!(native.state_digest(), reference.state_digest());
+    }
+    assert!(engine.stats().iterations > 50_000, "{:?}", engine.stats());
 }

@@ -23,7 +23,7 @@ use crate::{
 };
 use pinch64_native::block::{
     Alternate, BlockLimit, BlockProgress, CheckedArithmetic as NativeChecked, CompiledBlock,
-    MAX_ALTERNATES, MAX_STEPS, Step,
+    MAX_ALTERNATES, MAX_MAIN, MAX_STEPS, Rejoin, Slack, Step,
 };
 
 // Per-engine host budgets. Profiling recurring dispatch PCs favored waiting
@@ -143,6 +143,8 @@ struct Span {
     // Index of its first word in `Block::words`.
     start: usize,
     origin: VirtualAddress,
+    // Continue on the main path after the span's last word.
+    rejoin: Option<Rejoin>,
 }
 
 struct Block {
@@ -151,9 +153,13 @@ struct Block {
     // Main-path words. Alternate spans follow them in `words`.
     main: usize,
     alternates: Box<[Span]>,
-    // The most words and worst-case ticks of any path.
+    // The most words and worst-case ticks of any exit position.
+    // Rejoins can add to them within the slack of a run.
     longest: u32,
     duration: u32,
+    rejoins: bool,
+    // Annulling guards, each adjusting the counts once per pass.
+    annuls: u16,
     cop1: floating::Operations,
     writes_status: bool,
     words: Box<[u32]>,
@@ -571,12 +577,103 @@ fn branches_back(
     false
 }
 
+// The main-path index of the first visit to `at` among the first `len`
+// words, in the pieces that start at `pc` and at each join.
+fn main_index(
+    pc: VirtualAddress,
+    joins: &[TakenPath],
+    len: usize,
+    at: VirtualAddress,
+) -> Option<usize> {
+    let starts = std::iter::once((0, pc)).chain(joins.iter().map(|p| (p.prefix, p.target)));
+    let ends = joins.iter().map(|p| p.prefix).chain([len]);
+    starts.zip(ends).find_map(|((start, origin), end)| {
+        let bytes = at.0.checked_sub(origin.0)?;
+        let index = start + usize::try_from(bytes / 4).ok()?;
+        (bytes.is_multiple_of(4) && index < end.min(len)).then_some(index)
+    })
+}
+
+// The terminal branch for a guard that has no successor.
+fn ending(step: Step) -> Option<Step> {
+    let Step::Guard {
+        condition,
+        exit_when,
+        annul,
+        ..
+    } = step
+    else {
+        return None;
+    };
+    Some(if annul {
+        Step::Likely {
+            condition,
+            take_when: exit_when,
+        }
+    } else {
+        Step::Branch {
+            condition,
+            repeat_when: None,
+        }
+    })
+}
+
+// The exit position before word `index`: each alternate adds one exit,
+// before its first word.
+fn position(alternates: &[Span], index: usize) -> usize {
+    index + alternates.iter().filter(|span| span.start <= index).count()
+}
+
+// The first planned word at `at`: on the main path, or in an alternate,
+// the current one ending at `len`.
+fn planned(
+    pc: VirtualAddress,
+    joins: &[TakenPath],
+    main: usize,
+    alternates: &[Span],
+    len: usize,
+    at: VirtualAddress,
+) -> Option<usize> {
+    main_index(pc, joins, main, at).or_else(|| {
+        alternates.iter().enumerate().find_map(|(n, span)| {
+            let end = alternates.get(n + 1).map_or(len, |next| next.start);
+            let bytes = at.0.checked_sub(span.origin.0)?;
+            let index = span.start + usize::try_from(bytes / 4).ok()?;
+            (bytes.is_multiple_of(4) && index < end).then_some(index)
+        })
+    })
+}
+
 fn discover(
     machine: &Machine,
     compilation: &mut Compilation,
     stats: &mut NativeCpuStats,
     cache: &mut Cache,
 ) -> Option<Box<Block>> {
+    let block = discover_with(machine, compilation, stats, cache, true)?;
+    // COP1 timing and Count samples key on static positions. Plan such a
+    // block again without rejoins before anything is compiled.
+    match block {
+        Plan::Ready(block) => Some(block),
+        Plan::WithoutRejoins => match discover_with(machine, compilation, stats, cache, false)? {
+            Plan::Ready(block) => Some(block),
+            Plan::WithoutRejoins => None,
+        },
+    }
+}
+
+enum Plan {
+    Ready(Box<Block>),
+    WithoutRejoins,
+}
+
+fn discover_with(
+    machine: &Machine,
+    compilation: &mut Compilation,
+    stats: &mut NativeCpuStats,
+    cache: &mut Cache,
+    rejoins: bool,
+) -> Option<Plan> {
     let cop0 = machine.cop0.as_ref()?;
     let pc = machine.cpu.pc;
     let mut words = Vec::new();
@@ -595,7 +692,19 @@ fn discover(
     let mut main = 0;
     // Words before the current span that its path did not retire.
     let mut skip = 0;
-    let mut limit = MAX_WORDS;
+    let mut limit = if rejoins { MAX_MAIN } else { MAX_WORDS };
+    // Plans without rejoins keep the earlier capacity and shape.
+    let (max_steps, max_alternates, max_words, max_alternate_words, max_joins) = if rejoins {
+        (
+            MAX_STEPS,
+            MAX_ALTERNATES,
+            MAX_MAIN,
+            2 * MAX_ALTERNATE_WORDS,
+            2 * MAX_JOINS,
+        )
+    } else {
+        (64, 4, MAX_WORDS, MAX_ALTERNATE_WORDS, MAX_JOINS)
+    };
     'spans: loop {
         while words.len() < limit {
             let i = words.len();
@@ -607,6 +716,22 @@ fn discover(
                 (None, Some(path)) => VirtualAddress(path.target.0 + (i - path.prefix) as u64 * 4),
                 (None, None) => VirtualAddress(pc.0 + i as u64 * 4),
             };
+            // An alternate that arrives at a word already planned
+            // continues there.
+            // A guard needs its successor in its own span.
+            let after_guard = alternates.last().is_some_and(|current| {
+                steps.len() >= current.start + 2
+                    && matches!(steps[steps.len() - 2], Step::Guard { .. })
+            });
+            if span > 0
+                && rejoins
+                && !after_guard
+                && let Some(target) = planned(pc, &joins, main, &alternates, words.len(), at)
+                && let Some(rejoin) = rejoin_at(&exits, &alternates, target, previous)
+            {
+                alternates.last_mut().expect("current span").rejoin = Some(rejoin);
+                break;
+            }
             if !same_segment(pc, at) {
                 break;
             }
@@ -711,7 +836,7 @@ fn discover(
                         },
                     ]);
                     let Some((condition, displacement, likely)) = decision else {
-                        let joinable = span == 0 && joins.len() < MAX_JOINS;
+                        let joinable = span == 0 && joins.len() < max_joins;
                         match target {
                             // Follow the fixed callee in the same instruction
                             // view, and remember where it returns.
@@ -745,6 +870,7 @@ fn discover(
                                         )),
                                         exit_when: false,
                                         allow_prefix: words.len() >= MIN_WORDS,
+                                        annul: false,
                                     },
                                     step,
                                 ]);
@@ -788,6 +914,30 @@ fn discover(
                         _ => None,
                     };
                     let condition = lower_expression(condition);
+                    // With rejoins a likely branch continues on its
+                    // annulling side. The taken side, after the slot, can
+                    // become an alternate.
+                    if likely
+                        && rejoins
+                        && known_taken.is_none()
+                        && producer.is_none()
+                        && let Target::Direct(dest) = target
+                        && same_segment(pc, dest)
+                        && (span == 0 || alternates.len() + sides.len() < max_alternates)
+                    {
+                        sides.push((steps.len(), dest));
+                        steps.extend([
+                            Step::Guard {
+                                condition,
+                                exit_when: take_when_true,
+                                allow_prefix: span == 0 && words.len() >= MIN_WORDS,
+                                annul: true,
+                            },
+                            step,
+                        ]);
+                        previous = producer;
+                        continue;
+                    }
                     if likely {
                         steps.extend([
                             Step::Likely {
@@ -798,9 +948,83 @@ fn discover(
                         ]);
                         break;
                     }
+                    if rejoins
+                        && span > 0
+                        && let Target::Direct(dest) = target
+                        && same_segment(pc, dest)
+                    {
+                        // An alternate jumps back to a planned word.
+                        if known_taken == Some(true)
+                            && let Some(at) =
+                                planned(pc, &joins, main, &alternates, words.len(), dest)
+                            && let Some(rejoin) = rejoin_at(&exits, &alternates, at, producer)
+                        {
+                            // The jump has no predicate to sample.
+                            let n = exits.len();
+                            for exit in &mut exits[n - 2..] {
+                                if let Some(branch) = &mut exit.branch {
+                                    branch.take_when = None;
+                                }
+                            }
+                            steps.extend([
+                                Step::Write {
+                                    output: 0,
+                                    expression: lower_expression(Expression::Value(
+                                        Operand::Constant(0),
+                                    )),
+                                },
+                                step,
+                            ]);
+                            alternates.last_mut().expect("current span").rejoin = Some(rejoin);
+                            break;
+                        }
+                        // Continue on the fallthrough. The taken side can
+                        // become another alternate.
+                        if known_taken.is_none() && alternates.len() + sides.len() < max_alternates
+                        {
+                            sides.push((steps.len(), dest));
+                            steps.extend([
+                                Step::Guard {
+                                    condition,
+                                    exit_when: take_when_true,
+                                    allow_prefix: false,
+                                    annul: false,
+                                },
+                                step,
+                            ]);
+                            previous = producer;
+                            continue;
+                        }
+                    }
+                    // A backward branch into this path loops inside the
+                    // block: continue past it, and let its taken side
+                    // return to the earlier word. A branch to the entry
+                    // keeps repeating the whole block instead.
+                    if rejoins
+                        && span == 0
+                        && known_taken.is_none()
+                        && let Target::Direct(dest) = target
+                        && dest != pc
+                        && same_segment(pc, dest)
+                        && let Some(target) = main_index(pc, &joins, words.len() - 2, dest)
+                        && rejoin_at(&exits, &alternates, target, producer).is_some()
+                    {
+                        sides.push((steps.len(), dest));
+                        steps.extend([
+                            Step::Guard {
+                                condition,
+                                exit_when: take_when_true,
+                                allow_prefix: words.len() >= MIN_WORDS,
+                                annul: false,
+                            },
+                            step,
+                        ]);
+                        previous = producer;
+                        continue;
+                    }
                     if displacement > 1
                         && span == 0
-                        && words.len() < MAX_WORDS
+                        && words.len() < max_words
                         && let Target::Direct(dest) = target
                     {
                         use History::{AwaitingRetry, Cold, Warm};
@@ -809,7 +1033,7 @@ fn discover(
                         // A tail too short to compile alone can already be
                         // awaiting retry. Only reconsider it opposite a cold
                         // fallthrough. Keep the live predicate in every case.
-                        let follow = joins.len() < MAX_JOINS
+                        let follow = joins.len() < max_joins
                             && same_segment(pc, dest)
                             && match (known_taken, fallthrough, cache.history(dest)) {
                                 (Some(false), ..) | (None, Warm, _) => false,
@@ -841,12 +1065,45 @@ fn discover(
                                     condition,
                                     exit_when: take_when_true != follow,
                                     allow_prefix: !short,
+                                    annul: false,
                                 },
                                 step,
                             ]);
                             previous = producer;
                             continue;
                         }
+                    }
+                    // With rejoins the main path continues through any
+                    // other direct branch: on the fallthrough, with the
+                    // taken side as an alternate, or along a jump.
+                    if rejoins
+                        && span == 0
+                        && words.len() < max_words
+                        && let Target::Direct(dest) = target
+                        && dest != pc
+                        && same_segment(pc, dest)
+                        && (known_taken != Some(true) || joins.len() < max_joins)
+                    {
+                        let follow = known_taken == Some(true);
+                        if follow {
+                            joins.push(TakenPath {
+                                prefix: words.len(),
+                                target: dest,
+                            });
+                        } else if known_taken.is_none() {
+                            sides.push((steps.len(), dest));
+                        }
+                        steps.extend([
+                            Step::Guard {
+                                condition,
+                                exit_when: take_when_true != follow,
+                                allow_prefix: words.len() >= MIN_WORDS,
+                                annul: false,
+                            },
+                            step,
+                        ]);
+                        previous = producer;
+                        continue;
                     }
                     // Resampling Count requires a fixed distance between issues.
                     // A non-COP1 slot can leave a wait before the next pass.
@@ -867,7 +1124,9 @@ fn discover(
             }
             // An alternate's first word follows its guard's slot.
             let follows = match alternates.last() {
-                Some(alternate) if alternate.start == i => alternate.guard + 2,
+                Some(alternate) if alternate.start == i => {
+                    position(&alternates, alternate.guard) + 2
+                }
                 _ => i + span,
             };
             let Some((step, producer)) =
@@ -898,16 +1157,6 @@ fn discover(
                     // refused slot.
                     steps[path.prefix - 2] = Step::Link { link };
                 }
-            }
-            // A warm successor can be absent or unsupported in the current
-            // instruction view. Without a successor the guard ends the block.
-            if let [.., step, _] = steps.as_mut_slice()
-                && let Step::Guard { condition, .. } = *step
-            {
-                *step = Step::Branch {
-                    condition,
-                    repeat_when: None,
-                };
             }
             // Short leaves can still retire the entire body and return in
             // one entry. Keep the usual floor for other prefixes and calls.
@@ -945,33 +1194,73 @@ fn discover(
                 sides.clear();
             }
             sides.retain(|&(guard, _)| {
-                guard + 2 < main && matches!(steps[guard], Step::Guard { .. })
+                (guard + 2 < main || (rejoins && guard + 2 == main))
+                    && matches!(steps[guard], Step::Guard { .. })
             });
-            sides.truncate(MAX_ALTERNATES);
+            sides.truncate(max_alternates);
+            // A warm successor can be absent or unsupported in the current
+            // instruction view. Without a successor the guard ends the
+            // block, unless its side loops back to the planned path.
+            if !sides.iter().any(|&(guard, _)| guard + 2 == main)
+                && let [.., step, _] = steps.as_mut_slice()
+                && let Some(last) = ending(*step)
+            {
+                *step = last;
+            }
             sides.reverse();
-        } else if words.len() == alternates.last().expect("current span").start {
-            // Nothing on this side compiled. Its guard still exits.
-            alternates.pop();
+        } else if let Some(span) = alternates.last()
+            && let [.., step, _] = &mut steps[span.start..]
+            && let Some(last) = ending(*step)
+        {
+            // A guard at the end of an alternate has no successor there.
+            *step = last;
+            let guard = steps.len() - 2;
+            sides.retain(|&(g, _)| g != guard);
+        } else if let Some(span) = alternates.last()
+            && words.len() == span.start
+            && span.rejoin.is_none()
+        {
+            // Nothing on this side compiled. Its guard still exits, and
+            // one that ends the main path becomes its final branch.
+            let guard = alternates.pop().expect("current span").guard;
             exits.pop();
+            if guard + 2 == main
+                && let Some(last) = ending(steps[guard])
+            {
+                steps[guard] = last;
+            }
         }
         // Continue on the next guard's other side, after its slot.
         let Some((guard, other)) = sides.pop() else {
             break 'spans;
         };
-        if words.len() + 2 > MAX_STEPS {
+        if words.len() + 2 > max_steps {
             break 'spans;
         }
-        let after_slot = exits[guard + 2];
+        let after_slot = exits[position(&alternates, guard) + 2];
         alternates.push(Span {
             guard,
             start: words.len(),
             origin: other,
+            rejoin: None,
         });
         exits.push(after_slot);
-        skip = words.len() - (guard + 2);
+        skip = words.len() - usize::from(after_slot.retired);
         clocks = after_slot.clocks;
         previous = after_slot.producer;
-        limit = MAX_STEPS.min(words.len() + MAX_ALTERNATE_WORDS);
+        limit = max_steps.min(words.len() + max_alternate_words);
+    }
+    // A loop guard that ended the main path but got no alternate, as
+    // when earlier sides filled the steps, ends the block as a branch.
+    if main >= 2
+        && !alternates.iter().any(|span| span.guard + 2 == main)
+        && let Some(last) = ending(steps[main - 2])
+    {
+        steps[main - 2] = last;
+    }
+    let rejoined = alternates.iter().any(|span| span.rejoin.is_some());
+    if rejoined && (cop1.required() || count_register.is_some()) {
+        return Some(Plan::WithoutRejoins);
     }
     let code = compilation.attempt(stats, || {
         let alternates: Vec<_> = alternates
@@ -979,6 +1268,7 @@ fn discover(
             .map(|span| Alternate {
                 guard: span.guard,
                 start: span.start,
+                rejoin: span.rejoin,
             })
             .collect();
         CompiledBlock::compile_region(&steps, &alternates)
@@ -997,7 +1287,12 @@ fn discover(
     let backedge_wait = exits[main]
         .producer
         .map_or(0, |p| p.internal_wait(words[0]));
-    Some(Box::new(Block {
+    Some(Plan::Ready(Box::new(Block {
+        rejoins: rejoined,
+        annuls: steps
+            .iter()
+            .filter(|step| matches!(step, Step::Guard { annul: true, .. }))
+            .count() as u16,
         joins: joins.into(),
         main,
         alternates: alternates.into(),
@@ -1014,7 +1309,26 @@ fn discover(
         checked: None,
         exits: exits.into(),
         code,
-    }))
+    })))
+}
+
+// An edge to main-path word `target` from a route whose last exit is the
+// last of `exits` and whose last word leaves `producer`. The target's
+// exit describes the main route there: its next word, producer and no
+// pending branch must also hold on this route. Only counts differ.
+fn rejoin_at(
+    exits: &[Exit],
+    alternates: &[Span],
+    target: usize,
+    producer: Option<Producer>,
+) -> Option<Rejoin> {
+    let route = exits.last()?;
+    let main = exits.get(position(alternates, target))?;
+    (main.branch.is_none() && main.producer == producer).then(|| Rejoin {
+        target,
+        retired: i32::from(route.retired) - i32::from(main.retired),
+        clocks: route.clocks as i32 - main.clocks as i32,
+    })
 }
 
 // Six-bit opcodes identify transfers. Distinguish a Status write
@@ -1085,7 +1399,39 @@ struct Fill<'a> {
 impl Fill<'_> {
     // The clocks a fill at `position` leaves owed after the run.
     fn owed(&self, progress: &BlockProgress) -> u32 {
-        let full = self.block.main as u32;
+        let block = self.block;
+        if block.rejoins {
+            // Positions carry the adjustments made before their word.
+            // The last word retired after the final rejoin, or it ended a
+            // span whose rejoin reached a word that then refused.
+            let adjust = progress.retired_adjust + progress.clock_adjust;
+            let at =
+                |position: usize, adjust: i32| (u32::from(adjust as u16) << 16) | position as u32;
+            let n = progress.retired;
+            let main_route = (n > 0).then(|| at(block.path_end(n) - 1, adjust));
+            let rejoined = block.alternates.iter().enumerate().filter_map(|(k, span)| {
+                let rejoin = span
+                    .rejoin
+                    .filter(|r| position(&block.alternates, r.target) == n)?;
+                let end = block
+                    .alternates
+                    .get(k + 1)
+                    .map_or(block.words.len(), |s| s.start)
+                    + k
+                    + 1;
+                Some(at(
+                    block.path_end(end) - 1,
+                    adjust - rejoin.retired - rejoin.clocks,
+                ))
+            });
+            return self
+                .last
+                .filter(|&(position, _)| {
+                    main_route == Some(position) || rejoined.clone().any(|p| p == position)
+                })
+                .map_or(0, |(_, clocks)| clocks);
+        }
+        let full = block.main as u32;
         let prior = u32::from(progress.prior_passes);
         let last = match progress.retired {
             0 if prior == 0 => return 0,
@@ -1265,9 +1611,18 @@ impl Memory<'_> {
                     return None;
                 }
             }
-            let pass = u64::from(position >> 16);
-            let now = fill.entry
-                + pass * fill.stride
+            // Passes, or in a block with rejoins the words and clocks
+            // that they added before this one.
+            let upper = position >> 16;
+            let earlier = if block.rejoins {
+                i64::from(upper as u16 as i16)
+            } else {
+                i64::from(upper) * fill.stride as i64
+            };
+            let now = fill
+                .entry
+                .checked_add_signed(earlier)
+                .expect("a rejoin adds to the schedule")
                 + u64::from(block.exits[index].retired)
                 + u64::from(block.exits[index + 1].clocks)
                 + fill.used
@@ -1332,7 +1687,9 @@ impl Block {
             .iter()
             .enumerate()
             .find(|&(n, span)| span.start + n + 1 == position)
-            .map_or(position, |(_, span)| span.guard + 2)
+            .map_or(position, |(_, span)| {
+                self::position(&self.alternates, span.guard) + 2
+            })
     }
 
     // The word that always issues after the one at `position`: none after
@@ -1409,7 +1766,10 @@ impl Block {
     ) -> Option<(usize, BlockLimit)> {
         let fits = |n: usize| n as u64 <= available && u64::from(self.exits[n].max_ticks) <= ticks;
         let full = self.main;
-        if !cop1_disabled && self.exits[full].branch.is_some() && fits(full - 2) {
+        // Only a final branch stops before its slot. A loop's guard there
+        // keeps its side, so it has no decision prefix.
+        let looping = self.alternates.iter().any(|span| span.guard + 2 == full);
+        if !cop1_disabled && !looping && self.exits[full].branch.is_some() && fits(full - 2) {
             return Some((full - 2, BlockLimit::Passes(0)));
         }
         let n = self
@@ -1481,7 +1841,14 @@ impl Machine {
                 let stride = duration + u64::from(block.backedge_wait);
                 let filling = u64::from(block.fill_clocks);
                 let by_time = 1 + (ticks - duration).saturating_sub(filling) / (stride + filling);
-                let passes = u16::try_from((room / full as u64).min(by_time)).unwrap_or(u16::MAX);
+                // Each annulled slot adjusts the 16-bit signed counts once
+                // per pass.
+                let by_annuls = match block.annuls {
+                    0 => u64::MAX,
+                    n => i16::MAX as u64 / (u64::from(n) + 1),
+                };
+                let passes = u16::try_from((room / full as u64).min(by_time).min(by_annuls))
+                    .unwrap_or(u16::MAX);
                 let pass_ticks = if self.cpu_stall.is_some() {
                     stride
                 } else {
@@ -1533,8 +1900,21 @@ impl Machine {
                 block.checked = self.icache.as_mut()?.view();
             }
         }
-        // Fills spend only the clocks left after the reservation.
-        let (progress, fp) = block.run(self, stats, limit, pass_ticks, ticks - reserved)?;
+        // Fills spend only the clocks left after the reservation. In a
+        // full run, rejoins may spend half of them and the instructions
+        // left beyond the longest exit position.
+        let spare = ticks - reserved;
+        let slack = if block.rejoins && matches!(limit, BlockLimit::Passes(1..)) {
+            let cap = |n: u64| u16::try_from(n).unwrap_or(u16::MAX).min(i16::MAX as u16);
+            Slack {
+                retired: cap(available - u64::from(block.longest)),
+                ticks: cap(spare / 2),
+            }
+        } else {
+            Slack::default()
+        };
+        let spare = spare - u64::from(slack.ticks);
+        let (progress, fp) = block.run(self, stats, limit, slack, pass_ticks, spare)?;
         let completed = progress.retired;
         let prior = u64::from(progress.prior_passes);
         if block.code.repeats() {
@@ -1548,7 +1928,9 @@ impl Machine {
         if completed > full {
             super::ALTERNATE_EXITS.with(|n| n.set(n.get() + 1));
         }
-        let total = prior * full as u64 + u64::from(exit.retired);
+        let total = (prior * full as u64 + u64::from(exit.retired))
+            .checked_add_signed(i64::from(progress.retired_adjust))
+            .expect("a rejoin adds to the static count");
         // A short exit at a decision can be the annul itself. Only
         // the taken path attempted the slot and could refuse it.
         let redirected = exit.branch.is_some_and(|b| {
@@ -1587,6 +1969,12 @@ impl Machine {
         site.recently_used = true;
         site.misses = 0;
         let mut completed_slot = None;
+        // A block that continued past an annulled slot can stop right
+        // after it. As after stepping, the discarded slot's clock is
+        // still owed to the next issue there.
+        let annulled = exit.branch.is_some_and(|branch| {
+            completed == branch.slot + 1 && branch.likely && !branch.taken(progress.condition)
+        });
         self.cpu.pc = VirtualAddress(pc.0.wrapping_add_signed(i64::from(exit.next)));
         if let Some(branch) = exit.branch {
             let end = self.cpu.pc.0 + if completed == branch.slot { 4 } else { 0 };
@@ -1601,7 +1989,9 @@ impl Machine {
                     VirtualAddress(end)
                 },
             };
-            if completed > branch.slot {
+            if annulled {
+                // No slot retired.
+            } else if completed > branch.slot {
                 self.cpu.pc = slot.resume_pc;
                 let word = block.words[branch.slot - usize::from(branch.span)];
                 self.completed_slot_hint(slot, word);
@@ -1624,7 +2014,10 @@ impl Machine {
         }
         let stalls = if self.cpu_stall.is_some() {
             let mut producer = exit.producer;
-            let mut waits = u64::from(exit.clocks) + fp.elapsed;
+            let mut waits = u64::from(exit.clocks)
+                .checked_add_signed(i64::from(progress.clock_adjust - i32::from(annulled)))
+                .expect("a rejoin adds to the static clocks")
+                + fp.elapsed;
             if prior != 0 {
                 let pass = &block.exits[full];
                 // If the next head refused, the previous slot is still
@@ -1650,6 +2043,11 @@ impl Machine {
         }
         if fp.owed != 0 {
             self.cpu_stall.as_mut().expect("timed fill").pending += fp.owed;
+        }
+        if annulled && let Some(stall) = self.cpu_stall.as_mut() {
+            // The discarded slot neither fills nor produces.
+            debug_assert!(fp.owed == 0 && fp.last.is_none());
+            stall.pending = 1;
         }
         Some((total, completed_slot))
     }

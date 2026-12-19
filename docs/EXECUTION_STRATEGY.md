@@ -618,6 +618,22 @@ path retired. A COP1 result in the decision's slot still interlocks with
 the alternate's first word. Entry checks each alternate's words at its own
 address.
 
+A block without COP1 operations or a Count read can hold a function
+unit instead. Its main path holds up to 64 words, follows unconditional
+jumps in its segment, and continues past other direct branches, with the
+taken side as an alternate. Likely branches become annulling guards: the
+slot runs only on the side that leaves the main path, and the other side
+owes the discarded slot's clock. Up to 16 alternates may hold their own
+decisions. An alternate that reaches a planned word, or a backward
+branch to one, rejoins it. Generated code then adds the rejoining route's
+retirements and clocks to runtime adjustments. Each rejoin checks them
+against a slack: the instructions left beyond the longest exit position
+and half the clocks left after its reservation. Without slack it exits at
+the end of its span. A guard may end the main path when its side
+continues in an alternate. If discovery finds a rejoin in a block with
+COP1 operations or a Count read, it plans that block again without
+rejoins, because their timing keys on static exit positions.
+
 When extending a prefix that could already compile, keep exits immediately
 before the decision and immediately after its slot. The core can select a
 shorter prefix to respect a stop, budget or deadline. Every word in the

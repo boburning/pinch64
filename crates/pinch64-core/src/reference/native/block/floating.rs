@@ -11,7 +11,7 @@ use crate::{
 };
 use pinch64_native::{
     Expression, Operand,
-    block::{BlockLimit, BlockProgress},
+    block::{BlockLimit, BlockProgress, Slack},
 };
 
 // Tags after the integer transfers and the Status write refer to
@@ -125,6 +125,7 @@ impl Block {
         machine: &mut Machine,
         stats: &mut NativeCpuStats,
         limit: BlockLimit,
+        slack: Slack,
         pass_ticks: u64,
         spare: u64,
     ) -> Option<(BlockProgress, Timing)> {
@@ -191,9 +192,10 @@ impl Block {
             })
         };
         if !self.cop1.required() {
-            let progress = code.run(gpr, hi_lo, limit, |tag, position, address, value| {
-                memory.access(tag, position, address, value)
-            });
+            let progress =
+                code.run_with_slack(gpr, hi_lo, limit, slack, |tag, position, address, value| {
+                    memory.access(tag, position, address, value)
+                });
             let (elapsed, owed, fill_demand) = filled(&memory, &progress);
             let timing = Timing {
                 elapsed,
@@ -211,6 +213,8 @@ impl Block {
         // Only the immediately following position consumes a result.
         // A repeated pass always crossed a branch and a non-COP1 slot.
         let mut through = 0;
+        // Blocks with COP1 operations have no rejoins.
+        debug_assert_eq!(slack, Slack::default());
         let progress = code.run(gpr, hi_lo, limit, |tag, position, address, value| {
             if let Some(fill) = &mut memory.fill {
                 fill.cop1_waits = elapsed;

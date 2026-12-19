@@ -3749,7 +3749,9 @@ fn native_fallback_observes_the_lockstep_rsp_at_sp_xbus_and_current_accesses() {
     }
     compare_xbus(|m, request| m.run_native(request, &mut native));
     compare_current_polls(|m, request| m.run_native(request, &mut native));
-    assert_eq!(native.stats().entries, 0);
+    // Blocks may run the polling loops between the device accesses,
+    // which stepping still performs.
+    assert!(native.stats().reference_retired > 0);
 }
 
 #[test]

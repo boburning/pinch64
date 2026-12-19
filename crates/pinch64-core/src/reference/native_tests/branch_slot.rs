@@ -205,36 +205,35 @@ fn native_hot_branch_publishes_the_exact_slot_on_a_refused_store() {
     }
 }
 
-// The hot side of the branch is the main span; its cold taken side is
-// compiled as an alternate span behind the guard. A full run follows
-// whichever side the input selects, through its own slot and backedge.
+// The hot side of the branch is the main span. It jumps back to the
+// entry through dispatch, so the block follows both jumps and repeats.
+// A repeating block keeps no alternate: the cold taken side leaves after
+// the guard's slot, in the first pass or a later one.
 #[test]
-fn native_hot_branch_runs_either_side_to_its_own_backedge() {
+fn native_hot_branch_follows_the_hot_side_through_dispatch_and_repeats() {
     use crate::reference::native::ALTERNATE_EXITS;
     use std::cell::Cell;
 
     let (hot, mut engine) = warm(0x3929_0001);
-    for (input, side) in [(0, 24), (1, 32)] {
+    let cold = super::DelaySlot {
+        branch_pc: super::BRANCH_PC,
+        resume_pc: VirtualAddress(LOOP_PC.0 + 32),
+    };
+    // An odd counter takes the hot side once, then the next pass leaves.
+    for (input, side, retired) in [(0, 24, 16), (1, 32, 6)] {
         let mut machine = entry_copy(&hot);
         machine.cpu.gpr[8] = input;
         let mut reference = copy(&machine);
         let start = machine.cpu.time.ticks();
         let before = ALTERNATE_EXITS.with(Cell::get);
-        let edge = super::DelaySlot {
-            branch_pc: VirtualAddress(LOOP_PC.0 + side),
-            resume_pc: VirtualAddress(LOOP_PC.0 - 8),
-        };
         assert_eq!(
             machine.run_native_block(&budget(100), 0, &mut engine),
-            Some((8, Some(edge)))
+            Some((retired, Some(cold)))
         );
-        assert_eq!(
-            ALTERNATE_EXITS.with(Cell::get) - before,
-            u64::from(side == 32)
-        );
-        assert_eq!(machine.cpu.time.ticks() - start, 8);
-        assert_eq!(machine.cpu.pc, edge.resume_pc);
-        assert_eq!(reference.run(budget(8)).retired, 8);
+        assert_eq!(ALTERNATE_EXITS.with(Cell::get), before);
+        assert_eq!(machine.cpu.time.ticks() - start, retired);
+        assert_eq!(machine.cpu.pc, cold.resume_pc);
+        assert_eq!(reference.run(budget(retired)).retired, retired);
         assert_eq!(machine.state_digest(), reference.state_digest());
 
         // Without room for the longer side, the block stops after the
@@ -273,10 +272,15 @@ fn native_alternate_keeps_cop1_waits_across_the_guard_and_at_its_exit() {
             0x0140_5821, // addu t3, t2, zero
             0x1120_0002, // beq t1, zero, even (the multiply)
             0x4602_1000, // add.s f0, f2, f2
-            0x1000_fff7, // odd path branches to dispatch, the multiply in its slot
+            // The odd path returns to dispatch, the multiply in its slot.
+            // A jump there would be followed back into a repeating block.
+            // The return stays outside the block, whose guard then ends
+            // the main path and still continues into the even side.
+            0x03e0_0008, // jr ra
         ],
         [MUL, 0x4606_3200], // add.s f8, f6, f6 in the even backedge slot
         |m| {
+            m.cpu.gpr[31] = LOOP_PC.0 - 8;
             m.cop0.as_mut().unwrap().status |= 1 << 29 | 1 << 26; // CU1, FR
             assert!(!m.cop1.write_fcsr(0));
             m.cop1.write_word(2, true, 0x3f80_0000); // 1.0
@@ -294,7 +298,7 @@ fn native_alternate_keeps_cop1_waits_across_the_guard_and_at_its_exit() {
     };
     hot.run(request);
     assert_eq!(hot.cpu.pc, LOOP_PC);
-    for (input, count) in [(0, 8), (1, 9)] {
+    for (input, count) in [(0, 6), (1, 9)] {
         let mut machine = entry_copy(&hot);
         machine.cpu.gpr[8] = input;
         let mut reference = copy(&machine);
