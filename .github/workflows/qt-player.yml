@@ -152,7 +152,7 @@ jobs:
             sudo sed -Ei 's@^(https://archive\.ubuntu\.com/ubuntu/[[:blank:]]+)priority:[0-9]+([[:blank:]]|$)@\1priority:0\2@' /etc/apt/apt-mirrors.txt
           fi
       - name: Install native build and Vulkan runtime packages
-        # Keep in sync with the package list in ci.yml (SDL build and
+        # Keep in sync with the package list in .github/actions/native-setup/action.yml (SDL build and
         # paraLLEl-RDP runtime).
         shell: bash
         run: |

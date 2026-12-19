@@ -819,8 +819,15 @@ review evidence. GitHub's `Required` check supplies CI evidence.
 
 Keep a stable `Required` result for every PR. Never path-filter the entire required
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
-commands, inputs and check selection. `Required` runs on a standard hosted runner
-for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
+commands, inputs and check selection. It runs for PRs, `main` pushes, weekly
+advisory rechecks, and manual dispatch, as parallel jobs on standard hosted
+runners: check selection, repository checks, lint, tests and rendered checks.
+Each native job runs the shared [native setup](../.github/actions/native-setup/action.yml)
+and keeps its own dependency cache, which only `main` saves. The `Required` job
+passes only when every job passed, or when the selection skipped the native
+jobs; a failed, cancelled or unexpectedly skipped job fails it. Keep each job
+well under its 20-minute timeout: when one grows near it, move steps or split
+it rather than raising the limit. Together the jobs check
 repository and workflow hygiene, the conformance result parser, formatting, lint,
 build, tests, and dependency policy. On PRs, the [check selector](../tools/ci/select_checks.py)
 can omit native package setup and Rust lint/build/test execution only for two

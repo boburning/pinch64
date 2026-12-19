@@ -1010,6 +1010,6 @@ subsystems this adapter does not use (GPU, camera, haptic, power, sensor,
 dialog and tray). It needs
 CMake, a C compiler and the development packages in SDL's
 `docs/README-linux.md`; the Ubuntu 24.04 list `Required` installs is in
-[`ci.yml`](../../.github/workflows/ci.yml). See
+its [native setup](../../.github/actions/native-setup/action.yml). See
 [dependencies](../../docs/DEPENDENCIES.md#cargo-graph) for the native inputs
 and licenses.
