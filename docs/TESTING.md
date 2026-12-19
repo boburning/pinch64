@@ -1994,6 +1994,24 @@ against the main span instead of the longest exit, or the full-run ticks
 against the main span's exit, fails this test and no other. Shifting each
 alternate's exit positions by one span fails it and several authored tests.
 
+`generated_functions_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases whose head calls a small generated function and returns
+through s4. The function is a tree of pieces nested at most two deep:
+- straight integer, memory and product words;
+- diamonds on `andi s3, counter, mask` with `beq`, `bne`, `beql` or `bnel`
+  whose sides merge after `b join`;
+- counted loops of one to four passes closed by `bne` or `bnel`.
+
+A function ends with `jr ra`. Diamonds test s2, which counts calls, or the
+innermost loop counter. Bodies draw no COP1 words, because blocks that rejoin
+planned words hold none. Cuts are shorter than 240 instructions, as for split
+blocks. Three quarters of the cases must compile a block, run generated code
+after warmup and enter blocks with rejoining spans. Two thirds must have a run
+whose rejoin changed the block's static count, as a loop does. The test-only
+`REJOIN_ENTRIES` and `COUNTED_REJOINS` in `native.rs` count both. On the first
+function-unit candidate this family alone caught a guard boundary shifted
+past 64 bits for a guard near the end of a 64-word main path.
+
 `a_mapped_block_follows_a_tlb_remap_and_an_asid_change` runs one mapped loop
 that crosses from an even page into an odd page, under native, reference and
 stepped execution, and compares every request. After the loop's block runs,
