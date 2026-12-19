@@ -55,14 +55,20 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                 Phase::Playing | Phase::Paused | Phase::Interrupted,
                 MenuCommand::TogglePause,
             )
-            | (Pending::Choosing, _, MenuCommand::TogglePause) => Key::Escape,
+            | (Pending::Choosing | Pending::ConfirmingRecovery, _, MenuCommand::TogglePause) => {
+                Key::Escape
+            }
+            (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::ScrollUp) => Key::UpArrow,
+            (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::ScrollDown) => Key::DownArrow,
+            (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::Previous) => Key::Backtab,
+            (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::Next) => Key::Tab,
             (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::Previous) => {
                 Key::Backtab
             }
             (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::Next) => Key::Tab,
             (Pending::Choosing, _, MenuCommand::Previous) => Key::UpArrow,
             (Pending::Choosing, _, MenuCommand::Next) => Key::DownArrow,
-            (Pending::Choosing, _, MenuCommand::Activate)
+            (Pending::Choosing | Pending::ConfirmingRecovery, _, MenuCommand::Activate)
             | (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::Activate) => {
                 Key::Return
             }

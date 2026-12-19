@@ -40,7 +40,7 @@ fn queue() -> QueueHealth {
 }
 
 fn capture(view: &Observation) -> Value {
-    Snapshot::capture(view, queue(), UI, false).0
+    Snapshot::capture(view, queue(), UI).0
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
         height: 1,
         pixels: vec![[133; 4]],
     });
-    let snapshot = Snapshot::capture(&view, queue(), UI, false);
+    let snapshot = Snapshot::capture(&view, queue(), UI);
     view.phase = Phase::Home;
     assert!(capture(&view)["backend"].get("guest_vulkan").is_none());
     drop(view);
@@ -308,7 +308,7 @@ fn board_identification_can_survive_an_open_error_but_activity_needs_a_game() {
         graphics_api: "unavailable",
         ..UI
     };
-    let report = Snapshot::capture(&view, queue(), ui, false).0;
+    let report = Snapshot::capture(&view, queue(), ui).0;
     assert_eq!(report["backend"]["slint_renderer"], "unavailable");
     assert_eq!(report["backend"]["slint_graphics"], "unavailable");
     assert_eq!(report["outcome"], "error");
@@ -403,7 +403,9 @@ fn only_failed_recovery_discloses_the_type_of_medium() {
         (Recovery::Changed, "recovery_changed"),
     ] {
         view.recovery = recovery;
-        let card = Snapshot::capture(&view, queue(), UI, true).0;
+        view.card_recovery = true;
+        let card = capture(&view);
+        view.card_recovery = false;
         assert_eq!(card["outcome"], "error");
         assert_eq!(card["failure_category"], expected);
         assert_eq!(card["session"]["recovery_target"], "controller_pak");

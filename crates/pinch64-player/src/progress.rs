@@ -82,7 +82,21 @@ pub(crate) struct Replacement {
     receipt: Option<Box<receipt::Verified>>,
 }
 
+/// Display the exact two paths checked by the worker. Only the worker
+/// retains the media comparison and can commit the reviewed replacement.
+pub struct RecoveryPaths {
+    pub source: PathBuf,
+    pub destination: PathBuf,
+}
+
 impl Replacement {
+    pub(crate) fn paths(&self) -> RecoveryPaths {
+        RecoveryPaths {
+            source: self.source.clone(),
+            destination: self.destination.clone(),
+        }
+    }
+
     pub(crate) fn missing_card(&self) -> bool {
         self.stored_sha256.is_none()
     }
@@ -455,7 +469,7 @@ fn read_recovery(
 /// The player picks such a file as a save from Mupen64Plus, Project64 or
 /// RetroArch. `.mpk` holds only Controller Paks and is a card import, not
 /// a save.
-pub(crate) fn foreign_profile(source: &Path) -> Option<Profile> {
+pub fn foreign_profile(source: &Path) -> Option<Profile> {
     let extension = source.extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
         "eep" | "sra" | "fla" => Some(Profile::Mupen64Plus),

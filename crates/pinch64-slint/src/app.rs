@@ -29,6 +29,7 @@ mod keyboard;
 mod launch;
 pub(crate) mod menu;
 mod progress;
+mod recovery;
 mod setup;
 use launch::Launch;
 use progress::Progress;
@@ -55,6 +56,12 @@ fn wakeup(ui: slint::Weak<AppWindow>) -> impl Fn() + Send + 'static {
     }
 }
 
+// Never arm a replacement within the backend's double-click interval.
+fn confirmation_delay() -> Option<Duration> {
+    let interval = i_slint_backend_selector::with_platform(|p| Ok(p.click_interval())).ok()?;
+    Some(interval.max(Duration::from_millis(500)))
+}
+
 pub struct Desktop {
     player: Player,
     view: Observation,
@@ -70,6 +77,7 @@ pub struct Desktop {
     ending: bool,
     message: SharedString,
     progress: Progress,
+    recovery: Option<recovery::Import>,
     gamepads: gamepad::Editor,
     keyboard: keyboard::Editor,
     setup: setup::Editor,
@@ -134,6 +142,7 @@ impl Desktop {
             ending: false,
             message: SharedString::default(),
             progress: Progress::default(),
+            recovery: None,
             gamepads: gamepad::Editor::new(&settings),
             keyboard: keyboard::Editor::new(settings.keyboard),
             setup: setup::Editor::new(settings.hardware),
@@ -181,11 +190,20 @@ impl Desktop {
             }
         });
         let (state, window) = weak();
+        ui.on_review_recovery(move |key, replace| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                state.borrow_mut().review_recovery(&ui, key, replace);
+            }
+        });
+        let (state, window) = weak();
         ui.on_setup_action(move |action, port, value, key| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                 if matches!(
                     action,
-                    crate::SetupAction::OpenPaused | crate::SetupAction::OpenBuffered
+                    crate::SetupAction::OpenPaused
+                        | crate::SetupAction::OpenBuffered
+                        | crate::SetupAction::ImportSave
+                        | crate::SetupAction::RestoreCard
                 ) {
                     Self::pick(&state, &ui, Some((action, key)));
                 } else {
@@ -635,6 +653,11 @@ impl Desktop {
             }
             ui.set_gamepads(pads);
         }
+        if let Some(import) = &mut self.recovery
+            && !import.observe(&next, &mut self.closing)
+        {
+            self.recovery = None;
+        }
         if self.setup.observe(ui, &next, self.closing) {
             self.menu.invalidate();
         }
@@ -717,6 +740,15 @@ impl Desktop {
                 && view.state_result == StateResult::RecoverRenderer,
             status,
         };
+        let recovery = self
+            .recovery
+            .as_ref()
+            .map(|import| import.project(view))
+            .unwrap_or_default();
+        if ui.get_recovery() != recovery {
+            self.menu.invalidate();
+            ui.set_recovery(recovery);
+        }
         if self.keyboard.project(ui) {
             self.menu.invalidate();
         }

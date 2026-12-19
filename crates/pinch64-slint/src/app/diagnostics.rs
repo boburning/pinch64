@@ -116,12 +116,8 @@ impl Diagnostics {
             // renderer callback. Never depend on another redraw to finish.
             if self.graphics.observed() || start.elapsed() >= Duration::from_secs(1) || *closing {
                 self.requested = None;
-                let sample = Snapshot::capture(
-                    view,
-                    player.audio_queue(),
-                    self.graphics.read(ui.window()),
-                    false,
-                );
+                let sample =
+                    Snapshot::capture(view, player.audio_queue(), self.graphics.read(ui.window()));
                 match thread::Builder::new().spawn(move || Finished::Preview(sample.render())) {
                     Ok(job) => self.job = Some(job),
                     Err(_) => self.panel.step = ReportStep::Failed,

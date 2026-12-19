@@ -36,7 +36,9 @@ pub use player::{
     Picture, Player, PortPlan, Presence, Problem, Recovery, Revision, StateResult, VulkanDevice,
     WorkerRun,
 };
-pub use progress::{CopiedCards, ImportError, WriteStatus, game_card_title};
+pub use progress::{
+    CopiedCards, ImportError, RecoveryPaths, WriteStatus, foreign_profile, game_card_title,
+};
 pub use settings::{EditResult, SettingsStatus};
 
 // Card identifiers identify newly formatted media, independently of the guest.

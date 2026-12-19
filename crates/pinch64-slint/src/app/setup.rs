@@ -170,6 +170,8 @@ impl Editor {
         let mode = match action {
             Action::OpenPaused => super::Launch::Paused,
             Action::OpenBuffered => super::Launch::Buffered,
+            Action::ImportSave => super::Launch::Import,
+            Action::RestoreCard => super::Launch::Restore,
             _ => return None,
         };
         self.view.focus = action;
@@ -178,11 +180,7 @@ impl Editor {
         Some(mode)
     }
 
-    pub fn finish_launch(
-        &mut self,
-        view: &Observation,
-        file: &Result<Option<std::path::PathBuf>, ()>,
-    ) -> bool {
+    pub fn finish_launch<T>(&mut self, view: &Observation, file: &Result<Option<T>, ()>) -> bool {
         if self.scope.is_none() || self.scope != scope(view) || self.view.status != Status::Choosing
         {
             return false;
@@ -205,6 +203,8 @@ impl Editor {
             super::Launch::Paused => Some(Action::OpenPaused),
             super::Launch::Buffered => Some(Action::OpenBuffered),
             super::Launch::Play => None,
+            super::Launch::Import => Some(Action::ImportSave),
+            super::Launch::Restore => Some(Action::RestoreCard),
         };
     }
 
@@ -214,7 +214,13 @@ impl Editor {
     fn restore_launch_focus(&mut self, next: &Observation, closing: bool) {
         if !closing
             && next.phase == Phase::Home
-            && matches!(next.pending, Pending::Opening | Pending::Choosing)
+            && matches!(
+                next.pending,
+                Pending::Opening
+                    | Pending::Choosing
+                    | Pending::Recovering
+                    | Pending::ConfirmingRecovery
+            )
         {
             return;
         }
@@ -222,6 +228,7 @@ impl Editor {
             && !closing
             && next.phase == Phase::Home
             && next.problem == Problem::None
+            && next.recovery == pinch64_player::Recovery::None
             && self.open(next)
         {
             self.view.focus = focus;
