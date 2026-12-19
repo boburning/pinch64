@@ -127,8 +127,12 @@ was rechecked on December 18, 2026. The [project](../crates/pinch64-slint/slint-
 selects language edition 1.19. The build script selects Fluent and embeds
 the resources as files. Keep runtime and build tooling in the same minor
 series because of the [versioned Winit API](https://docs.rs/slint/1.19.1/slint/winit_030/).
-Update them and the exact internal test backend together, check the release
-notes and refresh both target graphs. Keep the internal API in tests.
+Update the exact backend selector, internal testing backend and build-time
+parser with the toolkit. Check the release notes and refresh both target
+graphs. Only the build script uses the internal compiler API. It reads the
+same Slint syntax used by `slint-build` to generate the development
+translations in Cargo's output directory. No translation utility or locale
+file is required at installation. Keep the testing backend in tests.
 
 Use this check with each of `x86_64-pc-windows-msvc` and
 `x86_64-unknown-linux-gnu` as `TARGET`.

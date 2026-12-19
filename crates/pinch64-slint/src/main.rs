@@ -21,8 +21,19 @@ use startup::{Options, Startup};
 
 slint::include_modules!();
 
+fn pseudolocale(ui: &AppWindow, mode: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if matches!(mode, "long" | "rtl") {
+        slint::select_bundled_translation(&format!("pinch64-{mode}"))?;
+        ui.global::<Theme>().set_rtl(mode == "rtl");
+    }
+    Ok(())
+}
+
 fn run(startup: Startup) -> Result<(), Box<dyn std::error::Error>> {
     let ui = AppWindow::new()?;
+    if let Ok(mode) = std::env::var("PINCH64_PSEUDO_LOCALE") {
+        pseudolocale(&ui, &mode)?;
+    }
     slint::set_xdg_app_id("io.github.boburning.pinch64")?;
     let app = app::Desktop::connect(&ui, startup)?;
     let _contrast = contrast::watch(&ui);

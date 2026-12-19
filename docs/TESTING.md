@@ -3714,11 +3714,25 @@ actual acceptance and outstanding checks under [D13](FRONTEND.md#decision-checkp
 the toolkit migration decision is already approved.
 
 Keep most policy/state verification in Rust and UI checks focused on actual
-interaction risk. The Slint semantic test uses fixed metrics without rendering.
+interaction risk. Most Slint semantic tests use fixed metrics without rendering.
 The contrast test takes headless software snapshots, checks the focus ring
-and samples text and background pixels without storing images. The development
-MCP route can also supply software screenshots. Keep both kinds of screenshots
-separate from native presentation, input, dialog and device evidence. Run
+and samples text and background pixels without storing images.
+The pseudolocale test renders the default and compact layouts in software.
+It checks action bounds and reading order, long labels, doubled text size,
+ZIP selection, untranslated data and both forms of the controller activity
+message.
+
+For a desktop check, start the player with `PINCH64_PSEUDO_LOCALE=long`
+or `PINCH64_PSEUDO_LOCALE=rtl`. The first setting accents words and adds
+about 40% to their length, marking translations with `⟦` and `⟧`. The second
+also exercises right-to-left layout and word order. Check Home, play, Pause,
+Gamepads, Paks, Game progress and Keyboard at both sizes. Keep game titles,
+file names, controller lists supplied as data and filter patterns intact.
+Native choosers follow the system language. Unset the variable for ordinary
+play and repeat the walk at twice the desktop text size.
+
+The development MCP route can also supply software screenshots. Keep these
+checks separate from native presentation, input, dialog and device evidence. Run
 affected integration checks when their contracts or dependencies change, and
 release checks for the declared artifact scope. This plan adds no broad CI
 matrix, paid testing service, screenshot-golden suite or new per-PR report.

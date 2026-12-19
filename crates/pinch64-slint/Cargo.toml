@@ -15,6 +15,7 @@ required-features = ["player"]
 [features]
 player = [
     "dep:clap", "dep:dirs", "dep:i-slint-backend-selector", "dep:pinch64-player", "dep:rfd",
+    "dep:i-slint-compiler",
     "dep:futures-lite", "dep:windows", "dep:zbus",
     "dep:serde_json", "dep:sha2", "dep:slint", "dep:slint-build", "dep:tempfile", "dep:toml",
 ]
@@ -47,6 +48,8 @@ zbus = { version = "5.19.0", default-features = false, features = ["async-io"], 
 windows = { version = "0.62.2", features = ["Foundation", "UI_ViewManagement"], optional = true }
 
 [build-dependencies]
+# Read the same syntax tree as slint-build to exercise every @tr in pseudolocales.
+i-slint-compiler = { version = "=1.19.1", default-features = false, optional = true }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"], optional = true }
 slint-build = { version = "~1.19.1", optional = true }
 

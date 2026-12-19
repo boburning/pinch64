@@ -15,6 +15,9 @@ export struct SystemColors {
 }
 
 export global Theme {
+    in property <bool> rtl;
+    out property <FlexboxLayoutDirection> row: rtl ? FlexboxLayoutDirection.row-reverse : FlexboxLayoutDirection.row;
+    out property <TextHorizontalAlignment> reading: rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
     in property <SystemColors> system-colors;
     private property <bool> use-system: high-contrast && system-colors.active;
     // Keep the platform binding live. On Linux the scheme can arrive

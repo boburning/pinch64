@@ -71,7 +71,10 @@ export component Button inherits Rectangle {
 
     forward-focus: control;
     min-width: wrap-label ? 0px : control.min-width;
-    min-height: wrap-label ? max(36px, label.preferred-height + 12px) : control.min-height;
+    // Single-line flex items must not depend on the width assigned by
+    // their own row. Only WrappedButton uses the measured label height.
+    min-height: control.min-height;
+    out property <length> wrapped-height: max(36px, label.preferred-height + 12px);
     horizontal-stretch: 0;
     vertical-stretch: 0;
     keys := ReleaseScope {
@@ -113,6 +116,10 @@ export component Button inherits Rectangle {
         }
     }
     label := Text {
+        // This is a paint overlay. Only the control participates in
+        // intrinsic sizing while the row chooses a width.
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
         visible: root.wrap-label || Theme.paint-controls;
         width: max(1px, parent.width - (root.wrap-label ? 24px : 8px));
         height: parent.height - (root.wrap-label ? 12px : 4px);
@@ -131,6 +138,6 @@ export component WrappedButton inherits Button {
     in property <string> caption;
     text: root.caption;
     wrap-label: true;
-    height: self.min-height;
+    height: root.wrapped-height;
     horizontal-stretch: 1;
 }

@@ -10,7 +10,7 @@ export component ArchivePicker inherits Rectangle {
     in property <string> request-key;
     in property <bool> importing;
     private property <string> warning: importing
-        ? @tr("Import creates a missing save immediately. You can review any replacement first.") : "";
+        ? @tr("Import creates a missing save immediately. Review replacements first.") : "";
     callback choose(string, int);
     callback cancel();
 
@@ -34,9 +34,11 @@ export component ArchivePicker inherits Rectangle {
         }
 
         VerticalLayout {
-            padding: 18px;
-            spacing: 12px;
+            // Leave room for the save warning and a usable list at double text size.
+            padding: root.importing ? 8px : 18px;
+            spacing: root.importing ? 6px : 12px;
             Text {
+                horizontal-alignment: Theme.reading;
                 text: root.importing ? @tr("Choose the matching game") : @tr("Choose a game from the ZIP");
                 color: Theme.text;
                 font-size: 21px;
@@ -44,6 +46,7 @@ export component ArchivePicker inherits Rectangle {
                 wrap: word-wrap;
             }
             if root.importing : Text {
+                horizontal-alignment: Theme.reading;
                 text: root.warning;
                 color: Theme.text;
                 wrap: word-wrap;
@@ -62,7 +65,10 @@ export component ArchivePicker inherits Rectangle {
                     min-width: 0px;
                 }
             }
-            HorizontalLayout {
+            FlexboxLayout {
+                flex-direction: Theme.row;
+                flex-wrap: wrap;
+                alignment: stretch;
                 spacing: 12px;
                 Button {
                     text: @tr("Cancel");

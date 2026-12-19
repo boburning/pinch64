@@ -25,6 +25,8 @@ export global PlayerMessages {
     out property <string> open-title: @tr("Open game");
     out property <string> paused-title: @tr("Open a game paused");
     out property <string> buffered-title: @tr("Open homebrew with buffered EEPROM");
+    out property <string> report-title: @tr("Save diagnostics");
+    out property <string> report-filter: @tr("JSON files");
     out property <string> game-filter: @tr("Cartridge images and ZIP files");
     out property <string> all-files: @tr("All files");
     out property <string> import-title: @tr("Select a cartridge save or a previous version");
@@ -203,7 +205,10 @@ export component AppWindow inherits Window {
             if !root.screen.full || !root.screen.playing : Rectangle {
                 background: Theme.header;
                 vertical-stretch: 0;
-                HorizontalLayout {
+                FlexboxLayout {
+                    flex-direction: Theme.row;
+                    flex-wrap: no-wrap;
+                    alignment: stretch;
                     padding: 12px;
                     spacing: 8px;
                     if root.brand.width > 0 : Image {
@@ -213,13 +218,17 @@ export component AppWindow inherits Window {
                         image-fit: contain;
                     }
                     if root.brand.width == 0 : Text {
+                        horizontal-alignment: Theme.reading;
                         text: "Pinch64";
                         color: Theme.text;
                         font-weight: 700;
                         font-size: 21px;
                     }
                     Text {
+                        horizontal-alignment: Theme.reading;
                         text: root.screen.home ? "" : root.game-name;
+                        // Keep both controls readable when only an ellipsis would fit.
+                        opacity: self.width < 60px ? 0 : 1;
                         color: Theme.secondary;
                         overflow: elide;
                         horizontal-stretch: 1;
@@ -259,6 +268,10 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.screen.playing && root.screen.no-picture : Text {
+                    x: 16px;
+                    width: stage.width - 32px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
                     text: @tr("Waiting for a picture from the game.");
                     color: #f7ecdf;
                     horizontal-alignment: center;
@@ -387,6 +400,7 @@ export component AppWindow inherits Window {
                                 padding: root.height < 500px ? 14px : 24px;
                                 spacing: root.height < 500px ? 8px : 14px;
                                 Text {
+                                    horizontal-alignment: Theme.reading;
                                     text: root.screen.failed ? @tr("Session stopped")
                                         : root.recovery.status == RecoveryStatus.working ? @tr("Checking and saving progress…")
                                         : root.screen.opening ? @tr("Opening game…")
@@ -397,11 +411,13 @@ export component AppWindow inherits Window {
                                     wrap: word-wrap;
                                 }
                                 if root.screen.home && !root.busy && !root.screen.failed : Text {
+                                    horizontal-alignment: Theme.reading;
                                     text: @tr("Choose a cartridge image or ZIP, or drop it here.");
                                     color: Theme.secondary;
                                     wrap: word-wrap;
                                 }
                                 if root.settings-warning != "" && root.screen.home : Text {
+                                    horizontal-alignment: Theme.reading;
                                     text: root.settings-warning;
                                     color: Theme.error;
                                     wrap: word-wrap;
@@ -410,6 +426,7 @@ export component AppWindow inherits Window {
                                     data: root.recovery;
                                 }
                                 if root.screen.copied-folder != "" : Text {
+                                    horizontal-alignment: Theme.reading;
                                     text: @tr("Session ended. Your latest progress is in {} in the folder you chose. Reopening the game uses the profile saves.", root.screen.copied-folder);
                                     color: Theme.text;
                                     wrap: word-wrap;
@@ -417,26 +434,35 @@ export component AppWindow inherits Window {
                                     accessible-label: self.text;
                                 }
                                 if root.screen.status != "" : Text {
+                                    horizontal-alignment: Theme.reading;
                                     text: root.screen.status;
                                     color: Theme.error;
                                     wrap: word-wrap;
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : Button {
-                                    text: @tr("Open game");
-                                    primary: true;
-                                    // A picker can finish and the game can start before Slint
-                                    // retires this button. Its enabled handler must only take
-                                    // focus when the player actually returns to Home.
-                                    enabled: root.screen.home && !root.screen.failed && !root.busy;
-                                    init => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus && !root.setup.return-focus) { self.focus(); } }
-                                    changed enabled => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus && !root.setup.return-focus) { self.focus(); } }
-                                    clicked => { root.request(Intent.open-game); }
-                                }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : Button {
-                                    text: @tr("Game setup…");
-                                    enabled: !root.busy;
-                                    init => { if (root.setup.return-focus) { self.focus(); } }
-                                    clicked => { root.request(Intent.setup); }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : FlexboxLayout {
+                                    flex-direction: root.width < 510px ? FlexboxLayoutDirection.column : Theme.row;
+                                    flex-wrap: no-wrap;
+                                    alignment: stretch;
+                                    spacing: root.height < 500px ? 8px : 14px;
+                                    Button {
+                                        horizontal-stretch: 1;
+                                        text: @tr("Open game");
+                                        primary: true;
+                                        // A picker can finish and the game can start before Slint
+                                        // retires this button. Its enabled handler must only take
+                                        // focus when the player actually returns to Home.
+                                        enabled: root.screen.home && !root.screen.failed && !root.busy;
+                                        init => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus && !root.setup.return-focus) { self.focus(); } }
+                                        changed enabled => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus && !root.setup.return-focus) { self.focus(); } }
+                                        clicked => { root.request(Intent.open-game); }
+                                    }
+                                    Button {
+                                        horizontal-stretch: 1;
+                                        text: @tr("Game setup…");
+                                        enabled: !root.busy;
+                                        init => { if (root.setup.return-focus) { self.focus(); } }
+                                        clicked => { root.request(Intent.setup); }
+                                    }
                                 }
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed : Button {
                                     text: @tr("Gamepads…");
