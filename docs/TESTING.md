@@ -1948,6 +1948,28 @@ check at block entry or in either resident COP1 path fails this test, and so
 does a block that keeps the FR setting it was compiled under. The generated bodies don't reach a guard prefix
 with CU1 clear. An authored fallthrough case covers that choice.
 
+The other families never compile a loop region: `decode_loop` accepts only
+straight integer bodies and recognized idioms, and their bodies draw words
+it refuses, such as COP1, checked arithmetic, other widths and a second base.
+`generated_loop_regions_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases drawn for that decoder: unchecked integer work, including
+the backedge slot, word products and HI/LO reads, and signed word loads and
+stores through s0 within one 16-byte span. In a quarter of the cases s0
+starts one to three words into its line, so the span can cross into the next
+line. The region's data guard must then refuse every entry, and repeating
+blocks run the loop instead. Blocks also count iterations, so test-only
+counters in `native.rs` record region iterations and those of regions that
+access one cached line. At least three quarters of the cases must compile a
+loop region by the end of warmup, two thirds must complete region iterations
+after it, and half must complete them through a cached line. Dropping the
+line-span check fails this test, through the native layer's span assertion,
+and no other test. Refusing every one-line region and dropping the region's
+internal wait also fail it. Not caught here: a region store that leaves its
+line clean, because stepping has already dirtied the line during warmup, and
+the wait carried from the last operation into the next iteration. The idiom
+regions (streams, fills, scans, lookups and cache walks) keep their authored
+tests.
+
 `a_mapped_block_follows_a_tlb_remap_and_an_asid_change` runs one mapped loop
 that crosses from an even page into an odd page, under native, reference and
 stepped execution, and compares every request. After the loop's block runs,
