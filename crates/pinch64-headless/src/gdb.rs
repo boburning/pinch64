@@ -180,19 +180,25 @@ impl Session {
                 }
                 _ => {}
             }
-            let reply = self.answer(&text)?;
+            // A client that leaves while the guest runs ends the session
+            // the same way as one that leaves while it is stopped.
+            let Some(reply) = self.answer(&text)? else {
+                return Ok(());
+            };
             self.send(&reply)?;
         }
     }
 
-    fn answer(&mut self, packet: &str) -> std::io::Result<String> {
-        Ok(match packet {
+    /// The reply to one packet, or `None` if the client left while the
+    /// guest ran.
+    fn answer(&mut self, packet: &str) -> std::io::Result<Option<String>> {
+        Ok(Some(match packet {
             "?" => stop(SIGTRAP),
             "g" => self.registers(),
             // A signal passed back to the target means nothing to the
             // guest, which has already taken its exception.
             _ if packet == "s" || packet.starts_with('S') => self.step(),
-            _ if packet == "c" || packet.starts_with('C') => self.resume()?,
+            _ if packet == "c" || packet.starts_with('C') => return self.resume(),
             "qAttached" => "1".into(),
             "qC" | "qfThreadInfo" | "qsThreadInfo" | "qOffsets" | "vCont?" => String::new(),
             _ if packet.starts_with("qSupported") => {
@@ -207,9 +213,11 @@ impl Session {
             _ if packet.starts_with("Z0,") => self.breakpoint(&packet[3..], true),
             _ if packet.starts_with("z0,") => self.breakpoint(&packet[3..], false),
             // Writes to registers or memory would change the guest.
-            _ if matches!(packet.as_bytes()[0], b'G' | b'P' | b'M' | b'X') => "E01".into(),
+            _ if matches!(packet.as_bytes().first(), Some(b'G' | b'P' | b'M' | b'X')) => {
+                "E01".into()
+            }
             _ => String::new(),
-        })
+        }))
     }
 
     fn registers(&self) -> String {
@@ -309,7 +317,7 @@ impl Session {
 
     /// Run until a breakpoint, a guest exception delivery, an unsupported
     /// stop or a Ctrl-C.
-    fn resume(&mut self) -> std::io::Result<String> {
+    fn resume(&mut self) -> std::io::Result<Option<String>> {
         // A stop at the current PC retires nothing, so step off it first.
         if self.breakpoints.contains(&self.machine.observe_cpu().pc.0) {
             let report = self.machine.run(RunRequest {
@@ -323,11 +331,11 @@ impl Session {
                 report.exit,
                 ExecutionExit::BudgetExhausted | ExecutionExit::InterruptDelivered
             ) {
-                return Ok(stop_for(report.exit, false));
+                return Ok(Some(stop_for(report.exit, false)));
             }
             // The next instruction may be another breakpoint.
             if self.breakpoints.contains(&self.machine.observe_cpu().pc.0) {
-                return Ok(stop_for(ExecutionExit::ReachedPc, true));
+                return Ok(Some(stop_for(ExecutionExit::ReachedPc, true)));
             }
         }
         loop {
@@ -355,20 +363,23 @@ impl Session {
                     report.exit,
                     ExecutionExit::BudgetExhausted | ExecutionExit::InterruptDelivered
                 ) {
-                    return Ok(stop_for(report.exit, true));
+                    return Ok(Some(stop_for(report.exit, true)));
                 }
                 if self.breakpoints.contains(&self.machine.observe_cpu().pc.0) {
-                    return Ok(stop_for(ExecutionExit::ReachedPc, true));
+                    return Ok(Some(stop_for(ExecutionExit::ReachedPc, true)));
                 }
             }
-            if self.interrupted()? {
-                return Ok(stop(SIGINT));
+            match self.interrupted()? {
+                Some(true) => return Ok(Some(stop(SIGINT))),
+                Some(false) => {}
+                None => return Ok(None),
             }
         }
     }
 
-    /// Whether the client sent Ctrl-C, without waiting.
-    fn interrupted(&mut self) -> std::io::Result<bool> {
+    /// Whether the client sent Ctrl-C, without waiting, or `None` if it
+    /// closed the connection.
+    fn interrupted(&mut self) -> std::io::Result<Option<bool>> {
         // A Ctrl-C can arrive in the same read as the packet that started
         // the run, ahead of any later packet.
         let pending = self
@@ -378,21 +389,21 @@ impl Session {
             .unwrap_or(self.buffer.len());
         if let Some(at) = self.buffer[..pending].iter().position(|&byte| byte == 0x03) {
             self.buffer.remove(at);
-            return Ok(true);
+            return Ok(Some(true));
         }
         self.stream.set_nonblocking(true)?;
         let mut chunk = [0; 256];
         let read = self.stream.read(&mut chunk);
         self.stream.set_nonblocking(false)?;
         match read {
-            Ok(0) => Err(ErrorKind::UnexpectedEof.into()),
+            Ok(0) => Ok(None),
             Ok(count) => {
                 let interrupt = chunk[..count].contains(&0x03);
                 self.buffer
                     .extend(chunk[..count].iter().filter(|&&byte| byte != 0x03));
-                Ok(interrupt)
+                Ok(Some(interrupt))
             }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(false),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(Some(false)),
             Err(error) => Err(error),
         }
     }

@@ -105,6 +105,8 @@ fn a_remote_client_breaks_steps_and_reads_without_changing_the_guest() {
         "{xml}"
     );
     assert_eq!(client.ask("?"), "S05");
+    // An empty packet is unsupported, like any unknown one.
+    assert_eq!(client.ask(""), "");
     // The IPL3 entry in SP memory, sign-extended.
     assert_eq!(client.register(PC), 0xffff_ffff_a400_0040);
 
@@ -156,6 +158,15 @@ fn a_remote_client_breaks_steps_and_reads_without_changing_the_guest() {
     assert_eq!(client.reply(), "S02");
 
     assert_eq!(client.ask("D"), "OK");
+    assert!(client.child.wait().unwrap().success());
+}
+
+#[test]
+fn a_client_that_leaves_while_the_guest_runs_ends_the_session() {
+    let mut client = Client::start();
+    client.send("c");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    client.stream.shutdown(std::net::Shutdown::Both).unwrap();
     assert!(client.child.wait().unwrap().success());
 }
 
