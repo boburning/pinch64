@@ -105,10 +105,10 @@ impl Machine {
             let Some(physical) = self.resident_physical(pc, Access::Fetch) else {
                 break;
             };
-            // The word's work, in two copies. The hit copy owes no fill and
-            // never returns a line, so it compiles as it did before fills.
-            // One shared copy with a runtime flag cost about 7% more host
-            // instructions on an all-hit loop.
+            // The word's work, in two copies. The hit copy carries no fill
+            // state. One shared copy with a runtime flag cost about 7% more
+            // host instructions on an all-hit loop. rustfmt leaves macro
+            // bodies alone, so keep this one wrapped by hand.
             macro_rules! resident_word {
                 ($line:expr, $filled:expr) => {{
                     let word = InstructionCache::instruction($line, physical);
@@ -352,6 +352,7 @@ impl Machine {
     /// sources, deferred RDP output and code observers to stepping.
     /// Run entry already excludes the MI repeat mode that the ordinary
     /// line range refuses, and kernel mode never reverses byte lanes.
+    /// Only a successful fill, which returns true, sets `displaced`.
     #[cold]
     #[inline(never)]
     fn resident_instruction_fill(
@@ -368,9 +369,9 @@ impl Machine {
             return false;
         }
         let start = physical.0 as usize & !(LINE_BYTES - 1);
-        let Some(data) = self
-            .ram
-            .get(start..start + LINE_BYTES)
+        let Some(data) = start
+            .checked_add(LINE_BYTES)
+            .and_then(|end| self.ram.get(start..end))
             .and_then(|bytes| <[u8; LINE_BYTES]>::try_from(bytes).ok())
         else {
             return false;
