@@ -13,6 +13,10 @@
 //! reached through generated mappings. Native blocks refuse mapped code,
 //! so this family compares the resident path's translation, permission
 //! and cache choices, and the faults it leaves to stepping.
+//!
+//! A third family runs the KSEG0 loops with the Count/Compare timer
+//! interrupt enabled, so that interrupts arrive at generated points
+//! inside and between native and resident runs.
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError, TestRunner};
@@ -22,7 +26,7 @@ use sha2::{Digest, Sha256};
 use std::cell::Cell;
 
 use crate::{
-    GuestTime,
+    ExecutionExit, GuestTime,
     dcache::DataCache,
     reference::resident::{MAPPED_DATA, MAPPED_RETIRED},
     tlb::{Tlb, TlbOperation},
@@ -43,6 +47,28 @@ const HANDLER: [u32; 5] = [
     0x4200_0018, // eret
 ];
 const WORK: [u32; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
+// The timer family's handler: rearm Compare on an interrupt, and skip
+// the faulting word on any other exception.
+fn timer_handler(delta: u16) -> [u32; 13] {
+    [
+        0x401a_6800, // mfc0 k0, Cause
+        0x335a_007c, // andi k0, k0, 0x7c
+        0x1740_0005, // bnez k0, skip
+        0,
+        0x401a_4800,                    // mfc0 k0, Count
+        0x275a_0000 | u32::from(delta), // addiu k0, k0, delta
+        0x409a_5800,                    // mtc0 k0, Compare
+        0x4200_0018,                    // eret
+        // skip:
+        0x401a_7000, // mfc0 k0, EPC
+        0x275a_0004, // addiu k0, k0, 4
+        0x409a_7000, // mtc0 k0, EPC
+        0,
+        0x4200_0018, // eret
+    ]
+}
+// IE and IM7, the timer line.
+const TIMER_ENABLE: u32 = 0x8001;
 // The mapped family enters its code through k1 from LOOP_PC.
 const TRAMPOLINE: [u32; 2] = [
     0x0360_0008, // jr k1
@@ -441,9 +467,18 @@ struct Case {
     data: Vec<u8>,
     cuts: Vec<(u64, Option<u64>)>,
     mapping: Option<Mapping>,
+    // Count increments between timer interrupts.
+    timer: Option<u16>,
 }
 
-fn case(mapped: bool) -> impl Strategy<Value = Case> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Family {
+    Kseg0,
+    Mapped,
+    Timer,
+}
+
+fn case(family: Family) -> impl Strategy<Value = Case> {
     // Doubles, singles in the low word, raw bits, and special values.
     let ordinary =
         (any::<i16>(), any::<u32>()).prop_map(|(e, m)| f64::from(e) / 64.0 + f64::from(m) / 1e6);
@@ -487,14 +522,29 @@ fn case(mapped: bool) -> impl Strategy<Value = Case> {
         prop::collection::vec(any::<u8>(), WINDOW.len()),
         prop::collection::vec((1..48u64, prop::option::weighted(0.3, 1..160u64)), 40),
         // Last, so that the KSEG0 family draws the same cases as before.
-        if mapped {
+        if family == Family::Mapped {
             mapping().prop_map(Some).boxed()
+        } else {
+            Just(None).boxed()
+        },
+        if family == Family::Timer {
+            (50..800u16).prop_map(Some).boxed()
         } else {
             Just(None).boxed()
         },
     )
         .prop_map(
-            |(mut ops, stopper, slot, registers, (fprs, fcsr, full), data, cuts, mapping)| Case {
+            |(
+                mut ops,
+                stopper,
+                slot,
+                registers,
+                (fprs, fcsr, full),
+                data,
+                cuts,
+                mapping,
+                timer,
+            )| Case {
                 words: {
                     if let Some((at, word)) = stopper {
                         ops.insert(at.min(ops.len()), Op::Word(word));
@@ -512,6 +562,7 @@ fn case(mapped: bool) -> impl Strategy<Value = Case> {
                 data,
                 cuts,
                 mapping,
+                timer,
             },
         )
 }
@@ -569,7 +620,14 @@ fn start(template: &Machine, case: &Case) -> Machine {
         machine.cpu.gpr[17] = UNCACHED_BASE;
     }
     // CU1 and CU0 as at the boot handoff, with FR for full-width registers.
-    machine.cop0.as_mut().unwrap().status = 0x3000_0000 | u32::from(case.full) << 26;
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.status = 0x3000_0000 | u32::from(case.full) << 26;
+    if let Some(delta) = case.timer {
+        write(&mut machine.ram[0x180..], &timer_handler(delta));
+        cop0.status |= TIMER_ENABLE;
+        let count = cop0.read_word(9, machine.cpu.time, false).unwrap();
+        cop0.compare = count.wrapping_add(u32::from(delta));
+    }
     for (i, &value) in case.fprs.iter().enumerate() {
         machine.cop1.write_doubleword(2 * i, true, value);
         machine
@@ -598,6 +656,8 @@ struct Reach {
     resident_retired: u64,
     data_served: u64,
     native_after_warmup: u32,
+    // Cases that took a timer interrupt after warmup.
+    interrupted: u32,
     retired: u64,
     native_retired: u64,
 }
@@ -645,6 +705,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
         .count() as u64;
     reach.compiled += u32::from(engine.blocks.has_charges() && warm.compiled_regions > loops);
     let resident = mapped();
+    let mut interrupted = false;
     for (i, &(count, ticks)) in case.cuts.iter().enumerate() {
         let request = RunRequest {
             event_at: ticks.map(|t| GuestTime::from_ticks(native.cpu.time.ticks() + t)),
@@ -652,6 +713,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
         };
         let run = native.run_native(request, &mut engine);
         prop_assert_eq!(run, stepped.run_integer_ir(request).run, "cut {}", i);
+        interrupted |= run.exit == ExecutionExit::InterruptDelivered;
         prop_assert_eq!(native.observe_cpu(), stepped.observe_cpu(), "cut {}", i);
         prop_assert_eq!(
             native.exception_registers(),
@@ -679,6 +741,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
             prop_assert_eq!(native.state_digest(), stepped.state_digest(), "cut {}", i);
         }
     }
+    reach.interrupted += u32::from(interrupted);
     let after = mapped();
     reach.resident_code += u32::from(after.0 > resident.0);
     reach.resident_data += u32::from(after.1 > resident.1);
@@ -692,7 +755,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     Ok(())
 }
 
-fn sweep(cases: u32, seed: u64, mapped: bool) -> Reach {
+fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
     // Eight NOPs warm the line before the loop. The body replaces the
     // zeros after them, which the stop leaves unfetched.
     let template = boot_payload_at(&[0; 8 + MAX_BODY + 5], LOOP_PC);
@@ -705,17 +768,19 @@ fn sweep(cases: u32, seed: u64, mapped: bool) -> Reach {
     });
     let reach = std::cell::RefCell::new(Reach::default());
     runner
-        .run(&case(mapped), |case| {
+        .run(&case(family), |case| {
             check(&template, &case, &mut reach.borrow_mut())
         })
         .unwrap();
     let reach = reach.into_inner();
     eprintln!(
-        "generated blocks (mapped {mapped}): {} of {cases} compiled blocks, {} ran \
-         generated code after warmup, {} ran mapped resident code ({} retired), {} \
-         served mapped data there ({} accesses), {} of {} retired natively",
+        "generated blocks ({family:?}): {} of {cases} compiled blocks, {} ran generated \
+         code after warmup, {} took a timer interrupt after warmup, {} ran mapped \
+         resident code ({} retired), {} served mapped data there ({} accesses), {} of {} \
+         retired natively",
         reach.compiled,
         reach.native_after_warmup,
+        reach.interrupted,
         reach.resident_code,
         reach.resident_retired,
         reach.resident_data,
@@ -728,7 +793,7 @@ fn sweep(cases: u32, seed: u64, mapped: bool) -> Reach {
 
 #[test]
 fn generated_hot_blocks_match_stepped_execution_at_short_requests_and_event_cuts() {
-    let reach = sweep(CASES, 0x0b10_c4ed, false);
+    let reach = sweep(CASES, 0x0b10_c4ed, Family::Kseg0);
     // Selecting the engine is not enough: most cases must run generated
     // code, also in the short requests after warmup.
     assert!(reach.compiled >= CASES * 3 / 4, "{}", reach.compiled);
@@ -739,7 +804,7 @@ fn generated_hot_blocks_match_stepped_execution_at_short_requests_and_event_cuts
     );
 }
 
-/// A longer run of both families, e.g.
+/// A longer run of every family, e.g.
 /// `PINCH64_CPU_BLOCK_CASES=500 PINCH64_CPU_BLOCK_SEED=7`.
 #[test]
 #[ignore = "long differential run"]
@@ -752,13 +817,14 @@ fn generated_hot_blocks_match_stepped_execution_on_many_cases() {
     };
     let cases = read("PINCH64_CPU_BLOCK_CASES", 500) as u32;
     let seed = read("PINCH64_CPU_BLOCK_SEED", 1);
-    sweep(cases, seed, false);
-    sweep(cases, seed, true);
+    for family in [Family::Kseg0, Family::Mapped, Family::Timer] {
+        sweep(cases, seed, family);
+    }
 }
 
 #[test]
 fn generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cuts() {
-    let reach = sweep(CASES, 0x7_1b00, true);
+    let reach = sweep(CASES, 0x7_1b00, Family::Mapped);
     // Most cases must keep resident execution of mapped code after
     // warmup. A tenth of the cases fetch uncached code, and data reaches
     // the resident path only through a cached, valid, matching s0 or s1,
@@ -769,4 +835,19 @@ fn generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cu
         reach.resident_code
     );
     assert!(reach.resident_data >= CASES / 2, "{}", reach.resident_data);
+}
+
+#[test]
+fn generated_timer_interrupts_match_stepped_execution_at_short_requests_and_event_cuts() {
+    let reach = sweep(CASES, 0x0c0_c0de, Family::Timer);
+    // Interrupts must arrive after warmup while most cases still run
+    // generated code. Frequent interrupts keep some heads below the
+    // block threshold.
+    assert!(reach.interrupted >= CASES * 3 / 4, "{}", reach.interrupted);
+    assert!(reach.compiled >= CASES * 2 / 3, "{}", reach.compiled);
+    assert!(
+        reach.native_after_warmup >= CASES * 2 / 3,
+        "{}",
+        reach.native_after_warmup
+    );
 }

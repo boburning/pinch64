@@ -1920,10 +1920,20 @@ three quarters of the cases must retire mapped code there and half must serve
 mapped data there. The resident path never fills a mapped D-cache line. It only
 hits lines that stepping filled.
 
+`generated_timer_interrupts_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases with IE and the timer line enabled. Compare starts 50 to 800
+Count increments ahead, and the handler rearms it by the same interval. Other
+exceptions still skip their word. Interrupts then arrive inside and between
+block, resident and stepped runs, so the deadlines that bound each fast path are
+compared with stepping. At least three quarters of the cases must take an
+interrupt after warmup. Two thirds must compile a block and run generated code
+after warmup, because frequent interrupts keep some heads below the threshold.
+
 Out of scope: ASID or mapping changes during a run, mapped accesses at EXL or
 ERL, user, supervisor and 64-bit addressing, page sizes other than 4 KiB,
-multiple matches and TLB shutdown, and self-modifying code and interrupts. For a
-longer replay of both families, run the ignored
+multiple matches and TLB shutdown, RCP and software interrupts, interrupt-enable
+changes inside a loop, and self-modifying code. For a longer replay of every
+family, run the ignored
 `generated_hot_blocks_match_stepped_execution_on_many_cases` with
 `PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.
 
