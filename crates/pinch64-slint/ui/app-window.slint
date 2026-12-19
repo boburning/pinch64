@@ -5,12 +5,28 @@ import { ArchivePicker } from "archive-picker.slint";
 import { Theme } from "theme.slint";
 import { Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
 import { SessionPanel } from "session-panel.slint";
+import { KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
+export { KeyboardAction, KeyboardStatus, KeyboardView }
+import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView } from "gamepad-panel.slint";
+export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
+import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
+export { ReportAction, ReportStep, ReportView }
 export { Intent, PointStatus, ProgressView, Question, Screen, Theme }
 
 export component AppWindow inherits Window {
     in property <Screen> screen;
     in property <ProgressView> progress;
     callback confirm(string);
+    in property <ReportView> report;
+    private property <bool> reporting: report.step != ReportStep.closed;
+    callback report-action(ReportAction, string);
+    in property <KeyboardView> keyboard;
+    callback keyboard-action(KeyboardAction, int, string);
+    in property <GamepadView> gamepads;
+    private property <string> reconnect-hint: root.screen.primary-missing
+        ? @tr("To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad.")
+        : @tr("Gamepad disconnected.");
+    callback gamepad-command(GamepadCommand);
     in property <string> game-name;
     in property <string> settings-warning;
     in property <image> game-image;
@@ -60,6 +76,21 @@ export component AppWindow inherits Window {
         focus-on-click: false;
         key-pressed(event) => {
             if (root.screen.modal || event.repeat) {
+                return reject;
+            }
+            if (root.keyboard.showing) {
+                if (event.text == Key.Escape) {
+                    root.keyboard-action(KeyboardAction.back, 0, root.keyboard.key);
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.gamepads.showing) { return reject; }
+            if (root.reporting) {
+                if (event.text == Key.Escape) {
+                    root.report-action(ReportAction.back, "");
+                    return accept;
+                }
                 return reject;
             }
             if (event.modifiers.control && (event.text == "q" || event.text == "Q") && root.screen.home && !root.busy) {
@@ -155,17 +186,33 @@ export component AppWindow inherits Window {
                     color: #f7ecdf;
                     horizontal-alignment: center;
                 }
-                if root.screen.playing && (root.screen.save-blocked || root.screen.no-audio) : Rectangle {
-                    height: note.preferred-height + 16px;
+                if root.screen.playing && (root.screen.save-blocked || root.screen.no-audio || root.screen.pad-missing) : Rectangle {
+                    height: notices.preferred-height + 16px;
                     y: stage.height - self.height;
                     background: #18151ce6;
-                    note := Text {
-                        text: root.screen.conflict ? @tr("Progress changed outside Pinch64. Pause for recovery steps.")
-                            : root.screen.save-blocked ? @tr("Saving needs attention. Pause for recovery steps.")
-                            : @tr("Audio unavailable");
-                        wrap: word-wrap;
-                        color: #f7ecdf;
-                        horizontal-alignment: center;
+                    notices := VerticalLayout {
+                        x: 8px;
+                        y: 8px;
+                        width: parent.width - 16px;
+                        height: self.preferred-height;
+                        if root.screen.save-blocked || root.screen.no-audio : Text {
+                            text: root.screen.conflict ? @tr("Progress changed outside Pinch64. Pause for recovery steps.")
+                                : root.screen.save-blocked ? @tr("Saving needs attention. Pause for recovery steps.")
+                                : @tr("Audio unavailable");
+                            wrap: word-wrap;
+                            color: #f7ecdf;
+                            horizontal-alignment: center;
+                            accessible-role: text;
+                            accessible-label: self.text;
+                        }
+                        if root.screen.pad-missing : Text {
+                            text: @tr("{} Press Esc for Gamepads.", root.reconnect-hint);
+                            wrap: word-wrap;
+                            color: #f7ecdf;
+                            horizontal-alignment: center;
+                            accessible-role: text;
+                            accessible-label: self.text;
+                        }
                     }
                 }
                 if root.screen.choosing : ArchivePicker {
@@ -176,20 +223,46 @@ export component AppWindow inherits Window {
                     choose(token, row) => { root.choose(token, row); }
                     cancel => { root.request(Intent.cancel-open); }
                 }
-                if root.screen.paused || root.screen.interrupted : Rectangle {
+                if root.keyboard.showing : KeyboardPanel {
+                    width: min(stage.width - 32px, 500px);
+                    height: min(stage.height - 24px, 580px);
+                    keyboard: root.keyboard;
+                    action(kind, index, key) => { root.keyboard-action(kind, index, key); }
+                }
+                if root.gamepads.showing : GamepadPanel {
+                    width: min(stage.width - 32px, 580px);
+                    height: min(stage.height - 24px, 610px);
+                    gamepads: root.gamepads;
+                    command(cmd) => { root.gamepad-command(cmd); }
+                }
+                if root.reporting : ReportPanel {
+                    width: min(stage.width - 32px, 720px);
+                    height: min(stage.height - 24px, 620px);
+                    report: root.report;
+                    modal: root.screen.modal;
+                    request(action, preview) => { root.report-action(action, preview); }
+                }
+                if !root.keyboard.showing && !root.gamepads.showing && !root.reporting && (root.screen.paused || root.screen.interrupted) : Rectangle {
                     background: #100d159e;
                     SessionPanel {
                         width: min(stage.width - 32px, 500px);
                         height: min(stage.height - 24px, 440px);
                         screen: root.screen;
                         progress: root.progress;
+                        return-to-report: root.report.return-focus;
+                        return-to-gamepads: root.gamepads.return-focus;
+                        return-to-keyboard: root.keyboard.return-focus;
+                        reconnect-hint: root.reconnect-hint;
+                        diagnostics => { root.report-action(ReportAction.show, ""); }
                         request(intent) => { root.request(intent); }
                         confirm(token) => { root.confirm(token); }
                     }
                 }
-                if root.screen.home && !root.screen.choosing : Rectangle {
+                if root.screen.home && !root.screen.choosing && !root.reporting && !root.gamepads.showing : Rectangle {
                     background: transparent;
                     panel := Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
                         width: min(520px, stage.width - 40px);
                         height: min(content.min-height, stage.height - 24px);
                         border-radius: 12px;
@@ -198,8 +271,8 @@ export component AppWindow inherits Window {
                         background: Theme.surface;
                         VerticalLayout {
                             content := VerticalLayout {
-                                padding: 24px;
-                                spacing: 14px;
+                                padding: root.height < 500px ? 14px : 24px;
+                                spacing: root.height < 500px ? 8px : 14px;
                                 Text {
                                     text: root.screen.failed ? @tr("Session stopped")
                                         : root.screen.opening ? @tr("Opening game…")
@@ -228,9 +301,21 @@ export component AppWindow inherits Window {
                                     text: @tr("Open game");
                                     primary: true;
                                     enabled: !root.busy;
-                                    init => { if (self.enabled) { self.focus(); } }
-                                    changed enabled => { if (self.enabled) { self.focus(); } }
+                                    init => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus) { self.focus(); } }
+                                    changed enabled => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus) { self.focus(); } }
                                     clicked => { root.request(Intent.open-game); }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : Button {
+                                    text: @tr("Gamepads…");
+                                    enabled: !root.busy;
+                                    init => { if (root.gamepads.return-focus) { self.focus(); } }
+                                    clicked => { root.request(Intent.gamepads); }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : Button {
+                                    text: @tr("Diagnostics…");
+                                    enabled: !root.busy;
+                                    init => { if (root.report.return-focus) { self.focus(); } }
+                                    clicked => { root.report-action(ReportAction.show, ""); }
                                 }
                                 if root.screen.failed : Button {
                                     text: @tr("Close Pinch64");

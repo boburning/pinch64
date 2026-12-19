@@ -15,7 +15,7 @@ required-features = ["player"]
 [features]
 player = [
     "dep:clap", "dep:dirs", "dep:i-slint-backend-selector", "dep:pinch64-player", "dep:rfd",
-    "dep:slint", "dep:slint-build",
+    "dep:serde_json", "dep:sha2", "dep:slint", "dep:slint-build", "dep:tempfile", "dep:toml",
 ]
 native-cpu = ["player", "pinch64-player/native-cpu"]
 
@@ -26,12 +26,18 @@ i-slint-backend-selector = { version = "=1.19.1", default-features = false, opti
 dirs = { version = "6.0.0", optional = true }
 pinch64-player = { path = "../pinch64-player", optional = true }
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"], optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+tempfile = { version = "3.27.0", optional = true }
 slint = { version = "~1.19.1", optional = true, default-features = false, features = [
     "std", "compat-1-18", "accessibility", "backend-winit", "renderer-femtovg-wgpu",
     "renderer-software", "raw-window-handle-06", "unstable-winit-030",
+    # Identify the graphics API of Slint's own device in local reports.
+    "unstable-wgpu-30",
 ] }
 
 [build-dependencies]
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"], optional = true }
 slint-build = { version = "~1.19.1", optional = true }
 
 [dev-dependencies]

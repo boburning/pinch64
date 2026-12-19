@@ -75,6 +75,25 @@ fn flash_guest(profile: &Path, fill: u8) -> Active {
     active
 }
 
+#[test]
+fn observed_rsp_follows_the_machine_across_timeline_changes() {
+    let scratch = Scratch::new("observed-rsp");
+    let mut active = flash_guest(&scratch.0, 0xff);
+    let mut player = Player::new(|| {}).unwrap();
+    assert_eq!(player.observe(false).native_rsp, None);
+    for enabled in [false, true, false] {
+        active.session.set_native_rsp(enabled);
+        player
+            .exchange
+            .output
+            .lock()
+            .unwrap()
+            .retire_frame(&active.session);
+        assert_eq!(player.observe(false).native_rsp, Some(enabled));
+    }
+    player.finish().unwrap();
+}
+
 fn step(active: &mut Active) -> u64 {
     assert_eq!(
         active.session.run_field_with_ports([None; gamepad::PORTS]),
@@ -285,20 +304,103 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
 }
 
 #[test]
+fn settings_reserve_the_paused_session_through_the_ui_handoff() {
+    let scratch = Scratch::new("settings");
+    let profile = &scratch.0;
+    let buttons = profile.join("gamepads.bin");
+    let range = profile.join("sticks.bin");
+    let timeout = Duration::from_secs(10);
+    let (start, held) = mpsc::channel();
+    let (posted, wake) = mpsc::channel();
+    // Hold the real worker before it can consume any write. The editor
+    // must get control back with the old map and no filesystem effects.
+    let mut player = Player::spawn(move |exchange, requests| {
+        held.recv_timeout(timeout).unwrap();
+        run(
+            exchange,
+            requests,
+            &move || {
+                let _ = posted.send(());
+            },
+            None,
+        )
+    })
+    .unwrap();
+    let swap = Some((0, 1));
+    assert!(!player.change_pad(profile, 1, swap));
+    player.exchange.observation().phase = Phase::Paused;
+    assert!(!player.change_stick(profile, 0, 100, 5));
+    assert!(player.change_pad(profile, 1, swap));
+    let before = player.observe(false);
+    assert_eq!(before.pending, Pending::SavingSettings);
+    assert_eq!(before.edit_result, None);
+    assert_eq!(before.revision.request, 1);
+    assert_eq!(player.pad_source(1, 0), Some(0));
+    assert!(!buttons.exists());
+    assert!(!player.change_stick(profile, 0, 24, 127));
+    assert!(!player.request(Action::Return {
+        discard_programming: false
+    }));
+    start.send(()).unwrap();
+    wake.recv_timeout(timeout).unwrap();
+    // Durable already, but resume is still excluded until observation.
+    let mut expected = b"P64PAD\x01".to_vec();
+    for _ in 0..4 {
+        expected.extend(0..14);
+    }
+    expected.swap(21, 22);
+    assert_eq!(fs::read(&buttons).unwrap(), expected);
+    assert_eq!(player.pad_source(1, 0), Some(0));
+    assert!(!player.request(Action::Resume));
+    assert!(!player.change_pad(profile, 1, None));
+    let after = player.observe(false);
+    assert_eq!(after.pending, Pending::None);
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.edit_result, Some(EditResult::Saved));
+    assert_eq!(player.pad_source(1, 0), Some(1));
+    assert_eq!(player.pad_source(1, 1), Some(0));
+    assert_eq!(player.observe(false).edit_result, None);
+
+    assert!(player.change_stick(profile, 0, 24, 127));
+    wake.recv_timeout(timeout).unwrap();
+    assert_eq!(player.stick_range(0), Some([12, 127]));
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
+    assert_eq!(player.stick_range(0), Some([24, 127]));
+    let mut external = *b"P64STK\x01\x18\x7f\x0c\x7f\x0c\x7f\x0c\x7f";
+    assert_eq!(fs::read(&range).unwrap(), external);
+    external[9] = 24;
+    fs::write(&range, external).unwrap();
+    assert!(player.change_stick(profile, 0, 0, 127));
+    wake.recv_timeout(timeout).unwrap();
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Failed));
+    assert_eq!(player.stick_range(0), Some([24, 127]));
+    assert_eq!(fs::read(&range).unwrap(), external);
+    player.finish().unwrap();
+}
+
+#[test]
 fn keyboard_changes_belong_to_an_idle_paused_session() {
     use crate::EditResult;
 
     let scratch = Scratch::new("keyboard");
-    let mut player = Player::new(|| {}).unwrap();
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
     let map = scratch.0.join("keyboard.bin");
     let original = *player.keys();
     let edit = Some((8, b'9'));
     assert_ne!(original[8], b'9');
-    assert_eq!(player.change_key(&scratch.0, edit), EditResult::Invalid);
+    assert!(!player.change_key(&scratch.0, edit));
     assert_eq!(*player.keys(), original);
     assert!(!map.exists());
     player.exchange.output.lock().unwrap().phase = Phase::Paused;
-    assert_eq!(player.change_key(&scratch.0, edit), EditResult::Saved);
+    assert!(player.change_key(&scratch.0, edit));
+    wake.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(!player.change_key(&scratch.0, None));
+    assert_eq!(*player.keys(), original);
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
     let before = fs::read(&map).unwrap();
     let remapped = *player.keys();
     assert_eq!(remapped[8], b'9');
@@ -313,7 +415,7 @@ fn keyboard_changes_belong_to_an_idle_paused_session() {
             output.pending = pending;
         }
         for request in [None, Some((4, b'8'))] {
-            assert_eq!(player.change_key(&scratch.0, request), EditResult::Invalid);
+            assert!(!player.change_key(&scratch.0, request));
             assert_eq!(*player.keys(), remapped);
             assert_eq!(fs::read(&map).unwrap(), before);
         }
