@@ -44,4 +44,6 @@ runs:
       # rebuild. PRs restore main's cache and never save their own.
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
+        # The key also names the calling job, so each CI job keeps its own.
+        key: ci
         save-if: ${{ github.ref == 'refs/heads/main' }}

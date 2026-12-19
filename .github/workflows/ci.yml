@@ -41,10 +41,6 @@ jobs:
           persist-credentials: false
           # A PR checkout is a merge commit; its first parent is the base.
           fetch-depth: 2
-          # The pinned paraLLEl-RDP export (third_party/parallel-rdp-standalone).
-          submodules: true
-      - name: Check native check selection
-        run: python3 -I -B -m unittest discover -s tools/ci
       - name: Select native checks
         id: scope
         # A failed or missing decision cannot opt out. Main, scheduled and
@@ -71,6 +67,8 @@ jobs:
         run: python3 -I -B -m unittest discover -s conformance/nemu64-test
       - name: Check offline development hooks
         run: python3 -I -B -m unittest discover -s tools/hooks
+      - name: Check native check selection
+        run: python3 -I -B -m unittest discover -s tools/ci
       - name: Check repository skills and generated discovery files
         run: |
           python3 -I tools/skills/maintain.py
@@ -109,7 +107,7 @@ jobs:
         # dependencies, so it never runs in the main runs that save the cache.
         run: |
           if [[ "${GITHUB_EVENT_NAME}" == pull_request ]] &&
-            ! git diff --quiet HEAD^1 HEAD -- renovate.json .github/workflows/ci.yml .github/actions; then
+            ! git diff --quiet HEAD^1 HEAD -- renovate.json .github/workflows/ci.yml; then
             echo "validate=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install Node for the Renovate validator
@@ -146,7 +144,7 @@ jobs:
           "$RUNNER_TEMP/$asset/cargo-deny" --locked check
 
   lint:
-    name: Lint
+    name: Lint and libretro checks
     runs-on: ubuntu-24.04
     needs: scope
     if: needs.scope.outputs.native != 'false'
@@ -186,6 +184,12 @@ jobs:
         run: |
           cargo clippy --locked -p pinch64-headless -p pinch64-core --all-targets -- -D warnings
           cargo clippy --locked -p pinch64-headless --features native-rsp --all-targets -- -D warnings
+
+      - name: Run the libretro native CPU and renderer checks
+        # Here, not with the other rendered checks, to balance the jobs.
+        run: |
+          cargo test --locked -p pinch64-libretro --features native-cpu --lib
+          cargo test --locked -p pinch64-libretro --features rdp --test cartridge --test vulkan -- --nocapture
 
   tests:
     name: Tests
@@ -333,10 +337,6 @@ jobs:
           if grep -q "RDRAM imported" "$log"; then exit 1; fi
       - name: Run desktop cartridges with paraLLEl-RDP
         run: cargo test --locked -p pinch64-desktop --features rdp,native-cpu --test cartridge --test control -- --nocapture
-      - name: Run the libretro native CPU and renderer checks
-        run: |
-          cargo test --locked -p pinch64-libretro --features native-cpu --lib
-          cargo test --locked -p pinch64-libretro --features rdp --test cartridge --test vulkan -- --nocapture
       - name: Run headless cartridge fields with paraLLEl-RDP
         run: cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run -- --nocapture
       - name: Run the rendered cartridge scenes with mirrored RDRAM and immediate publication
@@ -365,24 +365,23 @@ jobs:
       - name: Require every check
         shell: bash
         env:
-          SCOPE: ${{ needs.scope.result }}
+          NEEDS: ${{ toJSON(needs) }}
           NATIVE: ${{ needs.scope.outputs.native }}
-          CHECKS: ${{ needs.checks.result }}
-          LINT: ${{ needs.lint.result }}
-          TESTS: ${{ needs.tests.result }}
-          RENDERED: ${{ needs.rendered.result }}
-        # Native jobs may be skipped only when the selection said so.
+        # Only the native jobs may be skipped, and only when the selection
+        # said so. Every job this one needs is checked, including new ones.
         run: |
+          # The shell stops here if the results cannot be read.
+          entries="$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS")"
+          scope="$(jq -er .scope.result <<<"$NEEDS")"
           status=0
-          for job in SCOPE CHECKS LINT TESTS RENDERED; do
-            result="${!job}"
+          while read -r job result; do
             if [[ "$result" == success ]]; then continue; fi
-            if [[ "$result" == skipped && "$job" != SCOPE && "$job" != CHECKS &&
-              "$SCOPE" == success && "$NATIVE" == false ]]; then
+            if [[ "$result" == skipped && "$job" =~ ^(lint|tests|rendered)$ &&
+              "$scope" == success && "$NATIVE" == false ]]; then
               continue
             fi
-            echo "::error::${job,,} job: $result"
+            echo "::error::$job job: $result"
             status=1
-          done
+          done <<<"$entries"
           echo "native checks: ${NATIVE:-unset}"
           exit "$status"
