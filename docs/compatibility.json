@@ -1070,7 +1070,7 @@
       "title": "Banjo-Kazooie",
       "kind": "retail",
       "summary": "A completed save loaded into Gruntilda’s Lair. Banjo has not been moved.",
-      "answer": "Too early to count on. An existing completed file loads on Linux and its summary survived a restart. Moving, collecting, speed and sound are unchecked.",
+      "answer": "Too early to count on. An existing completed file loads on Linux. Moving, collecting, saving in the app, speed and sound are unchecked.",
       "sources": [
         "banjo-kazooie-us-completed-seed"
       ],
@@ -1084,7 +1084,7 @@
       },
       "saving": {
         "state": "not-checked",
-        "note": "Reading an existing save worked, and its summary survived a restart after the game’s load write. Saving new progress has not been tried.",
+        "note": "Reading an existing save worked. A second automated boot from the save the test exported after the game’s own load write showed the same file. Saving in the app and saving new progress have not been tried.",
         "sources": [
           "banjo-kazooie-us-completed-seed"
         ]
@@ -1099,7 +1099,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "An automated run on Linux loaded a completed file into Gruntilda’s Lair and showed it again after a restart. Movement is untested.",
+          "note": "An automated run on Linux loaded a completed file into Gruntilda’s Lair. Movement is untested.",
           "sources": [
             "banjo-kazooie-us-completed-seed"
           ]
@@ -1110,7 +1110,7 @@
       "id": "f-zero-x",
       "title": "F-Zero X",
       "kind": "retail",
-      "summary": "A save with every cup cleared opened the X Cup. No race has been run.",
+      "summary": "A save with the four main cups cleared on every difficulty showed the X Cup unlocked. No race has been run.",
       "answer": "Too early to count on. An existing save loads its unlocked cups on Linux. Racing, creating a save, speed and sound are all unchecked.",
       "sources": [
         "f-zero-x-us-unlocked-seed"
@@ -1151,7 +1151,7 @@
       "id": "goldeneye-007",
       "title": "GoldenEye 007",
       "kind": "retail",
-      "summary": "A completed save opened all 20 missions. No mission has been played.",
+      "summary": "A save with every mission unlocked listed all 20 missions. No mission has been played.",
       "answer": "Too early to count on. An existing save lists every mission on Linux. Mission play, creating a save, speed and sound are unchecked.",
       "sources": [
         "goldeneye-us-missions-seed"
@@ -1193,7 +1193,7 @@
       "title": "Super Smash Bros.",
       "kind": "retail",
       "summary": "A save with every fighter unlocked opened the full character select. No match has been played.",
-      "answer": "Too early to count on. An existing save shows all 12 fighters on Linux, including after a restart. Fighting, speed and sound are unchecked.",
+      "answer": "Too early to count on. An existing save shows all 12 fighters on Linux. Fighting, saving in the app, speed and sound are unchecked.",
       "sources": [
         "smash-us-roster-seed"
       ],
@@ -1207,7 +1207,7 @@
       },
       "saving": {
         "state": "not-checked",
-        "note": "Reading an existing save worked, and the roster survived a restart from the game's own menu writes. Saving new progress has not been tried.",
+        "note": "Reading an existing save worked. A second automated boot from the save the test exported after the game’s own menu writes showed the same roster. Saving in the app and saving new progress have not been tried.",
         "sources": [
           "smash-us-roster-seed"
         ]
@@ -1222,7 +1222,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "An automated run on Linux showed all 12 fighters from an existing save, and again after a restart. Matches are untested.",
+          "note": "An automated run on Linux showed all 12 fighters from an existing save. Matches are untested.",
           "sources": [
             "smash-us-roster-seed"
           ]
@@ -6770,7 +6770,7 @@
           "cpu": "reference",
           "rdram_mib": 4,
           "setup": "Cold boot from a copy of the pinned N64GameSaves mission-unlock EEPROM, used unchanged. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
-          "scenario": "At Select File, open the folder marked 007 and choose Select Mission.",
+          "scenario": "At Select File, open the default folder and choose Select Mission, then do the same with the folder marked 007.",
           "level": "Title/menu",
           "outcome": "passed",
           "result": "Select Mission listed all 20 missions, including Aztec and Egyptian. The default folder offered only Dam. The run produced 444,469 guest PCM frames. The EEPROM bytes were unchanged.",
