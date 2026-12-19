@@ -135,3 +135,103 @@ fn failed_progress_flush_is_returned_even_without_a_window() {
     .unwrap();
     assert_eq!(player.finish().unwrap_err().to_string(), "flush failed");
 }
+
+#[test]
+fn startup_wait_belongs_to_the_accepted_request_and_ends_at_shutdown() {
+    #[derive(Clone, Copy)]
+    enum Release {
+        Ready,
+        Cancel,
+        Shutdown,
+    }
+
+    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    for release in [Release::Ready, Release::Cancel, Release::Shutdown] {
+        let (waiting, prepared) = mpsc::channel();
+        let (released, done) = mpsc::channel();
+        let limit = Duration::from_secs(10);
+        let mut player = Player::spawn(move |exchange, requests| {
+            let Action::Open(request) = requests.recv().unwrap() else {
+                panic!("expected open");
+            };
+            let Start::AwaitWindow(ready) = request.start else {
+                panic!("positional launch missed the startup wait");
+            };
+            assert_eq!(ready.try_recv(), Err(mpsc::TryRecvError::Empty));
+            waiting.send(()).unwrap();
+            assert_eq!(
+                ready.recv_timeout(limit),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
+            released
+                .send(exchange.cancel_open.load(Ordering::Relaxed))
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let open = |player: &mut Player| {
+            player.open_during_startup(PathBuf::from("game"), PathBuf::from("profile"))
+        };
+        assert!(open(&mut player));
+        prepared.recv_timeout(limit).unwrap();
+        assert_eq!(player.observe(false).pending, Pending::Opening);
+        assert!(!open(&mut player));
+        match release {
+            Release::Ready => {
+                player.window_ready();
+                player.window_ready();
+            }
+            Release::Cancel => assert!(player.cancel_open()),
+            Release::Shutdown => player.stop().unwrap(),
+        }
+        assert_eq!(
+            done.recv_timeout(limit).unwrap(),
+            !matches!(release, Release::Ready)
+        );
+        player.finish().unwrap();
+    }
+}
+
+#[test]
+fn ordinary_and_paused_starts_need_no_window() {
+    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    for paused in [false, true] {
+        let mut player = Player::spawn(move |_, requests| {
+            let Action::Open(request) = requests.recv().unwrap() else {
+                panic!("expected open");
+            };
+            assert!(matches!(
+                (paused, request.start),
+                (true, Start::Paused) | (false, Start::Play)
+            ));
+            Ok(())
+        })
+        .unwrap();
+        assert!(player.open("game".into(), "profile".into(), None, paused, false));
+        player.finish().unwrap();
+    }
+}
+
+#[test]
+fn unreadable_startup_game_finishes_before_window_ready() {
+    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let (send, wakes) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = send.send(());
+    })
+    .unwrap();
+    assert!(player.open_during_startup(PathBuf::new(), PathBuf::new()));
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    let failed = player.observe(false);
+    assert_eq!(failed.phase, Phase::Home);
+    assert_eq!(failed.problem, Problem::ReadGame);
+    assert_eq!(failed.pending, Pending::None);
+    // Another open remains independent, even before the late redraw.
+    assert!(player.open(PathBuf::new(), PathBuf::new(), None, false, false));
+    player.window_ready();
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    let next = player.observe(false);
+    assert_eq!(next.revision.request, 2);
+    assert_eq!(next.problem, Problem::ReadGame);
+    player.finish().unwrap();
+}

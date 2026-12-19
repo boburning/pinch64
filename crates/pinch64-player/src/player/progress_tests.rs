@@ -268,7 +268,7 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
     let open = |pak: PakChoice| {
         let request = OpenGame {
             card_serial: 42,
-            start_paused: true,
+            start: Start::Paused,
             eeprom_mode: EepromMode::Timed,
             recovery: None,
             game: game.clone(),

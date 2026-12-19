@@ -104,13 +104,18 @@ impl Desktop {
             .to_string_lossy()
             .into_owned();
         self.message = SharedString::default();
-        if self.player.open(
-            path,
-            self.profile.clone(),
-            None,
-            launch != Launch::Play,
-            launch == Launch::Buffered,
-        ) {
+        let accepted = if launch == Launch::Play && self.awaiting_window {
+            self.player.open_during_startup(path, self.profile.clone())
+        } else {
+            self.player.open(
+                path,
+                self.profile.clone(),
+                None,
+                launch != Launch::Play,
+                launch == Launch::Buffered,
+            )
+        };
+        if accepted {
             self.recovery = None;
             self.setup.launched(launch);
             ui.set_game_name(name.into());
