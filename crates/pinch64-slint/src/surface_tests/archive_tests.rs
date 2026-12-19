@@ -308,3 +308,114 @@ fn controller_navigation_reclaims_the_list_before_activation() {
         assert_eq!(chosen.get(), 1, "{tabs} Tab presses");
     }
 }
+
+#[test]
+fn wheel_away_from_a_tall_choice_then_navigate_to_its_neighbor() {
+    let mut games = (1..=100).map(|n| format!("Game {n}")).collect::<Vec<_>>();
+    games[50] = "W".repeat(220);
+    let ui = chooser(&games);
+    let list = ElementHandle::find_by_accessible_label(&ui, "Games in this ZIP")
+        .next()
+        .unwrap();
+    let row = |index: usize| {
+        ElementHandle::find_by_accessible_label(
+            &ui,
+            &format!("{} of 100. {}", index + 1, games[index]),
+        )
+        .next()
+    };
+    let selected =
+        |index: usize| row(index).and_then(|r| r.accessible_item_selected()) == Some(true);
+    for _ in 0..51 {
+        key(&ui, Key::DownArrow);
+    }
+    assert!(selected(50));
+    let viewport = list.absolute_position();
+    let height = list.size().height;
+    let offset = || row(50).map(|r| r.absolute_position().y - viewport.y);
+    let size = row(50).unwrap().size().height;
+    assert!(
+        size > height * 2. && offset().unwrap().abs() <= 1.,
+        "{size:?} {height:?} {:?}",
+        offset()
+    );
+
+    // Drop the variable-height row from the list's active range. The
+    // estimated content height now depends on only short entries.
+    let scroll = |delta_y| {
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(viewport.x + 22., viewport.y + 18.),
+            delta_x: 0.,
+            delta_y,
+        });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
+        draw(&ui);
+    };
+    let open = || {
+        button(&ui, "Open selected game")
+            .accessible_enabled()
+            .unwrap()
+    };
+    let chosen = std::rc::Rc::new(std::cell::Cell::new(-1));
+    let log = chosen.clone();
+    ui.on_choose(move |_, index| log.set(index));
+    assert!(open());
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    scroll(100_000.);
+    assert!(
+        row(0).is_some() && row(50).is_none(),
+        "top {:?} chosen {:?}",
+        row(0).is_some(),
+        offset()
+    );
+    assert!(!open());
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Return.into(),
+    });
+    key(&ui, Key::Return);
+    app::menu::navigate(
+        &ui,
+        Phase::Home,
+        Pending::Choosing,
+        vec![MenuCommand::Activate],
+    );
+    assert_eq!(chosen.get(), -1);
+    let step = || {
+        app::menu::navigate(&ui, Phase::Home, Pending::Choosing, vec![MenuCommand::Next]);
+        draw(&ui);
+    };
+    step();
+    assert!(
+        selected(50) && offset().unwrap().abs() <= 1.,
+        "missing selected row after scroll: {:?}",
+        offset()
+    );
+    assert!(open());
+    scroll(-100_000.);
+    assert!(row(99).is_some() && row(50).is_none());
+    assert!(!open());
+    key(&ui, Key::UpArrow);
+    assert!(selected(50) && open());
+    assert!((offset().unwrap() + size - height).abs() <= 1.);
+    scroll(100_000.);
+    step();
+    assert!(selected(50) && open() && offset().unwrap().abs() <= 1.);
+    for _ in 0..32 {
+        let top = offset().unwrap();
+        if top + size <= height + 1. {
+            break;
+        }
+        step();
+        assert!(selected(50));
+        let delta = top - offset().unwrap();
+        assert!(delta > 0. && delta <= height / 2. + 1., "moved {delta}");
+    }
+    assert!((offset().unwrap() + size - height).abs() <= 1.);
+    step();
+    assert!(selected(51));
+    assert_eq!(chosen.get(), -1);
+    key(&ui, Key::Return);
+    assert_eq!(chosen.get(), 51);
+}

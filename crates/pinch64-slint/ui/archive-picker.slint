@@ -16,6 +16,17 @@ component ArchiveRows inherits ListView {
     private property <int> measured: -1;
     private property <length> row-top;
     out property <length> row-height;
+    // Scrolling can evict the selected row. The new delegates may have
+    // very different heights, changing even the estimated scroll origin.
+    // Trust a measurement after manual scrolling only at that viewport.
+    private property <bool> check-position;
+    private property <length> measured-y;
+    private property <length> in-view: min(root.visible-height, root.row-top + root.row-height + root.content-y)
+        - max(0px, root.row-top + root.content-y);
+    out property <bool> can-open: root.current-item >= 0 && (!root.check-position
+        || (root.measured == root.current-item && root.measured-y == root.content-y
+            && root.in-view >= min(root.row-height, root.visible-height) - 0.5px));
+    scrolled => { root.check-position = true; }
     private property <bool> from-end;
     callback open(int);
 
@@ -27,12 +38,13 @@ component ArchiveRows inherits ListView {
     protected function select(index: int, backwards: bool) {
         if (index < 0 || index >= root.model.length) { return; }
         // Home/End may target the same row. Its bounds won't change.
-        if (index == root.current-item && index == root.measured
+        if (index == root.current-item && root.can-open && index == root.measured
             && root.row-height > root.visible-height) {
             root.content-y = -root.row-top
                 - (backwards ? root.row-height - root.visible-height : 0px);
             return;
         }
+        if (index != root.current-item) { root.check-position = false; }
         root.from-end = backwards;
         root.selection-key = root.request-key;
         root.selection = index;
@@ -44,6 +56,7 @@ component ArchiveRows inherits ListView {
     function measure(index: int, top: length, height: length) {
         if (index != root.current-item) { return; }
         root.measured = index;
+        root.measured-y = root.content-y;
         root.row-top = top;
         root.row-height = height;
         if (root.from-end && height > root.visible-height) {
@@ -57,6 +70,11 @@ component ArchiveRows inherits ListView {
             root.select(forward ? 0 : root.model.length - 1, !forward);
             return;
         }
+        if (!root.can-open) {
+            root.select(root.current-item, !forward);
+            return;
+        }
+        root.check-position = false;
         if (root.measured == root.current-item && root.row-height > root.visible-height) {
             let top = -root.row-top;
             let end = top - root.row-height + root.visible-height;
@@ -75,8 +93,9 @@ component ArchiveRows inherits ListView {
 
     for entry[index] in root.model : Rectangle {
         property <bool> selected: root.current-item == index;
-        property <{ selected: bool, top: length, size: length }> bounds: {
-            selected: self.selected, top: self.y, size: self.height
+        property <{ selected: bool, top: length, size: length, scroll: length }> bounds: {
+            selected: self.selected, top: self.y, size: self.height,
+            scroll: self.selected ? root.content-y : 0px
         };
         // A newly created delegate still has a temporary position in
         // init. Wait for layout before aligning the end of a remote row.
@@ -88,7 +107,7 @@ component ArchiveRows inherits ListView {
         height: max(42px, name.preferred-height + 16px);
         background: self.selected ? Theme.selection : touch.has-hover ? Theme.hover : Theme.surface;
         border-color: Theme.high-contrast ? Theme.selection-text : Theme.focus-ring;
-        border-width: self.selected && root.has-focus ? 2px : 0px;
+        border-width: self.selected && (root.has-focus || Theme.high-contrast) ? 2px : 0px;
         border-radius: 6px;
         accessible-role: list-item;
         accessible-item-index: index;
@@ -116,7 +135,7 @@ component ArchiveRows inherits ListView {
                 root.select(index, false);
             }
             double-clicked => {
-                if (parent.selected) { root.open(index); }
+                if (parent.selected && root.can-open) { root.open(index); }
             }
         }
     }
@@ -180,9 +199,9 @@ export component ArchivePicker inherits Rectangle {
             }
             return reject;
         }
-        revision: "\{root.request-key}/\{list.current-item}";
+        revision: "\{root.request-key}/\{list.current-item}/\{list.can-open ? 1 : 0}";
         activate => {
-            if (list.current-item >= 0) {
+            if (list.can-open) {
                 root.choose(root.request-key, list.current-item);
             }
         }
@@ -240,10 +259,10 @@ export component ArchivePicker inherits Rectangle {
                 Button {
                     text: root.importing ? @tr("Import save") : @tr("Open selected game");
                     description: root.warning;
-                    enabled: list.current-item >= 0;
+                    enabled: list.can-open;
                     revision: scope.revision;
                     primary: true;
-                    clicked => { root.choose(root.request-key, list.current-item); }
+                    clicked => { if (list.can-open) { root.choose(root.request-key, list.current-item); } }
                 }
             }
         }
