@@ -3195,8 +3195,9 @@ memory and RSP state. They include MFC0 from SP registers 0–7, including
 the semaphore test and set, and MTC0 to the two DMA address registers and
 the semaphore. Length writes start DMA and status writes can halt or
 signal, so both require a full tick, as do BREAK and DPC moves other
-than a read of DPC_CURRENT. A local word that pairs with one of these
-also waits for that full tick.
+than a read of DPC_CURRENT that FREEZE leaves known. A local word that
+pairs with one of these, or with a following read of DPC_CURRENT, also
+waits for that full tick.
 
 Microcode polls DPC_CURRENT while it waits for the RDP to drain an RDRAM
 command buffer. Only a DPC write changes what CURRENT reports at a tick,

@@ -707,8 +707,8 @@ pub(super) fn compare_current_polls(mut run: impl FnMut(&mut Machine, RunRequest
             0xac08_0040, // sw t0, 0x40(zero)
             0x254a_0001, // addiu t2, t2, 1
             0xac0a_0044, // sw t2, 0x44(zero)
-            0x4a02_0850, // vadd v1, v1, v2
-            0x4008_5000, // mfc0 t0, DPC_CURRENT, paired with nothing
+            0x4008_5000, // mfc0 t0, DPC_CURRENT
+            0x4a02_0850, // vadd v1, v1, v2, paired with the read
             0x0800_0000, // j poll
             0,
         ];
@@ -745,6 +745,7 @@ pub(super) fn compare_current_polls(mut run: impl FnMut(&mut Machine, RunRequest
                 "delay {delay} request {index}"
             );
         }
+        assert!(candidate.rsp_lead.has_led(), "delay {delay}: the RSP led");
         let changes = candidate
             .rsp
             .as_ref()
@@ -795,4 +796,83 @@ fn a_lead_issues_current_reads_from_its_copy() {
     assert_eq!(rsp.read_reg(PhysicalAddress(0x0408_0000)), Some(4));
     guest.catch_up_rsp_lead(true);
     guest.rsp_lead.close();
+}
+
+/// While FREEZE holds a transfer with an END waiting, CURRENT is unknown.
+/// A lead then stops before the read and leaves it to the ordinary tick,
+/// which refuses it at the same point as lockstep.
+#[test]
+fn a_current_read_under_freeze_with_an_end_waiting_stops_as_in_lockstep() {
+    const S3: u32 = 19;
+    let itype =
+        |op: u32, rs: u32, rt: u32, imm: u32| op << 26 | rs << 21 | rt << 16 | (imm & 0xffff);
+    let program: Vec<u8> = [
+        itype(0x0f, 0, S3, 0xa410), // lui s3, 0xa410 (DPC)
+        itype(0x0d, 0, 8, 9),       // ori t0, zero, 9
+        itype(0x2b, S3, 8, 0x0c),   // DPC_STATUS: clear XBUS, set FREEZE
+        itype(0x0d, 0, 8, 0x3000),  // ori t0, zero, 0x3000
+        itype(0x2b, S3, 8, 0),      // DPC_START
+        itype(0x0d, 0, 8, 0x3040),  // ori t0, zero, 0x3040
+        itype(0x2b, S3, 8, 4),      // DPC_END: held by FREEZE
+        itype(0x0d, 0, 8, 0x3040),  // ori t0, zero, 0x3040
+        itype(0x2b, S3, 8, 0),      // DPC_START
+        itype(0x0d, 0, 8, 0x3080),  // ori t0, zero, 0x3080
+        itype(0x2b, S3, 8, 4),      // DPC_END: waits behind the held one
+        itype(0x0f, 0, 10, 0xa404), // lui t2, 0xa404 (SP)
+        itype(0x0d, 0, 8, 5),       // ori t0, zero, 5
+        itype(0x2b, 10, 8, 0x10),   // SP_STATUS: clear halt and broke
+        itype(0x04, 0, 0, 0xffff),  // b .
+        0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &program).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
+    machine.cpu_stall = Some(Default::default());
+    machine.mi = Some(crate::mi::MipsInterface::default());
+    machine.dp = Some(crate::dp::Dpc::default());
+    for at in (0x3000..0x3080).step_by(8) {
+        machine.ram[at..at + 4].copy_from_slice(&0x2600_0000u32.to_be_bytes());
+    }
+    let mut rsp = Rsp::default();
+    rsp.enable_cpu_clock();
+    // The RSP starts after FREEZE. A lead clocks this local work up to
+    // the read.
+    let mut microcode = vec![0x2529_0001; 24]; // addiu t1, t1, 1
+    microcode.extend([
+        0xac09_0000, // sw t1, 0(zero)
+        0x4008_5000, // mfc0 t0, DPC_CURRENT
+        0x0800_0000, // j 0
+        0,
+    ]);
+    for (index, word) in microcode.into_iter().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+    }
+    machine.rsp = Some(rsp);
+    machine.cpu.time = GuestTime::from_ticks(1);
+    let start = machine.snapshot();
+    let mut candidate = Machine::new(ENTRY);
+    candidate.restore(&start);
+    let mut control = Machine::new(ENTRY);
+    control.restore(&start);
+    let request = RunRequest {
+        stop_at: None,
+        instruction_budget: 4000,
+        event_at: None,
+    };
+    let expected = control.run_integer_ir(request).run;
+    assert!(
+        matches!(
+            expected.exit,
+            ExecutionExit::RspUnsupportedInstruction {
+                word: 0x4008_5000,
+                ..
+            }
+        ),
+        "{expected:?}"
+    );
+    assert_eq!(candidate.run(request), expected);
+    assert_eq!(candidate.state_digest(), control.state_digest());
+    assert!(candidate.rsp_lead.has_led(), "the RSP led before FREEZE");
 }

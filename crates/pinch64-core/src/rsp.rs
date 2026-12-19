@@ -100,7 +100,7 @@ struct CurrentDpc<'a> {
 impl DpcPort for CurrentDpc<'_> {
     fn read(&mut self, register: u32) -> Option<u32> {
         debug_assert_eq!(register, 0x08, "only DPC_CURRENT reads are local");
-        self.view.read(self.tick)
+        Some(self.view.read(self.tick))
     }
 
     fn write(

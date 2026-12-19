@@ -136,10 +136,11 @@ pub(super) struct Schedule<'a> {
 }
 
 /// DPC_CURRENT as a local RSP lead may read it. Only a DPC write changes
-/// what CURRENT reports at a tick, and a lead ends before any (the CPU's
-/// catch up first). Device ticks during a lead retire intakes, which keeps
-/// later reads but not earlier ones, so a lead and its replay read this
-/// copy taken when the lead began.
+/// what CURRENT reports at a tick, and a lead ends before any: the CPU's
+/// DPC writes catch a lead up first, and the RSP's own are not local.
+/// Device ticks during a lead retire intakes, which keeps later reads but
+/// not earlier ones, so a lead and its replay read this copy taken when
+/// the lead began.
 #[derive(Default)]
 pub(crate) struct CurrentView {
     known: bool,
@@ -153,17 +154,13 @@ impl CurrentView {
         self.known
     }
 
-    /// CURRENT at tick `now`, or `None` where the DPC cannot report it.
-    pub(crate) fn read(&self, now: u64) -> Option<u32> {
-        if !self.known {
-            return None;
-        }
+    /// CURRENT at tick `now`. Only for a known view.
+    pub(crate) fn read(&self, now: u64) -> u32 {
+        debug_assert!(self.known);
         let shown = self.intakes.partition_point(|intake| intake.tick <= now);
-        Some(
-            shown
-                .checked_sub(1)
-                .map_or(self.shown, |last| self.intakes[last].current(now)),
-        )
+        shown
+            .checked_sub(1)
+            .map_or(self.shown, |last| self.intakes[last].current(now))
     }
 }
 
