@@ -65,6 +65,15 @@ impl Probes {
     }
 }
 
+/// LUI forming the base of the next load, as in an absolute flag poll.
+/// Any other LUI head is common in arithmetic loops, and reexamining the
+/// whole body on each of their backedges costs more than running it.
+pub(super) fn lui_feeds_load(head: u32, next: u32) -> bool {
+    head >> 26 == 0x0f
+        && matches!(next >> 26, 0x20..=0x27 | 0x37)
+        && (next >> 21) & 31 == (head >> 16) & 31
+}
+
 fn immediate_argument(word: u32) -> bool {
     word & 0xffe0_0000 == 0x2400_0000 // ADDIU rt, zero, imm
 }
@@ -233,8 +242,11 @@ impl Machine {
             return None;
         }
         let head = self.cached_kernel_instruction(start)?;
-        // A load, a call, or LUI forming the load's address.
-        if !matches!(head >> 26, 0x23 | 0x03 | 0x0f) {
+        let address_base = || {
+            self.cached_kernel_instruction(VirtualAddress(start.0 + 4))
+                .is_some_and(|next| lui_feeds_load(head, next))
+        };
+        if !matches!(head >> 26, 0x23 | 0x03) && !address_base() {
             // Only look through an immediate argument on evidence of
             // a JAL in the loop. The link is a hint, never a proof.
             let link = self.cpu.gpr[31];
@@ -424,7 +436,8 @@ impl Machine {
             // A store before a call owes no interlock. Require a clean
             // boundary if the final instruction produces any other result.
             // Earlier idle forms take the loops they cover. A short loop
-            // left here, such as a cached flag reload, has the same proof.
+            // left here, such as a cached flag reload, has the same proof:
+            // nothing above depends on the lap length.
             // Do not extend other idle projections to an active RSP.
             if needs_status
                 || sample.is_some()

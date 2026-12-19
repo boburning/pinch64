@@ -2387,8 +2387,13 @@ no generated memory accesses, even on a miss later in the chain. If a
 previous row completed, count its reads and store once and compare the
 store wait and next load PC against ordinary execution.
 
-The reference and mixed engines share a skip for long cached polls.
-Compare them with integer IR and single-retirement reference requests.
+The reference and mixed engines share a skip for cached polls of any
+length. A lap starts at a load, a call, or a LUI that forms the next
+load's base. Compare them with integer IR and single-retirement reference requests.
+For short polls run `cargo test --locked -p pinch64-core --all-features --lib -- short_cached_polls short_uncached only_a_lui`.
+They cover a flag reload, a likely branch, a call, a masked Status
+window and an idle RSP's DMEM, check that an uncached RAM poll still
+runs every lap, and that other LUI heads are never probed.
 Check that a warm cached LW loop with a call and overlapping stack writes
 restores the complete register and D-cache state, including dirty bits.
 Compare its retirement count, load and store interlocks, guest time and state
