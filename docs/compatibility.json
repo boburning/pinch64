@@ -3055,6 +3055,26 @@
             "https://github.com/boburning/pinch64/issues/38#issuecomment-7862723816"
           ],
           "compared_with": "sm64-us-120-star-seed"
+        },
+        {
+          "id": "sm64-us-120-star-seed-copy-killed",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "9a06a703fd2bdd65d8b4e550453bc51ae6c60090",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe",
+          "adapter": "SDL desktop with offscreen video and disk audio, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Copy the pinned RetroPie 120-star EEPROM into a fresh directory and use it as the normal desktop --save file. Compiled RSP blocks at the default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "In Copy File, copy Mario A to the empty Mario B. Once the save file changes, kill the still-running process with SIGKILL. Start a new process with the same save file, without a checkpoint or reset, and check file select.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "The save file changed to the same bytes as the orderly-exit run while the session was still running. After SIGKILL it still held them, with no staging or conflict file beside it. After a cold relaunch, file select showed Mario B with 120 stars beside Mario A. The relaunch left the save unchanged.",
+          "limits": "The kill came after the per-field commit, not inside a write. Copying a file is a menu operation, not new gameplay progress. Power loss, OS crashes, the Slint player, physical controls and audible output remain untested here.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7862990184"
+          ],
+          "compared_with": "sm64-us-120-star-seed-copy"
         }
       ],
       "game": "super-mario-64",
