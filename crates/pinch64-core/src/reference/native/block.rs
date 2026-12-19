@@ -38,6 +38,9 @@ const MIN_WORDS: usize = 6;
 const MAX_WORDS: usize = 32;
 // Words in one alternate span, the other side of a main-path guard.
 const MAX_ALTERNATE_WORDS: usize = 16;
+// Joins along the main path: followed branches, calls and the returns
+// that match them.
+const MAX_JOINS: usize = 6;
 
 #[derive(Default)]
 pub(super) struct Cache {
@@ -140,7 +143,8 @@ struct Span {
 }
 
 struct Block {
-    taken: Option<TakenPath>,
+    // In order of their prefixes.
+    joins: Box<[TakenPath]>,
     // Main-path words. Alternate spans follow them in `words`.
     main: usize,
     alternates: Box<[Span]>,
@@ -572,7 +576,9 @@ fn discover(
     let mut cop1 = floating::Operations::default();
     let mut previous: Option<Producer> = None;
     let mut count_register = None;
-    let mut taken: Option<TakenPath> = None;
+    let mut joins: Vec<TakenPath> = Vec::new();
+    // Return addresses of the calls followed so far, innermost last.
+    let mut links: Vec<u64> = Vec::new();
     // Guards whose other side can continue in an alternate span.
     let mut sides: Vec<(usize, VirtualAddress)> = Vec::new();
     let mut alternates: Vec<Span> = Vec::new();
@@ -584,7 +590,7 @@ fn discover(
         while words.len() < limit {
             let i = words.len();
             let span = alternates.len();
-            let at = match (alternates.last(), taken) {
+            let at = match (alternates.last(), joins.last()) {
                 (Some(alternate), _) => {
                     VirtualAddress(alternate.origin.0 + (i - alternate.start) as u64 * 4)
                 }
@@ -693,32 +699,69 @@ fn discover(
                         },
                     ]);
                     let Some((condition, displacement, likely)) = decision else {
-                        let transfer = match target {
-                            Target::Direct(_) => Step::Call {
-                                link: at.0.wrapping_add(8),
-                            },
-                            Target::LinkRegister => Step::Branch {
-                                condition: lower_expression(Expression::Value(Operand::Constant(
-                                    1,
-                                ))),
-                                repeat_when: None,
-                            },
-                        };
-                        steps.extend([transfer, step]);
-                        // A short caller alone would not earn a block. Try
-                        // the fixed callee in the same instruction view.
-                        if words.len() < MIN_WORDS
-                            && span == 0
-                            && taken.is_none()
-                            && let Target::Direct(dest) = target
-                            && same_segment(pc, dest)
-                        {
-                            taken = Some(TakenPath {
-                                prefix: words.len(),
-                                target: dest,
-                            });
-                            previous = producer;
-                            continue;
+                        let joinable = span == 0 && joins.len() < MAX_JOINS;
+                        match target {
+                            // Follow the fixed callee in the same instruction
+                            // view, and remember where it returns.
+                            Target::Direct(dest) if joinable && same_segment(pc, dest) => {
+                                let link = at.0.wrapping_add(8);
+                                steps.extend([Step::Call { link }, step]);
+                                links.push(link);
+                                joins.push(TakenPath {
+                                    prefix: words.len(),
+                                    target: dest,
+                                });
+                                previous = producer;
+                                continue;
+                            }
+                            // A return to the innermost followed call
+                            // continues in the caller while the live link
+                            // still names it. Otherwise it leaves through
+                            // the live link like any return.
+                            Target::LinkRegister
+                                if joinable
+                                    && let Some(&link) = links.last()
+                                    && same_segment(pc, VirtualAddress(link)) =>
+                            {
+                                links.pop();
+                                steps.extend([
+                                    Step::Guard {
+                                        condition: lower_expression(Expression::Binary(
+                                            Binary::Equal,
+                                            Operand::Register(31),
+                                            Operand::Constant(link),
+                                        )),
+                                        exit_when: false,
+                                        allow_prefix: words.len() >= MIN_WORDS,
+                                    },
+                                    step,
+                                ]);
+                                joins.push(TakenPath {
+                                    prefix: words.len(),
+                                    target: VirtualAddress(link),
+                                });
+                                previous = producer;
+                                continue;
+                            }
+                            Target::Direct(_) => {
+                                steps.extend([
+                                    Step::Call {
+                                        link: at.0.wrapping_add(8),
+                                    },
+                                    step,
+                                ]);
+                            }
+                            Target::LinkRegister => {
+                                steps.extend([
+                                    Step::Branch {
+                                        condition: lower_expression(Expression::Value(
+                                            Operand::Constant(1),
+                                        )),
+                                        repeat_when: None,
+                                    },
+                                    step,
+                                ]);
+                            }
                         }
                         break;
                     };
@@ -754,7 +797,7 @@ fn discover(
                         // A tail too short to compile alone can already be
                         // awaiting retry. Only reconsider it opposite a cold
                         // fallthrough. Keep the live predicate in every case.
-                        let follow = taken.is_none()
+                        let follow = joins.len() < MAX_JOINS
                             && same_segment(pc, dest)
                             && match (known_taken, fallthrough, cache.history(dest)) {
                                 (Some(false), ..) | (None, Warm, _) => false,
@@ -768,7 +811,7 @@ fn discover(
                             };
                         if follow || (known_taken != Some(true) && (short || fallthrough == Warm)) {
                             if follow {
-                                taken = Some(TakenPath {
+                                joins.push(TakenPath {
                                     prefix: words.len(),
                                     target: dest,
                                 });
@@ -835,16 +878,14 @@ fn discover(
             previous = producer;
         }
         if alternates.is_empty() {
-            taken = taken.filter(|p| p.prefix < words.len());
-            if let Some(path) = taken
-                && let Step::Call { link } = steps[path.prefix - 2]
-            {
-                // The call's exits already name the target. Inside the block
-                // only the link write remains, visible even to a refused slot.
-                steps[path.prefix - 2] = Step::Write {
-                    output: 31,
-                    expression: lower_expression(Expression::Value(Operand::Constant(link))),
-                };
+            joins.retain(|p| p.prefix < words.len());
+            for path in &joins {
+                if let Step::Call { link } = steps[path.prefix - 2] {
+                    // The call's exits already name the target. Inside the
+                    // block only the link write remains, visible even to a
+                    // refused slot.
+                    steps[path.prefix - 2] = Step::Link { link };
+                }
             }
             // A warm successor can be absent or unsupported in the current
             // instruction view. Without a successor the guard ends the block.
@@ -945,7 +986,7 @@ fn discover(
         .producer
         .map_or(0, |p| p.internal_wait(words[0]));
     Some(Box::new(Block {
-        taken,
+        joins: joins.into(),
         main,
         alternates: alternates.into(),
         longest: exits.iter().map(|e| u32::from(e.retired)).max()?,
@@ -1249,12 +1290,15 @@ impl Block {
         if let Some(span) = self.alternates.iter().rev().find(|s| s.start <= index) {
             return VirtualAddress(span.origin.0 + (index - span.start) as u64 * 4);
         }
-        match self.taken {
-            Some(path) if index >= path.prefix => {
-                VirtualAddress(path.target.0 + (index - path.prefix) as u64 * 4)
-            }
-            _ => VirtualAddress(pc.0 + index as u64 * 4),
+        match self.joins.iter().rev().find(|path| index >= path.prefix) {
+            Some(path) => VirtualAddress(path.target.0 + (index - path.prefix) as u64 * 4),
+            None => VirtualAddress(pc.0 + index as u64 * 4),
         }
+    }
+
+    // The main path's pieces: their first word index and address.
+    fn pieces(&self, pc: VirtualAddress) -> impl Iterator<Item = (usize, VirtualAddress)> + '_ {
+        std::iter::once((0, pc)).chain(self.joins.iter().map(|path| (path.prefix, path.target)))
     }
 
     // The index in `words` of the word at exit `position`. An alternate's
@@ -1302,15 +1346,21 @@ impl Block {
     // Count only words on the selected path. A stop in the skipped
     // interval is reached only after leaving the generated path.
     fn words_before(&self, pc: VirtualAddress, stop: VirtualAddress) -> u64 {
-        let distance = |start: VirtualAddress| stop.0.checked_sub(start.0).map(|n| n / 4);
-        let first = distance(pc);
-        // In overlapping spans, the first visit wins.
-        if let Some(path) = self.taken
-            && first.is_none_or(|n| n >= path.prefix as u64)
-        {
-            return distance(path.target).map_or(u64::MAX, |n| path.prefix as u64 + n);
+        let ends = self
+            .joins
+            .iter()
+            .map(|path| Some(path.prefix))
+            .chain([None]);
+        // In overlapping pieces, the first visit wins. The last piece
+        // continues past the block.
+        for ((start, at), end) in self.pieces(pc).zip(ends) {
+            if let Some(n) = stop.0.checked_sub(at.0).map(|n| n / 4)
+                && end.is_none_or(|end| n < (end - start) as u64)
+            {
+                return start as u64 + n;
+            }
         }
-        first.unwrap_or(u64::MAX)
+        u64::MAX
     }
 
     fn read_words(&self, machine: &Machine, pc: VirtualAddress, live: &mut [u32]) -> Option<()> {
@@ -1325,15 +1375,15 @@ impl Block {
             machine.cached_kernel_words(span.origin, words)?;
             rest = more;
         }
-        if let Some(path) = self.taken
-            && path.prefix < live.len()
-        {
-            let (first, second) = live.split_at_mut(path.prefix);
-            machine.cached_kernel_words(pc, first)?;
-            machine.cached_kernel_words(path.target, second)
-        } else {
-            machine.cached_kernel_words(pc, live)
+        let mut rest = live;
+        let mut pieces = self.pieces(pc).peekable();
+        while let Some((start, at)) = pieces.next() {
+            let end = pieces.peek().map_or(usize::MAX, |&(next, _)| next);
+            let (words, more) = rest.split_at_mut((end - start).min(rest.len()));
+            machine.cached_kernel_words(at, words)?;
+            rest = more;
         }
+        Some(())
     }
 
     // A full block cannot run. Choose the longest legal prefix without
@@ -1497,7 +1547,7 @@ impl Machine {
                 // Refusal at the first target word leaves the branch
                 // complete. The opposite outcome also leaves the path,
                 // but does not count as a failed guard.
-                taken != block.taken.is_some_and(|p| p.prefix == completed)
+                taken != block.joins.iter().any(|p| p.prefix == completed)
             }
         });
         stats.entries += 1;

@@ -539,12 +539,15 @@ same target calculation as the interpreter, with high bits from the slot PC.
 A refused slot retains the link and the pending call target. A prefix ending
 before the call leaves the link untouched.
 
-When the caller through the slot is too short for a block, discovery can
-continue at the direct callee in the same segment, cached KSEG0 or mapped
-32-bit user space. Both spans need live
-instruction checks. The callee can precede or overlap the caller. Count
-the first visit to a stop PC, and complete the call even if the first
-callee access refuses.
+Discovery continues at a direct callee in the same segment, cached KSEG0 or
+mapped 32-bit user space. Every piece needs live instruction checks. The
+callee can precede or overlap the caller. Count the first visit to a stop
+PC, and complete the call even if the first callee access refuses. A cut
+can stop before the call or after its slot. A later JR through register 31
+continues in the caller after the innermost followed call. Generated code
+first compares the live register 31 with that link. On a mismatch the
+block exits after the return's slot and resumes at the live link, as a
+terminal return would.
 
 An observed loop can combine straight-line register work, JAL, a
 read-only leaf returning through JR 31, and the closing ordinary branch.
@@ -555,7 +558,8 @@ must survive the whole loop, including the work before the call. Count
 that work on early exits and use the actual call PC for the link and
 target. This local proof requires neither symbols nor a host call stack.
 
-A terminal JR through register 31 uses the live value produced by the
+A JR through register 31 with no followed call to return to ends the block.
+It uses the live value produced by the
 prefix. Only admit a slot proved to preserve register 31, so the value
 at exit is also the target sampled before the slot. A refused slot owes
 that same target. No call pairing or target alignment is assumed.
@@ -585,9 +589,9 @@ that starts with an ordinary non-link integer branch back to the block
 entry. An unavailable or unsupported first successor word leaves the
 branch terminal.
 
-A block can follow one nonsequential edge within cached KSEG0 or within the
-mapped 32-bit user segment. Check the two resident spans separately up to
-the selected prefix. Skipped words neither retire nor limit a pass. A stop
+A block can follow up to six such edges (branches, calls and returns)
+within cached KSEG0 or within the mapped 32-bit user segment. Check each
+resident piece separately up to the selected prefix. Skipped words neither retire nor limit a pass. A stop
 among those words still applies on an exit to the skipped path. Price a slot
 interlock against its actual successor.
 

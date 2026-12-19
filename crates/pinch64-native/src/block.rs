@@ -43,6 +43,11 @@ pub enum Step {
     Call {
         link: u64,
     },
+    /// Publish the link register of a call that the block follows into its
+    /// callee. A cut may stop before the call or after its slot.
+    Link {
+        link: u64,
+    },
     /// Sample before executing the single remaining step. The core owns
     /// two successor PCs. On a direct self-edge it can authorize
     /// another pass for one of the predicate values.
@@ -279,6 +284,7 @@ impl CompiledBlock {
                                 | Step::Likely { .. }
                                 | Step::Test { .. }
                                 | Step::Call { .. }
+                                | Step::Link { .. }
                         )
                     {
                         return Err("a guard needs a non-branch slot and a successor".into());
@@ -287,6 +293,26 @@ impl CompiledBlock {
                         guard_boundaries |= (1 << index) | (1 << (index + 2));
                     }
                     used.expression(condition)?;
+                }
+                Step::Link { .. } => {
+                    if index + 2 >= span_end(index)
+                        || matches!(
+                            steps[index + 1],
+                            Step::Guard { .. }
+                                | Step::Branch { .. }
+                                | Step::Likely { .. }
+                                | Step::Test { .. }
+                                | Step::Call { .. }
+                                | Step::Link { .. }
+                        )
+                    {
+                        return Err(
+                            "a followed call needs a non-branch slot and a successor".into()
+                        );
+                    }
+                    if index < main {
+                        guard_boundaries |= (1 << index) | (1 << (index + 2));
+                    }
                 }
                 Step::Likely { condition, .. } => {
                     if index + 2 != span_end(index) {
@@ -552,6 +578,7 @@ impl CompiledBlock {
                     output,
                     emit_expression(&mut builder, &variables, expression),
                 ),
+                Step::Link { link } => (31, builder.ins().iconst(types::I64, link as i64)),
                 Step::Checked {
                     output,
                     operation,
@@ -811,6 +838,35 @@ mod tests {
             );
             assert_eq!(registers[1], u64::from(retired == 0));
         }
+    }
+
+    #[test]
+    fn a_followed_call_writes_the_link_and_offers_cuts_around_it() {
+        let write = |output, value| Step::Write {
+            output,
+            expression: Expression::Value(Immediate(value)),
+        };
+        let steps = [
+            write(1, 1),
+            Step::Link { link: 0x40 },
+            write(2, 2),
+            write(3, 3),
+        ];
+        let code = CompiledBlock::compile(&steps).unwrap();
+        assert_eq!(code.guard_boundaries().collect::<Vec<_>>(), [3, 1]);
+        for (limit, retired) in [
+            (BlockLimit::GuardBoundary(1), 1),
+            (BlockLimit::GuardBoundary(3), 3),
+            (BlockLimit::Passes(1), 4),
+        ] {
+            let mut registers = [0; REGISTER_COUNT];
+            let done = code.run(&mut registers, [&mut 0, &mut 0], limit, |_, _, _, _| None);
+            assert_eq!(done.retired, retired);
+            assert_eq!(registers[31], if retired > 1 { 0x40 } else { 0 });
+            assert_eq!(registers[3], u64::from(retired == 4) * 3);
+        }
+        // The call needs a non-branch slot and a successor.
+        assert!(CompiledBlock::compile(&steps[..3]).is_err());
     }
 
     #[test]
