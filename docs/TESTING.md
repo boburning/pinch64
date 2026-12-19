@@ -2008,9 +2008,9 @@ planned words hold none. Cuts are shorter than 240 instructions, as for split
 blocks. Three quarters of the cases must compile a block, run generated code
 after warmup and enter blocks with rejoining spans. Two thirds must have a run
 whose rejoin changed the block's static count, as a loop does. The test-only
-`REJOIN_ENTRIES` and `COUNTED_REJOINS` in `native.rs` count both. On the first
-function-unit candidate this family alone caught a guard boundary shifted
-past 64 bits for a guard near the end of a 64-word main path.
+`REJOIN_ENTRIES` and `COUNTED_REJOINS` in `native.rs` count both. A guard
+boundary shifted past 64 bits, for a guard near the end of a 64-word main
+path, fails this test and one authored lockstep test.
 
 `a_mapped_block_follows_a_tlb_remap_and_an_asid_change` runs one mapped loop
 that crosses from an even page into an odd page, under native, reference and
