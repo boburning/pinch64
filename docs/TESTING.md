@@ -2389,13 +2389,13 @@ store wait and next load PC against ordinary execution.
 
 The reference and mixed engines share a skip for cached polls of any
 length. A lap starts at LW, at a call, or at a LUI that forms the base
-of a following LW, LHU or LD. A LUI-headed walk stops after a short lap.
+of the next LW, LHU or LD. A LUI-headed walk stops after a short lap.
 Compare them with integer IR and single-retirement reference requests.
 For short polls run the `short_cached_polls`, `short_uncached`,
 `only_a_lui` and `unstable_loop_under` core tests. Compare a flag
 reload, a likely branch, a call and an idle RSP's DMEM with stepping
-in runs. A masked Status lap is never hinted, so commit its proof
-directly. An uncached RAM poll must run every lap, and an unstable
+in runs. The masked Status lap in these tests is never hinted, so
+commit its proof directly. An uncached RAM poll must run every lap, and an unstable
 LUI-headed loop is walked only briefly.
 Check that a warm cached LW loop with a call and overlapping stack writes
 restores the complete register and D-cache state, including dirty bits.

@@ -534,7 +534,7 @@ fn compare_short_poll(program: &[u32], expect_skip: bool) {
                 assert_eq!(mixed.state_digest(), reference.state_digest());
             }
         }
-        // A ten-word lap ends in a plain NOP slot, which never hints.
+        // A 32-byte backedge without a call link is not in the hint table.
         let hinted = expect_skip && program.len() < 10;
         assert_eq!(
             candidate.idle_ticks_skipped() > 300,

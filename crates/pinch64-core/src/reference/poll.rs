@@ -17,6 +17,7 @@ const MAX_ISSUES: u64 = 128;
 // change state every lap. Walk only as far as a short flag poll.
 const MAX_LUI_ISSUES: u64 = 12;
 
+// Instructions walked by the proof, read by the LUI walk-length test.
 #[cfg(test)]
 thread_local!(pub(super) static WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
 
@@ -252,7 +253,7 @@ impl Machine {
             self.cached_kernel_instruction(VirtualAddress(start.0 + 4))
                 .is_some_and(|next| lui_feeds_load(head, next))
         };
-        let lui = address_base();
+        let lui = head >> 26 == 0x0f && address_base();
         if !matches!(head >> 26, 0x23 | 0x03) && !lui {
             // Only look through an immediate argument on evidence of
             // a JAL in the loop. The link is a hint, never a proof.
