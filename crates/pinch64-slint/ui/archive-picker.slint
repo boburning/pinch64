@@ -16,16 +16,19 @@ component ArchiveRows inherits ListView {
     private property <int> measured: -1;
     private property <length> row-top;
     out property <length> row-height;
-    // Scrolling can evict the selected row. The new delegates may have
-    // very different heights, changing even the estimated scroll origin.
-    // Verify the measurement against the viewport for every action.
-    // Wheel events over the scrollbar and resizes can bypass scrolled.
+    // Scroll offsets and estimated content heights can repeat with
+    // different rows visible. Only a live delegate can confirm the
+    // current selection after scrolling, resizing or replacing rows.
+    private property <int> layout-revision;
+    private property <int> measured-revision;
     private property <length> measured-y;
-    private property <length> measured-height;
+    changed content-y => { root.layout-revision += 1; }
+    changed visible-height => { root.layout-revision += 1; }
+    changed visible-width => { root.layout-revision += 1; }
     private property <length> in-view: min(root.visible-height, root.row-top + root.row-height + root.content-y)
         - max(0px, root.row-top + root.content-y);
     out property <bool> can-open: root.current-item >= 0 && root.measured == root.current-item
-        && root.measured-y == root.content-y && root.measured-height == root.content-height
+        && root.measured-y == root.content-y && root.measured-revision == root.layout-revision
         && root.in-view >= min(root.row-height, root.visible-height) - 0.5px;
     private property <bool> from-end;
     callback open(int);
@@ -55,7 +58,7 @@ component ArchiveRows inherits ListView {
         if (index != root.current-item) { return; }
         root.measured = index;
         root.measured-y = root.content-y;
-        root.measured-height = root.content-height;
+        root.measured-revision = root.layout-revision;
         root.row-top = top;
         root.row-height = height;
         if (root.from-end && height > root.visible-height) {
@@ -91,13 +94,13 @@ component ArchiveRows inherits ListView {
 
     for entry[index] in root.model : Rectangle {
         property <bool> selected: root.current-item == index;
-        property <{ selected: bool, top: length, size: length, scroll: length, total: length }> bounds: {
+        property <{ selected: bool, top: length, size: length, revision: int }> bounds: {
             selected: self.selected, top: self.y, size: self.height,
-            scroll: self.selected ? root.content-y : 0px,
-            total: self.selected ? root.content-height : 0px
+            revision: self.selected ? root.layout-revision : 0
         };
-        // A newly created delegate still has a temporary position in
-        // init. Wait for layout before aligning the end of a remote row.
+        // The initial position may be temporary, or already final (Home).
+        // Request a measurement after layout even if the bounds stay put.
+        init => { root.layout-revision += 1; }
         changed bounds => {
             if (self.selected) { root.measure(index, self.y, self.height); }
         }

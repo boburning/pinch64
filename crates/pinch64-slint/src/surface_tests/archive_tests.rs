@@ -489,3 +489,66 @@ fn scrolling_to_the_same_offset_can_show_different_rows() {
     key(&ui, Key::DownArrow);
     assert_eq!(item(&tall).unwrap().accessible_item_selected(), Some(true));
 }
+
+#[test]
+fn jump_from_a_distant_row_to_the_first_short_entry() {
+    let games = (1..=100).map(|n| format!("Game {n}")).collect::<Vec<_>>();
+    let ui = chooser(&games);
+    let selected = |n: i32| {
+        ElementHandle::find_by_accessible_label(&ui, &format!("{n} of 100. Game {n}"))
+            .next()
+            .and_then(|r| r.accessible_item_selected())
+            == Some(true)
+    };
+    key(&ui, Key::End);
+    assert!(selected(100) && open_enabled(&ui));
+    key(&ui, Key::Home);
+    assert!(selected(1));
+    assert!(open_enabled(&ui));
+    key(&ui, Key::DownArrow);
+    assert!(selected(2) && open_enabled(&ui));
+}
+
+#[test]
+fn scroll_estimates_can_repeat_after_the_selected_row_is_evicted() {
+    let mut games = (1..=100).map(|n| format!("Game {n}")).collect::<Vec<_>>();
+    games[0] = ["First"; 7].join("\n");
+    games[4] = ["Fifth"; 9].join("\n");
+    let ui = chooser(&games);
+    ui.set_text_size(22.3);
+    draw(&ui);
+    let list = ElementHandle::find_by_accessible_label(&ui, "Games in this ZIP")
+        .next()
+        .unwrap();
+    let row = |i: usize| {
+        ElementHandle::find_by_accessible_label(&ui, &format!("{} of 100. {}", i + 1, games[i]))
+            .next()
+    };
+    let size = |i| row(i).unwrap().size().height;
+
+    // With 26 px lines the first five rows measure 198, 42, 42, 42, 250.
+    // Rows 2–5 and rows 1–3 then both average 94 px. Other fonts can
+    // change the estimates, but the hidden choice must still be disabled.
+    let first = size(0);
+    let height = (first * 0.88).round();
+    ui.window()
+        .set_size(LogicalSize::new(420., 400. + height - list.size().height));
+    draw(&ui);
+    wheel(&ui, &list, true, -first);
+    let mean = (size(1) + size(2) + size(3) + size(4)) / 4.;
+    row(3).unwrap().invoke_accessible_default_action();
+    draw(&ui);
+    assert!(open_enabled(&ui));
+    assert_eq!(row(3).unwrap().accessible_item_selected(), Some(true));
+
+    // Reach the start even if a change of estimated height moves it.
+    wheel(&ui, &list, true, 100_000.);
+    wheel(&ui, &list, true, 100_000.);
+    assert!(!open_enabled(&ui));
+    wheel(&ui, &list, true, -mean);
+    assert!(row(0).is_some() && row(3).is_none());
+    assert!(!open_enabled(&ui));
+    key(&ui, Key::DownArrow);
+    assert!(open_enabled(&ui));
+    assert_eq!(row(3).unwrap().accessible_item_selected(), Some(true));
+}
