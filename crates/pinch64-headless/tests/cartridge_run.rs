@@ -3190,15 +3190,18 @@ fn a_movie_records_a_run_and_verifies_its_replay() {
         .map(|field| field["replay_trace"].as_str().unwrap())
         .collect();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "pinch64-movie 1");
+    assert_eq!(lines[0], "pinch64-movie 2");
     assert!(
         lines[1].starts_with("core ") && lines[1].len() == 69,
         "{text}"
     );
     assert_eq!(
-        lines[2..13],
+        lines[2..14],
         [
             "render off",
+            // The test header declares no save, a North American game and
+            // no clock.
+            "cartridge save none television ntsc clock no",
             &format!("program {}", sha256_hex(&rom_bytes)),
             "start boot",
             "0 0x1000 0 0",
@@ -3211,7 +3214,7 @@ fn a_movie_records_a_run_and_verifies_its_replay() {
             "trace",
         ]
     );
-    assert_eq!(lines[13..], rows);
+    assert_eq!(lines[14..], rows);
 
     // The movie alone drives the same run, also across a restore, and every
     // request matches. The report names the movie and the core builds.
@@ -3275,7 +3278,8 @@ fn a_movie_records_a_run_and_verifies_its_replay() {
     let no_rows = edited("rows.movie", &format!("{}\n", rows[3]), "");
     let rendered = edited("render.movie", "render off", "render 1");
     let other_rom = edited("rom.movie", &sha256_hex(&rom_bytes), &"1".repeat(64));
-    let header = edited("header.movie", "pinch64-movie 1", "pinch64-movie 9");
+    let header = edited("header.movie", "pinch64-movie 2", "pinch64-movie 9");
+    let version_1 = edited("version-1.movie", "pinch64-movie 2", "pinch64-movie 1");
     let movie_arg = |movie: &Path| vec!["--movie".to_owned(), movie.to_str().unwrap().to_owned()];
     let original = PathBuf::from(&movie);
     for args in [
@@ -3284,6 +3288,7 @@ fn a_movie_records_a_run_and_verifies_its_replay() {
         movie_arg(&rendered),
         movie_arg(&other_rom),
         movie_arg(&header),
+        movie_arg(&version_1),
         [movie_arg(&original), vec!["--expansion-pak".to_owned()]].concat(),
         [movie_arg(&original), vec!["--rumble-pak".to_owned()]].concat(),
         [
@@ -3315,6 +3320,70 @@ fn a_movie_records_a_run_and_verifies_its_replay() {
     ]);
     assert_eq!(conflict.status.code(), Some(2));
     assert!(!scratch.0.join("restored.movie").exists());
+}
+
+#[test]
+fn a_movie_refuses_a_build_that_resolves_the_cartridge_differently() {
+    let scratch = Scratch::new("movie-cartridge");
+    // Libdragon's header extension declares a 4 Kbit EEPROM.
+    let mut rom = image(&[video(), IDLE.to_vec()].concat(), &[]);
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x10");
+    let rom = scratch.file("eeprom.z64", &rom);
+    let save = scratch.file("eeprom.sav", &(0..512).map(|i| i as u8).collect::<Vec<_>>());
+    let save = save.to_str().unwrap();
+    let movie = scratch.0.join("eeprom.movie");
+    let movie = movie.to_str().unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &["--fields", "2", "--save", save, "--movie-out", movie],
+    );
+    assert!(output.status.success(), "{json}");
+    let text = std::fs::read_to_string(movie).unwrap();
+    let recorded = "cartridge save eeprom-512 television ntsc clock no";
+    assert_eq!(text.lines().nth(3), Some(recorded), "{text}");
+    let out = scratch.0.join("out.sav");
+    let out = out.to_str().unwrap();
+    let (output, json) = run_json(&rom, &["--movie", movie, "--save", save, "--save-out", out]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "complete");
+    std::fs::remove_file(out).unwrap();
+
+    // A build whose tables gave this image another save board, television
+    // or clock would run another machine: refused before the first
+    // request, and nothing is written.
+    for (index, resolved) in [
+        "cartridge save eeprom-2048 television ntsc clock no",
+        "cartridge save none television ntsc clock no",
+        "cartridge save sram-32768 television ntsc clock no",
+        "cartridge save eeprom-512 television pal clock no",
+        "cartridge save eeprom-512 television ntsc clock yes",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let edited = scratch.file(
+            &format!("edited-{index}.movie"),
+            text.replacen(recorded, resolved, 1).as_bytes(),
+        );
+        let output = assert_startup_error(
+            &rom,
+            &[
+                "--movie",
+                edited.to_str().unwrap(),
+                "--save",
+                save,
+                "--save-out",
+                out,
+            ],
+            "input",
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("recorded where the core resolved this image as `{resolved}`, but this build resolves `{recorded}`")),
+            "{stderr}"
+        );
+        assert!(!Path::new(out).exists());
+    }
 }
 
 #[test]
