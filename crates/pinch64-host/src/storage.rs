@@ -334,6 +334,8 @@ impl SaveHistory {
             Err(e) => return Err(e.into()),
         };
         let previous = previous.filter(|old| *old != bytes);
+        #[cfg(windows)]
+        let existing = previous.filter(|_| permissions.as_ref().is_some_and(|p| !p.readonly()));
         let mut retained = None;
         let result = publish_state_file(path, bytes, permissions, |stage| {
             // Stage first. A full disk or failed flush must leave both the active
@@ -341,7 +343,12 @@ impl SaveHistory {
             if let Some(old) = previous {
                 retained = Some(retain_previous(path, old)?);
             }
-            fs::rename(stage, path)
+            let result = fs::rename(stage, path);
+            #[cfg(windows)]
+            let result = result.or_else(|error| {
+                retry_progress_rename(error, path, stage, bytes, existing.zip(retained.as_deref()))
+            });
+            result
         });
         if let Some(copy) = retained {
             self.finish_replacement(copy, bytes.len(), &result);
@@ -370,6 +377,37 @@ impl SaveHistory {
         };
         self.last = Some(copy);
     }
+}
+
+// An active save can briefly deny replacement on Windows. Keep the same
+// publication lock and the same staged file. Recheck all three generations
+// before one more rename. Persistent denial still fails before replacement.
+#[cfg(windows)]
+fn retry_progress_rename(
+    error: io::Error,
+    path: &Path,
+    stage: &Path,
+    bytes: &[u8],
+    previous: Option<(&[u8], &Path)>,
+) -> io::Result<()> {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    let Some((old, backup)) = previous else {
+        return Err(error);
+    };
+    let unchanged = |file: &Path, expected: &[u8]| {
+        fs::symlink_metadata(file).is_ok_and(|m| {
+            m.is_file() && !m.permissions().readonly() && m.len() == expected.len() as u64
+        }) && read_generation(file, expected.len()).is_ok_and(|data| data == expected)
+    };
+    if error.raw_os_error() != Some(ERROR_ACCESS_DENIED)
+        || !fs::symlink_metadata(parent(backup)).is_ok_and(|m| m.is_dir())
+        || !unchanged(backup, old)
+        || !unchanged(stage, bytes)
+        || !unchanged(path, old)
+    {
+        return Err(error);
+    }
+    fs::rename(stage, path)
 }
 
 /// Filename for the raw previous generation of a profile save.
@@ -583,6 +621,59 @@ fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_denied_save_may_retry_only_with_the_same_three_versions() {
+        let dir = std::env::temp_dir().join(format!("pinch64-retry-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("save");
+        let stage = dir.join("stage");
+        let history = dir.join("save.previous");
+        fs::create_dir(&history).unwrap();
+        let copy = history.join(previous_save_name(b"old"));
+        let publication = lock_save_target(&path).unwrap();
+        fs::write(&path, b"old").unwrap();
+        fs::write(&stage, b"new").unwrap();
+        fs::write(&copy, b"old").unwrap();
+
+        // Enter just after the first rename failed. No dependence on the
+        // timing of another process opening or releasing the save.
+        let retry = |code, existing: bool| {
+            retry_progress_rename(
+                io::Error::from_raw_os_error(code),
+                &path,
+                &stage,
+                b"new",
+                existing.then_some((b"old".as_slice(), copy.as_path())),
+            )
+        };
+        assert_eq!(retry(2, true).unwrap_err().raw_os_error(), Some(2));
+        assert_eq!(retry(5, false).unwrap_err().raw_os_error(), Some(5));
+        for (file, original) in [(&path, b"old"), (&copy, b"old"), (&stage, b"new")] {
+            fs::write(file, b"alt").unwrap();
+            assert_eq!(retry(5, true).unwrap_err().raw_os_error(), Some(5));
+            assert_eq!(fs::read(file).unwrap(), b"alt");
+            fs::remove_file(file).unwrap();
+            assert_eq!(retry(5, true).unwrap_err().raw_os_error(), Some(5));
+            assert!(!file.exists());
+            fs::write(file, original).unwrap();
+        }
+        let writable = fs::metadata(&path).unwrap().permissions();
+        let mut protected = writable.clone();
+        protected.set_readonly(true);
+        fs::set_permissions(&path, protected).unwrap();
+        assert_eq!(retry(5, true).unwrap_err().raw_os_error(), Some(5));
+        fs::set_permissions(&path, writable).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(fs::read(&stage).unwrap(), b"new");
+        retry(5, true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read(&copy).unwrap(), b"old");
+        assert!(!stage.exists());
+        drop(publication);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[cfg(windows)]
     #[test]
