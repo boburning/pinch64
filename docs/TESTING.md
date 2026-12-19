@@ -1800,6 +1800,20 @@ semantics distinct; this pilot does not require a general fuzzer or every opcode
 - Report the generator's reach, execution cost and maintenance burden, then retain,
   narrow, defer or reject it. A pilot disposition creates no new beta gate.
 
+The second family is the CPU block engine. `generated_hot_blocks_match_stepped_execution_at_short_requests_and_event_cuts`
+draws 24 fixed-seed loop bodies from the decoder's accepted families: ALU and
+checked arithmetic, word products and HI/LO reads, cached and uncached loads and
+stores of every width including LWL/LWR, forward and likely branches. It also
+inserts a Count or Status read or a refused word. A small handler resumes after
+overflow, also from a branch slot. After warmup past the block threshold it
+compares stepped integer IR over 40 short requests and event cuts. It checks
+every run report, PC, time, GPRs and exception registers, and the state digest
+at every eighth cut and at the end. At least three quarters of the cases must
+compile a block and retire generated work after warmup. COP1, TLB-mapped and
+self-modifying code are out of scope. For a longer replay, run the ignored
+`generated_hot_blocks_match_stepped_execution_on_many_cases` with
+`PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.
+
 ### Opt-in Cranelift CPU diagnostic
 
 Use [headless setup](DEVELOPMENT.md#bootstrap-and-build-inputs), Python 3, and a
