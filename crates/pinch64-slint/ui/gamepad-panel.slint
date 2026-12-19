@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ScrollView } from "std-widgets.slint";
+import { ReleaseScope } from "button.slint";
 import { Theme } from "theme.slint";
 
 export enum GamepadPage { home, assignments, controls, source, reset, travel }
@@ -78,6 +79,7 @@ component GamepadButton inherits Rectangle {
     in property <bool> primary;
     in property <length> viewport;
     callback activate();
+    callback cancel-press();
     callback reveal(length, length);
 
     accessible-role: button;
@@ -143,6 +145,7 @@ component GamepadButton inherits Rectangle {
         property <string> pressed-key;
         pointer-event(event) => {
             if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                root.cancel-press();
                 self.pressed-key = root.key;
             }
         }
@@ -151,6 +154,7 @@ component GamepadButton inherits Rectangle {
     target := FocusScope {
         width: 0px;
         focus-on-click: false;
+        focus-lost => { root.cancel-press(); }
     }
 }
 
@@ -332,7 +336,10 @@ export component GamepadPanel inherits Rectangle {
     forward-focus: back;
     changed page => { if (root.current == -1) { root.scroll-to(0px); } }
 
-    keys := FocusScope {
+    keys := ReleaseScope {
+        active: root.gamepads.showing && root.gamepads.key != "";
+        revision: "\{root.gamepads.key}/\{root.current}";
+        activate => { root.activate(root.current); }
         focus-on-click: false;
         focus-on-tab-navigation: false;
         key-pressed(event) => {
@@ -340,10 +347,6 @@ export component GamepadPanel inherits Rectangle {
             if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) { return reject; }
             if (event.text == Key.Escape) {
                 if (!event.repeat) { root.activate(-1); }
-                return accept;
-            }
-            if (event.text == Key.Return || event.text == Key.Space) {
-                if (!event.repeat && !event.modifiers.shift) { root.activate(root.current); }
                 return accept;
             }
             if (event.text == Key.PageUp || event.text == Key.PageDown) {
@@ -431,7 +434,8 @@ export component GamepadPanel inherits Rectangle {
                         current: root.gamepads.showing && root.current == row;
                         viewport: scroll.visible-height;
                         reveal(top, size) => { root.reveal(top, size); }
-                        activate => { root.activate(row); }
+                        cancel-press => { keys.cancel(); }
+                        activate => { keys.cancel(); root.activate(row); }
                     }
                 }
             }
@@ -447,7 +451,8 @@ export component GamepadPanel inherits Rectangle {
                 current: root.gamepads.showing && root.current == -1;
                 label: root.overview || root.page == GamepadPage.home ? @tr("Close")
                     : root.page == GamepadPage.reset || root.page == GamepadPage.travel ? @tr("Cancel") : @tr("Back");
-                activate => { root.activate(-1); }
+                cancel-press => { keys.cancel(); }
+                activate => { keys.cancel(); root.activate(-1); }
             }
         }
     }

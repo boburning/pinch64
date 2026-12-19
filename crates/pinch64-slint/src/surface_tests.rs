@@ -222,7 +222,31 @@ fn gamepad_controls(ui: &AppWindow) {
     );
     let stale = ui.get_gamepads().commands.row_data(0).unwrap();
     tap(Key::Tab);
-    tap(Key::Return);
+    let active = |state| window_activation(ui, state);
+    let down = || {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        })
+    };
+    let up = || {
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        })
+    };
+    active(true);
+    // A release after losing focus must not act, whether or not the
+    // platform forwards it. The first fresh tap should still work.
+    down();
+    active(false);
+    active(true);
+    up();
+    assert!(!ui.get_gamepads().pause_on_disconnect);
+    down();
+    active(false);
+    active(true);
+    down();
+    inside(ui, "Pause on disconnect · Off");
+    up();
     inside(ui, "Pause on disconnect · On");
     ui.invoke_gamepad_command(stale);
     assert!(ui.get_gamepads().pause_on_disconnect);
@@ -951,6 +975,20 @@ fn copy_controls(ui: &AppWindow) {
     assert!(error.absolute_position().y >= 0.);
     assert!(error.absolute_position().y + error.size().height <= scroll.absolute_position().y + 1.);
     within_scroll(ui, "SessionPanel", "Export for RetroArch…");
+    // Replacing the target in place must not export a different snapshot.
+    use slint::platform::{Key, WindowEvent};
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    assert!(calls.borrow().is_empty());
+    ui.set_progress(ProgressView {
+        copy_key: "new snapshot".into(),
+        ..ui.get_progress()
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Return.into(),
+    });
+    assert!(calls.borrow().is_empty());
     ui.set_screen(original);
     ui.set_progress(ProgressView {
         copy_end: false,
@@ -1365,6 +1403,101 @@ fn recovery_actions() {
     ui.hide().unwrap();
 }
 
+// Mirror the native hook that runs before Slint dispatches the event.
+// Deliberately give change handlers no turn between losing and regaining focus.
+fn window_activation(ui: &AppWindow, active: bool) {
+    if !active {
+        ui.invoke_cancel_activation();
+    }
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(active));
+}
+
+fn home_button_releases() {
+    use slint::platform::{Key, WindowEvent};
+
+    let ui = AppWindow::new().unwrap();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let request = seen.clone();
+    ui.on_request(move |intent| request.borrow_mut().push(intent));
+    let home = Screen {
+        home: true,
+        ..Default::default()
+    };
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    ui.set_screen(home.clone());
+    ui.show().unwrap();
+    inside(&ui, "Open game");
+    settle();
+    let press = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() })
+    };
+    let release = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() })
+    };
+    let active = |state| window_activation(&ui, state);
+    active(true);
+    for key in [Key::Return, Key::Space] {
+        press(key);
+        active(false);
+        active(true);
+        release(key);
+        assert!(
+            seen.take().is_empty(),
+            "stale activation across window focus loss"
+        );
+        press(key);
+        active(false);
+        active(true);
+        press(key);
+        assert!(seen.take().is_empty(), "opened native picker on key down");
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressRepeated { text: key.into() });
+        assert!(seen.take().is_empty());
+        release(key);
+        assert_eq!(seen.take(), [Intent::OpenGame]);
+        release(key);
+        press(key);
+        press(Key::Tab);
+        release(Key::Tab);
+        press(Key::Backtab);
+        release(Key::Backtab);
+        release(key);
+        assert!(seen.take().is_empty(), "moved away and back");
+        press(key);
+        ui.set_screen(Screen {
+            modal: true,
+            ..home.clone()
+        });
+        settle();
+        ui.set_screen(home.clone());
+        settle();
+        release(key);
+        assert!(seen.take().is_empty(), "reopened after a modal dialog");
+        press(Key::Control);
+        press(key);
+        release(Key::Control);
+        release(key);
+        assert!(seen.take().is_empty());
+    }
+    // The keypad and main Enter keys can produce identical Slint events.
+    press(Key::Return);
+    press(Key::Return);
+    release(Key::Return);
+    release(Key::Return);
+    assert!(seen.take().is_empty());
+    press(Key::Tab);
+    release(Key::Tab);
+    press(Key::Space);
+    assert!(seen.take().is_empty());
+    release(Key::Space);
+    assert_eq!(seen.take(), [Intent::Setup]);
+    ui.hide().unwrap();
+}
+
 fn opening_transfers_focus_to_the_game() {
     use slint::platform::{Key, WindowEvent};
 
@@ -1436,12 +1569,13 @@ fn opening_transfers_focus_to_the_game() {
     }
 }
 
-// Slint allows one platform initialization per process. Keep the successive
+// Slint allows one testing platform per thread. Keep the successive
 // surfaces in one test, and reacquire every control after a transition.
 #[test]
 fn desktop_controls_on_the_semantic_backend() {
     i_slint_backend_testing::init_no_event_loop();
     theme_roles();
+    home_button_releases();
     opening_transfers_focus_to_the_game();
     recovery_actions();
     card_confirmation();
@@ -1819,6 +1953,57 @@ fn desktop_controls_on_the_semantic_backend() {
         ..Screen::default()
     });
     inside(&ui, "Open selected game");
+    let selected = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let choices = selected.clone();
+    ui.on_choose(move |key, row| choices.borrow_mut().push((key, row)));
+    ui.set_archive_key("original".into());
+    let press_enter = || {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        })
+    };
+    let release_enter = || {
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        })
+    };
+    tap(Key::Home);
+    let active = |state| window_activation(&ui, state);
+    active(true);
+    press_enter();
+    active(false);
+    active(true);
+    release_enter();
+    assert!(
+        selected.borrow().is_empty(),
+        "selected a ZIP entry across focus loss"
+    );
+    press_enter();
+    active(false);
+    active(true);
+    press_enter();
+    release_enter();
+    assert_eq!(
+        selected.take(),
+        [(slint::SharedString::from("original"), 0)]
+    );
+    press_enter();
+    assert!(selected.borrow().is_empty());
+    tap(Key::DownArrow);
+    release_enter();
+    assert!(selected.borrow().is_empty());
+    press_enter();
+    ui.set_archive_key("new".into());
+    release_enter();
+    assert!(selected.borrow().is_empty());
+    // Space belongs to the list. Only Return chooses a member.
+    tap(Key::Space);
+    assert!(selected.borrow().is_empty());
+    tap(Key::End);
+    press_enter();
+    assert!(selected.borrow().is_empty());
+    release_enter();
+    assert_eq!(selected.take(), [(slint::SharedString::from("new"), 199)]);
     inside(&ui, "Cancel");
     ui.set_recovery(crate::RecoveryView {
         importing: true,

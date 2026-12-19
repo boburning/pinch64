@@ -101,6 +101,7 @@ export component KeyboardPanel inherits Rectangle {
                         }
                     }
                     changed has-focus => { if (self.has-focus) { root.reveal(self.y, self.height); } }
+                    revision: root.keyboard.key;
                     clicked => { root.action(KeyboardAction.choose, index, root.keyboard.key); }
                 }
             }
@@ -114,6 +115,7 @@ export component KeyboardPanel inherits Rectangle {
                 private property <bool> restoring: root.saving && root.keyboard.capture == 0;
                 changed restoring => { if (!self.restoring && root.keyboard.showing) { self.focus(); } }
                 min-height: 36px;
+                revision: root.keyboard.key;
                 clicked => { root.action(KeyboardAction.reset, 0, root.keyboard.key); }
             }
             Button {
@@ -124,6 +126,7 @@ export component KeyboardPanel inherits Rectangle {
                 primary: true;
                 init => { self.focus(); }
                 changed text => { if (root.capturing) { self.focus(); } }
+                revision: root.keyboard.key;
                 clicked => { root.action(KeyboardAction.back, 0, root.keyboard.key); }
             }
         }
