@@ -583,6 +583,32 @@ fn main_index(
     })
 }
 
+// The exit position before word `index`: each alternate adds one exit,
+// before its first word.
+fn position(alternates: &[Span], index: usize) -> usize {
+    index + alternates.iter().filter(|span| span.start <= index).count()
+}
+
+// The first planned word at `at`: on the main path, or in an alternate,
+// the current one ending at `len`.
+fn planned(
+    pc: VirtualAddress,
+    joins: &[TakenPath],
+    main: usize,
+    alternates: &[Span],
+    len: usize,
+    at: VirtualAddress,
+) -> Option<usize> {
+    main_index(pc, joins, main, at).or_else(|| {
+        alternates.iter().enumerate().find_map(|(n, span)| {
+            let end = alternates.get(n + 1).map_or(len, |next| next.start);
+            let bytes = at.0.checked_sub(span.origin.0)?;
+            let index = span.start + usize::try_from(bytes / 4).ok()?;
+            (bytes.is_multiple_of(4) && index < end).then_some(index)
+        })
+    })
+}
+
 fn discover(
     machine: &Machine,
     compilation: &mut Compilation,
@@ -632,6 +658,12 @@ fn discover_with(
     // Words before the current span that its path did not retire.
     let mut skip = 0;
     let mut limit = MAX_WORDS;
+    // Plans without rejoins keep the earlier capacity and shape.
+    let (max_steps, max_alternates) = if rejoins {
+        (MAX_STEPS, MAX_ALTERNATES)
+    } else {
+        (64, 4)
+    };
     'spans: loop {
         while words.len() < limit {
             let i = words.len();
@@ -643,11 +675,18 @@ fn discover_with(
                 (None, Some(path)) => VirtualAddress(path.target.0 + (i - path.prefix) as u64 * 4),
                 (None, None) => VirtualAddress(pc.0 + i as u64 * 4),
             };
-            // An alternate that arrives at a main-path word continues there.
+            // An alternate that arrives at a word already planned
+            // continues there.
+            // A guard needs its successor in its own span.
+            let after_guard = alternates.last().is_some_and(|current| {
+                steps.len() >= current.start + 2
+                    && matches!(steps[steps.len() - 2], Step::Guard { .. })
+            });
             if span > 0
                 && rejoins
-                && let Some(target) = main_index(pc, &joins, main, at)
-                && let Some(rejoin) = rejoin_at(&exits, target, previous)
+                && !after_guard
+                && let Some(target) = planned(pc, &joins, main, &alternates, words.len(), at)
+                && let Some(rejoin) = rejoin_at(&exits, &alternates, target, previous)
             {
                 alternates.last_mut().expect("current span").rejoin = Some(rejoin);
                 break;
@@ -841,6 +880,53 @@ fn discover_with(
                         ]);
                         break;
                     }
+                    if rejoins
+                        && span > 0
+                        && let Target::Direct(dest) = target
+                        && same_segment(pc, dest)
+                    {
+                        // An alternate jumps back to a planned word.
+                        if known_taken == Some(true)
+                            && let Some(at) =
+                                planned(pc, &joins, main, &alternates, words.len(), dest)
+                            && let Some(rejoin) = rejoin_at(&exits, &alternates, at, producer)
+                        {
+                            // The jump has no predicate to sample.
+                            let n = exits.len();
+                            for exit in &mut exits[n - 2..] {
+                                if let Some(branch) = &mut exit.branch {
+                                    branch.take_when = None;
+                                }
+                            }
+                            steps.extend([
+                                Step::Write {
+                                    output: 0,
+                                    expression: lower_expression(Expression::Value(
+                                        Operand::Constant(0),
+                                    )),
+                                },
+                                step,
+                            ]);
+                            alternates.last_mut().expect("current span").rejoin = Some(rejoin);
+                            break;
+                        }
+                        // Continue on the fallthrough. The taken side can
+                        // become another alternate.
+                        if known_taken.is_none() && alternates.len() + sides.len() < max_alternates
+                        {
+                            sides.push((steps.len(), dest));
+                            steps.extend([
+                                Step::Guard {
+                                    condition,
+                                    exit_when: take_when_true,
+                                    allow_prefix: false,
+                                },
+                                step,
+                            ]);
+                            previous = producer;
+                            continue;
+                        }
+                    }
                     // A backward branch into this path loops inside the
                     // block: continue past it, and let its taken side
                     // return to the earlier word.
@@ -851,7 +937,7 @@ fn discover_with(
                         && dest != pc
                         && same_segment(pc, dest)
                         && let Some(target) = main_index(pc, &joins, words.len() - 2, dest)
-                        && rejoin_at(&exits, target, producer).is_some()
+                        && rejoin_at(&exits, &alternates, target, producer).is_some()
                     {
                         sides.push((steps.len(), dest));
                         steps.extend([
@@ -934,7 +1020,7 @@ fn discover_with(
             }
             // An alternate's first word follows its guard's slot.
             let follows = match alternates.last() {
-                Some(alternate) if alternate.start == i => alternate.guard + 2,
+                Some(alternate) if alternate.start == i => position(&alternates, alternate.guard) + 2,
                 _ => i + span,
             };
             let Some((step, producer)) =
@@ -1014,8 +1100,19 @@ fn discover_with(
             sides.retain(|&(guard, _)| {
                 guard + 2 < main && matches!(steps[guard], Step::Guard { .. })
             });
-            sides.truncate(MAX_ALTERNATES);
+            sides.truncate(max_alternates);
             sides.reverse();
+        } else if let Some(span) = alternates.last()
+            && let [.., step, _] = &mut steps[span.start..]
+            && let Step::Guard { condition, .. } = *step
+        {
+            // A guard at the end of an alternate has no successor there.
+            *step = Step::Branch {
+                condition,
+                repeat_when: None,
+            };
+            let guard = steps.len() - 2;
+            sides.retain(|&(g, _)| g != guard);
         } else if let Some(span) = alternates.last()
             && words.len() == span.start
             && span.rejoin.is_none()
@@ -1028,10 +1125,10 @@ fn discover_with(
         let Some((guard, other)) = sides.pop() else {
             break 'spans;
         };
-        if words.len() + 2 > MAX_STEPS {
+        if words.len() + 2 > max_steps {
             break 'spans;
         }
-        let after_slot = exits[guard + 2];
+        let after_slot = exits[position(&alternates, guard) + 2];
         alternates.push(Span {
             guard,
             start: words.len(),
@@ -1039,10 +1136,10 @@ fn discover_with(
             rejoin: None,
         });
         exits.push(after_slot);
-        skip = words.len() - (guard + 2);
+        skip = words.len() - usize::from(after_slot.retired);
         clocks = after_slot.clocks;
         previous = after_slot.producer;
-        limit = MAX_STEPS.min(words.len() + MAX_ALTERNATE_WORDS);
+        limit = max_steps.min(words.len() + MAX_ALTERNATE_WORDS);
     }
     let rejoined = alternates.iter().any(|span| span.rejoin.is_some());
     if rejoined && (cop1.required() || count_register.is_some()) {
@@ -1098,9 +1195,14 @@ fn discover_with(
 // last of `exits` and whose last word leaves `producer`. The target's
 // exit describes the main route there: its next word, producer and no
 // pending branch must also hold on this route. Only counts differ.
-fn rejoin_at(exits: &[Exit], target: usize, producer: Option<Producer>) -> Option<Rejoin> {
+fn rejoin_at(
+    exits: &[Exit],
+    alternates: &[Span],
+    target: usize,
+    producer: Option<Producer>,
+) -> Option<Rejoin> {
     let route = exits.last()?;
-    let main = exits.get(target)?;
+    let main = exits.get(position(alternates, target))?;
     (main.branch.is_none() && main.producer == producer).then(|| Rejoin {
         target,
         retired: i32::from(route.retired) - i32::from(main.retired),
@@ -1462,7 +1564,9 @@ impl Block {
             .iter()
             .enumerate()
             .find(|&(n, span)| span.start + n + 1 == position)
-            .map_or(position, |(_, span)| span.guard + 2)
+            .map_or(position, |(_, span)| {
+                self::position(&self.alternates, span.guard) + 2
+            })
     }
 
     // The word that always issues after the one at `position`: none after

@@ -151,8 +151,8 @@ pub enum BlockLimit {
 }
 
 /// The main span and its alternates together.
-pub const MAX_STEPS: usize = 64;
-pub const MAX_ALTERNATES: usize = 4;
+pub const MAX_STEPS: usize = 128;
+pub const MAX_ALTERNATES: usize = 16;
 
 /// The other side of a main-span guard, compiled in the same function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,27 +279,38 @@ impl CompiledBlock {
             return Err("too many alternate spans".into());
         }
         for (i, alternate) in alternates.iter().enumerate() {
+            span_ends[i] = alternate.start;
+        }
+        let span_end = |index: usize| {
+            *span_ends
+                .iter()
+                .find(|&&end| index < end)
+                .expect("index within the steps")
+        };
+        for (i, alternate) in alternates.iter().enumerate() {
             let end = alternates.get(i + 1).map_or(steps.len(), |a| a.start);
+            // The guard is in an earlier span, with its slot and a
+            // successor there.
             if (alternate.start >= end && alternate.rejoin.is_none())
                 || alternate.start > end
-                || alternate.guard + 2 >= main
+                || alternate.guard >= alternate.start
+                || alternate.guard + 2 >= span_end(alternate.guard)
                 || !matches!(steps[alternate.guard], Step::Guard { .. })
                 || alternates[..i].iter().any(|a| a.guard == alternate.guard)
             {
-                return Err("an alternate needs a main-span guard and its own words".into());
+                return Err("an alternate needs an earlier guard and its own words".into());
             }
-            span_ends[i] = alternate.start;
             if let Some(rejoin) = alternate.rejoin {
                 let target = rejoin.target;
-                // Arrive before an ordinary step of the main span: not a
-                // slot, and not the step whose exit tests a guard.
+                // Arrive before an ordinary step of any span: not a slot,
+                // and not the step whose exit tests a guard.
                 let before = |n: usize| target.checked_sub(n).map(|k| steps[k]);
                 let follows_transfer =
                     matches!(before(1), Some(Step::Guard { .. } | Step::Link { .. }))
                         || matches!(before(2), Some(Step::Guard { .. }));
                 // The alternate's last step continues: no terminal transfer.
                 let last = (alternate.start < end).then(|| steps[end - 1]);
-                if target >= main
+                if target >= steps.len()
                     || follows_transfer
                     || matches!(
                         last,
@@ -311,17 +322,11 @@ impl CompiledBlock {
                         )
                     )
                 {
-                    return Err("a rejoin needs an ordinary main-span step".into());
+                    return Err("a rejoin needs an ordinary step".into());
                 }
             }
         }
         let rejoins = alternates.iter().any(|a| a.rejoin.is_some());
-        let span_end = |index: usize| {
-            *span_ends
-                .iter()
-                .find(|&&end| index < end)
-                .expect("index within the steps")
-        };
         let mut repeat = None;
         let mut guard_boundaries = 0;
         let mut uses_hi_lo = false;
@@ -481,7 +486,7 @@ impl CompiledBlock {
             let high = builder.ins().ireduce(types::I32, high);
             (retired, clocks, low, high)
         });
-        let targets: Vec<_> = (0..main)
+        let targets: Vec<_> = (0..steps.len())
             .map(|index| {
                 alternates
                     .iter()
@@ -522,7 +527,7 @@ impl CompiledBlock {
             );
             builder.ins().band(some, below)
         });
-        let mut guard_flags = [None; 32];
+        let mut guard_flags = vec![None; steps.len()];
         // Positions in alternate `i` are offset by `i + 1`.
         let mut span = 0;
 
@@ -565,9 +570,7 @@ impl CompiledBlock {
                 flag = guard_flags[alternate.guard];
                 opened += 1;
             }
-            if span == 0
-                && let Some(Some(target)) = targets.get(index)
-            {
+            if let Some(Some(target)) = targets.get(index) {
                 // Each route arrives with its own adjustments. No branch
                 // decision before this step is still pending.
                 builder.ins().jump(*target, &[]);
@@ -582,9 +585,7 @@ impl CompiledBlock {
             if index >= 2
                 && let Step::Guard { exit_when, .. } = steps[index - 2]
             {
-                if span == 0 {
-                    alternate = alternates.iter().position(|a| a.guard == index - 2);
-                }
+                alternate = alternates.iter().position(|a| a.guard == index - 2);
                 let test = if exit_when {
                     IntCC::NotEqual
                 } else {
@@ -670,7 +671,7 @@ impl CompiledBlock {
                         _ => None,
                     };
                     flag = Some(sample(&mut builder, value, likely));
-                    if span == 0 && matches!(step, Step::Guard { .. }) {
+                    if matches!(step, Step::Guard { .. }) {
                         guard_flags[index] = flag;
                     }
                     continue;
@@ -1148,8 +1149,8 @@ mod tests {
                 [if side == 0 { 10 } else { 99 }, 20, 30, 1]
             );
         }
-        // A rejoin may not arrive at a slot, after one, or at a later span.
-        for target in [1, 2, 5] {
+        // A rejoin may not arrive at a slot, after one, or beyond the steps.
+        for target in [1, 2, 6] {
             let merge = Alternate {
                 rejoin: Some(Rejoin {
                     target,
