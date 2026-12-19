@@ -120,9 +120,17 @@ impl RdramMap {
     pub(crate) fn is_identity(self, ram_bytes: usize) -> bool {
         match self {
             Self::Linear(bytes) => bytes == ram_bytes,
-            Self::Chips { current, .. } => {
-                self.range(PhysicalAddress(0), ram_bytes) == Some(0..ram_bytes)
-                    && current[..ram_bytes.div_ceil(CHIP_BYTES)]
+            // The same answer as `range(0, ram_bytes) == Some(0..ram_bytes)`
+            // with stable current, without the general span search: each
+            // chip the RAM covers is selected in its own slot. Even empty
+            // RAM needs chip 0 in slot 0.
+            Self::Chips {
+                selected, current, ..
+            } => {
+                let chips = ram_bytes.div_ceil(CHIP_BYTES);
+                chips <= MAX_CHIPS
+                    && (0..chips.max(1)).all(|chip| selected[chip] == Some(chip as u32))
+                    && current[..chips]
                         .iter()
                         .all(|&level| level >= CURRENT_STABLE)
             }
@@ -1003,6 +1011,47 @@ mod tests {
                 chip >= BASE_CHIPS,
                 "chip {chip}"
             );
+        }
+    }
+
+    #[test]
+    fn identity_agrees_with_an_identity_range_at_stable_current() {
+        // Every slot selects no region or one of regions 0-4.
+        let options = [None, Some(0), Some(1), Some(2), Some(3), Some(4)];
+        let sizes = [
+            0,
+            1,
+            CHIP_BYTES,
+            CHIP_BYTES + 1,
+            BASE_CHIPS * CHIP_BYTES,
+            3 * CHIP_BYTES,
+            MAX_CHIPS * CHIP_BYTES,
+            MAX_CHIPS * CHIP_BYTES + 1,
+        ];
+        for code in 0..options.len().pow(MAX_CHIPS as u32) {
+            let mut selected = [None; MAX_CHIPS];
+            let mut rest = code;
+            for slot in &mut selected {
+                *slot = options[rest % options.len()];
+                rest /= options.len();
+            }
+            for low in 0..1 << MAX_CHIPS {
+                let current =
+                    std::array::from_fn(|chip| CURRENT_STABLE - u8::from(low & (1 << chip) != 0));
+                let layout = chips(selected, current);
+                for bytes in sizes {
+                    let chips = bytes.div_ceil(CHIP_BYTES);
+                    let expected = layout.range(PhysicalAddress(0), bytes) == Some(0..bytes)
+                        && current
+                            .get(..chips)
+                            .is_some_and(|levels| levels.iter().all(|&l| l >= CURRENT_STABLE));
+                    assert_eq!(
+                        layout.is_identity(bytes),
+                        expected,
+                        "{selected:?} {current:?} {bytes}"
+                    );
+                }
+            }
         }
     }
 }
