@@ -1310,6 +1310,129 @@
           ]
         }
       ]
+    },
+    {
+      "id": "mario-tennis",
+      "title": "Mario Tennis",
+      "kind": "retail",
+      "summary": "An existing save listed 18 characters on Player Select. No match was played.",
+      "answer": "Too early to count on. An existing save loads its unlocked characters on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
+      "sources": [
+        "mario-tennis-us-retropie-seed"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, with scripted input.",
+        "sources": [
+          "mario-tennis-us-retropie-seed"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Reading an existing save worked. Saving in the app has not been tried.",
+        "sources": [
+          "mario-tennis-us-retropie-seed"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only the menus were shown.",
+        "sources": [
+          "mario-tennis-us-retropie-seed"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "note": "An automated run on Linux with the Expansion Pak reached Player Select with an existing save. Matches are untested.",
+          "sources": [
+            "mario-tennis-us-retropie-seed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "conkers-bad-fur-day",
+      "title": "Conker’s Bad Fur Day",
+      "kind": "retail",
+      "summary": "An existing save showed Game 1 on the file screen. The game was not played.",
+      "answer": "Too early to count on. An existing save shows on the file screen on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
+      "sources": [
+        "conker-us-retropie-seed"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, with scripted input.",
+        "sources": [
+          "conker-us-retropie-seed"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Reading an existing save worked. Saving in the app has not been tried.",
+        "sources": [
+          "conker-us-retropie-seed"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only the file screen was shown.",
+        "sources": [
+          "conker-us-retropie-seed"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "note": "An automated run on Linux with the Expansion Pak showed an existing Game 1 on the file screen. Play is untested.",
+          "sources": [
+            "conker-us-retropie-seed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "banjo-tooie",
+      "title": "Banjo-Tooie",
+      "kind": "retail",
+      "summary": "An existing save showed Game 1 and loaded an outdoor area. Banjo has not been moved.",
+      "answer": "Too early to count on. An existing save loads on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
+      "sources": [
+        "banjo-tooie-us-retropie-seed"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, with scripted input.",
+        "sources": [
+          "banjo-tooie-us-retropie-seed"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Reading an existing save worked. Saving in the app has not been tried.",
+        "sources": [
+          "banjo-tooie-us-retropie-seed"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only the file was loaded.",
+        "sources": [
+          "banjo-tooie-us-retropie-seed"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "note": "An automated run on Linux with the Expansion Pak loaded an existing Game 1. Movement is untested.",
+          "sources": [
+            "banjo-tooie-us-retropie-seed"
+          ]
+        }
+      ]
     }
   ],
   "revisions": [
@@ -4149,8 +4272,30 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "banjo-tooie-us-retropie-seed",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "platform": "Linux",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot from a copy of the pinned RetroPie EEPROM file (2,048 bytes), used unchanged. Expansion Pak installed. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Press Start through the title to the file select, then press A on Game 1.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "File select showed Game 1 with a time of 20:21:01 and 90 Jiggies. Pressing A loaded an outdoor area with Banjo and Kazooie on screen. The EEPROM bytes were unchanged.",
+          "limits": "This route reads the save and writes nothing. Moving Banjo, saving in the game, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7864185726"
+          ]
         }
-      ]
+      ],
+      "game": "banjo-tooie",
+      "edition": "USA, original release"
     },
     {
       "title": "Banjo-Kazooie",
@@ -5350,8 +5495,30 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "conker-us-retropie-seed",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "platform": "Linux",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot from a copy of the pinned RetroPie EEPROM file (2,048 bytes), used unchanged. Expansion Pak installed. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Press Start through the intro and title to the file screen, then open Game 1.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Game 1 showed 1000000 cash, a time of 8:49:03, and Play and Erase. The EEPROM bytes were unchanged.",
+          "limits": "This route reads the save and writes nothing. The chapter menu, play, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7864185726"
+          ]
         }
-      ]
+      ],
+      "game": "conkers-bad-fur-day",
+      "edition": "USA, original release"
     },
     {
       "title": "CONKER BFD",
@@ -8104,8 +8271,30 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "mario-tennis-us-retropie-seed",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "platform": "Linux",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot from a copy of the pinned RetroPie EEPROM file (2,048 bytes), used unchanged. Expansion Pak installed. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Press Start through the title to the main menu, then choose 1 Player to reach Player Select. A control run used the same input with a fresh save.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "With the seed, Player Select listed 18 characters, including Shy Guy and Donkey Kong Jr. With a fresh save, the same route listed 16 portraits, two of them locked star slots. The seed's EEPROM bytes were unchanged.",
+          "limits": "This route reads the save and writes nothing. Matches, tournaments, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7864185726"
+          ]
         }
-      ]
+      ],
+      "game": "mario-tennis",
+      "edition": "USA, original release"
     },
     {
       "title": "MASTERS'98",
