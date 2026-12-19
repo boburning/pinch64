@@ -20,14 +20,19 @@ tracks native invocation and the value of each workflow on real tasks.
 | [pinch64-divergence](../.agents/skills/pinch64-divergence/SKILL.md) | A reproducible wrong guest observation or execution/restore disagreement | Localize evidence before a generalized fix; covers unified execution boundaries without inventing future backends. |
 | [pinch64-conformance](../.agents/skills/pinch64-conformance/SKILL.md) | An uncertain hardware expectation or a hardware-derived regression | Independent derivation and the existing test owner; not every Rust test. |
 | [pinch64-performance](../.agents/skills/pinch64-performance/SKILL.md) | A measured slowdown or optimization adoption claim | Artifact identity, equivalent guest work and attributable costs; not a mandatory profiling pass. |
-| [pinch64-session](../.agents/skills/pinch64-session/SKILL.md) | Public diagnostic qualification or graphics/input/progress recovery across guest and host | Uses available case, SDL and Qt paths; no dependency on unfinished renderer checkpoints or future platforms. |
-| [pinch64-qml](../.agents/skills/pinch64-qml/SKILL.md) | Concrete Qt Quick state, focus, dialog or native-bridge behavior | A corrected Qt adaptation, not a visual redesign or generic code-review framework. |
+| [pinch64-session](../.agents/skills/pinch64-session/SKILL.md) | Public diagnostic qualification or graphics/input/progress recovery across guest and host | Uses the actual case/adapter path. New standalone UI evidence targets Slint; SDL diagnostics and necessary Qt baseline reproduction retain their scopes. No dependency on unfinished renderer checkpoints or future platforms. |
+| [pinch64-qml](../.agents/skills/pinch64-qml/SKILL.md) | Inspect or reproduce the existing Qt baseline for behavior preservation or retirement | Transitional reference for the [Slint migration](SLINT_MIGRATION.md); does not authorize new Qt product work. |
 
 Game compatibility, saved progress and graphics investigations use the relevant
 boundary above. Architecture/prior-art evaluation, dependency selection,
 work coordination/delivery, release qualification and documentation reconciliation
 stay with their existing guides. Add a separate skill only after a recurring
 task demonstrates a gap that these workflows and normal model judgment do not cover.
+
+Current frontend implementation follows [SLINT_MIGRATION.md](SLINT_MIGRATION.md)
+and #370. Previous QML evaluation results remain historical evidence; they do not
+select Qt for new work. The existing session/performance workflows can inspect
+current adapters, while new UI integration targets Slint.
 
 ## Discovery and invocation
 

@@ -65,8 +65,10 @@ device, driver and RDRAM mode for rendered runs. For a backend comparison,
 validate each expected backend separately and preserve all comparable guest
 observations. Keep the ordinary build comparator strict.
 
-Use the affected Qt or SDL path for interaction claims and the installed
-artifact for packaging. For [game compatibility](#compatibility-evidence-levels),
+Use the affected adapter for interaction claims and the installed artifact
+for packaging. New standalone interaction acceptance follows [Slint W4](SLINT_MIGRATION.md#5-work-packages-and-execution-order);
+Qt baseline reproduction and SDL diagnostic checks retain their actual scope.
+For [game compatibility](#compatibility-evidence-levels),
 use an authorized route with isolated saves. Offscreen output and captured
 PCM leave physical delivery and [player experience](#player-experience-measurement-and-release-budgets)
 open. Record missing checks with the owning issue.
@@ -758,6 +760,20 @@ independently names the same function:
 cargo run --locked --release -p pinch64-headless -- cartridge boot crash.z64 \
   --instruction-budget 4000000 --symbols crash.elf
 ```
+
+`cartridge boot --trace-budget N` records up to N retired instruction PCs
+(`trace` in JSON, `Trace RETIRED PC` lines in text), each with the number
+of instructions retired before it. `--trace-from-retired R` starts the
+trace after R instructions, so a rerun with R a few instructions below an
+untraced run's `retired` shows the instructions that led to its stop.
+Guest time is deterministic, so the rerun reaches the same stop. With
+`--symbols`, each PC is named and checked as above at the stop. Tracing
+steps one instruction at a time and needs `--engine reference`; it leaves
+the PC, retired count, stop and state digest unchanged. With
+`--until-output`, output is still checked at the untraced run's slice
+boundaries, so the traced run stops where the untraced one did. On the crash
+fixture, the last two traced instructions are the call at `main+0x2c` and
+its delay slot, the caller frame libdragon's own backtrace reports.
 
 `cartridge run --symbols ELF` does the same for a field run, where the
 guest's own handler runs. It names the final PC and the first exception
@@ -3473,11 +3489,12 @@ the measured result and from any optional feature comparison.
 ### Persistence stall evaluation
 
 M4-03/#36 and M4-04/#11 reuse these observations on the actual paced adapter,
-including the Qt player in #370. Separate ordinary cartridge/Pak publication from
-full snapshots. Attribute coherent capture and renderer materialization, encoding
-or compression where present, and write/flush/rename time. A responsive Qt GUI
-does not establish uninterrupted guest/audio production on its session worker;
-an SDL result does not qualify the Qt route.
+with new standalone integration targeting the Slint replacement in #370. Preserve
+recorded Qt measurements as baseline evidence. Separate ordinary cartridge/Pak
+publication from full snapshots. Attribute coherent capture and renderer
+materialization, encoding or compression where present, and write/flush/rename
+time. A responsive UI does not establish uninterrupted guest/audio production on
+its session worker; an SDL result does not qualify a different standalone adapter.
 
 Evaluate off-thread encoding or storage only when measured blocking cost warrants
 the coordination. Keep capture at its qualified guest/renderer boundary and pass
@@ -3495,10 +3512,15 @@ dependency or an upstream emulator's numerical latency target.
 
 ## Frontend integration qualification
 
-Run the [Qt native workflow](../frontend/qt/README.md#build-and-stage) for
-changes to the player. The early evidence uses Qt 6.8.3. The current build
-uses [Qt 6.12.1](../frontend/qt/README.md#build-and-stage). These records use
-a redistributable cartridge fixture with real paraLLEl-RDP.
+The approved [Slint migration](SLINT_MIGRATION.md) owns new frontend work under
+#370; stop new Qt-specific product work. Use its [W4 test plan](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
+and [A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix) for replacement evidence.
+The [Qt native workflow](../frontend/qt/README.md#build-and-stage) remains the
+check for the currently implemented Qt path until cutover. Preserve its existing
+gates and useful assertions; do not count its results as Slint qualification.
+The early evidence below uses Qt 6.8.3 and the current baseline uses
+[Qt 6.12.1](../frontend/qt/README.md#build-and-stage), with a redistributable
+cartridge fixture and real paraLLEl-RDP.
 
 | Evidence | Scope |
 | --- | --- |
@@ -3515,16 +3537,16 @@ screen-reader and audio endpoint behavior, and representative presentation
 performance. Android, shipped packages/upgrades, and compatibility claims
 retain their own acceptance.
 
-M4-09 owns the first [D13 integration slice](FRONTEND.md) before broad desktop
-screen work. Use the real renderer/session or a representative redistributable
+M4-09 owns the [Slint integration slice](FRONTEND.md) before porting the remaining
+desktop screens. Use the real renderer/session or a representative redistributable
 fixture, the intended presentation path and an isolated profile. Record the
-candidate, Qt/modules/Rust bridge/native inputs, host/backend, configuration,
+candidate, toolkit/features/native inputs, host/backend, configuration,
 actual operations and remaining gaps. A fixture result does not claim retail
 compatibility, renderer-backed restore or release qualification.
 
 | Boundary | Evidence required for the evaluated slice |
 | --- | --- |
-| Build and deployment | Reproduce setup and build on the scoped authorized environment. Launch a package outside the development environment with its intended runtime/plugins; no user SDK installation. Inspect dependency boundaries so core/headless/libretro do not acquire Qt. Record component licenses, build inputs and platform-specific gaps under M5-05. |
+| Build and deployment | Reproduce setup and build on the scoped authorized environment. Launch a package outside the development environment with its intended resources/runtime; no user SDK installation. Inspect dependency boundaries so core/headless/libretro and player-service tests do not acquire Slint. Record component licenses, build inputs and platform-specific gaps under M5-05. |
 | Graphics and ownership | Show renderer-produced output in the intended game view with a UI overlay. Verify device/queue/image requirements, synchronization, lifetime and resource generations. Exercise resize, fullscreen, hide/return and supported surface recreation. Identify CPU readback/upload or sharing actually used; measure transfers, frame timing, memory and UI contention using the existing player protocol. Do not infer zero-copy or efficient presentation from a visible pixel-buffer demo. |
 | Session, input and audio | Exercise Open/Play/Pause/Return and applicable failure/cancellation with explicit operation completion. Verify one application/window/event owner, SDL pumping where retained, keyboard/controller focus across UI/game/modal transitions, input release and healthy output. Reuse M4-02's multiport/device scenarios and M4-04's audio/pacing evidence instead of a second mapper or clock. Protect progress through shutdown and failed transitions. |
 | Access and automation | Check keyboard/controller navigation, visible focus, text scaling, role/name/state/action semantics and an applicable real assistive path on the claimed host. Use stable semantic/test identifiers and observable completion; avoid coordinate, fixed-sleep, incidental copy or tab-count assertions. Reuse Rust service tests and D20 agent operations, plus a small set of real UI journeys. Service/headless success alone does not qualify visible interaction or screen-reader behavior. |
@@ -3539,12 +3561,14 @@ that work. Existing diagnostics remain usable while a replacement is qualified.
 Use [player measurements](#player-experience-measurement-and-release-budgets)
 and a matched existing host path where applicable; do not invent universal FPS,
 latency, memory or package-size thresholds from toolkit marketing. Classify
-missing capabilities as unverified rather than a passing fallback. Record an
-adopt/narrow/reconsider result under [D13](FRONTEND.md#decision-checkpoint).
+missing capabilities as unverified rather than a passing fallback. Record
+actual acceptance and outstanding checks under [D13](FRONTEND.md#decision-checkpoint);
+the toolkit migration decision is already approved.
 
 Keep most policy/state verification in Rust and UI checks focused on actual
-interaction risk. Qt Quick Test is a candidate for component checks; headless
-component tests do not replace native presentation/lifecycle evidence. Run
+interaction risk. The Slint semantic testing backend has no pixels; its
+development MCP headless route supplies software screenshots. Keep those
+separate from native presentation, input, dialog and device evidence. Run
 affected integration checks when their contracts or dependencies change, and
 release checks for the declared artifact scope. This plan adds no broad CI
 matrix, paid testing service, screenshot-golden suite or new per-PR report.
@@ -3614,8 +3638,10 @@ outstanding work in its issue; an early pilot is not universal compatibility.
 Use the [appearance choices](ENHANCEMENTS.md#resolution-and-appearance) to
 frame a concrete question. Can a player read a label or track a distant
 object more easily while moving? Compare the raw VI scanout and the actual
-composed Qt view separately. A headless frame hash cannot show the effect
-of [Qt's final sampling](../frontend/qt/player.cpp).
+composed standalone view separately. New frontend trials target Slint under
+#370. A headless frame hash cannot show final frontend sampling; the existing
+[Qt sampling implementation](../frontend/qt/player.cpp) remains a baseline
+reference, not a target for more Qt presentation work.
 
 | Trial | Internal scale | VI resampling | Final sampling | Question |
 | --- | --- | --- | --- | --- |
@@ -3831,8 +3857,11 @@ cargo test -p pinch64-host --test sync_failure
 ### Ordinary-save recovery journey
 
 M4-03 owns validation and publication; M4-09 owns the standalone interaction.
-Reuse the writer, retained-copy/import fixtures and Qt workflow checks for the
-cartridge/Pak and storage scope the action claims.
+Reuse the writer and independent retained-copy/import fixtures for the
+cartridge/Pak and storage scope the action claims. Port the applicable GUI
+assertions to [Slint W4](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
+for new standalone evidence. Existing Qt workflow checks remain baseline
+checks and a behavior-transfer reference.
 
 - Start with distinguishable current and recovery contents for the same game
   or card. Through normal controls, cancel a selection, then recover into an

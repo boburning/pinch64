@@ -29,7 +29,7 @@ result; they are not an obligation to ship every candidate.
 | D10 | Cranelift as the first CPU native backend | Approved starting choice | Measure integrated correctness, reconstruction, execution/compilation cost, memory and host behavior. Compare another backend only to resolve a concrete limitation or question. |
 | D11 | Complementary optimizing backend; LLVM and MLIR remain conditional | Conditional experiment | For a measured compiler limitation, compare representative CPU regions or selected RSP workloads under the same guest effects and continuation. LLVM AOT/ORC is a candidate; MLIR needs its own representation or transformation benefit. Neither is a prerequisite to AOT or a universal runtime dependency. |
 | D12 | Copy-and-patch compilation | Conditional experiment | Investigate if compilation latency or compiler footprint is a demonstrated problem. |
-| D13 | Qt Quick/QML product frontend with shared Rust services and native presentation | Approved direction; first desktop slice implemented with [scoped evidence](TESTING.md#frontend-integration-qualification) | Qualify the first integrated slice before broad UI work. Retain useful SDL/native services and diagnostics; shared Android QML is preferred subject to its own evidence. [Frontend plan](FRONTEND.md) |
+| D13 | Slint product frontend with a Slint-independent Rust player library and narrow presentation adapter | December 18 owner-approved big-bang migration; Qt remains the implemented baseline until cutover | Stop new Qt-specific work. Execute [W0–W6 and A01–A20](SLINT_MIGRATION.md) under #370, retaining Rust services and current behavior. Android has separate platform acceptance. [Frontend direction](FRONTEND.md) |
 | D14 | Thin libretro adapter using the same core | Approved | Exercise lifecycle, execution, serialization, input, audio/video and graphics negotiation early. |
 | D15 | Solver-assisted checks for selected transformations | Conditional experiment | Use bounded arithmetic/vector proofs where they resolve a real uncertainty; do not require a proof framework before useful execution or invoke a solver during ordinary play. |
 | D16 | CPU rendering alongside GPU rendering | Experiment | Adopt only if reduced readback/state costs outweigh duplicated computation on measured workloads. |
@@ -66,23 +66,29 @@ prerequisite. Existing alternatives remain open when new evidence warrants them.
 
 ## D13 frontend delivery boundaries
 
-The December 9, 2026 [frontend decision](FRONTEND.md) supersedes the planned
-egui product UI and separate Kotlin product-shell assumption. Keep
-application/session policy in Rust and use a narrow bridge and native
-presentation adapter. The [Qt player](../frontend/qt/README.md) implements the
-first desktop slice. The SDL3 and Kotlin diagnostics continue to serve their
-existing test paths. Qt's documented Vulkan adoption
-fits the existing renderer more directly; SDK/bridge, native-interface update
-costs and Android behavior still need qualification.
+The December 18, 2026 owner decision selects the [Slint big-bang migration](SLINT_MIGRATION.md),
+superseding the December 9 Qt direction and December 14 retain-Qt checkpoint.
+Stop starting, extending or merging Qt/QML-specific product work; reconcile
+active claims under [M4-09 / #370](https://github.com/boburning/pinch64/issues/370).
+Preserve reusable Rust services, branches and evidence. The [Qt player](../frontend/qt/README.md)
+remains the current implemented baseline, with its build/test/package paths,
+until the single cutover. Existing SDL3 and Kotlin diagnostics retain their roles.
 
-M4-09 starts with an integrated renderer/session slice and an early packaging
-proof, then completes the player journey. M4-05 owns Android product acceptance;
-prepare its build/storage/lifecycle boundaries early under D23 without a new
-AVD/phone or all-host PC gate. M5-05 owns delivered packages and recovery.
-Slint is the strongest alternative if concrete integration evidence favors it;
-do not maintain parallel complete product frontends. The [qualification](TESTING.md#frontend-integration-qualification)
-and [reconsideration conditions](FRONTEND.md#decision-checkpoint) distinguish the
-accepted direction from an implemented or measured result.
+Refactor the Rust adapter into `pinch64-player` and use `pinch64-slint` for the
+integrated UI, native input/dialogs and presentation. Prove the real game slice
+before porting all screens, retain current player behavior, and remove the
+active Qt application C ABI and delivery wiring in the same final integration.
+Use [W0–W6](SLINT_MIGRATION.md#5-work-packages-and-execution-order) and
+[A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix); no dual-product rollout
+or repeated framework evaluation is required.
+
+M5-05 owns packages/source/notices, including historical Qt source obligations.
+M4-05 owns later Android acceptance of the shared Rust/Slint direction, with its
+own native lifecycle/storage/input requirements. Android/macOS and direct GPU
+image sharing do not become desktop migration gates. The
+[frontend checkpoint](FRONTEND.md#decision-checkpoint) and
+[qualification record](TESTING.md#frontend-integration-qualification) distinguish
+approved direction from implementation and measured results.
 
 ## D20 delivery boundaries
 
@@ -230,7 +236,7 @@ The December 9, 2026 [production artwork direction](ARTWORK.md) extends M6-19
 within this boundary. Start with local images and a qualified libretro pilot;
 prefer SteamGridDB for later richer art and add other sources only for measured
 gaps. Keep provider mappings, cache and explicit selections in Rust host
-services, with QML consuming local results. Source access and distribution
+services, with Slint consuming local results under D13. Source access and distribution
 rights must qualify; neither confidential client credentials nor a mandatory
 hosted proxy belongs in the baseline. Library, artwork and patch slices remain
 independent, with no change to effective content or save ownership.
@@ -305,7 +311,7 @@ Native findings must improve shared analysis, compilation, machine behavior or
 regressions, and machine observations must improve native preparation or diagnosis.
 
 The [delivery sequence](IMPLEMENTATION_PLAN.md#unified-execution-delivery) retains
-M0–M6 and current owners. Product input, saves, pacing, Qt integration and libretro
+M0–M6 and current owners. Product input, saves, pacing, the Slint migration and libretro
 advance alongside research. Optional analysis/cache/native outcomes do not change
 beta scope, D23 host qualification, D22 quality authority or offline operation.
 

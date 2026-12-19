@@ -13,6 +13,14 @@ local skill. Skip loaded, disabled, denied or user-only skills.
 
 ## Scope and completion
 
+Frontend work follows the approved [Slint migration](docs/SLINT_MIGRATION.md).
+Stop new Qt/QML product work, Qt-only qualification/polish, and application-bridge
+expansion. Before continuing an existing frontend claim, checkpoint and retarget
+it through [#370](https://github.com/boburning/pinch64/issues/370); preserve reusable
+Rust work and prior evidence. Current Qt instructions describe the implemented
+baseline until cutover. Keep existing checks and published source obligations;
+continue toolkit-independent emulator and host work.
+
 Check [Issues](https://github.com/boburning/pinch64/issues) and
 [Project #3](https://github.com/users/boburning/projects/3) for overlap,
 ownership, dependencies and acceptance. Follow [startup](docs/DEVELOPMENT.md#start-or-resume)

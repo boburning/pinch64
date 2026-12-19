@@ -1,9 +1,15 @@
 ---
 name: pinch64-qml
-description: "Implement or review Qt Quick behavior involving bindings, focus, dialogs, delegates or the native player bridge."
+description: "Inspect the existing Qt Quick baseline for behavior preservation or retirement during the Slint migration."
 ---
 
 # Check a Qt Quick interaction
+
+The [approved Slint migration](../../../docs/SLINT_MIGRATION.md#immediate-runner-direction)
+supersedes new Qt product work. Use this workflow to understand or reproduce
+the existing baseline and transfer retained behavior; it does not authorize
+Qt features, bridge expansion or more Qt-only qualification. Retarget active
+claims through [#370](https://github.com/boburning/pinch64/issues/370).
 
 Trace the affected action from semantic control through QML, C++ and worker
 response. Direct session calls bypass keyboard, controller and picker routing.
@@ -24,7 +30,8 @@ Preserve product styling and the machine/host boundary.
   Clipping and ordinary opacity alone do not imply offscreen rendering.
   Check layers and the actual scene-graph backend.
 
-Run [configured pinch64_qmllint](../../../frontend/qt/README.md#edit-and-check-qml)
+For a migration-related baseline check, run
+[configured pinch64_qmllint](../../../frontend/qt/README.md#edit-and-check-qml)
 with the player's SDK and generated types. Inspect per-file JSON warnings
 as needed. Rebuild changed C++ or modules and verify behavior through the
 [native frontend](../../../docs/TESTING.md#frontend-integration-qualification).
@@ -37,7 +44,7 @@ Verify uncertain API behavior in the applicable Qt documentation:
 [focus](https://doc.qt.io/qt-6/qtquick-input-focus.html),
 [clipping](https://doc.qt.io/qt-6/qtquick-visualcanvas-scenegraph-renderer.html#clipping),
 and [item/layer opacity](https://doc.qt.io/qt-6/qml-qtquick-item.html#layer-opacity-vs-item-opacity).
-Report concrete defects and the smallest useful repair; lint is supporting evidence.
+Report retained behavior, concrete migration obligations and supporting evidence.
 
 Adapted from The Qt Company's `qt-qml` at
 `6b14b705c2cda548cf7d40d0473320ffea5bb642`; see

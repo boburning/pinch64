@@ -116,6 +116,14 @@ See the [loading contract](ARCHITECTURE.md#local-cartridge-content-preparation).
 
 ### Native Qt player
 
+This is the current implemented dependency baseline. The approved
+[Slint migration](SLINT_MIGRATION.md) supersedes Qt product development and
+removes its application bridge, SDK and active deployment graph at cutover.
+Keep current build and published-source obligations accurate until then;
+do not expand Qt-specific integration. Adopt Slint's actual selected graph
+under the existing dependency policy during W0/W1, not by relabeling these
+already shipped inputs.
+
 The player uses the public Qt 6.12 SDK, starting at 6.12.1, for Qt Base
 (Core, GUI, Widgets and platform support) and Qt Declarative (QML, Quick,
 Quick Controls, Layouts and Dialogs). Qt SVG supports the optional local SVG
@@ -140,12 +148,12 @@ source and license delivery, replacement of shared libraries, third-party
 notices and runtime/plugin inventory for a public package. The local staging
 command is for integration testing. See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-obligations).
 
-CXX-Qt's [CMake integration](https://kdab.github.io/cxx-qt/book/getting-started/5-cmake-integration.html)
-generates Rust-defined QObjects and binds Qt types. The first player keeps Qt
-objects and images in Qt and exchanges a small typed snapshot, commands and
-borrowed frame bytes with Rust. This uses the existing C ABI toolchains and
-keeps CXX-Qt off the build until a real Qt-bound Rust API needs it. Reassess if
-the boundary expands enough that generated bindings would remove manual code.
+The current player keeps Qt objects and images in Qt and exchanges a small
+typed snapshot, commands and borrowed frame bytes with Rust through its C ABI.
+CXX-Qt was not adopted. The migration replaces this application ABI with
+typed Rust interfaces, so further Qt binding generation or CXX-Qt adoption is
+superseded work. Renderer, SDL, JNI and libretro foreign interfaces retain
+their separate owners.
 
 ### Cargo graph
 

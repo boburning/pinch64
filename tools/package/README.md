@@ -7,6 +7,11 @@ digests. Neither command publishes anything.
 
 ## Standalone player candidate
 
+The recipe below describes the frozen Qt baseline. New standalone packaging
+and updater work follows [Slint W5 and #41](../../docs/SLINT_MIGRATION.md#future-roadmap-work).
+Keep these commands for necessary reproduction and existing checks until
+replacement; published Qt/ICU source and library-replacement obligations remain.
+
 For [M5-05 #41](https://github.com/boburning/pinch64/issues/41) local testing.
 Use Python 3.9+, Ninja, Git, tar, and the native [Qt player prerequisites](../../frontend/qt/README.md#build-and-stage).
 Use a new short output path. On Linux use paths without spaces for the SDK,

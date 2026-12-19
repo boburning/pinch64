@@ -4850,7 +4850,7 @@ fn migrated_sram_progress_continues_in_a_cold_run() {
     let sources = [
         ("mupen64plus", scratch.file("Counter.sra", &sra)),
         ("combined", scratch.file("Counter.srm", &srm)),
-        ("project64", scratch.file("COUNTER.sra", &sra[..4])),
+        ("project64", scratch.file("Project64.sra", &sra[..4])),
     ];
     for (profile, source) in sources {
         let original = std::fs::read(&source).unwrap();
@@ -4868,8 +4868,8 @@ fn migrated_sram_progress_continues_in_a_cold_run() {
             "json",
             source.to_str().unwrap(),
         ]);
+        assert!(output.status.success(), "{profile}: {output:?}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert!(output.status.success(), "{report}");
         assert_eq!(report["image"]["board"], "SRAM 32768 bytes");
         assert_eq!(report["image"]["mismatch"], Value::Null);
         let ends_early = report["uncertainties"]
