@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod case;
+mod gdb;
 mod migrate;
 mod result;
 mod run;
@@ -119,6 +120,21 @@ struct InputArgs {
     /// request matches.
     #[arg(long, value_name = "TRACE")]
     verify_trace: Option<PathBuf>,
+    /// Replay and verify a --movie-out movie: its request count, controller
+    /// script and trace rows. Supply the same image, save, controller
+    /// accessories, memory choices and rendering, and a --pak-change for
+    /// each of the movie's `pak` lines at its request. Stop at the first request that
+    /// differs. Succeed only when every request matches. A movie from
+    /// another core build is reported, not refused, unless this build
+    /// resolves the image's save board, television or clock differently.
+    #[arg(long, value_name = "MOVIE", conflicts_with_all = ["input", "poll_input", "verify_trace"])]
+    movie: Option<PathBuf>,
+    /// After a run that performs every requested field without a halt, write
+    /// a new movie file: the core build, rendering, the resolved cartridge
+    /// hardware, the controller script with the boot media identities, each
+    /// Pak change at the request it took effect, and each request's trace row.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["poll_input", "movie", "verify_trace", "roundtrip_after", "until_memory", "until_output", "sd_card", "is_viewer"])]
+    movie_out: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -219,6 +235,38 @@ enum CartridgeAction {
         /// missing or rejected file changes neither the run nor its status.
         #[arg(long, value_name = "ELF")]
         symbols: Option<PathBuf>,
+        /// Record up to N retired instruction PCs, named with --symbols;
+        /// zero disables tracing. Reference engine only.
+        #[arg(long, value_name = "N", default_value_t = 0)]
+        trace_budget: usize,
+        /// Start the trace after N instructions have retired, for example
+        /// a few instructions before a stop seen in an untraced run.
+        #[arg(long, value_name = "N")]
+        trace_from_retired: Option<u64>,
+    },
+    /// Serve one GDB remote protocol client on the reference machine.
+    ///
+    /// Boots the image as `cartridge boot` does and waits for one client on
+    /// a loopback address. Registers and RAM are read without advancing the
+    /// guest. The client can step, continue, set software breakpoints that
+    /// the stub keeps (guest memory is never written) and interrupt with
+    /// Ctrl-C. A delivered guest exception other than an interrupt stops the
+    /// client before the guest's handler runs. Exits 0 when the client
+    /// detaches, kills or disconnects.
+    Gdb {
+        /// A raw z64, v64 or n64 image.
+        image: PathBuf,
+        /// The loopback address and port to listen on, such as
+        /// 127.0.0.1:2345. Port 0 picks a free port; the bound address is
+        /// printed on stderr.
+        #[arg(long, value_name = "ADDRESS")]
+        listen: std::net::SocketAddr,
+        /// Attach an IS-Viewer 64 board.
+        #[arg(long)]
+        is_viewer: bool,
+        /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
+        #[arg(long)]
+        expansion_pak: bool,
     },
     /// Boot normally through the host cartridge session and run VI field requests.
     ///
@@ -234,8 +282,9 @@ enum CartridgeAction {
         image: PathBuf,
         /// Number of field requests. A request with a blank VI ends at the
         /// session's field budget and is reported as `no_field`.
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
-        fields: u32,
+        /// Required unless --movie supplies it.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..), required_unless_present = "movie")]
+        fields: Option<u32>,
         /// Select the CPU engine used by the cartridge session.
         #[cfg(feature = "native-cpu")]
         #[arg(long, value_enum, default_value_t = FieldEngine::Reference)]
@@ -527,23 +576,51 @@ fn main() -> ExitCode {
                     sd_card_out,
                     until_output,
                     symbols,
-                } => boot_cartridge(
-                    &image,
-                    BootLimits {
-                        instruction_budget,
-                        stop_at,
-                        until_output,
-                    },
-                    format,
-                    engine,
-                    BootBoard {
-                        is_viewer,
-                        expansion_pak,
-                        sd_card,
-                        sd_card_out,
-                    },
-                    symbols.as_deref(),
-                ),
+                    trace_budget,
+                    trace_from_retired,
+                } => {
+                    if trace_from_retired.is_some() && trace_budget == 0 {
+                        Cli::command()
+                            .error(
+                                clap::error::ErrorKind::MissingRequiredArgument,
+                                "--trace-from-retired requires a positive --trace-budget",
+                            )
+                            .exit();
+                    }
+                    if trace_budget > 0 && !matches!(engine, BootEngine::Reference) {
+                        Cli::command()
+                            .error(
+                                clap::error::ErrorKind::ArgumentConflict,
+                                "--trace-budget requires --engine reference",
+                            )
+                            .exit();
+                    }
+                    boot_cartridge(
+                        &image,
+                        BootLimits {
+                            instruction_budget,
+                            stop_at,
+                            until_output,
+                            trace_budget,
+                            trace_from_retired: trace_from_retired.unwrap_or(0),
+                        },
+                        format,
+                        engine,
+                        BootBoard {
+                            is_viewer,
+                            expansion_pak,
+                            sd_card,
+                            sd_card_out,
+                        },
+                        symbols.as_deref(),
+                    )
+                }
+                CartridgeAction::Gdb {
+                    image,
+                    listen,
+                    is_viewer,
+                    expansion_pak,
+                } => gdb_cartridge(&image, listen, is_viewer, expansion_pak),
                 #[cfg(feature = "native-cpu")]
                 CartridgeAction::Run {
                     engine: FieldEngine::Reference,
@@ -672,6 +749,8 @@ fn main() -> ExitCode {
                     poll_input: inputs.poll_input.as_deref(),
                     input_digest: inputs.input_digest || inputs.poll_input.is_some(),
                     verify_trace: inputs.verify_trace.as_deref(),
+                    movie: inputs.movie.as_deref(),
+                    movie_out: inputs.movie_out.as_deref(),
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
                     code_record: code.code_record.as_deref(),
@@ -750,6 +829,28 @@ fn inspect_cartridge(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn gdb_cartridge(
+    path: &Path,
+    listen: std::net::SocketAddr,
+    is_viewer: bool,
+    expansion_pak: bool,
+) -> Result<ExitCode, String> {
+    let image = read_cartridge(path, Format::Text)?;
+    let mut machine = Machine::start_cartridge_ipl3(image)
+        .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    if expansion_pak {
+        machine
+            .install_expansion_pak()
+            .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    }
+    if is_viewer {
+        machine
+            .attach_is_viewer()
+            .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    }
+    gdb::serve(machine, listen)
+}
+
 fn parse_boot_pc(text: &str) -> Result<VirtualAddress, String> {
     case::parse_hex(text, 16)
         .map(VirtualAddress)
@@ -760,6 +861,8 @@ struct BootLimits {
     instruction_budget: u64,
     stop_at: Option<VirtualAddress>,
     until_output: Option<String>,
+    trace_budget: usize,
+    trace_from_retired: u64,
 }
 
 struct BootBoard {
@@ -847,11 +950,30 @@ fn boot_cartridge(
     let mut native = matches!(engine, BootEngine::Native).then(pinch64_core::NativeCpu::default);
     let mut output = viewer::Transcript::default();
     let mut found_output;
+    // Output is drained and checked where an untraced run's slice ends, so
+    // tracing leaves the stop where it was.
+    let mut check_at = slice;
+    // (instructions retired before it, PC) for each traced instruction.
+    let mut trace: Vec<(u64, VirtualAddress)> = Vec::new();
     // Always issue one request so that a zero budget still checks the stop PC.
     loop {
+        // Step one instruction at a time only while recording; the prefix
+        // before the trace runs in bulk.
+        let recording =
+            report.retired >= limits.trace_from_retired && trace.len() < limits.trace_budget;
+        let step_limit = if recording {
+            1
+        } else if trace.len() < limits.trace_budget {
+            limits.trace_from_retired - report.retired
+        } else {
+            slice
+        };
+        let before = recording.then(|| (report.retired, machine.observe_cpu().pc));
         let request = RunRequest {
             stop_at: limits.stop_at,
-            instruction_budget: (limits.instruction_budget - report.retired).min(slice),
+            instruction_budget: (limits.instruction_budget - report.retired)
+                .min(check_at - report.retired)
+                .min(step_limit),
             event_at: None,
         };
         let step = match engine {
@@ -866,16 +988,24 @@ fn boot_cartridge(
                 machine.run_native(request, native.as_mut().expect("native engine"))
             }
         };
+        if let Some(entry) = before
+            && step.retired == 1
+        {
+            trace.push(entry);
+        }
         report.retired += step.retired;
         report.exit = step.exit;
+        let ended = step.exit != ExecutionExit::BudgetExhausted
+            || report.retired >= limits.instruction_budget;
+        if !ended && report.retired < check_at {
+            continue;
+        }
+        check_at = report.retired.saturating_add(slice);
         found_output = output.append(
             machine.take_is_viewer_output(),
             limits.until_output.as_deref(),
         );
-        if found_output
-            || step.exit != ExecutionExit::BudgetExhausted
-            || report.retired >= limits.instruction_budget
-        {
+        if found_output || ended {
             break;
         }
     }
@@ -900,6 +1030,14 @@ fn boot_cartridge(
             (symbols.sha256(), names, symbols.code(&machine))
         })
     });
+    let symbols = symbols.as_ref().and_then(|symbols| symbols.as_ref().ok());
+    let trace: Vec<_> = trace
+        .into_iter()
+        .map(|(retired, pc)| {
+            let name = symbols.map(|symbols| symbols.lookup(&machine, pc));
+            (retired, result::hex64(pc.0), name)
+        })
+        .collect();
     match format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -925,6 +1063,12 @@ fn boot_cartridge(
                 }
                 Some(Err(why)) => println!("Symbols rejected: {why}"),
                 None => {}
+            }
+            for (retired, pc, name) in &trace {
+                match name {
+                    Some(name) => println!("Trace {retired} {pc} {}", name.text()),
+                    None => println!("Trace {retired} {pc}"),
+                }
             }
             if let Some(ir_retired) = ir_retired {
                 println!("Engine integer-ir");
@@ -966,6 +1110,18 @@ fn boot_cartridge(
                 }
                 Some(Err(why)) => json["symbols"] = serde_json::json!({ "rejected": why }),
                 None => {}
+            }
+            if limits.trace_budget > 0 {
+                json["trace"] = trace
+                    .iter()
+                    .map(|(retired, pc, name)| {
+                        let mut entry = serde_json::json!({ "retired": retired, "pc": pc });
+                        if let Some(name) = name {
+                            entry["symbol"] = serde_json::to_value(name).expect("serializable");
+                        }
+                        entry
+                    })
+                    .collect();
             }
             if let Some(ir_retired) = ir_retired {
                 json["execution"] = serde_json::json!({

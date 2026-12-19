@@ -70,12 +70,13 @@ pub use m1::{
     PakChange, PakChangeError, SnapshotError, VideoError, VideoFrame,
 };
 pub use machine::{
-    CpuObservation, DelaySlot, ExceptionRegisters, GuestTime, Machine, PhysicalAddress,
-    VirtualAddress,
+    CpuObservation, DebugRegisters, DelaySlot, ExceptionRegisters, GuestTime, Machine,
+    PhysicalAddress, VirtualAddress,
 };
 pub use rdp_footprint::rdp_texture_load_span;
 #[cfg(feature = "rdp-output-window")]
 pub use reference::RdpDrawProgress;
+pub use snapshot::schema as snapshot_schema;
 
 pub use ri::ExpansionPakError;
 #[cfg(feature = "native-rsp")]

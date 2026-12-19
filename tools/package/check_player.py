@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -17,6 +18,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import appimage  # noqa: E402
 from check_libretro import IPL3, SAVED, boot_image  # noqa: E402
 
 REQUIRED = (
@@ -40,9 +42,60 @@ class Failure(Exception):
     pass
 
 
+def image_members(package):
+    """Inspect the image on disk without running the runtime or following links."""
+    with package.open("rb") as stream:
+        head = stream.read(appimage.RUNTIME_LIMIT)
+    try:
+        offset = appimage.elf_size(head)
+    except appimage.Failure as error:
+        raise Failure(str(error)) from None
+    if offset >= len(head):
+        raise Failure("Missing image or oversized runtime")
+    links = {"AppRun": "bin/pinch64", ".DirIcon": "pinch64.svg"}
+    extras = {
+        "pinch64.desktop", "pinch64.svg",
+        *(f"licenses/AppImage-runtime/{name}" for name in (
+            "README.md", "RUNTIME.cdx.json", "type2-runtime.LICENSE", *appimage.RECORDS,
+            *(f"{component}.{text}" for _, _, component, _, _, text in appimage.SOURCES.values()),
+        )),
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory) / "image"
+        subprocess.run(
+            ["unsquashfs", "-q", "-no-progress", "-no-xattrs", "-strict-errors",
+             "-o", str(offset), "-d", root, package],
+            check=True, stdout=subprocess.DEVNULL,
+        )
+        for path in root.rglob("*"):
+            name = path.relative_to(root).as_posix()
+            mode = path.lstat().st_mode
+            if name in links:
+                if not stat.S_ISLNK(mode) or os.readlink(path) != links.pop(name):
+                    raise Failure(f"Incorrect AppImage link {name}")
+            elif stat.S_ISDIR(mode):
+                continue
+            elif not stat.S_ISREG(mode):
+                raise Failure(f"Unexpected AppImage entry {name}")
+            elif name in extras:
+                if not path.stat().st_size:
+                    raise Failure(f"Empty AppImage entry {name}")
+                if name == "licenses/AppImage-runtime/runtime.json":
+                    built = json.loads(path.read_bytes())
+                    if not isinstance(built, dict) or built.get("sha256") != hashlib.sha256(head[:offset]).hexdigest():
+                        raise Failure("AppImage runtime differs from its build record")
+                extras.remove(name)
+            else:
+                yield name, bool(mode & stat.S_IXUSR), path.read_bytes()
+        if links or extras:
+            raise Failure("AppImage lacks " + ", ".join(sorted(set(links) | extras)))
+
+
 def members(package, windows):
     """Only regular files are installed. Keep paths relative on either host."""
-    if windows:
+    if package.suffix == ".AppImage":
+        yield from image_members(package)
+    elif windows:
         with zipfile.ZipFile(package) as archive:
             for entry in archive.infolist():
                 mode = entry.external_attr >> 16
@@ -61,8 +114,16 @@ def members(package, windows):
 
 def check_package(package, destination):
     windows = package.name.endswith(".zip")
-    if not windows and not package.name.endswith(".tar.gz"):
-        raise Failure("Expected a .zip or .tar.gz file")
+    image = package.suffix == ".AppImage"
+    if image:
+        # Verify and boot the same private copy, including the mount runtime.
+        destination.mkdir(parents=True)
+        with package.open("rb") as source:
+            package = destination / "Pinch64.AppImage"
+            with package.open("xb") as output:
+                shutil.copyfileobj(source, output)
+    elif not windows and not package.name.endswith(".tar.gz"):
+        raise Failure("Expected a .zip, .tar.gz or .AppImage file")
     binary = "pinch64.exe" if windows else "bin/pinch64"
     seen = set()
     inventory = {}
@@ -81,6 +142,8 @@ def check_package(package, destination):
         if not windows:
             entry["executable"] = executable
         inventory[name] = entry
+        if image:
+            continue
         out = destination / path
         out.parent.mkdir(parents=True, exist_ok=True)
         with out.open("xb") as f:
@@ -110,6 +173,9 @@ def check_package(package, destination):
             raise Failure(f"Missing or empty {name}")
     if not windows and not inventory[binary]["executable"]:
         raise Failure("The Linux player must be executable")
+    if image:
+        package.chmod(0o755)
+        return package
     return destination / binary
 
 
@@ -177,7 +243,8 @@ def boot(binary, directory, timeout=120):
     save = profile / "saves" / (hashlib.sha256(content).hexdigest() + ".sav")
     expected = SAVED.to_bytes(4, "big") + b"\xff" * (32768 - 4)
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("SLINT_", "PINCH64_", "SDL_", "WGPU_", "LD_", "WAYLAND_"))}
+           if not key.startswith(("SLINT_", "PINCH64_", "SDL_", "WGPU_", "LD_", "WAYLAND_",
+                                  "APPIMAGE", "APPDIR", "FUSERMOUNT_PROG"))}
     env.update(SDL_AUDIO_DRIVER="dummy", SLINT_BACKEND="winit-software",
                SLINT_DEBUG_PERFORMANCE="refresh_lazy,console")
     session = display.Display()
@@ -189,6 +256,11 @@ def boot(binary, directory, timeout=120):
             )
             try:
                 window, red = wait_for_picture(session, player, save, expected, timeout)
+                if binary.suffix == ".AppImage":
+                    executable = Path(f"/proc/{player.pid}/exe").readlink()
+                    if executable.parts[-2:] != ("bin", "pinch64") or not executable.parent.parent.is_mount():
+                        raise Failure("The player did not run from a mounted AppImage")
+                    print("Observed the player running from the mounted AppImage")
                 close = session.intern_atom("WM_DELETE_WINDOW")
                 if close not in window.get_wm_protocols():
                     raise Failure("The player does not support window close")
@@ -229,7 +301,7 @@ def main():
                 binary = check_package(args.package, work / "unpacked")
                 print(f"Verified {args.package.name} including the file inventory and runtime")
             if args.boot or args.executable:
-                if not sys.platform.startswith("linux") or (args.boot and binary.name != "pinch64"):
+                if not sys.platform.startswith("linux") or (args.boot and binary.name == "pinch64.exe"):
                     raise Failure("Boot checks require Linux and a Linux player")
                 red = boot(binary, work)
                 print(f"Matched 32 KiB SRAM, observed {red:.0%} red and closed normally")

@@ -90,10 +90,12 @@ the manifest with every installed file, checks engine selection, executable
 layout and license texts, and requires the Windows runtime DLLs. It does
 not authenticate a download. Use the release checksums before opening one.
 
-For a Linux candidate, run the check on a private X11 display.
+For a Linux candidate, check both the archive and the
+[AppImage](#linux-appimage) on a private X11 display.
 
 ```sh
 xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py --boot PACKAGE.tar.gz
+xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py --boot PACKAGE.AppImage
 ```
 
 The player starts from a different working directory, with its software
@@ -116,7 +118,8 @@ workflows exercises both candidate paths. Check the tested SHA before
 comparing evidence. Only the release workflow requests retained player
 artifacts. It takes the matching source from the Linux libretro job. The
 Linux and Windows player jobs each upload a player archive and its rebuild
-receipt. The receipts stay internal to assembly.
+receipt. The Linux job also supplies the AppImage and its runtime sources.
+The receipts stay internal to assembly.
 
 `MANIFEST.json` records the commit, renderer revision, toolchain, Slint
 version, selected features and file hashes. See `THIRD_PARTY.md`, the
@@ -125,6 +128,55 @@ GPL-3.0-only player. Original Pinch64 source remains GPL-3.0-or-later.
 [Supplemental texts](licenses/NOTICES.txt) document their upstream inputs.
 Keep earlier releases' Qt and ICU sources available under the tags and
 links in those releases. Use their own guides for library replacement.
+
+### Linux AppImage
+
+`appimage.py` turns the Linux player archive into
+`pinch64-player-<commit12>-x86_64-unknown-linux-gnu.AppImage`. It holds the same files,
+plus `AppRun` (a link to `bin/pinch64`), a desktop entry, an icon and
+`licenses/AppImage-runtime/`. That folder holds the notices, the CycloneDX SBOM
+and the build records of the runtime in front of the image. The Linux candidate workflow
+builds and boots this image. Local builds need Git, Docker for the runtime
+and `squashfs-tools` 4.6 or later for the image.
+
+```sh
+python3 -I -B tools/package/appimage.py fetch target/ai-src
+python3 -I -B tools/package/appimage.py runtime target/ai-src target/ai-runtime
+python3 -I -B tools/package/appimage.py pack --verify target/pc/pinch64-player-*.tar.gz \
+  target/ai-runtime target/ai-src target/pc/Pinch64.AppImage
+```
+
+1. `fetch` downloads the pinned Alpine 3.21.10 minirootfs and the release
+   archives of libfuse, squashfuse, zstd and musl, and checks each by SHA-256.
+   It writes the runtime source of its pinned commit and Alpine's musl
+   packaging (its patches) at a pinned aports commit with `git archive`, free
+   of the host's Git settings. Nothing prebuilt from AppImage is used.
+2. `runtime` checks those inputs, imports the minirootfs into Docker and
+   builds the AppImage type 2 runtime twice with
+   [build-runtime.sh](appimage/build-runtime.sh), at the same paths. The C
+   library is Alpine's pinned `musl-dev` revision, and clang links Alpine's
+   GCC startup objects and libgcc. Both builds must give identical bytes, the
+   same Alpine package list and the same link inputs. It prints the package
+   list and keeps `runtime.json`, `packages.txt` and `link-inputs.txt`. Alpine
+   keeps only its newest revisions, so a changed package can change the bytes
+   between runs, and a new `musl-dev` revision stops the build until its pin
+   and the aports commit are updated together.
+3. `pack` checks the runtime digest, build pins and source archive hashes
+   against the build record. It writes a zstd squashfs image with fixed modes
+   (0755 for folders and executables, 0644 otherwise), root ownership and the
+   archive's `SOURCE_DATE_EPOCH` for every time. The runtime goes in front of
+   it. The command reads the image back and compares its contents, links,
+   modes, owners and times with the tree. `--verify` packs again under
+   another path and requires the same bytes. The squashfs-tools version can
+   change the bytes; CI uses Ubuntu 24.04's.
+
+The runtime statically links libfuse (LGPL-2.1) and musl, so a release with
+the AppImage must also offer every archive `appimage.py published` names.
+`check_player.py` inspects a private copy without running it. It checks the
+entry point and icon links, runtime notices, build records, runtime digest
+and the same file inventory and hashes as the tarball. With `--boot`, it
+starts that copy, confirms the player runs from the mount and checks the
+guest, renderer and close as above. This requires FUSE (`fusermount3`).
 
 ## Libretro core
 

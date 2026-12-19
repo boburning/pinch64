@@ -23,6 +23,10 @@ on:
       - "tools/package/player.py"
       - "tools/package/player_notices.py"
       - "tools/package/check_player.py"
+      - "tools/package/test_check_player.py"
+      - "tools/package/appimage.py"
+      - "tools/package/test_appimage.py"
+      - "tools/package/appimage/**"
       - "tools/package/check_libretro.py"
       - "tools/package/licenses/**"
       - "tools/package/package_inputs.py"
@@ -48,6 +52,10 @@ on:
       - "tools/package/player.py"
       - "tools/package/player_notices.py"
       - "tools/package/check_player.py"
+      - "tools/package/test_check_player.py"
+      - "tools/package/appimage.py"
+      - "tools/package/test_appimage.py"
+      - "tools/package/appimage/**"
       - "tools/package/check_libretro.py"
       - "tools/package/licenses/**"
       - "tools/package/package_inputs.py"
@@ -110,7 +118,7 @@ jobs:
           "${apt[@]}" install --yes -q --no-install-recommends \
             libvulkan1 mesa-vulkan-drivers \
             cmake pkg-config libfontconfig-dev fonts-dejavu-core \
-            xvfb xauth python3-xlib libxkbcommon-x11-0 \
+            xvfb xauth python3-xlib libxkbcommon-x11-0 squashfs-tools fuse3 \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
             libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
@@ -118,6 +126,10 @@ jobs:
             libdrm-dev libgbm-dev libgl-dev libegl-dev \
             libdbus-1-dev libibus-1.0-dev libudev-dev
           dpkg-query -W libvulkan1 mesa-vulkan-drivers
+      - name: Check the Slint archive and AppImage tools
+        run: |
+          python3 -I -B tools/package/test_check_player.py
+          python3 -I -B tools/package/test_appimage.py
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
       - name: Restore the Cargo dependency cache
@@ -154,13 +166,43 @@ jobs:
           shopt -s failglob
           xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py \
             --boot "$RUNNER_TEMP"/player/pinch64-player-*.tar.gz
+      - name: Build the AppImage runtime from pinned source twice
+        if: env.CANDIDATE == 'true'
+        run: |
+          python3 -I -B tools/package/appimage.py fetch "$RUNNER_TEMP/appimage-sources"
+          python3 -I -B tools/package/appimage.py runtime "$RUNNER_TEMP/appimage-sources" "$RUNNER_TEMP/appimage-runtime"
+      - name: Pack the Linux player as an AppImage twice and compare
+        if: env.CANDIDATE == 'true'
+        run: |
+          shopt -s failglob
+          players=("$RUNNER_TEMP"/player/pinch64-player-*.tar.gz)
+          test "${#players[@]}" = 1
+          python3 -I -B tools/package/appimage.py pack --verify "${players[0]}" "$RUNNER_TEMP/appimage-runtime" \
+            "$RUNNER_TEMP/appimage-sources" "${players[0]%.tar.gz}.AppImage"
+      - name: Verify the mounted AppImage, guest pixels and SRAM
+        if: env.CANDIDATE == 'true'
+        run: |
+          shopt -s failglob
+          xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py \
+            --boot "$RUNNER_TEMP"/player/pinch64-player-*.AppImage
+      - name: Collect the Linux player, rebuild receipt and AppImage runtime sources
+        if: inputs.artifact != ''
+        run: |
+          shopt -s failglob
+          release="$RUNNER_TEMP/release-player"
+          mkdir "$release"
+          cp "$RUNNER_TEMP"/player/pinch64-player-*.tar.gz "$RUNNER_TEMP"/player/pinch64-player-*.tar.gz.source-sha256 \
+            "$RUNNER_TEMP"/player/pinch64-player-*.AppImage "$release/"
+          python3 -I -B tools/package/appimage.py published > "$RUNNER_TEMP/appimage-published"
+          test -s "$RUNNER_TEMP/appimage-published"
+          while IFS= read -r name; do
+            cp "$RUNNER_TEMP/appimage-sources/$name" "$release/"
+          done < "$RUNNER_TEMP/appimage-published"
       - name: Keep the Linux player for the release
         if: inputs.artifact != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact }}
-          path: |
-            ${{ runner.temp }}/player/pinch64-player-*.tar.gz
-            ${{ runner.temp }}/player/pinch64-player-*.tar.gz.source-sha256
+          path: ${{ runner.temp }}/release-player/*
           if-no-files-found: error
           retention-days: 7

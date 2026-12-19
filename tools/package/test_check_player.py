@@ -13,32 +13,37 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_player as check
 
 
+def player_files(windows=False, omit="", extra=None, edit=None, executable=True):
+    program = "pinch64.exe" if windows else "bin/pinch64"
+    runtime = check.WINDOWS_RUNTIME if windows else check.LINUX_RUNTIME
+    names = [*check.REQUIRED, program, *runtime, "licenses/slint-1.19.1/GPL-3.0-only.txt"]
+    files = {key: key.encode() for key in names if key != omit}
+
+    def info(name, data):
+        entry = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        if not windows:
+            entry["executable"] = name == program and executable
+        return entry
+
+    manifest = {
+        "format": "pinch64-player-candidate/v1",
+        "target": "x86_64-pc-windows-msvc" if windows else "x86_64-unknown-linux-gnu",
+        "cpu": "reference", "native_rsp_default": True, "player": program,
+        "slint": "1.19.1", "license": "GPL-3.0-only", "missing_license_texts": [],
+        "files": {key: info(key, data) for key, data in files.items()},
+    }
+    manifest.update(edit or {})
+    files["MANIFEST.json"] = json.dumps(manifest).encode()
+    files.update(extra or {})
+    return files
+
+
 class PlayerArchive(unittest.TestCase):
     def archive(self, windows=False, omit="", extra=None, edit=None, executable=True):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         directory = Path(work.name)
-        program = "pinch64.exe" if windows else "bin/pinch64"
-        runtime = check.WINDOWS_RUNTIME if windows else check.LINUX_RUNTIME
-        names = [*check.REQUIRED, program, *runtime, "licenses/slint-1.19.1/GPL-3.0-only.txt"]
-        files = {key: key.encode() for key in names if key != omit}
-
-        def info(name, data):
-            entry = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-            if not windows:
-                entry["executable"] = name == program and executable
-            return entry
-
-        manifest = {
-            "format": "pinch64-player-candidate/v1",
-            "target": "x86_64-pc-windows-msvc" if windows else "x86_64-unknown-linux-gnu",
-            "cpu": "reference", "native_rsp_default": True, "player": program,
-            "slint": "1.19.1", "license": "GPL-3.0-only", "missing_license_texts": [],
-            "files": {key: info(key, data) for key, data in files.items()},
-        }
-        manifest.update(edit or {})
-        files["MANIFEST.json"] = json.dumps(manifest).encode()
-        files.update(extra or {})
+        files = player_files(windows, omit, extra, edit, executable)
         if windows:
             out = directory / "player.zip"
             with zipfile.ZipFile(out, "x") as archive:
@@ -54,7 +59,7 @@ class PlayerArchive(unittest.TestCase):
                 for key, data in files.items():
                     header = tarfile.TarInfo(key)
                     header.size = len(data)
-                    if key == program and executable:
+                    if key == "bin/pinch64" and executable:
                         header.mode = 0o755
                     archive.addfile(header, io.BytesIO(data))
         return check.check_package(out, directory / "unpacked")

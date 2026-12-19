@@ -751,7 +751,15 @@ at the stop and gives the counts (`verified`, `memory_differs`,
 differs. All verified means the ELF is the build in RDRAM. A difference
 points at a stale ELF, an overlay loaded over that address, or code the
 guest changed. It is a check at the stop, not a record of when the bytes
-changed.
+changed. For that, add `--code-record FILE` to `cartridge run`:
+`symbols.fills` compares every recorded instruction-cache fill with the
+bytes the ELF loads at the line's KSEG0 address and counts `matching`,
+`differing` and `outside_elf` lines. `first_differs` gives the guest
+`ticks` of the earliest differing fill and names its first differing word,
+with that word's status at the stop. The
+[libdragon overlay fixture](../crates/pinch64-headless/tests/fixtures/libdragon-overlay/README.md)
+loads code over a function it already ran, and the report names the
+second fill of that function at the time it first ran.
 The [libdragon crash fixture](../crates/pinch64-headless/tests/fixtures/libdragon-crash/README.md)
 is a pinned example. libdragon's own handler, reached in a field run,
 independently names the same function:
@@ -760,6 +768,20 @@ independently names the same function:
 cargo run --locked --release -p pinch64-headless -- cartridge boot crash.z64 \
   --instruction-budget 4000000 --symbols crash.elf
 ```
+
+`cartridge boot --trace-budget N` records up to N retired instruction PCs
+(`trace` in JSON, `Trace RETIRED PC` lines in text), each with the number
+of instructions retired before it. `--trace-from-retired R` starts the
+trace after R instructions, so a rerun with R a few instructions below an
+untraced run's `retired` shows the instructions that led to its stop.
+Guest time is deterministic, so the rerun reaches the same stop. With
+`--symbols`, each PC is named and checked as above at the stop. Tracing
+steps one instruction at a time and needs `--engine reference`; it leaves
+the PC, retired count, stop and state digest unchanged. With
+`--until-output`, output is still checked at the untraced run's slice
+boundaries, so the traced run stops where the untraced one did. On the crash
+fixture, the last two traced instructions are the call at `main+0x2c` and
+its delay slot, the caller frame libdragon's own backtrace reports.
 
 `cartridge run --symbols ELF` does the same for a field run, where the
 guest's own handler runs. It names the final PC and the first exception
@@ -1237,6 +1259,73 @@ the trace, including on blank or halted requests. Text mode prefixes each
 row with `Trace `. Hashing state on every request costs time. Leave tracing
 off when measuring throughput.
 
+To share or keep a run as one file, add `--movie-out MOVIE` (a new file).
+After a run that performs every requested field without a halt, it writes
+a `pinch64-movie 2` text file. Line 2 is `core` and the SHA-256 that
+identifies the core build's sources and features (the snapshot schema).
+Line 3 is `render off`, or the `--render-scale` used with `--render`;
+rendering writes guest memory, so it is part of the run. Line 4,
+`cartridge save KIND television ntsc|pal clock no|yes`, is what the core
+resolved from the image's header and its tables: the save board (`none`,
+`eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
+the boot television and the Joybus clock. Then come the
+controller script that the run used in the recording format, from `program`
+and `start boot` (memory choices, save, clock and Pak identities at boot)
+to `end N`, one `pak REQUEST PORT none|rumble|controller SHA256` line per
+`--pak-change` at the request where it took effect (after any wait for the
+guest's serial work), a `trace` line and the N trace rows. The file holds no image,
+save or card bytes. JSON `movie_out` gives `requests` (the requests the run
+performed), `written` and the file's `sha256`, or `null`; text prints
+`Movie written N requests SHA-256 …` or `Movie not written`. A halted run
+writes nothing and fails, and so does a run with a refused, skipped or
+unfinished Pak change. Recording excludes
+`--poll-input`, `--roundtrip-after`, `--sd-card`,
+`--is-viewer`, `--verify-trace`, `--movie` and the `--until-*` objectives.
+
+```sh
+pinch64 cartridge run --fields 600 --input play.script --save start.sav \
+  --render --movie-out run.movie IMAGE.z64
+pinch64 cartridge run --movie run.movie --save start.sav --render \
+  --format json IMAGE.z64 > verify.json
+```
+
+`--movie MOVIE` replaces `--input`, `--verify-trace` and `--fields` (a
+matching `--fields` is accepted). Supply the same image, starting save and
+Paks, memory choices (`--expansion-pak`, `--buffered-eeprom`) and rendering,
+and one `--pak-change REQUEST:PORT=…` per `pak` line at the request it names,
+with a card file of the named SHA-256 for `controller`. Other Pak changes are
+refused before boot, with the movie's list in the message. `pak` lines name
+ports 1–4, come in request then port order, at most one per port and request.
+A replayed change that takes effect at another request than its line names
+fails the run with a problem on stderr; JSON shows it as a `pak_changes`
+entry whose `request` differs from `planned`, even when every trace row matches.
+A damaged file, a version 1 file (which has no `cartridge` line) or another
+`render` value is refused before boot. So is a `cartridge` line that differs
+from what this build resolves for the image: a core update that resolves
+the image's save board (which can come from the header-hint table),
+television or clock differently would run another machine. The message
+names both lines, even when the save supplied would no longer fit the
+board, and no save, Pak or SD card output is written. Record the run again
+with the new build. The script's identity lines refuse other content, media
+or memory choices before the first request. `--engine` is not bound, so one
+movie can check
+both CPU engines. The run then
+verifies each request as `--verify-trace` does and reports JSON `movie`
+(text lines `Verify`, after `Movie core same|differs recorded … running …`)
+with the same `result`, `requests`, `matched` and
+`divergence`. JSON `input` is `{"source": "movie", "movie_sha256": ...}`.
+`movie.core` gives the `recorded` and `running` core identities and whether
+they are the `same`. The identity covers only the `pinch64-core` sources and
+features: the same core does not mean the same host, renderer or headless
+build. Record the commit or binary that made each run. A movie from another
+core build is verified, not refused: its first divergence shows where that build first behaves
+differently. The state digest also changes when the core's canonical state
+encoding does, so treat a `state`-only divergence from another build with
+care. The video column depends on the renderer and Vulkan device, as for
+`--verify-trace`. `--roundtrip-after N` combines with `--movie` to check a
+restored continuation against the recording. A movie file is read up to
+64 MiB, which holds more than an hour of NTSC fields.
+
 To exercise the session codec at a specific boundary, add
 `--roundtrip-after N` to a second run with the same starting inputs. For
 example, replay the 30 requests above with a restore after request 12.
@@ -1436,10 +1525,10 @@ For example, when the build lacks the requested renderer, the result is
 
 Check `format` before interpreting a report. Startup stages are
 `output_paths` (destination checks, including an existing
-`--sd-card-out` or `--code-record`), `read_image` (also the `--sd-card` image), `read_save`,
+`--sd-card-out`, `--code-record` or `--movie-out`), `read_image` (also the `--sd-card` image), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
-(including image or save rejection), `input` (script loading or validation, or
-a roundtrip boundary outside the request budget)
+(including image or save rejection), `input` (script or movie loading or validation, a movie whose request
+count differs from `--fields`, or a roundtrip boundary outside the request budget)
 and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
 `error`. Details on stderr can include local paths. A halt during the first
@@ -1465,7 +1554,8 @@ The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
 `requested_fields`, `input` (`source`: `script` with `--input`, plus
 `script_sha256`, the SHA-256 of the script file's bytes including comments
-and `program`/`start`/`end` lines; or `default` for controller 1 connected
+and `program`/`start`/`end` lines; `movie` with `--movie`, plus
+`movie_sha256`; or `default` for controller 1 connected
 with nothing held and ports 2–4 empty. `input_sha256` (`--input-digest`)
 instead hashes the states delivered; more `source` values may be added),
 `fields[]` (`index`, `outcome`, `ticks`, `scanout`:

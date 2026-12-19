@@ -42,7 +42,7 @@ owns any later Discussions adoption.
 | Task | Start here |
 | --- | --- |
 | Build and run a public diagnostic from a fresh checkout | [Headless smoke test](DEVELOPMENT.md#bootstrap-and-build-inputs), [case guide and negative control](../cases/README.md), [staged M0 cloud proof](DEVELOPMENT.md#m0-proof-from-a-fresh-cloud-checkout) |
-| Reproduce a CPU or cartridge failure | [Test selection](TESTING.md#choose-the-smallest-useful-boundary), [reference stepping and image inspection](REFERENCE_DIAGNOSTICS.md), [cold boot](TESTING.md#cold-cartridge-boot-diagnostic), [nemu64-test](../conformance/nemu64-test/README.md) |
+| Reproduce a CPU or cartridge failure | [Test selection](TESTING.md#choose-the-smallest-useful-boundary), [reference stepping and image inspection](REFERENCE_DIAGNOSTICS.md), [GDB remote](REFERENCE_DIAGNOSTICS.md#gdb-remote), [cold boot](TESTING.md#cold-cartridge-boot-diagnostic), [nemu64-test](../conformance/nemu64-test/README.md) |
 | Resume a multi-image comparison or conformance walk | [Reuse matched headless comparisons](../tools/bench/README.md#resume-a-headless-comparison), [resume a nemu64-test walk from recorded skips](../conformance/nemu64-test/README.md#outputs-and-resume) |
 | Identify a cartridge or survey compatibility | [Check one image against No-Intro](../tools/bench/README.md#check-one-cartridge-against-no-intro), [survey a private collection](../tools/bench/README.md#survey-a-private-collection), [evidence levels](TESTING.md#compatibility-evidence-levels) |
 | Prove generated CPU code ran | [Public native CPU diagnostic](TESTING.md#opt-in-cranelift-cpu-diagnostic), [ordinary headless fields](TESTING.md#headless-cartridge-field-runs) |
