@@ -1961,7 +1961,10 @@ mapped entry PCs, fails this test.
 block whose taken path joins a tail at the start of the odd page, so that only
 the joined span moves. Skipping the live check of that span fails it.
 `discovery_stops_at_the_top_of_the_user_segment` compiles the last line below
-`0x8000_0000` and compares one native entry with the reference.
+`0x8000_0000` and compares one native entry with the reference. Computing the
+block offset before reading the word fails it with a debug overflow. Its
+successor PC pins the reference's choice; hardware behavior past the segment is
+unpredictable.
 
 Out of scope in the generated families: ASID or mapping changes during a run,
 mapped accesses at EXL or ERL, user, supervisor and 64-bit addressing, page
