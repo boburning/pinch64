@@ -112,7 +112,7 @@ semantics it can rely on, checked on cartridge code by
 
 - **Breakpoints.** `RunRequest::stop_at` stops before the instruction at that PC is fetched, and the report is `ReachedPc`. A stop at the current PC retires nothing. To continue, run one instruction with no stop, then run to the breakpoint again.
 - **Delay slots.** A stop or step at a delay slot reports the pending branch in `CpuObservation::delay_slot`. A jump-and-link has already written its link register by then.
-- **Faults.** Stepping a faulting instruction retires nothing. It delivers the exception with EPC at that instruction.
+- **Faults.** Stepping a faulting instruction retires nothing and delivers the exception. EPC follows the CPU rules, not the step. Outside a delay slot with EXL clear, EPC is the faulting instruction and Cause.BD is clear (checked here). In a delay slot, EPC is the branch and BD is set (`cop0_tlb_exceptions`). With EXL already set, EPC keeps its earlier value.
 - **Loops.** A breakpoint at any PC of a loop is hit on every pass. That includes a `b .` idle loop, which a run may otherwise retire in bulk.
 - **No side effects.** Stopping, stepping and continuing reach the same state digest and guest time as an uninterrupted run of the same number of instructions. Integer IR stops at the same counts.
 
