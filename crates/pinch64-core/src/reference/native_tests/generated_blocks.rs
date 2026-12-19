@@ -24,7 +24,7 @@ use std::cell::Cell;
 use crate::{
     GuestTime,
     dcache::DataCache,
-    reference::resident::RETIRED,
+    reference::resident::{MAPPED_DATA, MAPPED_RETIRED},
     tlb::{Tlb, TlbOperation},
 };
 
@@ -50,9 +50,10 @@ const TRAMPOLINE: [u32; 2] = [
 ];
 // Mapped code spans an even and an odd page at unrelated frames.
 const CODE_VA: u64 = 0x0040_0000;
-const CODE_FRAMES: [usize; 2] = [0x0010_0000, 0x0010_5000];
-// s0 and s1 reach the window through these two pairs.
-const DATA_VA: [u64; 2] = [0x0060_0000, 0x0080_0000];
+const CODE_FRAMES: [u32; 2] = [0x0010_0000, 0x0010_5000];
+// s0 and s1 reach the window through these two pairs. The three tags use
+// different slots of the remembered TLB lookups.
+const DATA_VA: [u64; 2] = [0x0060_2000, 0x0080_4000];
 const WINDOW_FRAME: u32 = 0x2000;
 const SPARE_FRAME: u32 = 0x7000;
 const ASID: u64 = 0x2a;
@@ -534,13 +535,13 @@ fn start(template: &Machine, case: &Case) -> Machine {
         write(&mut machine.ram[at..], &TRAMPOLINE);
         for (i, &word) in case.words.iter().enumerate() {
             let offset = mapping.code_offset as usize + 4 * i;
-            let at = CODE_FRAMES[offset >> 12] + (offset & 0xfff);
+            let at = CODE_FRAMES[offset >> 12] as usize + (offset & 0xfff);
             machine.ram[at..at + 4].copy_from_slice(&word.to_be_bytes());
         }
         let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
         let lo = |frame| entry_lo(frame, mapping.code_cached, true, true, mapping.code_global);
         let hi = if mapping.code_global { 0 } else { ASID };
-        install(tlb, 0, CODE_VA | hi, CODE_FRAMES.map(|f| lo(f as u32)));
+        install(tlb, 0, CODE_VA | hi, CODE_FRAMES.map(lo));
         for (i, page) in mapping.data.iter().enumerate() {
             let global = matches!(page.tag, Tag::Global);
             let hi = match page.tag {
@@ -589,10 +590,13 @@ fn cache(machine: &Machine) -> [u8; 32] {
 #[derive(Default)]
 struct Reach {
     compiled: u32,
-    // Cases where the resident path retired code after warmup, and its
-    // retirements over whole cases.
-    resident: u32,
+    // Cases where the resident path retired mapped code, or translated
+    // mapped data, after warmup. Its mapped retirements and data
+    // translations over whole cases.
+    resident_code: u32,
+    resident_data: u32,
     resident_retired: u64,
+    data_translations: u64,
     native_after_warmup: u32,
     retired: u64,
     native_retired: u64,
@@ -607,7 +611,8 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     // exception ends a request without retiring the faulting word, so
     // continue until the budget is spent.
     let mut remaining = case.words.len() as u64 * 6000;
-    let before = RETIRED.with(Cell::get);
+    let mapped = || (MAPPED_RETIRED.with(Cell::get), MAPPED_DATA.with(Cell::get));
+    let before = mapped();
     // A request that ends at delivery starts the next one in the handler,
     // which retires at least four words.
     let mut requests = remaining / 2;
@@ -639,7 +644,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
         .filter(|region| matches!(region.plan, crate::reference::native::Plan::Ready(_)))
         .count() as u64;
     reach.compiled += u32::from(engine.blocks.has_charges() && warm.compiled_regions > loops);
-    let resident = RETIRED.with(Cell::get);
+    let resident = mapped();
     for (i, &(count, ticks)) in case.cuts.iter().enumerate() {
         let request = RunRequest {
             event_at: ticks.map(|t| GuestTime::from_ticks(native.cpu.time.ticks() + t)),
@@ -674,9 +679,11 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
             prop_assert_eq!(native.state_digest(), stepped.state_digest(), "cut {}", i);
         }
     }
-    let after = RETIRED.with(Cell::get);
-    reach.resident += u32::from(after > resident);
-    reach.resident_retired += after - before;
+    let after = mapped();
+    reach.resident_code += u32::from(after.0 > resident.0);
+    reach.resident_data += u32::from(after.1 > resident.1);
+    reach.resident_retired += after.0 - before.0;
+    reach.data_translations += after.1 - before.1;
     prop_assert_eq!(native.state_digest(), stepped.state_digest());
     let end = engine.stats();
     reach.native_after_warmup += u32::from(end.retired > warm.retired);
@@ -705,12 +712,14 @@ fn sweep(cases: u32, seed: u64, mapped: bool) -> Reach {
     let reach = reach.into_inner();
     eprintln!(
         "generated blocks (mapped {mapped}): {} of {cases} compiled blocks, {} ran \
-         generated code after warmup, {} ran resident code ({} retired), {} of {} retired \
-         natively",
+         generated code after warmup, {} ran mapped resident code ({} retired), {} \
+         translated mapped data there ({} times), {} of {} retired natively",
         reach.compiled,
         reach.native_after_warmup,
-        reach.resident,
+        reach.resident_code,
         reach.resident_retired,
+        reach.resident_data,
+        reach.data_translations,
         reach.native_retired,
         reach.retired
     );
@@ -750,7 +759,13 @@ fn generated_hot_blocks_match_stepped_execution_on_many_cases() {
 #[test]
 fn generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cuts() {
     let reach = sweep(CASES, 0x7_1b00, true);
-    // Most cases must keep resident execution after warmup, between the
-    // faults that each data mapping can raise.
-    assert!(reach.resident >= CASES * 3 / 4, "{}", reach.resident);
+    // Most cases must keep resident execution of mapped code after
+    // warmup. A tenth of the cases fetch uncached code, and data reaches
+    // the resident path only through a cached, valid, matching s0 or s1.
+    assert!(
+        reach.resident_code >= CASES * 3 / 4,
+        "{}",
+        reach.resident_code
+    );
+    assert!(reach.resident_data >= CASES / 2, "{}", reach.resident_data);
 }

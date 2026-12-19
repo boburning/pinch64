@@ -1913,11 +1913,17 @@ through two more pairs. Each pair is global, matches the current ASID or misses.
 It can be invalid, clean or uncached, and its window page can be even or odd.
 s1 starts at the same byte as s0 or 0x40 after it. The handler also serves the
 refill vector. Native blocks refuse mapped code, so this family compares the
-resident path's translation, permission and cache choices with stepping. At
-least three quarters of the cases must retire resident work after warmup.
+resident path's translation, permission and cache choices with stepping.
+Test-only counters see resident runs that start at a mapped PC and data
+addresses that the resident path translates through the TLB. After warmup, at
+least three quarters of the cases must retire mapped code there and half must
+translate mapped data there.
 
-Out of scope: ASID or mapping changes during a run, 64-bit and supervisor
-addressing, self-modifying code and interrupts. For a longer replay of both
+Out of scope: ASID or mapping changes during a run, mapped accesses at EXL or
+ERL, user, supervisor and 64-bit addressing, page sizes other than 4 KiB,
+multiple matches and TLB shutdown, and self-modifying code and interrupts. The
+resident path never fills a mapped D-cache line; it only hits lines that
+stepping filled. For a longer replay of both
 families, run the ignored
 `generated_hot_blocks_match_stepped_execution_on_many_cases` with
 `PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.

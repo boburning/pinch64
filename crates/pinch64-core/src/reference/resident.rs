@@ -13,11 +13,13 @@ use crate::GuestTime;
 #[cfg(test)]
 mod tests;
 
-// Instructions retired here on this thread, so that generated tests can
-// show that their cases reach this path.
+// On this thread, instructions retired here in runs that start at a
+// TLB-mapped PC, and data addresses translated here through the TLB.
+// Generated tests use them to show that mapped cases reach this path.
 #[cfg(test)]
 thread_local! {
-    pub(super) static RETIRED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static MAPPED_RETIRED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static MAPPED_DATA: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) struct Run {
@@ -82,6 +84,8 @@ impl Machine {
         }
 
         let budget = request.instruction_budget - retired;
+        #[cfg(test)]
+        let start = self.cpu.pc;
         let mut count = 0;
         let mut elapsed = 0;
         let mut completed_slot = Ok(None);
@@ -258,7 +262,9 @@ impl Machine {
         self.stall_ticks_skipped += elapsed - count;
         debug_assert!(!self.any_device_due(self.cpu.time));
         #[cfg(test)]
-        RETIRED.with(|retired| retired.set(retired.get() + count));
+        if !start.is_kseg0() {
+            MAPPED_RETIRED.with(|retired| retired.set(retired.get() + count));
+        }
         Some(Run {
             retired: count,
             completed_slot,
@@ -283,7 +289,13 @@ impl Machine {
             return None;
         }
         match cop0.tlb.translate_cached(address, access) {
-            Translation::Mapped(mapped) if mapped.cached => Some(mapped.physical),
+            Translation::Mapped(mapped) if mapped.cached => {
+                #[cfg(test)]
+                if access != Access::Fetch {
+                    MAPPED_DATA.with(|count| count.set(count.get() + 1));
+                }
+                Some(mapped.physical)
+            }
             _ => None,
         }
     }
