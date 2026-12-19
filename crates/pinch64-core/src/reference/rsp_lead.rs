@@ -109,8 +109,9 @@ impl Machine {
     pub(super) fn start_rsp_lead(&mut self) -> bool {
         let now = self.cpu.time.ticks();
         let lead = &mut self.rsp_lead;
-        // The DPC fetches commands only at a DPC write, and a CPU DPC
-        // write catches up first, so an XBUS fetch reads the lockstep DMEM.
+        // The DPC fetches commands only at a DPC write. A CPU DPC write
+        // catches up first and an RSP DPC write is not local, so an XBUS
+        // fetch reads the lockstep DMEM.
         if !lead.allowed || now < lead.retry_at {
             return false;
         }

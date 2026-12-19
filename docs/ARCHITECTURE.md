@@ -3192,8 +3192,8 @@ the RSP is running without SP DMA, single-step or a pending tick, a
 request can clock up to 1,536 CPU ticks of local work at once, never past
 the request's event. XBUS does not prevent a lead: the DPC fetches
 commands only at a DPC write, so an XBUS fetch reads DMEM after the CPU
-catches the lead up or at the RSP's own full tick. Local issues change only SP local
-memory and RSP state. They include MFC0 from SP registers 0–7, including
+catches the lead up or at the RSP's own full tick. Local issues change
+only SP local memory and RSP state. They include MFC0 from SP registers 0–7, including
 the semaphore test and set, and MTC0 to the two DMA address registers and
 the semaphore. Length writes start DMA and status writes can halt or
 signal, so both require a full tick, as do BREAK and DPC moves other
