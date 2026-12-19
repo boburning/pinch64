@@ -90,6 +90,11 @@ export component Detail inherits Text {
     accessible-label: self.text;
 }
 
+export struct SettingViewport {
+    top: length,
+    height: length,
+}
+
 // The overview can change while the pointer is held. Dispatch the key
 // captured on press so the controller rejects a stale release.
 export component Setting inherits ReleaseScope {
@@ -135,8 +140,26 @@ export component Setting inherits ReleaseScope {
         clicked => { if (root.enabled) { root.clicked(self.pressed-key); } }
     }
     in property <bool> preferred;
-    in property <length> viewport;
+    in property <SettingViewport> viewport;
     callback reveal(length, length);
+
+    // Scrolling with the mouse can leave keyboard focus outside the
+    // viewport. Reveal that action on the first press without arming it.
+    // The fixed Back and Done buttons have no viewport.
+    private property <length> top: self.absolute-position.y - root.viewport.top;
+    private property <length> exposed: min(root.viewport.height, root.top + root.height) - max(0px, root.top);
+    // Allow the 4px reveal margin for a row taller than the list,
+    // plus one pixel of rounding on scaled displays.
+    private property <bool> readable: root.viewport.height == 0px
+        || (root.exposed > 0px && root.exposed + 1px >= min(root.height, root.viewport.height - 4px));
+    active: root.has-focus && root.readable;
+    key-pressed(event) => {
+        if (!root.readable && (event.text == Key.Return || event.text == Key.Space)) {
+            if (!event.repeat) { root.reveal(root.y, root.height); }
+            return accept;
+        }
+        return reject;
+    }
 
     horizontal-stretch: 1;
     init => { if (self.enabled && self.preferred) { self.focus(); } }
@@ -230,8 +253,13 @@ export component SetupPanel inherits FocusScope {
             : @tr("Auto uses a verified accessory for the game or leaves the slot empty. Controller Pak uses the matching numbered card. Empty ports use no Pak.");
     }
 
+    private property <SettingViewport> viewport: {
+        top: scroll.absolute-position.y,
+        height: scroll.visible-height,
+    };
+
     function reveal(top: length, size: length) {
-        if (top + scroll.content-y < 0px) {
+        if (top + scroll.content-y < 0px || size > scroll.visible-height) {
             scroll.content-y = min(0px, 4px - top);
         } else if (top + size + scroll.content-y > scroll.visible-height) {
             scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, scroll.visible-height - top - size - 4px));
@@ -307,7 +335,7 @@ export component SetupPanel inherits FocusScope {
                 if root.cards && !root.received : Setting {
                     enabled: !root.busy && !root.setup.blocked;
                     text: @tr("Create blank card");
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     accessible-description: root.setup.blocked ? message.text
                         : @tr("Create a formatted card immediately in the first unused slot. Existing cards stay in place.");
                     reveal(top, size) => { root.reveal(top, size); }
@@ -322,7 +350,7 @@ export component SetupPanel inherits FocusScope {
                     text: @tr("Import cards…");
                     note: @tr("Copies on selection.");
                     preferred: root.focus-target == SetupAction.import-cards;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     accessible-description: @tr("{} {}", self.note, root.cards-hint);
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
@@ -331,7 +359,7 @@ export component SetupPanel inherits FocusScope {
                 if !root.overview && !root.cards && root.setup.game : Setting {
                     enabled: !root.busy;
                     text: @tr("Use profile");
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.choose, root.seat, SetupChoice.inherit, token); }
@@ -340,7 +368,7 @@ export component SetupPanel inherits FocusScope {
                     enabled: !root.busy;
                     text: value == SetupChoice.auto && root.setup.game && !root.connection
                         ? root.automatic(root.setup.ports[root.seat].automatic) : root.label(value, 0);
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.choose, root.seat, value, token); }
@@ -377,7 +405,7 @@ export component SetupPanel inherits FocusScope {
                     enabled: !root.busy;
                     text: @tr("Console memory · {}", root.label(root.setup.memory, 0));
                     preferred: root.focus-target == SetupAction.memory;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     accessible-description: message.text;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
@@ -395,7 +423,7 @@ export component SetupPanel inherits FocusScope {
                             : @tr("Controller {} · Unavailable", index + 1);
                         enabled: !root.busy && root.setup.available;
                         preferred: root.focus-target == SetupAction.connection && root.seat == index;
-                        viewport: scroll.visible-height;
+                        viewport: root.viewport;
                         accessible-description: message.text;
                         reveal(top, size) => { root.reveal(group.y + top, size); }
                         key: root.setup.key;
@@ -408,7 +436,7 @@ export component SetupPanel inherits FocusScope {
                             : @tr("Pak {} · Unavailable", index + 1);
                         enabled: !root.busy && root.setup.available && (root.setup.game || group.seat.mode != SetupChoice.empty);
                         preferred: root.focus-target == SetupAction.accessory && root.seat == index;
-                        viewport: scroll.visible-height;
+                        viewport: root.viewport;
                         accessible-description: message.text;
                         reveal(top, size) => { root.reveal(group.y + top, size); }
                         key: root.setup.key;
@@ -432,7 +460,7 @@ export component SetupPanel inherits FocusScope {
                     Setting {
                         enabled: !root.busy;
                         text: root.setup.pause-on-disconnect ? @tr("Pause on disconnect · On") : @tr("Pause on disconnect · Off");
-                        viewport: scroll.visible-height;
+                        viewport: root.viewport;
                         accessible-description: @tr("{} {}", disconnect.text, message.text);
                         reveal(top, size) => { root.reveal(parent.y + top, size); }
                         key: root.setup.key;
@@ -442,7 +470,7 @@ export component SetupPanel inherits FocusScope {
                 if root.overview && !root.setup.game : Setting {
                     enabled: !root.busy;
                     text: @tr("Use built-in setup");
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     accessible-description: message.text;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
@@ -451,7 +479,7 @@ export component SetupPanel inherits FocusScope {
                 if root.overview && !root.setup.game : Setting {
                     enabled: !root.busy;
                     text: @tr("Clear port overrides");
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     accessible-description: message.text;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
@@ -460,7 +488,7 @@ export component SetupPanel inherits FocusScope {
                 if root.overview && !root.setup.game : Setting {
                     text: @tr("Save as defaults");
                     preferred: root.focus-target == SetupAction.save;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     enabled: !root.busy && root.setup.readable;
                     accessible-description: message.text;
                     reveal(top, size) => { root.reveal(top, size); }
@@ -471,7 +499,7 @@ export component SetupPanel inherits FocusScope {
                     enabled: !root.busy;
                     text: @tr("Controller Pak files…");
                     preferred: root.focus-target == SetupAction.cards;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     accessible-description: root.setup.game ? @tr("Create a blank card.") : @tr("Create or import Controller Paks.");
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
@@ -484,7 +512,7 @@ export component SetupPanel inherits FocusScope {
                     text: @tr("Import cartridge save…");
                     note: @tr("Creates missing saves immediately.");
                     preferred: root.focus-target == SetupAction.import-save;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     enabled: !root.busy;
                     accessible-description: @tr("{} {}", self.note, root.import-hint);
                     reveal(top, size) => { root.reveal(top, size); }
@@ -497,7 +525,7 @@ export component SetupPanel inherits FocusScope {
                 if root.overview && !root.setup.game : Setting {
                     text: @tr("Restore previous card…");
                     preferred: root.focus-target == SetupAction.restore-card;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     enabled: !root.busy;
                     accessible-description: root.restore-hint;
                     reveal(top, size) => { root.reveal(top, size); }
@@ -510,7 +538,7 @@ export component SetupPanel inherits FocusScope {
                 if root.overview && !root.setup.game : Setting {
                     text: @tr("Open paused…");
                     preferred: root.focus-target == SetupAction.open-paused;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     enabled: !root.busy;
                     accessible-description: root.paused-hint;
                     reveal(top, size) => { root.reveal(top, size); }
@@ -523,7 +551,7 @@ export component SetupPanel inherits FocusScope {
                 if root.overview && !root.setup.game : Setting {
                     text: @tr("Open buffered…");
                     preferred: root.focus-target == SetupAction.open-buffered;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     enabled: !root.busy;
                     accessible-description: root.buffered-hint;
                     reveal(top, size) => { root.reveal(top, size); }

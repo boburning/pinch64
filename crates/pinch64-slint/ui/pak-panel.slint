@@ -2,7 +2,7 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Detail, Directory, PakFeedback, Setting, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView } from "setup-panel.slint";
+import { Detail, Directory, PakFeedback, Setting, SettingViewport, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView } from "setup-panel.slint";
 
 export component PakPanel inherits FocusScope {
     in property <SetupView> setup;
@@ -75,8 +75,13 @@ export component PakPanel inherits FocusScope {
         return @tr("Note {} of {} · {} · Game {} · Blocks: {}", data.index + 1, data.count, name, data.game, data.blocks);
     }
 
+    private property <SettingViewport> viewport: {
+        top: scroll.absolute-position.y,
+        height: scroll.visible-height,
+    };
+
     function reveal(top: length, size: length) {
-        if (top + scroll.content-y < 0px) {
+        if (top + scroll.content-y < 0px || size > scroll.visible-height) {
             scroll.content-y = min(0px, 4px - top);
         } else if (top + size + scroll.content-y > scroll.visible-height) {
             scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, scroll.visible-height - top - size - 4px));
@@ -126,7 +131,7 @@ export component PakPanel inherits FocusScope {
                     text: @tr("Resume until idle");
                     enabled: root.changeable;
                     accessible-description: message.text;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.wait-idle, 0, SetupChoice.auto, token); }
@@ -138,7 +143,7 @@ export component PakPanel inherits FocusScope {
                     text: root.controller(i, port);
                     enabled: !root.busy && port.active-mode != SetupChoice.empty;
                     preferred: root.setup.focus == SetupAction.inspect && root.setup.port == i;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.inspect, i, SetupChoice.auto, token); }
@@ -147,7 +152,7 @@ export component PakPanel inherits FocusScope {
                     text: @tr("Controller Pak files…");
                     preferred: root.setup.focus == SetupAction.cards;
                     enabled: !root.busy;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.cards, 0, SetupChoice.auto, token); }
@@ -163,7 +168,7 @@ export component PakPanel inherits FocusScope {
                     preferred: root.setup.focus == SetupAction.next-note;
                     enabled: !root.busy;
                     accessible-description: root.current-note();
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.next-note, 0, SetupChoice.auto, token); }
@@ -175,7 +180,7 @@ export component PakPanel inherits FocusScope {
                     text: @tr("Remove Pak");
                     enabled: root.changeable;
                     accessible-description: root.controller(root.setup.port, root.active);
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.change-pak, 0, SetupChoice.no-pak, token); }
@@ -190,7 +195,7 @@ export component PakPanel inherits FocusScope {
                     note: !root.setup.available ? @tr("Couldn’t read this game’s settings.")
                         : root.disconnected && !root.remembered ? @tr("Controller set to Empty for next launch.") : "";
                     accessible-description: self.note;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.remember, 0, SetupChoice.auto, token); }
@@ -201,7 +206,7 @@ export component PakPanel inherits FocusScope {
                 if root.detail && root.empty && root.setup.pak.game-card : Setting {
                     text: @tr("Insert this game’s card");
                     enabled: root.changeable;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.change-pak, 0, SetupChoice.game-card, token); }
@@ -210,7 +215,7 @@ export component PakPanel inherits FocusScope {
                     text: @tr("Insert Card {}", card);
                     enabled: root.changeable;
                     accessible-description: root.controller(root.setup.port, root.active);
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.change-pak, card, SetupChoice.controller, token); }
@@ -218,7 +223,7 @@ export component PakPanel inherits FocusScope {
                 if root.detail && root.empty : Setting {
                     text: @tr("Insert Rumble Pak");
                     enabled: root.changeable;
-                    viewport: scroll.visible-height;
+                    viewport: root.viewport;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.change-pak, 0, SetupChoice.rumble, token); }

@@ -510,6 +510,94 @@ fn compact_setup_shows_both_import_consequences_in_either_direction() {
 }
 
 #[test]
+fn setup_wheel_hides_import_under_the_pointer() {
+    setup_wheel(false);
+}
+
+#[test]
+fn setup_wheel_hides_import_over_the_scrollbar() {
+    setup_wheel(true);
+}
+
+fn setup_wheel(over_bar: bool) {
+    use slint::platform::{Key, WindowEvent};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let ui = compact_setup();
+    ui.set_setup(SetupView {
+        page: SetupPage::Cards,
+        key: "2".into(),
+        ..ui.get_setup()
+    });
+    draw(&ui, false);
+    let called = Rc::new(RefCell::new(Vec::new()));
+    let seen = called.clone();
+    ui.on_setup_action(move |action, _, _, _| seen.borrow_mut().push(action));
+
+    let label = "Import cards…";
+    setup_tap(&ui, Key::Backtab);
+    within_scroll(&ui, "SetupPanel", label);
+    let list = ElementHandle::find_by_element_id(&ui, "SetupPanel::scroll")
+        .next()
+        .unwrap();
+    let scroll = |delta_y| {
+        let start = list.absolute_position();
+        let x = if over_bar {
+            list.size().width - 7.
+        } else {
+            22.
+        };
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(start.x + x, start.y + 30.),
+            delta_x: 0.,
+            delta_y,
+        });
+        draw(&ui, false);
+    };
+    let import = button(&ui, label);
+    let hide = || {
+        scroll(100_000.);
+        let top = import.absolute_position().y - list.absolute_position().y;
+        assert!(
+            top >= list.size().height,
+            "import is still visible at {top}"
+        );
+    };
+
+    hide();
+    setup_tap(&ui, Key::Return);
+    assert!(called.borrow().is_empty(), "activated hidden import");
+    within_scroll(&ui, "SetupPanel", label);
+
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+    hide();
+    scroll(-100_000.);
+    within_scroll(&ui, "SetupPanel", label);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Space.into(),
+    });
+    assert!(called.borrow().is_empty(), "revived a held activation");
+    setup_tap(&ui, Key::Return);
+    assert_eq!(called.take(), [SetupAction::ImportCards]);
+
+    // A button taller than the list cannot fit, even after reveal.
+    // Start at its label and allow a deliberate second press.
+    ui.set_text_size(56.);
+    draw(&ui, false);
+    assert!(import.size().height > list.size().height);
+    hide();
+    setup_tap(&ui, Key::Return);
+    assert!(called.borrow().is_empty());
+    let top = import.absolute_position().y - list.absolute_position().y;
+    assert!((-1. ..=5.).contains(&top), "revealed at {top}");
+    setup_tap(&ui, Key::Return);
+    assert_eq!(called.take(), [SetupAction::ImportCards]);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn compact_setup_shows_pending_and_returns_to_a_safe_action() {
     use slint::platform::Key;
     use std::cell::RefCell;
