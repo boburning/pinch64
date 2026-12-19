@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button } from "button.slint";
+import { Activation, Button } from "button.slint";
 import { ScrollView } from "std-widgets.slint";
 import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryView } from "recovery-panel.slint";
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
@@ -110,6 +110,7 @@ export component AppWindow inherits Window {
     in property <string> archive-key;
     out property <bool> game-focused: game-scope.has-focus;
     callback game-focus-changed(bool);
+    public function cancel-activation() { Activation.generation += 1; }
     public function focus-game() { game-scope.focus(); }
     function toggle-fullscreen() {
         // The focused header button disappears in fullscreen. Give the

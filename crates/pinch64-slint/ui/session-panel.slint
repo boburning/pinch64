@@ -307,6 +307,7 @@ export component SessionPanel inherits FocusScope {
                         : item == Intent.retroarch ? @tr("Write one .srm for the Mupen64Plus-Next or ParaLLEl-N64 core in RetroArch.")
                         : @tr("Write to a new folder. Leave profile files unchanged.");
                     reveal(top, size) => { root.reveal(top, size); }
+                    revision: "\{root.progress.copy-key}/\{self.caption}";
                     clicked => { root.copy-saves(item, root.progress.copy-key); }
                 }
             }
@@ -343,6 +344,7 @@ export component SessionPanel inherits FocusScope {
             enabled: root.idle && root.progress.ready;
             description: root.warning;
             horizontal-stretch: 1;
+            revision: root.progress.key;
             clicked => { root.confirm(self.review-key); }
         }
     }

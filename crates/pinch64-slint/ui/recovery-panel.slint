@@ -135,6 +135,7 @@ export component RecoveryPanel inherits Rectangle {
                 text: @tr("Cancel");
                 description: root.description;
                 init => { self.token = root.data.key; details.content-y = 0px; self.focus(); }
+                revision: root.data.key;
                 clicked => { root.decide(self.token, false); }
             }
             Button {
@@ -143,6 +144,7 @@ export component RecoveryPanel inherits Rectangle {
                 init => { self.token = root.data.key; }
                 enabled: root.data.armed;
                 description: root.description;
+                revision: root.data.key;
                 clicked => { root.decide(self.token, true); }
             }
         }
