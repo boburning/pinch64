@@ -32,6 +32,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QStringList keyLabels READ keyLabels NOTIFY keyLabelsChanged)
     Q_PROPERTY(QString setupWarning READ setupWarning CONSTANT)
     Q_PROPERTY(QString padWarning READ padWarning CONSTANT)
+    Q_PROPERTY(QString toggleWarning READ toggleWarning CONSTANT)
     Q_PROPERTY(QString keyboardWarning READ keyboardWarning CONSTANT)
     Q_PROPERTY(Phase phase READ phase NOTIFY phaseChanged)
     Q_PROPERTY(Pending pending READ pending NOTIFY pendingChanged)
@@ -119,6 +120,8 @@ public:
     // Whether the current run has started a VI field (crates/pinch64-qt/src/player.rs).
     enum Picture { PictureShown, PictureStarting, PictureMissing };
     Q_ENUM(Picture)
+    enum KeyLayout { StandardKeys, LeftHandKeys, RightHandKeys };
+    Q_ENUM(KeyLayout)
 
     PlayerModel(QString profile, QString brand);
     ~PlayerModel() override;
@@ -131,6 +134,7 @@ public:
     Q_INVOKABLE void resetSetup();
     Q_INVOKABLE bool clearControllerOverrides();
     QString padWarning() const { return m_padWarning; }
+    QString toggleWarning() const { return m_toggleWarning; }
     Q_INVOKABLE int stickValue(int port, bool full) const;
     Q_INVOKABLE QString changeStick(int port, int dead, int full);
     Q_INVOKABLE int padSource(int port, int action) const;
@@ -138,7 +142,11 @@ public:
     Q_INVOKABLE QString resetPad(int port);
     QString keyboardWarning() const { return m_keyboard.warning(); }
     Q_INVOKABLE QString bindKey(int index, int key);
-    Q_INVOKABLE QString resetKeys();
+    Q_INVOKABLE QString resetKeys() { return useKeyLayout(StandardKeys); }
+    Q_INVOKABLE QString useKeyLayout(KeyLayout layout);
+    // N64 button bits that toggle on a controller port, as player.rs stores them.
+    Q_INVOKABLE int toggleMask(int port) const;
+    Q_INVOKABLE QString setToggleMask(int port, int mask);
     bool ready() const { return bool(m_player); }
     Phase phase() const { return static_cast<Phase>(m_view.phase); }
     Pending pending() const { return static_cast<Pending>(m_view.pending); }
@@ -291,6 +299,7 @@ private:
     QString changePad(int port, bool reset, int action, int source);
     QString m_setupWarning;
     QString m_padWarning;
+    QString m_toggleWarning;
     Keyboard m_keyboard;
     QString m_profile;
     QString m_brand;

@@ -440,26 +440,30 @@ enum KeyChange {
     Unsynced,
 }
 
+/// `edit` is a `PinchKeyEdit`: bind `code` at `index`, or choose a layout.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn pinch_keyboard_change(
     profile: Text,
     keys: &mut Keys,
-    reset: bool,
+    edit: u32,
     index: usize,
     code: u8,
 ) -> KeyChange {
     use pinch64_host::WriteStateError;
-    use pinch64_sdl::keyboard::Bindings;
+    use pinch64_sdl::keyboard::{Bindings, Layout};
 
     let Some(path) = (unsafe { profile.path() }) else {
         return KeyChange::Failed;
     };
     let current = Bindings(keys.codes);
-    let next = if reset {
-        Bindings::default()
-    } else if let Some(next) = current.bind(index, code) {
-        next
-    } else {
+    let next = match edit {
+        0 => current.bind(index, code),
+        1 => Some(Bindings::layout(Layout::Default)),
+        2 => Some(Bindings::layout(Layout::LeftHand)),
+        3 => Some(Bindings::layout(Layout::RightHand)),
+        _ => None,
+    };
+    let Some(next) = next else {
         return KeyChange::Invalid;
     };
     let result = match next.save(&path, current) {
@@ -520,6 +524,51 @@ unsafe extern "C" fn pinch_pad_change(
         Err(WriteStateError::DirectorySync(_)) => KeyChange::Unsynced,
     };
     player.pad_bindings = next;
+    result
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_toggle_load(player: &mut Player, profile: Text) -> bool {
+    let loaded =
+        unsafe { profile.path() }.and_then(|path| pinch64_sdl::toggles::Settings::load(&path).ok());
+    player.set_toggles(loaded.unwrap_or_default());
+    loaded.is_some()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_toggle_mask(player: &Player, port: usize) -> i32 {
+    player
+        .toggles()
+        .0
+        .get(port)
+        .map_or(-1, |mask| i32::from(*mask))
+}
+
+/// Save one port's toggle buttons. Every latched button is released.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_toggle_change(
+    player: &mut Player,
+    profile: Text,
+    port: usize,
+    mask: u16,
+) -> KeyChange {
+    use pinch64_host::WriteStateError;
+    if !player.can_edit_pad() {
+        return KeyChange::Invalid;
+    }
+    let Some(path) = (unsafe { profile.path() }) else {
+        return KeyChange::Failed;
+    };
+    let current = player.toggles();
+    let Some(next) = current.with(port, mask) else {
+        return KeyChange::Invalid;
+    };
+    let result = match next.save(&path, current) {
+        Ok(()) => KeyChange::Saved,
+        Err(WriteStateError::BeforeReplacement(_)) => return KeyChange::Failed,
+        Err(WriteStateError::DirectorySync(_)) => KeyChange::Unsynced,
+    };
+    player.set_toggles(next);
     result
 }
 

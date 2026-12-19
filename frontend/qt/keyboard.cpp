@@ -67,17 +67,12 @@ QStringList Keyboard::labels() const
 
 QString Keyboard::bind(int index, int key)
 {
-    return change(false, index, key);
+    return change(PinchKeyEdit::Bind, index, key);
 }
 
-QString Keyboard::reset()
+QString Keyboard::change(PinchKeyEdit edit, int index, int key)
 {
-    return change(true, 0, 0);
-}
-
-QString Keyboard::change(bool reset, int index, int key)
-{
-    switch (pinch_keyboard_change(borrowed(m_profile), &m_keys, reset, std::size_t(index), code(key))) {
+    switch (pinch_keyboard_change(borrowed(m_profile), &m_keys, edit, std::size_t(index), code(key))) {
     case PinchKeyChange::Saved:
         return {};
     case PinchKeyChange::Invalid:

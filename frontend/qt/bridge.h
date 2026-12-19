@@ -19,6 +19,7 @@ struct PinchText {
 };
 struct PinchKeys { std::uint8_t codes[18]; };
 enum class PinchKeyChange : std::uint32_t { Saved, Invalid, Failed, Unsynced };
+enum class PinchKeyEdit : std::uint32_t { Bind, Default, LeftHand, RightHand };
 enum class PinchCardImport : std::uint32_t { Imported, Invalid, Full, Storage, Unconfirmed, Cartridge, Several, Empty };
 enum class PinchCardSpace : std::uint8_t { Unknown = 253, Blank = 254, Unavailable = 255 };
 PinchCardImport pinch_create_card(PinchText profile, std::uint64_t serial, std::uint8_t *number);
@@ -35,7 +36,10 @@ bool pinch_pad_load(PinchPlayer *, PinchText profile);
 std::int32_t pinch_pad_source(const PinchPlayer *, std::size_t port, std::size_t action);
 PinchKeyChange pinch_pad_change(PinchPlayer *, PinchText profile, std::size_t port, bool reset, std::size_t action, std::uint8_t source);
 bool pinch_keyboard_load(PinchText profile, PinchKeys *);
-PinchKeyChange pinch_keyboard_change(PinchText profile, PinchKeys *, bool reset, std::size_t index, std::uint8_t code);
+PinchKeyChange pinch_keyboard_change(PinchText profile, PinchKeys *, PinchKeyEdit, std::size_t index, std::uint8_t code);
+bool pinch_toggle_load(PinchPlayer *, PinchText profile);
+std::int32_t pinch_toggle_mask(const PinchPlayer *, std::size_t port);
+PinchKeyChange pinch_toggle_change(PinchPlayer *, PinchText profile, std::size_t port, std::uint16_t mask);
 struct PinchPullHealth {
     std::uint64_t requests;
     std::uint64_t lowAfterPull;

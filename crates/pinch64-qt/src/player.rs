@@ -14,13 +14,14 @@ pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::save_migration::Profile;
 use pinch64_host::{
-    CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, LaunchPlan, PaceDecision,
-    Pacer, PakNote, PakSpace, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget, pace_for,
-    pak_directory,
+    ButtonLatch, CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, LaunchPlan,
+    PaceDecision, Pacer, PakNote, PakSpace, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget,
+    pace_for, pak_directory,
 };
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
 use pinch64_sdl::stick_settings::Settings as StickSettings;
+use pinch64_sdl::toggles::Settings as Toggles;
 use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
 use sdl3::event::Event;
 use sdl3::gamepad::{Button, Gamepad};
@@ -832,6 +833,7 @@ impl InputSampling {
 #[derive(Clone, Copy, Default)]
 struct InputSample {
     sticks: StickSettings,
+    latches: [ButtonLatch; gamepad::PORTS],
     keyboard: ControllerState,
     gamepads: Ports,
     keyboard_change: InputChange,
@@ -844,6 +846,17 @@ impl InputSample {
         self.gamepad_change = InputChange::default();
     }
 
+    fn set_keyboard(&mut self, keyboard: ControllerState, active: bool) {
+        if !active {
+            self.clear_changes();
+            release_controls(&mut self.gamepads);
+        } else if keyboard != self.keyboard {
+            self.keyboard_change.publish(Instant::now());
+        }
+        self.keyboard = keyboard;
+        self.observe_latches(active);
+    }
+
     fn set_gamepads(&mut self, ports: Ports, active: bool) {
         if !active {
             self.clear_changes();
@@ -851,6 +864,33 @@ impl InputSample {
             self.gamepad_change.publish(Instant::now());
         }
         self.gamepads = ports;
+        self.observe_latches(active);
+    }
+
+    fn toggles(&self) -> Toggles {
+        Toggles(self.latches.map(ButtonLatch::toggles))
+    }
+
+    /// Replace the toggle buttons. Every port starts with none latched.
+    fn set_toggles(&mut self, toggles: Toggles) {
+        self.latches = toggles
+            .0
+            .map(|mask| ButtonLatch::new(mask).unwrap_or_default());
+    }
+
+    // Take toggle presses as each host sample is published, so a tap
+    // shorter than a guest step still counts. Releasing gameplay input
+    // releases every latched button.
+    fn observe_latches(&mut self, active: bool) {
+        for (port, latch) in self.latches.iter_mut().enumerate() {
+            if !active {
+                latch.release();
+                continue;
+            }
+            let pad = self.gamepads[port].map_or(0, |pad| pad.buttons);
+            let keyboard = if port == 0 { self.keyboard.buttons } else { 0 };
+            latch.observe(pad | keyboard);
+        }
     }
 
     fn pickup(&mut self) -> (Self, Option<Instant>) {
@@ -872,8 +912,11 @@ impl InputSample {
                 ControllerState::default()
             };
             Some(
-                self.sticks
-                    .gameplay(port, pad.unwrap_or_default(), keyboard),
+                self.latches[port].apply(self.sticks.gameplay(
+                    port,
+                    pad.unwrap_or_default(),
+                    keyboard,
+                )),
             )
         })
     }
@@ -1021,6 +1064,14 @@ impl Player {
 
     pub(crate) fn set_sticks(&mut self, settings: StickSettings) {
         self.exchange.input.lock().unwrap().sticks = settings;
+    }
+
+    pub(crate) fn toggles(&self) -> Toggles {
+        self.exchange.input.lock().unwrap().toggles()
+    }
+
+    pub(crate) fn set_toggles(&mut self, toggles: Toggles) {
+        self.exchange.input.lock().unwrap().set_toggles(toggles);
     }
 
     pub(crate) fn can_edit_pad(&self) -> bool {
@@ -1440,16 +1491,11 @@ impl Player {
         } else {
             ControllerState::default()
         };
-        {
-            let mut input = self.exchange.input.lock().unwrap();
-            if !active {
-                input.clear_changes();
-                release_controls(&mut input.gamepads);
-            } else if keyboard != input.keyboard {
-                input.keyboard_change.publish(Instant::now());
-            }
-            input.keyboard = keyboard;
-        }
+        self.exchange
+            .input
+            .lock()
+            .unwrap()
+            .set_keyboard(keyboard, active);
         if !active && let Some(io) = &mut self.sdl {
             io.update_rumble(None);
         }
@@ -3190,6 +3236,56 @@ mod tests {
             resolve(cleared, open, new),
             (codes([NoPak, GameCard, Controller, Rumble]), card)
         );
+    }
+
+    #[test]
+    fn toggle_buttons_latch_per_port_until_gameplay_input_is_released() {
+        let mut input = InputSample::default();
+        input.set_toggles(Toggles([0x8000, 0, 0x4000, 0]));
+        let pad = |buttons| {
+            Some(ControllerState {
+                buttons,
+                x: 0,
+                y: 0,
+            })
+        };
+        let keys = |buttons| ControllerState {
+            buttons,
+            x: 0,
+            y: 0,
+        };
+        let buttons = |input: &InputSample| {
+            input
+                .gameplay([Presence::Connected; 4])
+                .map(|port| port.unwrap().buttons)
+        };
+        input.set_keyboard(keys(0), true);
+        input.set_gamepads([None, pad(0), pad(0), None], true);
+
+        // Keyboard A on port 1 and pad B on ports 2 and 3, each tapped
+        // between two guest samples. Only the ports that toggle them latch.
+        input.set_keyboard(keys(0x8000), true);
+        input.set_keyboard(keys(0), true);
+        input.set_gamepads([None, pad(0x4000), pad(0x4000), None], true);
+        input.set_gamepads([None, pad(0), pad(0), None], true);
+        assert_eq!(buttons(&input), [0x8000, 0, 0x4000, 0]);
+        // Other buttons are still held only while held.
+        input.set_gamepads([pad(0x2000), pad(0x4000), pad(0x2000), None], true);
+        assert_eq!(buttons(&input), [0xA000, 0x4000, 0x6000, 0]);
+        // The next press releases the latch, here from port 1's gamepad.
+        input.set_gamepads([pad(0x8000), pad(0), pad(0), None], true);
+        assert_eq!(buttons(&input), [0, 0, 0x4000, 0]);
+
+        // Losing focus or pausing releases every latch.
+        input.set_keyboard(keys(0), false);
+        assert_eq!(buttons(&input), [0; 4]);
+        input.set_keyboard(keys(0), true);
+        input.set_gamepads([None, pad(0), pad(0x4000), None], true);
+        assert_eq!(buttons(&input), [0, 0, 0x4000, 0]);
+        // Changing the setting releases them too.
+        input.set_toggles(Toggles([0x8000, 0, 0x4000, 0x0001]));
+        assert_eq!(buttons(&input), [0; 4]);
+        assert_eq!(input.toggles().0, [0x8000, 0, 0x4000, 0x0001]);
     }
 
     #[test]

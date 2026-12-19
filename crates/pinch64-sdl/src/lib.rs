@@ -13,6 +13,7 @@ pub mod pad_bindings;
 pub mod setup;
 mod sound;
 pub mod stick_settings;
+pub mod toggles;
 
 pub use sound::{AudioPressure, HostAudio, QueuePlan, Sound};
 

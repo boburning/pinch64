@@ -37,6 +37,7 @@ ApplicationWindow {
     readonly property bool paused: player.phase === PlayerModel.Paused || player.phase === PlayerModel.Interrupted
     readonly property bool pauseCovered: saveCopyPicker.visible || reportDialog.visible || controllerDialog.visible
         || pakDialog.visible || progressDialog.visible || keyboardDialog.visible || gamepadDialog.visible
+        || toggleDialog.visible
         || cardFormatDialog.visible
     readonly property string cardFormatWarning: player.cardRiskPort > 0
         ? (player.cardNoteRisk
@@ -300,6 +301,8 @@ ApplicationWindow {
                 pakDialog.close()
             if (gamepadDialog.visible && player.phase !== PlayerModel.Paused)
                 gamepadDialog.close()
+            if (toggleDialog.visible && player.phase !== PlayerModel.Paused)
+                toggleDialog.close()
             if (window.home && window.fullscreen)
                 window.toggleFullscreen()
             // A target chosen in the previous phase is no longer the next
@@ -367,7 +370,8 @@ ApplicationWindow {
                     window.navigateActions(command, gamepadDialog.actions())
                 return
             }
-            const menu = keyboardDialog.visible ? keyboardDialog : controllerDialog.visible ? controllerDialog
+            const menu = keyboardDialog.visible ? keyboardDialog : toggleDialog.visible ? toggleDialog
+                : controllerDialog.visible ? controllerDialog
                 : pakDialog.visible ? pakDialog : progressDialog.visible ? progressDialog : null
             if (menu) {
                 if (command === PlayerModel.TogglePause) {
@@ -377,6 +381,7 @@ ApplicationWindow {
                         menu.close()
                 } else {
                     window.navigateActions(command, menu === keyboardDialog ? keyboardDialog.actions()
+                        : menu === toggleDialog ? toggleDialog.actions()
                         : menu === controllerDialog ? controllerDialog.actions()
                         : menu === pakDialog ? pakDialog.actions() : progressDialog.actions())
                 }
@@ -1042,6 +1047,20 @@ ApplicationWindow {
         height: Math.min(750, window.height - 4 * Theme.space)
         onClosed: {
             window.focusRestoreTarget = keyboardButton
+            window.requestFocusRestore()
+        }
+    }
+
+    ToggleDialog {
+        id: toggleDialog
+        player: window.player
+        parent: Overlay.overlay
+        palette: window.contentItem.palette
+        anchors.centerIn: parent
+        width: Math.min(550, window.width - 4 * Theme.space)
+        height: Math.min(700, window.height - 4 * Theme.space)
+        onClosed: {
+            window.focusRestoreTarget = toggleButtonsButton
             window.requestFocusRestore()
         }
     }
@@ -2101,6 +2120,14 @@ ApplicationWindow {
                             visible: resumeButton.visible
                             enabled: !window.busy
                             onClicked: gamepadDialog.open()
+                        }
+                        FlowAction {
+                            id: toggleButtonsButton
+                            objectName: "toggleButtonsButton"
+                            text: qsTr("Toggle buttons…")
+                            visible: resumeButton.visible
+                            enabled: !window.busy
+                            onClicked: toggleDialog.open()
                         }
                         FlowAction {
                             id: copyButton

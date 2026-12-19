@@ -2327,8 +2327,73 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm, const 
     QTRY_VERIFY(visibleFocus(done));
     press(item(window, "resetKeys"));
     QTRY_COMPARE(player.keyBit(Qt::Key_X), 8);
+    // One-handed layouts replace every key, persist and stay editable.
+    press(item(window, "leftHandKeys"));
+    QTRY_COMPARE(player.keyBit(Qt::Key_Space), 8);
+    QCOMPARE(player.keyBit(Qt::Key_W), 3);
+    QCOMPARE(player.keyBit(Qt::Key_R), 17);
+    QCOMPARE(player.keyBit(Qt::Key_Left), -1);
+    press(item(window, "rightHandKeys"));
+    QTRY_COMPARE(player.keyBit(Qt::Key_I), 3);
+    QCOMPARE(player.keyBit(Qt::Key_Return), 17);
+    QCOMPARE(Keyboard(profile.path()).bit(Qt::Key_I), 3);
+    press(item(window, "resetKeys"));
+    QTRY_COMPARE(player.keyBit(Qt::Key_X), 8);
     press(done);
     QTRY_VERIFY(visibleFocus(keyboard));
+
+    // A toggle button latches on a short press and releases on the next.
+    auto *toggleButtons = item(window, "toggleButtonsButton");
+    press(toggleButtons);
+    auto *closeToggles = item(window, "closeToggles");
+    QTRY_VERIFY(closeToggles && visibleFocus(closeToggles));
+    QVERIFY(!item(window, "clearToggles")->isEnabled());
+    for (int i = 0; i < 5; ++i)
+        player.controllerCommand(PlayerModel::NextControl);
+    // Repeater delegates are visual children. Take the one with focus.
+    QTRY_COMPARE(window->activeFocusItem()->objectName(), QStringLiteral("toggleButton0"));
+    auto *toggleA = window->activeFocusItem();
+    QVERIFY(visibleFocus(toggleA));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_COMPARE(player.toggleMask(0), 0x8000);
+    QCOMPARE(player.toggleMask(1), 0);
+    QVERIFY(toggleA->property("text").toString().contains(QStringLiteral("Toggle")));
+    const auto *toggleState = QAccessible::queryAccessibleInterface(toggleA);
+    QVERIFY(toggleState && toggleState->state().checkable && toggleState->state().checked);
+    {
+        PlayerModel reopened(profile.path(), {});
+        QCOMPARE(reopened.toggleMask(0), 0x8000);
+        QVERIFY(!reopened.setToggleMask(0, 0).isEmpty()); // Home cannot edit a playing profile.
+    }
+    player.controllerCommand(PlayerModel::TogglePause);
+    QTRY_VERIFY(visibleFocus(toggleButtons));
+    press(resume);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_X);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    QTest::qWait(300);
+    QCOMPARE(center(window, view), QStringLiteral("0,31,0"));
+    QTest::keyClick(window, Qt::Key_X);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTest::keyClick(window, Qt::Key_X);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    // Pausing releases the latch.
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(visibleFocus(resume));
+    press(toggleButtons);
+    QTRY_VERIFY(visibleFocus(closeToggles));
+    press(item(window, "clearToggles"));
+    QTRY_COMPARE(player.toggleMask(0), 0);
+    QTRY_VERIFY(visibleFocus(closeToggles));
+    press(closeToggles);
+    QTRY_VERIFY(visibleFocus(toggleButtons));
+    press(resume);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(visibleFocus(resume));
     auto *pauseScroll = item(window, "pauseScroll");
     QVERIFY(pauseScroll);
     {

@@ -95,6 +95,8 @@ PlayerModel::PlayerModel(QString profile, QString brand)
             warnings.append(tr("Using default stick settings. Check sticks.bin in the profile folder."));
         if (!pinch_pad_load(m_player.get(), borrowed(m_profile.toUtf8())))
             warnings.append(tr("Using default buttons. Check gamepads.bin in the profile folder."));
+        if (!pinch_toggle_load(m_player.get(), borrowed(m_profile.toUtf8())))
+            m_toggleWarning = tr("No buttons toggle. Check toggles.bin in the profile folder.");
         m_padWarning = warnings.join(QLatin1Char(' '));
         if (!pinch_setup_load(m_player.get(), borrowed(m_profile.toUtf8())))
             m_setupWarning = tr("Couldn’t read game setup. Check setup.bin in the profile folder and restart before saving defaults.");
@@ -1945,13 +1947,33 @@ QString PlayerModel::bindKey(int index, int key)
     return error;
 }
 
-QString PlayerModel::resetKeys()
+QString PlayerModel::useKeyLayout(KeyLayout layout)
 {
     if (phase() != Paused || pending() != None)
         return tr("Pause the game before changing keys.");
-    const auto error = m_keyboard.reset();
+    const auto edit = layout == LeftHandKeys ? PinchKeyEdit::LeftHand
+        : layout == RightHandKeys ? PinchKeyEdit::RightHand : PinchKeyEdit::Default;
+    const auto error = m_keyboard.useLayout(edit);
     emit keyLabelsChanged();
     return error;
+}
+
+int PlayerModel::toggleMask(int port) const
+{
+    return m_player && port >= 0 ? pinch_toggle_mask(m_player.get(), std::size_t(port)) : -1;
+}
+
+QString PlayerModel::setToggleMask(int port, int mask)
+{
+    if (!m_player || port < 0 || port >= 4 || mask < 0 || mask > 0xffff)
+        return tr("Choose a valid controller and button.");
+    switch (pinch_toggle_change(m_player.get(), borrowed(m_profile.toUtf8()), std::size_t(port), std::uint16_t(mask))) {
+    case PinchKeyChange::Saved: return {};
+    case PinchKeyChange::Invalid: return tr("Pause the game and choose a valid button.");
+    case PinchKeyChange::Unsynced: return tr("Toggle buttons changed, but saving couldn’t be confirmed. Try again.");
+    case PinchKeyChange::Failed: return tr("Toggle buttons unchanged. Check the profile folder and any other open windows.");
+    }
+    return tr("Couldn’t change the toggle buttons.");
 }
 
 void GameView::sendKeys()
