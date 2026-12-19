@@ -1,5 +1,11 @@
 # Architecture, portability, and sustainability assessment
 
+**Frontend direction superseded — December 18, 2026.** The recommendations to
+retain Qt and investigate its Android kits are historical. Future standalone
+UI and platform integration follow the approved [Rust/Slint direction](../SLINT_MIGRATION.md#future-roadmap-work)
+under their existing owners. The implementation observations, measurements and
+original findings below retain their recorded scope.
+
 ## Executive assessment
 
 Keep one instance-owned guest machine, the independent reference execution

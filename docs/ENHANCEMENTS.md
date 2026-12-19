@@ -270,8 +270,10 @@ existing host/evidence policies. Every delivered family states its scope,
 default and opt-in behavior, owner, supported values/modes, application boundary,
 progress/state implications, measured cost and fallback. Global intent,
 per-game overrides, Auto and inheritance remain distinct; show requested and
-effective values, source, reason and reset. The Qt UI consumes these shared
-capabilities and operations; headless and libretro remain independent of Qt.
+effective values, source, reason and reset. Expose these capabilities through
+the Slint frontend and shared Rust player services under the [future-work routing](SLINT_MIGRATION.md#future-roadmap-work).
+Headless and libretro remain independent of the UI toolkit. Existing enhancement
+owners, dependencies and optional scope remain unchanged.
 
 Keep native/control comparisons at the behavior being claimed. A host-only
 enhancement preserves relevant guest state and events; a game modification is

@@ -98,7 +98,7 @@ Set `default-features = false` for Slint. At the audited version, the starting d
 - `raw-window-handle-06` for the public native-dialog parent bridge;
 - `unstable-winit-030` for the narrow physical-key/native-event adapter where required.
 
-Confirm exact feature names and target graph when implementing. `compat-1-2` remains an alias, but `compat-1-18` expresses the audited compatibility baseline. Do not enable the default bundle merely for convenience. Do not enable Qt, a second desktop backend, system tray, Skia, an interpreter, or `unstable-wgpu-30` without a concrete consumer. Ordinary RGBA images need no native-WGPU import API.
+Confirm exact feature names and target graph when implementing. `compat-1-2` remains an alias, but `compat-1-18` expresses the audited compatibility baseline. Do not enable the default bundle merely for convenience. Keep Slint's Qt backend out of the product graph; the replacement must not regain a Qt dependency through Slint. A second desktop backend, system tray, Skia, an interpreter, or `unstable-wgpu-30` needs a concrete consumer and applicable qualification. Ordinary RGBA images need no native-WGPU import API.
 
 Keep `slint`, `slint-build`, and any internal testing dependency at matching resolved versions. Internal test APIs require an exact `=1.19.1` pin at this baseline and coordinated updates. When relying on a versioned unstable extension, bound it to the audited minor series and review intentional minor upgrades through the normal dependency policy. Commit the root lockfile and use the existing grouped dependency-update policy; version matching is not a permanent dependency freeze.
 
@@ -364,9 +364,9 @@ The critical path is **typed player contract → integrated gameplay/input/modal
 
 | Existing owner | Migration treatment |
 | --- | --- |
-| M4-09 / #370 | Main migration checklist and retained standalone journey; update Qt-specific title/direction during implementation |
+| M4-09 / #370 | Main migration checklist and retained standalone journey; the Slint decision and stop-Qt direction are already authoritative |
 | M5-05 / #41 | Slint packages/source/notices and delivered-player scope |
-| M4-05 / #12 | Replace future-QML assumption with shared Rust/Slint direction; retain Android diagnostics and native platform acceptance |
+| M4-05 / #12 | Later shared Rust/Slint integration; retain Android diagnostics and native platform acceptance |
 | #35 / #36 | Retain input/progress ownership and completed services; attach replacement-adapter evidence |
 | #10 / #11 / #15 | Existing performance/audio owners receive attributable integration findings |
 | #454 | Same production command/observation contracts; replace toolkit automation only |
@@ -374,6 +374,49 @@ The critical path is **typed player contract → integrated gameplay/input/modal
 | #1520 and later enhancements | Consume the new frontend as backend capability becomes available; no new cutover feature scope |
 
 Recheck issue identities/status against fresh main; this table is a routing map, not a duplicate roadmap or a claim all those issues are open.
+
+### Future roadmap work
+
+All future standalone UI work in the existing roadmap targets `pinch64-slint`
+and the shared `pinch64-player` services. This includes later milestone tasks
+that say only "player", "frontend", or "UI", and the intended capabilities in
+older Qt/QML recommendations. Existing issue owners, priorities, dependencies,
+and acceptance remain authoritative. Later features do not become W0–W6
+prerequisites. Shared core/host services, headless tools, libretro integration,
+SDL diagnostics, and the existing Kotlin diagnostics retain their independent
+owners and can advance without waiting for the Slint UI.
+
+| Future work and existing owners | Slint treatment |
+| --- | --- |
+| Standalone journey and announcement: #370, #1264 | Qualify the delivered Slint player from #41; old Qt package pins and results are historical evidence. |
+| Hardware defaults, controllers, accessories and progress: #34, #35, #36 | Keep shared behavior and persistence contracts; implement new controls and replacement-adapter evidence through Slint. |
+| Performance, audio and automatic quality: #10, #11, #15, #1520 | Attribute Slint frame conversion/upload, UI scheduling and delivered-package costs separately from guest work. Preserve the later automatic-quality stage and independent core/SDL/libretro measurements. |
+| Packages, updates, launchers and later platforms: #41, #424, #12 | Target the Slint bundle and portable launch contracts. Preserve existing channel/AppImage choices, native Android work, and separate platform qualification. |
+| Library, artwork and verified patches: #419 | Use Slint views over shared local catalog, artwork and launch services. |
+| Enhancements and cheats: #499 | Put new player controls in Slint over shared capability/operation contracts; core and libretro remain toolkit-independent. |
+| Presentation, visual enhancements and capture: #420 | Use the Slint presentation adapter and shared renderer/capture services. Qualify the actual replacement filter/composition path. |
+| Movies, replays and developer workflows: #421, #422 | Use Slint for optional standalone controls, overlays and editors; deterministic records, verification and developer tools remain independent. |
+| Accessibility and localization: #423 | Preserve current basic behavior and carry future controls, semantics, translations and platform evidence into Slint. Historical Qt-only upstream bug work is not a Slint defect or a new acceptance requirement. |
+| RetroAchievements: #973 | Preserve the libretro-first sequence; the later standalone controls and presentation use Slint. |
+| Multiplayer and communications: #411–#414 | Keep simulation, protocols and session services independent; future standalone room, invite, status and recovery UI uses Slint. |
+| Peripheral/media workflows: existing [M6 hardware owners](PERIPHERALS.md) | Keep device behavior and evidence independent; any new standalone selector, settings or error surface uses Slint through the existing input/progress owners. |
+| Optional native-session delivery: #4 | Preserve runtime/content/progress qualification; any later standalone selection or status surface belongs to the Slint player. |
+| Runner and UI automation: #641, #370 | Extend the session/semantic contracts to the actual Slint adapter. QML tools remain for frozen-baseline reproduction and retirement only. |
+
+Retire Qt-specific chores that have no remaining product purpose: application
+C ABI generation, CXX-Qt adoption, Qt SDK/deployment expansion, and new Qt-only
+profiling, test or UI campaigns. Preserve the underlying behavior or measurement
+goal where it is still needed, and implement it with Slint or an appropriate
+shared Rust/native service under its existing owner. Do not recreate a Qt-only
+tool merely under a new name. Existing Qt commands, source obligations and
+recorded measurements keep their actual baseline scope until W5/W6 replaces
+the relevant consumer. New acceptance must identify the Slint implementation
+and package actually exercised.
+
+The website follows the shared Pinch64 brand and product requirements; it does
+not acquire a dependency on either desktop toolkit. Dated audits and old issue
+comments preserve their original evidence, but their future Qt directions are
+superseded by this mapping and D13.
 
 Defer native GPU image sharing unless needed to meet the actual integration budget; custom Slint backends/renderers; general UI plugins/dynamic component loading; a second SDL gameplay product; store packaging/updaters not already selected by their owners; unrelated visual redesign; optional new emulator features; and full mobile/macOS delivery.
 

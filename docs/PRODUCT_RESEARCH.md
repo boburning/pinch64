@@ -205,8 +205,10 @@ inferring them from a hash check or supported format. Its documented Windows
 locked-file behavior can terminate processes; configure and prove safe deferral
 for every active player instance or reject that integration. WinSparkle is an
 installer-oriented alternative, not a proven portable-bundle implementation.
-Sparkle is the native Mac candidate. Qt Installer Framework is not selected merely
-because Pinch64 uses Qt. Recheck current versions and fit before adoption.
+Sparkle is the native Mac candidate. These engine choices are independent of
+the UI toolkit; qualify future integration against the [Slint bundle](SLINT_MIGRATION.md#future-roadmap-work)
+and its native resources under #41. Qt Installer Framework remains unselected.
+Recheck current versions and fit before adoption.
 [Velopack packaging](https://docs.velopack.io/packaging/overview) ·
 [Rust integration](https://docs.velopack.io/getting-started/rust) ·
 [Windows lifecycle](https://docs.velopack.io/packaging/operating-systems/windows) ·

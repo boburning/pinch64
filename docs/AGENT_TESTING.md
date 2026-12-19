@@ -27,6 +27,11 @@ implements local diagnostic control. The [Qt tests](TESTING.md#frontend-integrat
 cover scoped semantic interactions on the native player. The table below
 defines the remaining shared and adapter qualification.
 
+New standalone automation follows [Slint W4](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
+under #370, using the same production commands, observations and independent
+expectations. Qt checks remain baseline evidence and porting references;
+SDL, libretro and Android diagnostic evidence keep their existing scopes.
+
 | Delivery | Owner | Acceptance added by this roadmap |
 | --- | --- | --- |
 | Shared session control and observations, from runnable M2 slices | [M2-07 #454](https://github.com/boburning/pinch64/issues/454) | Production-path commands, observable readiness/completion, bounded execution, capabilities, isolation, cancellation and reproducible run evidence. |

@@ -65,8 +65,10 @@ device, driver and RDRAM mode for rendered runs. For a backend comparison,
 validate each expected backend separately and preserve all comparable guest
 observations. Keep the ordinary build comparator strict.
 
-Use the affected Qt or SDL path for interaction claims and the installed
-artifact for packaging. For [game compatibility](#compatibility-evidence-levels),
+Use the affected adapter for interaction claims and the installed artifact
+for packaging. New standalone interaction acceptance follows [Slint W4](SLINT_MIGRATION.md#5-work-packages-and-execution-order);
+Qt baseline reproduction and SDL diagnostic checks retain their actual scope.
+For [game compatibility](#compatibility-evidence-levels),
 use an authorized route with isolated saves. Offscreen output and captured
 PCM leave physical delivery and [player experience](#player-experience-measurement-and-release-budgets)
 open. Record missing checks with the owning issue.
@@ -3841,8 +3843,11 @@ cargo test -p pinch64-host --test sync_failure
 ### Ordinary-save recovery journey
 
 M4-03 owns validation and publication; M4-09 owns the standalone interaction.
-Reuse the writer, retained-copy/import fixtures and Qt workflow checks for the
-cartridge/Pak and storage scope the action claims.
+Reuse the writer and independent retained-copy/import fixtures for the
+cartridge/Pak and storage scope the action claims. Port the applicable GUI
+assertions to [Slint W4](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
+for new standalone evidence. Existing Qt workflow checks remain baseline
+checks and a behavior-transfer reference.
 
 - Start with distinguishable current and recovery contents for the same game
   or card. Through normal controls, cancel a selection, then recover into an

@@ -1432,9 +1432,16 @@ needs investigation and cannot be classified as contention.
 
 ## Reproduce player and regression results
 
+New standalone performance and qualification work targets the [Slint player](../../docs/SLINT_MIGRATION.md#future-roadmap-work)
+under #10/#11/#370, with delivered-package claims under #41/#1264. The Qt
+recipes below retain baseline reproduction and measurement contracts; they
+are not a queue for new Qt-only campaigns. Adapt and verify those contracts
+against the actual Slint build when it is available. SDL/headless and libretro
+work keep their existing scopes.
+
 ### Compare paced Qt sessions
 
-Use [Qt diagnostics](../../frontend/qt/README.md) with
+For necessary baseline reproduction, use [Qt diagnostics](../../frontend/qt/README.md) with
 `PINCH64_INPUT_DIGEST=1` and a fresh process per observation. Keep the
 cartridge revision, starting progress, route, host, device, cache and RSP
 settings fixed. Compare uninterrupted runs at the same request boundary.
@@ -1463,8 +1470,10 @@ smoother playback.
 
 Use the [three route markers](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790325417)
 and [two-clock method](https://github.com/boburning/pinch64/issues/1264#issuecomment-7776006917)
-on the owner's PC. Record a named #41 installed candidate with
-[`worker_run`](../../frontend/qt/README.md#boundaries-and-qualification) for this check.
+on the owner's PC. New standalone evidence uses a named #41 installed Slint
+candidate when available, with the actual adapter's worker observations.
+The existing [`worker_run` contract](../../frontend/qt/README.md#boundaries-and-qualification)
+is a porting reference; verify its equivalent on the replacement before using it.
 Keep the [earlier installed baseline](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790917686)
 separate. Its session counters cannot reconstruct a run's bursts.
 
@@ -1588,8 +1597,9 @@ the expectation to `80000000` must fail. The save check requires completed
 writes and verifies the file mounted on reboot and preserved on disk.
 The temporary files are removed on exit. A poll proves the controller was
 read. Use a missed-action control to establish an input-dependent objective.
-This checks the headless cartridge session. Installed Qt and real RetroArch
-still need separate play, exit and resume observations.
+This checks the headless cartridge session. The Slint player, once delivered,
+and real RetroArch still need their own play, exit and resume observations;
+preserve earlier Qt results under their original scope.
 
 ### Test gameplay with a TAS recording
 
@@ -2148,8 +2158,9 @@ same libdragon revision and the two executables. The training and holdout demo
 ROMs both have the header title `RSPQ Demo`. Match their paths and hashes
 before comparing. Record the profile and executable digests, workload,
 renderer, first-use cost and memory observations. Check the optimized executable
-with the training files absent. SDL and packaged Qt builds each need their
-own measurements.
+with the training files absent. SDL needs its own measurements. Any later
+standalone promotion needs measurements on the delivered Slint package under
+#10/#11/#370; the earlier Qt recipes and results remain baseline evidence.
 
 ### Windows SDL profile training and holdout
 
@@ -2218,7 +2229,11 @@ Paced retail audio and presentation remain separate qualification.
 
 ### Windows Qt player profile training and holdout
 
-Train the installed [Qt player](../../frontend/qt/README.md) separately.
+This is a frozen Qt baseline recipe. Future standalone PGO/holdout work belongs
+to #10/#11 with #370's Slint integration and #41's delivered package; adapt the
+recipe to the actual replacement build before using it for promotion.
+
+For necessary baseline reproduction, train the installed [Qt player](../../frontend/qt/README.md) separately.
 CMake runs Cargo with an explicit target and links the Rust static library
 into the C++ executable. For the instrumented arm, give the final MSVC link
 the profiling runtime from the same Rust toolchain with
@@ -2320,6 +2335,10 @@ Check guest work, inputs and outputs separately. Equal wall time with
 different guest requests does not establish an equal-work speedup.
 
 ## Profile-guided Qt builds on Linux
+
+This recipe remains for necessary Qt baseline reproduction. Future standalone
+PGO/holdout work targets the actual Slint build under #10/#11/#370 and its
+delivered package under #41. The commands below do not qualify that replacement.
 
 Use a clean Bash session at the repository root on x86-64 GNU/Linux with
 Ninja, the [Qt build prerequisites](../../frontend/qt/README.md#build-and-stage)

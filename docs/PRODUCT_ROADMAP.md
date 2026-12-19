@@ -122,6 +122,13 @@ M5-05 owns delivered packages and M4-05 later Android integration. Stop new
 Qt-specific features, tooling, bridge expansion and qualification. Active claims
 should checkpoint and hand off their reusable work instead of extending Qt.
 
+The [future-work mapping](SLINT_MIGRATION.md#future-roadmap-work) applies this
+direction to later player features and supporting plans as well. Generic
+standalone UI tasks use Slint even when an older recommendation names Qt/QML.
+Keep each feature's existing owner, priority and acceptance; later enhancements
+remain later work. Shared services and other adapters continue independently.
+Retire Qt-only engineering chores whose purpose disappears with the old frontend.
+
 The [implemented Qt player](../frontend/qt/README.md) remains the frozen baseline
 until replacement. It opens local cartridges, presents real renderer output,
 and supports play, pause, progress and per-port controller/Pak choices. Preserve
