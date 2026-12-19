@@ -10,13 +10,18 @@ use super::{
     cpu_stall, lower_expression, lower_operand,
 };
 use crate::{
-    GuestTime,
+    Access, GuestTime, PhysicalAddress,
     cop0::Cop0,
     cop1::{Cop1Arithmetic, Cop1Condition, Cop1MemoryOp},
     dcache::DataCache,
+    hidden_rdram::Rdram,
     integer_ir::CheckedArithmetic,
+    reference::LineTiming,
+    ri::{self, RdramMap},
 };
-use pinch64_native::block::{BlockLimit, CheckedArithmetic as NativeChecked, CompiledBlock, Step};
+use pinch64_native::block::{
+    BlockLimit, BlockProgress, CheckedArithmetic as NativeChecked, CompiledBlock, Step,
+};
 
 // Per-engine host budgets. Profiling recurring dispatch PCs favored waiting
 // for thousands of visits over compiling many short-lived prefixes.
@@ -126,6 +131,9 @@ struct Block {
     exits: Box<[Exit]>,
     // Charged only when another pass actually retires its first word.
     backedge_wait: u32,
+    // Fill clocks per pass that the last run spent or lacked. Later runs
+    // of a repeating block leave that much room in each pass.
+    fill_clocks: u32,
     code: CompiledBlock,
 }
 
@@ -823,6 +831,7 @@ fn discover(
         taken,
         cop1,
         backedge_wait,
+        fill_clocks: 0,
         writes_status: exits
             .iter()
             .any(|exit| matches!(exit.producer, Some(Producer::Cop0Write))),
@@ -846,6 +855,69 @@ struct Memory<'a> {
     cache: &'a mut DataCache,
     stats: &'a mut NativeCpuStats,
     ram: usize,
+    fill: Option<Fill<'a>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static REFUSE_FILLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make this test thread's blocks refuse misses, as before they filled
+/// lines, for tests about what a refused transfer leaves behind.
+#[cfg(test)]
+pub(super) fn refuse_fills() {
+    REFUSE_FILLS.set(true);
+}
+
+fn fills_refused() -> bool {
+    #[cfg(test)]
+    return REFUSE_FILLS.get();
+    #[cfg(not(test))]
+    false
+}
+
+/// A miss fills its line under the preconditions of a resident fill
+/// and owes the clocks that stepping would charge. The schedule fixes
+/// each word's issue tick, apart from earlier fills and COP1 waits in
+/// this run, which are counted as they happen.
+struct Fill<'a> {
+    block: &'a Block,
+    pc: VirtualAddress,
+    ram: Rdram<'a>,
+    layout: RdramMap,
+    // None when untimed: the line changes, but no clocks are owed.
+    timing: Option<LineTiming<'a>>,
+    // Stepping times an access from the tick before its word retires.
+    // That is the entry tick for the first word. The stride separates
+    // the first words of consecutive passes.
+    entry: u64,
+    stride: u64,
+    // Clocks the run may spend beyond its reservation, and those spent.
+    spare: u64,
+    used: u64,
+    // Whether a fill refused for lack of spare clocks.
+    short: bool,
+    cop1_waits: u64,
+    // The latest fill's position and clocks. If that word retires last,
+    // its clocks stay owed to the next issue, as after stepping.
+    last: Option<(u32, u32)>,
+}
+
+impl Fill<'_> {
+    // The clocks a fill at `position` leaves owed after the run.
+    fn owed(&self, progress: &BlockProgress) -> u32 {
+        let full = self.block.words.len() as u32;
+        let prior = u32::from(progress.prior_passes);
+        let last = match progress.retired {
+            0 if prior == 0 => return 0,
+            0 => ((prior - 1) << 16) | (full - 1),
+            n => (prior << 16) | (n as u32 - 1),
+        };
+        self.last
+            .filter(|&(position, _)| position == last)
+            .map_or(0, |(_, clocks)| clocks)
+    }
 }
 
 impl Memory<'_> {
@@ -855,7 +927,7 @@ impl Memory<'_> {
     // Inline into the fixed-tag callback so the data guard and transfer
     // below use the same constant opcode.
     #[inline(always)]
-    fn access(&mut self, opcode: u32, raw: u64, value: u64) -> Option<u64> {
+    fn access(&mut self, opcode: u32, position: u32, raw: u64, value: u64) -> Option<u64> {
         if opcode == WRITE_STATUS {
             return self
                 .cop0
@@ -886,6 +958,17 @@ impl Memory<'_> {
         let physical = Machine::cached_kernel_physical(self.cop0, address, access)?;
         if physical.0 as usize >= self.ram || self.cop0.watch_matches(physical, access) {
             return None;
+        }
+        // Only these transfers are served below. Decide before a fill,
+        // so that any other refuses with no effect.
+        if !matches!(
+            opcode,
+            0x20..=0x29 | 0x2b | 0x31 | 0x35 | 0x37 | 0x39 | 0x3d | 0x3f
+        ) {
+            return None;
+        }
+        if self.cache.hit(address, physical).is_none() {
+            self.fill(opcode, access, position, address, physical)?;
         }
         let line = self.cache.hit_mut(address, physical)?;
         let stats = &mut self.stats;
@@ -947,13 +1030,108 @@ impl Memory<'_> {
                 line.write(physical, &value.to_be_bytes()[8 - width..]);
                 0
             }
-            _ => return None,
+            _ => unreachable!("transfer checked before the line"),
         };
         Some(result)
+    }
+
+    /// Fill the line for a miss at `position`, or refuse with no effect
+    /// where stepping would look beyond this block's words: the Accu64
+    /// IRB1 refill before a store, and a dirty victim that overlaps the
+    /// successor's instruction line.
+    #[cold]
+    #[inline(never)]
+    fn fill(
+        &mut self,
+        opcode: u32,
+        access: Access,
+        position: u32,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+    ) -> Option<()> {
+        let fill = self.fill.as_mut()?;
+        let block = fill.block;
+        let index = (position & 0xffff) as usize;
+        let line = PhysicalAddress(physical.0 & !(crate::dcache::LINE_BYTES as u32 - 1));
+        let victim = self.cache.victim(address, physical);
+        if ri::in_register_aperture(line)
+            || victim.is_some_and(|v| v.0 as usize >= fill.ram.data.len())
+        {
+            return None;
+        }
+        if fill.used + u64::from(cpu_stall::MAX_DATA_LINE_STALL) > fill.spare {
+            fill.short = true;
+            return None;
+        }
+        let now = if fill.timing.is_some() {
+            // Only the next word on the same path is known here. A slot's
+            // successor depends on its branch, and the last word's on the exit.
+            let next = block.successor(index);
+            let next_word = next.map(|n| block.words[n]);
+            if opcode == 0x23 && next_word.is_none_or(|word| word >> 26 == 0x2b) {
+                return None;
+            }
+            if opcode == 0x2b
+                && block.direct
+                && address.is_kseg0()
+                && let Some(victim) = victim
+            {
+                let written = victim.0 / crate::icache::LINE_BYTES as u32;
+                let overlaps = next.is_none_or(|n| {
+                    block
+                        .pc_at(fill.pc, n)
+                        .direct_physical(true)
+                        .is_none_or(|p| p.0 / crate::icache::LINE_BYTES as u32 == written)
+                });
+                if overlaps {
+                    return None;
+                }
+            }
+            let pass = u64::from(position >> 16);
+            fill.entry
+                + pass * fill.stride
+                + index as u64
+                + u64::from(block.exits[index + 1].clocks)
+                + fill.used
+                + fill.cop1_waits
+        } else {
+            0
+        };
+        let result = self
+            .cache
+            .line(address, physical, &mut fill.ram, fill.layout, None)?;
+        let stall = fill.timing.as_mut().map_or(0, |timing| {
+            timing.stall(result.service, physical, access, now, false)
+        });
+        fill.used += u64::from(stall);
+        fill.last = Some((position, stall));
+        // A later pass samples Count after these clocks.
+        self.time = GuestTime::from_ticks(self.time.ticks() + u64::from(stall));
+        self.stats.data_fills += 1;
+        Some(())
     }
 }
 
 impl Block {
+    // The guest PC of the word at `index` on this block's path.
+    fn pc_at(&self, pc: VirtualAddress, index: usize) -> VirtualAddress {
+        match self.taken {
+            Some(path) if index >= path.prefix => {
+                VirtualAddress(path.target.0 + (index - path.prefix) as u64 * 4)
+            }
+            _ => VirtualAddress(pc.0 + index as u64 * 4),
+        }
+    }
+
+    // The word that always issues after `index`: none after a branch
+    // slot or the last word, whose successors depend on the exit.
+    fn successor(&self, index: usize) -> Option<usize> {
+        let slot = self.exits[index + 1]
+            .branch
+            .is_some_and(|branch| branch.slot == index);
+        (!slot && index + 1 < self.words.len()).then_some(index + 1)
+    }
+
     // Count only words on the selected path. A stop in the skipped
     // interval is reached only after leaving the generated path.
     fn words_before(&self, pc: VirtualAddress, stop: VirtualAddress) -> u64 {
@@ -1047,37 +1225,41 @@ impl Machine {
             None => room,
         };
         let duration = u64::from(block.exits[full].max_ticks);
-        let (count, limit, pass_ticks) =
-            if !cop1_disabled && full as u64 <= available && duration <= ticks {
-                // Each repeat visits the same guarded words. A stop beyond
-                // them cannot limit the number of passes. Register effects
-                // and checked D-cache hits leave the instruction view intact.
-                let (passes, pass_ticks) = if block.code.repeats() {
-                    // The first pass fits. Reserve a slot-to-head interlock
-                    // only between passes. Leave the final wait outstanding.
-                    let stride = duration + u64::from(block.backedge_wait);
-                    let by_time = 1 + (ticks - duration) / stride;
-                    let passes =
-                        u16::try_from((room / full as u64).min(by_time)).unwrap_or(u16::MAX);
-                    let pass_ticks = if self.cpu_stall.is_some() {
-                        stride
-                    } else {
-                        full as u64
-                    };
-                    (passes, pass_ticks)
+        let (count, limit, pass_ticks, reserved) = if !cop1_disabled
+            && full as u64 <= available
+            && duration <= ticks
+        {
+            // Each repeat visits the same guarded words. A stop beyond
+            // them cannot limit the number of passes. Register effects
+            // and checked D-cache hits leave the instruction view intact.
+            let (passes, pass_ticks) = if block.code.repeats() {
+                // The first pass fits. Reserve a slot-to-head interlock
+                // only between passes. Leave the final wait outstanding.
+                let stride = duration + u64::from(block.backedge_wait);
+                let filling = u64::from(block.fill_clocks);
+                let by_time = 1 + (ticks - duration).saturating_sub(filling) / (stride + filling);
+                let passes = u16::try_from((room / full as u64).min(by_time)).unwrap_or(u16::MAX);
+                let pass_ticks = if self.cpu_stall.is_some() {
+                    stride
                 } else {
-                    (1, 0)
+                    full as u64
                 };
-                (full, BlockLimit::Passes(passes), pass_ticks)
-            } else if let Some((count, limit)) = block.prefix(available, ticks, cop1_disabled) {
-                (count, limit, 0)
-            } else if cop1_disabled {
-                stats.unsupported_region += 1;
-                return None;
+                (passes, pass_ticks)
             } else {
-                stats.observation_boundary += 1;
-                return None;
+                (1, 0)
             };
+            let reserved = duration
+                + u64::from(passes.saturating_sub(1)) * (duration + u64::from(block.backedge_wait));
+            (full, BlockLimit::Passes(passes), pass_ticks, reserved)
+        } else if let Some((count, limit)) = block.prefix(available, ticks, cop1_disabled) {
+            (count, limit, 0, u64::from(block.exits[count].max_ticks))
+        } else if cop1_disabled {
+            stats.unsupported_region += 1;
+            return None;
+        } else {
+            stats.observation_boundary += 1;
+            return None;
+        };
         // The PC, kernel mode and, for KSEG0, its cached mapping have
         // been checked above. Only an unchanged, fully checked instruction
         // view covers all prefixes of this block. A TLB write can remap
@@ -1103,9 +1285,16 @@ impl Machine {
                 block.checked = self.icache.as_mut()?.view();
             }
         }
-        let (progress, fp) = block.run(self, stats, limit, pass_ticks)?;
+        // Fills spend only the clocks left after the reservation.
+        let (progress, fp) = block.run(self, stats, limit, pass_ticks, ticks - reserved)?;
         let completed = progress.retired;
         let prior = u64::from(progress.prior_passes);
+        if block.code.repeats() {
+            block.fill_clocks =
+                fp.fill_demand
+                    .div_ceil(prior + 1)
+                    .min(u64::from(cpu_stall::MAX_DATA_LINE_STALL)) as u32;
+        }
         let total = prior * full as u64 + completed as u64;
         let exit = &block.exits[completed];
         // A short exit at a decision can be the annul itself. Only
@@ -1200,6 +1389,9 @@ impl Machine {
         self.advance_native_time(total, stalls);
         if let (Some(stall), Some(last)) = (&mut self.cpu_stall, fp.last) {
             *stall = last;
+        }
+        if fp.owed != 0 {
+            self.cpu_stall.as_mut().expect("timed fill").pending += fp.owed;
         }
         Some((total, completed_slot))
     }

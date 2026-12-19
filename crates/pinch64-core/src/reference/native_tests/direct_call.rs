@@ -135,6 +135,7 @@ fn native_hot_direct_call_multiplies_the_new_link_and_owes_the_callee_four_clock
 
 #[test]
 fn native_hot_direct_call_keeps_the_link_and_replays_a_refused_slot() {
+    super::refuse_fills();
     let (hot, mut engine) = warm(0xac5f_2800); // sw ra, 0x2800(v0)
     for watched in [false, true] {
         let mut machine = copy(&hot);

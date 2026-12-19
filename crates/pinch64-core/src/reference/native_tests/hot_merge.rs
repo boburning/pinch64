@@ -104,6 +104,7 @@ fn native_hot_merge_uses_the_live_destination_and_all_byte_offsets() {
 
 #[test]
 fn native_hot_merge_retries_a_cold_or_watched_delay_slot() {
+    super::refuse_fills();
     let (hot, mut engine) = warm();
     for address in [COLD_DATA, SLOT_DATA] {
         let mut machine = copy(&hot);
