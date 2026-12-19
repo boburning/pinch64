@@ -1289,6 +1289,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
     problems.extend(paks::pending(&planned_changes, fields.len() as u32));
+    if movie_core.is_some() {
+        problems.extend(paks::moved(&pak_changes));
+    }
     let exported = options.paks.export(&session, &mut problems);
     let paks = paks::reports(&session, initial_paks, exported, &motors);
     match options.format {

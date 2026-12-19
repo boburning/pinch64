@@ -3357,7 +3357,14 @@ fn a_movie_records_pak_changes_where_they_took_effect() {
     let made = json["pak_changes"].as_array().unwrap();
     assert_eq!(made.len(), 3);
     let card_sha = sha256_hex(&vec![0x5a; 32 * 1024]);
-    let mut expected: Vec<(u64, u64, String)> = made
+    // The plan: remove port 1's Rumble Pak at 1, insert a Rumble Pak in
+    // port 3 at 2 and the card in port 1 at 3.
+    let expected: Vec<(u64, u64, String)> = vec![
+        (1, 1, "none".to_owned()),
+        (2, 3, "rumble".to_owned()),
+        (3, 1, format!("controller {card_sha}")),
+    ];
+    let mut reported: Vec<(u64, u64, String)> = made
         .iter()
         .map(|change| {
             assert_eq!(change["outcome"], "done", "{change}");
@@ -3372,7 +3379,8 @@ fn a_movie_records_pak_changes_where_they_took_effect() {
             )
         })
         .collect();
-    expected.sort();
+    reported.sort();
+    assert_eq!(reported, expected);
     let text = std::fs::read_to_string(movie).unwrap();
     let lines: Vec<String> = expected
         .iter()
@@ -3420,10 +3428,12 @@ fn a_movie_records_pak_changes_where_they_took_effect() {
         .iter()
         .map(|plan| plan.replace(card, other_card.to_str().unwrap()))
         .collect::<Vec<_>>();
+    let extra = [at_made.clone(), vec!["4:2=rumble".to_owned()]].concat();
     for plans in [
         at_made[..2].to_vec(),
         [vec![moved], at_made[1..].to_vec()].concat(),
         other,
+        extra,
     ] {
         let (output, json) = verify(&plans);
         assert_eq!(output.status.code(), Some(1), "{json}");
@@ -3434,6 +3444,37 @@ fn a_movie_records_pak_changes_where_they_took_effect() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+
+    // A movie without Pak changes refuses one too.
+    let plain = scratch.0.join("plain.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "6",
+            "--rumble-pak",
+            "--movie-out",
+            plain.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert!(!std::fs::read_to_string(&plain).unwrap().contains("\npak "));
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--movie",
+            plain.to_str().unwrap(),
+            "--rumble-pak",
+            "--pak-change",
+            "1:1=none",
+        ],
+    );
+    assert_eq!(json["stage"], "input", "{json}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("the movie's Pak changes are none"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     // A refused change leaves no movie: port 2 has no Pak to remove.
     let refused = scratch.0.join("refused.movie");
@@ -3451,6 +3492,11 @@ fn a_movie_records_pak_changes_where_they_took_effect() {
     assert_eq!(output.status.code(), Some(1), "{json}");
     assert_eq!(json["movie_out"]["written"], false);
     assert!(!refused.exists());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("was not made (outcome empty)"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

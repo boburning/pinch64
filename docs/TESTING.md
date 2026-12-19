@@ -1290,7 +1290,10 @@ matching `--fields` is accepted). Supply the same image, starting save and
 Paks, memory choices (`--expansion-pak`, `--buffered-eeprom`) and rendering,
 and one `--pak-change REQUEST:PORT=…` per `pak` line at the request it names,
 with a card file of the named SHA-256 for `controller`. Other Pak changes are
-refused before the first request, with the movie's list in the message.
+refused before boot, with the movie's list in the message. `pak` lines name
+ports 1–4, come in request then port order, at most one per port and request.
+A replayed change that takes effect at another request than its line names
+fails the run.
 A damaged file or another `render` value is refused before boot; the
 script's identity lines refuse other content, media or memory choices
 before the first request. `--engine` is not bound, so one movie can check
