@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod case;
+mod gdb;
 mod migrate;
 mod result;
 mod run;
@@ -227,6 +228,30 @@ enum CartridgeAction {
         /// a few instructions before a stop seen in an untraced run.
         #[arg(long, value_name = "N")]
         trace_from_retired: Option<u64>,
+    },
+    /// Serve one GDB remote protocol client on the reference machine.
+    ///
+    /// Boots the image as `cartridge boot` does and waits for one client on
+    /// a loopback address. Registers and RAM are read without advancing the
+    /// guest. The client can step, continue, set software breakpoints that
+    /// the stub keeps (guest memory is never written) and interrupt with
+    /// Ctrl-C. A delivered guest exception other than an interrupt stops the
+    /// client before the guest's handler runs. Exits 0 when the client
+    /// detaches, kills or disconnects.
+    Gdb {
+        /// A raw z64, v64 or n64 image.
+        image: PathBuf,
+        /// The loopback address and port to listen on, such as
+        /// 127.0.0.1:2345. Port 0 picks a free port; the bound address is
+        /// printed on stderr.
+        #[arg(long, value_name = "ADDRESS")]
+        listen: std::net::SocketAddr,
+        /// Attach an IS-Viewer 64 board.
+        #[arg(long)]
+        is_viewer: bool,
+        /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
+        #[arg(long)]
+        expansion_pak: bool,
     },
     /// Boot normally through the host cartridge session and run VI field requests.
     ///
@@ -574,6 +599,12 @@ fn main() -> ExitCode {
                         symbols.as_deref(),
                     )
                 }
+                CartridgeAction::Gdb {
+                    image,
+                    listen,
+                    is_viewer,
+                    expansion_pak,
+                } => gdb_cartridge(&image, listen, is_viewer, expansion_pak),
                 #[cfg(feature = "native-cpu")]
                 CartridgeAction::Run {
                     engine: FieldEngine::Reference,
@@ -778,6 +809,28 @@ fn inspect_cartridge(path: &Path) -> Result<(), String> {
     );
     println!("Player default {}", plan.memory_description());
     Ok(())
+}
+
+fn gdb_cartridge(
+    path: &Path,
+    listen: std::net::SocketAddr,
+    is_viewer: bool,
+    expansion_pak: bool,
+) -> Result<ExitCode, String> {
+    let image = read_cartridge(path, Format::Text)?;
+    let mut machine = Machine::start_cartridge_ipl3(image)
+        .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    if expansion_pak {
+        machine
+            .install_expansion_pak()
+            .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    }
+    if is_viewer {
+        machine
+            .attach_is_viewer()
+            .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    }
+    gdb::serve(machine, listen)
 }
 
 fn parse_boot_pc(text: &str) -> Result<VirtualAddress, String> {

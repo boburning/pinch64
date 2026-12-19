@@ -1702,6 +1702,9 @@ mod homebrew_crash;
 #[path = "cartridge_run/homebrew_overlay.rs"]
 mod homebrew_overlay;
 
+#[path = "cartridge_run/homebrew_gdb.rs"]
+mod homebrew_gdb;
+
 #[cfg(feature = "rdp")]
 #[path = "cartridge_run/coverage_restore.rs"]
 mod coverage_restore;
