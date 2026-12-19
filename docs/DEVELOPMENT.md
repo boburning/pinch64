@@ -58,7 +58,7 @@ CARGO_BUILD_BUILD_DIR="$PWD/target/host-opt1" \
   which needs the pinned submodule and a C++17 compiler. Renderer tests also
   need a usable Vulkan implementation. Use the [renderer setup](#parallel-rdp-fixtures)
   when that path is in scope.
-- For the Qt player, use the [native build and stage guide](../frontend/qt/README.md).
+- For the Slint player, use the [build and package guide](../tools/package/README.md#build-the-desktop-player).
 - For Android app packaging and device work, use the [Android build guide](../android/README.md).
   The Cargo adapter can be checked separately from the APK.
 
@@ -845,17 +845,17 @@ execution and Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. The libretro CPU check exercises native progress,
 reset and restore without a renderer. CI lints the standalone player service and
 runs `cargo test --locked -p pinch64-player --lib` independently of Slint.
-The [native Qt workflow](../frontend/qt/README.md#build-and-stage)
-uses CMake and the Qt SDK. The separate, optional
-[Qt player workflow](../.github/workflows/qt-player.yml) builds the player with
-CMake and runs its offscreen workflow test when the player or the crates it links
-change. It is not part of `Required`, but the
-[preview release](#preview-releases) calls it and `windows-qt.yml` as release
-gates, so a Qt mirror outage also turns that night's release red. A change to
-`check_qt.py` or `check_libretro.py` needs a dispatched `qt-player.yml` run,
-because only candidate runs boot the player. Treat its failure as a defect in the change
-unless it is diagnosed as an infrastructure fault, such as a Qt mirror outage,
-and record that diagnosis in the PR. It does not replace native Qt evidence.
+The separate [Linux player workflow](../.github/workflows/player.yml)
+lints the desktop binary, exercises the generated Slint controls on a
+semantic backend, then boots a public guest on X11 with the software UI
+and a Vulkan guest renderer. It runs on relevant PRs and pushes to main.
+The [Windows player workflow](../.github/workflows/windows-player.yml)
+builds and tests a native candidate for packaging changes. Both workflows
+gate [preview releases](#preview-releases). Neither supplies `Required`.
+For changes to `check_player.py` or `check_libretro.py`, dispatch the
+Linux candidate workflow to exercise the extracted package. Verify the
+tested SHA and investigate and record failures in the PR. Keep physical
+device, desktop portal and native GPU claims separate.
 CI also reports the effective SDL configuration.
 The headless renderer lint checks the host-only
 feature combination because Cargo unifies features. Vulkan fixtures run with
@@ -1309,18 +1309,18 @@ applicable branch checks, tag support and release qualification are delivered.
 
 ### Preview releases
 
-`.github/workflows/release.yml` publishes the Qt player and the libretro cores
+`.github/workflows/release.yml` publishes the Slint player and the libretro cores
 as GitHub pre-releases tagged `v<version>-preview.<n>`, with `<version>` the workspace
 version in `Cargo.toml`. The owner decided this
 [on December 18](https://github.com/boburning/pinch64/issues/41#issuecomment-7826749569).
 
 **Assets.** `release.py assemble` publishes each package under a plain
 name, such as `Pinch64-0.1.0-preview.4-Windows-x64.zip`, so players can pick
-theirs without knowing build targets. Each release has:
+theirs without knowing build targets. Each release includes these files.
+
 - `Pinch64-<v>-Windows-x64.zip` and `Pinch64-<v>-Linux-x64.tar.gz`, the
-  player packages built by the reusable `qt-player.yml` and `windows-qt.yml`;
-  the Windows player has `pinch64.exe`, its DLLs and the Microsoft Visual
-  C++ runtime DLLs at the top, so it starts with a double-click
+  player packages from `player.yml` and `windows-player.yml`. The Windows
+  ZIP has `pinch64.exe` and the Visual C++ runtime DLLs at the top
 - `Pinch64-RetroArch-core-<v>-Windows-x64.zip` and `-Linux-x64.zip`, the
   libretro core packages
 - `Pinch64-<v>-source.tar.gz`, the Linux build's corresponding source archive
@@ -1328,22 +1328,16 @@ theirs without knowing build targets. Each release has:
   `linux-x64/` and `windows-x64/`, public for crash reports
 
 `<v>` is the tag without its `v`. It also has `SHA256SUMS` over those files.
-The notes open with a table of which file to download; developer details
-follow. The commit is in the notes and each package's `MANIFEST.json`.
+The notes start with a download table and end with developer
+details. The commit is in the notes and each package's `MANIFEST.json`.
 
-The unmodified upstream Qt module and ICU source archives the players use,
-with the digests pinned in `qt.py`, are published once per set of pins in a
-`qt-sources-<Qt version>-<pin digest>` pre-release, which each preview's notes
-and the player's `THIRD_PARTY.md` point to. The digest covers every pinned
-name and SHA-256, so changing Qt, ICU or the module list makes a new release
-and leaves the old one for the releases that link to it. The first preview
-with new pins creates it; later runs check that it still holds exactly the
-pinned files, refresh its title and notes, and publish nothing if it does not
-hold them. Never delete a `qt-sources-*` release or change its files while a
-published release links to it: they are the corresponding source of that
-release. Its title and notes are not checked; every run that reaches publish
-rewrites them from its commit's `release.py` and only warns if it cannot. The
-site lists only `v` tags, so it never appears there.
+Assembly checks all four binary manifests against the full commit and
+platform, matches the renderer revision, both Slint versions and each
+core's symbols, and checks the Linux core job's common source archive.
+Slint sources are vendored with the other crates. Keep published
+`qt-sources-*` releases and their original files available to everyone
+using an earlier player. Those releases still supply the corresponding
+Qt and ICU sources. The site lists only application versions.
 
 **Nightly.** At 06:30 UTC the workflow releases the newest of `main`'s last 50
 commits whose `Required` push run passed, with the next preview number. CI
@@ -1367,27 +1361,29 @@ exact commit:
   commit may first need its CI run again.
 - No open issue carries `release-blocker`. While one does, every nightly fails
   red on purpose.
-- Both core packages rebuild byte-identically offline from the source archive.
-  Each player package is built a second time under another path with the same
-  Qt SDK and compiler (`qt.py --verify`) and must be byte-identical.
+- Both cores and both players rebuild byte-identically offline from their
+  corresponding source on the same host. The player jobs run
+  `player.py --source --verify --tests`. Assembly matches both player archives
+  to the verified builds and compares every source path and file body with
+  the common source archive from the Linux core job.
 - Each package holds exactly the files its manifest lists, with matching
   digests. This includes the SBOM and notices, and no license text may be
   missing.
 - Each core loads, and each symbols archive matches its core.
-- An existing Qt sources release for the pins holds exactly the pinned files.
 - Each extracted core boots the public guest of `check_libretro.py --boot`, and
   the guest's saved word reaches the frontend's save memory. Linux also checks
   the guest's picture. The Windows runner has no Vulkan device, so Windows
   checks the save only.
-- Each player package passes `qt.py`'s archive check and `check_qt.py`: the
-  notices and SBOM are present, no license text is missing, and the Windows
-  player has the Visual C++ runtime DLLs beside it. Linux passes the player's offscreen
-  workflow tests and Windows passes four selected cases.
-- The extracted Linux player opens the same guest with a fresh profile under
-  Xvfb. Its save file must hold the saved word, the red picture must be on
-  screen, and the player must close cleanly. The Windows player opens and
-  closes Home outside the SDK, since its runner has no Vulkan device, and must
-  load Qt and the Visual C++ runtime from the package.
+- Each player passes the service and semantic UI tests with named control
+  and progress results. `player.py` checks the archive after extraction.
+  `check_player.py` checks its target, engines, inventory, license texts
+  and required runtime files.
+- Under Xvfb the extracted Linux player must open the public guest in
+  a fresh profile and show its red picture in the player window. A full
+  32 KiB save must match before and after a normal close. The Windows
+  runner opens and closes Home from another folder with the software UI.
+  It must load the Visual C++ runtime DLLs from the installed package.
+  Both runners check Slint's own identification of the software renderer.
 
 **Failure.** A failed gate leaves a red run with a summary and creates no tag.
 Publish creates the tag through the API before it uploads anything, so a tag
@@ -1397,11 +1393,7 @@ lost runner, can leave that tag without a published release, possibly with a
 draft; delete both by hand. Fix the cause, then run the workflow again or wait
 for the next night. A pushed preview tag whose run failed on main's tip still
 counts as the latest preview, so the nightly skips until main moves; delete
-that tag or push the next number. The Qt sources release is published before
-the preview tag, so a run can create it and still fail; it stays valid for the
-next run. A cancel during its upload can leave a draft; the next run cannot
-see it and creates another. Delete such drafts by hand. Two runs creating it at
-once fail one of them before its preview tag exists; run it again.
+that tag or push the next number.
 
 **Site.** Previews carry no `Pinch64 package:` labels, so the
 [site](../tools/site/README.md) lists no download from them. Labeling waits for

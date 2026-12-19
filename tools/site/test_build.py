@@ -740,7 +740,7 @@ class Releases(unittest.TestCase):
         action, source = build.render_downloads(build.public_releases([]))
         self.assertEqual(action, "Build from source")
         self.assertIn("No public releases", source)
-        self.assertIn("frontend/qt/README.md", source)
+        self.assertIn("tools/package/README.md#build-the-desktop-player", source)
         self.assertNotIn("/releases/latest", source)
         self.assertFalse(any("/releases/download/" in attrs.get("href", "") for tag, attrs in Elements(source).elements))
 
@@ -812,7 +812,7 @@ class Releases(unittest.TestCase):
             with self.subTest(assets=data["assets"]):
                 _, source = build.render_downloads(build.public_releases([data]))
                 links = {attrs.get("href") for tag, attrs in Elements(source).elements if tag == "a"}
-                self.assertIn(f"{build.REPO}/blob/main/frontend/qt/README.md", links)
+                self.assertIn(f"{build.REPO}/blob/main/tools/package/README.md#build-the-desktop-player", links)
                 self.assertFalse(any("/releases/download/" in url for url in links))
 
     def test_remote_failures_and_ambiguous_metadata_are_not_empty_states(self):
@@ -900,7 +900,7 @@ class Publication(unittest.TestCase):
             self.assertIn(f'<a href="#downloads">{action}</a>', source)
             self.assertIn(f'<h2 id="downloads-heading">{action}</h2>', source)
             self.assertEqual(source.count(f'href="{build.REPO}/releases"'), 1)
-            self.assertEqual(source.count("frontend/qt/README.md"), 1)
+            self.assertEqual(source.count("tools/package/README.md#build-the-desktop-player"), 1)
             if action == "Build from source":
                 self.assertNotIn("/releases/download/", source)
             elif action == "View preview":

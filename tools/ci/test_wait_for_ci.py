@@ -56,12 +56,12 @@ class Delivery(unittest.TestCase):
             self.assertNotIn("Covers", result)
 
     def test_other_suite_and_duplicate_wakes_do_not_decide_ci(self):
-        qt = dict(RUN, path=".github/workflows/qt-player.yml", id=72)
-        result = observe([PR, runs(qt), runs(qt, PENDING), None, PR, runs(qt, RUN), jobs(JOB), PR],
+        player = dict(RUN, path=".github/workflows/player.yml", id=72)
+        result = observe([PR, runs(player), runs(player, PENDING), None, PR, runs(player, RUN), jobs(JOB), PR],
                          signals=["check", "check", "silence"])
         self.assertIn(HEAD, result)
         with self.assertRaisesRegex(RuntimeError, "failure.*runs/72"):
-            observe([PR, runs(PENDING, dict(qt, conclusion="failure"))])
+            observe([PR, runs(PENDING, dict(player, conclusion="failure"))])
 
     def test_wrong_or_missing_run_cannot_supply_required(self):
         for wrong in (runs(), runs(dict(RUN, head_sha=TIP)), runs(dict(RUN, event="push")),
