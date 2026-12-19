@@ -3591,7 +3591,8 @@ For compiler and native experiments, measure three useful comparisons: controlle
 variants that account for common optimizations, the fastest qualified complete
 baseline, and the resulting player workload. In particular, account for the
 current [reference-only idle-loop shortcut](../crates/pinch64-core/src/reference.rs)
-when comparing reference and IR. It covers cached self-branches and the
+when comparing reference and IR. It covers cached self-branches, a `J`
+to its own address with a NOP slot, and the
 cached kernel Count wait `MFC0 Count; SUBU; SLTU; BNE; NOP` when whole
 taken iterations preserve the register state before the next deadline.
 Compare the cartridge wait against stepped IR at both ends of the
