@@ -43,7 +43,11 @@ class PlayerArchive(unittest.TestCase):
             out = directory / "player.zip"
             with zipfile.ZipFile(out, "x") as archive:
                 for key, data in files.items():
-                    archive.writestr(key, data)
+                    # Preserve literal separators in the test archive
+                    # so the reader sees exactly the same fixture everywhere.
+                    entry = zipfile.ZipInfo()
+                    entry.filename = key
+                    archive.writestr(entry, data)
         else:
             out = directory / "player.tar.gz"
             with tarfile.open(out, "x:gz") as archive:

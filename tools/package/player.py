@@ -470,6 +470,7 @@ def candidate(repo, revision, work, with_source, verify, tests=False):
             inputs = libretro.source_digest(source_out, commit, renderer)
             receipt = first.with_name(first.name + ".source-sha256")
             receipt.write_bytes(f"{sha256(first)} {inputs}\n".encode())
+            print(f"Verified source files SHA-256 {inputs}", flush=True)
         origin = "offline from the source archive" if with_source else "under another path"
         print(f"verified: a second build {origin} is byte-identical to {first.name}")
 

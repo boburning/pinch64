@@ -48,7 +48,9 @@ def members(package, windows):
                 mode = entry.external_attr >> 16
                 if entry.is_dir() or stat.S_IFMT(mode) not in (0, stat.S_IFREG):
                     raise Failure("Expected regular files in the Windows archive")
-                yield entry.filename, False, archive.read(entry)
+                # On Windows ZipInfo replaces backslashes in .filename.
+                # Validate the exact archived spelling on every host.
+                yield entry.orig_filename, False, archive.read(entry)
     else:
         with tarfile.open(package, mode="r:gz") as archive:
             for entry in archive:
