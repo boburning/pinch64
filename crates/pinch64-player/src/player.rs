@@ -892,6 +892,8 @@ struct InputSample {
     /// Ports whose gamepad has published a live sample since input last
     /// became active. Inactive samples carry released buttons.
     live_pads: [bool; gamepad::PORTS],
+    /// Ports whose sample stands in for a missing gamepad. They are not live.
+    missing_pads: u32,
     keyboard: ControllerState,
     gamepads: Ports,
     keyboard_change: InputChange,
@@ -950,7 +952,7 @@ impl InputSample {
             }
             let pad = self.gamepads[port];
             if gamepads_published {
-                let live = pad.is_some();
+                let live = pad.is_some() && self.missing_pads & (1 << port) == 0;
                 if live && !self.live_pads[port] {
                     latch.settle(pad.map_or(0, |pad| pad.buttons));
                 }
@@ -1821,11 +1823,11 @@ impl Player {
             } else if let Some(io) = &self.sdl {
                 io.map_gamepad(&mut ports, &self.pad_bindings);
             }
-            self.exchange
-                .input
-                .lock()
-                .unwrap()
-                .set_gamepads(ports, active);
+            {
+                let mut input = self.exchange.input.lock().unwrap();
+                input.missing_pads = self.sdl.as_ref().map_or(0, |io| io.missing);
+                input.set_gamepads(ports, active);
+            }
 
             // Only a new loss can pause. Resume with the keyboard must
             // work while the pad is still missing. A missing second pad
@@ -3179,6 +3181,21 @@ mod tests {
         input.set_gamepads([None, pad(0), pad(0), pad(0)], true);
         input.set_gamepads([None, pad(0), pad(0), pad(0x4000)], true);
         assert_eq!(buttons(&input), [0, 0, 0, 0x4000]);
+        // Reclaiming a missing gamepad during play is an assignment too.
+        input.missing_pads = 1 << 3;
+        input.set_gamepads([None, pad(0), pad(0), pad(0)], true);
+        input.missing_pads = 0;
+        input.set_gamepads([None, pad(0), pad(0), pad(0x4000)], true);
+        assert_eq!(buttons(&input), [0, 0, 0, 0x4000]);
+        input.set_gamepads([None, pad(0), pad(0), pad(0)], true);
+        input.set_gamepads([None, pad(0), pad(0), pad(0x4000)], true);
+        assert_eq!(buttons(&input), [0; 4]);
+        input.set_gamepads([None, pad(0), pad(0), pad(0)], true);
+        input.missing_pads = 1 << 3;
+        input.set_gamepads([None, pad(0), pad(0), pad(0)], true);
+        input.missing_pads = 0;
+        input.set_gamepads([None, pad(0), pad(0), pad(0x4000)], true);
+        assert_eq!(buttons(&input), [0; 4]);
         input.set_toggles(Toggles([0x8000, 0, 0x4000, 0]));
         input.set_gamepads([None, pad(0), pad(0), None], true);
         input.set_gamepads([None, pad(0), pad(0x4000), None], true);
