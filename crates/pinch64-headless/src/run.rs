@@ -522,20 +522,22 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
         (None, None) => unreachable!("clap requires --fields without --movie"),
     };
-    // Keep the core identity for the report and the resolved cartridge for
-    // the check after boot; the run takes the rest.
-    let (movie_core, movie_cartridge, movie) = match movie {
+    // Keep the core identity for the report, the resolved cartridge for
+    // the check before boot and the halt for the end; the run takes the rest.
+    let (movie_core, movie_cartridge, movie_halt, movie) = match movie {
         Some((movie, sha256)) => {
             let core = movie.core().to_owned();
             let cartridge = movie.cartridge();
+            let halt = movie.halt().map(str::to_owned);
             let (script, paks, trace) = movie.into_parts();
             (
                 Some(core),
                 Some(cartridge),
+                Some(halt),
                 Some((script, paks, trace, sha256)),
             )
         }
-        None => (None, None, None),
+        None => (None, None, None, None),
     };
     #[cfg(feature = "native-cpu")]
     if options
@@ -1002,6 +1004,25 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         problems.push(error.clone());
     }
     problems.extend(verifier.as_ref().and_then(verify::Verifier::problem));
+    // A movie of a halted run is reproduced only by the same kind of halt
+    // during its last request. An earlier halt or divergence already fails.
+    let mut halt_reproduced = false;
+    if let Some(Some(recorded)) = &movie_halt {
+        let last = requests - 1;
+        let complete = verifier
+            .as_ref()
+            .is_some_and(|verifier| verifier.result() == "complete");
+        match halt.as_ref().map(|halt| describe_halt(halt).0) {
+            Some(running) if complete && running == *recorded => halt_reproduced = true,
+            Some(running) if complete => problems.push(format!(
+                "--movie: request {last} halted as {running}, but the recording halted as {recorded}"
+            )),
+            None if complete => problems.push(format!(
+                "--movie: the recording halted during request {last} as {recorded}, but this run did not halt"
+            )),
+            _ => {}
+        }
+    }
     #[cfg(feature = "native-cpu")]
     let interval_report = options.cpu_interval.map(|interval| {
         interval.report(
@@ -1165,21 +1186,34 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     }
 
     let movie_out = options.movie_out.zip(recorder).map(|(path, recorder)| {
-        // A movie needs the whole run and every Pak change it planned.
+        // A movie needs the whole run, or one that a guest-side halt ended,
+        // and every Pak change it planned.
         let ran = movie_rows.len();
-        let complete = if halt.is_some() {
-            Err(format!("request {} halted", ran.saturating_sub(1)))
-        } else if ran != requests as usize {
-            Err(format!(
+        let complete = match &halt {
+            Some(halt) => movie_halt_kind(halt)
+                .ok_or_else(|| {
+                    format!(
+                        "request {} halted in the renderer, which depends on the host",
+                        ran.saturating_sub(1)
+                    )
+                })
+                .map(Some),
+            None if ran != requests as usize => Err(format!(
                 "the run stopped after {ran} of {requests} requests"
-            ))
-        } else {
-            paks::made_events(&planned_changes, &pak_changes)
-        };
+            )),
+            None => Ok(None),
+        }
+        .and_then(|halt| {
+            paks::made_events(&planned_changes, &pak_changes).map(|paks| (paks, halt))
+        });
         write_movie(
             path,
             recorder,
-            complete.map(|paks| (paks, movie_rows)),
+            complete.map(|(paks, halt)| Recorded {
+                paks,
+                halt,
+                rows: movie_rows,
+            }),
             options.render.then_some(options.render_scale),
             cartridge,
             &mut problems,
@@ -1350,6 +1384,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         "differs"
                     };
                     println!("Movie core {same} recorded {recorded} running {running}");
+                    if let Some(Some(kind)) = &movie_halt {
+                        println!("Movie halt {kind} during request {}", requests - 1);
+                    }
                 }
                 println!("{}", verifier.text());
             }
@@ -1685,6 +1722,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                             "same": *recorded == running,
                             "running": running,
                         });
+                        report["halt"] =
+                            serde_json::json!(movie_halt.as_ref().and_then(Option::as_deref));
                         json["movie"] = report;
                     }
                     None => json["verify_trace"] = verifier.json(),
@@ -1748,12 +1787,23 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     }
     // With --until-output, finding the text is the success condition, so a
     // halt after it appeared (in the same request) does not fail the run.
-    let halted = halt.is_some() && options.until_output.is_none();
+    let halted = halt.is_some() && options.until_output.is_none() && !halt_reproduced;
     Ok(if halted || !problems.is_empty() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// The kind of a halt that a movie can record: a guest-side stop, which
+/// the same core reproduces from the same input. A renderer failure
+/// depends on the host, so it has none.
+fn movie_halt_kind(halt: &Halt) -> Option<String> {
+    match halt {
+        Halt::Machine(_) | Halt::Stalled(_) => Some(describe_halt(halt).0),
+        #[allow(unreachable_patterns)]
+        _ => None,
+    }
 }
 
 /// The halt's kind, plus the machine stop or renderer error behind it.
@@ -1889,19 +1939,27 @@ struct MovieOut {
     sha256: Option<String>,
 }
 
-/// Write the movie of a complete run: its Pak changes and trace rows, or
-/// why the run cannot be recorded. Returns `None` when nothing was written,
-/// after adding the reason to `problems`.
+/// What a recorded run adds to its script: the Pak changes it made, the
+/// kind of a halt that ended it, and each request's trace row.
+struct Recorded {
+    paks: Vec<pinch64_host::movie::PakEvent>,
+    halt: Option<String>,
+    rows: Vec<String>,
+}
+
+/// Write the movie of a complete run, or say why the run cannot be
+/// recorded. Returns `None` when nothing was written, after adding the
+/// reason to `problems`.
 fn write_movie(
     path: &Path,
     recorder: Recorder,
-    complete: Result<(Vec<pinch64_host::movie::PakEvent>, Vec<String>), String>,
+    complete: Result<Recorded, String>,
     render: Option<u32>,
     cartridge: pinch64_host::movie::Cartridge,
     problems: &mut Vec<String>,
 ) -> Option<MovieOut> {
     use pinch64_host::movie::{Movie, Render};
-    let (paks, rows) = complete
+    let Recorded { paks, halt, rows } = complete
         .map_err(|error| {
             problems.push(format!(
                 "--movie-out: {error}, so {} was not written",
@@ -1916,6 +1974,7 @@ fn write_movie(
         cartridge,
         &script,
         &paks,
+        halt.as_deref(),
         &rows,
     )
     .map_err(|error| problems.push(format!("--movie-out: {error}")))
