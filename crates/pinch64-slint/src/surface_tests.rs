@@ -292,6 +292,62 @@ fn unreadable_defaults(profile: &std::path::Path) {
     std::fs::remove_dir(profile).unwrap();
 }
 
+// A fast worker can finish before the first observation after Create.
+// In that case Back has never been disabled, and the focused row vanishes.
+#[test]
+fn keyboard_can_leave_an_immediate_card_receipt() {
+    use slint::platform::{Key, WindowEvent};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_setup(SetupView {
+        key: "1".into(),
+        page: SetupPage::Cards,
+        focus: SetupAction::Back,
+        ..Default::default()
+    });
+    let weak = ui.as_weak();
+    ui.on_setup_action(move |action, _, _, key| {
+        let ui = weak.unwrap();
+        let mut view = ui.get_setup();
+        assert_eq!(key, view.key);
+        match action {
+            SetupAction::CreateCard => {
+                view.key = "2".into();
+                view.receipt.status = CardStatus::Created;
+                view.receipt.number = 1;
+            }
+            SetupAction::Back => view.page = SetupPage::Overview,
+            other => panic!("{other:?}"),
+        }
+        ui.set_setup(view);
+    });
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
+    let tap = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        settle();
+    };
+    ui.show().unwrap();
+    settle();
+    tap(Key::Backtab);
+    tap(Key::Backtab);
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().receipt.status, CardStatus::Created);
+    inside(&ui, "Back");
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().page, SetupPage::Overview);
+    ui.hide().unwrap();
+}
+
 fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     use SetupAction as Act;
     use SetupChoice as Choice;

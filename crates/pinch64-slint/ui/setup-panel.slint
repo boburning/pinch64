@@ -504,6 +504,10 @@ export component SetupPanel inherits Rectangle {
             clicked(token) => { root.action(SetupAction.back, 0, SetupChoice.auto, token); }
         }
     }
+    changed received => {
+        // A fast installation may skip the disabled state entirely.
+        if (root.received && root.cards) { bottom.focus(); }
+    }
     changed overview => {
         if (root.setup.page != SetupPage.closed && !root.overview) {
             scroll.content-y = 0px;
