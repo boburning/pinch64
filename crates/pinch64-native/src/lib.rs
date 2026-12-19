@@ -229,6 +229,11 @@ impl Drop for Allocation {
 fn host_module() -> Result<Allocation, String> {
     let mut flags = settings::builder();
     flags.set("opt_level", "speed").expect("Cranelift setting");
+    // The IR verifier is a development check and about two fifths of
+    // compile time. Debug builds and their tests keep it.
+    flags
+        .set("enable_verifier", &cfg!(debug_assertions).to_string())
+        .expect("Cranelift setting");
     flags
         .set("use_colocated_libcalls", "false")
         .expect("Cranelift setting");
