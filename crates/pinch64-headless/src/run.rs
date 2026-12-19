@@ -625,8 +625,24 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             ));
         }
     }
+    let image = pinch64_core::CartridgeImage::from_bytes(bytes)
+        .map_err(pinch64_host::CartridgeLoadError::Image)
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
+        .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    // Compare before boot, which refuses a save that does not fit the board
+    // this build resolves, so that the reason names the movie.
+    let cartridge = pinch64_host::movie::Cartridge::of(&image);
+    if let Some(recorded) = movie_cartridge
+        && recorded != cartridge
+    {
+        options.format.startup_failure(StartupStage::Input);
+        return Err(format!(
+            "--movie {}: the movie was recorded where the core resolved this image as `{recorded}`, but this build resolves `{cartridge}`; it would run another machine, so record the run again with this build",
+            options.movie.expect("read").display()
+        ));
+    }
     let mut session =
-        CartridgeSession::boot_with_accessory(bytes, save, options.hardware, accessories[0].take())
+        CartridgeSession::boot_image(image, save, options.hardware, accessories[0].take())
             .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
             .map_err(|error| format!("{}: {error}", options.image.display()))?;
     // Workspace builds unify `native-rsp` into the host through the player
@@ -646,21 +662,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "fresh boot has a finished tick"
             );
         }
-    }
-    let cartridge = pinch64_host::movie::Cartridge::of(
-        session
-            .machine()
-            .cartridge_image()
-            .expect("a booted cartridge session mounts its image"),
-    );
-    if let Some(recorded) = movie_cartridge
-        && recorded != cartridge
-    {
-        options.format.startup_failure(StartupStage::Input);
-        return Err(format!(
-            "--movie {}: the movie was recorded where the core resolved this image as `{recorded}`, but this build resolves `{cartridge}`; it would run another machine, so record the run again with this build",
-            options.movie.expect("read").display()
-        ));
     }
     let mut initial_paks = paks::identities(&session);
     let [pak, second, third, fourth] = initial_paks.clone();

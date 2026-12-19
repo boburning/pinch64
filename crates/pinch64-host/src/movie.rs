@@ -47,7 +47,7 @@
 //! them, and the start line refuses others.
 
 use crate::script::{Script, Start};
-use pinch64_core::{CartridgeImage, FlashModel, SaveDevice};
+use pinch64_core::{BootTelevision, CartridgeImage, FlashModel, SaveDevice};
 
 /// The first line of a version 2 movie.
 pub const HEADER: &str = "pinch64-movie 2";
@@ -87,10 +87,15 @@ pub struct Cartridge {
 }
 
 impl Cartridge {
+    /// What the running core resolves for `image`.
     pub fn of(image: &CartridgeImage) -> Self {
         Self {
             save: image.save_board().map(|board| (board.device, board.bytes)),
-            pal: image.boot_television().is_pal(),
+            // Name every television so that a new one needs its own spelling.
+            pal: match image.boot_television() {
+                BootTelevision::PalDestination => true,
+                BootTelevision::NtscDefault | BootTelevision::NtscRegionFree => false,
+            },
             clock: image.has_joybus_clock(),
         }
     }

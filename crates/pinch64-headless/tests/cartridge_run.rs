@@ -3339,8 +3339,8 @@ fn a_movie_refuses_a_build_that_resolves_the_cartridge_differently() {
     );
     assert!(output.status.success(), "{json}");
     let text = std::fs::read_to_string(movie).unwrap();
-    let recorded = "cartridge save eeprom-512 television ntsc clock no";
-    assert_eq!(text.lines().nth(3), Some(recorded), "{text}");
+    let build_line = "cartridge save eeprom-512 television ntsc clock no";
+    assert_eq!(text.lines().nth(3), Some(build_line), "{text}");
     let out = scratch.0.join("out.sav");
     let out = out.to_str().unwrap();
     let (output, json) = run_json(&rom, &["--movie", movie, "--save", save, "--save-out", out]);
@@ -3351,7 +3351,7 @@ fn a_movie_refuses_a_build_that_resolves_the_cartridge_differently() {
     // A build whose tables gave this image another save board, television
     // or clock would run another machine: refused before the first
     // request, and nothing is written.
-    for (index, resolved) in [
+    for (index, movie_line) in [
         "cartridge save eeprom-2048 television ntsc clock no",
         "cartridge save none television ntsc clock no",
         "cartridge save sram-32768 television ntsc clock no",
@@ -3363,7 +3363,7 @@ fn a_movie_refuses_a_build_that_resolves_the_cartridge_differently() {
     {
         let edited = scratch.file(
             &format!("edited-{index}.movie"),
-            text.replacen(recorded, resolved, 1).as_bytes(),
+            text.replacen(build_line, movie_line, 1).as_bytes(),
         );
         let output = assert_startup_error(
             &rom,
@@ -3379,11 +3379,41 @@ fn a_movie_refuses_a_build_that_resolves_the_cartridge_differently() {
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains(&format!("recorded where the core resolved this image as `{resolved}`, but this build resolves `{recorded}`")),
+            stderr.contains(&format!("recorded where the core resolved this image as `{movie_line}`, but this build resolves `{build_line}`")),
             "{stderr}"
         );
         assert!(!Path::new(out).exists());
     }
+    // The save a movie of another resolution was made with may not fit the
+    // board this build resolves, which boot would refuse; the movie's reason
+    // comes first.
+    let large = scratch.file("large.sav", &[0; 2048]);
+    let edited = scratch.file(
+        "large.movie",
+        text.replacen(
+            build_line,
+            "cartridge save eeprom-2048 television ntsc clock no",
+            1,
+        )
+        .as_bytes(),
+    );
+    let output = assert_startup_error(
+        &rom,
+        &[
+            "--movie",
+            edited.to_str().unwrap(),
+            "--save",
+            large.to_str().unwrap(),
+        ],
+        "input",
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("as `cartridge save eeprom-2048"));
+    // Without a movie, the same save is refused at boot.
+    assert_startup_error(
+        &rom,
+        &["--fields", "1", "--save", large.to_str().unwrap()],
+        "boot",
+    );
 }
 
 #[test]

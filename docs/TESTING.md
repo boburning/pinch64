@@ -1300,13 +1300,15 @@ A replayed change that takes effect at another request than its line names
 fails the run with a problem on stderr; JSON shows it as a `pak_changes`
 entry whose `request` differs from `planned`, even when every trace row matches.
 A damaged file, a version 1 file (which has no `cartridge` line) or another
-`render` value is refused before boot; the script's identity lines refuse
-other content, media or memory choices before the first request. So does a
-`cartridge` line that differs from what this build resolves for the image:
-a header-hint table update that gives the image another save board,
-television or clock would run another machine, so such a movie is refused
-with both lines in the message instead of replayed, and no save, Pak or SD
-card output is written. Record the run again with the new build. `--engine` is not bound, so one movie can check
+`render` value is refused before boot. So is a `cartridge` line that differs
+from what this build resolves for the image: a core update that resolves
+the image's save board (which can come from the header-hint table),
+television or clock differently would run another machine. The message
+names both lines, even when the save supplied would no longer fit the
+board, and no save, Pak or SD card output is written. Record the run again
+with the new build. The script's identity lines refuse other content, media
+or memory choices before the first request. `--engine` is not bound, so one
+movie can check
 both CPU engines. The run then
 verifies each request as `--verify-trace` does and reports JSON `movie`
 (text lines `Verify`, after `Movie core same|differs recorded … running …`)

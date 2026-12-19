@@ -131,9 +131,8 @@ struct InputArgs {
     movie: Option<PathBuf>,
     /// After a run that performs every requested field without a halt, write
     /// a new movie file: the core build, rendering, the resolved cartridge
-    /// hardware, the controller script
-    /// with the boot media identities, each Pak change at the request it
-    /// took effect, and each request's trace row.
+    /// hardware, the controller script with the boot media identities, each
+    /// Pak change at the request it took effect, and each request's trace row.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["poll_input", "movie", "verify_trace", "roundtrip_after", "until_memory", "until_output", "sd_card", "is_viewer"])]
     movie_out: Option<PathBuf>,
 }
