@@ -699,7 +699,7 @@ fn an_annul_at_the_end_of_a_local_lead_precedes_break() {
 }
 
 #[test]
-fn the_live_instruction_view_and_request_stop_bound_the_run() {
+fn a_request_stop_bounds_the_run_and_a_missed_line_fills_from_ram() {
     let mut guest = warm(&[0x2529_0001; 9]); // addiu t1, t1, 1
     let last = VirtualAddress(ENTRY.0 + 32);
     // Overwrite backing RAM on both sides of the line boundary, but
@@ -718,13 +718,46 @@ fn the_live_instruction_view_and_request_stop_bound_the_run() {
     };
     assert!(guest.run_resident::<false>(&stop, 0).is_none());
     let mut control = copy(&guest);
+    // The run fills the second line as a step would, owing its fill
+    // clocks, and executes the word now in RAM.
+    let run = guest.run_resident::<false>(&budget(9), 0).unwrap();
+    assert_eq!(run.retired, 9);
+    assert_eq!(guest.cpu.gpr[9], 10);
+    assert_eq!(guest.cpu.pc, VirtualAddress(last.0 + 4));
+    assert_eq!(control.run_integer_ir(budget(9)).run.retired, 9);
+    assert_eq!(guest.cpu.time, control.cpu.time);
+    assert_eq!(guest.state_digest(), control.state_digest());
+}
+
+#[test]
+fn a_filled_word_that_steps_returns_the_line_and_row() {
+    // Eight increments, then TLBP on a line that is not yet resident.
+    let mut words = [0x2529_0001; 9];
+    words[8] = 0x4200_0008;
+    let mut guest = warm(&words);
+    let last = VirtualAddress(ENTRY.0 + 32);
+    guest
+        .icache
+        .as_mut()
+        .unwrap()
+        .hit_invalidate(last, PhysicalAddress(0x1020));
+    let mut control = copy(&guest);
     let run = guest.run_resident::<false>(&budget(9), 0).unwrap();
     assert_eq!(run.retired, 8);
-    assert_eq!(guest.cpu.gpr[9], 8);
     assert_eq!(guest.cpu.pc, last);
+    // The step that follows misses, fills and charges the fill again.
+    assert!(
+        guest
+            .icache
+            .as_ref()
+            .unwrap()
+            .read(last, PhysicalAddress(0x1020))
+            .is_none()
+    );
+    assert_eq!(control.run_integer_ir(budget(8)).run.retired, 8);
+    assert_eq!(guest.state_digest(), control.state_digest());
     assert_eq!(guest.run(budget(1)).retired, 1);
-    assert_eq!(guest.cpu.gpr[9], 10);
-    assert_eq!(control.run_integer_ir(budget(9)).run.retired, 9);
+    assert_eq!(control.run_integer_ir(budget(1)).run.retired, 1);
     assert_eq!(guest.state_digest(), control.state_digest());
 }
 
