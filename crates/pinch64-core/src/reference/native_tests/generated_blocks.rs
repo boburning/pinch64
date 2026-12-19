@@ -10,9 +10,10 @@
 //! precise exits. It is not evidence about hardware.
 //!
 //! A second family runs the same loops from TLB-mapped pages, with data
-//! reached through generated mappings. Native blocks refuse mapped code,
-//! so this family compares the resident path's translation, permission
-//! and cache choices, and the faults it leaves to stepping.
+//! reached through generated mappings. It compares the resident path's
+//! translation, permission and cache choices, and the faults it leaves to
+//! stepping. Native blocks also run mapped code, with every word checked
+//! through the live translation at each entry.
 //!
 //! A third family runs the KSEG0 loops with the Count/Compare timer
 //! interrupt enabled. Timer ticks then fall within spans that block,
@@ -984,6 +985,14 @@ fn generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cu
         reach.resident_code
     );
     assert!(reach.resident_data >= CASES / 2, "{}", reach.resident_data);
+    // Blocks compile mapped code too, and their words are checked
+    // through the live translation at every entry.
+    assert!(reach.compiled >= CASES / 2, "{}", reach.compiled);
+    assert!(
+        reach.native_after_warmup >= CASES / 2,
+        "{}",
+        reach.native_after_warmup
+    );
 }
 
 #[test]
