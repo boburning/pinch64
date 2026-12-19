@@ -2007,11 +2007,17 @@ mapped entry PCs, fails this test.
 `a_joined_mapped_tail_follows_a_remap_of_its_page` repeats the changes for a
 block whose taken path joins a tail at the start of the odd page, so that only
 the joined span moves. Skipping the live check of that span fails it.
+`a_kseg3_block_follows_a_tlb_remap_and_an_asid_change` repeats both tests with
+the pair mapped in KSEG3. Refusing kernel-mapped entry PCs fails it.
 `discovery_stops_at_the_top_of_the_user_segment` compiles the last line below
 `0x8000_0000` and compares one native entry with the reference. Computing the
 block offset before reading the word fails it with a debug overflow. Its
 successor PC pins the reference's choice; hardware behavior past the segment is
 unpredictable.
+`discovery_stops_below_the_last_page_of_kseg3` compiles the line below KSEG3's
+last page while that page's first line is resident too. The block must stop
+before the page. Reading words past the entry's segment, or admitting the last
+page, fails it.
 `a_mapped_block_reads_kseg0_data_through_the_cache_only_while_k0_is_cached`
 runs a mapped loop that loads a KSEG0 word. After RAM changes behind the
 resident D-cache line and Config K0 becomes uncached, every engine must read

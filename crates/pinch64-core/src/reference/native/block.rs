@@ -4,6 +4,8 @@
 
 mod floating;
 
+use std::ops::Range;
+
 use super::{
     Action, Binary, Compilation, DelaySlot, Expression, HiLoOperation, IntegerOp, Machine,
     NativeCpu, NativeCpuStats, Operand, OperatingMode, Producer, RunRequest, VirtualAddress,
@@ -506,22 +508,29 @@ fn decode(
     })
 }
 
-/// Whether `pc` is in the 32-bit user segment, which kernel code reaches
-/// through the TLB. The live translation is checked at every entry.
+/// The 32-bit TLB-mapped segments that kernel code reaches: the user
+/// segment, and KSSEG with KSEG3 (sign-extended `0xc000_0000` up). The
+/// live translation is checked at every entry. The kernel segments' last
+/// page is left out, so that the PC after any word of a block, and after
+/// its delay slot, stays below the top of the address space.
+const USER: Range<u64> = 0..0x8000_0000;
+const KERNEL_MAPPED: Range<u64> = 0xffff_ffff_c000_0000..0xffff_ffff_ffff_f000;
+
 fn is_mapped_code(pc: VirtualAddress) -> bool {
-    pc.0 < 0x8000_0000
+    USER.contains(&pc.0) || KERNEL_MAPPED.contains(&pc.0)
 }
 
-/// Whether a taken path from `pc` to `dest` stays in one segment, so that
-/// its words use the same kind of instruction check. Discovery joins only
-/// forward branches, direct calls and returns to those calls' links, which
-/// cannot leave either segment today. A backward join from low user addresses would wrap into
-/// TLB-mapped KSEG3, whose entry PCs blocks refuse.
+/// Whether `pc` and `dest` lie in one segment, so that the words between
+/// them use the same kind of instruction check and their offset fits 32
+/// bits. Discovery reads no word outside the entry PC's segment, so no
+/// path wraps from one end of the address space to the other.
 fn same_segment(pc: VirtualAddress, dest: VirtualAddress) -> bool {
     if pc.is_kseg0() {
         dest.is_kseg0()
+    } else if USER.contains(&pc.0) {
+        USER.contains(&dest.0)
     } else {
-        is_mapped_code(pc) && is_mapped_code(dest)
+        KERNEL_MAPPED.contains(&pc.0) && KERNEL_MAPPED.contains(&dest.0)
     }
 }
 
@@ -598,13 +607,15 @@ fn discover(
                 (None, Some(path)) => VirtualAddress(path.target.0 + (i - path.prefix) as u64 * 4),
                 (None, None) => VirtualAddress(pc.0 + i as u64 * 4),
             };
+            if !same_segment(pc, at) {
+                break;
+            }
             let Some(word) = machine.cached_kernel_instruction(at) else {
                 break;
             };
-            // All spans start in KSEG0, or all in mapped 32-bit user space,
-            // so a readable word, even in a backward call, and the sequential
-            // PC after it fit a signed byte offset. The address after the top
-            // of the user segment does not, and no word can be read there.
+            // Every word lies in the entry PC's segment, so its offset, even
+            // in a backward call, and the sequential PC after it fit a signed
+            // byte offset.
             let offset = at.0 as i32 - pc.0 as i32;
             let Some(op) = IntegerOp::lower(word, Some(cop0)) else {
                 break;
