@@ -17,6 +17,8 @@ struct Divergence {
 
 /// A recorded trace with exactly one line per requested field.
 pub(super) struct Verifier {
+    /// The option that supplied the trace, for messages.
+    flag: &'static str,
     lines: Vec<String>,
     matched: u32,
     divergence: Option<Divergence>,
@@ -39,14 +41,21 @@ impl Verifier {
             ));
         }
         for (index, line) in lines.iter().enumerate() {
-            check_line(index, line)
+            pinch64_host::check_trace_line(index as u64, line)
                 .map_err(|problem| format!("--verify-trace: line {}: {problem}", index + 1))?;
         }
-        Ok(Self {
+        Ok(Self::new("--verify-trace", lines))
+    }
+
+    /// Check against these rows, already checked to be requests `0..` in
+    /// the trace format.
+    pub(super) fn new(flag: &'static str, lines: Vec<String>) -> Self {
+        Self {
+            flag,
             lines,
             matched: 0,
             divergence: None,
-        })
+        }
     }
 
     /// Compare one request's line. Returns true when it differs, which
@@ -90,13 +99,15 @@ impl Verifier {
             "diverged" => {
                 let divergence = self.divergence.as_ref().expect("diverged");
                 Some(format!(
-                    "--verify-trace: request {} differs in {}",
+                    "{}: request {} differs in {}",
+                    self.flag,
                     divergence.request,
                     divergence.columns.join(", ")
                 ))
             }
             _ => Some(format!(
-                "--verify-trace: the run stopped after {} of {} requests",
+                "{}: the run stopped after {} of {} requests",
+                self.flag,
                 self.matched,
                 self.lines.len()
             )),
@@ -137,47 +148,6 @@ impl Verifier {
     }
 }
 
-/// `FIELD DIGEST VIDEO AUDIO`, as [`pinch64_host::trace_line`] writes it.
-fn check_line(index: usize, line: &str) -> Result<(), String> {
-    let tokens: Vec<&str> = line.split(' ').collect();
-    let [field, digest, video, audio] = tokens[..] else {
-        return Err("expected FIELD DIGEST VIDEO AUDIO".to_owned());
-    };
-    if field != index.to_string() {
-        return Err(format!("expected request {index}, found {field:?}"));
-    }
-    if !is_sha256(digest) {
-        return Err("the state digest is not 64 lowercase hexadecimal digits".to_owned());
-    }
-    if !(video == "-" || counted(video, true)) {
-        return Err("the video column is not - or WxH:SHA256".to_owned());
-    }
-    if !(audio == "-" || counted(audio, false)) {
-        return Err("the audio column is not - or FRAMES:SHA256".to_owned());
-    }
-    Ok(())
-}
-
-/// `FRAMES:SHA256`, or `WxH:SHA256` for video.
-fn counted(token: &str, video: bool) -> bool {
-    let Some((count, digest)) = token.split_once(':') else {
-        return false;
-    };
-    let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-    let count_ok = if video {
-        count
-            .split_once('x')
-            .is_some_and(|(width, height)| number(width) && number(height))
-    } else {
-        number(count)
-    };
-    count_ok && is_sha256(digest)
-}
-
-fn is_sha256(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,33 +155,15 @@ mod tests {
     const DIGEST: &str = "87dbc3d1060a5c16d8dfaf64ff2043d93ecdc05b828d05b96052b4cf96daad99";
 
     #[test]
-    fn lines_follow_the_trace_format() {
-        assert!(check_line(0, &format!("0 {DIGEST} - -")).is_ok());
-        assert!(check_line(3, &format!("3 {DIGEST} 640x480:{DIGEST} 735:{DIGEST}")).is_ok());
-        for bad in [
-            format!("1 {DIGEST} - -"),
-            format!("0 {DIGEST} -"),
-            format!("0 {DIGEST} - - extra"),
-            format!("0 {} - -", DIGEST.to_uppercase()),
-            format!("0 {DIGEST} 640:{DIGEST} -"),
-            format!("0 {DIGEST} - x:{DIGEST}"),
-            format!("0 {DIGEST}  -"),
-        ] {
-            assert!(check_line(0, &bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
     fn divergence_names_the_first_request_and_its_columns() {
         let other = DIGEST.replace('8', "9");
-        let mut verifier = Verifier {
-            lines: vec![
+        let mut verifier = Verifier::new(
+            "--verify-trace",
+            vec![
                 format!("0 {DIGEST} - -"),
                 format!("1 {DIGEST} 2x2:{DIGEST} -"),
             ],
-            matched: 0,
-            divergence: None,
-        };
+        );
         assert!(!verifier.check(0, &format!("0 {DIGEST} - -")));
         assert!(verifier.check(1, &format!("1 {other} 2x2:{DIGEST} 4:{DIGEST}")));
         let json = verifier.json();
