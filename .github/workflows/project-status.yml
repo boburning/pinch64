@@ -28,7 +28,7 @@ jobs:
     # issue no longer has, so even a label-free closure must reconcile. A
     # reopened card would otherwise keep Done.
     if: github.event_name == 'issues' && (github.event.action == 'closed' || github.event.action == 'reopened' || startsWith(github.event.label.name, 'status:'))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     # PROJECT_TOKEN lives in this environment, which only main may use, so
     # workflows on other branches cannot read it.
@@ -274,7 +274,7 @@ jobs:
       (needs.sync.result == 'success' || github.event.action == 'opened' ||
        github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     concurrency: project-snapshot-publisher
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     environment: project-board
     permissions:
