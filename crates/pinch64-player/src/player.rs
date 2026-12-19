@@ -973,7 +973,7 @@ impl Player {
     }
 
     fn new(wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
-        Self::spawn(move |exchange, requests| run(exchange, requests, &wake))
+        Self::spawn(move |exchange, requests| run(exchange, requests, &wake, None))
     }
 
     fn spawn(
@@ -1520,6 +1520,12 @@ impl Player {
     }
 
     pub fn set_keys(&mut self, keys: u32, active: bool, window_focused: bool) {
+        if self.input_active && !active {
+            // The toolbar can take and return focus between two SDL polls.
+            // Treat the first sample back as menu input even in that case.
+            self.reserve_menu_buttons = true;
+            self.sampled_menu = None;
+        }
         self.input_active = active;
         self.window_focused = window_focused;
         if !window_focused {
@@ -1562,7 +1568,7 @@ impl Player {
 
     fn sample_menu(&mut self, phase: Phase, pending: Pending) -> (Option<ControllerMenu>, bool) {
         let context = match (phase, pending) {
-            (Phase::Playing, Pending::None) => Some(ControllerMenu::Game),
+            (Phase::Playing, Pending::None) if self.input_active => Some(ControllerMenu::Game),
             (Phase::Paused | Phase::Interrupted, Pending::None) => Some(ControllerMenu::Pause),
             (Phase::Home, Pending::Choosing) => Some(ControllerMenu::Archive),
             (Phase::Home, Pending::ConfirmingRecovery) => Some(ControllerMenu::Recovery),
@@ -1572,11 +1578,13 @@ impl Player {
         // A request can finish before that poll observes the transition.
         let settled = context.filter(|_| self.window_focused);
         let ready = std::mem::replace(&mut self.sampled_menu, settled) == settled;
+        let away = phase == Phase::Playing && !self.input_active;
         let reserve_buttons = self.reserve_menu_buttons
+            || away
             || matches!(phase, Phase::Paused | Phase::Interrupted)
             || matches!(pending, Pending::Choosing | Pending::ConfirmingRecovery);
         if matches!(phase, Phase::Playing | Phase::Home) && pending == Pending::None {
-            self.reserve_menu_buttons = false;
+            self.reserve_menu_buttons = away;
         }
         (settled.filter(|_| ready), reserve_buttons)
     }
@@ -2613,8 +2621,12 @@ fn recovery_result(digest: [u8; 32], result: Result<(), crate::progress::Recover
     }
 }
 
-fn run(exchange: &Exchange, requests: &Receiver<Action>, wake: &Wake) -> std::io::Result<()> {
-    let mut active: Option<Active> = None;
+fn run(
+    exchange: &Exchange,
+    requests: &Receiver<Action>,
+    wake: &Wake,
+    mut active: Option<Active>,
+) -> std::io::Result<()> {
     let mut pak_wait = 0;
     let mut choice: Option<(OpenGame, ArchiveChoices)> = None;
     let mut recovery_choice: Option<RecoveryChoice> = None;
@@ -2996,11 +3008,13 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, wake: &Wake) -> std::io
             }
         }
     }
+    // A stopped UI can no longer offer a retry. Apply the same published-file
+    // and guest-programming checks as End, with no implicit discard.
     if let Some(mut active) = active
-        && !active.sync_closing()
+        && !active.prepare_return(false)
     {
         return Err(std::io::Error::other(
-            "Game progress was not written before shutdown.",
+            "Game progress may be incomplete after shutdown.",
         ));
     }
     Ok(())
@@ -3021,6 +3035,11 @@ fn content_problem(error: content::Error) -> Problem {
         content::Error::Cancelled => Problem::None,
     }
 }
+
+// Even a storage request can initialize the process-wide SDL event pump
+// for navigating its confirmation. Keep all such tests mutually exclusive.
+#[cfg(test)]
+pub(crate) static DESKTOP_IO_TEST: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod center_tests;
@@ -4052,6 +4071,7 @@ mod tests {
 
     #[test]
     fn desktop_io_recovers_pad_assignment_and_playback_ownership() {
+        let _devices = DESKTOP_IO_TEST.lock().unwrap();
         // These checks share SDL's thread-owned initializer and event pump.
         assert!(sdl3::hint::set_with_priority(
             "SDL_AUDIO_DRIVER",
@@ -4223,6 +4243,7 @@ mod tests {
         );
 
         assert!(player.request(Action::Resume));
+        player.set_keys(0, true, true);
         // The worker may complete Resume before the GUI services SDL.
         // Its first Playing sample must still treat held buttons as menu input.
         assert_eq!(
@@ -4233,6 +4254,38 @@ mod tests {
             player.sample_menu(Phase::Playing, Pending::None),
             (Some(ControllerMenu::Game), false)
         );
+    }
+
+    #[test]
+    fn toolbar_and_window_focus_require_release_even_between_device_polls() {
+        for focus in [false, true] {
+            for poll in [false, true] {
+                let mut player = Player::new(|| {}).unwrap();
+                let mut held = 0;
+                let mut sample = |player: &mut Player, buttons| {
+                    let (menu, reserve) = player.sample_menu(Phase::Playing, Pending::None);
+                    let mut pad = Some(ControllerState {
+                        buttons,
+                        ..ControllerState::default()
+                    });
+                    mask_menu_buttons(&mut held, reserve, &mut pad);
+                    (menu, pad.unwrap().buttons)
+                };
+                player.set_keys(0, true, true);
+                sample(&mut player, 0);
+                assert_eq!(sample(&mut player, 0), (Some(ControllerMenu::Game), 0));
+                player.set_keys(0, false, focus);
+                if poll {
+                    assert_eq!(sample(&mut player, 0x8100), (None, 0));
+                }
+                player.set_keys(0, true, true);
+                // Physical South and D-right were pressed over the menu.
+                assert_eq!(sample(&mut player, 0x8100), (None, 0));
+                assert_eq!(sample(&mut player, 0x8100), (Some(ControllerMenu::Game), 0));
+                assert_eq!(sample(&mut player, 0).1, 0);
+                assert_eq!(sample(&mut player, 0x8100).1, 0x8100);
+            }
+        }
     }
 
     #[test]

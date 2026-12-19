@@ -165,6 +165,62 @@ fn an_ordinary_exit_waits_for_guest_programming_without_advancing_it() {
 }
 
 #[test]
+fn disconnected_worker_accepts_clean_progress() {
+    check_disconnect("clean", false, false);
+}
+
+#[test]
+fn disconnected_worker_reports_unfinished_guest_programming() {
+    check_disconnect("busy", true, false);
+}
+
+#[test]
+fn disconnected_worker_rechecks_an_external_edit_after_publication() {
+    check_disconnect("replaced", false, true);
+}
+
+fn check_disconnect(label: &str, busy: bool, changed: bool) {
+    let scratch = Scratch::new(&format!("disconnect-{label}"));
+    let profile = scratch.0.clone();
+    let (send, prepared) = mpsc::channel();
+    let player = Player::spawn(move |exchange, requests| {
+        // Construct the session on its owner thread, with the authored
+        // FlashRAM guest stopped in a known state. No Vulkan is needed.
+        let mut game = flash_guest(&profile, 0x42);
+        if busy {
+            assert_eq!(step(&mut game), ERASE_BUSY);
+        }
+        let path = fs::read_dir(profile.join("saves"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "sav"))
+            .unwrap();
+        exchange.output.lock().unwrap().phase = Phase::Paused;
+        send.send(path).unwrap();
+        run(exchange, requests, &|| {}, Some(game))
+    })
+    .unwrap();
+    let path = prepared.recv_timeout(Duration::from_secs(30)).unwrap();
+    let mut expected = vec![0x42; FLASH_BYTES];
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    if changed {
+        expected[4096] = 0x61;
+        fs::write(&path, &expected).unwrap();
+    }
+    // No Return request or UI observation is available on this path.
+    let result = player.finish();
+    if busy || changed {
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Game progress may be incomplete after shutdown."
+        );
+    } else {
+        result.unwrap();
+    }
+    assert_eq!(fs::read(path).unwrap(), expected);
+}
+
+#[test]
 fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
     // A title file this build cannot read may hold a binding to another
     // card, for example after an update. A choice that would mount a

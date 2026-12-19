@@ -44,6 +44,7 @@ fn a_slow_observer_gets_only_the_latest_owned_frame_and_sees_retirement_once() {
 
 #[test]
 fn rejected_requests_do_not_replace_a_completed_result_or_consume_a_revision() {
+    let _devices = crate::player::DESKTOP_IO_TEST.lock().unwrap();
     let (send, wakes) = mpsc::channel();
     let mut player = Player::new(move || {
         let _ = send.send(());
