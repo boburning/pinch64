@@ -1,0 +1,164 @@
+name: Slint player
+
+on:
+  push:
+    branches: [main]
+    tags: ["player-candidate-*"]
+    paths:
+      - ".github/workflows/player.yml"
+      - "crates/pinch64-slint/**"
+      - "crates/pinch64-player/**"
+      - "crates/pinch64-host/**"
+      - "crates/pinch64-core/**"
+      - "crates/pinch64-native/**"
+      - "crates/pinch64-sdl/**"
+      - "crates/pinch64-rdp/**"
+      - "crates/pinch64-desktop/tests/support/**"
+      - "crates/*/Cargo.toml"
+      - "third_party/**"
+      - ".gitmodules"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+      - "tools/package/player.py"
+      - "tools/package/player_notices.py"
+      - "tools/package/check_player.py"
+      - "tools/package/check_libretro.py"
+      - "tools/package/licenses/**"
+      - "tools/package/package_inputs.py"
+      - "tools/package/libretro.py"
+      - "tools/package/PLAYER.md"
+  pull_request:
+    paths:
+      - ".github/workflows/player.yml"
+      - "crates/pinch64-slint/**"
+      - "crates/pinch64-player/**"
+      - "crates/pinch64-host/**"
+      - "crates/pinch64-core/**"
+      - "crates/pinch64-native/**"
+      - "crates/pinch64-sdl/**"
+      - "crates/pinch64-rdp/**"
+      - "crates/pinch64-desktop/tests/support/**"
+      - "crates/*/Cargo.toml"
+      - "third_party/**"
+      - ".gitmodules"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+      - "tools/package/player.py"
+      - "tools/package/player_notices.py"
+      - "tools/package/check_player.py"
+      - "tools/package/check_libretro.py"
+      - "tools/package/licenses/**"
+      - "tools/package/package_inputs.py"
+      - "tools/package/libretro.py"
+      - "tools/package/PLAYER.md"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        description: Full commit to build
+        required: true
+        type: string
+      artifact:
+        description: Artifact name for the player archive
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: player-linux-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || inputs.commit) && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && !inputs.commit }}
+
+jobs:
+  native-workflow:
+    name: Linux x64 Slint player
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CANDIDATE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || inputs.commit != '' }}
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SDL_AUDIO_DRIVER: dummy
+    steps:
+      - name: Check out the tested source and renderer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+          ref: ${{ inputs.commit }}
+      - name: Prefer the Ubuntu package archive
+        # Update the existing entry to preserve APT's fallback to other mirrors.
+        shell: bash
+        run: |
+          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
+            sudo sed -Ei 's@^(https://archive\.ubuntu\.com/ubuntu/[[:blank:]]+)priority:[0-9]+([[:blank:]]|$)@\1priority:0\2@' /etc/apt/apt-mirrors.txt
+          fi
+      - name: Install native build and Vulkan runtime packages
+        # Keep in sync with the package list in ci.yml (SDL build and
+        # paraLLEl-RDP runtime).
+        shell: bash
+        run: |
+          # Use the runner's signed Ubuntu sources and their mirror list.
+          # Other preinstalled feeds can fail even though we use none of them.
+          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$ubuntu"
+          apt=(sudo apt-get -o "Dir::Etc::SourceList=$ubuntu" -o Dir::Etc::SourceParts=-)
+          "${apt[@]}" update -q --error-on=any
+          "${apt[@]}" install --yes -q --no-install-recommends \
+            libvulkan1 mesa-vulkan-drivers \
+            cmake pkg-config libfontconfig-dev fonts-dejavu-core \
+            xvfb xauth python3-xlib libxkbcommon-x11-0 \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev \
+            libdrm-dev libgbm-dev libgl-dev libegl-dev \
+            libdbus-1-dev libibus-1.0-dev libudev-dev
+          dpkg-query -W libvulkan1 mesa-vulkan-drivers
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Restore the Cargo dependency cache
+        if: env.CANDIDATE != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Lint the generated Slint player and test the real controls
+        if: env.CANDIDATE != 'true'
+        shell: bash
+        run: |
+          cargo clippy --locked -p pinch64-slint --features player --all-targets -- -D warnings
+          cargo test --locked -p pinch64-slint --features player --bin pinch64 -- --format pretty --color never \
+            | tee "$RUNNER_TEMP/slint-tests"
+          grep -Fx 'test surface_tests::desktop_controls_on_the_semantic_backend ... ok' "$RUNNER_TEMP/slint-tests"
+      - name: Boot the development player on X11 and verify guest pixels and SRAM
+        if: env.CANDIDATE != 'true'
+        run: |
+          cargo build --locked -p pinch64-slint --features player --bin pinch64
+          xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py --executable target/debug/pinch64
+      - name: Build the Linux player twice and test the candidate source
+        if: env.CANDIDATE == 'true'
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "3"
+          CARGO_BUILD_JOBS: "3"
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          cargo fetch --locked
+          python3 -I -B tools/package/player.py --revision "${COMMIT:-HEAD}" \
+            --out "$RUNNER_TEMP/player" --tests --source --verify
+      - name: Verify the extracted player, guest pixels and SRAM
+        if: env.CANDIDATE == 'true'
+        run: |
+          shopt -s failglob
+          xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py \
+            --boot "$RUNNER_TEMP"/player/pinch64-player-*.tar.gz
+      - name: Keep the Linux player for the release
+        if: inputs.artifact != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/player/pinch64-player-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7

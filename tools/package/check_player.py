@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check a Slint player archive and optionally boot its Linux binary under Xvfb."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import zipfile
+from pathlib import Path, PurePosixPath
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_libretro import IPL3, SAVED, boot_image  # noqa: E402
+
+REQUIRED = (
+    "LICENSE", "COPYING.md", "THIRD_PARTY.md", "PLAYER.md", "SBOM.cdx.json",
+    "licenses/rust-std/COPYRIGHT-library.html",
+    "licenses/SDL/LICENSE.txt", "licenses/SDL/src/video/yuv2rgb/LICENSE",
+    "licenses/SDL/src/hidapi/AUTHORS.txt", "licenses/SDL/src/hidapi/LICENSE.txt",
+    "licenses/SDL/src/hidapi/LICENSE-gpl3.txt",
+    "licenses/native/Fluent-MIT.txt", "licenses/native/apache-2.0.txt",
+    "licenses/native/Flutter-BSD-3-Clause.txt",
+    "licenses/option-ext-0.2.0/LICENSE.txt", "licenses/taffy-0.15.1/taffy-MIT.txt",
+)
+WINDOWS_RUNTIME = (
+    "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll",
+    "licenses/clipboard-win-5.5.0/clipboard-win-BSL-1.0.txt",
+)
+LINUX_RUNTIME = ("licenses/native/Cantarell-OFL-1.1.txt",)
+
+
+class Failure(Exception):
+    pass
+
+
+def members(package, windows):
+    """Only regular files are installed. Keep paths relative on either host."""
+    if windows:
+        with zipfile.ZipFile(package) as archive:
+            for entry in archive.infolist():
+                mode = entry.external_attr >> 16
+                if entry.is_dir() or stat.S_IFMT(mode) not in (0, stat.S_IFREG):
+                    raise Failure("Expected regular files in the Windows archive")
+                yield entry.filename, False, archive.read(entry)
+    else:
+        with tarfile.open(package, mode="r:gz") as archive:
+            for entry in archive:
+                if not entry.isfile():
+                    raise Failure("Expected regular files in the Linux archive")
+                yield entry.name, bool(entry.mode & stat.S_IXUSR), archive.extractfile(entry).read()
+
+
+def check_package(package, destination):
+    windows = package.name.endswith(".zip")
+    if not windows and not package.name.endswith(".tar.gz"):
+        raise Failure("Expected a .zip or .tar.gz file")
+    binary = "pinch64.exe" if windows else "bin/pinch64"
+    seen = set()
+    inventory = {}
+    manifest = None
+    for name, executable, data in members(package, windows):
+        path = PurePosixPath(name)
+        if (not path.parts or path.is_absolute() or str(path) != name
+                or ".." in path.parts or "\\" in name or ":" in name
+                or name.casefold() in seen):
+            raise Failure(f"Unexpected or duplicate member {name}")
+        seen.add(name.casefold())
+        if name == "MANIFEST.json":
+            manifest = json.loads(data)
+            continue
+        entry = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+        if not windows:
+            entry["executable"] = executable
+        inventory[name] = entry
+        out = destination / path
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("xb") as f:
+            f.write(data)
+        if executable:
+            out.chmod(0o755)
+    if not isinstance(manifest, dict) or manifest.get("format") != "pinch64-player-candidate/v1":
+        raise Failure("Missing player manifest or unsupported format")
+    target = "x86_64-pc-windows-msvc" if windows else "x86_64-unknown-linux-gnu"
+    if manifest.get("target") != target:
+        raise Failure("Unexpected player target")
+    if manifest.get("cpu") != "reference" or manifest.get("native_rsp_default") is not True:
+        raise Failure("Incorrect player engines")
+    if manifest.get("player") != binary or manifest.get("license") != "GPL-3.0-only":
+        raise Failure("Unexpected player path or license")
+    version = manifest.get("slint")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise Failure("Missing or invalid Slint version")
+    if manifest.get("missing_license_texts") != []:
+        raise Failure("Missing license texts or license result")
+    if manifest.get("files") != inventory:
+        raise Failure("Archive contents differ from the player manifest")
+    slint_license = f"licenses/slint-{version}/GPL-3.0-only.txt"
+    required = (*REQUIRED, slint_license, binary, *(WINDOWS_RUNTIME if windows else LINUX_RUNTIME))
+    for name in required:
+        if not inventory.get(name, {}).get("size"):
+            raise Failure(f"Missing or empty {name}")
+    if not windows and not inventory[binary]["executable"]:
+        raise Failure("The Linux player must be executable")
+    return destination / binary
+
+
+def red_fraction(pixels, width, height, little_endian):
+    """Sample every fourth row of an Xvfb true-color window in memory."""
+    if not width or not height or len(pixels) != 4 * width * height:
+        raise Failure("Unexpected format for the player window")
+    r, g, b = (2, 1, 0) if little_endian else (1, 2, 3)
+    red = 0
+    for y in range(0, height, 4):
+        for i in range(4 * y * width, 4 * (y + 1) * width, 4):
+            red += pixels[i + r] >= 224 and pixels[i + g] <= 32 and pixels[i + b] <= 32
+    return red / (width * ((height + 3) // 4))
+
+
+def wait_for_picture(session, player, save, expected, timeout):
+    """Look only at the child's window, on a private Xvfb screen without a WM."""
+    from Xlib import X, Xatom, error
+
+    pid = session.intern_atom("_NET_WM_PID")
+    root = session.screen().root
+    order = session.display.info.image_byte_order
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if player.poll() is not None:
+            raise Failure(f"Player exited early with {player.returncode}")
+        if save.is_file() and save.read_bytes() == expected:
+            for window in root.query_tree().children:
+                try:
+                    prop = window.get_full_property(pid, Xatom.CARDINAL)
+                    if (not prop or list(prop.value) != [player.pid]
+                            or window.get_attributes().map_state != X.IsViewable):
+                        continue
+                    bounds = window.get_geometry()
+                    if not any(f.depth == bounds.depth and f.bits_per_pixel == 32
+                               for f in session.display.info.pixmap_formats):
+                        raise Failure("Use a 24-bit Xvfb screen")
+                    image = window.get_image(0, 0, bounds.width, bounds.height, X.ZPixmap, 0xFFFFFFFF)
+                    red = red_fraction(image.data, bounds.width, bounds.height, order == X.LSBFirst)
+                    if red > 0.2:
+                        return window, red
+                except (error.BadWindow, error.BadDrawable):
+                    continue
+        time.sleep(0.25)
+    if not save.is_file() or save.read_bytes() != expected:
+        raise Failure("Did not find the expected 32 KiB SRAM")
+    raise Failure("Did not find the guest picture in the player window")
+
+
+def boot(binary, directory, timeout=120):
+    """Boot the public guest and let the player finish a normal window close."""
+    from Xlib import X, display, protocol
+
+    rom = directory / "boot.z64"
+    content = boot_image(IPL3.read_bytes())
+    rom.write_bytes(content)
+    profile = directory / "profile"
+    save = profile / "saves" / (hashlib.sha256(content).hexdigest() + ".sav")
+    expected = SAVED.to_bytes(4, "big") + b"\xff" * (32768 - 4)
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("SLINT_", "PINCH64_", "SDL_", "WGPU_", "LD_", "WAYLAND_"))}
+    env.update(SDL_AUDIO_DRIVER="dummy", SLINT_BACKEND="winit-software")
+    session = display.Display()
+    try:
+        with (directory / "boot.log").open("xb") as log:
+            player = subprocess.Popen(
+                [binary, "--profile", profile, rom], cwd=directory, env=env,
+                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            )
+            try:
+                window, red = wait_for_picture(session, player, save, expected, timeout)
+                close = session.intern_atom("WM_DELETE_WINDOW")
+                if close not in window.get_wm_protocols():
+                    raise Failure("The player does not support window close")
+                window.send_event(protocol.event.ClientMessage(
+                    window=window, client_type=session.intern_atom("WM_PROTOCOLS"),
+                    data=(32, [close, X.CurrentTime, 0, 0, 0]),
+                ))
+                session.sync()
+                if player.wait(timeout=30) != 0:
+                    raise Failure(f"Player closed with {player.returncode}")
+                if save.read_bytes() != expected:
+                    raise Failure("Progress changed on close")
+                return red
+            finally:
+                if player.poll() is None:
+                    player.kill()
+                    player.wait()
+    finally:
+        session.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path, nargs="?")
+    parser.add_argument("--executable", type=Path, help="boot a local development binary instead")
+    parser.add_argument("--boot", action="store_true", help="boot a public guest under Linux Xvfb")
+    args = parser.parse_args()
+    if bool(args.package) == bool(args.executable) or (args.executable and args.boot):
+        parser.error("specify PACKAGE [--boot] or --executable FILE")
+    try:
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            if args.executable:
+                binary = args.executable.resolve(strict=True)
+            else:
+                binary = check_package(args.package, work / "unpacked")
+                print(f"Verified {args.package.name} including the file inventory and runtime")
+            if args.boot or args.executable:
+                if not sys.platform.startswith("linux") or (args.boot and binary.name != "pinch64"):
+                    raise Failure("Boot checks require Linux and a Linux player")
+                red = boot(binary, work)
+                print(f"Matched 32 KiB SRAM, observed {red:.0%} red and closed normally")
+    except (Failure, ImportError, OSError, ValueError, subprocess.SubprocessError,
+            tarfile.TarError, zipfile.BadZipFile) as error:
+        print(f"check_player: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

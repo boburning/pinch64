@@ -448,7 +448,7 @@ def source_note(commit, module_commit):
     return f"""\
 # Pinch64 source
 
-This archive is the corresponding source of the Pinch64 libretro core and Qt
+This archive is the corresponding source of the Pinch64 libretro core and Slint
 player built from commit `{commit}` of {REPOSITORY}. It contains:
 
 - the files of that commit;
@@ -470,21 +470,21 @@ archive, and it builds for that host. The libretro package keeps the core's
 symbols (Linux debug information, the Windows linker map) in a separate
 symbols archive.
 
-The Qt player also needs a Qt 6.12 SDK, 6.12.1 or later (Qt Base, Qt
-Declarative and Qt SVG), CMake and Ninja, and on Linux the host libraries
-that `frontend/qt/README.md` lists; on Windows, use an x64 MSVC developer
-prompt. With `CARGO_NET_OFFLINE=true` set and QT_SDK standing for
-the SDK prefix, build and deploy it with:
+To build the standalone Slint player, use CMake and a C++ toolchain for
+the renderer and the bundled SDL source. On Windows use an x64 MSVC
+developer prompt with the Windows SDK and Ninja. On Linux install pkg-config,
+Fontconfig development files and the SDL desktop build dependencies listed
+in `tools/package/README.md`. Run from the extracted source root.
 
 ```sh
-cmake -S frontend/qt -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPINCH64_QT_NATIVE_CPU=OFF -DQt6_ROOT=QT_SDK
-cmake --build build
-cmake --install build --prefix DEPLOY_DIR
+cargo build --frozen --release -p pinch64-slint --no-default-features --features player --bin pinch64
 ```
 
-The installed layout in DEPLOY_DIR has the player beside its replaceable
-Qt libraries. The Qt sources are not in this archive; the Qt package's
-`THIRD_PARTY.md` and `SBOM.cdx.json` name them.
+The player executable is `target/release/pinch64` on Linux or
+`target/release/pinch64.exe` on Windows. This selects the reference CPU
+and native RSP. Slint UI files compile into the executable. The combined
+player uses Slint under GPL-3.0-only. The player's `THIRD_PARTY.md` and
+`SBOM.cdx.json` record the components in the binary package.
 `tools/package/README.md` describes the package builds and their host
 requirements.
 """.encode()
@@ -612,7 +612,7 @@ def package(repo, commit, epoch, work, out_dir, with_source=False):
 
 def write_source(repo, source, env, commit, module_commit, epoch, work, out_dir):
     """Write the source archive of `commit`, which is the corresponding source
-    of both the libretro core and the Qt player, from the checkout at `source`.
+    of both the libretro core and the standalone player, from the checkout at `source`.
     Returns its path, its digest and the registry directory name."""
     vendor(source, env, work / "vendor")
     registry = registry_dir(metadata(source, env, "--offline"))

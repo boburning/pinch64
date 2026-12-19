@@ -1,0 +1,504 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Standalone player package contracts without a toolchain, SDK or display."""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import subprocess
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path, PureWindowsPath
+from unittest.mock import patch
+
+import libretro
+import package_inputs
+import player
+import player_notices
+
+
+TREE = """\
+pinch64-slint v0.1.0 (/src/crates/pinch64-slint)|player
+pinch64-player v0.1.0 (/src/crates/pinch64-player)|
+pinch64-host v0.1.0 (/src/crates/pinch64-host)|rdp,archive-content,native-rsp
+pinch64-core v0.1.0 (/src/crates/pinch64-core)|native-rsp (*)
+slint v1.19.1|accessibility,backend-winit,renderer-femtovg-wgpu,renderer-software
+i-slint-backend-winit v1.19.1|wayland,x11
+dpi v0.1.2|default,std
+sdl3 v0.23.0|build-from-source-static,default
+sdl3-sys v0.7.4+SDL-3.4.22|link-static
+rfd v0.18.0|xdg-portal
+"""
+COMMIT = "0123456789abcdef" * 2 + "01234567"
+RENDERER = "c" * 40
+EPOCH = 1700000000
+WINDOWS = patch.multiple(
+    player, WINDOWS=True, PLAYER="pinch64.exe", TARGET="x86_64-pc-windows-msvc"
+)
+
+
+class TemporaryFiles(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    def write(self, name, data=b"data"):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+
+class Recipe(TemporaryFiles):
+    def test_target_features_keep_the_production_backends_and_engines(self):
+        features = player.player_features(TREE)
+        self.assertEqual(features["pinch64-slint"], ["player"])
+        self.assertEqual(features["pinch64-host"], ["archive-content", "native-rsp", "rdp"])
+        self.assertEqual(features["pinch64-core"], ["native-rsp"])
+        for invalid in [
+            TREE.replace("native-rsp", "default"),
+            TREE.replace("archive-content", "archive-content,native-cpu"),
+            TREE.replace("renderer-software", "renderer-skia"),
+            TREE.replace("link-static", "default"),
+            TREE + "slint v1.19.1|live-preview\n",
+            TREE + "i-slint-backend-qt v1.19.1|\n",
+            TREE + "i-slint-backend-testing v1.19.1|\n",
+        ]:
+            with self.subTest(tree=invalid), self.assertRaises(player.Failure):
+                player.player_features(invalid)
+
+    def test_clean_build_keeps_job_limits_and_excludes_local_overrides(self):
+        flags = {
+            "SLINT_LIVE_PREVIEW": "1", "SLINT_STYLE": "something",
+            "SLINT_FONT_PATH": "private", "SLINT_DEFAULT_FONT": "private",
+            "SDL3_LIB_DIR": "private", "CMAKE_TOOLCHAIN_FILE": "other",
+            "CARGO_BUILD_TARGET": "other", "RUSTC_WRAPPER": "private",
+            "CARGO_PROFILE_RELEASE_DEBUG": "1", "RUSTFLAGS": "other",
+            "CXXFLAGS": "other", "CC_x86_64-pc-windows-msvc": "other", "CL": "other",
+        }
+        env = player.build_environment(self.root, EPOCH, True, {
+            **flags, "CARGO_HOME": "old-home", "CARGO_NET_OFFLINE": "false",
+            "CARGO_TARGET_DIR": "old-target", "CARGO_BUILD_BUILD_DIR": "old-build",
+            "CARGO_BUILD_JOBS": "3", "CMAKE_BUILD_PARALLEL_LEVEL": "2",
+        })
+        self.assertFalse(flags.keys() & env.keys())
+        self.assertEqual(env["CARGO_BUILD_JOBS"], "3")
+        self.assertEqual(env["CMAKE_BUILD_PARALLEL_LEVEL"], "2")
+        self.assertEqual(env["SOURCE_DATE_EPOCH"], "1700000000")
+        self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
+        self.assertEqual(Path(env["CARGO_HOME"]), self.root / "cargo-home")
+        self.assertEqual(list(Path(env["CARGO_HOME"]).iterdir()), [])
+        for key in ("CARGO_BUILD_BUILD_DIR", "CARGO_TARGET_DIR"):
+            self.assertEqual(Path(env[key]), self.root / "target")
+        source = self.root / "src"
+        player.map_paths(env, source, source / "vendor")
+        mapped = env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
+        self.assertLess(mapped.index(f"--remap-path-prefix={source}=/pinch64"),
+                        mapped.index(f"--remap-path-prefix={source / 'vendor'}=/vendor"))
+        if not player.WINDOWS:
+            for key in ("CFLAGS", "CXXFLAGS"):
+                self.assertIn(f"-ffile-prefix-map={source / 'vendor'}=/vendor", env[key])
+
+    @WINDOWS
+    def test_msvc_trims_sdl_in_each_source_layout_and_links_reproducibly(self):
+        source = self.root / "new build/src"
+        for registry in (self.root / "home/registry/src/index", source / "vendor"):
+            env = player.build_environment(self.root, EPOCH, False, {})
+            player.map_paths(env, source, registry)
+            self.assertIn("/d1trimfile:" + str(registry), env["CL"])
+            self.assertIn("-Clink-arg=/Brepro", env["CARGO_ENCODED_RUSTFLAGS"])
+            self.assertIn("-Clink-arg=/DEBUG:NONE", env["CARGO_ENCODED_RUSTFLAGS"])
+            self.assertEqual(env["CMAKE_GENERATOR"], "Ninja")
+
+    def test_offline_rebuild_rejects_a_registry_dependency_outside_vendor(self):
+        source = self.root / "src"
+        packages = [
+            {"name": name, "version": "1", "source": "registry+example",
+             "manifest_path": str(source / directory / name / "Cargo.toml")}
+            for name, directory in (("sdl3-src", "vendor"), ("slint", "outside"))
+        ]
+        with patch.object(player, "run", return_value=player.TARGET), \
+                patch.object(player, "metadata", return_value=packages), \
+                patch.object(subprocess, "run") as command:
+            with self.assertRaisesRegex(player.Failure, "slint must come from"):
+                player.build(source, self.root, COMMIT, RENDERER, EPOCH, offline=True)
+            command.assert_not_called()
+
+    @WINDOWS
+    def test_literal_build_paths_fail_even_as_wide_or_mixed_case_strings(self):
+        roots = [(PureWindowsPath("D:/new build"), "/pinch64")]
+        for encoding in ("utf-8", "utf-16-le"):
+            image = b"MZ\0" + r"d:\NEW build/src\renderer.cpp".encode(encoding)
+            with self.assertRaisesRegex(player.Failure, "pinch64"):
+                player.check_paths(image, roots)
+        player.check_paths(b"D:/new build-extra/src/file.rs", roots)
+
+    def test_crt_uses_x64_toolset_family_and_known_release_files_only(self):
+        for version, family in (("14.40.1", 143), ("14.44.2", 143), ("14.52.3", 145)):
+            self.write(f"{version}/x64/Microsoft.VC{family}.CRT/vcruntime140.dll")
+        self.write("14.44.3/x86/Microsoft.VC143.CRT/vcruntime140.dll")
+        env = {
+            "VCToolsVersion": "14.44.35207\\",
+            "VCToolsRedistDir": str(self.root / "14.52.3") + "\\",
+        }
+        crt = player.msvc_crt(env)
+        self.assertEqual(crt, self.root / "14.44.2/x64/Microsoft.VC143.CRT")
+        for name in ("msvcp140.dll", "VCRUNTIME140_1.DLL", "msvcp140_atomic_wait.dll",
+                     "vcruntime140d.dll", "vccorlib140.dll", "other.dll"):
+            self.write(crt / name, name.encode())
+        written = {}
+        components = player.install_crt(crt, written.__setitem__)
+        self.assertEqual(set(written), {
+            "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_atomic_wait.dll"
+        })
+        self.assertEqual({c["name"] for c in components}, written.keys())
+        for component in components:
+            self.assertEqual(component["version"], "14.44.2")
+            self.assertEqual(component["hashes"][0]["content"],
+                             hashlib.sha256(written[component["name"]]).hexdigest())
+        with self.assertRaisesRegex(player.Failure, "VC143"):
+            player.msvc_crt({**env, "VCToolsVersion": "14.45.1"})
+        with self.assertRaisesRegex(player.Failure, "developer shell"):
+            player.msvc_crt({})
+
+
+class Candidate(TemporaryFiles):
+    def stage(self, name):
+        work = self.root / name
+        files = [
+            player.PLAYER, "LICENSE", "COPYING.md", "PLAYER.md", "THIRD_PARTY.md", "SBOM.cdx.json",
+            "licenses/example-1.0/LICENSE",
+        ]
+        if player.WINDOWS:
+            files += ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"]
+        for file in files:
+            self.write(work / "stage" / file, file.encode())
+        (work / "stage" / player.PLAYER).chmod(0o755)
+        self.write(work / "target/fixture.z64")
+        return work
+
+    def pack(self, work):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return player.pack(work, {"commit": COMMIT, "source_date_epoch": EPOCH})
+
+    def test_candidate_reproducible_and_every_extracted_byte_listed(self):
+        builds = []
+        for name in ("first", "elsewhere/second"):
+            work = self.stage(name)
+            output = self.pack(work)
+            builds.append(output.read_bytes())
+            folder = work / "unpacked"
+            info = json.loads((folder / "MANIFEST.json").read_bytes())
+            files = info["files"]
+            extracted = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()}
+            self.assertEqual(extracted, files.keys() | {"MANIFEST.json"})
+            self.assertNotIn("fixture.z64", str(extracted))
+            for path, entry in files.items():
+                data = (folder / path).read_bytes()
+                self.assertEqual(entry["sha256"], hashlib.sha256(data).hexdigest())
+                self.assertEqual(entry["size"], len(data))
+            if not player.WINDOWS:
+                self.assertEqual(output.name,
+                                 "pinch64-player-0123456789ab-x86_64-unknown-linux-gnu.tar.gz")
+                self.assertTrue(files["bin/pinch64"]["executable"])
+                self.assertTrue(os.access(folder / "bin/pinch64", os.X_OK))
+                with tarfile.open(output) as tar:
+                    self.assertEqual(tar.getmember("bin/pinch64").mode, 0o755)
+                    self.assertEqual(tar.getmember("bin/pinch64").mtime, EPOCH)
+        self.assertEqual(builds[0], builds[1])
+
+    @WINDOWS
+    def test_windows_zip_has_top_level_runtime_and_no_development_files(self):
+        output = self.pack(self.stage("win"))
+        self.assertEqual(output.name, "pinch64-player-0123456789ab-x86_64-pc-windows-msvc.zip")
+        with zipfile.ZipFile(output) as archive:
+            for name in ("pinch64.exe", "vcruntime140.dll", "msvcp140.dll", "vcruntime140_1.dll"):
+                self.assertIn(name, archive.namelist())
+            self.assertNotIn("fixture.z64", archive.namelist())
+            self.assertIsNone(archive.testzip())
+
+    @WINDOWS
+    def test_missing_or_surprising_runtime_fails(self):
+        work = self.stage("win")
+        stage = work / "stage"
+        player.check_runtime(stage, ["KERNEL32.dll", "MSVCP140.dll"])
+        for imports in ([], ["MSVCP140_1.DLL"], ["Qt6Core.dll"], ["SDL3.dll"]):
+            with self.subTest(imports=imports), self.assertRaises(player.Failure):
+                player.check_runtime(stage, imports)
+        (stage / "vcruntime140_1.dll").unlink()
+        with self.assertRaisesRegex(player.Failure, "vcruntime140_1"):
+            self.pack(work)
+        self.assertFalse((work / "unpacked").exists())
+
+    def test_no_extra_payload_or_missing_metadata(self):
+        for other in ("other.dll", "lib/libQt6Core.so", "profile/save.sav"):
+            with self.subTest(other=other):
+                work = self.stage(other)
+                self.write(work / "stage" / other)
+                with self.assertRaisesRegex(player.Failure, "unexpected package file"):
+                    self.pack(work)
+        work = self.stage("empty")
+        self.write(work / "stage/THIRD_PARTY.md", b"")
+        with self.assertRaisesRegex(player.Failure, "THIRD_PARTY"):
+            self.pack(work)
+
+    @unittest.skipIf(player.WINDOWS, "Linux file modes and symlinks")
+    def test_non_executable_and_links_are_rejected(self):
+        work = self.stage("bad")
+        stage = work / "stage"
+        (stage / "bin/pinch64").chmod(0o644)
+        with self.assertRaisesRegex(player.Failure, "not executable"):
+            player.check_runtime(stage, ["libc.so.6"])
+        (stage / "licenses/link").symlink_to("../LICENSE")
+        with self.assertRaisesRegex(player.Failure, "unexpected file type"):
+            self.pack(work)
+
+    def test_corrupt_extraction_never_gets_candidate_name(self):
+        work = self.stage("bad")
+        run = subprocess.run
+
+        def damage(*args, **kwargs):
+            run(*args, **kwargs)
+            self.write(work / "unpacked" / player.PLAYER, b"different")
+
+        with patch.object(subprocess, "run", damage):
+            with self.assertRaisesRegex(player.Failure, "archive mismatch"):
+                self.pack(work)
+        self.assertEqual(list(work.glob("pinch64-player-*")), [])
+
+    def test_nested_scan_failure_prevents_publication(self):
+        work = self.stage("unreadable")
+        iterdir = Path.iterdir
+
+        def inaccessible(path):
+            if path == work / "stage/licenses/example-1.0":
+                raise PermissionError("cannot scan licenses")
+            return iterdir(path)
+
+        with patch.object(Path, "iterdir", inaccessible):
+            with self.assertRaisesRegex(PermissionError, "cannot scan licenses"):
+                self.pack(work)
+        self.assertFalse((work / "unpacked").exists())
+
+
+class Rebuild(TemporaryFiles):
+    @patch("builtins.print")
+    def test_generated_ui_and_service_inventory_cannot_disappear(self, _print):
+        env = {"CARGO_TARGET_DIR": str(self.root)}
+        ui = "surface_tests::desktop_controls_on_the_semantic_backend"
+        cases = list(player.TESTS)
+        self.assertIn(ui, cases)
+        self.assertTrue(any(case.startswith("progress::tests::") for case in cases))
+
+        def result(cases):
+            return subprocess.CompletedProcess(
+                [], 0, "".join(f"test {case} ... ok\n" for case in cases)
+            )
+
+        with patch.object(player.subprocess, "run", return_value=result(cases)) as run:
+            player.test_candidate(self.root, env)
+            self.assertIn("pinch64-slint", run.call_args.args[0])
+            self.assertIn("pinch64-player", run.call_args.args[0])
+            self.assertEqual(run.call_args.kwargs["env"]["SLINT_EMIT_DEBUG_INFO"], "1")
+            self.assertNotIn("SLINT_EMIT_DEBUG_INFO", env)
+        for wrong in ([], [ui], [c for c in cases if c != ui], cases + [ui]):
+            with patch.object(player.subprocess, "run", return_value=result(wrong)):
+                with self.assertRaisesRegex(player.Failure, "passing result"):
+                    player.test_candidate(self.root, env)
+
+    def test_source_rebuild_uses_unpacked_sources_and_the_pinned_renderer(self):
+        repo = self.root / "repo"
+        self.write(repo / libretro.SUBMODULE / ".git")
+        self.write(repo / "private.z64")
+        self.write(repo / "source", b"local edits")
+        work = self.root / "out"
+
+        def git_tar(where, sha):
+            archive = io.BytesIO()
+            with tarfile.open(fileobj=archive, mode="w") as tar:
+                if where == repo:
+                    self.assertEqual(sha, COMMIT)
+                    name, data = "source", b"committed"
+                else:
+                    self.assertEqual((where, sha), (repo / libretro.SUBMODULE, RENDERER))
+                    name, data = "renderer", b"pinned"
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                tar.addfile(entry, io.BytesIO(data))
+            return archive.getvalue()
+
+        def write_source(repo, source, env, commit, renderer, epoch, where, dest):
+            archive = dest / f"pinch64-{commit[:12]}-source.tar.gz"
+            entries = libretro.source_entries(repo, commit, renderer, where / "vendor")
+            digest = libretro.source_archive(entries, "pinch64", archive, epoch)
+            return archive, digest, "index"
+
+        def build(source, where, commit, renderer, epoch, offline):
+            self.assertEqual((commit, renderer, epoch), (COMMIT, RENDERER, EPOCH))
+            self.assertEqual((source / "source").read_bytes(), b"committed")
+            self.assertEqual((source / libretro.SUBMODULE / "renderer").read_bytes(), b"pinned")
+            self.assertFalse((source / "private.z64").exists())
+            self.assertEqual(offline, where == work / "verify")
+            self.assertEqual((source / ".cargo/config.toml").is_file(), offline)
+            return self.write(where / "package", b"same"), {}
+
+        with patch.object(player, "run", side_effect=[COMMIT, RENDERER, str(EPOCH)]), \
+                patch.object(libretro, "git_tar", git_tar), \
+                patch.object(libretro, "write_source", write_source), \
+                patch.object(player, "build", side_effect=build) as built, \
+                contextlib.redirect_stdout(io.StringIO()):
+            player.candidate(repo, "HEAD", work, True, True)
+        self.assertEqual(built.call_count, 2)
+        self.assertTrue((work / "pinch64-0123456789ab-source.tar.gz").is_file())
+
+    def test_different_second_archive_fails_verification(self):
+        repo = self.root / "repo"
+        self.write(repo / libretro.SUBMODULE / ".git")
+
+        def build(source, work, commit, renderer, epoch, offline):
+            self.assertFalse(offline)
+            self.write(work / "unpacked/README", b"same")
+            return self.write(work / "package", work.name.encode()), {}
+
+        with patch.object(player, "run", side_effect=[COMMIT, RENDERER, str(EPOCH)]), \
+                patch.object(player, "export") as export, patch.object(player, "build", build):
+            with self.assertRaisesRegex(player.Failure, "second archive differs"):
+                player.candidate(repo, "HEAD", self.root / "out", False, True)
+            self.assertEqual(export.call_count, 2)
+
+
+class Notices(TemporaryFiles):
+    def setUp(self):
+        super().setUp()
+        self.packages, self.linked, self.checksums = [], [], {}
+        self.info = {
+            "commit": COMMIT, "parallel_rdp_export": RENDERER, "source_date_epoch": EPOCH,
+            "features": {"dpi": ["std"]}, "player": "pinch64.exe", "slint": "1.19.1",
+        }
+        self.crate("slint-build", "1.19.1")
+        self.crate("i-slint-compiler", "1.19.1", files=["LICENSES/Apache-2.0.txt"])
+        self.crate("slint", "1.19.1", "GPL-3.0-only OR LicenseRef-Slint-Software-3.0",
+                   ["LICENSES/GPL-3.0-only.txt", "LICENSES/LicenseRef-Slint-Software-3.0.md"])
+        self.crate("dpi", "0.1.2", "Apache-2.0 AND MIT", ["LICENSE", "LICENSE-LIBM-MIT"])
+        self.crate("option-ext", "0.2.0", "MPL-2.0", ["LICENSE.txt"])
+        self.crate("sdl3-src", "3.4.22", files=[
+            "SDL/LICENSE.txt", "SDL/src/video/yuv2rgb/LICENSE", "SDL/src/hidapi/AUTHORS.txt",
+            "SDL/src/hidapi/LICENSE.txt", "SDL/src/hidapi/LICENSE-gpl3.txt",
+        ])
+        self.crate("accesskit", "0.25.2", "MIT OR Apache-2.0")
+        self.crate("taffy", "0.15.1", "MIT")
+        self.write("sysroot/share/doc/rust/COPYRIGHT-library.html")
+
+    def crate(self, name, version, license_=None, files=()):
+        directory = self.root / f"{name}-{version}"
+        manifest = self.write(directory / "Cargo.toml")
+        for file in files:
+            self.write(directory / file, file.encode())
+        self.packages.append({"name": name, "version": version, "manifest_path": str(manifest)})
+        self.checksums[name, version] = hashlib.sha256(name.encode()).hexdigest()
+        if license_:
+            self.linked.append(((name, version), (license_, directory, False)))
+
+    def collect(self, windows=True):
+        def rust_tool(command, cwd, env):
+            if command[-1] == "sysroot":
+                return str(self.root / "sysroot")
+            return "rustc 1.100.1"
+
+        files = {}
+
+        def put(name, data):
+            self.assertNotIn(name, files)
+            self.assertTrue(data, name)
+            files[name] = data
+
+        native = [{
+            "name": "Vulkan-Headers", "version": "1.4.350", "bom-ref": "native:vulkan-headers",
+            "type": "library", "licenses": [{"expression": "Apache-2.0"}],
+        }]
+        crt = [{"type": "library", "bom-ref": "microsoft:msvcp140.dll", "name": "msvcp140.dll"}]
+        with patch.object(package_inputs, "run", rust_tool), \
+                patch.object(package_inputs, "native_components", return_value=native.copy()), \
+                patch.object(player_notices, "native_components", return_value=native.copy()), \
+                patch.object(player_notices, "lock_checksums", return_value=self.checksums):
+            player_notices.notices(
+                player.REPO, {}, self.info, self.packages, self.linked, crt if windows else [],
+                "a" * 64, put,
+            )
+        return files
+
+    def test_program_grant_and_selected_licenses_are_distinct(self):
+        self.crate("clipboard-win", "5.5.0", "BSL-1.0")
+        files = self.collect()
+        self.assertIn(b"GPL-3.0-or-later", files["COPYING.md"])
+        self.assertIn(b"vendor/option-ext-0.2.0/", files["THIRD_PARTY.md"])
+        self.assertIn(b"Android Open Source Project", files["THIRD_PARTY.md"])
+        self.assertIn(b"Microsoft Corporation", files["licenses/native/Fluent-MIT.txt"])
+        self.assertIn(b"Flutter Authors", files["licenses/native/Flutter-BSD-3-Clause.txt"])
+        self.assertIn(b"Visly Inc.", files["licenses/taffy-0.15.1/taffy-MIT.txt"])
+        clipboard = files["licenses/clipboard-win-5.5.0/clipboard-win-BSL-1.0.txt"]
+        self.assertIn(b"Boost Software License", clipboard)
+        self.assertEqual(files["licenses/slint-1.19.1/GPL-3.0-only.txt"], b"LICENSES/GPL-3.0-only.txt")
+        self.assertNotIn("LicenseRef-Slint", str(files.keys()))
+        self.assertEqual(files["licenses/SDL/src/hidapi/LICENSE-gpl3.txt"],
+                         b"SDL/src/hidapi/LICENSE-gpl3.txt")
+        self.assertIn("licenses/SDL/src/video/yuv2rgb/LICENSE", files)
+        self.assertNotIn("licenses/native/Cantarell-OFL-1.1.txt", files)
+        self.assertEqual(self.info["missing_license_texts"], [])
+        sbom = json.loads(files["SBOM.cdx.json"])
+        subject = sbom["metadata"]["component"]
+        self.assertEqual(subject["licenses"], [{"expression": "GPL-3.0-only"}])
+        self.assertEqual((subject["type"], subject["bom-ref"]), ("application", "pinch64.exe"))
+        components = {item["name"]: item for item in sbom["components"]}
+        for name, selected in (
+            ("slint", "GPL-3.0-only"), ("accesskit", "Apache-2.0"), ("dpi", "Apache-2.0"),
+            ("option-ext", "MPL-2.0"), ("SDL", "Zlib AND BSD-3-Clause AND GPL-3.0-only"),
+            ("Flutter scroll simulations and velocity trackers", "BSD-3-Clause"),
+            ("Android OverScroller spline", "Apache-2.0"),
+        ):
+            self.assertEqual(components[name]["licenses"], [{"expression": selected}])
+        self.assertEqual(components["SDL"]["hashes"][0]["content"], self.checksums["sdl3-src", "3.4.22"])
+        self.assertIn("msvcp140.dll", components)
+
+    def test_linux_font_and_portal_have_their_own_notices(self):
+        self.info["player"] = "bin/pinch64"
+        font = "src/title/Cantarell-Regular.ttf"
+        self.crate("sctk-adwaita", "0.10.1", files=[font])
+        self.crate("rfd", "0.18.0", files=["src/backend/xdg_desktop_portal/window_identifier/LICENSE"])
+        self.crate("wayland-protocols", "0.32.13", files=["protocols/COPYING"])
+        self.crate("wayland-protocols-plasma", "0.3.12", files=["plasma-wayland-protocols/COPYING.LIB"])
+        with self.assertRaisesRegex(player.Failure, "Cantarell"):
+            self.collect(windows=False)
+        digest = hashlib.sha256(font.encode()).hexdigest()
+        with patch.object(player_notices, "CANTARELL_SHA256", digest):
+            files = self.collect(windows=False)
+        self.assertIn(b"Jakub Steiner", files["licenses/native/Cantarell-OFL-1.1.txt"])
+        self.assertIn(b"SIL OPEN FONT LICENSE", files["licenses/native/Cantarell-OFL-1.1.txt"])
+        self.assertIn("licenses/native/portal-window-MIT.txt", files)
+        self.assertIn("licenses/native/plasma-COPYING.LIB", files)
+        sbom = json.loads(files["SBOM.cdx.json"])
+        font, = (item for item in sbom["components"] if item["name"] == "Cantarell Regular")
+        self.assertEqual(font["hashes"][0]["content"], digest)
+
+    def test_changed_licenses_and_incomplete_inputs_cannot_ship(self):
+        self.crate("unreviewed", "1", "MIT")
+        with self.assertRaisesRegex(player.Failure, "missing license texts for unreviewed"):
+            self.collect()
+        self.checksums.pop(("unreviewed", "1"))
+        with self.assertRaisesRegex(player.Failure, "Cargo.lock checksum"):
+            self.collect()
+        for key, license_ in (
+            (("slint", "1.19.1"), "LicenseRef-Slint-Software-3.0"),
+            (("taffy", "0.16.0"), "MIT"),
+            (("accesskit", "0.25.2"), "MIT"),
+        ):
+            with self.subTest(key=key), self.assertRaises(player.Failure):
+                player_notices.select_licenses([(key, (license_, self.root, False))], self.root, None, {})
+
+
+if __name__ == "__main__":
+    unittest.main()
