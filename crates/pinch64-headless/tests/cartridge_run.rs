@@ -5626,3 +5626,117 @@ fn migrate_save_refuses_mismatches_without_writing() {
         assert!(!back.exists());
     }
 }
+
+#[test]
+fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
+    let scratch = Scratch::new("cheats");
+    // The program stores 3 at 0x8000_3000 (cached), so the word lives in a
+    // dirty data-cache line over zeroed RDRAM. It then copies the cached
+    // word to uncached 0xA000_3100 forever, so RDRAM at 0x3100 shows what
+    // the program reads.
+    let code = [
+        video(),
+        vec![
+            0x3c08_8000, // lui t0, 0x8000
+            0x3508_3000, // ori t0, t0, 0x3000
+            0x3c0a_a000, // lui t2, 0xa000
+            0x354a_3100, // ori t2, t2, 0x3100
+            0x2409_0003, // addiu t1, zero, 3
+            0xad09_0000, // sw t1, 0(t0)
+            0x8d0b_0000, // loop: lw t3, 0(t0)
+            0xad4b_0000, // sw t3, 0(t2)
+            0x1000_fffd, // beq zero, zero, loop
+            0,
+        ],
+    ]
+    .concat();
+    let rom = scratch.file("lives.z64", &image(&code, &[]));
+    let word = |value: u8| sha256_hex(&[0, 0, 0, value]);
+    let run = |name: &str, cheats: &str| {
+        let file = scratch.file(name, cheats.as_bytes());
+        let (output, json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "3",
+                "--cheats",
+                file.to_str().unwrap(),
+                "--memory",
+                "0x3100:4",
+                "--memory",
+                "0x3000:4",
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+        assert_eq!(json["cheats"]["sha256"], sha256_hex(cheats.as_bytes()));
+        let seen = json["memory"][0]["sha256"].as_str().unwrap().to_owned();
+        let rdram = json["memory"][1]["sha256"].as_str().unwrap().to_owned();
+        (json["cheats"].clone(), seen, rdram)
+    };
+    // Without a cheat, the program reads its own 3 and RDRAM stays stale.
+    let (report, seen, rdram) = run("none.cht", "# nothing\n");
+    assert_eq!(report["codes"], 0);
+    assert_eq!(report["stores"], 0);
+    assert_eq!(report["skipped"], 0);
+    assert_eq!((seen, rdram), (word(3), word(0)));
+    // A cached store reaches the line the program reads. Codes start once
+    // a field has been delivered: request 0 delivers the first one, so they
+    // apply before requests 1 and 2.
+    let (report, seen, rdram) = run("cached.cht", "80003003 0063\n");
+    assert_eq!(report["codes"], 1);
+    assert_eq!(report["stores"], 2);
+    assert_eq!(report["skipped"], 0);
+    assert_eq!((seen, rdram), (word(0x63), word(0)));
+    // An uncached store reaches RDRAM only; the program keeps its line.
+    let (_, seen, rdram) = run("uncached.cht", "A0003003 0063\n");
+    assert_eq!((seen, rdram), (word(3), word(0x63)));
+    // A conditional reads what the program would: 3 matches once, then the
+    // store has changed it; 4 never matches.
+    let (report, seen, _) = run("once.cht", "D0003003 0003\n80003003 0063\n");
+    assert_eq!(report["stores"], 1);
+    assert_eq!(seen, word(0x63));
+    let (report, seen, _) = run("never.cht", "D0003003 0004\n80003003 0063\n");
+    assert_eq!(report["stores"], 0);
+    assert_eq!(seen, word(3));
+
+    // A file with an unsupported code or an address beyond installed RDRAM
+    // is refused before boot; movies do not record cheats.
+    for (name, text) in [
+        ("boot.cht", "F1003000 0001\n"),
+        ("high.cht", "80400000 0001\n"),
+    ] {
+        let file = scratch.file(name, text.as_bytes());
+        let output = assert_startup_error(
+            &rom,
+            &["--fields", "1", "--cheats", file.to_str().unwrap()],
+            "input",
+        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--cheats"));
+    }
+    let high = scratch.file("high-8.cht", b"80400000 0001\n");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--expansion-pak",
+            "--cheats",
+            high.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let movie = scratch.0.join("cheat.movie");
+    let conflict = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--cheats",
+        high.to_str().unwrap(),
+        "--movie-out",
+        movie.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(!movie.exists());
+}

@@ -1011,6 +1011,12 @@ impl CartridgeSession {
     /// Remove or insert a standard Pak on port 0–3 between guest requests.
     /// Remove first, then let the guest poll the empty slot before inserting
     /// to observe both transitions. Busy SI work must finish before retrying.
+    /// Apply player cheats between field requests. Call it before each
+    /// request the cheats cover.
+    pub fn apply_cheats(&mut self, cheats: &crate::cheats::Cheats) -> crate::cheats::Applied {
+        cheats.apply(&mut self.machine)
+    }
+
     /// An adapter owns durable storage and haptics. Preserve a removed card's
     /// returned bytes and stop the host motor on successful removal.
     pub fn change_pak(

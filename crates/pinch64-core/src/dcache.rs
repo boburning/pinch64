@@ -123,6 +123,25 @@ impl DataCache {
         line.matches(physical).then_some(line)
     }
 
+    /// The valid lines that hold `physical`. The cache is indexed by
+    /// virtual address bits 4 to 12 and a mapped page keeps only bits 0 to
+    /// 11, so a physical address can sit at two indices, through different
+    /// virtual aliases.
+    pub(crate) fn holding(
+        &mut self,
+        physical: PhysicalAddress,
+    ) -> impl Iterator<Item = &mut DataLine> {
+        let index = Self::index(VirtualAddress(u64::from(physical.0)));
+        let alias = index ^ (LINE_COUNT / 2);
+        let [first, second] = self
+            .lines
+            .get_disjoint_mut([index, alias])
+            .expect("two distinct indices in range");
+        [first, second]
+            .into_iter()
+            .filter(move |line| line.matches(physical))
+    }
+
     pub(crate) fn hit_mut(
         &mut self,
         address: VirtualAddress,
