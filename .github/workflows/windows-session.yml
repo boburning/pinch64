@@ -54,8 +54,19 @@ jobs:
             Tee-Object -Variable results
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
-      - name: Check Qt controllers, saves and recovery without the Qt SDK
-        run: cargo test --locked -p pinch64-qt --features player --lib
+      - name: Check standalone controllers, saves and recovery without Slint
+        run: cargo test --locked -p pinch64-player --lib
+      - name: Test the generated Slint UI and real control callbacks
+        env:
+          CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          SLINT_EMIT_DEBUG_INFO: "1"
+        run: |
+          $case = 'surface_tests::desktop_controls_on_the_semantic_backend'
+          cargo test --locked -p pinch64-slint --features player --bin pinch64 -- --format pretty --color never |
+            Tee-Object -Variable results
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
       - name: Exercise a save linked across directories
         env:
           SDL_RENDER_DRIVER: software

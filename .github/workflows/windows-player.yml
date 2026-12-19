@@ -1,0 +1,117 @@
+name: Windows player
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        description: Full commit to build
+        required: true
+        type: string
+      artifact:
+        description: Artifact name for the player archive
+        required: true
+        type: string
+  push:
+    tags: ["player-candidate-*"]
+  pull_request:
+    paths:
+      - ".github/workflows/windows-player.yml"
+      - "tools/package/player.py"
+      - "tools/package/player_notices.py"
+      - "tools/package/check_player.py"
+      - "tools/package/check_libretro.py"
+      - "tools/package/libretro.py"
+      - "tools/package/package_inputs.py"
+      - "tools/package/licenses/**"
+      - "tools/package/PLAYER.md"
+      - "crates/pinch64-slint/build.rs"
+      - "crates/pinch64-slint/Cargo.toml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-player-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  stage:
+    name: Build and open the installed Windows x64 player
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Check out the tested source and renderer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+          ref: ${{ inputs.commit }}
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Fetch locked crates for the source archive
+        run: cargo fetch --locked
+      - name: Test the controls and rebuild the Windows player from offline source
+        shell: cmd
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 -vcvars_ver=14.44 || exit /b 1
+          rustc -vV || exit /b 1
+          set "CMAKE_BUILD_PARALLEL_LEVEL=3"
+          set "CARGO_BUILD_JOBS=3"
+          if not defined COMMIT set "COMMIT=HEAD"
+          python -I -B tools/package/player.py --revision "%COMMIT%" --tests --source --verify --out "%RUNNER_TEMP%\player" || exit /b 1
+      - name: Verify the archive and open and close Home outside the build tree
+        env:
+          SLINT_BACKEND: winit-software
+          SLINT_DEBUG_PERFORMANCE: refresh_lazy,console
+          SDL_AUDIO_DRIVER: dummy
+        run: |
+          Set-StrictMode -Version Latest
+          $packages = @(Get-ChildItem "$env:RUNNER_TEMP\player\pinch64-player-*.zip" -File)
+          if ($packages.Count -ne 1) { throw "Expected one player archive" }
+          python -I -B tools/package/check_player.py $packages[0].FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location $env:RUNNER_TEMP
+          $stage = "$env:RUNNER_TEMP\Pinch64 stage"
+          Expand-Archive -LiteralPath $packages[0].FullName -DestinationPath $stage
+          $work = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\other folder"
+          $stderr = Join-Path $work.FullName 'slint.log'
+          $player = Start-Process "$stage\pinch64.exe" -ArgumentList '--profile isolated' -WorkingDirectory $work.FullName -RedirectStandardError $stderr -PassThru
+          try {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            while ($player.MainWindowTitle -cne 'Pinch64') {
+              if ($player.HasExited) { throw "Early exit $($player.ExitCode)" }
+              if ($timer.Elapsed.TotalSeconds -gt 30) { throw 'No player Home window' }
+              Start-Sleep -Milliseconds 200
+              $player.Refresh()
+            }
+            foreach ($name in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
+              $path = ($player.Modules | Where-Object ModuleName -eq $name).FileName
+              if ($path -ine (Join-Path $stage $name)) { throw "Expected installed $name, got '$path'" }
+              Write-Host $path
+            }
+            if (!$player.CloseMainWindow() -or !$player.WaitForExit(15000)) { throw 'Home did not close' }
+            if ($player.ExitCode -ne 0) { throw "Exit $($player.ExitCode)" }
+            $reports = @(Get-Content $stderr | Where-Object { $_.StartsWith('Slint: Build config: ') })
+            if (!$reports.Count -or ($reports -cnotmatch '; Backend: software$')) {
+              throw 'Did not observe the Slint software renderer'
+            }
+            Write-Host 'Observed the Slint software renderer'
+          } finally {
+            if (!$player.HasExited) { $player.Kill(); $player.WaitForExit() }
+            $player.Dispose()
+          }
+      - name: Keep the Windows player for the release
+        if: inputs.artifact != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: |
+            ${{ runner.temp }}/player/pinch64-player-*.zip
+            ${{ runner.temp }}/player/pinch64-player-*.zip.source-sha256
+          if-no-files-found: error
+          retention-days: 7

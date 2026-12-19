@@ -1,0 +1,773 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use pinch64_player::{
+    Action, CardRisk, FrameUpdate, Observation, Pending, Phase, Picture, Player, Problem,
+    StateResult,
+};
+use slint::winit_030::winit::event::{ElementState, WindowEvent};
+use slint::winit_030::winit::keyboard::{ModifiersState, PhysicalKey};
+use slint::winit_030::{EventResult, WinitWindowAccessor};
+use slint::{
+    CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
+};
+
+use crate::input::{Context, Keys};
+use crate::startup::Startup;
+use crate::{AppWindow, Intent, Question, Screen, video};
+
+mod cards;
+mod copies;
+mod diagnostics;
+mod gamepad;
+mod keyboard;
+mod launch;
+pub(crate) mod menu;
+mod progress;
+mod recovery;
+mod setup;
+use launch::Launch;
+use progress::Progress;
+
+/// The callback runs on the session worker. Only one wakeup may be waiting
+/// on the event loop. Rearm before the UI pulls, so a racing publish cannot
+/// be stranded even if the UI is stalled.
+fn wakeup(ui: slint::Weak<AppWindow>) -> impl Fn() + Send + 'static {
+    let posted = Arc::new(AtomicBool::new(false));
+    move || {
+        if posted.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let pending = Arc::clone(&posted);
+        if ui
+            .upgrade_in_event_loop(move |ui| {
+                pending.store(false, Ordering::Release);
+                ui.invoke_observe(false);
+            })
+            .is_err()
+        {
+            posted.store(false, Ordering::Release);
+        }
+    }
+}
+
+// Never arm a replacement within the backend's double-click interval.
+fn confirmation_delay() -> Option<Duration> {
+    let interval = i_slint_backend_selector::with_platform(|p| Ok(p.click_interval())).ok()?;
+    Some(interval.max(Duration::from_millis(500)))
+}
+
+pub struct Desktop {
+    player: Player,
+    view: Observation,
+    profile: PathBuf,
+    timer: Timer,
+    keys: Keys,
+    menu: menu::Menu,
+    modifiers: ModifiersState,
+    focused: bool,
+    game_focused: bool,
+    picking: bool,
+    closing: bool,
+    ending: bool,
+    message: SharedString,
+    progress: Progress,
+    recovery: Option<recovery::Import>,
+    gamepads: gamepad::Editor,
+    keyboard: keyboard::Editor,
+    setup: setup::Editor,
+    diagnostics: diagnostics::Diagnostics,
+}
+
+pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString {
+    let text = ui.global::<crate::PlayerMessages>();
+    match problem {
+        Problem::None => SharedString::default(),
+        Problem::ReadGame => text.get_read_game(),
+        Problem::Boot => text.get_boot(),
+        Problem::Renderer => text.get_renderer(),
+        Problem::GameStopped => text.get_game_stopped(),
+        Problem::ReadSave => text.get_read_save(),
+        Problem::WriteSave => text.get_write_save(),
+        Problem::GameInUse => text.get_game_in_use(),
+        Problem::Worker => text.get_worker(),
+        Problem::ReadControllerPak => text.get_read_controller_pak(),
+        Problem::ControllerPakInUse => text.get_controller_pak_in_use(),
+        Problem::ReadArchive => text.get_read_archive(),
+        Problem::UnsupportedArchive => text.get_unsupported_archive(),
+        Problem::ArchiveLimit => text.get_archive_limit(),
+        Problem::ArchiveNoGame => text.get_archive_no_game(),
+        Problem::ArchiveChanged => text.get_archive_changed(),
+        Problem::OptionalExpansionRenderer => text.get_optional_expansion_renderer(),
+        Problem::UnmatchedSave => text.get_unmatched_save(),
+        Problem::SaveSize => text.get_save_size(),
+        Problem::MissingCard => text.get_missing_card(),
+        Problem::CardConflict => text.get_card_conflict(),
+        Problem::UnreadableCardBinding => text.get_unreadable_card_binding(),
+        Problem::BufferedEepromUnavailable => text.get_buffered_eeprom_unavailable(),
+        Problem::GameCardUnavailable => text.get_game_card_unavailable(),
+        Problem::MissingSaveWithHistory => text.get_missing_save_with_history(),
+        Problem::MissingCardWithHistory => text.get_missing_card_with_history(),
+    }
+}
+
+impl Desktop {
+    pub fn finish(state: Rc<RefCell<Self>>) -> std::io::Result<()> {
+        let desktop = Rc::into_inner(state)
+            .ok_or_else(|| std::io::Error::other("Player still in use at shutdown."))?
+            .into_inner();
+        desktop.player.finish()
+    }
+
+    pub fn connect(ui: &AppWindow, launch: Startup) -> std::io::Result<Rc<RefCell<Self>>> {
+        let (mut player, settings) = Player::connect(&launch.profile, wakeup(ui.as_weak()))?;
+        let view = player.observe(false);
+        let desktop = Rc::new(RefCell::new(Self {
+            player,
+            view,
+            profile: launch.profile,
+            timer: Timer::default(),
+            keys: Keys::default(),
+            menu: menu::Menu::default(),
+            modifiers: ModifiersState::empty(),
+            focused: false,
+            game_focused: false,
+            picking: false,
+            closing: false,
+            ending: false,
+            message: SharedString::default(),
+            progress: Progress::default(),
+            recovery: None,
+            gamepads: gamepad::Editor::new(&settings),
+            keyboard: keyboard::Editor::new(settings.keyboard),
+            setup: setup::Editor::new(settings.hardware),
+            diagnostics: diagnostics::Diagnostics::default(),
+        }));
+
+        if !(settings.keyboard
+            && settings.pads
+            && settings.sticks
+            && settings.toggles
+            && settings.hardware)
+        {
+            ui.set_settings_warning(ui.global::<crate::PlayerMessages>().get_read_settings());
+        }
+        if let Some(dir) = launch.brand {
+            let image = |name: &str| Image::load_from_path(&dir.join(name)).unwrap_or_default();
+            ui.set_app_icon(image("icons/pinch64-256.png"));
+            ui.set_light_wordmark(image("wordmarks/pinch64-flat.svg"));
+            ui.set_dark_wordmark(image("wordmarks/pinch64-flat-dark.svg"));
+        }
+        let weak = || (Rc::downgrade(&desktop), ui.as_weak());
+        let (state, window) = weak();
+        ui.on_observe(move |devices| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                let (phase, pending, commands) = {
+                    let mut desktop = state.borrow_mut();
+                    desktop.observe(&ui, devices);
+                    (
+                        desktop.view.phase,
+                        desktop.view.pending,
+                        std::mem::take(&mut desktop.view.menu_commands),
+                    )
+                };
+                menu::navigate(&ui, phase, pending, commands);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_request(move |intent| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                if intent == Intent::OpenGame {
+                    Self::pick(&state, &ui, None);
+                } else {
+                    state.borrow_mut().request(&ui, intent);
+                }
+            }
+        });
+        let (state, window) = weak();
+        ui.on_review_recovery(move |key, replace| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                state.borrow_mut().review_recovery(&ui, key, replace);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_setup_action(move |action, port, value, key| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                if matches!(
+                    action,
+                    crate::SetupAction::OpenPaused
+                        | crate::SetupAction::OpenBuffered
+                        | crate::SetupAction::ImportSave
+                        | crate::SetupAction::RestoreCard
+                        | crate::SetupAction::ImportCards
+                ) {
+                    Self::pick(&state, &ui, Some((action, key)));
+                } else {
+                    state
+                        .borrow_mut()
+                        .setup_action(&ui, action, port, value, key);
+                }
+            }
+        });
+        let (state, window) = weak();
+        ui.on_keyboard_action(move |action, row, key| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                state.borrow_mut().keyboard_action(&ui, action, row, key);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_gamepad_command(move |command| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                state.borrow_mut().gamepad_command(&ui, command);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_report_action(move |action, visible| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                Self::report_action(&state, &ui, action, visible);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_copy_saves(move |intent, key| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                Self::choose_copy(&state, &ui, intent, key);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_confirm(move |token| {
+            if let (Some(state), Some(ui), Ok(key)) =
+                (state.upgrade(), window.upgrade(), token.parse::<u64>())
+            {
+                state.borrow_mut().confirm(&ui, key);
+            }
+        });
+        let state = Rc::downgrade(&desktop);
+        ui.on_game_focus_changed(move |focused| {
+            // Showing a new screen can transfer focus synchronously. In that
+            // case observe() also reads back the new focus before returning.
+            if let Some(state) = state.upgrade()
+                && let Ok(mut desktop) = state.try_borrow_mut()
+            {
+                desktop.game_focused = focused;
+                desktop.publish_keys();
+            }
+        });
+        let (state, window) = weak();
+        ui.on_choose(move |token, row| {
+            if let (Some(state), Some(ui), Ok(request), Ok(index)) = (
+                state.upgrade(),
+                window.upgrade(),
+                token.parse::<u64>(),
+                usize::try_from(row),
+            ) {
+                let mut desktop = state.borrow_mut();
+                if desktop.view.pending == Pending::Choosing
+                    && !desktop.closing
+                    && !desktop.picking
+                    && let Some(name) = desktop.view.archive_labels.get(index).cloned()
+                    && desktop.player.request(Action::Select { request, index })
+                {
+                    ui.set_game_name(name.into());
+                    desktop.observe(&ui, false);
+                }
+            }
+        });
+        let (state, window) = weak();
+        ui.window().on_close_requested(move || {
+            let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) else {
+                return CloseRequestResponse::HideWindow;
+            };
+            let mut desktop = state.borrow_mut();
+            desktop.closing = true;
+            desktop.observe(&ui, false);
+            CloseRequestResponse::KeepWindowShown
+        });
+        let (state, window) = weak();
+        ui.window().on_winit_window_event(move |_, event| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                return state.borrow_mut().event(&ui, event);
+            }
+            EventResult::Propagate
+        });
+
+        desktop.borrow_mut().project(ui);
+        if let Some(game) = launch.game {
+            let (state, window) = weak();
+            Timer::single_shot(Duration::ZERO, move || {
+                if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                    state.borrow_mut().open(&ui, game, Launch::Play);
+                }
+            });
+        }
+        Ok(desktop)
+    }
+
+    fn idle(&self) -> bool {
+        self.view.phase == Phase::Home
+            && self.view.problem != Problem::Worker
+            && self.view.pending == Pending::None
+            && !self.picking
+            && !self.closing
+            && !self.diagnostics.showing()
+            && !self.gamepads.showing()
+            && !self.keyboard.showing()
+            && !self.setup.showing()
+    }
+
+    fn can_resume(&self) -> bool {
+        self.view.phase == Phase::Paused && self.view.card_risk == CardRisk::None
+    }
+
+    fn context(&self) -> Context {
+        if !self.focused || self.picking || self.closing || self.view.problem == Problem::Worker {
+            return Context::Blocked;
+        }
+        match (self.view.phase, self.view.pending) {
+            (Phase::Playing, Pending::None) if self.game_focused => Context::Game,
+            (_, Pending::None | Pending::Choosing | Pending::ConfirmingRecovery) => Context::Menu,
+            _ => Context::Blocked,
+        }
+    }
+
+    fn publish_keys(&mut self) {
+        let context = self.context();
+        self.keys.context(context);
+        self.player.set_keys(
+            self.keys.mask(),
+            context == Context::Game,
+            context != Context::Blocked,
+        );
+    }
+
+    fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
+        match event {
+            WindowEvent::Focused(active) => {
+                self.menu.invalidate();
+                self.focused = *active;
+                if !active {
+                    self.keys.clear();
+                    if self.keyboard.capturing() {
+                        self.keyboard.cancel();
+                        self.keyboard.project(ui);
+                    }
+                    self.modifiers = ModifiersState::empty();
+                }
+                self.publish_keys();
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.menu.invalidate();
+                self.modifiers = modifiers.state();
+            }
+            WindowEvent::MouseInput { .. } => self.menu.invalidate(),
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
+                if self.context() == Context::Menu {
+                    self.menu.invalidate();
+                    if self.keyboard.capturing() && event.state == ElementState::Pressed {
+                        self.capture_key(ui, event.physical_key, event.repeat, *is_synthetic);
+                        return EventResult::PreventDefault;
+                    }
+                }
+                // Opening blocks gameplay, but its Cancel shortcut still
+                // belongs to Slint. Never turn a repeated or synthetic
+                // press into a fresh activation.
+                if self.focused
+                    && !self.picking
+                    && !self.closing
+                    && self.view.pending == Pending::Opening
+                    && !*is_synthetic
+                    && event.logical_key == slint::winit_030::winit::keyboard::NamedKey::Escape
+                {
+                    return EventResult::Propagate;
+                }
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    let used = match event.state {
+                        ElementState::Pressed => self.keys.press(
+                            key,
+                            !self.modifiers.is_empty(),
+                            event.repeat,
+                            *is_synthetic,
+                            self.player.keys(),
+                        ),
+                        ElementState::Released => self.keys.release(key),
+                    };
+                    if used {
+                        self.publish_keys();
+                        return EventResult::PreventDefault;
+                    }
+                }
+            }
+            WindowEvent::DroppedFile(path) if self.idle() => {
+                self.open(ui, path.to_owned(), Launch::Play);
+                return EventResult::PreventDefault;
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    }
+
+    fn ensure_timer(&self, ui: &AppWindow) {
+        if !self.timer.running() {
+            let weak = ui.as_weak();
+            self.timer
+                .start(TimerMode::Repeated, Duration::from_millis(8), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_observe(true);
+                    }
+                });
+        }
+    }
+
+    fn request(&mut self, ui: &AppWindow, intent: Intent) {
+        if self.picking
+            || self.closing
+            || self.diagnostics.showing()
+            || self.gamepads.showing()
+            || self.keyboard.showing()
+            || self.setup.showing()
+        {
+            return;
+        }
+        self.diagnostics.clear_focus();
+        self.keyboard.clear_focus();
+        self.setup.clear_focus();
+        self.gamepads.clear_focus();
+        // A queued shortcut or activation cannot reach another page or
+        // approve a destructive action. Confirmation has its own callback.
+        if self.progress.confirming() && intent != Intent::Back
+            || self.progress.open
+                && !matches!(
+                    intent,
+                    Intent::Back | Intent::Capture | Intent::Load | Intent::Restart
+                )
+        {
+            return;
+        }
+        let stopped = matches!(self.view.phase, Phase::Paused | Phase::Interrupted)
+            && self.view.pending == Pending::None;
+        self.message = SharedString::default();
+        let accepted = match intent {
+            Intent::OpenGame => return,
+            Intent::Quit if self.idle() || self.view.problem == Problem::Worker => {
+                self.closing = true;
+                true
+            }
+            Intent::Setup => self.setup.open(&self.view),
+            Intent::Paks => self.setup.open_paks(&self.view),
+            Intent::Keyboard => self.keyboard.open(&self.player, &self.view),
+            Intent::Gamepads if self.gamepads.open(&self.view) => {
+                self.ensure_timer(ui);
+                true
+            }
+            Intent::CancelOpen => self.player.cancel_open(),
+            Intent::Pause => self.player.request(Action::Pause),
+            Intent::ReviewCard => self.progress.ask(Question::Card, &self.view),
+            Intent::Resume if self.can_resume() => self.player.request(Action::Resume),
+            Intent::EndGame if stopped && self.view.save_programming => {
+                self.progress.ask(Question::End, &self.view)
+            }
+            Intent::EndGame if stopped => self.player.request(Action::Return {
+                discard_programming: false,
+            }),
+            Intent::Progress if stopped => {
+                self.progress.open = true;
+                self.progress.select(Intent::Back);
+                true
+            }
+            Intent::Back if stopped => {
+                self.progress.back() || self.can_resume() && self.player.request(Action::Resume)
+            }
+            Intent::Capture if stopped && self.progress.open => {
+                self.progress.focus = Intent::Capture;
+                if self.view.has_state {
+                    self.progress.ask(Question::Replace, &self.view)
+                } else {
+                    self.player.request(Action::CaptureState)
+                }
+            }
+            Intent::Load if stopped && self.progress.open => {
+                self.progress.focus = Intent::Load;
+                self.player.request(Action::LoadState)
+            }
+            Intent::Restart if stopped && self.progress.open => {
+                self.progress.ask(Question::Restart, &self.view)
+            }
+            Intent::Retry if self.view.state_result == StateResult::RecoverRenderer => {
+                self.player.request(Action::LoadState)
+            }
+            Intent::Fullscreen if self.view.phase != Phase::Home => {
+                ui.window().set_fullscreen(!ui.window().is_fullscreen());
+                true
+            }
+            _ => false,
+        };
+        if !accepted {
+            self.message = "That action is no longer available.".into();
+        }
+        self.observe(ui, false);
+    }
+
+    fn confirm(&mut self, ui: &AppWindow, key: u64) {
+        if self.picking
+            || self.closing
+            || self.diagnostics.showing()
+            || self.gamepads.showing()
+            || self.keyboard.showing()
+            || self.setup.showing()
+        {
+            return;
+        }
+        if let Some(action) = self.progress.review_action(&self.view, key, Instant::now()) {
+            self.message = SharedString::default();
+            let copying = matches!(action, Action::CopySaves { .. });
+            if self.player.request(action) {
+                if copying {
+                    self.progress.receipt = copies::Receipt::Submitted;
+                }
+            } else if copying {
+                self.reject_copy(crate::CopyStatus::StartFailed);
+            } else {
+                self.message = "That action is no longer available.".into();
+            }
+            self.observe(ui, false);
+        }
+    }
+
+    fn close(&mut self, ui: &AppWindow) {
+        if self.picking || self.diagnostics.working() {
+            return;
+        }
+        match self.view.pending {
+            Pending::Opening | Pending::Choosing | Pending::ConfirmingRecovery => {
+                self.player.cancel_open();
+            }
+            Pending::None if self.view.phase == Phase::Home => {
+                self.timer.stop();
+                let _ = slint::quit_event_loop();
+            }
+            Pending::None if self.ending => {
+                // A failed flush or unfinished guest programming leaves the
+                // session live. Never issue a second End behind the user's back.
+                self.ending = false;
+                self.closing = false;
+                self.message = "Progress still needs attention. The game is open.".into();
+                self.publish_keys();
+                self.project(ui);
+            }
+            Pending::None => {
+                self.ending = self.player.request(Action::Return {
+                    discard_programming: false,
+                });
+                if !self.ending {
+                    self.closing = false;
+                    self.message = "Couldn’t end the game.".into();
+                    self.publish_keys();
+                    self.project(ui);
+                }
+            }
+            Pending::Returning => self.ending = true,
+            _ => {}
+        }
+    }
+
+    fn observe(&mut self, ui: &AppWindow, devices: bool) {
+        let mut next = self.player.observe(devices);
+        if next.problem == Problem::Worker {
+            if self.view.problem != Problem::Worker {
+                // A failed worker can no longer flush the game. Show the
+                // uncertain outcome even when an End or Close was in flight.
+                self.closing = false;
+                self.ending = false;
+                self.message = SharedString::default();
+            }
+        } else if next.quit_requested {
+            self.closing = true;
+        }
+        // A Close racing a copy cannot authorize another profile write or
+        // dismiss the result. Copy-and-end retires only on worker success.
+        if self.closing && !self.progress.allow_close(self.view.pending, next.pending) {
+            self.closing = false;
+        }
+        if !Arc::ptr_eq(&next.archive_labels, &self.view.archive_labels) {
+            let rows = next
+                .archive_labels
+                .iter()
+                .map(|s| slint::StandardListViewItem::from(s.as_str()))
+                .collect::<Vec<_>>();
+            ui.set_archive_key(next.revision.request.to_string().into());
+            ui.set_members(ModelRc::new(VecModel::from(rows)));
+        }
+        let previous = self.view.revision;
+        let current = next.revision;
+        let retired = next.phase == Phase::Home
+            || (current.session, current.timeline) != (previous.session, previous.timeline);
+        let delivery = std::mem::replace(&mut next.frame, FrameUpdate::Unchanged);
+        match delivery {
+            FrameUpdate::Replace(frame) if next.phase != Phase::Home => {
+                if let Some(image) = video::convert(frame) {
+                    ui.set_game_image(Image::from_rgba8(image));
+                } else {
+                    ui.set_game_image(Image::default());
+                    self.message = "The game returned an invalid picture.".into();
+                }
+            }
+            FrameUpdate::Unchanged if !retired || self.view.phase == Phase::Home => {}
+            _ => ui.set_game_image(Image::default()),
+        }
+        if next.phase == Phase::Home
+            && self.view.phase != Phase::Home
+            && ui.window().is_fullscreen()
+        {
+            ui.window().set_fullscreen(false);
+        }
+        if self.diagnostics.showing() {
+            self.diagnostics
+                .observe(ui, &self.player, &next, &mut self.closing);
+        } else if next.phase != self.view.phase || next.pending != Pending::None {
+            self.diagnostics.clear_focus();
+        }
+        // Keep the editor around until the matching write completes.
+        // Don't dismiss a failure or unconfirmed replacement on a queued close.
+        if self.closing
+            && (next.card_install.is_some_and(cards::failed)
+                || next
+                    .edit_result
+                    .is_some_and(|result| result != pinch64_player::EditResult::Saved))
+        {
+            self.closing = false;
+        }
+        if self.closing && next.pending != Pending::SavingSettings {
+            self.gamepads.close(&mut self.player);
+        }
+        if next.phase != self.view.phase || next.pending != Pending::None {
+            self.gamepads.clear_focus();
+            self.setup.clear_focus();
+        }
+        if let Some(pads) = self.gamepads.observe(&mut self.player, &next, devices) {
+            if pads.key != ui.get_gamepads().key {
+                self.menu.invalidate();
+            }
+            ui.set_gamepads(pads);
+        }
+        if let Some(import) = &mut self.recovery
+            && !import.observe(&next, &mut self.closing)
+        {
+            self.recovery = None;
+        }
+        if self.setup.observe(ui, &next, self.closing) {
+            self.menu.invalidate();
+        }
+        self.keyboard.reconcile(&self.player, &next, self.closing);
+        self.progress.reconcile(&next, self.closing);
+        let enter_game = next.phase == Phase::Playing
+            && next.pending == Pending::None
+            && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
+        self.view = next;
+        let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
+        let interval = Duration::from_millis(if home && !self.diagnostics.working() {
+            250
+        } else {
+            8
+        });
+        if self.timer.running() && self.timer.interval() != interval {
+            self.timer.set_interval(interval);
+        }
+        self.project(ui);
+        self.menu.sample(
+            devices,
+            self.focused && !self.picking && !self.closing,
+            self.modifiers,
+            &mut self.view.menu_commands,
+        );
+        if enter_game && !self.closing {
+            ui.invoke_focus_game();
+        }
+        self.game_focused = ui.get_game_focused();
+        if self.keys.context(self.context()) {
+            self.publish_keys();
+        }
+        if self.closing {
+            self.close(ui);
+        }
+    }
+
+    fn project(&mut self, ui: &AppWindow) {
+        let view = &self.view;
+        let text = ui.global::<crate::PlayerMessages>();
+        let status = if !self.message.is_empty() {
+            self.message.clone()
+        } else if view.save_blocked && view.conflicts != 0 {
+            text.get_save_conflict()
+        } else if view.save_blocked {
+            text.get_write_save()
+        } else if view.problem == Problem::None
+            && view.card_risk != CardRisk::None
+            && progress::card_warning(view).is_none()
+        {
+            text.get_card_risk()
+        } else {
+            problem_message(ui, view.problem)
+        };
+        let screen = Screen {
+            home: view.phase == Phase::Home,
+            copied_folder: if view.phase == Phase::Home && view.problem == Problem::None {
+                self.progress.receipt.result(view).folder
+            } else {
+                SharedString::default()
+            },
+            failed: view.problem == Problem::Worker,
+            save_blocked: view.save_blocked,
+            conflict: view.conflicts != 0,
+            playing: view.phase == Phase::Playing,
+            paused: view.phase == Phase::Paused,
+            interrupted: view.phase == Phase::Interrupted,
+            waiting: view.pending != Pending::None,
+            opening: view.pending == Pending::Opening,
+            choosing: view.pending == Pending::Choosing,
+            modal: self.picking || self.closing,
+            full: ui.window().is_fullscreen(),
+            no_audio: view.audio_unavailable,
+            buffered: view.buffered_eeprom,
+            rejected_write: view.eeprom_writes_busy != 0,
+            memory_conflict: view.expansion_conflict,
+            missing_pak: view.missing_save_card.unwrap_or_default() as i32,
+            no_picture: view.picture == Picture::Missing,
+            primary_missing: view.missing_gamepads & 1 != 0,
+            pad_missing: view.missing_gamepads != 0,
+            can_resume: self.can_resume(),
+            can_retry: view.phase == Phase::Interrupted
+                && view.state_result == StateResult::RecoverRenderer,
+            status,
+        };
+        let recovery = self
+            .recovery
+            .as_ref()
+            .map(|import| import.project(view))
+            .unwrap_or_default();
+        if ui.get_recovery() != recovery {
+            self.menu.invalidate();
+            ui.set_recovery(recovery);
+        }
+        if self.keyboard.project(ui) {
+            self.menu.invalidate();
+        }
+        if self.diagnostics.project(ui) {
+            self.menu.invalidate();
+        }
+        if screen.paused || screen.interrupted {
+            self.menu.project(ui, self.progress.project(view));
+        }
+        if ui.get_screen() != screen {
+            ui.set_screen(screen);
+        }
+    }
+}

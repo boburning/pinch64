@@ -266,10 +266,14 @@ port. Selected buttons latch on a new host press and release on the next press;
 the stick and other buttons pass through. A frontend observes each host input
 sample when it publishes it, so a tap between two guest reads still toggles, and
 the guest sees only the resulting buttons at its ordinary sample point.
-Releasing gameplay input (focus loss, pause, session end) or changing the
-selection releases every latch. The first sample observed after that sets a
+Releasing gameplay input (focus loss, pause, session end) or applying a new
+selection releases every latch. The player saves a selection or a layout on
+its session worker like other settings and applies it only after the file is
+replaced. The first sample observed after that sets a
 new baseline: a button held in it must be released before its next press
-counts. Latches apply only to live host input. Recorded, scripted and
+counts. A gamepad's first live sample after reactivation, assignment or
+reconnection is its baseline in the same way (`ButtonLatch::settle`). A
+gamepad that goes missing releases its port's toggles. Latches apply only to live host input. Recorded, scripted and
 diagnostic samples bypass them, and a recording stores the latched result. `pinch64_sdl::toggles` stores each
 port's selection in the profile's `toggles.bin`, so one port's choice never
 changes another's input. `pinch64_sdl::keyboard::Layout` adds left-hand and

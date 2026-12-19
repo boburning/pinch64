@@ -16,9 +16,19 @@ no-default-features = false
 unsound = "all"
 unmaintained = "all"
 yanked = "deny"
-ignore = []
+# Informational maintenance notices for the Slint desktop graph (#370).
+# Only these callers qualify. Recheck on lock changes and before expiry.
+ignore = [
+    { id = "RUSTSEC-2026-0192", expiry = "2027-03-01", allow = ["owned_ttf_parser@0.25.3"], reason = "Wayland window title fonts via ab_glyph. Track the sctk-adwaita font parser update." },
+    { id = "RUSTSEC-2026-0370", expiry = "2027-03-01", allow = ["accesskit_atspi_common@0.21.2", "atspi-common@0.13.0", "zbus@5.19.0", "zbus-lockstep@0.5.2", "zbus-lockstep-macros@0.5.2", "zbus_macros@5.19.0", "zbus_names@4.3.5", "zbus_xml@5.2.1"], reason = "Slint desktop settings and AccessKit AT-SPI require the zbus 5 wire types pending coordinated zbus 6 support." },
+    { id = "RUSTSEC-2026-0371", expiry = "2027-03-01", allow = ["atspi-common@0.13.0", "zbus@5.19.0", "zbus_macros@5.19.0", "zbus_xml@5.2.1"], reason = "The zbus 5 desktop and accessibility clients require these names until they move to zbus 6." },
+    { id = "RUSTSEC-2026-0372", expiry = "2027-03-01", allow = ["zvariant@5.15.1"], reason = "The derive macro must match zvariant 5 during the zbus transition." },
+    { id = "RUSTSEC-2026-0441", expiry = "2027-03-01", allow = ["spin_on@0.1.1"], reason = "Slint build and macro tools use spin_on. Track its move to the standard pin macro." },
+    { id = "RUSTSEC-2026-0543", expiry = "2027-03-01", allow = ["i-slint-core@1.19.1"], reason = "Slint calendar controls use chrono for host dates. Keep it out of guest time." },
+]
 
 [licenses]
+include-dev = true
 # Licenses actually present in the adopted graph, each compatible with
 # distributing Pinch64 under GPL-3.0-or-later. Add a license only with the
 # dependency that needs it, after reading its terms.
@@ -37,6 +47,32 @@ confidence-threshold = 0.93
 # exception grants additional permissions. Scope the expression to the
 # evaluated crate version and preserve upstream notices.
 exceptions = [
+    # Player graph, including tests and target-specific dependencies.
+    # Select GPLv3 for Slint. Keep notices and corresponding source with
+    # the distribution as described in docs/DEPENDENCIES.md.
+    { crate = "arrayref@0.3.9", allow = ["BSD-2-Clause"] },
+    { crate = "bindgen@0.73.2", allow = ["BSD-3-Clause"] },
+    { crate = "tiny-skia@0.11.4", allow = ["BSD-3-Clause"] },
+    { crate = "tiny-skia@0.12.0", allow = ["BSD-3-Clause"] },
+    { crate = "tiny-skia-path@0.11.4", allow = ["BSD-3-Clause"] },
+    { crate = "tiny-skia-path@0.12.0", allow = ["BSD-3-Clause"] },
+    { crate = "libloading@0.8.9", allow = ["ISC"] },
+    { crate = "clipboard-win@5.5.0", allow = ["BSL-1.0"] },
+    { crate = "error-code@3.4.0", allow = ["BSL-1.0"] },
+    { crate = "option-ext@0.2.0", allow = ["MPL-2.0"] },
+    { crate = "i-slint-backend-selector@1.19.1", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-backend-testing@1.19.1", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-backend-winit@1.19.1", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-common@1.19.1", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-compiler@1.19.1", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-core@1.19.1", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-core-macros@1.19.1", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-renderer-femtovg@1.19.1", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-renderer-skia@1.19.1", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-renderer-software@1.19.1", allow = ["GPL-3.0-only"] },
+    { crate = "slint@1.19.1", allow = ["GPL-3.0-only"] },
+    { crate = "slint-build@1.19.1", allow = ["GPL-3.0-only"] },
+    { crate = "slint-macros@1.19.1", allow = ["GPL-3.0-only"] },
     { crate = "rustc_apfloat@0.2.3", allow = ["Apache-2.0 WITH LLVM-exception"] },
     # Compiled CPU diagnostic and its exact release-family dependencies.
     { crate = "cranelift-assembler-x64@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },

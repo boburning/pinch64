@@ -1,6 +1,6 @@
 name: Release
 
-# Publishes a preview pre-release of the Qt player and the libretro cores. The nightly run takes
+# Publishes a preview pre-release of the standalone player and the libretro cores. The nightly run takes
 # the next `v<version>-preview.<n>` tag for the newest main commit whose
 # Required run passed, when no preview has released it or a later commit
 # yet. A manual run releases that commit with the next preview number. Pushing a `v*` tag releases that tag's commit under its own name.
@@ -221,27 +221,27 @@ jobs:
       commit: ${{ needs.plan.outputs.commit }}
       artifact: release-windows
 
-  qt-linux:
-    name: Qt player for Linux
+  player-linux:
+    name: Player for Linux
     needs: plan
     if: needs.plan.outputs.build == 'true'
-    uses: ./.github/workflows/qt-player.yml
+    uses: ./.github/workflows/player.yml
     with:
       commit: ${{ needs.plan.outputs.commit }}
-      artifact: release-qt-linux
+      artifact: release-player-linux
 
-  qt-windows:
-    name: Qt player for Windows
+  player-windows:
+    name: Player for Windows
     needs: plan
     if: needs.plan.outputs.build == 'true'
-    uses: ./.github/workflows/windows-qt.yml
+    uses: ./.github/workflows/windows-player.yml
     with:
       commit: ${{ needs.plan.outputs.commit }}
-      artifact: release-qt-windows
+      artifact: release-player-windows
 
   publish:
     name: Publish the release
-    needs: [plan, linux, windows, qt-linux, qt-windows]
+    needs: [plan, linux, windows, player-linux, player-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -265,13 +265,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I -B tools/package/release.py assemble --commit "$COMMIT" --tag "$TAG" \
-            --out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-qt-linux" \
-            "$RUNNER_TEMP/built/release-windows" "$RUNNER_TEMP/built/release-qt-windows" \
+            --out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-player-linux" \
+            "$RUNNER_TEMP/built/release-windows" "$RUNNER_TEMP/built/release-player-windows" \
             > "$RUNNER_TEMP/assets.txt"
-          python3 -I -B tools/package/release.py qt-sources-tag > "$RUNNER_TEMP/qt-sources-tag.txt"
-          python3 -I -B tools/package/release.py qt-sources-title > "$RUNNER_TEMP/qt-sources-title.txt"
           (cd "$RUNNER_TEMP/release/release" && sha256sum -c SHA256SUMS)
-          (cd "$RUNNER_TEMP/release/qt-sources" && sha256sum -c SHA256SUMS)
       - name: Create the tag and the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -282,11 +279,8 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t assets < <(sed -n 's|^release/||p' "$RUNNER_TEMP/assets.txt")
-          mapfile -t sources < <(sed -n 's|^qt-sources/||p' "$RUNNER_TEMP/assets.txt")
-          QT_TAG=$(cat "$RUNNER_TEMP/qt-sources-tag.txt")
-          QT_TITLE=$(cat "$RUNNER_TEMP/qt-sources-title.txt")
-          if (( ${#assets[@]} != 7 || ${#sources[@]} < 2 )); then
-            echo "::error::Unexpected assembled assets (${#assets[@]} release, ${#sources[@]} Qt sources). Nothing was published."
+          if (( ${#assets[@]} != 14 )); then
+            echo "::error::Expected fourteen release assets, found ${#assets[@]}. Nothing was published."
             echo "No release: unexpected assembled assets." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
@@ -295,34 +289,6 @@ jobs:
             --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")')
           if [[ -n $blockers ]]; then
             echo "::error::Release blockers opened during the build: $blockers. Nothing was published."
-            exit 1
-          fi
-          # The players' Qt and ICU sources live in one release per Qt pin,
-          # which every preview links to. Publish it the first time a pin
-          # ships; later, check that it still has exactly the pinned archives.
-          # Its tag includes a digest of the pins, so a changed pin gets a new
-          # release. It is a pre-release so it never becomes the latest.
-          cd "$RUNNER_TEMP/release/qt-sources"
-          if error=$(gh api "repos/$REPOSITORY/releases/tags/$QT_TAG" 2>&1 > "$RUNNER_TEMP/qt-release.json"); then
-            if ! python3 -I -B "$GITHUB_WORKSPACE/tools/package/release.py" check-qt-sources \
-              "$RUNNER_TEMP/qt-release.json" .; then
-              echo "::error::Release $QT_TAG does not hold exactly the pinned Qt and ICU sources. Nothing was published."
-              echo "No release: $QT_TAG does not hold exactly the pinned Qt and ICU sources." >> "$GITHUB_STEP_SUMMARY"
-              exit 1
-            fi
-            # Keep its title and notes current; its files stay as they are.
-            # They are not part of the source, so a failed edit only warns.
-            if ! gh release edit "$QT_TAG" --repo "$REPOSITORY" --title "$QT_TITLE" \
-              --notes-file NOTES.md > /dev/null; then
-              echo "::warning::Could not update the title and notes of $QT_TAG."
-            fi
-          elif [[ $error == *"HTTP 404"* ]]; then
-            gh release create "$QT_TAG" --repo "$REPOSITORY" --target "$COMMIT" --prerelease \
-              --title "$QT_TITLE" --notes-file NOTES.md "${sources[@]}"
-            echo "Published [$QT_TAG](https://github.com/$REPOSITORY/releases/tag/$QT_TAG)." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::error::Could not look up release $QT_TAG: ${error//$'\n'/ }. Nothing was published."
-            echo "No release: could not look up $QT_TAG." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           resolves() {

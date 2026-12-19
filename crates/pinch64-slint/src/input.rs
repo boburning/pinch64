@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Physical gameplay input. Menu shortcuts and text stay with Slint.
+use std::collections::HashMap;
+
+use slint::winit_030::winit::keyboard::KeyCode;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Context {
+    #[default]
+    Blocked,
+    Menu,
+    Game,
+}
+
+/// A physical press retains its original action through modifier changes.
+/// Keypad aliases have different identities but share the same stored code.
+#[derive(Default)]
+pub struct Keys {
+    context: Context,
+    down: HashMap<KeyCode, Held>,
+}
+
+#[derive(Clone, Copy)]
+enum Held {
+    Game(u32),
+    Ui,
+    Suppress,
+}
+
+fn activation(key: KeyCode) -> bool {
+    matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
+}
+
+impl Keys {
+    pub fn context(&mut self, next: Context) -> bool {
+        if self.context == next {
+            return false;
+        }
+        self.context = next;
+        // Releases from the previous context still belong to it. No repeat
+        // may activate a menu action or republish a key after a resume.
+        for (key, held) in &mut self.down {
+            if activation(*key) || matches!(held, Held::Game(_)) {
+                *held = Held::Suppress;
+            }
+        }
+        true
+    }
+
+    pub fn clear(&mut self) {
+        self.down.clear();
+        self.context = Context::Blocked;
+    }
+
+    // Both physical Enter keys map to Slint's Return. In a menu expose
+    // only the first press and last release. Otherwise releasing the
+    // first key after a focus move can open a picker under a held key.
+    fn other_menu_enter(&self, key: KeyCode) -> bool {
+        let other = match key {
+            KeyCode::Enter => KeyCode::NumpadEnter,
+            KeyCode::NumpadEnter => KeyCode::Enter,
+            _ => return false,
+        };
+        self.context == Context::Menu && matches!(self.down.get(&other), Some(Held::Ui))
+    }
+
+    /// True when the event belongs to the player instead of a Slint control.
+    pub fn press(
+        &mut self,
+        key: KeyCode,
+        modified: bool,
+        repeat: bool,
+        synthetic: bool,
+        bindings: &[u8; 18],
+    ) -> bool {
+        use std::collections::hash_map::Entry;
+
+        let slot = match self.down.entry(key) {
+            Entry::Occupied(entry) => return !matches!(entry.get(), Held::Ui) || activation(key),
+            Entry::Vacant(slot) => slot,
+        };
+        if synthetic || self.context == Context::Blocked || (repeat && activation(key)) {
+            slot.insert(Held::Suppress);
+            return true;
+        }
+        if self.context == Context::Game
+            && !modified
+            && let Some(code) = portable(key)
+            && let Some(index) = bindings.iter().position(|mapped| *mapped == code)
+        {
+            slot.insert(if repeat {
+                Held::Suppress
+            } else {
+                Held::Game(1 << index)
+            });
+            return true;
+        }
+        slot.insert(Held::Ui);
+        self.other_menu_enter(key)
+    }
+
+    /// Consume a physical press until its own release. A press that opened
+    /// the editor still belongs to its original control.
+    pub fn capture(&mut self, key: KeyCode, repeat: bool, synthetic: bool) -> bool {
+        use std::collections::hash_map::Entry;
+        if let Entry::Vacant(slot) = self.down.entry(key) {
+            slot.insert(Held::Suppress);
+            return !repeat && !synthetic && self.context == Context::Menu;
+        }
+        false
+    }
+
+    pub fn release(&mut self, key: KeyCode) -> bool {
+        match self.down.remove(&key) {
+            Some(Held::Game(_) | Held::Suppress) => true,
+            Some(Held::Ui) => self.other_menu_enter(key),
+            None => self.context == Context::Blocked || activation(key),
+        }
+    }
+
+    pub fn mask(&self) -> u32 {
+        self.down.values().fold(0, |mask, held| match held {
+            Held::Game(value) => mask | value,
+            _ => mask,
+        })
+    }
+}
+
+pub fn portable(key: KeyCode) -> Option<u8> {
+    use KeyCode::*;
+    Some(match key {
+        ArrowLeft => b'<',
+        ArrowRight => b'>',
+        ArrowUp => b'^',
+        ArrowDown => b'v',
+        Enter | NumpadEnter => b'\r',
+        Space => b' ',
+        KeyA => b'A',
+        KeyB => b'B',
+        KeyC => b'C',
+        KeyD => b'D',
+        KeyE => b'E',
+        KeyF => b'F',
+        KeyG => b'G',
+        KeyH => b'H',
+        KeyI => b'I',
+        KeyJ => b'J',
+        KeyK => b'K',
+        KeyL => b'L',
+        KeyM => b'M',
+        KeyN => b'N',
+        KeyO => b'O',
+        KeyP => b'P',
+        KeyQ => b'Q',
+        KeyR => b'R',
+        KeyS => b'S',
+        KeyT => b'T',
+        KeyU => b'U',
+        KeyV => b'V',
+        KeyW => b'W',
+        KeyX => b'X',
+        KeyY => b'Y',
+        KeyZ => b'Z',
+        Digit0 | Numpad0 => b'0',
+        Digit1 | Numpad1 => b'1',
+        Digit2 | Numpad2 => b'2',
+        Digit3 | Numpad3 => b'3',
+        Digit4 | Numpad4 => b'4',
+        Digit5 | Numpad5 => b'5',
+        Digit6 | Numpad6 => b'6',
+        Digit7 | Numpad7 => b'7',
+        Digit8 | Numpad8 => b'8',
+        Digit9 | Numpad9 => b'9',
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use KeyCode::*;
+
+    const DEFAULT: &[u8; 18] = b"<>v^TGFHXCASZIKJL\r";
+
+    #[test]
+    fn a_captured_key_cannot_reactivate_the_editor_or_become_game_input() {
+        for key in [Enter, NumpadEnter, Space, KeyX, ArrowDown, Escape] {
+            let mut keys = Keys::default();
+            keys.context(Context::Menu);
+            assert!(!keys.press(key, false, false, false, DEFAULT));
+            // A second down, even without a repeat flag, is still held.
+            assert!(!keys.capture(key, false, false));
+            assert!(!keys.release(key));
+            for (repeat, synthetic) in [(true, false), (false, true)] {
+                assert!(!keys.capture(key, repeat, synthetic));
+                assert!(!keys.capture(key, false, false));
+                assert!(keys.release(key));
+            }
+            assert!(keys.capture(key, false, false));
+            assert!(keys.press(key, false, true, false, DEFAULT));
+            keys.context(Context::Game);
+            assert!(keys.press(key, false, false, false, DEFAULT));
+            assert_eq!(keys.mask(), 0);
+            assert!(keys.release(key));
+        }
+    }
+
+    #[test]
+    fn overlapping_menu_enters_have_one_down_and_up_for_slints_return_key() {
+        for (first, second) in [(Enter, NumpadEnter), (NumpadEnter, Enter)] {
+            for (up, last) in [(first, second), (second, first)] {
+                let mut keys = Keys::default();
+                keys.context(Context::Menu);
+                assert!(!keys.press(first, false, false, false, DEFAULT));
+                assert!(keys.press(second, false, false, false, DEFAULT));
+                assert!(keys.release(up));
+                assert!(keys.press(last, false, true, false, DEFAULT));
+                assert!(!keys.release(last));
+                assert!(!keys.press(second, false, false, false, DEFAULT));
+                assert!(!keys.release(second));
+            }
+        }
+    }
+
+    #[test]
+    fn blocked_or_captured_enters_do_not_extend_a_menu_press() {
+        let mut keys = Keys::default();
+        keys.context(Context::Menu);
+        assert!(!keys.press(Enter, false, false, false, DEFAULT));
+        assert!(keys.capture(NumpadEnter, false, false));
+        assert!(!keys.release(Enter));
+        assert!(keys.release(NumpadEnter));
+        assert!(!keys.press(Enter, false, false, false, DEFAULT));
+        assert!(keys.press(NumpadEnter, false, false, false, DEFAULT));
+        keys.context(Context::Blocked);
+        keys.context(Context::Menu);
+        assert!(keys.release(Enter));
+        assert!(keys.release(NumpadEnter));
+    }
+
+    #[test]
+    fn keypad_aliases_release_independently_and_use_the_existing_profile_codes() {
+        let mut keys = Keys::default();
+        keys.context(Context::Game);
+        for (left, right, code) in [(Enter, NumpadEnter, b'\r'), (Digit3, Numpad3, b'3')] {
+            let mut bindings = *DEFAULT;
+            bindings[17] = code;
+            for key in [left, right] {
+                assert!(keys.press(key, false, false, false, &bindings));
+            }
+            assert!(keys.release(left));
+            assert_eq!(keys.mask(), 1 << 17);
+            assert!(keys.release(right));
+            assert_eq!(keys.mask(), 0);
+        }
+        assert_eq!(portable(NumpadDecimal), None);
+        assert_eq!(portable(Escape), None);
+    }
+
+    #[test]
+    fn focus_and_menu_roundtrips_require_a_fresh_press() {
+        let mut keys = Keys::default();
+        keys.context(Context::Game);
+        assert!(keys.press(KeyX, false, false, false, DEFAULT));
+        assert_eq!(keys.mask(), 1 << 8);
+        keys.context(Context::Menu);
+        assert_eq!(keys.mask(), 0);
+        assert!(!keys.press(Enter, false, false, false, DEFAULT));
+        keys.context(Context::Game);
+        keys.press(Enter, false, true, false, DEFAULT);
+        keys.press(KeyX, false, true, false, DEFAULT);
+        assert_eq!(keys.mask(), 0);
+        keys.clear();
+        keys.context(Context::Game);
+        keys.press(KeyX, false, false, true, DEFAULT);
+        assert_eq!(keys.mask(), 0);
+        keys.release(KeyX);
+        keys.press(KeyX, true, false, false, DEFAULT);
+        assert_eq!(keys.mask(), 0);
+        keys.release(KeyX);
+        keys.press(KeyX, false, false, false, DEFAULT);
+        assert_eq!(keys.mask(), 1 << 8);
+    }
+
+    #[test]
+    fn a_game_release_cannot_activate_a_button_that_appeared_while_held() {
+        let mut keys = Keys::default();
+        for key in [Enter, NumpadEnter, KeyX] {
+            keys.context(Context::Game);
+            assert!(keys.press(key, false, false, false, DEFAULT));
+            keys.context(Context::Menu);
+            assert!(keys.press(key, false, true, false, DEFAULT));
+            assert!(keys.release(key));
+            assert!(!keys.press(key, false, false, false, DEFAULT));
+            assert!(!keys.release(key));
+        }
+        keys.clear();
+        keys.context(Context::Menu);
+        assert!(keys.release(Space));
+        assert!(!keys.press(KeyO, true, false, false, DEFAULT));
+        assert!(!keys.release(KeyO));
+    }
+}

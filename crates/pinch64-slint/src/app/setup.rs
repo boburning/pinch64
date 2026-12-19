@@ -1,0 +1,574 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Window defaults and the next launch of this exact game are separate
+//! editing contexts. The service owns saved settings and the active ports.
+mod paks;
+
+use pinch64_player::{
+    EditResult, GameChoice, Observation, PORTS, PakChoice, PakPreference, Pending, Phase, Presence,
+    Problem, SaveDevice, SaveSource,
+};
+use slint::{ModelRc, SharedString, VecModel};
+
+use crate::{
+    AppWindow, SetupAction as Action, SetupChoice as Choice, SetupPage as Page, SetupPort,
+    SetupStatus as Status, SetupView, Storage,
+};
+
+fn connection(mode: Option<Presence>) -> Choice {
+    match mode {
+        None => Choice::Inherit,
+        Some(Presence::Auto) => Choice::Auto,
+        Some(Presence::Connected) => Choice::Connected,
+        Some(Presence::Empty) => Choice::Empty,
+    }
+}
+
+fn accessory(pak: PakChoice) -> Choice {
+    match pak {
+        PakChoice::NoPak => Choice::NoPak,
+        PakChoice::Controller => Choice::Controller,
+        PakChoice::Rumble => Choice::Rumble,
+        PakChoice::GameCard => Choice::GameCard,
+    }
+}
+
+fn preference(pak: PakPreference) -> Choice {
+    match pak {
+        PakPreference::Auto => Choice::Auto,
+        PakPreference::Manual(pak) => accessory(pak),
+    }
+}
+
+fn row(view: &Observation, port: usize) -> SetupPort {
+    let game = view.phase == Phase::Paused;
+    let (mode, pak, number) = if game {
+        let settings = view.game_settings;
+        let mode = connection(settings.and_then(|ports| ports.presence[port]));
+        let (pak, number) = match settings.map(|ports| ports.paks[port]) {
+            Some(GameChoice::MountedCard(card)) => (Choice::Numbered, (card + 1) as i32),
+            Some(GameChoice::Pak(Some(value))) => (preference(value), 0),
+            _ => (Choice::Inherit, 0),
+        };
+        (mode, pak, number)
+    } else {
+        let mode = connection(Some(view.presence[port]));
+        let pak = if mode == Choice::Empty {
+            Choice::NoPak
+        } else {
+            preference(view.requested_paks[port])
+        };
+        (mode, pak, 0)
+    };
+    let plan = view.next_ports.map(|ports| ports[port]);
+    SetupPort {
+        next_mode: connection(plan.map(|port| port.presence)),
+        next_pak: match plan {
+            Some(port) if port.card.is_some() => Choice::Numbered,
+            Some(port) => accessory(port.pak),
+            None => Choice::Inherit,
+        },
+        next_card: plan.and_then(|port| port.card).map_or(0, i32::from),
+        mode,
+        pak,
+        number,
+        active_mode: connection(Some(view.presence[port])),
+        // The fifth slot is the game's own card. It presents the same
+        // Controller Pak to the guest as any of the four shared cards.
+        active_pak: if view.installed_paks[port] == PakChoice::Controller
+            && usize::from(view.cards[port]) == PORTS + 1
+        {
+            Choice::GameCard
+        } else {
+            accessory(view.installed_paks[port])
+        },
+        active_card: i32::from(view.cards[port]),
+        automatic: accessory(view.auto_paks[port]),
+        override_mode: view.session_ports & (1 << port) != 0,
+        override_pak: view.session_paks & (1 << port) != 0,
+    }
+}
+
+fn choice(page: Page, value: Choice) -> Option<GameChoice> {
+    Some(match (page, value) {
+        (Page::Connection, Choice::Inherit) => GameChoice::Connection(None),
+        (Page::Connection, Choice::Auto) => GameChoice::Connection(Some(Presence::Auto)),
+        (Page::Connection, Choice::Connected) => GameChoice::Connection(Some(Presence::Connected)),
+        (Page::Connection, Choice::Empty) => GameChoice::Connection(Some(Presence::Empty)),
+        (Page::Accessory, Choice::Inherit) => GameChoice::Pak(None),
+        (Page::Accessory, Choice::Auto) => GameChoice::Pak(Some(PakPreference::Auto)),
+        (Page::Accessory, Choice::NoPak) => {
+            GameChoice::Pak(Some(PakPreference::Manual(PakChoice::NoPak)))
+        }
+        (Page::Accessory, Choice::Controller) => {
+            GameChoice::Pak(Some(PakPreference::Manual(PakChoice::Controller)))
+        }
+        (Page::Accessory, Choice::Rumble) => {
+            GameChoice::Pak(Some(PakPreference::Manual(PakChoice::Rumble)))
+        }
+        _ => return None,
+    })
+}
+
+fn outcome(result: EditResult, success: Status) -> Status {
+    match result {
+        EditResult::Saved => success,
+        EditResult::Failed => Status::Failed,
+        EditResult::Unsynced => Status::Unsynced,
+        EditResult::Invalid => Status::Unavailable,
+    }
+}
+
+fn scope(view: &Observation) -> Option<(Phase, u64)> {
+    (matches!(view.phase, Phase::Home | Phase::Paused)
+        && view.pending == Pending::None
+        && view.problem != Problem::Worker)
+        .then_some((view.phase, view.revision.session))
+}
+
+pub(super) struct Editor {
+    scope: Option<(Phase, u64)>,
+    serial: u64,
+    launch_focus: Option<Action>,
+    saving: Option<Status>,
+    view: SetupView,
+    dirty: bool,
+}
+
+impl Editor {
+    pub fn new(readable: bool) -> Self {
+        Self {
+            scope: None,
+            serial: 0,
+            launch_focus: None,
+            saving: None,
+            view: SetupView {
+                readable,
+                ..Default::default()
+            },
+            dirty: false,
+        }
+    }
+
+    pub fn showing(&self) -> bool {
+        self.scope.is_some()
+    }
+
+    pub fn begin_launch(
+        &mut self,
+        view: &Observation,
+        action: Action,
+        key: SharedString,
+    ) -> Option<super::Launch> {
+        if self.scope.is_none()
+            || self.scope != scope(view)
+            || view.phase != Phase::Home
+            || self.view.key != key
+            || self.saving.is_some()
+        {
+            return None;
+        }
+        let mode = match action {
+            Action::ImportCards
+                if self.view.page == Page::Cards
+                    && self.view.receipt.status == crate::CardStatus::Idle =>
+            {
+                super::Launch::Cards
+            }
+            _ if self.view.page != Page::Overview => return None,
+            Action::OpenPaused => super::Launch::Paused,
+            Action::OpenBuffered => super::Launch::Buffered,
+            Action::ImportSave => super::Launch::Import,
+            Action::RestoreCard => super::Launch::Restore,
+            _ => return None,
+        };
+        self.view.focus = action;
+        self.view.status = Status::Choosing;
+        self.dirty = true;
+        Some(mode)
+    }
+
+    pub fn finish_launch<T>(&mut self, view: &Observation, file: &Result<Option<T>, ()>) -> bool {
+        if self.scope.is_none() || self.scope != scope(view) || self.view.status != Status::Choosing
+        {
+            return false;
+        }
+        self.dirty = true;
+        self.view.status = match file {
+            Err(()) => Status::PickerFailed,
+            Ok(None) => Status::Ready,
+            Ok(Some(_)) if self.view.page == Page::Cards => Status::Ready,
+            Ok(Some(_)) => {
+                self.view.page = Page::Closed;
+                self.scope = None;
+                Status::Ready
+            }
+        };
+        true
+    }
+
+    pub fn launched(&mut self, launch: super::Launch) {
+        self.launch_focus = match launch {
+            super::Launch::Paused => Some(Action::OpenPaused),
+            super::Launch::Buffered => Some(Action::OpenBuffered),
+            super::Launch::Play | super::Launch::Cards => None,
+            super::Launch::Import => Some(Action::ImportSave),
+            super::Launch::Restore => Some(Action::RestoreCard),
+        };
+    }
+
+    // After cancelling a ZIP choice, retrying with Space must not run the
+    // guest before Pause. Keep only the focus target until the worker reports
+    // whether cancellation won. Opening a fresh panel retires the old key.
+    fn restore_launch_focus(&mut self, next: &Observation, closing: bool) {
+        if !closing
+            && next.phase == Phase::Home
+            && matches!(
+                next.pending,
+                Pending::Opening
+                    | Pending::Choosing
+                    | Pending::Recovering
+                    | Pending::ConfirmingRecovery
+            )
+        {
+            return;
+        }
+        if let Some(focus) = self.launch_focus.take()
+            && !closing
+            && next.phase == Phase::Home
+            && next.problem == Problem::None
+            && next.recovery == pinch64_player::Recovery::None
+            && self.open(next)
+        {
+            self.view.focus = focus;
+        }
+    }
+
+    fn submitted(&mut self, accepted: bool, success: Status) -> Status {
+        if !accepted {
+            return Status::Unavailable;
+        }
+        self.saving = Some(success);
+        Status::Saving
+    }
+
+    pub fn clear_focus(&mut self) {
+        if self.view.return_focus {
+            self.view.return_focus = false;
+            self.dirty = true;
+        }
+    }
+
+    pub fn open(&mut self, view: &Observation) -> bool {
+        let Some(scope) = scope(view) else {
+            return false;
+        };
+        self.scope = Some(scope);
+        self.view.page = Page::Overview;
+        self.view.live = false;
+        self.view.focus = Action::Back;
+        self.view.port = 0;
+        self.view.return_focus = false;
+        self.view.status = Status::Ready;
+        self.dirty = true;
+        true
+    }
+
+    pub fn observe(&mut self, ui: &AppWindow, next: &Observation, closing: bool) -> bool {
+        self.restore_launch_focus(next, closing);
+        let waiting = (self.saving.is_some() && next.pending == Pending::SavingSettings)
+            || (self.view.page == Page::Cards && next.pending == Pending::InstallingCards)
+            || (self.view.status == Status::Changing && next.pending == Pending::ChangingPak);
+        if !waiting && self.view.status == Status::Changing {
+            // The service retains its last result until the next command.
+            // Leaving this slot retires the feedback about this particular card.
+            self.view.status = Status::PakResult;
+            self.dirty = true;
+        }
+        if self.scope.is_some() && !waiting && (closing || self.scope != scope(next)) {
+            self.saving = None;
+            self.scope = None;
+            self.view.return_focus = false;
+            self.view.page = Page::Closed;
+            self.dirty = true;
+        }
+        if !waiting && let Some(success) = self.saving.take() {
+            self.view.status = outcome(next.edit_result.unwrap_or(EditResult::Invalid), success);
+            self.dirty = true;
+        }
+        if self.view.page == Page::Cards
+            && let Some(result) = next.card_install
+        {
+            self.view.status = Status::Ready;
+            self.view.receipt = super::cards::receipt(result);
+            self.dirty = true;
+        }
+        if !std::mem::take(&mut self.dirty) {
+            return false;
+        }
+        // A new key retires every control on the previous projection,
+        // including a picker for the same port in another session.
+        self.serial += 1;
+        let panel = &mut self.view;
+        panel.key = self.serial.to_string().into();
+        if self.scope.is_some() {
+            panel.game = next.phase == Phase::Paused;
+            panel.blocked = next.save_blocked;
+            panel.available = !panel.game || next.game_settings.is_some();
+            panel.uncertain = panel.game && panel.available && next.next_ports.is_none();
+            panel.pause_on_disconnect = next.pause_on_disconnect;
+            panel.memory = match next.requested_expansion {
+                None => Choice::Auto,
+                Some(false) => Choice::Standard,
+                Some(true) => Choice::Expansion,
+            };
+            panel.expanded = next.expansion_active;
+            panel.memory_conflict = next.expansion_conflict;
+            panel.missing = next.missing_save_card.unwrap_or_default() as i32;
+            if panel.live {
+                panel.pak = paks::describe(next, panel.port as usize, panel.pak.index);
+            }
+            panel.storage = next
+                .save_board
+                .map_or(Storage::Unknown, |board| match board.device {
+                    SaveDevice::Eeprom => Storage::Eeprom,
+                    SaveDevice::Sram => Storage::Sram,
+                    SaveDevice::FlashRam(_) => Storage::Flash,
+                });
+            panel.bytes = next.save_board.map_or(0, |board| board.bytes as i32);
+            panel.hint = next
+                .save_board
+                .is_some_and(|board| board.source == SaveSource::HeaderHint);
+            let [card, a, b] = next.next_card_conflict.unwrap_or_default();
+            panel.conflict = i32::from(card);
+            panel.first = i32::from(a);
+            panel.second = i32::from(b);
+            panel.ports = ModelRc::new(VecModel::from(
+                (0..PORTS).map(|port| row(next, port)).collect::<Vec<_>>(),
+            ));
+        }
+        ui.set_setup(panel.clone());
+        true
+    }
+}
+
+impl super::Desktop {
+    pub(super) fn import_cards(&mut self, source: std::path::PathBuf) {
+        self.install_cards(pinch64_player::Action::ImportCards {
+            profile: self.profile.clone(),
+            source,
+        });
+    }
+
+    fn install_cards(&mut self, request: pinch64_player::Action) {
+        let panel = &mut self.setup.view;
+        if panel.page != Page::Cards || panel.receipt.status != crate::CardStatus::Idle {
+            return;
+        }
+        panel.focus = Action::Back;
+        panel.status = if self.player.request(request) {
+            Status::Saving
+        } else {
+            Status::Unavailable
+        };
+        self.setup.dirty = true;
+    }
+
+    fn apply_choice(&mut self, value: Choice) -> Status {
+        let panel = &self.setup.view;
+        if panel.page == Page::Memory && !panel.game {
+            let requested = match value {
+                Choice::Auto => None,
+                Choice::Standard => Some(false),
+                Choice::Expansion => Some(true),
+                _ => return Status::Unavailable,
+            };
+            self.player.set_expansion_pak(requested);
+            return Status::Changed;
+        }
+        let port = panel.port as usize;
+        let Some(next) = choice(panel.page, value) else {
+            return Status::Unavailable;
+        };
+        if panel.game {
+            // A title edit queues a stale-checked profile write.
+            // It must leave the active session and saved state alone.
+            let overrides = if panel.page == Page::Connection {
+                self.view.session_ports
+            } else {
+                self.view.session_paks
+            };
+            let saved = if overrides & (1 << port) != 0 {
+                Status::Overridden
+            } else {
+                Status::SavedGame
+            };
+            let accepted = self.player.save_game_port(&self.profile, port, next);
+            return self.setup.submitted(accepted, saved);
+        }
+        match next {
+            GameChoice::Connection(Some(mode)) => self.player.set_presence(port, mode),
+            GameChoice::Pak(Some(pak)) if self.view.presence[port] != Presence::Empty => {
+                self.player.set_pak(port, pak)
+            }
+            _ => return Status::Unavailable,
+        }
+        Status::Changed
+    }
+
+    pub(super) fn setup_action(
+        &mut self,
+        ui: &AppWindow,
+        action: Action,
+        port: i32,
+        value: Choice,
+        key: SharedString,
+    ) {
+        if !self.setup.showing()
+            || self.setup.view.key != key
+            || self.setup.saving.is_some()
+            || self.closing
+            || self.picking
+            || self.setup.scope != scope(&self.view)
+        {
+            return;
+        }
+        let panel = &mut self.setup.view;
+        if matches!(panel.page, Page::Paks | Page::Slot) {
+            if self.pak_action(action, port, value) {
+                self.setup.dirty = true;
+                self.observe(ui, false);
+            }
+            return;
+        }
+        let home = !panel.game;
+        let overview = panel.page == Page::Overview;
+        match action {
+            Action::Back if overview => {
+                panel.page = Page::Closed;
+                panel.return_focus = true;
+                self.setup.scope = None;
+            }
+            Action::Back => {
+                if panel.page == Page::Cards {
+                    panel.focus = Action::Cards;
+                    panel.receipt = Default::default();
+                }
+                panel.page = if panel.live {
+                    Page::Paks
+                } else {
+                    Page::Overview
+                };
+                panel.status = Status::Ready;
+            }
+            Action::CreateCard if panel.page == Page::Cards && !panel.blocked => {
+                self.install_cards(pinch64_player::Action::CreateCard {
+                    profile: self.profile.clone(),
+                });
+            }
+            _ if panel.page == Page::Cards => return,
+            Action::Cards if overview => {
+                panel.page = Page::Cards;
+                panel.status = Status::Ready;
+                panel.receipt = Default::default();
+            }
+            Action::Choose if !overview && panel.available && panel.port == port => {
+                let result = self.apply_choice(value);
+                self.setup.view.status = result;
+                self.setup.view.page = Page::Overview;
+            }
+            _ if !overview => return,
+            Action::Memory if home => {
+                panel.page = Page::Memory;
+                panel.port = 0;
+            }
+            Action::Connection | Action::Accessory
+                if panel.available && (0..PORTS as i32).contains(&port) =>
+            {
+                if action == Action::Accessory
+                    && home
+                    && self.view.presence[port as usize] == Presence::Empty
+                {
+                    return;
+                }
+                panel.page = if action == Action::Connection {
+                    Page::Connection
+                } else {
+                    Page::Accessory
+                };
+                panel.port = port;
+            }
+            Action::Pause if home => {
+                self.player
+                    .set_pause_on_disconnect(!self.view.pause_on_disconnect);
+                panel.status = Status::Changed;
+            }
+            Action::Save if home && panel.readable => {
+                let accepted = self.player.save_setup(&self.profile);
+                self.setup.view.status = self.setup.submitted(accepted, Status::SavedDefaults);
+            }
+            Action::Defaults if home && self.player.reset_setup() => panel.status = Status::Reset,
+            Action::Clear if home && self.player.clear_controller_overrides() => {
+                panel.status = Status::Cleared
+            }
+            _ => return,
+        }
+        if overview {
+            // A refreshed overview can reconstruct the port controls. Keep
+            // a previous choice from stealing focus after an unrelated edit.
+            self.setup.view.focus = action;
+        }
+        self.setup.dirty = true;
+        self.observe(ui, false);
+    }
+}
+
+#[test]
+fn zip_retry_restores_only_the_cancelled_setup_launch() {
+    use super::Launch;
+    let profile = tempfile::tempdir().unwrap();
+    let (mut player, settings) = pinch64_player::Player::connect(profile.path(), || {}).unwrap();
+    let mut view = player.observe(false);
+    for (mode, focus) in [
+        (Launch::Paused, Action::OpenPaused),
+        (Launch::Buffered, Action::OpenBuffered),
+    ] {
+        for (phase, problem, closing, retry) in [
+            (Phase::Home, Problem::None, false, true),
+            (Phase::Paused, Problem::None, false, false),
+            (Phase::Home, Problem::ArchiveChanged, false, false),
+            (Phase::Home, Problem::None, true, false),
+        ] {
+            let mut editor = Editor::new(settings.hardware);
+            editor.launched(mode);
+            for pending in [Pending::Opening, Pending::Choosing, Pending::Opening] {
+                view.pending = pending;
+                editor.restore_launch_focus(&view, false);
+                assert!(!editor.showing());
+            }
+            view.pending = Pending::None;
+            view.phase = phase;
+            view.problem = problem;
+            editor.restore_launch_focus(&view, closing);
+            assert_eq!(editor.showing(), retry);
+            if retry {
+                assert_eq!(editor.view.focus, focus);
+                assert_eq!(editor.view.page, Page::Overview);
+                assert!(editor.dirty);
+            }
+            assert!(editor.launch_focus.is_none());
+            view.phase = Phase::Home;
+            view.problem = Problem::None;
+            if !retry {
+                // A later return Home cannot revive an earlier mode.
+                editor.restore_launch_focus(&view, false);
+                assert!(!editor.showing());
+            }
+        }
+    }
+    let mut ordinary = Editor::new(settings.hardware);
+    ordinary.launched(Launch::Play);
+    ordinary.restore_launch_focus(&view, false);
+    assert!(!ordinary.showing());
+    player.finish().unwrap();
+}

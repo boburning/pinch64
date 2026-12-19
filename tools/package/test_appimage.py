@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -14,7 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import appimage
-import check_qt
+import check_player
+from test_check_player import player_files
 
 SQUASHFS_TOOLS = shutil.which("mksquashfs") and shutil.which("unsquashfs")
 
@@ -34,7 +36,7 @@ def runtime(body=b"code", last_section=None):
 
 
 def tar_gz(path, files, top):
-    """A tar.gz without folder entries, like qt.py's, with fixed times."""
+    """A tar.gz without folder entries, like player.py's, with fixed times."""
     with path.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as data:
         with tarfile.open(fileobj=data, mode="w") as tar:
             for name, content in files.items():
@@ -53,6 +55,9 @@ class Runtime(unittest.TestCase):
         self.assertEqual(appimage.elf_size(runtime(b"x" * 100, last_section=(200, 1000))), 1200)
 
     def test_truncated_headers_are_refused(self):
+        for size in (0, 4, 11, 63):
+            with self.subTest(size=size), self.assertRaisesRegex(appimage.Failure, "truncated"):
+                appimage.elf_size(runtime()[:size])
         with self.assertRaisesRegex(appimage.Failure, "truncated"):
             appimage.elf_size(runtime()[:-1])
 
@@ -100,14 +105,14 @@ class Pack(unittest.TestCase):
         (self.runtime / "runtime-x86_64").write_bytes(runtime())
         (self.runtime / "packages.txt").write_text("gcc-14.2.0-r4\nmusl-dev-1.2.5-r12\n")
         (self.runtime / "link-inputs.txt").write_text("/usr/lib/libc.a\n")
-        (self.runtime / "runtime.json").write_text(json.dumps(
-            {"sources": {name: appimage.sha256(self.sources / name) for name in appimage.PUBLISHED}}
-        ))
-        files = {name: b"" for name in check_qt.REQUIRED}
-        files["MANIFEST.json"] = json.dumps(
-            {"source_date_epoch": 1700000000, "files": {name: {} for name in check_qt.REQUIRED}}
-        ).encode()
-        files["bin/pinch64"] = b"#!/bin/sh\n"
+        record = {
+            "commit": appimage.RUNTIME_COMMIT, "alpine": appimage.ALPINE[0],
+            "musl_dev": appimage.MUSL_DEV, "aports": appimage.APORTS_COMMIT,
+            "sha256": appimage.sha256(self.runtime / "runtime-x86_64"),
+            "sources": {name: appimage.sha256(self.sources / name) for name in appimage.PUBLISHED},
+        }
+        (self.runtime / "runtime.json").write_text(json.dumps(record))
+        files = player_files(edit={"source_date_epoch": 1700000000})
         self.player = self.temp / "player.tar.gz"
         tar_gz(self.player, files, "")
 
@@ -144,10 +149,18 @@ class Pack(unittest.TestCase):
     def test_packing_twice_gives_the_same_checked_appimage(self):
         out = self.temp / "Pinch64.AppImage"
         appimage.pack(self.player, self.runtime, self.sources, out, verify=True)
+        self.assertEqual(json.loads((self.temp / "Pinch64.AppImage.inputs.json").read_bytes()), {
+            "player": hashlib.sha256(self.player.read_bytes()).hexdigest(),
+            "image": hashlib.sha256(out.read_bytes()).hexdigest(),
+            "sources": {
+                name: hashlib.sha256((self.sources / name).read_bytes()).hexdigest()
+                for name in appimage.PUBLISHED
+            },
+        })
         self.assertEqual(out.read_bytes()[: len(runtime())], runtime())
-        manifest = check_qt.manifest_of(out)
-        self.assertEqual(manifest["source_date_epoch"], 1700000000)
-        check_qt.check(manifest, windows=False)
+        binary = check_player.check_package(out, self.temp / "checked")
+        self.assertTrue(os.access(binary, os.X_OK))
+        self.assertEqual(binary.read_bytes(), out.read_bytes())
         listing = appimage.image_listing(out)
         self.assertEqual(listing["bin/pinch64"], ("-rwxr-xr-x", "0/0", "2023-11-14 22:13"))
         self.assertEqual(listing["bin"][0], "drwxr-xr-x")
@@ -162,6 +175,7 @@ class Pack(unittest.TestCase):
             old = os.umask(mask)
             try:
                 appimage.pack(self.player, self.runtime, self.sources, out, verify=False)
+                self.assertFalse(out.with_name(out.name + ".inputs.json").exists())
             finally:
                 os.umask(old)
             digests.append(appimage.sha256(out))
@@ -172,25 +186,67 @@ class Pack(unittest.TestCase):
         with self.assertRaisesRegex(appimage.Failure, "built from other sources"):
             appimage.pack(self.player, self.runtime, self.sources, self.temp / "x.AppImage", verify=False)
 
+    def test_a_runtime_must_match_its_pins_and_digest(self):
+        info = self.runtime / "runtime.json"
+        original = json.loads(info.read_text())
+        for name in ["commit", "alpine", "aports", "musl_dev", "sha256"]:
+            with self.subTest(name=name), self.assertRaisesRegex(appimage.Failure, "build record"):
+                info.write_text(json.dumps({**original, name: "changed"}))
+                appimage.pack(self.player, self.runtime, self.sources, self.temp / "x.AppImage", verify=False)
+
+    def test_sources_of_another_aports_commit_are_refused(self):
+        (self.sources / "aports.commit").write_text("0" * 40 + "\n")
+        with self.assertRaisesRegex(appimage.Failure, "another aports commit"):
+            appimage.check_sources(self.sources)
+
     def test_sources_of_another_runtime_commit_are_refused(self):
         (self.sources / "type2-runtime.commit").write_text("0" * 40 + "\n")
         with self.assertRaisesRegex(appimage.Failure, "another runtime commit"):
             appimage.check_sources(self.sources)
 
     @unittest.skipUnless(SQUASHFS_TOOLS, "needs squashfs-tools")
-    def test_an_appimage_without_the_runtime_notices_is_refused(self):
+    def test_the_image_has_only_the_expected_links_notices_and_player_files(self):
         out = self.temp / "Pinch64.AppImage"
         appimage.pack(self.player, self.runtime, self.sources, out, verify=False)
         image = self.temp / "image"
         offset = appimage.elf_size(out.read_bytes())
         appimage.subprocess.run(["unsquashfs", "-q", "-no-progress", "-o", str(offset), "-d", image, out], check=True)
+
+        def reject(reason, name):
+            changed = self.temp / f"{name}.squashfs"
+            appimage.subprocess.run(
+                ["mksquashfs", image, changed, "-quiet", "-no-progress", "-processors", "2"], check=True,
+            )
+            bad = self.temp / f"{name}.AppImage"
+            bad.write_bytes(out.read_bytes()[:offset] + changed.read_bytes())
+            with self.assertRaisesRegex(check_player.Failure, reason):
+                check_player.check_package(bad, self.temp / name)
+
+        entry = image / "AppRun"
+        entry.unlink()
+        entry.symlink_to("pinch64.svg")
+        reject("Incorrect AppImage link AppRun", "link")
+        entry.unlink()
+        entry.symlink_to("bin/pinch64")
+
+        player = image / "bin/pinch64"
+        original = player.read_bytes()
+        player.write_bytes(b"another player")
+        reject("contents differ", "changed")
+        player.write_bytes(original)
+
         shutil.rmtree(image / "licenses/AppImage-runtime")
-        stripped = self.temp / "stripped.squashfs"
-        appimage.subprocess.run(["mksquashfs", image, stripped, "-quiet", "-no-progress"], check=True)
-        bad = self.temp / "Bad.AppImage"
-        bad.write_bytes(out.read_bytes()[:offset] + stripped.read_bytes())
-        with self.assertRaisesRegex(check_qt.Failure, "AppImage lacks licenses/AppImage-runtime/README.md, "):
-            check_qt.manifest_of(bad)
+        reject("AppImage lacks .*AppImage-runtime", "missing")
+
+    @unittest.skipUnless(SQUASHFS_TOOLS, "needs squashfs-tools")
+    def test_the_build_record_must_match_the_preceding_runtime(self):
+        out = self.temp / "Pinch64.AppImage"
+        appimage.pack(self.player, self.runtime, self.sources, out, verify=False)
+        altered = bytearray(out.read_bytes())
+        altered[64] ^= 1
+        out.write_bytes(altered)
+        with self.assertRaisesRegex(check_player.Failure, "runtime differs"):
+            check_player.check_package(out, self.temp / "checked")
 
 
 if __name__ == "__main__":

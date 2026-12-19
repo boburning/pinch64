@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { CardMessages, CardReceipt, CardStatus } from "card-receipt.slint";
+
+export enum SetupPage { closed, overview, memory, connection, accessory, cards, paks, slot }
+export enum SetupAction {
+    back, memory, connection, accessory, choose, pause, defaults, save, clear, cards, create-card, import-cards,
+    import-save, restore-card, open-paused, open-buffered,
+    inspect, next-note, change-pak, remember, wait-idle,
+}
+export enum SetupChoice {
+    inherit, auto, standard, expansion, connected, empty, no-pak, controller, rumble, game-card, numbered
+}
+export enum SetupStatus {
+    ready, saving, changed, saved-defaults, saved-game, overridden, failed, unsynced, unavailable, cleared, reset,
+    choosing, picker-failed, changing, pak-result,
+}
+export struct SetupPort {
+    mode: SetupChoice,
+    pak: SetupChoice,
+    number: int,
+    active-mode: SetupChoice,
+    active-pak: SetupChoice,
+    active-card: int,
+    next-mode: SetupChoice,
+    next-pak: SetupChoice,
+    next-card: int,
+    automatic: SetupChoice,
+    override-mode: bool,
+    override-pak: bool,
+}
+export enum Storage { unknown, eeprom, sram, flash }
+export enum PakFeedback { idle, inserted, removed, busy, unavailable, save-pending, locked, unreadable, bus-idle }
+export enum Directory { none, blank, unknown, formatted }
+export struct PakView {
+    feedback: PakFeedback,
+    startup: bool,
+    risk: bool,
+    can-wait: bool,
+    game-card: bool,
+    free-cards: [int],
+    directory: Directory,
+    free-blocks: int,
+    free-notes: int,
+    count: int,
+    index: int,
+    note: string,
+    extension: string,
+    game: string,
+    blocks: int,
+}
+export struct SetupView {
+    live: bool,
+    pak: PakView,
+    key: string,
+    storage: Storage,
+    bytes: int,
+    hint: bool,
+    missing: int,
+    page: SetupPage,
+    game: bool,
+    readable: bool,
+    available: bool,
+    uncertain: bool,
+    return-focus: bool,
+    focus: SetupAction,
+    port: int,
+    status: SetupStatus,
+    receipt: CardReceipt,
+    blocked: bool,
+    memory: SetupChoice,
+    expanded: bool,
+    memory-conflict: bool,
+    pause-on-disconnect: bool,
+    conflict: int,
+    first: int,
+    second: int,
+    ports: [SetupPort],
+}
+
+export component Detail inherits Text {
+    color: Theme.secondary;
+    min-width: 0px;
+    wrap: word-wrap;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+// The overview can change while the pointer is held. Dispatch the key
+// captured on press so the controller rejects a stale release.
+export component Setting inherits FocusScope {
+    in property <string> text;
+    in property <string> note;
+    in property <string> key;
+    callback clicked(string);
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(root.key); } }
+    // Opening a native chooser on key-down can send held repeats to it.
+    // Keep the same target until release, including the overview revision.
+    private property <string> held;
+    private property <string> held-key;
+    private property <bool> pressed: pointer.pressed || (root.held != "" && root.held-key == root.key);
+    focus-changed-event => { if (!self.has-focus) { root.held = ""; } }
+    key-pressed(event) => {
+        if (event.text != Key.Space && event.text != Key.Return) { return reject; }
+        if (!event.repeat) {
+            let plain = !event.modifiers.control && !event.modifiers.alt
+                && !event.modifiers.shift && !event.modifiers.meta;
+            root.held = root.enabled && plain && root.held == "" ? event.text : "";
+            root.held-key = root.key;
+        }
+        return accept;
+    }
+    key-released(event) => {
+        if (event.text != Key.Space && event.text != Key.Return) { return reject; }
+        if (!event.repeat) {
+            let activate = root.enabled && root.has-focus && root.held == event.text && root.key == root.held-key;
+            root.held = "";
+            if (activate) { root.clicked(root.held-key); }
+        }
+        return accept;
+    }
+    min-width: 0px;
+    height: max(36px, label.preferred-height + 16px);
+    Rectangle {
+        border-width: root.has-focus ? 3px : 1px;
+        border-color: !root.has-focus ? Theme.control-line
+            : root.pressed ? Theme.selection-text : Theme.control-focus;
+        border-radius: 6px;
+        background: !root.enabled ? Theme.surface : root.pressed ? Theme.selection
+            : pointer.has-hover ? Theme.hover : Theme.raised;
+        label := Text {
+            width: parent.width - 18px;
+            color: !root.enabled ? Theme.disabled-text : root.pressed ? Theme.selection-text : Theme.control-text;
+            text: root.note == "" ? root.text : @tr("{}\n{}", root.text, root.note);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        property <string> pressed-key;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                self.pressed-key = root.key;
+            }
+        }
+        clicked => { if (root.enabled) { root.clicked(self.pressed-key); } }
+    }
+    in property <bool> preferred;
+    in property <length> viewport;
+    callback reveal(length, length);
+
+    horizontal-stretch: 1;
+    init => { if (self.enabled && self.preferred) { self.focus(); } }
+    changed enabled => {
+        if (!self.enabled) { root.held = ""; }
+        else if (self.preferred) { self.focus(); }
+    }
+    // Slint scrolls to the newly focused item. Applying the same move
+    // during that animation can push the row past the opposite edge.
+    // Only correct the position when the layout changes under focus.
+    changed viewport => { if (self.has-focus) { self.reveal(self.y, self.height); } }
+    changed y => { if (self.has-focus) { self.reveal(self.y, self.height); } }
+}
+
+
+export component SetupPanel inherits Rectangle {
+    in property <SetupView> setup;
+    callback action(SetupAction, int, SetupChoice, string);
+    private property <bool> busy: setup.status == SetupStatus.saving || setup.status == SetupStatus.choosing;
+    private property <string> import-hint: @tr("Choose a save, then the matching game. Selecting the game or ZIP entry creates a missing save immediately. Review any replacement first.");
+    private property <string> restore-hint: @tr("Choose a .raw from this profile’s .mpk.previous folder or a .mpk with complete.sha256. Review the original slot and both paths before restoring the whole card.");
+    private property <string> paused-hint: @tr("Start paused to copy saves before the game runs.");
+    private property <string> buffered-hint: @tr("For homebrew that needs consecutive EEPROM writes. Start paused and skip the programming delay for this session only.");
+    private property <bool> cards: setup.page == SetupPage.cards;
+    private property <bool> received: setup.receipt.status != CardStatus.idle;
+    private property <bool> overview: setup.page == SetupPage.overview;
+    private property <bool> defaults-unreadable: root.overview && !root.setup.game && !root.setup.readable;
+    private property <bool> memory: setup.page == SetupPage.memory;
+    private property <bool> connection: setup.page == SetupPage.connection;
+    private property <int> seat: root.setup.port;
+
+    pure function label(value: SetupChoice, card: int) -> string {
+        return value == SetupChoice.inherit ? @tr("Use profile")
+            : value == SetupChoice.auto ? @tr("Auto")
+            : value == SetupChoice.standard ? @tr("Standard (4 MB)")
+            : value == SetupChoice.expansion ? @tr("Expansion Pak (8 MB)")
+            : value == SetupChoice.connected ? @tr("Connected")
+            : value == SetupChoice.empty ? @tr("Empty")
+            : value == SetupChoice.no-pak ? @tr("No accessory")
+            : value == SetupChoice.controller ? @tr("Controller Pak")
+            : value == SetupChoice.rumble ? @tr("Rumble Pak")
+            : value == SetupChoice.game-card ? @tr("This game’s card")
+            : @tr("Card {}", card);
+    }
+
+    pure function automatic(pak: SetupChoice) -> string {
+        return @tr("Auto ({})", root.label(pak, 0));
+    }
+
+    pure function current(port: SetupPort) -> string {
+        let device = port.active-pak == SetupChoice.controller && port.active-card > 0
+            ? root.label(SetupChoice.numbered, port.active-card) : root.label(port.active-pak, 0);
+        return @tr("Active · {} · {}", root.label(port.active-mode, 0), device);
+    }
+
+    pure function feedback(status: SetupStatus) -> string {
+        return status == SetupStatus.saving ? @tr("Saving settings…")
+            : status == SetupStatus.changed && root.defaults-unreadable ? @tr("Changed for this window only.")
+            : status == SetupStatus.changed ? @tr("Changed for this window. Save as defaults to use these settings next time.")
+            : status == SetupStatus.saved-defaults ? @tr("Defaults saved. Window overrides still take priority.")
+            : (status == SetupStatus.saved-game || status == SetupStatus.overridden) && root.setup.conflict > 0
+                ? @tr("Saved. Card {} is assigned twice. Change a Pak before reopening.", root.setup.conflict)
+            : status == SetupStatus.saved-game ? @tr("Saved for the next launch of this game.")
+            : status == SetupStatus.overridden ? @tr("Saved. To use this choice, clear port overrides in Game setup on Home.")
+            : root.setup.uncertain ? @tr("Couldn’t save. Showing earlier settings. Check the profile folder and reopen the game.")
+            : status == SetupStatus.failed ? @tr("Couldn’t save. Check the profile folder. If another window changed the defaults, restart the player.")
+            : status == SetupStatus.unsynced ? @tr("Settings updated. Storage could not confirm the save. Check your settings next time.")
+            : status == SetupStatus.choosing ? @tr("Choose a file in the picker.")
+            : status == SetupStatus.picker-failed ? @tr("Couldn’t open the file chooser. Try again.")
+            : status == SetupStatus.unavailable ? @tr("That choice is no longer available.")
+            : status == SetupStatus.cleared ? @tr("Port overrides cleared. The game’s choices now take priority over the profile.")
+            : status == SetupStatus.reset ? @tr("Using the built-in setup for this window.")
+            : root.defaults-unreadable ? @tr("Check the profile folder. Changes apply only to this window.")
+            : root.setup.game ? @tr("Change connections and Paks for this game’s next launch. The current game stays as it is.")
+            : @tr("Home choices take priority in this window. Clear port overrides to use saved game and profile choices.");
+    }
+
+    pure function card-hint() -> string {
+        return root.received ? CardMessages.result(root.setup.receipt, root.setup.game)
+            : root.setup.status == SetupStatus.saving ? @tr("Saving cards…")
+            : root.setup.status != SetupStatus.ready ? root.feedback(root.setup.status)
+            : root.setup.blocked ? @tr("Resolve the save problem before creating a card.")
+            : root.setup.game ? @tr("Create a numbered card in an unused slot. This won’t change the active Paks.")
+            : @tr("Create or import into unused slots shared across games. Import a 32 KiB card, Mupen64Plus .mpk or RetroArch .srm.");
+    }
+
+    pure function hint() -> string {
+        return root.memory ? @tr("Auto uses 8 MB unless the game declares it does not use the Expansion Pak.")
+            : root.connection ? @tr("Auto uses the keyboard on port 1 and assigned gamepads. Connected keeps the controller present. Empty disconnects the controller and its Pak.")
+            : @tr("Auto uses a verified accessory for the game or leaves the slot empty. Controller Pak uses the matching numbered card. Empty ports use no Pak.");
+    }
+
+    function reveal(top: length, size: length) {
+        if (top + scroll.content-y < 0px) {
+            scroll.content-y = min(0px, 4px - top);
+        } else if (top + size + scroll.content-y > scroll.visible-height) {
+            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, scroll.visible-height - top - size - 4px));
+        }
+    }
+
+    private property <[SetupChoice]> options: root.memory
+        ? [SetupChoice.auto,SetupChoice.standard,SetupChoice.expansion]
+        : root.connection ? [SetupChoice.auto,SetupChoice.connected,SetupChoice.empty]
+        : [SetupChoice.auto,SetupChoice.no-pak,SetupChoice.controller,SetupChoice.rumble];
+
+    background: Theme.surface;
+    border-color: Theme.divider;
+    border-width: 1px;
+    border-radius: 12px;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Detail {
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: 700;
+            text: root.overview && root.setup.uncertain ? @tr("Earlier game settings")
+                : root.overview ? (root.setup.game ? @tr("Next launch of this game") : @tr("Game setup"))
+                : root.cards ? @tr("Controller Pak files")
+                : root.memory ? @tr("Console memory")
+                : root.connection ? @tr("Controller {} connection", root.seat + 1)
+                : @tr("Controller {} accessory", root.seat + 1);
+        }
+        message := Detail {
+            // A disabled Save button is beyond the last keyboard stop.
+            color: root.defaults-unreadable || (root.cards && root.setup.receipt.failed) ? Theme.error : Theme.secondary;
+            text: root.defaults-unreadable ? @tr("Couldn’t read the defaults. {}", root.feedback(root.setup.status))
+                : root.cards ? root.card-hint()
+                : root.overview ? root.feedback(root.setup.status) : root.hint();
+        }
+        scroll := ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            content-height: items.preferred-height;
+            items := VerticalLayout {
+                width: scroll.visible-width;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                padding-left: 4px;
+                padding-right: 12px;
+                spacing: 8px;
+                alignment: start;
+                if root.cards && !root.received : Setting {
+                    enabled: !root.busy && !root.setup.blocked;
+                    text: @tr("Create blank card");
+                    viewport: scroll.visible-height;
+                    accessible-description: root.setup.blocked ? message.text
+                        : @tr("Create a formatted card immediately in the first unused slot. Existing cards stay in place.");
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.create-card, 0, SetupChoice.auto, token); }
+                }
+                if root.cards && !root.setup.game && !root.received : Setting {
+                    enabled: !root.busy;
+                    text: @tr("Import cards…");
+                    note: @tr("Copying starts on selection and may use a different free slot. A set can fill several slots. To keep the original slot, choose Restore previous card…");
+                    preferred: root.setup.focus == SetupAction.import-cards;
+                    viewport: scroll.visible-height;
+                    accessible-description: self.note;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.import-cards, 0, SetupChoice.auto, token); }
+                }
+                if !root.overview && !root.cards && root.setup.game : Setting {
+                    enabled: !root.busy;
+                    text: @tr("Use profile");
+                    viewport: scroll.visible-height;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.choose, root.seat, SetupChoice.inherit, token); }
+                }
+                for value in root.overview || root.cards ? [] : root.options : Setting {
+                    enabled: !root.busy;
+                    text: value == SetupChoice.auto && root.setup.game && !root.connection
+                        ? root.automatic(root.setup.ports[root.seat].automatic) : root.label(value, 0);
+                    viewport: scroll.visible-height;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.choose, root.seat, value, token); }
+                }
+
+                if root.overview && root.setup.game : Detail {
+                    text: @tr("Active memory · {}", root.label(root.setup.expanded ? SetupChoice.expansion : SetupChoice.standard, 0));
+                    color: Theme.text;
+                }
+                if root.overview && root.setup.game : Detail {
+                    private property <string> kind: root.setup.storage == Storage.eeprom ? @tr("EEPROM")
+                        : root.setup.storage == Storage.sram ? @tr("SRAM") : @tr("FlashRAM");
+                    text: root.setup.storage == Storage.unknown ? @tr("No cartridge save identified.")
+                        : root.setup.hint ? @tr("Cartridge save · {} · {} bytes · Header hint", self.kind, root.setup.bytes)
+                        : @tr("Cartridge save · {} · {} bytes · Homebrew", self.kind, root.setup.bytes);
+                }
+                if root.overview && root.setup.missing > 0 : Detail {
+                    text: @tr("Saving needs a usable Controller Pak on controller {}. Check the connection and card before playing.", root.setup.missing);
+                    color: Theme.error;
+                }
+                if root.overview && root.setup.memory-conflict : Detail {
+                    text: @tr("This game requires the Expansion Pak. End the game, choose Auto in Game setup and reopen it.");
+                    color: Theme.error;
+                }
+                if root.overview && !root.setup.available : Detail {
+                    text: @tr("Couldn’t read the settings for this game. Check the profile folder before editing.");
+                    color: Theme.error;
+                }
+                if root.overview && root.setup.conflict > 0 : Detail {
+                    text: @tr("Card {} is set for controllers {} and {}. Change one Pak before reopening.", root.setup.conflict, root.setup.first, root.setup.second);
+                    color: Theme.error;
+                }
+                if root.overview && !root.setup.game : Setting {
+                    enabled: !root.busy;
+                    text: @tr("Console memory · {}", root.label(root.setup.memory, 0));
+                    preferred: root.setup.focus == SetupAction.memory;
+                    viewport: scroll.visible-height;
+                    accessible-description: message.text;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.memory, 0, SetupChoice.auto, token); }
+                }
+                for index in root.overview ? 4 : 0 : group := VerticalLayout {
+                    private property <SetupPort> seat: root.setup.ports[index];
+                    spacing: 6px;
+                    if root.setup.game : Detail {
+                        text: @tr("Controller {} · {}", index + 1, root.current(group.seat));
+                        color: Theme.text;
+                    }
+                    Setting {
+                        text: root.setup.available ? @tr("Controller {} · {}", index + 1, root.label(group.seat.mode, 0))
+                            : @tr("Controller {} · Unavailable", index + 1);
+                        enabled: !root.busy && root.setup.available;
+                        preferred: root.setup.focus == SetupAction.connection && root.seat == index;
+                        viewport: scroll.visible-height;
+                        accessible-description: message.text;
+                        reveal(top, size) => { root.reveal(group.y + top, size); }
+                        key: root.setup.key;
+                        clicked(token) => { root.action(SetupAction.connection, index, SetupChoice.auto, token); }
+                    }
+                    Setting {
+                        text: root.setup.available
+                            ? @tr("Pak {} · {}", index + 1, root.setup.game && group.seat.pak == SetupChoice.auto
+                                ? root.automatic(group.seat.automatic) : root.label(group.seat.pak, group.seat.number))
+                            : @tr("Pak {} · Unavailable", index + 1);
+                        enabled: !root.busy && root.setup.available && (root.setup.game || group.seat.mode != SetupChoice.empty);
+                        preferred: root.setup.focus == SetupAction.accessory && root.seat == index;
+                        viewport: scroll.visible-height;
+                        accessible-description: message.text;
+                        reveal(top, size) => { root.reveal(group.y + top, size); }
+                        key: root.setup.key;
+                        clicked(token) => { root.action(SetupAction.accessory, index, SetupChoice.auto, token); }
+                    }
+                    if root.setup.game && root.setup.available && !root.setup.uncertain : Detail {
+                        text: @tr("Next launch · {} · {}", root.label(group.seat.next-mode, 0),
+                            root.label(group.seat.next-pak, group.seat.next-card));
+                    }
+                    if group.seat.override-mode || group.seat.override-pak : Detail {
+                        text: group.seat.override-mode && group.seat.override-pak ? @tr("Window overrides the connection and Pak.")
+                            : group.seat.override-mode ? @tr("Window overrides the connection.") : @tr("Window overrides the Pak.");
+                    }
+                }
+
+                if root.overview && !root.setup.game : VerticalLayout {
+                    spacing: 6px;
+                    disconnect := Detail {
+                        text: @tr("Pause only during solo play if the gamepad on port 1 disconnects.");
+                    }
+                    Setting {
+                        enabled: !root.busy;
+                        text: root.setup.pause-on-disconnect ? @tr("Pause on disconnect · On") : @tr("Pause on disconnect · Off");
+                        viewport: scroll.visible-height;
+                        accessible-description: @tr("{} {}", disconnect.text, message.text);
+                        reveal(top, size) => { root.reveal(parent.y + top, size); }
+                        key: root.setup.key;
+                        clicked(token) => { root.action(SetupAction.pause, 0, SetupChoice.auto, token); }
+                    }
+                }
+                if root.overview && !root.setup.game : Setting {
+                    enabled: !root.busy;
+                    text: @tr("Use built-in setup");
+                    viewport: scroll.visible-height;
+                    accessible-description: message.text;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.defaults, 0, SetupChoice.auto, token); }
+                }
+                if root.overview && !root.setup.game : Setting {
+                    enabled: !root.busy;
+                    text: @tr("Clear port overrides");
+                    viewport: scroll.visible-height;
+                    accessible-description: message.text;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.clear, 0, SetupChoice.auto, token); }
+                }
+                if root.overview && !root.setup.game : Setting {
+                    text: @tr("Save as defaults");
+                    preferred: root.setup.focus == SetupAction.save;
+                    viewport: scroll.visible-height;
+                    enabled: !root.busy && root.setup.readable;
+                    accessible-description: message.text;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.save, 0, SetupChoice.auto, token); }
+                }
+                if root.overview : Setting {
+                    enabled: !root.busy;
+                    text: @tr("Controller Pak files…");
+                    preferred: root.setup.focus == SetupAction.cards;
+                    viewport: scroll.visible-height;
+                    accessible-description: root.setup.game ? @tr("Create a blank card.") : @tr("Create or import Controller Paks.");
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.cards, 0, SetupChoice.auto, token); }
+                }
+                if root.overview && !root.setup.game : Setting {
+                    text: @tr("Import cartridge save…");
+                    preferred: root.setup.focus == SetupAction.import-save;
+                    viewport: scroll.visible-height;
+                    enabled: !root.busy;
+                    note: root.import-hint;
+                    accessible-description: root.import-hint;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.import-save, 0, SetupChoice.auto, token); }
+                }
+                if root.overview && !root.setup.game : Setting {
+                    text: @tr("Restore previous card…");
+                    preferred: root.setup.focus == SetupAction.restore-card;
+                    viewport: scroll.visible-height;
+                    enabled: !root.busy;
+                    note: root.restore-hint;
+                    accessible-description: root.restore-hint;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.restore-card, 0, SetupChoice.auto, token); }
+                }
+                if root.overview && !root.setup.game : Detail {
+                    text: root.paused-hint;
+                }
+                if root.overview && !root.setup.game : Setting {
+                    text: @tr("Open paused…");
+                    preferred: root.setup.focus == SetupAction.open-paused;
+                    viewport: scroll.visible-height;
+                    enabled: !root.busy;
+                    accessible-description: root.paused-hint;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.open-paused, 0, SetupChoice.auto, token); }
+                }
+                if root.overview && !root.setup.game : Detail {
+                    text: root.buffered-hint;
+                }
+                if root.overview && !root.setup.game : Setting {
+                    text: @tr("Open buffered…");
+                    preferred: root.setup.focus == SetupAction.open-buffered;
+                    viewport: scroll.visible-height;
+                    enabled: !root.busy;
+                    accessible-description: root.buffered-hint;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.open-buffered, 0, SetupChoice.auto, token); }
+                }
+            }
+        }
+        bottom := Setting {
+            enabled: !root.busy;
+            text: root.overview ? @tr("Done") : @tr("Back");
+            accessible-description: message.text;
+            preferred: root.setup.focus == SetupAction.back;
+            key: root.setup.key;
+            clicked(token) => { root.action(SetupAction.back, 0, SetupChoice.auto, token); }
+        }
+    }
+    changed received => {
+        // A fast installation may skip the disabled state entirely.
+        if (root.received && root.cards) { bottom.focus(); }
+    }
+    changed overview => {
+        if (root.setup.page != SetupPage.closed && !root.overview) {
+            scroll.content-y = 0px;
+            bottom.focus();
+        }
+    }
+}

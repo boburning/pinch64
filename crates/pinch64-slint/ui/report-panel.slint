@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Button } from "button.slint";
+import { TextEdit } from "std-widgets.slint";
+import { ControlSurface, Theme } from "theme.slint";
+
+export enum ReportStep {
+    closed, preparing, preview, choosing, no-selection, writing, saved, needs-json, exists, write-error, no-dialog, failed
+}
+export enum ReportAction { show, back, save }
+export struct ReportView {
+    step: ReportStep,
+    content: string,
+    return-focus: bool,
+}
+
+export component ReportPanel inherits Rectangle {
+    in property <ReportView> report;
+    in property <bool> modal;
+    callback request(ReportAction, string);
+    private property <bool> working: root.report.step == ReportStep.preparing
+        || root.report.step == ReportStep.writing;
+    private property <bool> failed: root.report.step == ReportStep.failed
+        || root.report.step == ReportStep.exists || root.report.step == ReportStep.needs-json
+        || root.report.step == ReportStep.write-error || root.report.step == ReportStep.no-dialog;
+
+    background: Theme.surface;
+    border-color: Theme.divider;
+    border-radius: 12px;
+    border-width: 1px;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Text {
+            text: @tr("Diagnostics report");
+            wrap: word-wrap;
+            font-weight: 700;
+            font-size: 22px;
+            color: Theme.text;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        Text {
+            text: @tr("This report omits game names, file paths and save data. Review it before sharing.");
+            wrap: word-wrap;
+            color: Theme.secondary;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        ControlSurface {
+            focused: preview.has-focus;
+            preview := TextEdit {
+                text: root.report.content;
+                enabled: !root.modal && !root.working && root.report.content != "";
+                read-only: true;
+                wrap: word-wrap;
+                accessible-label: @tr("Report contents");
+            }
+        }
+        if root.report.step != ReportStep.preview && root.report.step != ReportStep.choosing : Text {
+            color: root.failed ? Theme.error : Theme.text;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+            text: root.report.step == ReportStep.preparing ? @tr("Preparing report…")
+                : root.report.step == ReportStep.no-selection ? @tr("No destination selected. Nothing was saved this time.")
+                : root.report.step == ReportStep.writing ? @tr("Saving report…")
+                : root.report.step == ReportStep.saved ? @tr("Report saved.")
+                : root.report.step == ReportStep.needs-json ? @tr("Use a file name ending in .json.")
+                : root.report.step == ReportStep.exists ? @tr("That file already exists. Choose a new name.")
+                : root.report.step == ReportStep.no-dialog ? @tr("Couldn’t open the file chooser.")
+                : root.report.step == ReportStep.write-error ? @tr("Couldn’t save the report. Choose a writable folder and try again.")
+                : @tr("Couldn’t prepare the report.");
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Button {
+                text: @tr("Close report");
+                enabled: !root.modal && !root.working;
+                private property <bool> preferred: self.enabled && (root.report.step == ReportStep.preview || root.report.step == ReportStep.failed);
+                init => { if (self.preferred) { self.focus(); } }
+                changed preferred => { if (self.preferred) { self.focus(); } }
+                clicked => { root.request(ReportAction.back, ""); }
+            }
+            Button {
+                text: @tr("Save report…");
+                primary: true;
+                enabled: preview.enabled && root.report.content == preview.text;
+                private property <bool> preferred: self.enabled && root.report.step != ReportStep.preview && root.report.step != ReportStep.choosing;
+                init => { if (self.preferred) { self.focus(); } }
+                changed preferred => { if (self.preferred) { self.focus(); } }
+                clicked => { root.request(ReportAction.save, preview.text); }
+            }
+        }
+    }
+}

@@ -1,0 +1,653 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::time::{Duration, Instant};
+
+use pinch64_player::{
+    Action, CardRisk, Observation, PORTS, PakChoice, Pending, Phase, Revision, StateResult,
+};
+
+use super::copies;
+use crate::{CardWarning, Intent, PointStatus, ProgressView, Question};
+
+/// Local navigation never owns the guest, its temporary state or the outcome
+/// of an operation. A confirmation applies only to the observed paused point.
+pub(super) struct Progress {
+    pub open: bool,
+    pub focus: Intent,
+    pub receipt: copies::Receipt,
+    serial: u64,
+    review: Option<Review>,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            open: false,
+            focus: Intent::Resume,
+            receipt: copies::Receipt::Hidden,
+            serial: 0,
+            review: None,
+        }
+    }
+}
+
+// A live swap can change the warning on a paused timeline. Bind consent
+// to the exact port, card and kind of loss, as well as the session revision.
+pub(super) fn card_warning(view: &Observation) -> Option<CardWarning> {
+    let (port, note) = match view.card_risk {
+        CardRisk::None => return None,
+        CardRisk::Format(port) => (port, false),
+        CardRisk::Note(port) => (port, true),
+    };
+    let index = port.checked_sub(1)? as usize;
+    let card = usize::from(*view.cards.get(index)?);
+    let game_card = card == PORTS + 1;
+    if view.phase != Phase::Paused
+        || view.installed_paks[index] != PakChoice::Controller
+        || !((1..=PORTS).contains(&card) || game_card && !note)
+    {
+        return None;
+    }
+    Some(CardWarning {
+        port: port as i32,
+        card: card as i32,
+        game_card,
+        note,
+    })
+}
+
+struct Review {
+    warning: Option<CardWarning>,
+    question: Question,
+    revision: Revision,
+    issued: Instant,
+    delay: Duration,
+    destination: Option<std::path::PathBuf>,
+}
+
+impl Review {
+    fn applies(&self, view: &Observation) -> bool {
+        self.revision == view.revision
+            && available(self.question, view)
+            && self.warning == card_warning(view)
+    }
+
+    fn ready(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.issued) >= self.delay
+    }
+}
+
+fn available(question: Question, view: &Observation) -> bool {
+    view.pending == Pending::None
+        && match question {
+            Question::None => false,
+            Question::Card => card_warning(view).is_some(),
+            Question::CopyEnd => copies::can_end(view) && view.save_programming,
+            Question::Replace => view.phase == Phase::Paused && view.has_state,
+            Question::Restart => view.phase == Phase::Paused && !view.save_blocked,
+            Question::End => {
+                matches!(view.phase, Phase::Paused | Phase::Interrupted) && view.save_programming
+            }
+        }
+}
+
+impl Progress {
+    pub fn confirming(&self) -> bool {
+        self.review.is_some()
+    }
+
+    pub fn allow_close(&mut self, previous: Pending, current: Pending) -> bool {
+        // A folder has already been chosen. Treat Close as Cancel until
+        // the user approves the copy, never as permission to retry a save.
+        if self
+            .review
+            .as_ref()
+            .is_some_and(|r| r.question == Question::CopyEnd)
+        {
+            self.back();
+            return false;
+        }
+        previous != Pending::CopyingSaves && current != Pending::CopyingSaves
+    }
+
+    pub fn select(&mut self, intent: Intent) {
+        self.serial += 1;
+        self.focus = intent;
+        self.receipt = copies::Receipt::Hidden;
+    }
+
+    pub fn copy_key(&self, view: &Observation) -> slint::SharedString {
+        if self.open && !self.confirming() && copies::available(view) {
+            format!("{}-{}", self.serial, view.revision.request).into()
+        } else {
+            slint::SharedString::default()
+        }
+    }
+
+    pub fn ask(&mut self, question: Question, view: &Observation) -> bool {
+        self.review(question, view, None)
+    }
+
+    pub fn ask_copy_end(&mut self, folder: std::path::PathBuf, view: &Observation) -> bool {
+        folder.is_absolute() && self.open && self.review(Question::CopyEnd, view, Some(folder))
+    }
+
+    fn review(
+        &mut self,
+        question: Question,
+        view: &Observation,
+        destination: Option<std::path::PathBuf>,
+    ) -> bool {
+        if self.confirming()
+            || !available(question, view)
+            || (question == Question::CopyEnd) != destination.is_some()
+        {
+            return false;
+        }
+        let Some(delay) = super::confirmation_delay() else {
+            return false;
+        };
+        self.serial += 1;
+        self.review = Some(Review {
+            question,
+            warning: card_warning(view),
+            revision: view.revision,
+            issued: Instant::now(),
+            delay,
+            destination,
+        });
+        true
+    }
+
+    pub fn back(&mut self) -> bool {
+        if let Some(review) = self.review.take() {
+            self.focus = match review.question {
+                Question::Card => Intent::Resume,
+                Question::End => Intent::EndGame,
+                Question::CopyEnd => Intent::CopyEnd,
+                Question::Replace => Intent::Capture,
+                Question::Restart => Intent::Restart,
+                Question::None => unreachable!(),
+            };
+        } else if self.open {
+            self.open = false;
+            self.focus = Intent::Progress;
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub fn review_action(&mut self, view: &Observation, key: u64, now: Instant) -> Option<Action> {
+        let review = self.review.as_mut()?;
+        if key != self.serial || !review.applies(view) || !review.ready(now) {
+            return None;
+        }
+        let action = match review.question {
+            Question::End => Action::Return {
+                discard_programming: true,
+            },
+            Question::CopyEnd => Action::CopySaves {
+                parent: review.destination.take()?,
+                end_after_copy: true,
+                export: None,
+            },
+            Question::Replace => Action::CaptureState,
+            Question::Restart => Action::Restart,
+            Question::Card => Action::Resume,
+            Question::None => return None,
+        };
+        self.back();
+        Some(action)
+    }
+
+    pub fn reconcile(&mut self, view: &Observation, closing: bool) {
+        self.receipt.observe(view);
+        if closing || !matches!(view.phase, Phase::Paused | Phase::Interrupted) {
+            // Retain the serial across cancellation, End and a new game.
+            self.open = false;
+            self.focus = Intent::Resume;
+            self.review = None;
+        } else if self.review.as_ref().is_some_and(|r| !r.applies(view)) {
+            self.back();
+        }
+    }
+
+    pub fn project(&self, view: &Observation) -> ProgressView {
+        let review = self.review.as_ref();
+        let focus = match self.focus {
+            Intent::Resume
+                if view.phase == Phase::Interrupted
+                    || view.card_risk != CardRisk::None && card_warning(view).is_none() =>
+            {
+                Intent::Progress
+            }
+            Intent::Restart if view.phase != Phase::Paused || view.save_blocked => Intent::Back,
+            Intent::Capture if view.phase != Phase::Paused => Intent::Back,
+            Intent::Load
+                if (view.phase != Phase::Paused || !view.has_state)
+                    && view.state_result != StateResult::RecoverRenderer =>
+            {
+                Intent::Back
+            }
+            other => other,
+        };
+        ProgressView {
+            showing: self.open,
+            warning: card_warning(view).unwrap_or_default(),
+            focus,
+            has_state: view.has_state,
+            programming: view.save_programming,
+            copies: self.open && (copies::available(view) || view.pending == Pending::CopyingSaves),
+            copy_end: copies::can_end(view),
+            copy_key: self.copy_key(view),
+            copy_result: self.receipt.result(view),
+            question: review.map_or(Question::None, |r| r.question),
+            key: review
+                .map(|_| self.serial.to_string().into())
+                .unwrap_or_default(),
+            ready: review.is_some_and(|r| r.ready(Instant::now())),
+            status: match view.pending {
+                Pending::Restarting => PointStatus::Restarting,
+                Pending::CapturingState => PointStatus::Capturing,
+                Pending::LoadingState => PointStatus::Loading,
+                Pending::None => match view.state_result {
+                    StateResult::Idle => PointStatus::Idle,
+                    StateResult::Captured => PointStatus::Captured,
+                    StateResult::Loaded => PointStatus::Loaded,
+                    StateResult::CaptureUnavailable => PointStatus::Unavailable,
+                    StateResult::SavePending => PointStatus::SavePending,
+                    StateResult::ProtectProgress => PointStatus::ProtectProgress,
+                    StateResult::LoadFailed => PointStatus::Failed,
+                    StateResult::RecoverRenderer => PointStatus::Recover,
+                    StateResult::Recovered => PointStatus::Recovered,
+                    StateResult::ProtectControllerPak => PointStatus::ProtectPak,
+                    StateResult::DifferentPaks => PointStatus::DifferentPaks,
+                    StateResult::Restarted => PointStatus::Restarted,
+                    StateResult::RestartFailed if view.phase == Phase::Interrupted => {
+                        PointStatus::RestartStopped
+                    }
+                    StateResult::RestartFailed => PointStatus::RestartFailed,
+                },
+                _ => PointStatus::Idle,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pinch64_player::Player;
+
+    // Use a real blank observation for the unrelated fields. Only the
+    // confirmation policy is under test here, not the live worker.
+    fn paused() -> Observation {
+        let dir = std::env::temp_dir().join(format!("pinch64-policy-{}", std::process::id()));
+        assert!(!dir.exists());
+        let (mut player, _) = Player::connect(&dir, || {}).unwrap();
+        let mut view = player.observe(false);
+        player.finish().unwrap();
+        view.phase = Phase::Paused;
+        view.revision.request = 1 << 48;
+        view.has_state = true;
+        view.save_programming = true;
+        view
+    }
+
+    #[test]
+    fn restart_refusal_and_interruption_leave_distinct_actions() {
+        let mut view = paused();
+        let progress = Progress {
+            open: true,
+            focus: Intent::Restart,
+            ..Progress::default()
+        };
+        view.state_result = StateResult::RestartFailed;
+        view.problem = pinch64_player::Problem::GameCardUnavailable;
+        let card = progress.project(&view);
+        assert_eq!(
+            (card.status, card.focus),
+            (PointStatus::RestartFailed, Intent::Restart)
+        );
+        view.phase = Phase::Interrupted;
+        view.problem = pinch64_player::Problem::Renderer;
+        let stopped = progress.project(&view);
+        assert_eq!(
+            (stopped.status, stopped.focus),
+            (PointStatus::RestartStopped, Intent::Back)
+        );
+    }
+
+    fn reviewing(view: &Observation, question: Question, at: Instant) -> Progress {
+        Progress {
+            open: !matches!(question, Question::End | Question::Card),
+            serial: (1 << 53) + 7,
+            review: Some(Review {
+                question,
+                warning: card_warning(view),
+                revision: view.revision,
+                issued: at,
+                delay: Duration::from_millis(760),
+                destination: None,
+            }),
+            ..Progress::default()
+        }
+    }
+
+    #[test]
+    fn consent_is_for_this_card_and_warning_only() {
+        let mut view = paused();
+        let now = Instant::now();
+        let ready = now + Duration::from_millis(760);
+        assert!(!available(Question::Card, &view));
+        view.card_risk = CardRisk::Format(2);
+        assert!(!available(Question::Card, &view));
+        view.installed_paks[1] = PakChoice::Controller;
+        view.cards[1] = 3;
+        let mut progress = reviewing(&view, Question::Card, now);
+        let key = progress.serial;
+        assert_eq!(
+            progress.project(&view).warning,
+            CardWarning {
+                port: 2,
+                card: 3,
+                game_card: false,
+                note: false
+            }
+        );
+        assert!(progress.review_action(&view, key, now).is_none());
+        assert!(progress.review_action(&view, key - 1, ready).is_none());
+        view.cards[1] = 1;
+        assert!(progress.review_action(&view, key, ready).is_none());
+        view.cards[1] = 3;
+        view.card_risk = CardRisk::Note(2);
+        assert!(progress.review_action(&view, key, ready).is_none());
+        progress.reconcile(&view, false);
+        assert!(!progress.confirming());
+        assert!(progress.project(&view).warning.note);
+        assert_eq!(progress.project(&view).focus, Intent::Resume);
+
+        let mut consent = reviewing(&view, Question::Card, now);
+        assert!(matches!(
+            consent.review_action(&view, key, ready),
+            Some(Action::Resume)
+        ));
+        assert!(consent.review_action(&view, key, ready).is_none());
+        view.cards[1] = 5;
+        assert!(!available(Question::Card, &view));
+        view.card_risk = CardRisk::Format(2);
+        assert!(progress.project(&view).warning.game_card);
+        view.pending = Pending::ChangingPak;
+        assert!(!available(Question::Card, &view));
+        view.pending = Pending::None;
+        view.phase = Phase::Interrupted;
+        assert!(!available(Question::Card, &view));
+    }
+
+    #[test]
+    fn copies_belong_to_a_stopped_session_with_media() {
+        use copies::Selection;
+        use pinch64_player::{Export, PakChoice, Problem};
+
+        let mut view = paused();
+        let mut progress = Progress {
+            open: true,
+            ..Progress::default()
+        };
+        let folder = std::env::temp_dir();
+        assert!(Selection::new(Intent::Copy, &view).is_none());
+        assert!(progress.copy_key(&view).is_empty());
+        view.installed_paks[3] = PakChoice::Controller;
+        let old_key = progress.copy_key(&view);
+        assert!(!old_key.is_empty());
+        progress.select(Intent::Copy);
+        assert_ne!(old_key, progress.copy_key(&view));
+        assert!(Selection::new(Intent::CopyEnd, &view).is_none());
+        for (intent, target) in [
+            (Intent::Copy, None),
+            (Intent::Mupen, Some(Export::Mupen64Plus)),
+            (Intent::Project, Some(Export::Project64)),
+            (Intent::Retroarch, Some(Export::Combined)),
+        ] {
+            let pick = Selection::new(intent, &view).unwrap();
+            assert!(pick.action(&view, "relative".into()).is_none());
+            assert!(matches!(
+                pick.action(&view, folder.clone()),
+                Some(Action::CopySaves { parent, export, end_after_copy: false })
+                    if parent == folder && export == target
+            ));
+            view.revision.field += 1;
+            assert!(pick.action(&view, folder.clone()).is_none());
+        }
+        let pick = Selection::new(Intent::Copy, &view).unwrap();
+        view.pending = Pending::CopyingSaves;
+        assert!(pick.action(&view, folder.clone()).is_none());
+        assert!(progress.copy_key(&view).is_empty());
+        view.pending = Pending::None;
+        view.phase = Phase::Playing;
+        assert!(pick.action(&view, folder.clone()).is_none());
+        view.phase = Phase::Interrupted;
+        view.save_blocked = true;
+        assert!(Selection::new(Intent::CopyEnd, &view).is_none());
+        view.problem = Problem::WriteSave;
+        let pick = Selection::new(Intent::CopyEnd, &view).unwrap();
+        view.save_blocked = false;
+        assert!(pick.action(&view, folder).is_none());
+        assert!(Selection::new(Intent::EndGame, &view).is_none());
+    }
+
+    #[test]
+    fn close_cancels_the_chosen_destination_without_retrying_profile_writes() {
+        let mut view = paused();
+        view.problem = pinch64_player::Problem::WriteSave;
+        view.save_blocked = true;
+        view.installed_paks[0] = pinch64_player::PakChoice::Controller;
+        let now = Instant::now();
+        let mut progress = reviewing(&view, Question::CopyEnd, now);
+        let key = progress.serial;
+        progress.review.as_mut().unwrap().destination = Some(std::env::temp_dir());
+        // Desktop only calls close (which issues an ordinary Return)
+        // when this guard permits it. An ordinary Return can flush saves.
+        let close = progress.allow_close(Pending::None, Pending::None);
+        assert!(!close);
+        progress.reconcile(&view, close);
+        assert!(progress.open && !progress.confirming());
+        assert_eq!(progress.focus, Intent::CopyEnd);
+        assert!(
+            progress
+                .review_action(&view, key, now + Duration::from_secs(2))
+                .is_none()
+        );
+        assert!(progress.allow_close(Pending::None, Pending::None));
+        for (before, after) in [
+            (Pending::CopyingSaves, Pending::None),
+            (Pending::CopyingSaves, Pending::CopyingSaves),
+            (Pending::None, Pending::CopyingSaves),
+        ] {
+            assert!(!progress.allow_close(before, after));
+        }
+    }
+
+    #[test]
+    fn copy_end_approval_and_feedback_cannot_reuse_an_earlier_success() {
+        use pinch64_player::{Export, PakChoice, Problem};
+        let mut view = paused();
+        view.problem = Problem::WriteSave;
+        view.save_blocked = true;
+        view.installed_paks[0] = PakChoice::Controller;
+        view.save_copy = Some(Ok(7));
+        let mut receipt = copies::Receipt::Submitted;
+        receipt.observe(&view);
+        assert_eq!(receipt.result(&view).folder.as_str(), "Pinch64-copy-7");
+        let now = Instant::now();
+        let later = now + Duration::from_millis(760);
+        let mut progress = reviewing(&view, Question::CopyEnd, now);
+        let folder = std::env::temp_dir();
+        progress.review.as_mut().unwrap().destination = Some(folder.clone());
+        let key = progress.serial;
+        assert!(progress.review_action(&view, key, now).is_none());
+        assert!(progress.review_action(&view, key - 1, later).is_none());
+        assert!(matches!(
+            progress.review_action(&view, key, later),
+            Some(Action::CopySaves { parent, export: None, end_after_copy: true })
+                if parent == folder
+        ));
+        assert!(progress.review_action(&view, key, later).is_none());
+        let mut canceled = reviewing(&view, Question::CopyEnd, now);
+        canceled.review.as_mut().unwrap().destination = Some(folder);
+        view.save_programming = false;
+        canceled.reconcile(&view, false);
+        assert!(!canceled.confirming());
+        assert!(canceled.review_action(&view, key, later).is_none());
+        view.pending = Pending::CopyingSaves;
+        let mut receipt = copies::Receipt::Submitted;
+        receipt.observe(&view);
+        assert!(receipt.result(&view).folder.is_empty());
+        assert_eq!(receipt.result(&view).status, crate::CopyStatus::Copying);
+        view.pending = Pending::None;
+        view.save_copy = Some(Err(()));
+        assert_eq!(receipt.result(&view).status, crate::CopyStatus::CopyFailed);
+        view.copy_target = Some(Export::Combined);
+        assert_eq!(
+            receipt.result(&view).status,
+            crate::CopyStatus::ExportFailed
+        );
+        assert_eq!(receipt.result(&view).emulator.as_str(), "RetroArch");
+        view.save_copy = Some(Ok(19));
+        assert_eq!(
+            receipt.result(&view).folder.as_str(),
+            "Pinch64-for-RetroArch-19"
+        );
+        // A stale service result on the next request cannot be reused.
+        view.revision.request += 1;
+        receipt.observe(&view);
+        assert_eq!(receipt.result(&view), crate::CopyResult::default());
+        // A copy and end can finish before the first observation.
+        view.copy_target = None;
+        view.phase = Phase::Home;
+        let mut fast = copies::Receipt::Submitted;
+        fast.observe(&view);
+        assert_eq!(fast.result(&view).folder.as_str(), "Pinch64-copy-19");
+    }
+
+    #[test]
+    fn choosing_again_and_canceling_cannot_claim_an_old_copy() {
+        let mut view = paused();
+        view.installed_paks[0] = pinch64_player::PakChoice::Controller;
+        view.save_copy = Some(Ok(7));
+        let mut progress = Progress {
+            open: true,
+            ..Progress::default()
+        };
+        progress.receipt = copies::Receipt::Submitted;
+        progress.reconcile(&view, false);
+        assert_eq!(
+            progress.project(&view).copy_result.folder.as_str(),
+            "Pinch64-copy-7"
+        );
+        progress.select(Intent::Retroarch);
+        progress.receipt =
+            copies::Receipt::Rejected(view.revision.request, crate::CopyStatus::NoPicker);
+        progress.reconcile(&view, false);
+        assert_eq!(
+            progress.project(&view).copy_result.status,
+            crate::CopyStatus::NoPicker
+        );
+        assert!(progress.project(&view).copy_result.folder.is_empty());
+        // The previous result is still in the service. This new chooser
+        // returned no folder, so there is no new worker result.
+        progress.select(Intent::Copy);
+        progress.reconcile(&view, false);
+        assert_eq!(
+            progress.project(&view).copy_result,
+            crate::CopyResult::default()
+        );
+    }
+
+    #[test]
+    fn approval_is_delayed_scoped_and_single_use() {
+        let mut view = paused();
+        let now = Instant::now();
+        let after = now + Duration::from_millis(760);
+        let mut progress = reviewing(&view, Question::End, now);
+        let key = progress.serial;
+        assert_eq!(progress.project(&view).key.as_str(), "9007199254740999");
+        assert!(
+            progress
+                .review_action(&view, key, after - Duration::from_nanos(1))
+                .is_none()
+        );
+        assert!(progress.review_action(&view, key - 1, after).is_none());
+        for stale in ["request", "session", "timeline", "field"] {
+            let mut changed = view.revision;
+            match stale {
+                "request" => changed.request += 1,
+                "session" => changed.session += 1,
+                "timeline" => changed.timeline += 1,
+                _ => changed.field += 1,
+            }
+            std::mem::swap(&mut changed, &mut view.revision);
+            assert!(
+                progress.review_action(&view, key, after).is_none(),
+                "{stale}"
+            );
+            view.revision = changed;
+        }
+        view.pending = Pending::Returning;
+        assert!(progress.review_action(&view, key, after).is_none());
+        view.pending = Pending::None;
+        assert!(matches!(
+            progress.review_action(&view, key, after),
+            Some(Action::Return {
+                discard_programming: true
+            })
+        ));
+        assert!(progress.review_action(&view, key, after).is_none());
+        assert_eq!(progress.focus, Intent::EndGame);
+    }
+
+    #[test]
+    fn back_and_lost_preconditions_cannot_confirm() {
+        let mut view = paused();
+        let now = Instant::now();
+        let after = now + Duration::from_secs(1);
+        let mut progress = reviewing(&view, Question::Replace, now);
+        let key = progress.serial;
+        assert!(progress.back());
+        assert!(progress.open);
+        assert_eq!(progress.focus, Intent::Capture);
+        assert!(progress.review_action(&view, key, after).is_none());
+        assert!(progress.back());
+        assert!(!progress.open);
+        assert_eq!(progress.focus, Intent::Progress);
+
+        for question in [Question::Restart, Question::Replace, Question::End] {
+            let mut review = reviewing(&view, question, now);
+            review.reconcile(&view, true);
+            assert!(review.review_action(&view, key, after).is_none());
+            assert!(!review.open);
+        }
+        view.save_blocked = true;
+        assert!(!available(Question::Restart, &view));
+        assert!(available(Question::Replace, &view));
+        let mut review = reviewing(&view, Question::Replace, now);
+        assert!(matches!(
+            review.review_action(&view, key, after),
+            Some(Action::CaptureState)
+        ));
+        view.has_state = false;
+        assert!(!available(Question::Replace, &view));
+        view.save_blocked = false;
+        let mut review = reviewing(&view, Question::Restart, now);
+        assert!(matches!(
+            review.review_action(&view, key, after),
+            Some(Action::Restart)
+        ));
+        view.phase = Phase::Interrupted;
+        assert!(!available(Question::Restart, &view));
+        assert!(available(Question::End, &view));
+        view.save_programming = false;
+        assert!(!available(Question::End, &view));
+    }
+}

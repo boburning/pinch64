@@ -1,0 +1,697 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::guest;
+
+use super::*;
+
+const FLASH_BYTES: usize = 128 * 1024;
+const SECTOR_BYTES: usize = 16 * 1024;
+const ERASE_BUSY: u64 = 0x0002_0002;
+const ERASE_READY: u64 = 0x0088_0088;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(label: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("pinch64-player-{label}-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn flash_guest(profile: &Path, fill: u8) -> Active {
+    let mut code = guest::vi_ntsc(0x2000);
+    code.push(0x3c08_a801); // lui t0, FlashRAM command register
+    code.extend(guest::store(0, 0x4b00_0000)); // select sector 0
+    code.extend(guest::store(0, 0x7800_0000)); // start erase
+    code.extend([
+        0x3c08_a800, // lui t0, FlashRAM status
+        0x8d0a_0000, // lw t2, 0(t0)
+        0x1000_fffe, // branch back to the status read
+        0,
+    ]);
+    let mut bytes = guest::rom(code);
+    bytes[0x3f] = 0x50; // libdragon's header for Matsushita FlashRAM
+    let game = profile.join("erase.z64");
+    fs::write(&game, &bytes).unwrap();
+    let image = CartridgeImage::from_bytes(bytes).unwrap();
+    let (mut session, progress) = Progress::boot(
+        image,
+        &game,
+        profile,
+        LaunchHardware::default(),
+        [PakChoice::NoPak; gamepad::PORTS],
+        [None; gamepad::PORTS],
+        42,
+    )
+    .unwrap();
+    session
+        .reset_with_save(vec![fill; FLASH_BYTES].into_boxed_slice())
+        .unwrap();
+    let mut active = Active {
+        #[cfg(feature = "native-cpu")]
+        native: pinch64_core::NativeCpu::default(),
+        presence: [Presence::Empty; gamepad::PORTS],
+        session,
+        progress,
+        state: None,
+        pacer: Pacer::new(60.0),
+        save_blocked: false,
+        conflicts: 0,
+        writes: WriteStatus::default(),
+        mixer: Mixer::default(),
+    };
+    assert!(active.sync_save());
+    active
+}
+
+#[test]
+fn observed_rsp_follows_the_machine_across_timeline_changes() {
+    let scratch = Scratch::new("observed-rsp");
+    let mut active = flash_guest(&scratch.0, 0xff);
+    let mut player = Player::new(|| {}).unwrap();
+    assert_eq!(player.observe(false).native_rsp, None);
+    for enabled in [false, true, false] {
+        active.session.set_native_rsp(enabled);
+        player
+            .exchange
+            .output
+            .lock()
+            .unwrap()
+            .retire_frame(&active.session);
+        assert_eq!(player.observe(false).native_rsp, Some(enabled));
+    }
+    player.finish().unwrap();
+}
+
+fn step(active: &mut Active) -> u64 {
+    assert_eq!(
+        active.session.run_field_with_ports([None; gamepad::PORTS]),
+        CartridgeField::Field
+    );
+    assert!(active.sync_save());
+    active.session.machine().observe_cpu().register(10).unwrap()
+}
+
+fn finish_erase(active: &mut Active) {
+    for _ in 0..25 {
+        match step(active) {
+            ERASE_READY => return,
+            status => assert_eq!(status, ERASE_BUSY),
+        }
+    }
+    panic!("guest never observed a completed FlashRAM erase");
+}
+
+fn assert_progress_protected(active: &mut Active) {
+    assert_eq!(
+        active.session.save(),
+        active.state.as_ref().unwrap().0.save()
+    );
+    let before = active.session.machine().state_digest();
+    let result = active.load_state();
+    assert!(
+        result == StateResult::ProtectProgress,
+        "unexpected load result {}",
+        result as u32
+    );
+    assert_eq!(active.session.machine().state_digest(), before);
+}
+
+#[test]
+fn loading_before_a_live_flash_erase_preserves_it_until_completion() {
+    let scratch = Scratch::new("live-erase");
+    let mut active = flash_guest(&scratch.0, 0x31);
+    assert!(active.capture_state() == StateResult::Captured);
+    assert_eq!(step(&mut active), ERASE_BUSY);
+    assert_progress_protected(&mut active);
+    finish_erase(&mut active);
+
+    let mut expected = vec![0x31; FLASH_BYTES];
+    expected[..SECTOR_BYTES].fill(0xff);
+    assert_eq!(active.session.save(), Some(expected.as_slice()));
+    let save_path = fs::read_dir(scratch.0.join("saves"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "sav"))
+        .unwrap();
+    assert_eq!(fs::read(save_path).unwrap(), expected);
+
+    assert!(active.capture_state() == StateResult::Captured);
+    let settled = active.session.machine().observe_cpu();
+    assert_eq!(step(&mut active), ERASE_READY);
+    assert!(active.session.machine().observe_cpu().time > settled.time);
+    assert!(active.load_state() == StateResult::Loaded);
+    assert_eq!(active.session.machine().observe_cpu(), settled);
+}
+
+#[test]
+fn loading_a_pending_flash_erase_cannot_restart_a_completed_erase() {
+    let scratch = Scratch::new("saved-erase");
+    // Erasing an already erased sector leaves the committed bytes equal.
+    let mut active = flash_guest(&scratch.0, 0xff);
+    assert_eq!(step(&mut active), ERASE_BUSY);
+    assert!(active.capture_state() == StateResult::Captured);
+    finish_erase(&mut active);
+    assert_progress_protected(&mut active);
+    assert_eq!(step(&mut active), ERASE_READY);
+}
+
+#[test]
+fn an_ordinary_exit_waits_for_guest_programming_without_advancing_it() {
+    let scratch = Scratch::new("exit-during-erase");
+    let mut active = flash_guest(&scratch.0, 0x31);
+    assert_eq!(step(&mut active), ERASE_BUSY);
+    let before = active.session.machine().state_digest();
+    assert!(!active.prepare_return(false));
+    assert!(!active.save_blocked);
+    assert_eq!(active.session.machine().state_digest(), before);
+    finish_erase(&mut active);
+    assert!(active.prepare_return(false));
+    let mut expected = vec![0x31; FLASH_BYTES];
+    expected[..SECTOR_BYTES].fill(0xff);
+    assert_eq!(active.session.save(), Some(expected.as_slice()));
+}
+
+#[test]
+fn disconnected_worker_accepts_clean_progress() {
+    check_disconnect("clean", false, false);
+}
+
+#[test]
+fn disconnected_worker_reports_unfinished_guest_programming() {
+    check_disconnect("busy", true, false);
+}
+
+#[test]
+fn disconnected_worker_rechecks_an_external_edit_after_publication() {
+    check_disconnect("replaced", false, true);
+}
+
+fn check_disconnect(label: &str, busy: bool, changed: bool) {
+    let scratch = Scratch::new(&format!("disconnect-{label}"));
+    let profile = scratch.0.clone();
+    let (send, prepared) = mpsc::channel();
+    let player = Player::spawn(move |exchange, requests| {
+        // Construct the session on its owner thread, with the authored
+        // FlashRAM guest stopped in a known state. No Vulkan is needed.
+        let mut game = flash_guest(&profile, 0x42);
+        if busy {
+            assert_eq!(step(&mut game), ERASE_BUSY);
+        }
+        let path = fs::read_dir(profile.join("saves"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "sav"))
+            .unwrap();
+        exchange.output.lock().unwrap().phase = Phase::Paused;
+        send.send(path).unwrap();
+        run(exchange, requests, &|| {}, Some(game))
+    })
+    .unwrap();
+    let path = prepared.recv_timeout(Duration::from_secs(30)).unwrap();
+    let mut expected = vec![0x42; FLASH_BYTES];
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    if changed {
+        expected[4096] = 0x61;
+        fs::write(&path, &expected).unwrap();
+    }
+    // No Return request or UI observation is available on this path.
+    let result = player.finish();
+    if busy || changed {
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Game progress may be incomplete after shutdown."
+        );
+    } else {
+        result.unwrap();
+    }
+    assert_eq!(fs::read(path).unwrap(), expected);
+}
+
+#[test]
+fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
+    // A title file this build cannot read may hold a binding to another
+    // card, for example after an update. A choice that would mount a
+    // profile card stops before progress opens; other choices still play.
+    let scratch = Scratch::new("damaged-binding");
+    let profile = &scratch.0;
+    let bytes = guest::rom(guest::vi_ntsc(0x2000));
+    let game = profile.join("game.z64");
+    fs::write(&game, &bytes).unwrap();
+    let digest = CartridgeImage::from_bytes(bytes.clone()).unwrap().sha256();
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let ports = profile.join(format!("ports-{hex}.bin"));
+    let damaged = b"P64PRT\xffunreadable".to_vec();
+    fs::write(&ports, &damaged).unwrap();
+    let refusal = GamePorts::load(profile, digest).unwrap_err();
+    assert_eq!(refusal.kind(), std::io::ErrorKind::InvalidData);
+    let listing = || {
+        let mut names: Vec<_> = fs::read_dir(profile)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = listing();
+    let open = |pak: PakChoice| {
+        let request = OpenGame {
+            card_serial: 42,
+            start_paused: true,
+            eeprom_mode: EepromMode::Timed,
+            recovery: None,
+            game: game.clone(),
+            profile: profile.clone(),
+            expansion: None,
+            presence: [Presence::Auto; gamepad::PORTS],
+            session_ports: 0,
+            session_paks: 0,
+            // Only port 1 asks for the pak, so exactly one card is at stake.
+            requested_paks: [
+                PakPreference::Manual(pak),
+                PakPreference::Manual(PakChoice::NoPak),
+                PakPreference::Manual(PakChoice::NoPak),
+                PakPreference::Manual(PakChoice::NoPak),
+            ],
+        };
+        let image = CartridgeImage::from_bytes(bytes.clone()).unwrap();
+        let plan = LaunchHardware::for_play(&image, None, false);
+        Active::open(image, &request, plan).map(|(_, ports)| ports)
+    };
+    for pak in [PakChoice::Controller, PakChoice::GameCard] {
+        assert!(matches!(open(pak), Err(Problem::UnreadableCardBinding)));
+        assert_eq!(listing(), before);
+        assert_eq!(fs::read(&ports).unwrap(), damaged);
+    }
+    // No card is at stake with a Rumble Pak, so the binding does not stop
+    // the launch. Whether it then plays depends on the host renderer.
+    assert!(!matches!(
+        open(PakChoice::Rumble),
+        Err(Problem::UnreadableCardBinding)
+    ));
+    assert_eq!(fs::read(&ports).unwrap(), damaged);
+}
+
+#[test]
+fn defaults_and_title_writes_preserve_overrides_and_active_hardware() {
+    let scratch = Scratch::new("setup");
+    let profile = &scratch.0;
+    let (posted, wake) = mpsc::channel();
+    let (mut player, status) = Player::connect(profile, move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    assert!(status.hardware);
+    let wait = |player: &mut Player, expected| {
+        wake.recv_timeout(Duration::from_secs(10)).unwrap();
+        let view = player.observe(false);
+        assert_eq!(view.edit_result, Some(expected));
+        assert_eq!(view.pending, Pending::None);
+        view
+    };
+
+    player.set_expansion_pak(Some(false));
+    player.set_pause_on_disconnect(true);
+    player.set_presence(3, Presence::Connected);
+    player.set_pak(3, PakPreference::Manual(PakChoice::Rumble));
+    assert!(player.save_setup(profile));
+    assert!(!player.clear_controller_overrides());
+    assert!(!player.reset_setup());
+    assert!(!player.save_setup(profile));
+    let saved = wait(&mut player, EditResult::Saved);
+    assert_eq!((saved.session_ports, saved.session_paks), (8, 8));
+    assert_eq!(
+        fs::read(profile.join("setup.bin")).unwrap(),
+        b"P64SET\x04\x00\x00\x00\x00\x01\x04\x04\x04\x02\x01"
+    );
+    assert!(player.reset_setup());
+    assert!(player.clear_controller_overrides());
+    let defaults = player.observe(false);
+    assert_eq!(defaults.presence[3], Presence::Connected);
+    assert_eq!(
+        defaults.requested_paks[3],
+        PakPreference::Manual(PakChoice::Rumble)
+    );
+
+    let digest = [0xab; 32];
+    let title = profile.join(format!("ports-{}.bin", "ab".repeat(32)));
+    let connect = GameChoice::Connection(Some(Presence::Connected));
+    assert!(!player.save_game_port(profile, 1, connect));
+    {
+        let mut output = player.exchange.observation();
+        output.phase = Phase::Paused;
+        output.save_digest = digest;
+        output.game_ports = Some(GamePorts::default());
+        output.has_state = true;
+        output.active_presence[1] = Presence::Empty;
+        output.cards[0] = 3;
+    }
+    assert!(!player.save_setup(profile));
+    assert!(!player.save_game_port(profile, 4, connect));
+    assert!(player.save_game_port(profile, 1, connect));
+    assert!(!player.request(Action::Resume));
+    let view = wait(&mut player, EditResult::Saved);
+    assert_eq!(
+        view.game_settings.unwrap().presence[1],
+        Some(Presence::Connected)
+    );
+    assert_eq!(view.next_ports.unwrap()[1].presence, Presence::Connected);
+    assert_eq!(view.presence[1], Presence::Empty);
+    assert!(view.has_state);
+    let mut record = b"P64PRT\x01".to_vec();
+    record.extend(digest);
+    record.extend([3, 1, 3, 3]);
+    assert_eq!(fs::read(&title).unwrap(), record);
+
+    // Another window selects card 4 for controller 2. The replacement
+    // must survive, and the old title file cannot predict the next launch.
+    let mut external = b"P64PRT\x04".to_vec();
+    external.extend(digest);
+    external.extend([3, 1, 3, 3, 3, 9, 3, 3]);
+    fs::write(&title, &external).unwrap();
+    assert_eq!(GamePorts::load(profile, digest).unwrap().paks[1], Some(9));
+    assert!(player.save_game_port(profile, 1, GameChoice::Connection(None)));
+    let refused = wait(&mut player, EditResult::Failed);
+    assert_eq!(refused.game_settings, view.game_settings);
+    assert_eq!(refused.cards[0], 3);
+    assert_eq!(refused.cards, view.cards);
+    assert_eq!(refused.presence[1], Presence::Empty);
+    assert!(refused.has_state);
+    assert!(refused.next_ports.is_none());
+    assert!(player.observe(false).next_ports.is_none());
+    assert_eq!(fs::read(&title).unwrap(), external);
+
+    // A new checked write can establish the preview again.
+    fs::write(&title, &record).unwrap();
+    assert!(player.save_game_port(profile, 1, connect));
+    let fresh = wait(&mut player, EditResult::Saved);
+    assert_eq!(fresh.next_ports, view.next_ports);
+
+    // A numbered card must still exist at write time.
+    assert!(player.save_game_port(profile, 0, GameChoice::MountedCard(2)));
+    let unchanged = wait(&mut player, EditResult::Failed);
+    assert_eq!(unchanged.game_settings, view.game_settings);
+    assert_eq!(fs::read(&title).unwrap(), record);
+    player.finish().unwrap();
+}
+
+#[test]
+fn card_install_reserves_the_player_through_a_partial_import() {
+    use crate::{CardInstall, ImportError};
+
+    let scratch = Scratch::new("card-install");
+    let profile = &scratch.0;
+    let source = profile.join("four.mpk");
+    let card = |n| profile.join(format!("paks/controller-{n}.mpk"));
+    let create = || Action::CreateCard {
+        profile: profile.clone(),
+    };
+    let import = || Action::ImportCards {
+        profile: profile.clone(),
+        source: source.clone(),
+    };
+    let timeout = Duration::from_secs(10);
+    let (start, held) = mpsc::channel();
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::spawn(move |exchange, requests| {
+        held.recv_timeout(timeout).unwrap();
+        run(
+            exchange,
+            requests,
+            &move || {
+                let _ = posted.send(());
+            },
+            None,
+        )
+    })
+    .unwrap();
+
+    player.exchange.observation().phase = Phase::Playing;
+    assert!(!player.request(create()));
+    player.exchange.observation().phase = Phase::Paused;
+    assert!(!player.request(import()));
+    player.exchange.observation().save_blocked = true;
+    assert!(!player.request(create()));
+    player.exchange.observation().save_blocked = false;
+    assert!(player.request(create()));
+    let before = player.observe(false);
+    assert_eq!(before.pending, Pending::InstallingCards);
+    assert!(before.card_install.is_none());
+    assert!(!card(1).exists());
+    assert!(!player.request(create()));
+    assert!(!player.request(Action::Resume));
+    start.send(()).unwrap();
+    wake.recv_timeout(timeout).unwrap();
+    let created = fs::read(card(1)).unwrap();
+    assert_eq!(created.len(), 32768);
+    assert!(!player.request(Action::Resume));
+    let after = player.observe(false);
+    assert_eq!(after.pending, Pending::None);
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.card_install, Some(CardInstall::Created(Ok(1))));
+    assert!(player.observe(false).card_install.is_none());
+
+    player.exchange.observation().phase = Phase::Home;
+    // Four nonblank, unrecognized media. Preserve each one verbatim.
+    let bytes = [0x31, 0x42, 0x53, 0x64]
+        .into_iter()
+        .flat_map(|byte| std::iter::repeat_n(byte, 32768))
+        .collect::<Vec<u8>>();
+    fs::write(&source, &bytes).unwrap();
+    assert!(player.request(import()));
+    wake.recv_timeout(timeout).unwrap();
+    assert!(!player.request(import()));
+    assert!(!player.request(create()));
+    let result = player.observe(false);
+    assert_eq!(result.pending, Pending::None);
+    assert_eq!(
+        result.card_install,
+        Some(CardInstall::Several(
+            [Some(2), Some(3), Some(4), None],
+            Err(ImportError::Full)
+        ))
+    );
+    assert!(player.observe(false).card_install.is_none());
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    assert_eq!(fs::read(card(1)).unwrap(), created);
+    for (port, expected) in bytes.as_chunks::<32768>().0.iter().take(3).enumerate() {
+        assert_eq!(fs::read(card(port + 2)).unwrap(), expected.as_slice());
+    }
+    player.finish().unwrap();
+}
+
+#[test]
+fn settings_reserve_the_paused_session_through_the_ui_handoff() {
+    let scratch = Scratch::new("settings");
+    let profile = &scratch.0;
+    let buttons = profile.join("gamepads.bin");
+    let range = profile.join("sticks.bin");
+    let timeout = Duration::from_secs(10);
+    let (start, held) = mpsc::channel();
+    let (posted, wake) = mpsc::channel();
+    // Hold the real worker before it can consume any write. The editor
+    // must get control back with the old map and no filesystem effects.
+    let mut player = Player::spawn(move |exchange, requests| {
+        held.recv_timeout(timeout).unwrap();
+        run(
+            exchange,
+            requests,
+            &move || {
+                let _ = posted.send(());
+            },
+            None,
+        )
+    })
+    .unwrap();
+    let swap = Some((0, 1));
+    assert!(!player.change_pad(profile, 1, swap));
+    player.exchange.observation().phase = Phase::Paused;
+    assert!(!player.change_stick(profile, 0, 100, 5));
+    assert!(player.change_pad(profile, 1, swap));
+    let before = player.observe(false);
+    assert_eq!(before.pending, Pending::SavingSettings);
+    assert_eq!(before.edit_result, None);
+    assert_eq!(before.revision.request, 1);
+    assert_eq!(player.pad_source(1, 0), Some(0));
+    assert!(!buttons.exists());
+    assert!(!player.change_stick(profile, 0, 24, 127));
+    assert!(!player.request(Action::Return {
+        discard_programming: false
+    }));
+    start.send(()).unwrap();
+    wake.recv_timeout(timeout).unwrap();
+    // Durable already, but resume is still excluded until observation.
+    let mut expected = b"P64PAD\x01".to_vec();
+    for _ in 0..4 {
+        expected.extend(0..14);
+    }
+    expected.swap(21, 22);
+    assert_eq!(fs::read(&buttons).unwrap(), expected);
+    assert_eq!(player.pad_source(1, 0), Some(0));
+    assert!(!player.request(Action::Resume));
+    assert!(!player.change_pad(profile, 1, None));
+    let after = player.observe(false);
+    assert_eq!(after.pending, Pending::None);
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.edit_result, Some(EditResult::Saved));
+    assert_eq!(player.pad_source(1, 0), Some(1));
+    assert_eq!(player.pad_source(1, 1), Some(0));
+    assert_eq!(player.observe(false).edit_result, None);
+
+    assert!(player.change_stick(profile, 0, 24, 127));
+    wake.recv_timeout(timeout).unwrap();
+    assert_eq!(player.stick_range(0), Some([12, 127]));
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
+    assert_eq!(player.stick_range(0), Some([24, 127]));
+    let mut external = *b"P64STK\x01\x18\x7f\x0c\x7f\x0c\x7f\x0c\x7f";
+    assert_eq!(fs::read(&range).unwrap(), external);
+    external[9] = 24;
+    fs::write(&range, external).unwrap();
+    assert!(player.change_stick(profile, 0, 0, 127));
+    wake.recv_timeout(timeout).unwrap();
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Failed));
+    assert_eq!(player.stick_range(0), Some([24, 127]));
+    assert_eq!(fs::read(&range).unwrap(), external);
+    player.finish().unwrap();
+}
+
+#[test]
+fn keyboard_changes_belong_to_an_idle_paused_session() {
+    use crate::EditResult;
+
+    let scratch = Scratch::new("keyboard");
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let map = scratch.0.join("keyboard.bin");
+    let original = *player.keys();
+    let edit = Some((8, b'9'));
+    assert_ne!(original[8], b'9');
+    assert!(!player.change_key(&scratch.0, edit));
+    assert_eq!(*player.keys(), original);
+    assert!(!map.exists());
+    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    assert!(player.change_key(&scratch.0, edit));
+    wake.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(!player.change_key(&scratch.0, None));
+    assert_eq!(*player.keys(), original);
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
+    let before = fs::read(&map).unwrap();
+    let remapped = *player.keys();
+    assert_eq!(remapped[8], b'9');
+    for (phase, pending) in [
+        (Phase::Paused, Pending::Resuming),
+        (Phase::Playing, Pending::None),
+        (Phase::Home, Pending::None),
+    ] {
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = phase;
+            output.pending = pending;
+        }
+        for request in [None, Some((4, b'8'))] {
+            assert!(!player.change_key(&scratch.0, request));
+            assert_eq!(*player.keys(), remapped);
+            assert_eq!(fs::read(&map).unwrap(), before);
+        }
+    }
+}
+
+#[test]
+fn one_handed_layouts_and_toggles_save_only_while_paused() {
+    use crate::EditResult;
+    use pinch64_sdl::keyboard::Layout;
+
+    let scratch = Scratch::new("toggles");
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let timeout = Duration::from_secs(10);
+    let toggles = scratch.0.join("toggles.bin");
+    let original = *player.keys();
+    assert_eq!(player.toggle_mask(0), Some(0));
+    assert_eq!(player.toggle_mask(4), None);
+    assert!(!player.change_toggles(&scratch.0, 1, 0x8000));
+    assert!(!player.choose_key_layout(&scratch.0, Layout::LeftHand));
+    assert!(!toggles.exists());
+
+    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    assert!(player.choose_key_layout(&scratch.0, Layout::LeftHand));
+    wake.recv_timeout(timeout).unwrap();
+    // The write is reserved until the event thread takes its result.
+    assert!(!player.change_toggles(&scratch.0, 1, 0x8020));
+    assert_eq!(*player.keys(), original);
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
+    assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHR");
+
+    // Reserved bits and ports past 4 are refused without a write.
+    assert!(!player.change_toggles(&scratch.0, 1, 0x0040));
+    assert!(!player.change_toggles(&scratch.0, 4, 0x8000));
+    assert!(!toggles.exists());
+    assert!(player.change_toggles(&scratch.0, 1, 0x8020));
+    wake.recv_timeout(timeout).unwrap();
+    assert_eq!(player.toggle_mask(1), Some(0));
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
+    assert_eq!(
+        fs::read(&toggles).unwrap(),
+        b"P64TGL\x01\0\0\x20\x80\0\0\0\0".to_vec()
+    );
+    assert_eq!(player.toggle_mask(1), Some(0x8020));
+    assert_eq!(player.observe(false).edit_result, None);
+    let saved = fs::read(&toggles).unwrap();
+
+    // Another writer replaced the file: the stale write fails and the
+    // session keeps its toggles.
+    let external = b"P64TGL\x01\0\0\0\x80\0\0\0\0";
+    fs::write(&toggles, external).unwrap();
+    assert!(player.change_toggles(&scratch.0, 1, 0));
+    wake.recv_timeout(timeout).unwrap();
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Failed));
+    assert_eq!(player.toggle_mask(1), Some(0x8020));
+    assert_eq!(fs::read(&toggles).unwrap(), external);
+    fs::write(&toggles, &saved).unwrap();
+
+    for (phase, pending) in [
+        (Phase::Paused, Pending::Resuming),
+        (Phase::Playing, Pending::None),
+    ] {
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = phase;
+            output.pending = pending;
+        }
+        assert!(!player.change_toggles(&scratch.0, 1, 0));
+        assert!(!player.choose_key_layout(&scratch.0, Layout::RightHand));
+        assert_eq!(fs::read(&toggles).unwrap(), saved);
+        assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHR");
+    }
+
+    // A fresh process reads both back.
+    let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(status.keyboard && status.toggles);
+    assert_eq!(reopened.keys(), b"ADSW1234 EZXQTGFHR");
+    assert_eq!(reopened.toggle_mask(1), Some(0x8020));
+    drop(reopened);
+
+    // An unreadable file warns, holds every button and is left in place.
+    fs::write(&toggles, b"P64TGL\x02\0\0\0\0\0\0\0\0").unwrap();
+    let (fallback, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(!status.toggles);
+    assert_eq!(fallback.toggle_mask(1), Some(0));
+    assert_eq!(fs::read(&toggles).unwrap(), b"P64TGL\x02\0\0\0\0\0\0\0\0");
+}

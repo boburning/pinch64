@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use clap::Parser;
+
+/// Play a Nintendo 64 game from a local cartridge image or ZIP.
+#[derive(Parser)]
+#[command(name = "pinch64")]
+pub struct Options {
+    /// Use an isolated data directory.
+    #[arg(long, value_name = "DIRECTORY")]
+    profile: Option<PathBuf>,
+
+    /// Load optional private artwork from an extracted v3.1 runtime directory.
+    #[arg(long, value_name = "DIRECTORY")]
+    brand_dir: Option<PathBuf>,
+
+    /// Open a cartridge image or ZIP.
+    #[arg(value_name = "GAME")]
+    game: Option<PathBuf>,
+}
+
+pub struct Startup {
+    pub profile: PathBuf,
+    pub brand: Option<PathBuf>,
+    pub game: Option<PathBuf>,
+}
+
+fn absolute(path: &Path) -> io::Result<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return Err(io::Error::other("Expected a non-empty path"));
+    }
+    // The game might be unavailable. Let the player explain that in the
+    // window, and do not require the profile to exist before the first save.
+    std::path::absolute(path)
+}
+
+impl Options {
+    pub fn resolve(self) -> io::Result<Startup> {
+        self.resolve_with(dirs::data_local_dir)
+    }
+
+    fn resolve_with(self, local: impl FnOnce() -> Option<PathBuf>) -> io::Result<Startup> {
+        let profile = match self.profile {
+            Some(path) => absolute(&path)?,
+            None => local()
+                .filter(|p| p.is_absolute())
+                .ok_or_else(|| io::Error::other("Cannot locate local data. Specify --profile."))?
+                .join("Pinch64"),
+        };
+        Ok(Startup {
+            profile,
+            brand: self.brand_dir.as_deref().map(absolute).transpose()?,
+            game: self.game.as_deref().map(absolute).transpose()?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::error::ErrorKind;
+
+    #[test]
+    fn help_and_bad_arguments_do_not_require_a_display() {
+        let help = Options::try_parse_from(["pinch64", "--help"])
+            .err()
+            .unwrap();
+        assert_eq!(help.kind(), ErrorKind::DisplayHelp);
+        for token in ["--profile", "--brand-dir", "[GAME]"] {
+            assert!(help.to_string().contains(token));
+        }
+        for args in [
+            ["pinch64", "one", "two"],
+            ["pinch64", "--profile", ""],
+            ["pinch64", "--unknown", "option"],
+        ] {
+            assert!(Options::try_parse_from(args).is_err());
+        }
+    }
+
+    #[test]
+    fn explicit_profile_never_consults_the_default_or_requires_existing_files() {
+        let paths = Options::try_parse_from([
+            "pinch64",
+            "--profile",
+            "new player",
+            "--brand-dir",
+            "brand",
+            "game.zip",
+        ])
+        .unwrap()
+        .resolve_with(|| panic!("consulted default location"))
+        .unwrap();
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(paths.profile, here.join("new player"));
+        assert_eq!(paths.brand, Some(here.join("brand")));
+        assert_eq!(paths.game, Some(here.join("game.zip")));
+    }
+
+    #[test]
+    fn profile_uses_the_existing_case_and_one_component() {
+        let root = std::env::temp_dir();
+        let args = || Options::try_parse_from(["pinch64"]).unwrap();
+        let paths = args().resolve_with(|| Some(root.clone())).unwrap();
+        assert_eq!(paths.profile, root.join("Pinch64"));
+        assert!(args().resolve_with(|| None).is_err());
+        assert!(args().resolve_with(|| Some("relative".into())).is_err());
+    }
+}

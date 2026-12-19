@@ -1212,12 +1212,12 @@ def render_downloads(releases):
             output.append('</li>')
         output.append('</ul></article>')
     if output:
-        output.append(f'<p>{link(f"{REPO}/blob/main/frontend/qt/README.md", "Desktop build instructions")}</p>')
+        output.append(f'<p>{link(f"{REPO}/blob/main/tools/package/README.md#build-the-desktop-player", "Desktop build instructions")}</p>')
         return action, "\n".join(output)
     message = "No application downloads are listed." if releases else "No public releases have been published."
     return "Build from source", (
         f'<div class="download-empty"><p>{message} The build guide covers setup and requirements.</p>'
-        f'{link(f"{REPO}/blob/main/frontend/qt/README.md", "Build the desktop player", "button")}</div>'
+        f'{link(f"{REPO}/blob/main/tools/package/README.md#build-the-desktop-player", "Build the desktop player", "button")}</div>'
     )
 
 
