@@ -58,7 +58,10 @@ jobs:
             failed=1
           }
           required() {
-            state=$(python3 -IB tools/ci/preview_ci.py "$1")
+            if ! state=$(python3 -IB tools/ci/preview_ci.py "$1"); then
+              fail "Could not verify main push CI for $1. Check the workflow log before retrying."
+              exit 1
+            fi
           }
           if [[ $EVENT == push ]]; then
             # A pushed tag names its commit.
