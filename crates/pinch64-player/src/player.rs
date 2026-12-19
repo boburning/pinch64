@@ -952,7 +952,12 @@ impl InputSample {
             }
             let pad = self.gamepads[port];
             if gamepads_published {
-                let live = pad.is_some() && self.missing_pads & (1 << port) == 0;
+                let missing = self.missing_pads & (1 << port) != 0;
+                let live = pad.is_some() && !missing;
+                // A disconnected gamepad doesn't keep a toggle held.
+                if missing && self.live_pads[port] {
+                    latch.release();
+                }
                 if live && !self.live_pads[port] {
                     latch.settle(pad.map_or(0, |pad| pad.buttons));
                 }
@@ -3181,15 +3186,17 @@ mod tests {
         input.set_gamepads([None, pad(0), pad(0), pad(0)], true);
         input.set_gamepads([None, pad(0), pad(0), pad(0x4000)], true);
         assert_eq!(buttons(&input), [0, 0, 0, 0x4000]);
-        // Reclaiming a missing gamepad during play is an assignment too.
+        // A gamepad that goes missing releases its toggles, and reclaiming
+        // it during play is an assignment too.
         input.missing_pads = 1 << 3;
         input.set_gamepads([None, pad(0), pad(0), pad(0)], true);
+        assert_eq!(buttons(&input), [0; 4]);
         input.missing_pads = 0;
         input.set_gamepads([None, pad(0), pad(0), pad(0x4000)], true);
-        assert_eq!(buttons(&input), [0, 0, 0, 0x4000]);
+        assert_eq!(buttons(&input), [0; 4]);
         input.set_gamepads([None, pad(0), pad(0), pad(0)], true);
         input.set_gamepads([None, pad(0), pad(0), pad(0x4000)], true);
-        assert_eq!(buttons(&input), [0; 4]);
+        assert_eq!(buttons(&input), [0, 0, 0, 0x4000]);
         input.set_gamepads([None, pad(0), pad(0), pad(0)], true);
         input.missing_pads = 1 << 3;
         input.set_gamepads([None, pad(0), pad(0), pad(0)], true);

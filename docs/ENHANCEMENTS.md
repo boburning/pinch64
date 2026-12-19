@@ -263,7 +263,8 @@ Releasing gameplay input (focus loss, pause, session end) or changing the
 selection releases every latch. The first sample observed after that sets a
 new baseline: a button held in it must be released before its next press
 counts. A gamepad's first live sample after reactivation, assignment or
-reconnection is its baseline in the same way (`ButtonLatch::settle`). Latches apply only to live host input. Recorded, scripted and
+reconnection is its baseline in the same way (`ButtonLatch::settle`). A
+gamepad that goes missing releases its port's toggles. Latches apply only to live host input. Recorded, scripted and
 diagnostic samples bypass them, and a recording stores the latched result. `pinch64_sdl::toggles` stores each
 port's selection in the profile's `toggles.bin`, so one port's choice never
 changes another's input. `pinch64_sdl::keyboard::Layout` adds left-hand and
