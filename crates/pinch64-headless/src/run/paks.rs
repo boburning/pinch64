@@ -3,6 +3,7 @@
 //! Cold-boot accessories, scripted Pak changes between requests and explicit final card exports.
 //! Each port gets an independent copy. Nothing is written back to an input file.
 
+use pinch64_host::movie::{PakEvent, PakSlot};
 use pinch64_host::script::Pak;
 use pinch64_host::{Accessory, CONTROLLER_PAK_BYTES, CartridgeSession, sha256_hex};
 use std::path::{Path, PathBuf};
@@ -91,6 +92,8 @@ pub struct Change {
     port: usize,
     card: Option<Box<[u8; CONTROLLER_PAK_BYTES]>>,
     rumble: bool,
+    /// The request the change took effect before, once made.
+    made: Option<u32>,
 }
 
 /// What one change did, for the report.
@@ -190,6 +193,7 @@ impl PakOptions {
                     Target::None | Target::Rumble => None,
                 };
                 Ok(Change {
+                    made: None,
                     done: false,
                     busy: false,
                     planned: planned.before,
@@ -348,7 +352,10 @@ pub fn apply(
                 Err(error) => (outcome(error), None),
             };
             change.done = true;
-            if outcome == "done"
+            if outcome == "done" {
+                change.made = Some(index);
+            }
+            if change.made.is_some()
                 && let Some(sha256) = &inserted_sha256
                 && !matches!(initial[change.port], Some(Pak::Controller(_)))
             {
@@ -385,6 +392,75 @@ pub fn apply(
         }
     }
     reports
+}
+
+impl Change {
+    /// This change as a movie event before `request`.
+    fn event(&self, request: u32) -> PakEvent {
+        PakEvent {
+            request,
+            port: self.port as u8 + 1,
+            slot: match (&self.card, self.rumble) {
+                (Some(card), _) => PakSlot::Controller(sha256_hex(&card[..])),
+                (None, true) => PakSlot::Rumble,
+                (None, false) => PakSlot::Empty,
+            },
+        }
+    }
+}
+
+/// The planned changes as movie events, in the order a movie lists them.
+pub fn planned_events(changes: &[Change]) -> Vec<PakEvent> {
+    let mut events: Vec<PakEvent> = changes
+        .iter()
+        .map(|change| change.event(change.planned))
+        .collect();
+    events.sort_by_key(|event| (event.request, event.port));
+    events
+}
+
+/// The changes a run made, as movie events at the requests where they took
+/// effect, or why the run has no complete record of them: a change that was
+/// refused, skipped or never made.
+pub fn made_events(changes: &[Change], reports: &[ChangeReport]) -> Result<Vec<PakEvent>, String> {
+    if let Some(report) = reports.iter().find(|report| report.outcome != "done") {
+        return Err(format!(
+            "--pak-change {}:{}={} was not made (outcome {})",
+            report.planned, report.port, report.change, report.outcome
+        ));
+    }
+    let mut events = changes
+        .iter()
+        .map(|change| {
+            change
+                .made
+                .map(|request| change.event(request))
+                .ok_or_else(|| {
+                    format!(
+                        "--pak-change {}:{}={} was not made by the end",
+                        change.planned,
+                        change.port + 1,
+                        change.kind()
+                    )
+                })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    events.sort_by_key(|event| (event.request, event.port));
+    Ok(events)
+}
+
+/// Changes made at another request than planned. In a replay each change
+/// is planned where the recording made it, so this marks a divergence.
+pub fn moved(reports: &[ChangeReport]) -> impl Iterator<Item = String> + '_ {
+    reports
+        .iter()
+        .filter(|report| report.outcome == "done" && report.request != report.planned)
+        .map(|report| {
+            format!(
+                "--movie: --pak-change {}:{}={} took effect before request {}, not {}",
+                report.planned, report.port, report.change, report.request, report.planned
+            )
+        })
 }
 
 /// Changes that never took effect, for the run's problems, after `ran`
@@ -503,4 +579,92 @@ pub fn reports(
             requests: motors.0[port],
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(planned: u32, port: usize, made: Option<u32>, card: Option<u8>) -> Change {
+        Change {
+            planned,
+            before: made.unwrap_or(planned),
+            done: made.is_some(),
+            busy: false,
+            port,
+            card: card.map(|byte| Box::new([byte; CONTROLLER_PAK_BYTES])),
+            rumble: false,
+            made,
+        }
+    }
+
+    #[test]
+    fn made_events_list_actual_requests_in_movie_order() {
+        // Port 2 waited from request 0 until 3; port 1 changed on time at 3.
+        let changes = [change(0, 1, Some(3), None), change(3, 0, Some(3), Some(7))];
+        // SHA-256 of 32 KiB of 0x07, from Python hashlib.
+        let card = "40f7dc455a85f953580d6f3c11cf3b90413e53c41a4dd111100ad02ebfa49d33".to_string();
+        let made = made_events(&changes, &[]).unwrap();
+        assert_eq!(
+            made,
+            [
+                PakEvent {
+                    request: 3,
+                    port: 1,
+                    slot: PakSlot::Controller(card),
+                },
+                PakEvent {
+                    request: 3,
+                    port: 2,
+                    slot: PakSlot::Empty,
+                },
+            ]
+        );
+        // A replay plans each change where it was made, and matches.
+        let replay = [change(3, 1, None, None), change(3, 0, None, Some(7))];
+        assert_eq!(planned_events(&replay), made);
+        // A change that was never made leaves no complete record.
+        let unmade = [change(0, 1, None, None)];
+        assert!(
+            made_events(&unmade, &[])
+                .unwrap_err()
+                .contains("not made by the end")
+        );
+        let refused = ChangeReport {
+            planned: 1,
+            request: 1,
+            port: 2,
+            change: "none",
+            inserted_sha256: None,
+            removed_sha256: None,
+            outcome: "empty",
+        };
+        assert!(
+            made_events(&changes, &[refused])
+                .unwrap_err()
+                .contains("outcome empty")
+        );
+    }
+
+    #[test]
+    fn a_replayed_change_made_at_another_request_is_reported() {
+        let report = |planned, request, outcome| ChangeReport {
+            planned,
+            request,
+            port: 2,
+            change: "rumble",
+            inserted_sha256: None,
+            removed_sha256: None,
+            outcome,
+        };
+        let reports = [
+            report(3, 4, "done"),
+            report(5, 5, "done"),
+            report(6, 7, "empty"),
+        ];
+        assert_eq!(
+            moved(&reports).collect::<Vec<_>>(),
+            ["--movie: --pak-change 3:2=rumble took effect before request 4, not 3"]
+        );
+    }
 }

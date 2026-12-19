@@ -3318,6 +3318,188 @@ fn a_movie_records_a_run_and_verifies_its_replay() {
 }
 
 #[test]
+fn a_movie_records_pak_changes_where_they_took_effect() {
+    let scratch = Scratch::new("movie-paks");
+    // Poll once, then leave SI idle so the changes can apply.
+    let code = [poll_four_ports(), video(), IDLE.to_vec()].concat();
+    let rom = scratch.file("poll-once.z64", &image(&code, &poll_frame()));
+    let card = scratch.file("card.pak", &vec![0x5a; 32 * 1024]);
+    let other_card = scratch.file("other.pak", &vec![0xa5; 32 * 1024]);
+    let card = card.to_str().unwrap();
+    let movie = scratch.0.join("paks.movie");
+    let movie = movie.to_str().unwrap();
+    let planned = ["1:1=none", "2:3=rumble", "3:1=CARD"].map(|plan| plan.replace("CARD", card));
+    let changes = |plans: &[String]| -> Vec<String> {
+        plans
+            .iter()
+            .flat_map(|plan| ["--pak-change".to_owned(), plan.clone()])
+            .collect()
+    };
+    let strs = |args: &[String]| args.iter().map(String::clone).collect::<Vec<_>>();
+    let recording = [
+        strs(&["--fields".into(), "6".into(), "--rumble-pak".into()]),
+        changes(&planned),
+        strs(&["--movie-out".into(), movie.into()]),
+    ]
+    .concat();
+    let args: Vec<&str> = recording.iter().map(String::as_str).collect();
+    let (output, json) = run_json(&rom, &args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(json["movie_out"]["written"], true, "{json}");
+
+    // Each change is recorded at the request where it took effect. That is
+    // later than planned when the guest's serial work is in flight; here it
+    // is not, so the requests match the plan.
+    let made = json["pak_changes"].as_array().unwrap();
+    assert_eq!(made.len(), 3);
+    let card_sha = sha256_hex(&vec![0x5a; 32 * 1024]);
+    // The plan: remove port 1's Rumble Pak at 1, insert a Rumble Pak in
+    // port 3 at 2 and the card in port 1 at 3.
+    let expected: Vec<(u64, u64, String)> = vec![
+        (1, 1, "none".to_owned()),
+        (2, 3, "rumble".to_owned()),
+        (3, 1, format!("controller {card_sha}")),
+    ];
+    let mut reported: Vec<(u64, u64, String)> = made
+        .iter()
+        .map(|change| {
+            assert_eq!(change["outcome"], "done", "{change}");
+            let slot = match change["change"].as_str().unwrap() {
+                "controller" => format!("controller {card_sha}"),
+                other => other.to_owned(),
+            };
+            (
+                change["request"].as_u64().unwrap(),
+                change["port"].as_u64().unwrap(),
+                slot,
+            )
+        })
+        .collect();
+    reported.sort();
+    assert_eq!(reported, expected);
+    let text = std::fs::read_to_string(movie).unwrap();
+    let lines: Vec<String> = expected
+        .iter()
+        .map(|(request, port, slot)| format!("pak {request} {port} {slot}"))
+        .collect();
+    assert!(
+        text.contains(&format!("\nend 6\n{}\ntrace\n", lines.join("\n"))),
+        "{text}"
+    );
+
+    // Replaying needs one --pak-change per `pak` line, at its request.
+    let at_made: Vec<String> = expected
+        .iter()
+        .map(|(request, port, slot)| {
+            let target = if slot.starts_with("controller") {
+                card
+            } else {
+                slot.as_str()
+            };
+            format!("{request}:{port}={target}")
+        })
+        .collect();
+    let verify = |plans: &[String]| {
+        let args = [
+            strs(&["--movie".into(), movie.into(), "--rumble-pak".into()]),
+            changes(plans),
+        ]
+        .concat();
+        let args: Vec<String> = args;
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_json(&rom, &args)
+    };
+    let (output, json) = verify(&at_made);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "complete", "{json}");
+    assert_eq!(json["movie"]["matched"], 6);
+
+    // Missing, moved or different changes are refused before boot.
+    let moved = at_made[0].replacen(
+        &format!("{}:", expected[0].0),
+        &format!("{}:", expected[0].0 + 1),
+        1,
+    );
+    let other = at_made
+        .iter()
+        .map(|plan| plan.replace(card, other_card.to_str().unwrap()))
+        .collect::<Vec<_>>();
+    let extra = [at_made.clone(), vec!["4:2=rumble".to_owned()]].concat();
+    for plans in [
+        at_made[..2].to_vec(),
+        [vec![moved], at_made[1..].to_vec()].concat(),
+        other,
+        extra,
+    ] {
+        let (output, json) = verify(&plans);
+        assert_eq!(output.status.code(), Some(1), "{json}");
+        assert_eq!(json["stage"], "input", "{json}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("the movie's Pak changes are"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    // A movie without Pak changes refuses one too.
+    let plain = scratch.0.join("plain.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "6",
+            "--rumble-pak",
+            "--movie-out",
+            plain.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert!(!std::fs::read_to_string(&plain).unwrap().contains("\npak "));
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--movie",
+            plain.to_str().unwrap(),
+            "--rumble-pak",
+            "--pak-change",
+            "1:1=none",
+        ],
+    );
+    assert_eq!(json["stage"], "input", "{json}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("the movie's Pak changes are none"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // A refused change leaves no movie: port 2 has no Pak to remove.
+    let refused = scratch.0.join("refused.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--pak-change",
+            "1:2=none",
+            "--movie-out",
+            refused.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["movie_out"]["written"], false);
+    assert!(!refused.exists());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("was not made (outcome empty)"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn an_input_script_drives_controllers_per_field() {
     let scratch = Scratch::new("input");
     let rom_bytes = controller_image();

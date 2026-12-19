@@ -122,15 +122,17 @@ struct InputArgs {
     verify_trace: Option<PathBuf>,
     /// Replay and verify a --movie-out movie: its request count, controller
     /// script and trace rows. Supply the same image, save, controller
-    /// accessories, memory choices and rendering. Stop at the first request that
+    /// accessories, memory choices and rendering, and a --pak-change for
+    /// each of the movie's `pak` lines at its request. Stop at the first request that
     /// differs. Succeed only when every request matches. A movie from
     /// another core build is reported, not refused.
-    #[arg(long, value_name = "MOVIE", conflicts_with_all = ["input", "poll_input", "verify_trace", "pak_change"])]
+    #[arg(long, value_name = "MOVIE", conflicts_with_all = ["input", "poll_input", "verify_trace"])]
     movie: Option<PathBuf>,
     /// After a run that performs every requested field without a halt, write
     /// a new movie file: the core build, rendering, the controller script
-    /// with the boot media identities, and each request's trace row.
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["poll_input", "movie", "verify_trace", "roundtrip_after", "until_memory", "until_output", "pak_change", "sd_card", "is_viewer"])]
+    /// with the boot media identities, each Pak change at the request it
+    /// took effect, and each request's trace row.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["poll_input", "movie", "verify_trace", "roundtrip_after", "until_memory", "until_output", "sd_card", "is_viewer"])]
     movie_out: Option<PathBuf>,
 }
 

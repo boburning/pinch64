@@ -11,6 +11,8 @@
 //! start boot ...
 //! ...controller changes...
 //! end N
+//! pak REQUEST PORT none|rumble|controller SHA256
+//! ...
 //! trace
 //! 0 DIGEST VIDEO AUDIO
 //! ...
@@ -26,6 +28,11 @@
 //!   `start boot` and end at the run's request count `N`, which is at
 //!   least 1. The start line binds the memory choices, the save, the
 //!   cartridge clock and the controller accessories at boot by content.
+//! - Each optional `pak` line is a Pak change that took effect before
+//!   request `REQUEST` (below `N`) on controller `PORT` (1 to 4): a removal,
+//!   a Rumble Pak insertion or the insertion of a Controller Pak with
+//!   contents of that SHA-256. Lines are ordered by request, then port, with
+//!   at most one per port and request.
 //! - `trace` is followed by exactly `N` rows in the
 //!   [trace format](crate::trace_line), for requests `0` to `N - 1`.
 //!
@@ -56,6 +63,61 @@ impl std::fmt::Display for Render {
     }
 }
 
+/// What a Pak change put in its slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PakSlot {
+    /// The slot was emptied.
+    Empty,
+    Rumble,
+    /// A Controller Pak with contents of this SHA-256.
+    Controller(String),
+}
+
+/// A Pak change that took effect before `request` on controller `port`,
+/// counted from 1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PakEvent {
+    pub request: u32,
+    pub port: u8,
+    pub slot: PakSlot,
+}
+
+impl std::fmt::Display for PakEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "pak {} {} ", self.request, self.port)?;
+        match &self.slot {
+            PakSlot::Empty => write!(f, "none"),
+            PakSlot::Rumble => write!(f, "rumble"),
+            PakSlot::Controller(sha256) => write!(f, "controller {sha256}"),
+        }
+    }
+}
+
+impl PakEvent {
+    fn parse(line: &str) -> Option<Self> {
+        let mut words = line.strip_prefix("pak ")?.split(' ');
+        let digits = |word: &str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
+        let request = words.next().filter(|word| digits(word))?.parse().ok()?;
+        let port: u8 = words.next().filter(|word| digits(word))?.parse().ok()?;
+        if !(1..=4).contains(&port) {
+            return None;
+        }
+        let slot = match (words.next()?, words.next()) {
+            ("none", None) => PakSlot::Empty,
+            ("rumble", None) => PakSlot::Rumble,
+            ("controller", Some(sha256)) if crate::is_sha256(sha256) => {
+                PakSlot::Controller(sha256.to_owned())
+            }
+            _ => return None,
+        };
+        words.next().is_none().then_some(Self {
+            request,
+            port,
+            slot,
+        })
+    }
+}
+
 /// A parsed movie. The script and every row have been checked.
 #[derive(Debug)]
 pub struct Movie {
@@ -63,6 +125,7 @@ pub struct Movie {
     render: Render,
     script_text: String,
     script: Script,
+    paks: Vec<PakEvent>,
     trace: Vec<String>,
 }
 
@@ -73,12 +136,16 @@ impl Movie {
         core: &[u8; 32],
         render: Render,
         script_text: &str,
+        paks: &[PakEvent],
         trace: &[String],
     ) -> Result<Self, String> {
         let core: String = core.iter().map(|byte| format!("{byte:02x}")).collect();
         let mut text = format!("{HEADER}\ncore {core}\nrender {render}\n{script_text}");
         if !text.ends_with('\n') {
             text.push('\n');
+        }
+        for event in paks {
+            text.push_str(&format!("{event}\n"));
         }
         text.push_str(TRACE);
         text.push('\n');
@@ -108,11 +175,23 @@ impl Movie {
             _ => return Err("line 3 is not `render off`, `render 1` or `render 2`".to_owned()),
         };
         let mut script_text = String::new();
+        let mut paks = Vec::new();
         let mut found_trace = false;
-        for line in lines.by_ref() {
+        // Pak lines follow the script, from the first one to `trace`.
+        for (index, line) in lines.by_ref().enumerate() {
             if line == TRACE {
                 found_trace = true;
                 break;
+            }
+            if line.starts_with("pak ") || !paks.is_empty() {
+                let event = PakEvent::parse(line).ok_or_else(|| {
+                    format!(
+                        "line {}: expected `pak REQUEST PORT none|rumble|controller SHA256`",
+                        index + 4
+                    )
+                })?;
+                paks.push(event);
+                continue;
             }
             script_text.push_str(line);
             script_text.push('\n');
@@ -122,12 +201,14 @@ impl Movie {
         }
         let trace: Vec<String> = lines.map(str::to_owned).collect();
         let script = check_script(&script_text, trace.len())?;
+        check_paks(&paks, trace.len())?;
         check_rows(&trace)?;
         Ok(Self {
             core,
             render,
             script_text,
             script,
+            paks,
             trace,
         })
     }
@@ -135,9 +216,14 @@ impl Movie {
     /// The movie as text, which [`Movie::parse`] reads back unchanged.
     pub fn to_text(&self) -> String {
         let mut text = format!(
-            "{HEADER}\ncore {}\nrender {}\n{}{TRACE}\n",
+            "{HEADER}\ncore {}\nrender {}\n{}",
             self.core, self.render, self.script_text
         );
+        for event in &self.paks {
+            text.push_str(&format!("{event}\n"));
+        }
+        text.push_str(TRACE);
+        text.push('\n');
         for row in &self.trace {
             text.push_str(row);
             text.push('\n');
@@ -159,10 +245,15 @@ impl Movie {
         u32::try_from(self.trace.len()).expect("checked against the script's end")
     }
 
-    /// The parsed controller script and the recorded trace row of each
-    /// request, in order.
-    pub fn into_parts(self) -> (Script, Vec<String>) {
-        (self.script, self.trace)
+    /// The Pak changes, in order.
+    pub fn paks(&self) -> &[PakEvent] {
+        &self.paks
+    }
+
+    /// The parsed controller script, the Pak changes and the recorded trace
+    /// row of each request, in order.
+    pub fn into_parts(self) -> (Script, Vec<PakEvent>, Vec<String>) {
+        (self.script, self.paks, self.trace)
     }
 }
 
@@ -193,6 +284,25 @@ fn check_script(text: &str, rows: usize) -> Result<Script, String> {
     Ok(script)
 }
 
+fn check_paks(paks: &[PakEvent], rows: usize) -> Result<(), String> {
+    for event in paks {
+        if event.request as usize >= rows {
+            return Err(format!(
+                "`{event}` names a request at or after the end, {rows}"
+            ));
+        }
+    }
+    for pair in paks.windows(2) {
+        if (pair[0].request, pair[0].port) >= (pair[1].request, pair[1].port) {
+            return Err(format!(
+                "`{}` does not follow `{}` in request, then port, order",
+                pair[1], pair[0]
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_rows(trace: &[String]) -> Result<(), String> {
     for (index, row) in trace.iter().enumerate() {
         crate::check_trace_line(index as u64, row)
@@ -221,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_movie_reads_back_what_it_writes() {
-        let movie = Movie::new(&[0xab; 32], Render::Scale(1), &script(2), &rows(2)).unwrap();
+        let movie = Movie::new(&[0xab; 32], Render::Scale(1), &script(2), &[], &rows(2)).unwrap();
         let text = movie.to_text();
         assert!(text.starts_with("pinch64-movie 1\ncore abab"), "{text}");
         assert!(text.contains("\nrender 1\nprogram "), "{text}");
@@ -231,7 +341,8 @@ mod tests {
         assert_eq!(read.core(), "ab".repeat(32));
         assert_eq!(read.render(), Render::Scale(1));
         assert_eq!(read.requests(), 2);
-        let (parsed, trace) = read.into_parts();
+        let (parsed, paks, trace) = read.into_parts();
+        assert!(paks.is_empty());
         assert_eq!(trace, rows(2));
         assert_eq!(parsed, Script::parse(&script(2)).unwrap());
         assert!(matches!(
@@ -245,14 +356,14 @@ mod tests {
         let crlf = Movie::parse(&text.replace('\n', "\r\n")).unwrap();
         assert_eq!(crlf.to_text(), text);
         // A script without a final newline still reads back.
-        let off = Movie::new(&[0; 32], Render::Off, script(2).trim_end(), &rows(2)).unwrap();
+        let off = Movie::new(&[0; 32], Render::Off, script(2).trim_end(), &[], &rows(2)).unwrap();
         assert!(off.to_text().contains("\nrender off\n"));
         assert!(off.to_text().contains("\nend 2\ntrace\n"));
     }
 
     #[test]
     fn incomplete_or_inconsistent_movies_are_refused() {
-        let good = Movie::new(&[1; 32], Render::Off, &script(2), &rows(2))
+        let good = Movie::new(&[1; 32], Render::Off, &script(2), &[], &rows(2))
             .unwrap()
             .to_text();
         let row_1 = &rows(2)[1];
@@ -296,7 +407,64 @@ mod tests {
             "{HEADER}\ncore {DIGEST}\nrender off\nprogram {DIGEST}\nstart boot\nend 0\ntrace\n"
         );
         assert!(Movie::parse(&empty).unwrap_err().contains("1 to"));
-        assert!(Movie::new(&[0; 32], Render::Off, &script(3), &rows(2)).is_err());
-        assert!(Movie::new(&[0; 32], Render::Scale(3), &script(2), &rows(2)).is_err());
+        assert!(Movie::new(&[0; 32], Render::Off, &script(3), &[], &rows(2)).is_err());
+        assert!(Movie::new(&[0; 32], Render::Scale(3), &script(2), &[], &rows(2)).is_err());
+    }
+
+    #[test]
+    fn pak_lines_follow_the_script_in_order() {
+        let paks = [
+            PakEvent {
+                request: 0,
+                port: 2,
+                slot: PakSlot::Empty,
+            },
+            PakEvent {
+                request: 1,
+                port: 1,
+                slot: PakSlot::Controller(DIGEST.to_owned()),
+            },
+            PakEvent {
+                request: 1,
+                port: 4,
+                slot: PakSlot::Rumble,
+            },
+        ];
+        let movie = Movie::new(&[2; 32], Render::Off, &script(2), &paks, &rows(2)).unwrap();
+        let text = movie.to_text();
+        assert!(
+            text.contains(&format!(
+                "\nend 2\npak 0 2 none\npak 1 1 controller {DIGEST}\npak 1 4 rumble\ntrace\n"
+            )),
+            "{text}"
+        );
+        let read = Movie::parse(&text).unwrap();
+        assert_eq!(read.paks(), paks);
+        assert_eq!(read.to_text(), text);
+        for (bad, reason) in [
+            (
+                text.replace("pak 0 2 none", "pak 2 2 none"),
+                "at or after the end",
+            ),
+            (text.replace("pak 1 4 rumble", "pak 0 1 rumble"), "order"),
+            (text.replace("pak 1 4 rumble", "pak 1 1 rumble"), "order"),
+            (text.replace("pak 1 4 rumble", "pak 1 5 rumble"), "line 11"),
+            (
+                text.replace("pak 1 4 rumble", "pak 1 4 rumble x"),
+                "line 11",
+            ),
+            (
+                text.replace("pak 1 4 rumble", "pak 1 4 controller"),
+                "line 11",
+            ),
+            (text.replace("pak 1 4 rumble", "pak -1 4 rumble"), "line 11"),
+            (
+                text.replace("pak 1 4 rumble\n", "pak 1 4 rumble\n0 0x0000 0 0\n"),
+                "line 12",
+            ),
+        ] {
+            let error = Movie::parse(&bad).unwrap_err();
+            assert!(error.contains(reason), "{error} for:\n{bad}");
+        }
     }
 }

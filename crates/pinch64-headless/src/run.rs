@@ -526,8 +526,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let (movie_core, movie) = match movie {
         Some((movie, sha256)) => {
             let core = movie.core().to_owned();
-            let (script, trace) = movie.into_parts();
-            (Some(core), Some((script, trace, sha256)))
+            let (script, paks, trace) = movie.into_parts();
+            (Some(core), Some((script, paks, trace, sha256)))
         }
         None => (None, None),
     };
@@ -547,19 +547,22 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.format.startup_failure(StartupStage::Input);
         return Err("--roundtrip-after must be less than the request count".into());
     }
-    let (mut verifier, movie) = match (options.verify_trace, movie) {
-        (Some(path), movie) => (
+    let (mut verifier, movie, movie_paks) = match (options.verify_trace, movie) {
+        (Some(path), None) => (
             Some(
                 verify::Verifier::read(path, requests)
                     .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?,
             ),
-            movie.map(|(script, _, sha256)| (script, sha256)),
+            None,
+            None,
         ),
-        (None, Some((script, trace, sha256))) => (
+        (None, Some((script, paks, trace, sha256))) => (
             Some(verify::Verifier::new("--movie", trace)),
             Some((script, sha256)),
+            Some(paks),
         ),
-        (None, None) => (None, None),
+        (None, None) => (None, None, None),
+        (Some(_), Some(_)) => unreachable!("clap refuses --verify-trace with --movie"),
     };
     let sd_card = match options.sd_card {
         Some(path) => Some(
@@ -593,6 +596,29 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .paks
         .changes()
         .inspect_err(|_| options.format.startup_failure(StartupStage::ReadPak))?;
+    if let Some(expected) = &movie_paks {
+        let planned = paks::planned_events(&planned_changes);
+        if planned != *expected {
+            options.format.startup_failure(StartupStage::Input);
+            let list = |events: &[pinch64_host::movie::PakEvent]| {
+                if events.is_empty() {
+                    "none".to_owned()
+                } else {
+                    events
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            };
+            return Err(format!(
+                "--movie {}: the movie's Pak changes are {}, but the --pak-change options give {}; pass one --pak-change per `pak` line at its request",
+                options.movie.expect("read").display(),
+                list(expected),
+                list(&planned)
+            ));
+        }
+    }
     let mut session =
         CartridgeSession::boot_with_accessory(bytes, save, options.hardware, accessories[0].take())
             .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
@@ -1117,15 +1143,28 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     }
 
     let movie_out = options.movie_out.zip(recorder).map(|(path, recorder)| {
+        // A movie needs the whole run and every Pak change it planned.
+        let ran = movie_rows.len();
+        let complete = if halt.is_some() {
+            Err(format!("request {} halted", ran.saturating_sub(1)))
+        } else if ran != requests as usize {
+            Err(format!(
+                "the run stopped after {ran} of {requests} requests"
+            ))
+        } else {
+            paks::made_events(&planned_changes, &pak_changes)
+        };
         write_movie(
             path,
             recorder,
-            movie_rows,
-            requests,
+            complete.map(|paks| (paks, movie_rows)),
             options.render.then_some(options.render_scale),
-            halt.is_some(),
             &mut problems,
         )
+        .unwrap_or(MovieOut {
+            requests: ran,
+            sha256: None,
+        })
     });
     let pcm_sha256 = lower_hex(&pcm.finalize());
     let eeprom_activity = session.machine().eeprom_activity();
@@ -1250,6 +1289,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
     problems.extend(paks::pending(&planned_changes, fields.len() as u32));
+    if movie_core.is_some() {
+        problems.extend(paks::moved(&pak_changes));
+    }
     let exported = options.paks.export(&session, &mut problems);
     let paks = paks::reports(&session, initial_paks, exported, &motors);
     match options.format {
@@ -1824,57 +1866,46 @@ struct MovieOut {
     sha256: Option<String>,
 }
 
-/// Write the movie of a run that performed every requested field. A run
-/// that stopped early or halted writes nothing and fails.
+/// Write the movie of a complete run: its Pak changes and trace rows, or
+/// why the run cannot be recorded. Returns `None` when nothing was written,
+/// after adding the reason to `problems`.
 fn write_movie(
     path: &Path,
     recorder: Recorder,
-    rows: Vec<String>,
-    requested: u32,
+    complete: Result<(Vec<pinch64_host::movie::PakEvent>, Vec<String>), String>,
     render: Option<u32>,
-    halted: bool,
     problems: &mut Vec<String>,
-) -> MovieOut {
+) -> Option<MovieOut> {
     use pinch64_host::movie::{Movie, Render};
-    let requests = rows.len();
-    let mut out = MovieOut {
-        requests,
-        sha256: None,
-    };
-    if halted {
-        problems.push(format!(
-            "--movie-out: request {} halted, so {} was not written",
-            requests.saturating_sub(1),
-            path.display()
-        ));
-        return out;
-    }
-    if requests != requested as usize {
-        problems.push(format!(
-            "--movie-out: the run stopped after {requests} of {requested} requests, so {} was not written",
-            path.display()
-        ));
-        return out;
-    }
-    let script = recorder.finish(requests as u64);
+    let (paks, rows) = complete
+        .map_err(|error| {
+            problems.push(format!(
+                "--movie-out: {error}, so {} was not written",
+                path.display()
+            ));
+        })
+        .ok()?;
+    let script = recorder.finish(rows.len() as u64);
     let movie = Movie::new(
         &pinch64_core::snapshot_schema(),
         render.map_or(Render::Off, Render::Scale),
         &script,
+        &paks,
         &rows,
-    );
-    let text = match movie {
-        Ok(movie) => movie.to_text(),
-        Err(error) => {
-            problems.push(format!("--movie-out: {error}"));
-            return out;
-        }
-    };
+    )
+    .map_err(|error| problems.push(format!("--movie-out: {error}")))
+    .ok()?;
+    let text = movie.to_text();
     match write_new_private(path, text.as_bytes()) {
-        Ok(()) => out.sha256 = Some(sha256_hex(text.as_bytes())),
-        Err(error) => problems.push(format!("--movie-out {}: {error}", path.display())),
+        Ok(()) => Some(MovieOut {
+            requests: rows.len(),
+            sha256: Some(sha256_hex(text.as_bytes())),
+        }),
+        Err(error) => {
+            problems.push(format!("--movie-out {}: {error}", path.display()));
+            None
+        }
     }
-    out
 }
 
 /// A movie is the script plus one trace row per request. 64 MiB holds
