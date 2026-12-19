@@ -124,6 +124,30 @@ Manual U10504EJ7V0UM00 chapter 6. Data watchpoints are COP0 WatchLo/WatchHi
 guest behavior; host data breakpoints, the native engine and a remote
 debugger protocol are not qualified here.
 
+## GDB remote
+
+`cartridge gdb --listen 127.0.0.1:PORT IMAGE` boots the image as
+`cartridge boot` does and serves one GDB remote protocol client. It uses
+the stop and step contract above. It accepts only a loopback address and
+exits 0 when the client detaches, kills or disconnects. Port 0 picks a free
+port, and stderr prints the bound address. `--is-viewer` forwards the
+guest's text to stdout.
+
+```sh
+pinch64 cartridge gdb --is-viewer --listen 127.0.0.1:2345 crash.z64 &
+gdb-multiarch crash.elf -ex 'target remote 127.0.0.1:2345'
+```
+
+What the stub supports:
+
+- **Registers.** An explicit 64-bit target description, `mips:4000`, with GDB's MIPS numbering. The 32 GPRs, status, lo, hi, badvaddr, cause and pc are read without a guest access. FPRs, fcsr and fir are reported as unavailable.
+- **Memory.** Reads cover KSEG0 and KSEG1 RAM only. Any other address returns an error, and no read makes a guest access.
+- **Execution.** Single steps, continue, software breakpoints (`Z0`) and Ctrl-C. Breakpoints are kept by the stub, never written into guest memory. With more than one breakpoint, continue runs one instruction per request.
+- **Stops.** A delivered guest exception other than an interrupt stops the client before the guest's handler runs: SIGSEGV for TLB, address and watch faults, SIGILL for reserved instructions, SIGFPE for overflow, SIGTRAP for break, trap and syscall. Any other stop that `cartridge boot` would report, such as an unsupported instruction, gives SIGABRT.
+- **Refused.** Register and memory writes, watchpoints, threads and the integer IR and native engines.
+
+`homebrew_gdb` in `tests/cartridge_run` drives the crash fixture through the protocol. GDB 15.1 (`gdb-multiarch`) was checked by hand with the same session: break at `store_result`, `bt` naming `main`, `stepi` into SIGSEGV with cause `0xc` and badvaddr 0, `x/2i`, Ctrl-C and detach.
+
 ## Cartridge image inspection
 
 ```sh

@@ -96,6 +96,17 @@ pub struct ExceptionRegisters {
     pub fcsr: u32,
 }
 
+/// Registers a debugger shows beside the GPRs, sampled without a guest
+/// access. `status`, `bad_vaddr` and `cause` are absent without CP0.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DebugRegisters {
+    pub hi: u64,
+    pub lo: u64,
+    pub status: Option<u32>,
+    pub bad_vaddr: Option<VirtualAddress>,
+    pub cause: Option<u32>,
+}
+
 /// Explicit CPU fields at an instruction boundary. `pc` is the next instruction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CpuObservation {
@@ -381,6 +392,18 @@ impl Machine {
             cause: cp0.cause(self.rcp_interrupt_requested()),
             fcsr: self.cop1.fcsr(),
         })
+    }
+
+    /// HI, LO and the CP0 registers a debugger shows, without a guest access.
+    pub fn debug_registers(&self) -> DebugRegisters {
+        let cp0 = self.cop0.as_ref();
+        DebugRegisters {
+            hi: self.hi_lo.hi,
+            lo: self.hi_lo.lo,
+            status: cp0.map(|cp0| cp0.status),
+            bad_vaddr: cp0.map(|cp0| cp0.bad_vaddr),
+            cause: cp0.map(|cp0| cp0.cause(self.rcp_interrupt_requested())),
+        }
     }
 
     /// Inspect bytes in the implemented physical RAM window without a CPU access.
