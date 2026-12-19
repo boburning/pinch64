@@ -82,8 +82,7 @@ impl IdleLoop {
 /// A `J` whose target is its own address. The target keeps the upper
 /// bits of the slot's PC, so a jump in a region's last word leaves it.
 pub(super) fn is_self_jump(word: u32, pc: VirtualAddress) -> bool {
-    let slot = pc.0.wrapping_add(4);
-    word >> 26 == 2 && (slot & !0x0fff_ffff) | (u64::from(word & 0x03ff_ffff) << 2) == pc.0
+    word >> 26 == 2 && crate::integer_ir::direct_jump_target(pc, word & 0x03ff_ffff) == pc
 }
 
 impl Machine {
