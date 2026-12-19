@@ -31,8 +31,9 @@
 //!
 //! A sixth family splits the hot block at an early conditional branch on
 //! a loop counter. Its taken side runs less often than half the time, so
-//! the block keeps the other side and guards the branch. Both sides then
-//! leave through a shared tail rather than repeating the block.
+//! the block guards the branch and compiles the taken side as an
+//! alternate span. Both sides leave through a shared tail rather than
+//! repeating the block.
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError, TestRunner};
@@ -67,9 +68,9 @@ const HANDLER: [u32; 5] = [
 ];
 const WORK: [u32; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
 // The split family's longest layout: a head of at most 2 + 4 words, a
-// fallthrough of at most 16 + 4, an alternate of at most 10 + 4 and the
-// shared tail.
-const SPLIT_WORDS: usize = 6 + 20 + 14 + 2;
+// fallthrough of at most 14 + 4, an alternate of at most 12 + 4 and the
+// shared tail. Either side can be the longer one.
+const SPLIT_WORDS: usize = 6 + 18 + 16 + 2;
 // The timer family's handler: set Compare `delta` increments past the
 // Count it reads on an interrupt, and skip the faulting word on any
 // other exception.
@@ -458,8 +459,8 @@ fn split() -> impl Strategy<Value = Split> {
         prop::sample::select(vec![3u16, 7, 15]),
         prop::bool::weighted(0.1),
         alu().prop_map(unchecked),
-        prop::collection::vec(split_op(), 4..=16),
-        prop::collection::vec(split_op(), 2..=10),
+        prop::collection::vec(split_op(), 2..=14),
+        prop::collection::vec(split_op(), 2..=12),
     )
         .prop_map(|(head, mask, likely, slot, fallthrough, alternate)| Split {
             head,
@@ -473,9 +474,10 @@ fn split() -> impl Strategy<Value = Split> {
 
 /// Lay out the split family's loop: the head counts passes in s2 and
 /// branches on its low bits to the alternate side. Each side ends with a
-/// branch to the tail, which returns to the head. A fault in a branch
-/// slot resumes in the slot without the branch, so a second branch to
-/// the tail follows it.
+/// branch to the tail, which returns to the head through s4. A direct
+/// return would join the tail to the head as one repeating block, which
+/// keeps no alternate span. A fault in a branch slot resumes in the slot
+/// without the branch, so a second branch to the tail follows it.
 fn encode_split(split: &Split) -> Vec<u32> {
     const TO_TAIL: u32 = 0x1000_0000;
     let mut words = split.head.clone();
@@ -501,7 +503,7 @@ fn encode_split(split: &Split) -> Vec<u32> {
     let alternate = words.len();
     side(&mut words, &split.alternate);
     let tail = words.len();
-    words.extend([0x1000_0000 | (-(tail as i32 + 1) as u32 & 0xffff), 0]);
+    words.extend([0x0280_0008, 0]); // jr s4
     words[branch] |= (alternate - branch - 1) as u32;
     for at in tails {
         words[at] |= (tail - at - 1) as u32;
@@ -611,6 +613,8 @@ struct Case {
     toggle: Option<u32>,
     // Words that s0 starts past the window's first line.
     shift: u64,
+    // The split family returns from its tail through s4.
+    split: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -750,11 +754,12 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                     fcsr,
                     full,
                     data,
-                    cuts: split.map_or(cuts, |(_, cuts)| cuts),
+                    cuts: split.as_ref().map_or(cuts, |(_, cuts)| cuts.clone()),
                     mapping,
                     timer,
                     toggle: toggle.map(|(bits, _)| bits),
                     shift,
+                    split: split.is_some(),
                 }
             },
         )
@@ -811,6 +816,9 @@ fn start(template: &Machine, case: &Case) -> Machine {
         write(&mut machine.ram[at..], &case.words);
         machine.cpu.gpr[16] = CACHED_BASE + 4 * case.shift;
         machine.cpu.gpr[17] = UNCACHED_BASE;
+        if case.split {
+            machine.cpu.gpr[20] = LOOP_PC.0;
+        }
     }
     // CU1 and CU0 as at the boot handoff, with FR for full-width registers.
     let cop0 = machine.cop0.as_mut().unwrap();
