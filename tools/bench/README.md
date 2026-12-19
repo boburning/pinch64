@@ -1439,6 +1439,21 @@ are not a queue for new Qt-only campaigns. Adapt and verify those contracts
 against the actual Slint build when it is available. SDL/headless and libretro
 work keep their existing scopes.
 
+### Slint diagnostic reports
+
+The player previews a local report in **Diagnostics…** on Home or in the
+pause menu. Review the contents before sharing. Save to a new JSON file.
+`player.py` checks paired Slint reports as a separate format from Qt.
+Keep the executable, backend, renderer and API, engine settings and
+timeline fixed. A native guest renderer and the UI renderer are independent.
+A paused report can show an empty audio queue even after successful playback.
+
+Slint installs a rendering notifier on the first preview to identify the UI
+graphics API. On FemtoVG in 1.19.1 the notifier adds a flush on subsequent
+redraws until process exit. Label `--qpc` intervals between such reports as
+instrumented, keep that condition the same across a comparison and use fresh
+processes without a preview to measure normal play.
+
 ### Compare paced Qt sessions
 
 For necessary baseline reproduction, use [Qt diagnostics](../../frontend/qt/README.md) with

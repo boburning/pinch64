@@ -282,6 +282,8 @@ pub struct Observation {
     pub keyboard_sampling: InputSampling,
     pub gamepad_sampling: InputSampling,
     pub native_cpu: Option<NativeActivity>,
+    /// Effective RSP policy in the active machine, including runtime overrides.
+    pub native_rsp: Option<bool>,
     pub window_guest_ns: u64,
     pub window_work_ns: u64,
     pub sustained_over_budget: bool,
@@ -647,6 +649,7 @@ struct Output {
     keyboard_sampling: InputSampling,
     gamepad_sampling: InputSampling,
     native_cpu: NativeActivity,
+    native_rsp: Option<bool>,
     work_budget: WorkBudget,
     vulkan: Option<VulkanDevice>,
     phase: Phase,
@@ -788,6 +791,7 @@ impl Output {
     fn retire_frame(&mut self, session: &CartridgeSession) {
         self.reset_worker_run();
         self.native_cpu = NativeActivity::default();
+        self.native_rsp = Some(session.native_rsp());
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
         self.run_ticks = self.guest_ticks;
         self.pictured = false;
@@ -1665,6 +1669,7 @@ impl Player {
                     keyboard_sampling: output.keyboard_sampling,
                     gamepad_sampling: output.gamepad_sampling,
                     native_cpu: cfg!(feature = "native-cpu").then_some(output.native_cpu),
+                    native_rsp: output.native_rsp,
                     window_guest_ns: guest.as_nanos() as u64,
                     window_work_ns: work.as_nanos() as u64,
                     sustained_over_budget: output.work_budget.over_budget(),
@@ -2797,6 +2802,7 @@ fn run(
                             output.input_digest = Some(pinch64_host::InputDigest::default());
                         }
                         output.vulkan = VulkanDevice::attached(&session.session);
+                        output.native_rsp = Some(session.session.native_rsp());
                         output.active_presence = session.presence;
                         output.game_ports = game_ports;
                         output.expansion_active = session.session.hardware().expansion_pak;

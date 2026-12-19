@@ -25,6 +25,8 @@ component Explanation inherits Text {
 export component SessionPanel inherits Rectangle {
     in property <Screen> screen;
     in property <ProgressView> progress;
+    in property <bool> return-to-report;
+    callback diagnostics();
     callback request(Intent);
     callback confirm(string);
     private property <bool> idle: !screen.waiting && !screen.modal;
@@ -151,6 +153,13 @@ export component SessionPanel inherits Rectangle {
                     preferred: root.progress.focus == Intent.progress;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.progress); }
+                }
+                if !root.asking && !root.progress.showing : MenuButton {
+                    text: @tr("Diagnostics…");
+                    enabled: root.idle;
+                    preferred: root.return-to-report;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    clicked => { root.diagnostics(); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
                     text: root.progress.has-state ? @tr("Replace temporary state…") : @tr("Save temporary state");

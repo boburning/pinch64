@@ -31,6 +31,101 @@ fn inside(ui: &AppWindow, label: &str) {
     assert!(origin.y + rect.height <= bounds.height + 1.);
 }
 
+// Use the controller's actual Slint dispatch path. Native picker ownership
+// and literal saved bytes need a separate live run.
+fn report_controls(ui: &AppWindow) {
+    use app::menu::navigate;
+    use pinch64_player::{MenuCommand::*, Pending, Phase};
+    let last = std::rc::Rc::new(std::cell::Cell::new(ReportAction::Show));
+    let result = last.clone();
+    ui.on_report_action(move |action, visible| {
+        if action == ReportAction::Save {
+            assert_eq!(visible, "{}");
+        }
+        result.set(action);
+    });
+    let route = |commands| navigate(ui, Phase::Paused, Pending::None, commands);
+    let set = |step, modal| {
+        ui.set_screen(Screen {
+            modal,
+            ..ui.get_screen()
+        });
+        ui.set_report(ReportView {
+            step,
+            content: "{}".into(),
+            return_focus: false,
+        });
+        inside(ui, "Close report");
+        inside(ui, "Save report…");
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
+    };
+    set(ReportStep::Preview, false);
+    route(vec![Activate]);
+    assert_eq!(last.get(), ReportAction::Back);
+    route(vec![Next, Activate]);
+    assert_eq!(last.get(), ReportAction::Save);
+    for step in [
+        ReportStep::NoSelection,
+        ReportStep::Saved,
+        ReportStep::Exists,
+    ] {
+        set(ReportStep::Choosing, true);
+        assert_eq!(button(ui, "Save report…").accessible_enabled(), Some(false));
+        if step != ReportStep::NoSelection {
+            set(ReportStep::Writing, false);
+        }
+        last.set(ReportAction::Show);
+        set(step, false);
+        route(vec![Activate]);
+        assert_eq!(last.get(), ReportAction::Save);
+        route(vec![Previous, Activate]);
+        assert_eq!(last.get(), ReportAction::Back);
+    }
+    assert!(ui.get_screen().paused);
+    ui.set_report(ReportView::default());
+    inside(ui, "Game progress…");
+}
+
+fn report_preview(ui: &AppWindow) {
+    inside(ui, "Diagnostics…");
+    button(ui, "Diagnostics…").invoke_accessible_default_action();
+    // The semantic platform has no event loop, device or native parent.
+    // Pull real observer completions just as the production timer would.
+    let start = std::time::Instant::now();
+    while ui.get_report().step == ReportStep::Preparing {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+        ui.invoke_observe(false);
+        std::thread::yield_now();
+    }
+    let report = ui.get_report();
+    assert_eq!(report.step, ReportStep::Preview);
+    inside(ui, "Close report");
+    inside(ui, "Save report…");
+    assert!(
+        ElementHandle::find_by_accessible_label(ui, "Open game")
+            .next()
+            .is_none()
+    );
+    let shown = ElementHandle::find_by_accessible_label(ui, "Report contents")
+        .next()
+        .expect("read-only JSON preview");
+    assert_eq!(shown.accessible_value().unwrap(), report.content);
+    let doc: serde_json::Value = serde_json::from_str(&report.content).unwrap();
+    assert_eq!(doc["session"]["phase"], "Home");
+    assert_eq!(doc["backend"]["slint_renderer"], "unavailable");
+    assert_eq!(doc["backend"]["window_system"], "unavailable");
+    assert!(doc["backend"].get("guest_vulkan").is_none());
+
+    ui.invoke_report_action(ReportAction::Save, "stale".into());
+    assert_eq!(ui.get_report().step, ReportStep::Preview);
+    button(ui, "Save report…").invoke_accessible_default_action();
+    assert_eq!(ui.get_report().step, ReportStep::NoDialog);
+    assert_eq!(ui.get_report().content, report.content);
+    button(ui, "Close report").invoke_accessible_default_action();
+    assert_eq!(ui.get_report().step, ReportStep::Closed);
+    inside(ui, "Open game");
+}
+
 fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     use app::menu::{Menu, navigate};
     use pinch64_player::{MenuCommand::*, Pending, Phase};
@@ -153,6 +248,7 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(failed.status.contains("file chooser"));
     assert!(failed.home && !failed.modal && !failed.waiting);
     assert_eq!(button(&ui, "Open game").accessible_enabled(), Some(true));
+    report_preview(&ui);
     assert!(!profile.exists());
     app::Desktop::finish(app).unwrap();
     ui.hide().unwrap();
@@ -219,6 +315,7 @@ fn desktop_controls_on_the_semantic_backend() {
     let events = requested.clone();
     ui.on_request(move |intent| events.set(intent));
     controller_boundaries(&ui, &requested);
+    report_controls(&ui);
     button(&ui, "Game progress…").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Progress);
     ui.set_progress(ProgressView {

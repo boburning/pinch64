@@ -4,6 +4,7 @@
 
 mod app;
 mod input;
+mod report;
 mod startup;
 #[cfg(all(test, slint_inspection))]
 mod surface_tests;

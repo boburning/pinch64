@@ -22,6 +22,7 @@ use crate::input::{Context, Keys};
 use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
+mod diagnostics;
 pub(crate) mod menu;
 mod progress;
 use progress::Progress;
@@ -63,6 +64,7 @@ pub struct Desktop {
     ending: bool,
     message: SharedString,
     progress: Progress,
+    diagnostics: diagnostics::Diagnostics,
 }
 
 impl Desktop {
@@ -91,6 +93,7 @@ impl Desktop {
             ending: false,
             message: SharedString::default(),
             progress: Progress::default(),
+            diagnostics: diagnostics::Diagnostics::default(),
         }));
 
         if !(settings.keyboard && settings.pads && settings.sticks && settings.hardware) {
@@ -128,6 +131,12 @@ impl Desktop {
                 } else {
                     state.borrow_mut().request(&ui, intent);
                 }
+            }
+        });
+        let (state, window) = weak();
+        ui.on_report_action(move |action, visible| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                Self::report_action(&state, &ui, action, visible);
             }
         });
         let (state, window) = weak();
@@ -205,6 +214,7 @@ impl Desktop {
             && self.view.pending == Pending::None
             && !self.picking
             && !self.closing
+            && !self.diagnostics.showing()
     }
 
     fn can_resume(&self) -> bool {
@@ -294,6 +304,18 @@ impl Desktop {
         EventResult::Propagate
     }
 
+    fn ensure_timer(&self, ui: &AppWindow) {
+        if !self.timer.running() {
+            let weak = ui.as_weak();
+            self.timer
+                .start(TimerMode::Repeated, Duration::from_millis(8), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_observe(true);
+                    }
+                });
+        }
+    }
+
     fn open(&mut self, ui: &AppWindow, path: PathBuf) {
         if !self.idle() {
             return;
@@ -309,15 +331,7 @@ impl Desktop {
             .open(path, self.profile.clone(), None, false, false)
         {
             ui.set_game_name(name.into());
-            if !self.timer.running() {
-                let weak = ui.as_weak();
-                self.timer
-                    .start(TimerMode::Repeated, Duration::from_millis(8), move || {
-                        if let Some(ui) = weak.upgrade() {
-                            ui.invoke_observe(true);
-                        }
-                    });
-            }
+            self.ensure_timer(ui);
         } else {
             self.message = "Couldn’t start opening this game.".into();
         }
@@ -373,9 +387,10 @@ impl Desktop {
     }
 
     fn request(&mut self, ui: &AppWindow, intent: Intent) {
-        if self.picking || self.closing {
+        if self.picking || self.closing || self.diagnostics.showing() {
             return;
         }
+        self.diagnostics.clear_focus();
         // A queued shortcut or activation cannot reach another page or
         // approve a destructive action. Confirmation has its own callback.
         if self.progress.confirming() && intent != Intent::Back
@@ -444,7 +459,7 @@ impl Desktop {
     }
 
     fn confirm(&mut self, ui: &AppWindow, key: u64) {
-        if self.picking || self.closing {
+        if self.picking || self.closing || self.diagnostics.showing() {
             return;
         }
         if let Some(action) = self.progress.review_action(&self.view, key, Instant::now()) {
@@ -457,7 +472,7 @@ impl Desktop {
     }
 
     fn close(&mut self, ui: &AppWindow) {
-        if self.picking {
+        if self.picking || self.diagnostics.working() {
             return;
         }
         match self.view.pending {
@@ -538,13 +553,23 @@ impl Desktop {
         {
             ui.window().set_fullscreen(false);
         }
+        if self.diagnostics.showing() {
+            self.diagnostics
+                .observe(ui, &self.player, &next, &mut self.closing);
+        } else if next.phase != self.view.phase || next.pending != Pending::None {
+            self.diagnostics.clear_focus();
+        }
         self.progress.reconcile(&next, self.closing);
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         self.view = next;
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
-        let interval = Duration::from_millis(if home { 250 } else { 8 });
+        let interval = Duration::from_millis(if home && !self.diagnostics.working() {
+            250
+        } else {
+            8
+        });
         if self.timer.running() && self.timer.interval() != interval {
             self.timer.set_interval(interval);
         }
@@ -610,6 +635,9 @@ impl Desktop {
                 && view.state_result == StateResult::RecoverRenderer,
             status,
         };
+        if self.diagnostics.project(ui) {
+            self.menu.invalidate();
+        }
         if screen.paused || screen.interrupted {
             self.menu.project(ui, self.progress.project(view));
         }

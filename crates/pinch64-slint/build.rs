@@ -6,6 +6,21 @@ fn main() {
     {
         use slint_build::{CompilerConfiguration, EmbedResourcesKind};
 
+        // Slint provides no runtime version string. Use the one resolved
+        // version in the build, and stop on an ambiguous dependency graph.
+        let lock = include_str!("../../Cargo.lock")
+            .parse::<toml::Table>()
+            .unwrap();
+        let mut versions = lock["package"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["name"].as_str() == Some("slint"))
+            .map(|p| p["version"].as_str().unwrap());
+        let version = versions.next().expect("locked Slint dependency");
+        assert!(versions.next().is_none(), "multiple Slint versions");
+        println!("cargo::rustc-env=PINCH64_SLINT_VERSION={version}");
+
         let config = CompilerConfiguration::new()
             .with_style("fluent".into())
             .embed_resources(EmbedResourcesKind::EmbedFiles);
