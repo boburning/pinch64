@@ -67,7 +67,7 @@ qt_add_qml_module(pinch64-ui STATIC
     PLUGIN_TARGET pinch64-ui-plugin
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Pinch64/Player"
     QML_FILES Main.qml KeyboardDialog.qml GamepadDialog.qml ControllerDialog.qml PakDialog.qml
-              PlayerButton.qml ProgressDialog.qml Theme.qml ToggleDialog.qml
+              PlayerButton.qml ProgressDialog.qml Theme.qml
     SOURCES keyboard.cpp keyboard.h bridge.h player.cpp player.h confirmation_timer.h pseudolocale.h
 )
 # English plural forms. Qt resolves a %n string's forms only from a compiled

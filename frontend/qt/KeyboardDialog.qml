@@ -26,15 +26,10 @@ Dialog {
     onClosed: capturing = -1
 
     function actions() {
-        const buttons = [leftHand, rightHand]
+        const buttons = []
         for (let i = 0; i < bindings.count; ++i)
             buttons.push(bindings.itemAt(i))
         return buttons.concat([reset, done])
-    }
-
-    function useLayout(layout, saved) {
-        capturing = -1
-        feedback = player.useKeyLayout(layout) || saved
     }
 
     function revealBinding() {
@@ -69,28 +64,6 @@ Dialog {
                 : editor.feedback || qsTr("Choose a control, then press a key. Used keys swap controls. Changes save immediately.")
             Accessible.role: Accessible.Paragraph
             onTextChanged: if (editor.opened) Accessible.announce(text, Accessible.Polite)
-        }
-        Flow {
-            Layout.fillWidth: true
-            spacing: Theme.space
-            PlayerButton {
-                id: leftHand
-                objectName: "leftHandKeys"
-                width: Math.min(implicitWidth, parent ? parent.width : implicitWidth)
-                text: qsTr("Left-hand keys")
-                Accessible.description: qsTr("Stick on W A S D, A on Space, C buttons on T F G H, Start on R")
-                onClicked: editor.useLayout(PlayerModel.LeftHandKeys,
-                    qsTr("Left-hand keys chosen: stick on W A S D, A on Space, B on E, Z on Q, C buttons on T F G H, Start on R."))
-            }
-            PlayerButton {
-                id: rightHand
-                objectName: "rightHandKeys"
-                width: Math.min(implicitWidth, parent ? parent.width : implicitWidth)
-                text: qsTr("Right-hand keys")
-                Accessible.description: qsTr("Stick on I J K L, A on Space, C buttons on Y G H B, Start on Enter")
-                onClicked: editor.useLayout(PlayerModel.RightHandKeys,
-                    qsTr("Right-hand keys chosen: stick on I J K L, A on Space, B on U, Z on O, C buttons on Y G H B, Start on Enter."))
-            }
         }
         ScrollView {
             id: scroll
@@ -157,7 +130,10 @@ Dialog {
                 id: reset
                 objectName: "resetKeys"
                 text: qsTr("Reset all keys")
-                onClicked: editor.useLayout(PlayerModel.StandardKeys, qsTr("Default keys restored."))
+                onClicked: {
+                    editor.capturing = -1
+                    editor.feedback = editor.player.resetKeys() || qsTr("Default keys restored.")
+                }
             }
             Item { Layout.fillWidth: true }
             PlayerButton {
