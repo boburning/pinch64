@@ -74,6 +74,36 @@ fn desktop_controls_on_the_semantic_backend() {
     });
     inside(&ui, "Pause");
     inside(&ui, "Fullscreen");
+    // A button in a disappearing toolbar cannot retain keyboard ownership.
+    // The next F11 must get back out without a click on the picture first.
+    let requests = std::rc::Rc::new(std::cell::Cell::new(0));
+    let capture = requests.clone();
+    ui.on_request(move |intent| {
+        assert_eq!(intent, Intent::Fullscreen);
+        capture.set(capture.get() + 1);
+    });
+    assert!(!ui.get_game_focused());
+    button(&ui, "Fullscreen").invoke_accessible_default_action();
+    assert_eq!(requests.get(), 1);
+    assert!(ui.get_game_focused(), "fullscreen lost the game focus");
+    ui.set_screen(Screen {
+        playing: true,
+        full: true,
+        ..Screen::default()
+    });
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Fullscreen")
+            .next()
+            .is_none()
+    );
+    use slint::platform::{Key, WindowEvent};
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::F11.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::F11.into(),
+    });
+    assert_eq!(requests.get(), 2);
     ui.set_screen(Screen {
         paused: true,
         can_resume: true,

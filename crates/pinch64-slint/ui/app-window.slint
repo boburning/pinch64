@@ -40,6 +40,14 @@ export component AppWindow inherits Window {
     out property <bool> game-focused: game-scope.has-focus;
     callback game-focus-changed(bool);
     public function focus-game() { game-scope.focus(); }
+    function toggle-fullscreen() {
+        // The focused header button disappears in fullscreen. Give the
+        // game its keys before retiring the button, including for F11.
+        if (root.screen.playing && !root.busy) {
+            game-scope.focus();
+        }
+        root.request(Intent.fullscreen);
+    }
     callback request(Intent);
     callback choose(string, int);
     callback observe(bool);
@@ -83,7 +91,7 @@ export component AppWindow inherits Window {
                 }
             }
             if (event.text == Key.F11 && !root.screen.home) {
-                root.request(Intent.fullscreen);
+                root.toggle-fullscreen();
                 return accept;
             }
             if (event.modifiers.control && (event.text == "o" || event.text == "O") && root.screen.home && !root.busy) {
@@ -127,7 +135,7 @@ export component AppWindow inherits Window {
                     if !root.screen.home : Button {
                         text: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
                         enabled: !root.screen.modal;
-                        clicked => { root.request(Intent.fullscreen); }
+                        clicked => { root.toggle-fullscreen(); }
                     }
                 }
             }
