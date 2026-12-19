@@ -46,6 +46,10 @@ pub struct SettingsWrite {
 }
 
 pub(crate) enum Change {
+    Keys {
+        old: keyboard::Bindings,
+        next: keyboard::Bindings,
+    },
     Buttons {
         old: pad_bindings::Bindings,
         next: pad_bindings::Bindings,
@@ -59,6 +63,7 @@ pub(crate) enum Change {
 impl SettingsWrite {
     pub(crate) fn save(self) -> (EditResult, Change) {
         let result = match &self.change {
+            Change::Keys { old, next } => next.save(&self.profile, *old),
             Change::Buttons { old, next } => next.save(&self.profile, *old),
             Change::Range { old, next } => next.save(&self.profile, *old),
         };
@@ -98,21 +103,21 @@ impl Player {
 
     /// None restores the default keyboard map. Reassigning a key swaps the
     /// displaced action according to the shared bindings policy.
-    pub fn change_key(&mut self, profile: &Path, binding: Option<(usize, u8)>) -> EditResult {
+    pub fn change_key(&mut self, profile: &Path, binding: Option<(usize, u8)>) -> bool {
         if !self.can_edit_bindings() {
-            return EditResult::Invalid;
+            return false;
         }
         let old = self.key_bindings;
         let next = match binding {
             None => keyboard::Bindings::default(),
             Some((index, key)) => {
                 let Some(next) = old.bind(index, key) else {
-                    return EditResult::Invalid;
+                    return false;
                 };
                 next
             }
         };
-        EditResult::publish(next.save(profile, old), || self.key_bindings = next)
+        self.queue_settings(profile, Change::Keys { old, next })
     }
 
     pub fn pad_source(&self, port: usize, action: usize) -> Option<u8> {

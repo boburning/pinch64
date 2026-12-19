@@ -24,6 +24,7 @@ use crate::{AppWindow, Intent, Question, Screen, video};
 
 mod diagnostics;
 mod gamepad;
+mod keyboard;
 pub(crate) mod menu;
 mod progress;
 use progress::Progress;
@@ -66,6 +67,7 @@ pub struct Desktop {
     message: SharedString,
     progress: Progress,
     gamepads: gamepad::Editor,
+    keyboard: keyboard::Editor,
     diagnostics: diagnostics::Diagnostics,
 }
 
@@ -96,6 +98,7 @@ impl Desktop {
             message: SharedString::default(),
             progress: Progress::default(),
             gamepads: gamepad::Editor::new(&settings),
+            keyboard: keyboard::Editor::new(settings.keyboard),
             diagnostics: diagnostics::Diagnostics::default(),
         }));
 
@@ -134,6 +137,12 @@ impl Desktop {
                 } else {
                     state.borrow_mut().request(&ui, intent);
                 }
+            }
+        });
+        let (state, window) = weak();
+        ui.on_keyboard_action(move |action, row, key| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                state.borrow_mut().keyboard_action(&ui, action, row, key);
             }
         });
         let (state, window) = weak();
@@ -225,6 +234,7 @@ impl Desktop {
             && !self.closing
             && !self.diagnostics.showing()
             && !self.gamepads.showing()
+            && !self.keyboard.showing()
     }
 
     fn can_resume(&self) -> bool {
@@ -259,6 +269,10 @@ impl Desktop {
                 self.focused = *active;
                 if !active {
                     self.keys.clear();
+                    if self.keyboard.capturing() {
+                        self.keyboard.cancel();
+                        self.keyboard.project(ui);
+                    }
                     self.modifiers = ModifiersState::empty();
                 }
                 self.publish_keys();
@@ -275,6 +289,10 @@ impl Desktop {
             } => {
                 if self.context() == Context::Menu {
                     self.menu.invalidate();
+                    if self.keyboard.capturing() && event.state == ElementState::Pressed {
+                        self.capture_key(ui, event.physical_key, event.repeat, *is_synthetic);
+                        return EventResult::PreventDefault;
+                    }
                 }
                 // Opening blocks gameplay, but its Cancel shortcut still
                 // belongs to Slint. Never turn a repeated or synthetic
@@ -397,10 +415,16 @@ impl Desktop {
     }
 
     fn request(&mut self, ui: &AppWindow, intent: Intent) {
-        if self.picking || self.closing || self.diagnostics.showing() || self.gamepads.showing() {
+        if self.picking
+            || self.closing
+            || self.diagnostics.showing()
+            || self.gamepads.showing()
+            || self.keyboard.showing()
+        {
             return;
         }
         self.diagnostics.clear_focus();
+        self.keyboard.clear_focus();
         self.gamepads.clear_focus();
         // A queued shortcut or activation cannot reach another page or
         // approve a destructive action. Confirmation has its own callback.
@@ -422,6 +446,7 @@ impl Desktop {
                 self.closing = true;
                 true
             }
+            Intent::Keyboard => self.keyboard.open(&self.player, &self.view),
             Intent::Gamepads if self.gamepads.open(&self.view) => {
                 self.ensure_timer(ui);
                 true
@@ -474,7 +499,12 @@ impl Desktop {
     }
 
     fn confirm(&mut self, ui: &AppWindow, key: u64) {
-        if self.picking || self.closing || self.diagnostics.showing() || self.gamepads.showing() {
+        if self.picking
+            || self.closing
+            || self.diagnostics.showing()
+            || self.gamepads.showing()
+            || self.keyboard.showing()
+        {
             return;
         }
         if let Some(action) = self.progress.review_action(&self.view, key, Instant::now()) {
@@ -595,6 +625,7 @@ impl Desktop {
             }
             ui.set_gamepads(pads);
         }
+        self.keyboard.reconcile(&self.player, &next, self.closing);
         self.progress.reconcile(&next, self.closing);
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None
@@ -673,6 +704,9 @@ impl Desktop {
                 && view.state_result == StateResult::RecoverRenderer,
             status,
         };
+        if self.keyboard.project(ui) {
+            self.menu.invalidate();
+        }
         if self.diagnostics.project(ui) {
             self.menu.invalidate();
         }

@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Button, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export enum KeyboardAction { choose, reset, back }
+export enum KeyboardStatus { ready, saving, saved, reset, canceled, unsupported, unavailable, failed, unsynced }
+export struct KeyboardView {
+    key: string,
+    showing: bool,
+    return-focus: bool,
+    readable: bool,
+    // One-based while capturing. Zero leaves the keyboard in menu mode.
+    capture: int,
+    keys: [string],
+    status: KeyboardStatus,
+}
+
+export component KeyboardPanel inherits Rectangle {
+    in property <KeyboardView> keyboard;
+    callback action(KeyboardAction, int, string);
+    private property <bool> saving: keyboard.status == KeyboardStatus.saving;
+    private property <bool> capturing: keyboard.capture > 0 && !root.saving;
+    private property <[string]> names: [
+        @tr("Stick left"), @tr("Stick right"), @tr("Stick down"), @tr("Stick up"),
+        @tr("D-pad up"), @tr("D-pad down"), @tr("D-pad left"), @tr("D-pad right"),
+        @tr("A"), @tr("B"), @tr("L"), @tr("R"), @tr("Z"), @tr("C up"),
+        @tr("C down"), @tr("C left"), @tr("C right"), @tr("Start"),
+    ];
+
+    pure function key-name(key: string) -> string {
+        return key == "<" ? @tr("Left") : key == ">" ? @tr("Right")
+            : key == "v" ? @tr("Down") : key == "^" ? @tr("Up")
+            : key == " " ? @tr("Space") : key == "\u{000d}" ? @tr("Enter") : key;
+    }
+
+    pure function feedback(status: KeyboardStatus) -> string {
+        return !root.keyboard.readable ? @tr("Couldn’t read the keyboard settings. Using defaults. Check the profile folder before editing.")
+            : root.saving ? @tr("Saving keyboard settings…")
+            : root.capturing ? @tr("Press a letter, digit, arrow, Space or Enter for {}. Esc cancels.", root.names[root.keyboard.capture - 1])
+            : status == KeyboardStatus.saved ? @tr("Saved. Choosing a key already in use swaps the controls.")
+            : status == KeyboardStatus.reset ? @tr("Default keys restored.")
+            : status == KeyboardStatus.canceled ? @tr("Key change canceled.")
+            : status == KeyboardStatus.unsupported ? @tr("Use a letter, digit, arrow, Space or Enter without modifiers.")
+            : status == KeyboardStatus.unavailable ? @tr("You can only change keys while paused.")
+            : status == KeyboardStatus.failed ? @tr("Couldn’t save. Check the profile folder for changes. Your controls are unchanged.")
+            : status == KeyboardStatus.unsynced ? @tr("Keys updated. Storage could not confirm the save. Check your settings next time.")
+            : @tr("Choose a control, then press a key. Used keys swap controls. Changes save immediately.");
+    }
+
+    function reveal(top: length, size: length) {
+        if (top + scroll.content-y < 0px) {
+            scroll.content-y = min(0px, 4px - top);
+        } else if (top + size + scroll.content-y > scroll.visible-height) {
+            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, scroll.visible-height - top - size - 4px));
+        }
+    }
+
+    background: Theme.surface;
+    border-color: Theme.divider;
+    border-width: 1px;
+    border-radius: 12px;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Text {
+            text: @tr("Keyboard · Controller 1");
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: 700;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        feedback-text := Text {
+            text: root.feedback(root.keyboard.status);
+            color: Theme.secondary;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        scroll := ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                width: scroll.visible-width;
+                spacing: 6px;
+                alignment: start;
+                for name[index] in root.names : Button {
+                    min-height: 36px;
+                    horizontal-stretch: 1;
+                    text: @tr("{} · {}", name, root.key-name(root.keyboard.keys[index]));
+                    enabled: root.keyboard.readable && !root.capturing && !root.saving;
+                    accessible-description: feedback-text.text;
+                    private property <bool> selected: root.keyboard.capture == index + 1;
+                    changed selected => {
+                        if (!self.selected && root.keyboard.showing) {
+                            self.focus();
+                            root.reveal(self.y, self.height);
+                        }
+                    }
+                    changed has-focus => { if (self.has-focus) { root.reveal(self.y, self.height); } }
+                    clicked => { root.action(KeyboardAction.choose, index, root.keyboard.key); }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Button {
+                text: @tr("Reset all keys");
+                accessible-description: feedback-text.text;
+                enabled: root.keyboard.readable && !root.capturing && !root.saving;
+                private property <bool> restoring: root.saving && root.keyboard.capture == 0;
+                changed restoring => { if (!self.restoring && root.keyboard.showing) { self.focus(); } }
+                min-height: 36px;
+                clicked => { root.action(KeyboardAction.reset, 0, root.keyboard.key); }
+            }
+            Button {
+                enabled: !root.saving;
+                text: root.capturing ? @tr("Cancel") : @tr("Done");
+                accessible-description: feedback-text.text;
+                min-height: 36px;
+                primary: true;
+                init => { self.focus(); }
+                changed text => { if (root.capturing) { self.focus(); } }
+                clicked => { root.action(KeyboardAction.back, 0, root.keyboard.key); }
+            }
+        }
+    }
+}

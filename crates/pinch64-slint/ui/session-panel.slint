@@ -28,6 +28,7 @@ export component SessionPanel inherits Rectangle {
     in property <ProgressView> progress;
     in property <bool> return-to-report;
     in property <bool> return-to-gamepads;
+    in property <bool> return-to-keyboard;
     callback diagnostics();
     callback request(Intent);
     callback confirm(string);
@@ -96,7 +97,8 @@ export component SessionPanel inherits Rectangle {
                     color: Theme.error;
                 }
                 if !root.asking && !root.progress.showing && root.screen.pad-missing : Explanation {
-                    text: @tr("{} You can also open Gamepads.", root.reconnect-hint);
+                    text: root.screen.paused ? @tr("{} You can also open Gamepads.", root.reconnect-hint)
+                        : root.reconnect-hint;
                 }
                 if !root.asking && !root.progress.showing && root.screen.no-audio : Explanation {
                     text: @tr("Audio unavailable");
@@ -126,7 +128,7 @@ export component SessionPanel inherits Rectangle {
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     text: @tr("Resume");
                     enabled: root.idle && root.screen.can-resume;
-                    preferred: root.progress.focus == Intent.resume;
+                    preferred: root.progress.focus == Intent.resume && !root.return-to-keyboard;
                     primary: true;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.resume); }
@@ -158,6 +160,13 @@ export component SessionPanel inherits Rectangle {
                     preferred: root.progress.focus == Intent.progress;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.progress); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    text: @tr("Keyboard…");
+                    enabled: root.idle;
+                    preferred: root.return-to-keyboard;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    clicked => { root.request(Intent.keyboard); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     text: @tr("Gamepads…");
