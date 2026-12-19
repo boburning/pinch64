@@ -254,6 +254,20 @@ aiming and accessible hold/toggle alternatives use the same guest input model
 and need their own usability/latency evidence. Native N64 Mouse emulation stays
 in M6-09; game-memory/control patches stay in M6-25.
 
+The shared hold/toggle model is `pinch64_host::ButtonLatch`, one per controller
+port. Selected buttons latch on a new host press and release on the next press;
+the stick and other buttons pass through. A frontend observes each host input
+sample when it publishes it, so a tap between two guest reads still toggles, and
+the guest sees only the resulting buttons at its ordinary sample point.
+Releasing gameplay input (focus loss, pause, session end) or changing the
+selection releases every latch. A button already held when a latch starts must
+be released before its first press counts. `pinch64_sdl::toggles` stores each
+port's selection in the profile's `toggles.bin`, so one port's choice never
+changes another's input. `pinch64_sdl::keyboard::Layout` adds left-hand and
+right-hand keyboard layouts that reach every control from one side and stay
+editable key by key. Frontend integration and usability evidence belong to the
+Slint player (#370, #423).
+
 M4-03 remains the single progress/state owner. M4-09 distinguishes ordinary game
 saves from save states and exposes the qualified save/load/resume actions.
 Optional thumbnails/history, undo-load and automatic resume need bounded
