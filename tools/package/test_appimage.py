@@ -81,6 +81,7 @@ class Pack(unittest.TestCase):
         tar_gz(self.sources / appimage.RUNTIME_SOURCE, {"LICENSE": b"MIT runtime"}, "type2-runtime")
         tar_gz(self.sources / appimage.MUSL_PACKAGING, {"main/musl/APKBUILD": b"pkgrel=12"}, "alpine-musl")
         (self.sources / "type2-runtime.commit").write_text(appimage.RUNTIME_COMMIT + "\n")
+        (self.sources / "aports.commit").write_text(appimage.APORTS_COMMIT + "\n")
         for name, (_, _, component, _, _, text) in appimage.SOURCES.items():
             path = self.sources / name
             with tarfile.open(path, "w:xz" if name.endswith(".xz") else "w:gz") as tar:
@@ -99,7 +100,9 @@ class Pack(unittest.TestCase):
         (self.runtime / "runtime-x86_64").write_bytes(runtime())
         (self.runtime / "packages.txt").write_text("gcc-14.2.0-r4\nmusl-dev-1.2.5-r12\n")
         (self.runtime / "link-inputs.txt").write_text("/usr/lib/libc.a\n")
-        (self.runtime / "runtime.json").write_text("{}\n")
+        (self.runtime / "runtime.json").write_text(json.dumps(
+            {"sources": {name: appimage.sha256(self.sources / name) for name in appimage.PUBLISHED}}
+        ))
         files = {name: b"" for name in check_qt.REQUIRED}
         files["MANIFEST.json"] = json.dumps(
             {"source_date_epoch": 1700000000, "files": {name: {} for name in check_qt.REQUIRED}}
@@ -115,7 +118,11 @@ class Pack(unittest.TestCase):
         notes = (appdir / "licenses/AppImage-runtime/README.md").read_text()
         for name, (_, digest, component, version, license_, text) in appimage.SOURCES.items():
             if component == "musl":
-                self.assertIn(f"| musl | 1.2.5-r12 (Alpine) | MIT | musl.COPYRIGHT | {name} with {appimage.MUSL_PACKAGING} (", notes)
+                packaging = appimage.sha256(self.sources / appimage.MUSL_PACKAGING)
+                self.assertIn(
+                    f"| musl | 1.2.5-r12 (Alpine) | MIT | musl.COPYRIGHT | {name} ({digest})"
+                    f" with {appimage.MUSL_PACKAGING} ({packaging}) |", notes,
+                )
             else:
                 self.assertIn(f"| {component} | {version} | {license_} | {component}.{text} | {name} ({digest}) |", notes)
             self.assertEqual(
@@ -159,6 +166,11 @@ class Pack(unittest.TestCase):
                 os.umask(old)
             digests.append(appimage.sha256(out))
         self.assertEqual(len(set(digests)), 1)
+
+    def test_a_runtime_built_from_other_sources_is_refused(self):
+        (self.runtime / "runtime.json").write_text('{"sources": {}}')
+        with self.assertRaisesRegex(appimage.Failure, "built from other sources"):
+            appimage.pack(self.player, self.runtime, self.sources, self.temp / "x.AppImage", verify=False)
 
     def test_sources_of_another_runtime_commit_are_refused(self):
         (self.sources / "type2-runtime.commit").write_text("0" * 40 + "\n")

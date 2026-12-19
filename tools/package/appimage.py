@@ -120,7 +120,8 @@ def download(url, digest, path):
 
 def git_archive(repository, commit, prefix, out, *paths):
     """A tree of a pinned commit as a reproducible tar.gz, free of the host's Git settings."""
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     with tempfile.TemporaryDirectory() as git:
         def run(*args, **kwargs):
             return subprocess.run(["git", "-C", git, *args], check=True, env=env, **kwargs)
@@ -147,6 +148,8 @@ def check_sources(sources):
             raise Failure(f"{name}: unexpected SHA-256")
     if (sources / "type2-runtime.commit").read_text().strip() != RUNTIME_COMMIT:
         raise Failure("the sources are for another runtime commit")
+    if (sources / "aports.commit").read_text().strip() != APORTS_COMMIT:
+        raise Failure("the sources are for another aports commit")
     for name in PUBLISHED:
         if not (sources / name).is_file():
             raise Failure(f"missing {name}")
@@ -162,6 +165,7 @@ def fetch(directory):
         directory / MUSL_PACKAGING, "main/musl",
     )
     (directory / "type2-runtime.commit").write_text(RUNTIME_COMMIT + "\n")
+    (directory / "aports.commit").write_text(APORTS_COMMIT + "\n")
     for name in (ALPINE[0], *PUBLISHED):
         print(f"{sha256(directory / name)}  {name}")
 
@@ -272,7 +276,7 @@ def notices(appdir, runtime_dir, sources):
         (licenses / f"{component}.{text}").write_bytes(member(sources / name, text))
         if component == "musl":
             version = MUSL_DEV.removeprefix("musl-dev-") + " (Alpine)"
-            name = f"{name} with {MUSL_PACKAGING} ({sha256(sources / MUSL_PACKAGING)})"
+            digest = f"{digest}) with {MUSL_PACKAGING} ({sha256(sources / MUSL_PACKAGING)}"
         rows.append(f"| {component} | {version} | {license_} | {component}.{text} | {name} ({digest}) |")
     rows += [
         f"| GCC startup objects and libgcc | {gcc} (Alpine) | GPL-3.0-or-later WITH"
@@ -287,7 +291,8 @@ def notices(appdir, runtime_dir, sources):
         "A release that distributes this AppImage also offers every source archive",
         "above. To use a modified libfuse, change it in the runtime sources and",
         "rebuild with build-runtime.sh, whose archive names and appimage.py's",
-        "digests you edit to match, then run `appimage.py pack` on the release's",
+        "digests you edit to match (and its musl-dev pin and aports commit, together,",
+        "once Alpine has a newer musl-dev), then run `appimage.py pack` on the release's",
         "Linux tar.gz with your runtime. `--appimage-extract` or the tar.gz package",
         "also run the player without this runtime.",
     ]
@@ -435,6 +440,9 @@ def image_listing(appimage):
 
 def pack(player, runtime_dir, sources, out, verify):
     check_sources(sources)
+    built = json.loads((runtime_dir / "runtime.json").read_text())
+    if built.get("sources") != {name: sha256(sources / name) for name in PUBLISHED}:
+        raise Failure("the runtime was built from other sources")
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         first = build_image(player, runtime_dir, sources, Path(temp) / "a")
         if verify:

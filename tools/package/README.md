@@ -287,7 +287,7 @@ plus `AppRun` (a link to `bin/pinch64`), a desktop entry, an icon and
 `licenses/AppImage-runtime/`. That folder holds the notices, the CycloneDX SBOM
 and the build records of the runtime in front of the image. Qt candidate and
 release runs of the Linux workflow use it. It needs Git, Docker for the
-runtime and `squashfs-tools` for the image:
+runtime and `squashfs-tools` 4.6 or later for the image:
 
 ```sh
 python3 -I -B tools/package/appimage.py fetch target/ai-src
