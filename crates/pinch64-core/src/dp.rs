@@ -637,11 +637,6 @@ impl From<Submitter> for Source {
 }
 
 impl Dpc {
-    /// Whether the command fetch reads DMEM.
-    pub(crate) fn xbus(&self) -> bool {
-        self.xbus
-    }
-
     pub(crate) fn restoration_record(&self) -> Option<RdpStateRecord<'_>> {
         if self.output_pending() || self.output_deferred() {
             return None;
@@ -847,6 +842,8 @@ impl Dpc {
             incoming,
         } = &mut *buffers;
         let deferred = self.stage == OutputStage::Deferred;
+        // Commands are fetched only here, during a register write: RSP leads
+        // rely on that to run while XBUS reads DMEM.
         if !freeze {
             loop {
                 let pending = cursor.start_pending;
