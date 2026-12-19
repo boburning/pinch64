@@ -351,9 +351,23 @@ resumes partway through the wait. All outstanding clocks are still due.
 In kernel mode, blocks start in cached KSEG0 or in the mapped 32-bit user
 segment. Their loads and stores use cached KSEG0, which each access checks
 against Config K0 because entry checks K0 only for KSEG0 code, or a valid
-cached TLB mapping for the current ASID, with Dirty set for a store. They
-hit only D-cache lines with the translated physical tag; misses, faults and
-uncached accesses go to stepping. A TLB write or an ASID change can give a
+cached TLB mapping for the current ASID, with Dirty set for a store. A miss
+fills its line under the preconditions of a resident fill: no deferred RDP
+output, an identity RDRAM map and a dirty victim in RAM. It uses the
+stepping path's line service and timing (`LineTiming`) at the issue tick of
+its word. That tick follows from the block's schedule, the pass and the step,
+which generated code passes to each transfer, plus the fills and COP1 waits
+earlier in the run. A timed fill must issue before the next device service
+(`device_deadlines.next`). Runs end before any service other than a VI scanout
+read, and apply those reads to the RDRAM row history only at their end, while
+stepping applies them when they fall due. A fill whose word retires last stays
+owed to the next issue, as after stepping. Each fill must fit the run's
+unreserved clocks at its longest service (`MAX_DATA_LINE_STALL`); a repeating
+block reserves room per pass for the fill clocks of its previous run. Two cases look past the
+block's words in stepping, so the block refuses them: an LW miss whose
+successor could be an SW (the Accu64 IRB1 refill), and an SW whose dirty
+KSEG0 victim may share the successor's instruction line. Faults and uncached
+accesses go to stepping. A TLB write or an ASID change can give a
 mapped PC other words, or none, without changing the I-cache. So only a
 complete KSEG0 block may skip its word checks while the I-cache view is
 unchanged. A mapped block reads every word it will run again through the

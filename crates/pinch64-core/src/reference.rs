@@ -4522,43 +4522,18 @@ impl Machine {
             )
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
         if self.cpu_stall.is_some() {
-            use dcache::LineService;
-            self.stall_accrued += match result.service {
-                LineService::Hit => 0,
-                LineService::RdramFill { start, replacing } => {
-                    // Both demand loads and allocating stores read the line.
-                    let row = self
-                        .ri
-                        .as_mut()
-                        .and_then(|ri| ri.read_fill(physical, start));
-                    let now = self.cpu.time.ticks();
-                    let wait = self.dirty_refill.wait(now);
-                    let admission = now.saturating_add(u64::from(wait));
-                    if access == Access::Store {
-                        wait + cpu_stall::clean_store_fill(admission, row)
-                    } else {
-                        let visible = self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line);
-                        cpu_stall::load_fill(admission, wait, row, replacing, visible)
-                            + u32::from(before_store) * cpu_stall::REFILL_BEFORE_STORE
-                    }
-                }
-                LineService::DirtyRdramFill { victim } if let Some(ri) = &mut self.ri => {
-                    let (row, same_bank) = ri.dirty_fill(physical, victim);
-                    self.dirty_refill.reserve(
-                        self.cpu.time.ticks(),
-                        row,
-                        same_bank,
-                        access == Access::Store,
-                    )
-                }
-                LineService::RegisterOrUnansweredFill => cpu_stall::DATA_LINE_FILL,
-                LineService::WriteBackAndFill | LineService::DirtyRdramFill { .. } => {
-                    if let Some(ri) = &mut self.ri {
-                        ri.forget_read_rows();
-                    }
-                    cpu_stall::DATA_LINE_FILL + cpu_stall::DATA_LINE_WRITE_BACK
-                }
+            let mut timing = LineTiming {
+                ri: self.ri.as_mut(),
+                dirty_refill: &mut self.dirty_refill,
+                picture_line: self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line),
             };
+            self.stall_accrued += timing.stall(
+                result.service,
+                physical,
+                access,
+                self.cpu.time.ticks(),
+                before_store,
+            );
         }
         if result.unanswered {
             // The result borrows the cache, so record through the RI field rather
@@ -5018,5 +4993,61 @@ fn register_alu(gpr: &mut [u64; 32], word: u32, vr4300: bool) -> bool {
 fn write_gpr(gpr: &mut [u64; 32], rd: usize, value: u64) {
     if rd != 0 {
         gpr[rd] = value;
+    }
+}
+
+/// The state that times a data line's service. Stepping borrows it at the
+/// access's issue tick. Generated blocks borrow it with the issue tick of
+/// the access's word, so a fill owes the same clocks on either engine.
+pub(in crate::reference) struct LineTiming<'a> {
+    pub(in crate::reference) ri: Option<&'a mut ri::RdramInterface>,
+    pub(in crate::reference) dirty_refill: &'a mut cpu_stall::DirtyRefill,
+    pub(in crate::reference) picture_line: bool,
+}
+
+impl LineTiming<'_> {
+    /// Stall clocks after the line access at `now`. `before_store` is the
+    /// Accu64 IRB1 load followed by an independent store to another line.
+    pub(in crate::reference) fn stall(
+        &mut self,
+        service: dcache::LineService,
+        physical: PhysicalAddress,
+        access: Access,
+        now: u64,
+        before_store: bool,
+    ) -> u32 {
+        use dcache::LineService;
+        let stall = match service {
+            LineService::Hit => 0,
+            LineService::RdramFill { start, replacing } => {
+                // Both demand loads and allocating stores read the line.
+                let row = self
+                    .ri
+                    .as_mut()
+                    .and_then(|ri| ri.read_fill(physical, start));
+                let wait = self.dirty_refill.wait(now);
+                let admission = now.saturating_add(u64::from(wait));
+                if access == Access::Store {
+                    wait + cpu_stall::clean_store_fill(admission, row)
+                } else {
+                    cpu_stall::load_fill(admission, wait, row, replacing, self.picture_line)
+                        + u32::from(before_store) * cpu_stall::REFILL_BEFORE_STORE
+                }
+            }
+            LineService::DirtyRdramFill { victim } if let Some(ri) = &mut self.ri => {
+                let (row, same_bank) = ri.dirty_fill(physical, victim);
+                self.dirty_refill
+                    .reserve(now, row, same_bank, access == Access::Store)
+            }
+            LineService::RegisterOrUnansweredFill => cpu_stall::DATA_LINE_FILL,
+            LineService::WriteBackAndFill | LineService::DirtyRdramFill { .. } => {
+                if let Some(ri) = &mut self.ri {
+                    ri.forget_read_rows();
+                }
+                cpu_stall::DATA_LINE_FILL + cpu_stall::DATA_LINE_WRITE_BACK
+            }
+        };
+        debug_assert!(stall <= cpu_stall::MAX_DATA_LINE_STALL);
+        stall
     }
 }

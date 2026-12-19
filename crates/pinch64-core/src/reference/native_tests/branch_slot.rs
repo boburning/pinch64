@@ -133,6 +133,7 @@ fn native_hot_branch_stops_at_the_observed_prefix_or_the_selected_successor() {
 
 #[test]
 fn native_hot_branch_publishes_the_exact_slot_on_a_refused_store() {
+    super::refuse_fills();
     let (hot, mut engine) = warm(0xac4b_2800); // sw t3, 0x2800(v0)
     for (input, successor) in [(0, 24), (1, 32)] {
         for watched in [false, true] {
@@ -284,6 +285,7 @@ fn native_hot_branch_revalidates_the_slot_before_sampling_the_condition() {
 
 #[test]
 fn native_hot_return_uses_the_live_link_even_on_a_refused_slot() {
+    super::refuse_fills();
     for (slot, guarded) in [(0x03e0_4825, false), (0xac5f_2800, true)] {
         let mut hot = boot_words(
             0x01e0_f825, // or ra, t7, zero
@@ -357,6 +359,7 @@ fn native_hot_return_leaves_a_link_overwrite_to_ordinary_execution() {
 
 #[test]
 fn native_hot_likely_branch_annuls_or_retires_the_slot_and_replays_a_cold_store() {
+    super::refuse_fills();
     for (branch, taken_input) in [(0x5120_0003, 1), (0x5520_0003, 0)] {
         // BEQL and BNEL both select the same successor when taken.
         let mut hot = boot_words(0x0140_5821, branch, 0xac4b_2800, 0x1000_fff7);
