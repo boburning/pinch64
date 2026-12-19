@@ -151,9 +151,12 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         assert!(width < 500. && start.y + a.size().height <= end.y);
     }
     assert!(
-        ElementHandle::find_by_accessible_label(ui, "Test 123")
-            .next()
-            .is_some()
+        ElementHandle::find_by_accessible_label(
+            ui,
+            &label("1 of 1. {}", "1 öf· 1. {}").replace("{}", "Test 123")
+        )
+        .next()
+        .is_some()
     );
     ui.set_recovery(RecoveryView {
         importing: true,

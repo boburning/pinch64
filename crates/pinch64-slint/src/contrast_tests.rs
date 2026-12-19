@@ -113,6 +113,8 @@ fn contrast_controls_keep_text_and_focus_visible() {
         StandardListViewItem::from(first),
         StandardListViewItem::from(second),
     ])));
+    let first = "1 of 2. First cartridge";
+    let second = "2 of 2. Second cartridge";
     let silver = Color::from_rgb_u8(192, 192, 192);
     for (window, text, highlight, highlighted_text) in [
         (black, white, white, black),
@@ -144,6 +146,22 @@ fn contrast_controls_keep_text_and_focus_visible() {
         check_margin(&ui, "Games in this ZIP", text);
         tap(&ui, Key::Tab);
         check_margin(&ui, "Games in this ZIP", window);
+
+        // Button and window palettes can have *opposite* contrast.
+        let original = theme.get_system_colors();
+        let mut opposite = original.clone();
+        opposite.button = text;
+        opposite.button_text = window;
+        theme.set_system_colors(opposite);
+        let row = find(&ui, second);
+        let mut position = row.absolute_position();
+        position.x += 50.;
+        position.y += 10.;
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        readable(&ui, second);
+        ui.window().dispatch_event(WindowEvent::PointerExited);
+        theme.set_system_colors(original);
         ui.set_screen(Screen {
             home: true,
             ..Default::default()

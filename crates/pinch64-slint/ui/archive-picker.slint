@@ -1,8 +1,153 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Button, ReleaseScope } from "button.slint";
-import { StandardListView } from "std-widgets.slint";
-import { ControlSurface, Theme } from "theme.slint";
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+// Keep the model lazy. Rows may wrap to different heights, so selection
+// uses each selected row's actual laid-out position and height.
+component ArchiveRows inherits ListView {
+    in property <[StandardListViewItem]> model;
+    in property <string> request-key;
+    out property <int> current-item: root.selection-key == root.request-key
+        && root.selection < root.model.length ? root.selection : -1;
+    private property <string> selection-key;
+    private property <int> selection: -1;
+    private property <int> measured: -1;
+    private property <length> row-top;
+    out property <length> row-height;
+    private property <bool> from-end;
+    callback open(int);
+
+    callback focus-list();
+    horizontal-scrollbar-policy: always-off;
+    accessible-item-count: root.model.length;
+    accessible-delegate-focus: root.current-item;
+
+    protected function select(index: int, backwards: bool) {
+        if (index < 0 || index >= root.model.length) { return; }
+        // Home/End may target the same row. Its bounds won't change.
+        if (index == root.current-item && index == root.measured
+            && root.row-height > root.visible-height) {
+            root.content-y = -root.row-top
+                - (backwards ? root.row-height - root.visible-height : 0px);
+            return;
+        }
+        root.from-end = backwards;
+        root.selection-key = root.request-key;
+        root.selection = index;
+        root.ensure-row-visible(index, ScrollBehavior.instant);
+    }
+
+    // The ListView initially aligns an oversized item at its top. Entering
+    // from below starts at the other end, including the row's padding.
+    function measure(index: int, top: length, height: length) {
+        if (index != root.current-item) { return; }
+        root.measured = index;
+        root.row-top = top;
+        root.row-height = height;
+        if (root.from-end && height > root.visible-height) {
+            root.content-y = root.visible-height - top - height;
+        }
+        root.from-end = false;
+    }
+
+    protected function step(forward: bool) {
+        if (root.current-item < 0) {
+            root.select(forward ? 0 : root.model.length - 1, !forward);
+            return;
+        }
+        if (root.measured == root.current-item && root.row-height > root.visible-height) {
+            let top = -root.row-top;
+            let end = top - root.row-height + root.visible-height;
+            // Leave half a page in view to keep consecutive lines in context.
+            if (forward && root.content-y > end + 0.5px) {
+                root.content-y = clamp(root.content-y - root.visible-height / 2, end, top);
+                return;
+            }
+            if (!forward && root.content-y < top - 0.5px) {
+                root.content-y = clamp(root.content-y + root.visible-height / 2, end, top);
+                return;
+            }
+        }
+        root.select(root.current-item + (forward ? 1 : -1), !forward);
+    }
+
+    for entry[index] in root.model : Rectangle {
+        property <bool> selected: root.current-item == index;
+        property <{ selected: bool, top: length, size: length }> bounds: {
+            selected: self.selected, top: self.y, size: self.height
+        };
+        // A newly created delegate still has a temporary position in
+        // init. Wait for layout before aligning the end of a remote row.
+        changed bounds => {
+            if (self.selected) { root.measure(index, self.y, self.height); }
+        }
+
+        width: root.visible-width;
+        height: max(42px, name.preferred-height + 16px);
+        background: self.selected ? Theme.selection : touch.has-hover ? Theme.hover : Theme.surface;
+        border-color: Theme.high-contrast ? Theme.selection-text : Theme.focus-ring;
+        border-width: self.selected && root.has-focus ? 2px : 0px;
+        border-radius: 6px;
+        accessible-role: list-item;
+        accessible-item-index: index;
+        accessible-item-selectable: true;
+        accessible-item-selected: self.selected;
+        accessible-label: @tr("{} of {}. {}", index + 1, root.model.length, entry.text);
+        accessible-action-default => { touch.clicked(); }
+
+        name := Text {
+            // The list item already announces the name, position and count.
+            accessible-role: none;
+            x: 10px;
+            width: parent.width - 20px;
+            height: parent.height;
+            text: @tr("{}. {}", index + 1, entry.text);
+            color: parent.selected ? Theme.selection-text
+                : touch.has-hover ? Theme.control-text : Theme.text;
+            wrap: word-wrap;
+            horizontal-alignment: Theme.reading;
+            vertical-alignment: center;
+        }
+        touch := TouchArea {
+            clicked => {
+                root.focus-list();
+                root.select(index, false);
+            }
+            double-clicked => {
+                if (parent.selected) { root.open(index); }
+            }
+        }
+    }
+}
+
+component ArchiveList inherits ArchiveRows {
+    public function navigate(forward: bool) {
+        keys.focus();
+        root.step(forward);
+    }
+
+    forward-focus: keys;
+    has-focus: keys.has-focus;
+    focus-list => { keys.focus(); }
+
+    keys := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Home || event.text == Key.End) {
+                root.select(event.text == Key.Home ? 0 : root.model.length - 1, event.text == Key.End);
+            } else if (event.text == Key.PageUp || event.text == Key.PageDown) {
+                let count = max(1, floor(root.visible-height / max(root.row-height, 42px)));
+                let delta = event.text == Key.PageDown ? count : -count;
+                root.select(clamp(root.current-item + delta, 0, root.model.length - 1), delta < 0);
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+    }
+}
 
 // The action bar stays outside the scrolling area, even for large ZIPs.
 export component ArchivePicker inherits Rectangle {
@@ -26,6 +171,15 @@ export component ArchivePicker inherits Rectangle {
         focus-on-click: false;
         active: list.has-focus;
         enter-only: true;
+        // The controller sends arrow events. Reclaim the list even when
+        // Tab previously put focus on Cancel or Import.
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                list.navigate(event.text == Key.DownArrow);
+                return accept;
+            }
+            return reject;
+        }
         revision: "\{root.request-key}/\{list.current-item}";
         activate => {
             if (list.current-item >= 0) {
@@ -54,15 +208,23 @@ export component ArchivePicker inherits Rectangle {
                 accessible-role: text;
                 accessible-label: self.text;
             }
-            ControlSurface {
-                focused: list.has-focus;
-                list := StandardListView {
-                    accessible-description: root.warning;
-                    accessible-label: @tr("Games in this ZIP");
-                    model: root.members;
-                    vertical-stretch: 1;
-                    min-height: 60px;
-                    min-width: 0px;
+            Rectangle {
+                vertical-stretch: 1;
+                border-color: list.has-focus ? Theme.focus-ring
+                    : Theme.high-contrast ? Theme.surface : Theme.control-line;
+                border-width: list.has-focus ? 2px : 1px;
+                border-radius: 8px;
+                VerticalLayout {
+                    padding: Theme.high-contrast ? 2px : 3px;
+                    list := ArchiveList {
+                        accessible-description: root.warning;
+                        accessible-label: @tr("Games in this ZIP");
+                        model: root.members;
+                        request-key: root.request-key;
+                        min-height: 60px;
+                        min-width: 0px;
+                        open(index) => { root.choose(root.request-key, index); }
+                    }
                 }
             }
             FlexboxLayout {

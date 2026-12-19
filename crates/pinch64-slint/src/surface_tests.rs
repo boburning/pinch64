@@ -3,6 +3,7 @@
 //! The internal testing backend exercises generated elements and callbacks.
 //! It has no native dialogs or presented pixels. Font metrics can differ by host.
 
+mod archive_tests;
 mod pseudolocale_tests;
 
 use super::*;
