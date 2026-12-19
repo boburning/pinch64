@@ -7,8 +7,9 @@ import { ArchivePicker } from "archive-picker.slint";
 import { Theme } from "theme.slint";
 import { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
-import { SetupAction, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
-export { SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
+import { PakPanel } from "pak-panel.slint";
+import { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
+export { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
 import { SessionPanel } from "session-panel.slint";
 import { KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
 export { KeyboardAction, KeyboardStatus, KeyboardView }
@@ -81,6 +82,7 @@ export component AppWindow inherits Window {
     callback report-action(ReportAction, string);
     in property <SetupView> setup;
     private property <bool> configuring: root.setup.page != SetupPage.closed;
+    private property <bool> live-paks: root.setup.page == SetupPage.paks || root.setup.page == SetupPage.slot;
     callback setup-action(SetupAction, int, SetupChoice, string);
     in property <KeyboardView> keyboard;
     callback keyboard-action(KeyboardAction, int, string);
@@ -320,7 +322,14 @@ export component AppWindow inherits Window {
                     choose(token, row) => { root.choose(token, row); }
                     cancel => { root.request(Intent.cancel-open); }
                 }
-                if root.configuring : SetupPanel {
+                if root.live-paks : PakPanel {
+                    has-state: root.progress.has-state;
+                    width: min(stage.width - 32px, 540px);
+                    height: min(stage.height - 24px, 620px);
+                    setup: root.setup;
+                    action(kind, index, value, key) => { root.setup-action(kind, index, value, key); }
+                }
+                if root.configuring && !root.live-paks : SetupPanel {
                     width: min(stage.width - 32px, 540px);
                     height: min(stage.height - 24px, 620px);
                     setup: root.setup;
@@ -355,7 +364,8 @@ export component AppWindow inherits Window {
                         return-to-report: root.report.return-focus;
                         return-to-gamepads: root.gamepads.return-focus;
                         return-to-keyboard: root.keyboard.return-focus;
-                        return-to-setup: root.setup.return-focus;
+                        return-to-setup: root.setup.return-focus && !root.setup.live;
+                        return-to-paks: root.setup.return-focus && root.setup.live;
                         reconnect-hint: root.reconnect-hint;
                         hardware-hint: root.hardware-hint;
                         diagnostics => { root.report-action(ReportAction.show, ""); }

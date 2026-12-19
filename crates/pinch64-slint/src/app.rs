@@ -462,6 +462,7 @@ impl Desktop {
                 true
             }
             Intent::Setup => self.setup.open(&self.view),
+            Intent::Paks => self.setup.open_paks(&self.view),
             Intent::Keyboard => self.keyboard.open(&self.player, &self.view),
             Intent::Gamepads if self.gamepads.open(&self.view) => {
                 self.ensure_timer(ui);

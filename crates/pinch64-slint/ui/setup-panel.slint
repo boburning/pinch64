@@ -4,17 +4,18 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { CardMessages, CardReceipt, CardStatus } from "card-receipt.slint";
 
-export enum SetupPage { closed, overview, memory, connection, accessory, cards }
+export enum SetupPage { closed, overview, memory, connection, accessory, cards, paks, slot }
 export enum SetupAction {
     back, memory, connection, accessory, choose, pause, defaults, save, clear, cards, create-card, import-cards,
     import-save, restore-card, open-paused, open-buffered,
+    inspect, next-note, change-pak, remember, wait-idle,
 }
 export enum SetupChoice {
     inherit, auto, standard, expansion, connected, empty, no-pak, controller, rumble, game-card, numbered
 }
 export enum SetupStatus {
     ready, saving, changed, saved-defaults, saved-game, overridden, failed, unsynced, unavailable, cleared, reset,
-    choosing, picker-failed,
+    choosing, picker-failed, changing, pak-result,
 }
 export struct SetupPort {
     mode: SetupChoice,
@@ -31,7 +32,28 @@ export struct SetupPort {
     override-pak: bool,
 }
 export enum Storage { unknown, eeprom, sram, flash }
+export enum PakFeedback { idle, inserted, removed, busy, unavailable, save-pending, locked, unreadable, bus-idle }
+export enum Directory { none, blank, unknown, formatted }
+export struct PakView {
+    feedback: PakFeedback,
+    startup: bool,
+    risk: bool,
+    can-wait: bool,
+    game-card: bool,
+    free-cards: [int],
+    directory: Directory,
+    free-blocks: int,
+    free-notes: int,
+    count: int,
+    index: int,
+    note: string,
+    extension: string,
+    game: string,
+    blocks: int,
+}
 export struct SetupView {
+    live: bool,
+    pak: PakView,
     key: string,
     storage: Storage,
     bytes: int,
@@ -58,7 +80,7 @@ export struct SetupView {
     ports: [SetupPort],
 }
 
-component Detail inherits Text {
+export component Detail inherits Text {
     color: Theme.secondary;
     min-width: 0px;
     wrap: word-wrap;
@@ -68,7 +90,7 @@ component Detail inherits Text {
 
 // The overview can change while the pointer is held. Dispatch the key
 // captured on press so the controller rejects a stale release.
-component Setting inherits FocusScope {
+export component Setting inherits FocusScope {
     in property <string> text;
     in property <string> note;
     in property <string> key;

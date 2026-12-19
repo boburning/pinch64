@@ -187,8 +187,19 @@ fn keyboard_controls(ui: &AppWindow) {
         button(ui, "Reset all keys").accessible_enabled(),
         Some(false)
     );
+    // Closing the editor returns focus to the same entry, even when
+    // it starts below the visible part of the compact pause menu.
+    ui.set_keyboard(KeyboardView {
+        return_focus: true,
+        ..Default::default()
+    });
+    let _ = ElementHandle::find_by_element_id(ui, "SessionPanel::scroll")
+        .next()
+        .expect("pause menu restored")
+        .size();
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
+    within_scroll(ui, "SessionPanel", "Keyboard…");
     ui.set_keyboard(KeyboardView::default());
-    button(ui, "Keyboard…");
 }
 
 fn gamepad_controls(ui: &AppWindow) {
@@ -1433,6 +1444,7 @@ fn desktop_controls_on_the_semantic_backend() {
     opening_transfers_focus_to_the_game();
     recovery_actions();
     card_confirmation();
+    mounted_card_controls();
     let ui = AppWindow::new().unwrap();
     let profile = std::env::temp_dir().join(format!("pinch64-ui-test-{}", std::process::id()));
     assert!(!profile.exists());
@@ -1835,5 +1847,233 @@ fn desktop_controls_on_the_semantic_backend() {
             .next()
             .is_none()
     );
+    ui.hide().unwrap();
+}
+
+fn mounted_card_controls() {
+    use crate::{SetupAction as Act, SetupChoice as Choice};
+    use pinch64_player::{MenuCommand::*, Pending, Phase};
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    let requested = std::rc::Rc::new(std::cell::Cell::new(Intent::Resume));
+    let result = requested.clone();
+    ui.on_request(move |intent| result.set(intent));
+    let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = actions.clone();
+    ui.on_setup_action(move |kind, number, value, key| {
+        log.borrow_mut()
+            .push((kind, number, value, key.to_string()))
+    });
+    let send = |commands| app::menu::navigate(&ui, Phase::Paused, Pending::None, commands);
+    ui.show().unwrap();
+    button(&ui, "Paks…").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::Paks);
+    let ports = vec![
+        SetupPort {
+            active_mode: Choice::Connected,
+            active_pak: Choice::NoPak,
+            ..Default::default()
+        },
+        SetupPort {
+            active_mode: Choice::Connected,
+            active_pak: Choice::Controller,
+            active_card: 2,
+            ..Default::default()
+        },
+        SetupPort {
+            active_mode: Choice::Empty,
+            ..Default::default()
+        },
+        SetupPort {
+            active_mode: Choice::Empty,
+            ..Default::default()
+        },
+    ];
+    let mut panel = SetupView {
+        key: "77".into(),
+        game: true,
+        available: true,
+        live: true,
+        page: SetupPage::Paks,
+        ports: ModelRc::new(VecModel::from(ports.clone())),
+        pak: PakView {
+            free_cards: ModelRc::new(VecModel::from(vec![1, 3, 4])),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    ui.set_setup(panel.clone());
+    let enabled = |name| button(&ui, name).accessible_enabled().unwrap();
+    inside(&ui, "Back to pause menu");
+    let reminder = || {
+        ElementHandle::find_by_accessible_label(&ui, "To load the temporary state, use the same Paks on the same controllers as when you saved it.").count()
+    };
+    assert_eq!(reminder(), 0);
+    ui.set_progress(ProgressView {
+        has_state: true,
+        ..Default::default()
+    });
+    assert_eq!(reminder(), 1);
+    assert!(!enabled("Controller 3 · Empty in game"));
+    send(vec![Next, Activate]);
+    assert_eq!(
+        actions.take(),
+        [(Act::Inspect, 0, Choice::Auto, "77".into())]
+    );
+    panel.page = SetupPage::Slot;
+    panel.key = "78".into();
+    ui.set_setup(panel.clone());
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Insert Card 2")
+            .next()
+            .is_none()
+    );
+    inside(&ui, "Back to Paks");
+    assert_eq!(reminder(), 1);
+    button(&ui, "Insert Card 4").invoke_accessible_default_action();
+    assert_eq!(
+        actions.take(),
+        [(Act::ChangePak, 4, Choice::Controller, "78".into())]
+    );
+    panel.status = SetupStatus::Changing;
+    ui.set_setup(panel.clone());
+    assert!(!enabled("Back to Paks"));
+    assert!(!enabled("Insert Card 4"));
+    let feedback = || {
+        button(&ui, "Back to Paks")
+            .accessible_description()
+            .unwrap()
+    };
+    panel.status = SetupStatus::PakResult;
+    panel.pak.feedback = PakFeedback::Locked;
+    ui.set_setup(panel.clone());
+    assert!(feedback().contains("Another game"));
+    panel.status = SetupStatus::Ready;
+    ui.set_setup(panel.clone());
+    assert!(!feedback().contains("Another game"));
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
+    panel.key = "78-busy".into();
+    panel.pak.feedback = PakFeedback::Busy;
+    panel.pak.can_wait = true;
+    ui.set_setup(panel.clone());
+    assert!(feedback().contains("Controller busy"));
+    settle();
+    // Keep the suggested action beside the busy explanation. The
+    // receipt itself keeps Back focused until the player moves.
+    within_scroll(&ui, "PakPanel", "Resume until idle");
+    send(vec![Next]);
+    settle();
+    within_scroll(&ui, "PakPanel", "Resume until idle");
+    send(vec![Activate]);
+    assert_eq!(
+        actions.take(),
+        [(Act::WaitIdle, 0, Choice::Auto, "78-busy".into())]
+    );
+    panel.key = "78-risk".into();
+    panel.pak.can_wait = false;
+    panel.pak.risk = true;
+    ui.set_setup(panel.clone());
+    assert!(feedback().contains("may erase"));
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Resume until idle")
+            .next()
+            .is_none()
+    );
+    let mut installed = ports;
+    installed[0].active_pak = Choice::Controller;
+    installed[0].active_card = 4;
+    panel.ports = ModelRc::new(VecModel::from(installed.clone()));
+    panel.status = SetupStatus::Ready;
+    panel.key = "79".into();
+    panel.pak = PakView {
+        directory: Directory::Formatted,
+        free_blocks: 116,
+        free_notes: 15,
+        note: "AZ".into(),
+        extension: "7".into(),
+        game: "HOM1".into(),
+        count: 1,
+        blocks: 7,
+        ..Default::default()
+    };
+    ui.set_setup(panel.clone());
+    settle();
+    for label in [
+        "Free blocks: 116. Free note slots: 15.",
+        "Note 1 of 1 · AZ.7 · Game HOM1 · Blocks: 7",
+    ] {
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .is_some(),
+            "{label}"
+        );
+    }
+    button(&ui, "Use Card 4 next launch").invoke_accessible_default_action();
+    assert_eq!(
+        actions.take(),
+        [(Act::Remember, 0, Choice::Auto, "79".into())]
+    );
+    panel.status = SetupStatus::Failed;
+    ui.set_setup(panel.clone());
+    assert!(feedback().contains("saved file"));
+
+    let mut saved = panel.clone();
+    saved.status = SetupStatus::SavedGame;
+    installed[0].pak = Choice::Numbered;
+    installed[0].number = 4;
+    installed[0].next_mode = Choice::Connected;
+    installed[0].next_pak = Choice::Numbered;
+    installed[0].next_card = 4;
+    saved.ports = ModelRc::new(VecModel::from(installed.clone()));
+    ui.set_setup(saved.clone());
+    assert!(feedback().contains("Saved for the next launch"));
+    assert!(!enabled("Card 4 saved for this game"));
+
+    saved.conflict = 4;
+    saved.first = 1;
+    saved.second = 2;
+    ui.set_setup(saved.clone());
+    assert!(feedback().contains("Controllers 1 and 2 both request Card 4"));
+    assert!(!feedback().contains("Saved for the next launch"));
+    saved.conflict = 0;
+    installed[0].next_mode = Choice::Empty;
+    installed[0].next_pak = Choice::NoPak;
+    installed[0].next_card = 0;
+    saved.ports = ModelRc::new(VecModel::from(installed.clone()));
+    ui.set_setup(saved.clone());
+    assert!(feedback().contains("Controller 1 will be empty"));
+    assert!(feedback().contains("Connected in Game setup"));
+    assert!(!feedback().contains("Saved for the next launch"));
+    installed[0].override_pak = true;
+    saved.status = SetupStatus::Overridden;
+    saved.ports = ModelRc::new(VecModel::from(installed.clone()));
+    ui.set_setup(saved.clone());
+    assert!(feedback().contains("Clear port overrides"));
+    assert!(feedback().contains("controller is connected"));
+    installed[0].next_mode = Choice::Connected;
+    saved.ports = ModelRc::new(VecModel::from(installed));
+    ui.set_setup(saved);
+    assert!(feedback().contains("override prevents Card 4"));
+    assert!(!feedback().contains("Saved for the next launch"));
+
+    panel.status = SetupStatus::Ready;
+    panel.uncertain = true;
+    ui.set_setup(panel.clone());
+    assert!(feedback().contains("earlier settings"));
+    panel.uncertain = false;
+    panel.blocked = true;
+    ui.set_setup(panel);
+    assert!(!enabled("Remove Pak"));
+    assert!(!enabled("Use Card 4 next launch"));
+    send(vec![TogglePause]);
+    assert_eq!(actions.take(), [(Act::Back, 0, Choice::Auto, "79".into())]);
+    assert_eq!(requested.get(), Intent::Paks);
     ui.hide().unwrap();
 }
