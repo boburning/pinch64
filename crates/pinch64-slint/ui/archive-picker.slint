@@ -18,15 +18,15 @@ component ArchiveRows inherits ListView {
     out property <length> row-height;
     // Scrolling can evict the selected row. The new delegates may have
     // very different heights, changing even the estimated scroll origin.
-    // Trust a measurement after manual scrolling only at that viewport.
-    private property <bool> check-position;
+    // Verify the measurement against the viewport for every action.
+    // Wheel events over the scrollbar and resizes can bypass scrolled.
     private property <length> measured-y;
+    private property <length> measured-height;
     private property <length> in-view: min(root.visible-height, root.row-top + root.row-height + root.content-y)
         - max(0px, root.row-top + root.content-y);
-    out property <bool> can-open: root.current-item >= 0 && (!root.check-position
-        || (root.measured == root.current-item && root.measured-y == root.content-y
-            && root.in-view >= min(root.row-height, root.visible-height) - 0.5px));
-    scrolled => { root.check-position = true; }
+    out property <bool> can-open: root.current-item >= 0 && root.measured == root.current-item
+        && root.measured-y == root.content-y && root.measured-height == root.content-height
+        && root.in-view >= min(root.row-height, root.visible-height) - 0.5px;
     private property <bool> from-end;
     callback open(int);
 
@@ -38,13 +38,11 @@ component ArchiveRows inherits ListView {
     protected function select(index: int, backwards: bool) {
         if (index < 0 || index >= root.model.length) { return; }
         // Home/End may target the same row. Its bounds won't change.
-        if (index == root.current-item && root.can-open && index == root.measured
-            && root.row-height > root.visible-height) {
+        if (index == root.current-item && root.can-open && root.row-height > root.visible-height) {
             root.content-y = -root.row-top
                 - (backwards ? root.row-height - root.visible-height : 0px);
             return;
         }
-        if (index != root.current-item) { root.check-position = false; }
         root.from-end = backwards;
         root.selection-key = root.request-key;
         root.selection = index;
@@ -57,6 +55,7 @@ component ArchiveRows inherits ListView {
         if (index != root.current-item) { return; }
         root.measured = index;
         root.measured-y = root.content-y;
+        root.measured-height = root.content-height;
         root.row-top = top;
         root.row-height = height;
         if (root.from-end && height > root.visible-height) {
@@ -74,8 +73,7 @@ component ArchiveRows inherits ListView {
             root.select(root.current-item, !forward);
             return;
         }
-        root.check-position = false;
-        if (root.measured == root.current-item && root.row-height > root.visible-height) {
+        if (root.row-height > root.visible-height) {
             let top = -root.row-top;
             let end = top - root.row-height + root.visible-height;
             // Leave half a page in view to keep consecutive lines in context.
@@ -93,9 +91,10 @@ component ArchiveRows inherits ListView {
 
     for entry[index] in root.model : Rectangle {
         property <bool> selected: root.current-item == index;
-        property <{ selected: bool, top: length, size: length, scroll: length }> bounds: {
+        property <{ selected: bool, top: length, size: length, scroll: length, total: length }> bounds: {
             selected: self.selected, top: self.y, size: self.height,
-            scroll: self.selected ? root.content-y : 0px
+            scroll: self.selected ? root.content-y : 0px,
+            total: self.selected ? root.content-height : 0px
         };
         // A newly created delegate still has a temporary position in
         // init. Wait for layout before aligning the end of a remote row.

@@ -309,8 +309,40 @@ fn controller_navigation_reclaims_the_list_before_activation() {
     }
 }
 
+fn open_enabled(ui: &AppWindow) -> bool {
+    button(ui, "Open selected game")
+        .accessible_enabled()
+        .unwrap()
+}
+
+fn wheel(ui: &AppWindow, list: &ElementHandle, over_bar: bool, delta_y: f32) {
+    let viewport = list.absolute_position();
+    // Fluent handles wheel input on its 14 px scrollbar separately.
+    let x = if over_bar {
+        list.size().width - 7.
+    } else {
+        22.
+    };
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(viewport.x + x, viewport.y + 30.),
+        delta_x: 0.,
+        delta_y,
+    });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
+    draw(ui);
+}
+
 #[test]
 fn wheel_away_from_a_tall_choice_then_navigate_to_its_neighbor() {
+    wheel_away(false);
+}
+
+#[test]
+fn wheel_away_over_the_scrollbar_then_navigate() {
+    wheel_away(true);
+}
+
+fn wheel_away(over_bar: bool) {
     let mut games = (1..=100).map(|n| format!("Game {n}")).collect::<Vec<_>>();
     games[50] = "W".repeat(220);
     let ui = chooser(&games);
@@ -340,37 +372,21 @@ fn wheel_away_from_a_tall_choice_then_navigate_to_its_neighbor() {
         offset()
     );
 
-    // Drop the variable-height row from the list's active range. The
-    // estimated content height now depends on only short entries.
-    let scroll = |delta_y| {
-        ui.window().dispatch_event(WindowEvent::PointerScrolled {
-            position: slint::LogicalPosition::new(viewport.x + 22., viewport.y + 18.),
-            delta_x: 0.,
-            delta_y,
-        });
-        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
-        draw(&ui);
-    };
-    let open = || {
-        button(&ui, "Open selected game")
-            .accessible_enabled()
-            .unwrap()
-    };
     let chosen = std::rc::Rc::new(std::cell::Cell::new(-1));
     let log = chosen.clone();
     ui.on_choose(move |_, index| log.set(index));
-    assert!(open());
+    assert!(open_enabled(&ui));
     ui.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Return.into(),
     });
-    scroll(100_000.);
+    wheel(&ui, &list, over_bar, 100_000.);
     assert!(
         row(0).is_some() && row(50).is_none(),
         "top {:?} chosen {:?}",
         row(0).is_some(),
         offset()
     );
-    assert!(!open());
+    assert!(!open_enabled(&ui));
     ui.window().dispatch_event(WindowEvent::KeyReleased {
         text: Key::Return.into(),
     });
@@ -392,16 +408,16 @@ fn wheel_away_from_a_tall_choice_then_navigate_to_its_neighbor() {
         "missing selected row after scroll: {:?}",
         offset()
     );
-    assert!(open());
-    scroll(-100_000.);
+    assert!(open_enabled(&ui));
+    wheel(&ui, &list, over_bar, -100_000.);
     assert!(row(99).is_some() && row(50).is_none());
-    assert!(!open());
+    assert!(!open_enabled(&ui));
     key(&ui, Key::UpArrow);
-    assert!(selected(50) && open());
+    assert!(selected(50) && open_enabled(&ui));
     assert!((offset().unwrap() + size - height).abs() <= 1.);
-    scroll(100_000.);
+    wheel(&ui, &list, over_bar, 100_000.);
     step();
-    assert!(selected(50) && open() && offset().unwrap().abs() <= 1.);
+    assert!(selected(50) && open_enabled(&ui) && offset().unwrap().abs() <= 1.);
     for _ in 0..32 {
         let top = offset().unwrap();
         if top + size <= height + 1. {
@@ -418,4 +434,58 @@ fn wheel_away_from_a_tall_choice_then_navigate_to_its_neighbor() {
     assert_eq!(chosen.get(), -1);
     key(&ui, Key::Return);
     assert_eq!(chosen.get(), 51);
+}
+
+#[test]
+fn shrinking_the_chooser_hides_the_choice_until_navigation_restores_it() {
+    let games = (1..=100).map(|n| format!("Game {n}")).collect::<Vec<_>>();
+    let ui = chooser(&games);
+    ui.window().set_size(LogicalSize::new(420., 760.));
+    draw(&ui);
+    key(&ui, Key::End);
+    let selected = || {
+        ElementHandle::find_by_accessible_label(&ui, "100 of 100. Game 100")
+            .next()
+            .and_then(|r| r.accessible_item_selected())
+            == Some(true)
+    };
+    assert!(open_enabled(&ui) && selected());
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    draw(&ui);
+    assert!(!selected());
+    assert!(!open_enabled(&ui));
+    key(&ui, Key::UpArrow);
+    assert!(open_enabled(&ui) && selected());
+}
+
+#[test]
+fn scrolling_to_the_same_offset_can_show_different_rows() {
+    let mut games = (1..=100).map(|n| format!("Game {n}")).collect::<Vec<_>>();
+    games[1] = "W".repeat(220);
+    let ui = chooser(&games);
+    let item = |name: &str| ElementHandle::find_by_accessible_label(&ui, name).next();
+    let list = item("Games in this ZIP").unwrap();
+    let regular = item("1 of 100. Game 1").unwrap().size().height;
+    let tall = format!("2 of 100. {}", games[1]);
+    key(&ui, Key::DownArrow);
+    key(&ui, Key::DownArrow);
+    let y = list.absolute_position().y;
+    let height = item(&tall).unwrap().size().height;
+    assert!((item(&tall).unwrap().absolute_position().y - y).abs() <= 0.5);
+    assert!(height > 2. * list.size().height);
+    // At the top of row 2 only the tall entry is visible. The list
+    // estimates row 1 to have the same height. Scroll to the end, where
+    // every visible row is short, then return to that exact offset.
+    wheel(&ui, &list, true, -100_000.);
+    assert!(item("100 of 100. Game 100").is_some());
+    wheel(
+        &ui,
+        &list,
+        true,
+        regular * 100. - list.size().height - height,
+    );
+    assert!(item(&tall).is_none());
+    assert!(!open_enabled(&ui));
+    key(&ui, Key::DownArrow);
+    assert_eq!(item(&tall).unwrap().accessible_item_selected(), Some(true));
 }
