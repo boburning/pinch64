@@ -1441,6 +1441,7 @@ fn opening_transfers_focus_to_the_game() {
 #[test]
 fn desktop_controls_on_the_semantic_backend() {
     i_slint_backend_testing::init_no_event_loop();
+    theme_roles();
     opening_transfers_focus_to_the_game();
     recovery_actions();
     card_confirmation();
@@ -2076,4 +2077,87 @@ fn mounted_card_controls() {
     assert_eq!(actions.take(), [(Act::Back, 0, Choice::Auto, "79".into())]);
     assert_eq!(requested.get(), Intent::Paks);
     ui.hide().unwrap();
+}
+
+fn theme_roles() {
+    fn luminance(color: slint::Color) -> f64 {
+        let linear = |v: u8| {
+            let c = f64::from(v) / 255.;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.red())
+            + 0.7152 * linear(color.green())
+            + 0.0722 * linear(color.blue())
+    }
+
+    let ui = AppWindow::new().unwrap();
+    let theme = ui.global::<Theme>();
+    for dark in [false, true] {
+        for high in [false, true] {
+            theme.set_dark(dark);
+            theme.set_high_contrast(high);
+            let text = if high { 7. } else { 4.5 };
+            // Keep the contrast thresholds of the existing player palettes.
+            macro_rules! pairs {
+                ($ratio:expr; $($fg:ident on $bg:ident),+ $(,)?) => {
+                    $({
+                        let a = luminance(theme.$fg());
+                        let b = luminance(theme.$bg());
+                        let actual = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                        assert!(actual >= $ratio, "{} on {} dark={dark} high={high}: {actual}",
+                            stringify!($fg), stringify!($bg));
+                    })+
+                };
+            }
+            pairs!(text;
+                get_text on get_background, get_text on get_header, get_text on get_surface,
+                get_text on get_raised, get_text on get_hover, get_secondary on get_background,
+                get_secondary on get_header, get_secondary on get_surface, get_error on get_header,
+                get_error on get_background, get_error on get_surface, get_action_text on get_action,
+                get_selection_text on get_selection, get_control_text on get_raised,
+                get_control_text on get_hover,
+            );
+            pairs!(if high { 4.5 } else { 3. }; get_disabled_text on get_surface);
+            pairs!(3.;
+                get_focus_ring on get_surface, get_focus_ring on get_raised, get_control_line on get_raised,
+                get_control_line on get_surface, get_action on get_surface,
+                get_control_focus on get_raised, get_control_focus on get_hover,
+            );
+        }
+    }
+
+    let swatch = |v| slint::Color::from_rgb_u8(v, 30, 40);
+    theme.set_system_colors(SystemColors {
+        active: true,
+        window: swatch(1),
+        text: swatch(2),
+        button: swatch(3),
+        button_text: swatch(4),
+        disabled: swatch(5),
+        highlight: swatch(6),
+        highlighted_text: swatch(7),
+    });
+    assert_eq!(theme.get_background(), swatch(1));
+    assert_eq!(theme.get_surface(), swatch(1));
+    assert_eq!(theme.get_error(), swatch(2));
+    assert_eq!(theme.get_text(), swatch(2));
+    assert_eq!(theme.get_raised(), swatch(3));
+    assert_eq!(theme.get_control_line(), swatch(4));
+    assert_eq!(theme.get_control_text(), swatch(4));
+    assert_eq!(theme.get_disabled_text(), swatch(5));
+    assert_eq!(theme.get_focus_ring(), swatch(2));
+    assert_eq!(theme.get_control_focus(), swatch(4));
+    assert_eq!(theme.get_action(), swatch(6));
+    assert_eq!(theme.get_selection(), swatch(6));
+    assert_eq!(theme.get_action_text(), swatch(7));
+    assert_eq!(theme.get_selection_text(), swatch(7));
+    theme.set_high_contrast(false);
+    assert_eq!(
+        theme.get_surface(),
+        slint::Color::from_rgb_u8(0x26, 0x21, 0x2b)
+    );
 }

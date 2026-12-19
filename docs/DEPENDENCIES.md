@@ -143,8 +143,12 @@ Automatic initialization leaves the software startup override available.
 The Linux file chooser uses the desktop portal and requires a running
 session bus and a file chooser backend such as GTK. X11 requires
 `libxkbcommon-x11` at runtime. Fontconfig development files support the
-Linux build. Use the native chooser on Windows. Keep the renderer and SDL
-builds and their notices. The production graph excludes Qt, the Slint
+Linux build. Use the native chooser on Windows. The player reads and follows
+the portal's `org.freedesktop.appearance` contrast preference on Linux and
+the system contrast setting and palette on Windows. These subscriptions
+are optional. Without a settings service, the player keeps its ordinary
+light or dark colors. Keep the renderer and SDL builds and their notices.
+The production graph excludes Qt, the Slint
 interpreter, the testing backend, MCP, live preview and Skia. The lock and
 all-target audit include additional platform code, including the Apple
 Skia path. The small `tiny-skia` Rust rasterizer is a separate dependency.
@@ -182,9 +186,12 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.1 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops and blocks, and RSP blocks (default in the desktop, libretro and standalone player builds) | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/af889753ac9218cb98eb0ed3ffd5e26ee8650c3e/cranelift) |
-| `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
-| `slint-build` 1.19.1, `i-slint-backend-testing` 1.19.1 (exact) | `pinch64-slint` | Build-time UI compiler and test-only backend | Default build features and standard test backend | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
+| `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030`, `unstable-wgpu-30` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
+| `slint-build` 1.19.1, `i-slint-backend-testing` 1.19.1 (exact) | `pinch64-slint` | Build-time UI compiler and test-only backend | Default build features and test-only `renderer-software` | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
 | `rfd` 0.18.0 | `pinch64-slint` | Native file and folder choosers | `xdg-portal` only | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
+| `zbus` 5.19.0 | `pinch64-slint` | Linux desktop contrast preference and change notifications | No defaults. `async-io` | MIT | [zbus](https://docs.rs/zbus/5.19.0/zbus/) |
+| `futures-lite` 2.7.0 | `pinch64-slint` | Read Linux settings signals asynchronously | Default | Apache-2.0 OR MIT | [futures-lite](https://docs.rs/futures-lite/2.7.0/futures_lite/) |
+| `windows` 0.62.2 | `pinch64-slint` | Windows contrast mode, system colors and change notifications | Default, `Foundation`, `UI_ViewManagement` | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.62.2/windows/) |
 | `dirs` 6.0.0 | `pinch64-slint` | Local data directory for unchanged profile location | Default | MIT OR Apache-2.0 | [dirs](https://docs.rs/dirs/6.0.0/dirs/) |
 | `getrandom` 0.4.4 | `pinch64-player` | Nonzero Controller Pak serials from the OS | Default | MIT OR Apache-2.0 | [getrandom](https://docs.rs/getrandom/0.4.4/getrandom/) |
 | `clap` | `pinch64-headless`, `pinch64-desktop`, `pinch64-slint` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |

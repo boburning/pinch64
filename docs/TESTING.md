@@ -3714,8 +3714,10 @@ actual acceptance and outstanding checks under [D13](FRONTEND.md#decision-checkp
 the toolkit migration decision is already approved.
 
 Keep most policy/state verification in Rust and UI checks focused on actual
-interaction risk. The Slint semantic testing backend has no pixels; its
-development MCP headless route supplies software screenshots. Keep those
+interaction risk. The Slint semantic test uses fixed metrics without rendering.
+The contrast test takes headless software snapshots, checks the focus ring
+and samples text and background pixels without storing images. The development
+MCP route can also supply software screenshots. Keep both kinds of screenshots
 separate from native presentation, input, dialog and device evidence. Run
 affected integration checks when their contracts or dependencies change, and
 release checks for the declared artifact scope. This plan adds no broad CI

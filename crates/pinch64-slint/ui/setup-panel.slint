@@ -128,13 +128,14 @@ export component Setting inherits FocusScope {
     height: max(36px, label.preferred-height + 16px);
     Rectangle {
         border-width: root.has-focus ? 3px : 1px;
-        border-color: root.has-focus ? Theme.focus-ring : Theme.control-line;
+        border-color: !root.has-focus ? Theme.control-line
+            : root.pressed ? Theme.selection-text : Theme.control-focus;
         border-radius: 6px;
         background: !root.enabled ? Theme.surface : root.pressed ? Theme.selection
             : pointer.has-hover ? Theme.hover : Theme.raised;
         label := Text {
             width: parent.width - 18px;
-            color: !root.enabled ? Theme.disabled-text : root.pressed ? Theme.selection-text : Theme.text;
+            color: !root.enabled ? Theme.disabled-text : root.pressed ? Theme.selection-text : Theme.control-text;
             text: root.note == "" ? root.text : @tr("{}\n{}", root.text, root.note);
             horizontal-alignment: center;
             vertical-alignment: center;

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button, Palette, ScrollView } from "std-widgets.slint";
+import { Button } from "button.slint";
+import { ScrollView } from "std-widgets.slint";
 import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryView } from "recovery-panel.slint";
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
-import { Theme } from "theme.slint";
+import { SystemColors, Theme } from "theme.slint";
 import { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { PakPanel } from "pak-panel.slint";
@@ -17,7 +18,7 @@ import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
-export { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, Screen, Theme }
+export { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, Screen, SystemColors, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -132,14 +133,6 @@ export component AppWindow inherits Window {
     preferred-height: 690px;
     background: Theme.background;
     forward-focus: keys;
-
-    init => {
-        // The player defaults to dark on desktops without a preference.
-        // Keep Fluent's foreground readable over that same surface.
-        if (Palette.color-scheme == ColorScheme.unknown) {
-            Palette.color-scheme = ColorScheme.dark;
-        }
-    }
 
     keys := FocusScope {
         // This scope handles shortcuts. Leave Tab and focus indication to

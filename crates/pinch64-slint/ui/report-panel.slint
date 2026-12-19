@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button, TextEdit } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Button } from "button.slint";
+import { TextEdit } from "std-widgets.slint";
+import { ControlSurface, Theme } from "theme.slint";
 
 export enum ReportStep {
     closed, preparing, preview, choosing, no-selection, writing, saved, needs-json, exists, write-error, no-dialog, failed
@@ -46,12 +47,15 @@ export component ReportPanel inherits Rectangle {
             accessible-role: text;
             accessible-label: self.text;
         }
-        preview := TextEdit {
-            text: root.report.content;
-            enabled: !root.modal && !root.working && root.report.content != "";
-            read-only: true;
-            wrap: word-wrap;
-            accessible-label: @tr("Report contents");
+        ControlSurface {
+            focused: preview.has-focus;
+            preview := TextEdit {
+                text: root.report.content;
+                enabled: !root.modal && !root.working && root.report.content != "";
+                read-only: true;
+                wrap: word-wrap;
+                accessible-label: @tr("Report contents");
+            }
         }
         if root.report.step != ReportStep.preview && root.report.step != ReportStep.choosing : Text {
             color: root.failed ? Theme.error : Theme.text;

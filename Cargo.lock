@@ -3834,6 +3834,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dirs",
+ "futures-lite",
  "i-slint-backend-selector",
  "i-slint-backend-testing",
  "pinch64-player",
@@ -3844,6 +3845,8 @@ dependencies = [
  "slint-build",
  "tempfile",
  "toml",
+ "windows",
+ "zbus",
 ]
 
 [[package]]

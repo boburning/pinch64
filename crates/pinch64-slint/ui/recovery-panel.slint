@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button, ScrollView } from "std-widgets.slint";
+import { Button } from "button.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 export enum RecoveryMedia { cartridge, foreign, card }
@@ -132,7 +133,7 @@ export component RecoveryPanel inherits Rectangle {
             Button {
                 property <string> token;
                 text: @tr("Cancel");
-                accessible-description: root.description;
+                description: root.description;
                 init => { self.token = root.data.key; details.content-y = 0px; self.focus(); }
                 clicked => { root.decide(self.token, false); }
             }
@@ -141,7 +142,7 @@ export component RecoveryPanel inherits Rectangle {
                 text: root.card ? @tr("Restore whole card") : @tr("Replace cartridge save");
                 init => { self.token = root.data.key; }
                 enabled: root.data.armed;
-                accessible-description: root.description;
+                description: root.description;
                 clicked => { root.decide(self.token, true); }
             }
         }

@@ -853,15 +853,15 @@ execution and Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. The libretro CPU check exercises native progress,
 reset and restore without a renderer. CI lints the standalone player service and
 runs `cargo test --locked -p pinch64-player --lib` independently of Slint.
-For the workspace lint and tests, `Required` runs the default targets of
-`pinch64-slint` separately. Its development dependencies would otherwise
-enable extra features on shared crates and cause another Cranelift build.
-The default targets currently exclude the UI binary. Keep `pinch64-player`
-in the workspace to exercise its combined features as well as the separate
-service tests.
+For workspace lint and tests, `Required` checks `pinch64-slint` separately
+to avoid unifying its development features with other crates and compiling
+Cranelift again. The package currently has no default targets. Those commands
+will pick up any added later. The UI binary requires the `player` feature.
+Keep `pinch64-player` in the workspace to exercise its combined features
+as well as the separate service tests.
 The separate [Linux player workflow](../.github/workflows/player.yml)
-lints the desktop binary, exercises the generated Slint controls on a
-semantic backend, then boots a public guest on X11 with the software UI
+lints the desktop binary, tests the generated Slint controls and headless
+contrast snapshots, then boots a public guest on X11 with the software UI
 and a Vulkan guest renderer. It runs on relevant PRs and pushes to main.
 The [Windows player workflow](../.github/workflows/windows-player.yml)
 builds and tests a native candidate for packaging changes. Both workflows
@@ -891,9 +891,11 @@ saves and runs the standalone service tests without Slint. That
 covers profile conflicts, recovery of numbered and game-specific cards, and
 SDL virtual-pad stick center, disconnect pause and seat reconnect. The separate
 `cargo test --locked -p pinch64-slint --features player --bin pinch64` step
-compiles the generated UI and requires a passing semantic control test. This
-uses Slint's testing backend with fixed text metrics and no pixels. Rendered
-native CPU sessions, physical devices and release packaging need separate evidence.
+compiles the generated UI and requires a passing semantic control test.
+That test uses fixed text metrics without rendering. A separate test uses
+Slint's headless software renderer to inspect pixels on the primary action,
+ZIP list and report preview. Rendered native CPU sessions, physical devices
+and release packaging need separate evidence.
 
 On PRs that change `renovate.json` or `ci.yml` (or where the PR diff cannot be
 determined), the pinned Renovate validator runs with npm install scripts disabled.
