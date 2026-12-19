@@ -8,12 +8,12 @@
 //! time [`Cheats::apply`] runs. The headless runner calls it before every
 //! field request once the game has delivered its first field. That start is
 //! a deterministic host choice; the device runs its list from the game's
-//! interrupt handling once the game is running. Supported types, with `AAAAAA` a physical
-//! RDRAM address:
+//! interrupt handling once the game is running. Supported types, with
+//! `AAAAAA` a physical RDRAM address:
 //!
 //! | Code | Effect |
 //! | --- | --- |
-//! | `80AAAAAA 00VV` | Store byte `VV`, as a cached CPU store |
+//! | `80AAAAAA 00VV` | Store byte `VV` cached: to a data-cache line that holds the address, otherwise RDRAM |
 //! | `81AAAAAA VVVV` | Store halfword `VVVV` at an even address, cached |
 //! | `A0AAAAAA 00VV` | Store byte `VV` uncached: RDRAM only |
 //! | `A1AAAAAA VVVV` | Store halfword `VVVV` uncached |

@@ -832,9 +832,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             index,
             &mut initial_paks,
         ));
-        // Like the device, which runs its list from the game's video
-        // interrupt, start once the game has delivered a field: stores
-        // during boot code could land before RDRAM is configured.
+        // Start once the game has delivered a field, a host choice (see
+        // `pinch64_host::cheats`): stores during boot code could land
+        // before RDRAM is configured or before the game sets up memory.
         if let Some((cheats, _)) = &cheats
             && video_started
         {

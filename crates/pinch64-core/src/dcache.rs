@@ -123,10 +123,6 @@ impl DataCache {
         line.matches(physical).then_some(line)
     }
 
-    /// The valid lines that hold `physical`. The cache is indexed by
-    /// virtual address bits 4 to 12 and a mapped page keeps only bits 0 to
-    /// 11, so a physical address can sit at two indices, through different
-    /// virtual aliases.
     /// The line that holds `physical`, checking the index a KSEG0 address
     /// selects before its alias.
     pub(crate) fn held(&self, physical: PhysicalAddress) -> Option<&DataLine> {
@@ -137,6 +133,10 @@ impl DataCache {
             .find(|line| line.matches(physical))
     }
 
+    /// The valid lines that hold `physical`. The cache is indexed by
+    /// virtual address bits 4 to 12 and a mapped page keeps only bits 0 to
+    /// 11, so a physical address can sit at two indices, through different
+    /// virtual aliases.
     pub(crate) fn holding(
         &mut self,
         physical: PhysicalAddress,

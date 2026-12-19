@@ -5698,7 +5698,7 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
         text.to_str().unwrap(),
         rom.to_str().unwrap(),
     ]);
-    assert!(output.status.success());
+    assert!(output.status.success(), "{output:?}");
     let expected = format!(
         "Cheats 1 codes SHA-256 {} stores 2 skipped 0",
         sha256_hex(b"80003003 0063\n")
@@ -5717,7 +5717,7 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     assert_eq!(seen, word(3));
 
     // A file with an unsupported code or an address beyond installed RDRAM
-    // is refused before boot; movies do not record cheats.
+    // is refused before boot; movies and traces do not record cheats.
     for (name, text) in [
         ("boot.cht", "F1003000 0001\n"),
         ("high.cht", "80400000 0001\n"),
@@ -5756,4 +5756,18 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     ]);
     assert_eq!(conflict.status.code(), Some(2));
     assert!(!movie.exists());
+    for option in ["--verify-trace", "--code-verify"] {
+        let conflict = pinch64(&[
+            "cartridge",
+            "run",
+            "--fields",
+            "1",
+            "--cheats",
+            high.to_str().unwrap(),
+            option,
+            high.to_str().unwrap(),
+            rom.to_str().unwrap(),
+        ]);
+        assert_eq!(conflict.status.code(), Some(2), "{option}");
+    }
 }

@@ -203,7 +203,7 @@ those actual revisions and modes. Do not open a permanent issue per game.
 
 The headless [cheat pilot](TESTING.md#cheat-pilot) implements the documented
 GameShark subset for `pinch64 cartridge run`. It does not yet cover I-cache
-invalidation, state load, movies, libretro or a player toggle.
+invalidation, state load, movies, traces, libretro or a player toggle.
 
 Keep original content identity, ordered patch recipe/effective content,
 guest-affecting runtime configuration and visual-asset/preset identity separate.
