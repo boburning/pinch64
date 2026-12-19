@@ -141,10 +141,22 @@ pub fn serve(machine: Machine, listen: SocketAddr) -> Result<ExitCode, String> {
         breakpoints: BTreeSet::new(),
         buffer: Vec::new(),
     };
-    session
-        .run()
-        .map_err(|error| format!("GDB connection: {error}"))?;
-    Ok(ExitCode::SUCCESS)
+    match session.run() {
+        // A client may leave at any point, including while a reply is on
+        // its way.
+        Err(error)
+            if !matches!(
+                error.kind(),
+                ErrorKind::BrokenPipe
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Err(format!("GDB connection: {error}"))
+        }
+        _ => Ok(ExitCode::SUCCESS),
+    }
 }
 
 struct Session {

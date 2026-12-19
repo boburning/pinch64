@@ -164,6 +164,8 @@ fn a_remote_client_breaks_steps_and_reads_without_changing_the_guest() {
 #[test]
 fn a_client_that_leaves_while_the_guest_runs_ends_the_session() {
     let mut client = Client::start();
+    // After the fixture's fault, its handler loops until interrupted.
+    assert_eq!(client.ask("c"), "S0b");
     client.send("c");
     std::thread::sleep(std::time::Duration::from_millis(300));
     client.stream.shutdown(std::net::Shutdown::Both).unwrap();
