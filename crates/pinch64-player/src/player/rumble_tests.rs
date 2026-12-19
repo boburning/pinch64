@@ -67,7 +67,7 @@ fn run(player: &mut Player, tick: &mut u64, phase: Phase, motors: [bool; gamepad
         output.guest_ticks = *tick;
         output.rumble_motors = motors;
     }
-    player.poll(true, |_| {});
+    player.observe(true);
 }
 
 fn port_of(player: &Player, id: SDL_JoystickID) -> Option<usize> {
@@ -80,12 +80,7 @@ fn port_of(player: &Player, id: SDL_JoystickID) -> Option<usize> {
 /// publishes them where it creates SDL on a first launch, so an injected
 /// device without a prior poll stands for that case.
 pub(super) fn check_launch_presence(io: DesktopIo) -> DesktopIo {
-    extern "C" fn no_wake(_: *mut c_void) {}
-    let mut player = Player::new(FrameReady {
-        context: std::ptr::null_mut(),
-        notify: no_wake,
-    })
-    .unwrap();
+    let mut player = Player::new(|| {}).unwrap();
     player.sdl = Some(io);
     let (send, requests) = mpsc::channel();
     let worker = player.requests.replace(send);
@@ -96,7 +91,6 @@ pub(super) fn check_launch_presence(io: DesktopIo) -> DesktopIo {
         None,
         false,
         false,
-        0,
     ));
     let Ok(Action::Open(open)) = requests.try_recv() else {
         panic!("the launch was requested");
@@ -117,19 +111,13 @@ pub(super) fn check_launch_presence(io: DesktopIo) -> DesktopIo {
         output.phase = Phase::Home;
         output.pending = Pending::None;
     }
-    player.poll(true, |_| {});
+    player.observe(true);
     player.requests = worker;
     player.sdl.take().unwrap()
 }
 
 pub(super) fn check_seat_rumble(io: DesktopIo) -> DesktopIo {
-    extern "C" fn no_wake(_: *mut c_void) {}
-
-    let mut player = Player::new(FrameReady {
-        context: std::ptr::null_mut(),
-        notify: no_wake,
-    })
-    .unwrap();
+    let mut player = Player::new(|| {}).unwrap();
     player.sdl = Some(io);
     // Pausing on disconnect is off. This only guards the real worker.
     let (send, _requests) = mpsc::channel();
@@ -185,7 +173,7 @@ pub(super) fn check_seat_rumble(io: DesktopIo) -> DesktopIo {
     for device in 0..gamepad::PORTS {
         assert_eq!(take(device), [ON, OFF], "focus loss, device {device}");
     }
-    player.poll(true, |_| {});
+    player.observe(true);
     for device in 0..gamepad::PORTS {
         assert_eq!(
             take(device),
@@ -236,7 +224,7 @@ pub(super) fn check_seat_rumble(io: DesktopIo) -> DesktopIo {
         detach(id);
     }
     player.exchange.output.lock().unwrap().phase = Phase::Home;
-    player.poll(true, |_| {});
+    player.observe(true);
     player.requests = worker;
     let mut io = player.sdl.take().unwrap();
     // Leave no motor tick behind for the next check.

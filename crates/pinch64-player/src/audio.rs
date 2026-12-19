@@ -26,7 +26,7 @@ struct Queue {
 }
 
 /// Stereo PCM for SDL's device thread. Neither the producer nor callback
-/// depends on Qt presenting a frame or processing a timer.
+/// depends on the UI presenting a frame or processing a timer.
 pub(crate) struct AudioBuffer {
     queue: Mutex<Queue>,
     available: AtomicBool,
@@ -125,37 +125,34 @@ impl AudioBuffer {
 
 /// Active-interval demand and session-wide backlog trims and submission failures.
 #[derive(Clone, Copy, Default)]
-#[repr(C)]
-struct PullHealth {
-    requests: u64,
-    low_after_pull: u64,
-    short_pulls: u64,
-    missing_frames: u64,
-    failed_writes: u64,
-    failed_write_frames: u64,
-    trimmed_frames: u64,
+pub struct PullHealth {
+    pub requests: u64,
+    pub low_after_pull: u64,
+    pub short_pulls: u64,
+    pub missing_frames: u64,
+    pub failed_writes: u64,
+    pub failed_write_frames: u64,
+    pub trimmed_frames: u64,
 }
 
 /// One observation under the queue lock, before SDL device conversion.
-#[repr(C)]
-pub(crate) struct QueueHealth {
-    queued_frames: u64,
-    pulls: PullHealth,
+pub struct QueueHealth {
+    pub queued_frames: u64,
+    pub pulls: PullHealth,
 }
 
 /// Session totals measured by the producer, before SDL device conversion.
 /// A low queue at delivery does not prove an audible endpoint glitch.
 #[derive(Clone, Copy, Default)]
-#[repr(C)]
-pub(crate) struct AudioHealth {
-    batches: u64,
-    dry_restarts: u64,
-    startup_silence_frames: u64,
-    recovery_silence_frames: u64,
-    dropped_frames: u64,
-    peak_frames: u64,
-    unavailable_batches: u64,
-    pub(crate) low_at_step_start: u64,
+pub struct AudioHealth {
+    pub batches: u64,
+    pub dry_restarts: u64,
+    pub startup_silence_frames: u64,
+    pub recovery_silence_frames: u64,
+    pub dropped_frames: u64,
+    pub peak_frames: u64,
+    pub unavailable_batches: u64,
+    pub low_at_step_start: u64,
 }
 
 /// Worker-owned rate conversion and buffering. Reuse the diagnostic's

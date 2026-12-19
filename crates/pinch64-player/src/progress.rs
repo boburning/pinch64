@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::player::{PakChoice, PakResult, Problem};
 
-pub(crate) use game_card::game_card_title;
+pub use game_card::game_card_title;
 mod game_card;
 mod receipt;
 
@@ -59,7 +59,7 @@ struct SavePaths {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ImportError {
+pub enum ImportError {
     Invalid,
     Cartridge,
     Full,
@@ -120,12 +120,11 @@ pub(crate) struct SyncFailure {
     write: Option<WriteStateError>,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct WriteStatus {
-    pub(crate) full: u32,
-    pub(crate) unconfirmed: u32,
-    pub(crate) other: u32,
+pub struct WriteStatus {
+    pub full: u32,
+    pub unconfirmed: u32,
+    pub other: u32,
 }
 
 #[derive(Debug)]
@@ -139,7 +138,7 @@ enum FileFailure {
 const CLOCK_SLOT: usize = 5;
 const GAME_CARD_SLOT: usize = 6;
 const OWNER_SLOT: usize = 7;
-/// Outside the four shared slots. The Qt card number is the index plus one.
+/// Outside the four shared slots. The displayed card number is the index plus one.
 const GAME_CARD_INDEX: usize = PORTS;
 
 impl SyncFailure {
@@ -207,7 +206,7 @@ pub(crate) fn import_card(profile: &Path, source: &Path) -> Result<u8, ImportErr
 }
 
 /// Cards copied from another emulator's file, by its controller port.
-pub(crate) type CopiedCards = [Option<u8>; PORTS];
+pub type CopiedCards = [Option<u8>; PORTS];
 
 /// Copy each Controller Pak with saves from a Mupen64Plus `.mpk` or a
 /// combined `.srm` to a free slot, in port order. A blank card, or one
@@ -1562,7 +1561,7 @@ impl SaveFile {
         // Any failure, including opening or comparing the destination, must
         // survive a guest revert until the pending bytes have been confirmed.
         self.retry_sync = true;
-        // The lifetime profile lock excludes other Qt sessions. The SDL
+        // The lifetime profile lock excludes other player sessions. The SDL
         // desktop can name this same save explicitly. Coordinate with it
         // before comparing bytes, without opening a substituted profile link.
         #[cfg(any(target_os = "linux", windows))]
@@ -1708,7 +1707,8 @@ mod tests {
     }
 
     fn scratch(label: &str) -> Scratch {
-        let root = std::env::temp_dir().join(format!("pinch64-qt-{label}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("pinch64-player-{label}-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         Scratch(root)
     }

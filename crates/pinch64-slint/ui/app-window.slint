@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Button } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+export { Theme }
+
+export enum Intent { open-game, cancel-open, pause, resume, end-game, fullscreen, retry }
+
+export struct Screen {
+    home: bool,
+    playing: bool,
+    paused: bool,
+    interrupted: bool,
+    waiting: bool,
+    opening: bool,
+    choosing: bool,
+    modal: bool,
+    full: bool,
+    no-audio: bool,
+    no-picture: bool,
+    can-resume: bool,
+    can-retry: bool,
+    status: string,
+}
+
+export component AppWindow inherits Window {
+    in property <Screen> screen;
+    in property <string> game-name;
+    in property <string> settings-warning;
+    in property <image> game-image;
+    in property <image> app-icon;
+    in property <image> light-wordmark;
+    in property <image> dark-wordmark;
+    in property <[string]> members;
+    callback request(Intent);
+    callback choose(int);
+    callback observe(bool);
+    private property <image> brand: Theme.dark ? root.dark-wordmark : root.light-wordmark;
+    private property <bool> busy: root.screen.waiting || root.screen.modal;
+
+    title: screen.home ? "Pinch64" : @tr("{} — Pinch64", game-name);
+    icon: app-icon;
+    min-width: 420px;
+    min-height: 400px;
+    preferred-width: 1060px;
+    preferred-height: 690px;
+    background: Theme.background;
+    forward-focus: keys;
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (root.screen.modal || event.repeat) {
+                return reject;
+            }
+            if (event.text == Key.Escape) {
+                if (root.screen.opening || root.screen.choosing) {
+                    root.request(Intent.cancel-open);
+                    return accept;
+                }
+                if (root.screen.playing && !root.busy) {
+                    root.request(Intent.pause);
+                    return accept;
+                }
+            }
+            if (event.text == Key.F11 && !root.screen.home) {
+                root.request(Intent.fullscreen);
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "o" || event.text == "O") && root.screen.home && !root.busy) {
+                root.request(Intent.open-game);
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            if !root.screen.full || !root.screen.playing : Rectangle {
+                background: Theme.header;
+                vertical-stretch: 0;
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    if root.brand.width > 0 : Image {
+                        source: root.brand;
+                        width: 110px;
+                        height: 36px;
+                        image-fit: contain;
+                    }
+                    if root.brand.width == 0 : Text {
+                        text: "Pinch64";
+                        color: Theme.text;
+                        font-weight: 700;
+                        font-size: 21px;
+                    }
+                    Text {
+                        text: root.screen.home ? "" : root.game-name;
+                        color: Theme.secondary;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                    }
+                    if root.screen.playing : Button {
+                        text: @tr("Pause");
+                        enabled: !root.busy;
+                        clicked => { root.request(Intent.pause); }
+                    }
+                    if !root.screen.home : Button {
+                        text: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
+                        enabled: !root.screen.modal;
+                        clicked => { root.request(Intent.fullscreen); }
+                    }
+                }
+            }
+            stage := Rectangle {
+                vertical-stretch: 1;
+                background: root.screen.home ? Theme.background : #0b0a0e;
+                clip: true;
+
+                if !root.screen.home : Image {
+                    width: min(stage.width, stage.height * 4 / 3);
+                    height: self.width * 3 / 4;
+                    x: (stage.width - self.width) / 2;
+                    y: (stage.height - self.height) / 2;
+                    source: root.game-image;
+                    image-fit: fill;
+                    image-rendering: smooth;
+                }
+                if root.screen.playing && root.screen.no-picture : Text {
+                    text: @tr("Waiting for a picture from the game.");
+                    color: #f7ecdf;
+                    horizontal-alignment: center;
+                }
+                if root.screen.playing && root.screen.no-audio : Rectangle {
+                    height: note.preferred-height + 16px;
+                    y: stage.height - self.height;
+                    background: #18151ce6;
+                    note := Text {
+                        text: @tr("Audio unavailable");
+                        color: #f7ecdf;
+                        horizontal-alignment: center;
+                    }
+                }
+                if !root.screen.playing : Rectangle {
+                    background: root.screen.home ? transparent : #100d159e;
+                    panel := Rectangle {
+                        width: min(520px, stage.width - 40px);
+                        height: min(content.min-height, stage.height - 24px);
+                        border-radius: 12px;
+                        border-width: 1px;
+                        border-color: Theme.divider;
+                        background: Theme.surface;
+                        VerticalLayout {
+                            content := VerticalLayout {
+                                padding: 24px;
+                                spacing: 14px;
+                                Text {
+                                    text: root.screen.choosing ? @tr("Choose a game from the ZIP")
+                                        : root.screen.opening ? @tr("Opening game…")
+                                        : root.screen.home ? @tr("Open a game")
+                                        : root.screen.interrupted ? @tr("Game stopped") : @tr("Paused");
+                                    color: Theme.text;
+                                    font-size: 25px;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
+                                }
+                                if root.screen.home && !root.busy : Text {
+                                    text: @tr("Choose a cartridge image or ZIP, or drop it here.");
+                                    color: Theme.secondary;
+                                    wrap: word-wrap;
+                                }
+                                if root.settings-warning != "" && root.screen.home : Text {
+                                    text: root.settings-warning;
+                                    color: Theme.error;
+                                    wrap: word-wrap;
+                                }
+                                if root.screen.status != "" : Text {
+                                    text: root.screen.status;
+                                    color: Theme.error;
+                                    wrap: word-wrap;
+                                }
+                                if root.screen.home && !root.screen.waiting : Button {
+                                    text: @tr("Open game");
+                                    primary: true;
+                                    enabled: !root.busy;
+                                    clicked => { root.request(Intent.open-game); }
+                                }
+                                if root.screen.can-retry : Button {
+                                    text: @tr("Retry");
+                                    enabled: !root.busy;
+                                    clicked => { root.request(Intent.retry); }
+                                }
+                                if root.screen.choosing : VerticalLayout {
+                                    for name[index] in root.members : Button {
+                                        text: name;
+                                        clicked => { root.choose(index); }
+                                    }
+                                }
+                                if root.screen.opening || root.screen.choosing : Button {
+                                    text: @tr("Cancel");
+                                    clicked => { root.request(Intent.cancel-open); }
+                                }
+                                if root.screen.paused : Button {
+                                    text: @tr("Resume");
+                                    enabled: root.screen.can-resume && !root.busy;
+                                    primary: true;
+                                    clicked => { root.request(Intent.resume); }
+                                }
+                                if !root.screen.home : Button {
+                                    text: @tr("End game");
+                                    enabled: !root.busy;
+                                    clicked => { root.request(Intent.end-game); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

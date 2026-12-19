@@ -44,7 +44,7 @@ fn parse_digest(stem: &str) -> Option<[u8; 32]> {
     }))
 }
 
-pub(crate) fn game_card_title(name: &Path) -> Option<&'static str> {
+pub fn game_card_title(name: &Path) -> Option<&'static str> {
     let digest = parse_digest(name.to_str()?.strip_suffix(".mpk")?)?;
     AutoPak::game_card_title(digest)
 }

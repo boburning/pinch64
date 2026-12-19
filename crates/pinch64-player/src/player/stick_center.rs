@@ -128,7 +128,7 @@ fn left_stick(pad: &Gamepad) -> bool {
 }
 
 impl Player {
-    pub(crate) fn has_left_stick(&self, port: usize) -> bool {
+    pub fn has_left_stick(&self, port: usize) -> bool {
         port < gamepad::PORTS
             && self
                 .sdl
@@ -150,11 +150,11 @@ impl Player {
         io.calibration.get(pad)
     }
 
-    pub(crate) fn has_stick_center(&self, port: usize) -> bool {
+    pub fn has_stick_center(&self, port: usize) -> bool {
         self.correction(port).is_some_and(|c| c.center.is_some())
     }
 
-    pub(crate) fn has_stick_travel(&self, port: usize) -> bool {
+    pub fn has_stick_travel(&self, port: usize) -> bool {
         self.correction(port).is_some_and(|c| c.travel.is_some())
     }
 
@@ -184,7 +184,7 @@ impl Player {
         left_stick(pad).then_some((&mut io.calibration, id, state))
     }
 
-    pub(crate) fn center_stick(&mut self, port: usize, revision: u32, reset: bool) -> bool {
+    pub fn center_stick(&mut self, port: usize, revision: u32, reset: bool) -> bool {
         let Some((settings, id, ControllerState { x, y, .. })) =
             self.calibration_target(port, revision)
         else {
@@ -197,7 +197,7 @@ impl Player {
         true
     }
 
-    pub(crate) fn begin_stick_travel(&mut self, port: usize, revision: u32) -> bool {
+    pub fn begin_stick_travel(&mut self, port: usize, revision: u32) -> bool {
         let Some((settings, id, _)) = self.calibration_target(port, revision) else {
             return false;
         };
@@ -210,13 +210,13 @@ impl Player {
         true
     }
 
-    pub(crate) fn cancel_stick_travel(&mut self) {
+    pub fn cancel_stick_travel(&mut self) {
         if let Some(io) = &mut self.sdl {
             io.calibration.sweep = None;
         }
     }
 
-    pub(crate) fn clear_stick_travel(&mut self, port: usize, revision: u32) -> bool {
+    pub fn clear_stick_travel(&mut self, port: usize, revision: u32) -> bool {
         let Some((settings, id, _)) = self.calibration_target(port, revision) else {
             return false;
         };
@@ -224,15 +224,13 @@ impl Player {
         true
     }
 
-    pub(crate) fn apply_stick_travel(&mut self, port: usize, revision: u32) -> u8 {
-        let Some((settings, id, state)) = self.calibration_target(port, revision) else {
-            return u8::MAX;
-        };
-        let Some(sweep) = &mut settings.sweep else {
-            return u8::MAX;
-        };
+    /// The bit mask reports directions still missing, or None for an
+    /// obsolete controller selection.
+    pub fn apply_stick_travel(&mut self, port: usize, revision: u32) -> Option<u8> {
+        let (settings, id, state) = self.calibration_target(port, revision)?;
+        let sweep = settings.sweep.as_mut()?;
         if (sweep.id, sweep.port, sweep.revision) != (id, port, revision) {
-            return u8::MAX;
+            return None;
         }
         sweep.travel.observe(state);
         let travel = sweep.travel;
@@ -240,7 +238,7 @@ impl Player {
         if missing == 0 {
             settings.update(id, |c| c.travel = Some(travel));
         }
-        missing
+        Some(missing)
     }
 }
 

@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Main-thread desktop services and one worker-owned cartridge session.
+//! An accepted request only reserves work. Observe its result before acting
+//! on another selection or closing the player.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+
+#[cfg(test)]
+#[path = "../../pinch64-desktop/tests/support/mod.rs"]
+mod guest;
+
+// stderr can share a full volume with the profile. Reporting an error
+// must never unwind the worker and drop the only live save.
+macro_rules! report_error {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
+mod audio;
+mod player;
+mod progress;
+mod settings;
+
+use std::path::Path;
+
+pub use audio::{AudioHealth, PullHealth, QueueHealth};
+pub use pinch64_core::{SaveBoard, SaveDevice, SaveSource};
+pub use pinch64_host::{PakNote, PakSpace, save_migration::Profile as Export};
+pub use pinch64_sdl::gamepad::PORTS;
+pub use player::{
+    Action, CardRisk, Frame, FrameUpdate, GameChoice, GameSettings, InputSampling, MenuCommand,
+    NativeActivity, Observation, PacingHealth, PakChoice, PakPreference, PakResult, Pending, Phase,
+    Picture, Player, Presence, Problem, Recovery, Revision, StateResult, VulkanDevice, WorkerRun,
+};
+pub use progress::{CopiedCards, ImportError, WriteStatus, game_card_title};
+pub use settings::{EditResult, SettingsStatus};
+
+// Card identifiers identify newly formatted media, independently of the guest.
+fn new_serial() -> Result<u64, ImportError> {
+    loop {
+        let value = getrandom::u64().map_err(|_| ImportError::Storage)?;
+        if value != 0 {
+            return Ok(value);
+        }
+    }
+}
+
+pub fn create_card(profile: &Path) -> Result<u8, ImportError> {
+    progress::create_card(profile, new_serial()?)
+}
+
+pub enum CardImport {
+    Single(Result<u8, ImportError>),
+    /// Preserve the copied port assignments even if a later port failed.
+    Several(CopiedCards, Result<(), ImportError>),
+}
+
+pub fn import_cards(profile: &Path, source: &Path) -> CardImport {
+    if std::fs::symlink_metadata(source)
+        .is_ok_and(|m| m.len() == pinch64_core::CONTROLLER_PAK_BYTES as u64)
+    {
+        CardImport::Single(progress::import_card(profile, source))
+    } else {
+        let (cards, result) = progress::import_foreign_cards(profile, source);
+        CardImport::Several(cards, result)
+    }
+}

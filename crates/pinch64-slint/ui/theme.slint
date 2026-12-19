@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    in property <bool> dark: Palette.color-scheme != ColorScheme.light;
+    in property <bool> high-contrast;
+
+    pure function pick(dark: color, light: color, contrast-dark: color, contrast-light: color) -> color {
+        return high-contrast ? (self.dark ? contrast-dark : contrast-light) : (self.dark ? dark : light);
+    }
+
+    out property <color> background: pick(#1c1920, #f6f0e6, #000000, #ffffff);
+    out property <color> header: pick(#18151c, #eee6dc, #000000, #ffffff);
+    out property <color> surface: pick(#26212b, #fffaf2, #000000, #ffffff);
+    out property <color> raised: pick(#302936, #fffdfa, #000000, #ffffff);
+    out property <color> hover: pick(#39313f, #efe6dd, #1f1f1f, #e6e6e6);
+    out property <color> divider: pick(#433b49, #d2c5c6, #a0a0a0, #5f5f5f);
+    out property <color> control-line: pick(#817386, #87748c, #ffffff, #000000);
+    out property <color> text: pick(#f7ecdf, #28172f, #ffffff, #000000);
+    out property <color> secondary: pick(#c4b9c7, #635269, #ffffff, #000000);
+    out property <color> disabled-text: pick(#c4b9c7, #635269, #c0c0c0, #3f3f3f);
+    out property <color> action: pick(#ff9179, #9e2729, #ffff00, #00007a);
+    out property <color> action-text: pick(#24182d, #ffffff, #000000, #ffffff);
+    out property <color> focus-ring: pick(#ffd06a, #63246d, #00ffff, #5a0090);
+    out property <color> selection: pick(#403344, #efe0ed, #00ffff, #00007a);
+    out property <color> selection-text: pick(#f7ecdf, #28172f, #000000, #ffffff);
+    out property <color> error: pick(#ffae9a, #9e2729, #ff9999, #9e0000);
+}

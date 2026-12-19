@@ -16,7 +16,8 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("pinch64-qt-{label}-{}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("pinch64-player-{label}-{}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }

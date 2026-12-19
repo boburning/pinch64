@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Qt Copy saves receipts. Verify only the selected medium so that a lost
+//! Player Copy saves receipts. Verify only the selected medium so that a lost
 //! sibling does not prevent recovery. Never use a receipt entry as a path.
 
 use super::{ImportError, PORTS, read_file};

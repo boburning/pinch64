@@ -6,8 +6,6 @@ use sdl3::joystick::{Joystick, JoystickType, VirtualJoystickDescription};
 use super::*;
 
 pub(super) fn check_center(io: DesktopIo) -> DesktopIo {
-    extern "C" fn no_wake(_: *mut std::ffi::c_void) {}
-
     let joysticks = io.sdl.joystick().unwrap();
     let attach = || {
         joysticks
@@ -28,11 +26,7 @@ pub(super) fn check_center(io: DesktopIo) -> DesktopIo {
     first_stick.set_virtual_axis(0, DRIFT).unwrap();
     second_stick.set_virtual_axis(1, DRIFT).unwrap();
 
-    let mut player = Player::new(FrameReady {
-        context: std::ptr::null_mut(),
-        notify: no_wake,
-    })
-    .unwrap();
+    let mut player = Player::new(|| {}).unwrap();
     player.sdl = Some(io);
     let presence = [Presence::Auto; gamepad::PORTS];
     player.exchange.output.lock().unwrap().active_presence = presence;
@@ -47,11 +41,7 @@ pub(super) fn check_center(io: DesktopIo) -> DesktopIo {
         player.exchange.output.lock().unwrap().phase = phase;
         player.set_keys(0, phase == Phase::Playing, true);
     };
-    let poll = |player: &mut Player| {
-        let mut revision = 0;
-        player.poll(true, |view| revision = view.gamepad_revision);
-        revision
-    };
+    let poll = |player: &mut Player| player.observe(true).gamepad_revision;
     let gameplay = |player: &mut Player| {
         set_phase(player, Phase::Playing);
         poll(player);
@@ -91,7 +81,7 @@ pub(super) fn check_center(io: DesktopIo) -> DesktopIo {
     let calibrate = |player: &mut Player, port, revision, stick: &Joystick, rest| {
         assert!(player.begin_stick_travel(port, revision));
         sweep(player, stick, rest, ends);
-        assert_eq!(player.apply_stick_travel(port, revision), 0);
+        assert_eq!(player.apply_stick_travel(port, revision), Some(0));
     };
     let neutral = Some([0, 0]);
 
@@ -131,16 +121,16 @@ pub(super) fn check_center(io: DesktopIo) -> DesktopIo {
     tilt(&first_stick, [63, 0]);
     poll(&mut player);
     tilt(&first_stick, [20, 100]);
-    player.poll(false, |_| {});
+    player.observe(false);
     tilt(&first_stick, rest);
-    assert_eq!(player.apply_stick_travel(0, revision), 0b1110);
+    assert_eq!(player.apply_stick_travel(0, revision), Some(0b1110));
     tilt(&first_stick, [-80, 0]);
     assert_eq!(gameplay(&mut player)[0], Some([-85, 0]));
 
     assert!(player.begin_stick_travel(0, revision));
     sweep(&mut player, &first_stick, rest, [-110, 110, -115, 120]);
     player.cancel_stick_travel();
-    assert_eq!(player.apply_stick_travel(0, revision), u8::MAX);
+    assert_eq!(player.apply_stick_travel(0, revision), None);
     for (raw, guest) in [
         ([-80, 0], [-85, 0]),
         ([64, 0], [85, 0]),
@@ -197,14 +187,15 @@ pub(super) fn check_center(io: DesktopIo) -> DesktopIo {
     drop(second_stick);
     drop(second);
     assert!(!player.center_stick(1, revision, true));
-    player.poll(false, |view| {
+    {
+        let view = player.observe(false);
         assert_ne!(view.gamepad_revision, revision);
         assert_eq!(view.missing_gamepads, 1 << 2);
-    });
+    }
     assert_eq!(centers(&player), [false, true, false, false]);
     drop(first_stick);
     drop(first);
-    player.poll(true, |view| assert_eq!(view.missing_gamepads, 0b0110));
+    assert_eq!(player.observe(true).missing_gamepads, 0b0110);
     assert_eq!(centers(&player), [false; 4]);
     assert_eq!(travel(&player), [false; 4]);
 
@@ -220,7 +211,7 @@ pub(super) fn check_center(io: DesktopIo) -> DesktopIo {
         assert!(player.reconnect_gamepad(Some(port), revision));
         poll(&mut player);
         stick.set_virtual_button(0, true).unwrap();
-        player.poll(true, |view| assert_eq!(view.missing_gamepads, remaining));
+        assert_eq!(player.observe(true).missing_gamepads, remaining);
         stick.set_virtual_button(0, false).unwrap();
     }
     assert_eq!(centers(&player), [false; 4]);
@@ -240,14 +231,14 @@ pub(super) fn check_center(io: DesktopIo) -> DesktopIo {
     calibrate(&mut player, 1, revision, &first_stick, [-20, 0]);
     assert!(player.has_stick_travel(1));
     set_phase(&mut player, Phase::Home);
-    player.poll(true, |view| assert_eq!(view.missing_gamepads, 0));
+    assert_eq!(player.observe(true).missing_gamepads, 0);
     assert_eq!(centers(&player), [false; 4]);
     assert_eq!(travel(&player), [false; 4]);
     assert!((1..=2).all(|port| player.gamepad_name(port).is_some()));
 
     drop((first_stick, second_stick));
     drop((first, second));
-    player.poll(true, |view| assert_eq!(view.missing_gamepads, 0));
+    assert_eq!(player.observe(true).missing_gamepads, 0);
     assert!((0..gamepad::PORTS).all(|port| player.gamepad_name(port).is_none()));
     // SDL returns zero for unavailable axes too. A button-only controller
     // has no center to capture even when the readings appear neutral.

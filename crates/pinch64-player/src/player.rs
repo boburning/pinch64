@@ -7,10 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use pinch64_core::{
-    CartridgeImage, ControllerState, EepromActivity, EepromMode, SaveBoard, SaveDevice, SaveSource,
-};
-pub(crate) use pinch64_host::PortPresence as Presence;
+use pinch64_core::{CartridgeImage, ControllerState, EepromActivity, EepromMode, SaveBoard};
+pub use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::save_migration::Profile;
 use pinch64_host::{
@@ -28,13 +26,22 @@ use sdl3::joystick::JoystickId;
 use sdl3::keyboard::Scancode;
 use sdl3::{EventPump, Sdl};
 
-use crate::FrameReady;
+// Called after releasing the observation lock. Never wait for the UI to
+// consume a notification, including during shutdown.
+type Wake = dyn Fn() + Send;
+struct Completed<'a>(&'a Wake);
+
+impl Drop for Completed<'_> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 use crate::audio::{AudioBuffer, AudioHealth, DeviceOutput, Mixer, QueueHealth};
 use crate::progress::{Progress, SyncFailure, WriteStatus, card_bytes};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-#[repr(u32)]
-enum Phase {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Phase {
     #[default]
     Home,
     Playing,
@@ -42,9 +49,8 @@ enum Phase {
     Interrupted,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-#[repr(u32)]
-enum Pending {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Pending {
     #[default]
     None,
     Opening,
@@ -61,9 +67,8 @@ enum Pending {
     ConfirmingRecovery,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-#[repr(u32)]
-enum Recovery {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Recovery {
     #[default]
     None,
     Selecting,
@@ -78,9 +83,8 @@ enum Recovery {
     Incomplete,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-#[repr(u32)]
-enum StateResult {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StateResult {
     #[default]
     Idle,
     Captured,
@@ -98,8 +102,7 @@ enum StateResult {
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub(crate) enum PakResult {
+pub enum PakResult {
     #[default]
     Idle,
     Removed,
@@ -113,8 +116,7 @@ pub(crate) enum PakResult {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u32)]
-pub(crate) enum Problem {
+pub enum Problem {
     #[default]
     None,
     ReadGame,
@@ -145,8 +147,7 @@ pub(crate) enum Problem {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u32)]
-enum MenuCommand {
+pub enum MenuCommand {
     #[default]
     None,
     TogglePause,
@@ -187,27 +188,23 @@ fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
 }
 
 // Publish only the numeric Vulkan properties, never driver-provided strings.
-// Vulkan requires a nonzero API version. Zero denotes no attached device.
 #[derive(Clone, Copy, Default)]
-#[repr(C)]
-struct VulkanDevice {
-    api_version: u32,
-    vendor_id: u32,
-    device_id: u32,
-    device_type: u32,
-    driver_id: u32,
-    driver_version: u32,
-    rdram_imported: bool,
+pub struct VulkanDevice {
+    pub api_version: u32,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub device_type: u32,
+    pub driver_id: u32,
+    pub driver_version: u32,
+    pub rdram_imported: bool,
     // 0 without a renderer.
-    render_scale: u32,
+    pub render_scale: u32,
 }
 
 impl VulkanDevice {
-    fn attached(session: &CartridgeSession) -> Self {
-        let Some(device) = session.renderer_device() else {
-            return Self::default();
-        };
-        Self {
+    fn attached(session: &CartridgeSession) -> Option<Self> {
+        let device = session.renderer_device()?;
+        Some(Self {
             api_version: device.api_version,
             vendor_id: device.vendor_id,
             device_id: device.device_id,
@@ -216,91 +213,116 @@ impl VulkanDevice {
             driver_version: device.driver_version,
             rdram_imported: device.rdram_imported,
             render_scale: session.render_scale().map_or(0, RenderScale::factor),
+        })
+    }
+}
+
+/// Scope of an observation. IDs are local to one Player. A command changes
+/// request synchronously on acceptance. Session, timeline and field together
+/// identify a picture, including fields after restart or restore.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Revision {
+    pub request: u64,
+    pub session: u64,
+    pub timeline: u64,
+    pub field: u64,
+}
+
+/// Owned, bounded handoff. A dark field or retired timeline explicitly clears
+/// the last image. No change means the adapter can retain its current image.
+pub enum FrameUpdate {
+    Unchanged,
+    Clear,
+    Replace(Frame),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameSettings {
+    pub presence: [Option<Presence>; gamepad::PORTS],
+    pub paks: [GameChoice; gamepad::PORTS],
+}
+
+impl From<GamePorts> for GameSettings {
+    fn from(ports: GamePorts) -> Self {
+        Self {
+            presence: ports.presence,
+            paks: ports
+                .paks
+                .map(|code| match code.and_then(GamePorts::card_index) {
+                    Some(index) => GameChoice::MountedCard(index),
+                    None => GameChoice::Pak(code.and_then(PakPreference::decode)),
+                }),
         }
     }
 }
 
-#[repr(C)]
-pub(crate) struct View {
-    phase: u32,
-    pending: u32,
-    problem: u32,
-    menu_command_count: usize,
-    menu_commands: *const MenuCommand,
-    quit_requested: bool,
-    controller_pause_available: bool,
-    save_blocked: bool,
-    save_programming: bool,
-    eeprom_writes_accepted: u64,
-    eeprom_writes_busy: u64,
-    eeprom_reads_busy: u64,
-    buffered_eeprom: bool,
-    conflicts: u32,
-    writes: WriteStatus,
-    save_digest: [u8; 32],
-    audio_unavailable: bool,
-    audio_health: AudioHealth,
-    pacing_health: PacingHealth,
-    worker_run: WorkerRun,
-    input_digest_enabled: bool,
-    input_digest: [u8; 32],
-    keyboard_sampling: InputSampling,
-    gamepad_sampling: InputSampling,
-    native_cpu_enabled: bool,
-    native_cpu: NativeActivity,
-    window_guest_ns: u64,
-    window_work_ns: u64,
-    sustained_over_budget: bool,
-    vulkan: VulkanDevice,
-    frame_changed: bool,
-    pause_on_disconnect: bool,
-    requested_memory_mib: u32,
-    expansion_active: bool,
-    expansion_conflict: bool,
-    save_device: u32,
-    save_bytes: usize,
-    save_header_hint: bool,
-    presence: [u32; gamepad::PORTS],
-    game_ports: [u32; gamepad::PORTS],
-    game_paks: [u32; gamepad::PORTS],
-    missing_save_card: u32,
-    game_card_available: u32,
-    card_risk_port: u32,
-    card_note_risk: bool,
-    auto_paks: [u32; gamepad::PORTS],
-    session_ports: u32,
-    session_paks: u32,
-    requested_paks: [u32; gamepad::PORTS],
-    next_card_conflict: [u8; 3],
-    cards: [u8; gamepad::PORTS],
-    free_pages: [u8; gamepad::PORTS],
-    free_notes: [u8; gamepad::PORTS],
-    notes: [[PakNote; 16]; gamepad::PORTS],
-    installed_paks: [u32; gamepad::PORTS],
-    gamepad_revision: u32,
-    moving_gamepad_sticks: u32,
-    missing_gamepads: u32,
-    reconnect_port: u32,
-    has_state: bool,
-    state_result: u32,
-    pak_result: u32,
-    recovery: u32,
-    copy_number: u32,
-    copy_failed: bool,
-    /// What the copy holds: 0 a Pinch64 copy, else 1 Mupen64Plus,
-    /// 2 Project64 or 3 RetroArch files.
-    copy_target: u32,
-    fields: u64,
-    guest_ticks: u64,
-    picture: u32,
-    width: u32,
-    height: u32,
-    rgba: *const u8,
+pub struct Observation {
+    pub revision: Revision,
+    pub phase: Phase,
+    pub pending: Pending,
+    pub problem: Problem,
+    pub archive_labels: Arc<[String]>,
+    pub menu_commands: Vec<MenuCommand>,
+    pub quit_requested: bool,
+    pub controller_pause_available: bool,
+    pub save_blocked: bool,
+    pub save_programming: bool,
+    pub eeprom_writes_accepted: u64,
+    pub eeprom_writes_busy: u64,
+    pub eeprom_reads_busy: u64,
+    pub buffered_eeprom: bool,
+    pub conflicts: u32,
+    pub writes: WriteStatus,
+    pub save_digest: [u8; 32],
+    pub audio_unavailable: bool,
+    pub audio_health: AudioHealth,
+    pub pacing_health: PacingHealth,
+    pub worker_run: WorkerRun,
+    pub input_digest: Option<[u8; 32]>,
+    pub keyboard_sampling: InputSampling,
+    pub gamepad_sampling: InputSampling,
+    pub native_cpu: Option<NativeActivity>,
+    pub window_guest_ns: u64,
+    pub window_work_ns: u64,
+    pub sustained_over_budget: bool,
+    pub vulkan: Option<VulkanDevice>,
+    pub pause_on_disconnect: bool,
+    pub requested_expansion: Option<bool>,
+    pub expansion_active: bool,
+    pub expansion_conflict: bool,
+    pub save_board: Option<SaveBoard>,
+    pub presence: [Presence; gamepad::PORTS],
+    pub game_settings: Option<GameSettings>,
+    pub missing_save_card: Option<u32>,
+    pub game_card_available: bool,
+    pub card_risk: CardRisk,
+    pub auto_paks: [PakChoice; gamepad::PORTS],
+    pub session_ports: u32,
+    pub session_paks: u32,
+    pub requested_paks: [PakPreference; gamepad::PORTS],
+    /// One-based card number and two one-based ports.
+    pub next_card_conflict: Option<[u8; 3]>,
+    pub cards: [u8; gamepad::PORTS],
+    pub space: [Option<PakSpace>; gamepad::PORTS],
+    pub notes: [[PakNote; 16]; gamepad::PORTS],
+    pub installed_paks: [PakChoice; gamepad::PORTS],
+    pub gamepad_revision: u32,
+    pub moving_gamepad_sticks: u32,
+    pub missing_gamepads: u32,
+    pub reconnect_port: Option<usize>,
+    pub has_state: bool,
+    pub state_result: StateResult,
+    pub pak_result: PakResult,
+    pub recovery: Recovery,
+    pub save_copy: Option<Result<u32, ()>>,
+    pub copy_target: Option<Profile>,
+    pub guest_ticks: u64,
+    pub picture: Picture,
+    pub frame: FrameUpdate,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-#[repr(u32)]
-pub(crate) enum PakChoice {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PakChoice {
     #[default]
     NoPak,
     Controller,
@@ -311,18 +333,23 @@ pub(crate) enum PakChoice {
 
 /// Home and title preferences are resolved before opening any card file.
 /// Live swaps and restored topology only use concrete PakChoice values.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PakPreference {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PakPreference {
     Auto,
     Manual(PakChoice),
 }
 
 impl PakPreference {
-    pub(crate) fn decode(code: u32) -> Option<Self> {
-        if code == u32::from(Setup::AUTO_PAK) {
+    fn decode(code: u8) -> Option<Self> {
+        if code == Setup::AUTO_PAK {
             Some(Self::Auto)
         } else {
-            crate::pak_choice(code).map(Self::Manual)
+            Some(Self::Manual(match code {
+                0 => PakChoice::NoPak,
+                1 => PakChoice::Controller,
+                2 => PakChoice::Rumble,
+                _ => return None,
+            }))
         }
     }
 
@@ -334,7 +361,8 @@ impl PakPreference {
     }
 }
 
-pub(crate) enum GameChoice {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameChoice {
     Connection(Option<Presence>),
     Pak(Option<PakPreference>),
     MountedCard(usize),
@@ -370,7 +398,7 @@ fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
     }
 }
 
-pub(crate) enum Action {
+pub enum Action {
     Open(OpenGame),
     Select(usize),
     RecoverCard {
@@ -397,7 +425,7 @@ pub(crate) enum Action {
     LoadState,
 }
 
-pub(crate) struct OpenGame {
+pub struct OpenGame {
     card_serial: u64,
     start_paused: bool,
     eeprom_mode: EepromMode,
@@ -451,9 +479,7 @@ impl LaunchPorts {
                     assigned[port] = Some(card);
                     return PakChoice::Controller;
                 }
-                saved
-                    .and_then(|code| PakPreference::decode(u32::from(code)))
-                    .unwrap_or(home)
+                saved.and_then(PakPreference::decode).unwrap_or(home)
             };
             match preference {
                 PakPreference::Auto => automatic[port],
@@ -495,36 +521,34 @@ fn start_renderer(expansion_pak: bool) -> Result<Renderer, RdpError> {
     Renderer::scaled(RdpDevice::Own, expansion_pak, RenderScale::Native)
 }
 
-struct Frame {
-    width: u32,
-    height: u32,
-    pixels: Vec<[u8; 4]>,
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<[u8; 4]>,
 }
 
 #[derive(Default, Clone, Copy)]
-#[repr(C)]
-struct NativeActivity {
-    retired: u64,
-    reference_retired: u64,
-    entries: u64,
-    zero_retirement_entries: u64,
-    compiled_regions: u64,
-    compiled_bytes: u64,
-    compilation_ns: u64,
-    reused_blocks: u64,
-    reused_retired: u64,
+pub struct NativeActivity {
+    pub retired: u64,
+    pub reference_retired: u64,
+    pub entries: u64,
+    pub zero_retirement_entries: u64,
+    pub compiled_regions: u64,
+    pub compiled_bytes: u64,
+    pub compilation_ns: u64,
+    pub reused_blocks: u64,
+    pub reused_retired: u64,
 }
 
 #[derive(Default, Clone, Copy)]
-#[repr(C)]
-struct PacingHealth {
-    requests: u64,
-    late_requests: u64,
-    rebases: u64,
-    max_late_ns: u64,
-    work_ns: u64,
-    requested_wait_ns: u64,
-    elapsed_wait_ns: u64,
+pub struct PacingHealth {
+    pub requests: u64,
+    pub late_requests: u64,
+    pub rebases: u64,
+    pub max_late_ns: u64,
+    pub work_ns: u64,
+    pub requested_wait_ns: u64,
+    pub elapsed_wait_ns: u64,
 }
 
 impl PacingHealth {
@@ -545,20 +569,19 @@ impl PacingHealth {
 /// One uninterrupted run. A short step can still finish late after an
 /// earlier delay. Keep request cost separate from the scheduler's lag.
 #[derive(Default, Clone, Copy)]
-#[repr(C)]
-struct WorkerRun {
-    requests: u64,
-    work_over_period: u64,
-    work_over_two_periods: u64,
-    work_over_four_periods: u64,
-    max_work_ns: u64,
-    max_work_request: u64,
-    late_requests: u64,
-    late_bursts: u64,
-    consecutive_late: u64,
-    longest_late_burst: u64,
-    max_late_ns: u64,
-    max_late_request: u64,
+pub struct WorkerRun {
+    pub requests: u64,
+    pub work_over_period: u64,
+    pub work_over_two_periods: u64,
+    pub work_over_four_periods: u64,
+    pub max_work_ns: u64,
+    pub max_work_request: u64,
+    pub late_requests: u64,
+    pub late_bursts: u64,
+    pub consecutive_late: u64,
+    pub longest_late_burst: u64,
+    pub max_late_ns: u64,
+    pub max_late_request: u64,
 }
 
 impl WorkerRun {
@@ -591,7 +614,7 @@ impl WorkerRun {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum CardRisk {
+pub enum CardRisk {
     #[default]
     None,
     Format(u32),
@@ -617,7 +640,7 @@ struct Output {
     gamepad_sampling: InputSampling,
     native_cpu: NativeActivity,
     work_budget: WorkBudget,
-    vulkan: VulkanDevice,
+    vulkan: Option<VulkanDevice>,
     phase: Phase,
     pending: Pending,
     problem: Problem,
@@ -645,7 +668,8 @@ struct Output {
     pak_result: PakResult,
     recovery: Recovery,
     save_copy: Option<Result<u32, ()>>,
-    copy_target: u32,
+    copy_target: Option<Profile>,
+    timeline: u64,
     fields: u64,
     guest_ticks: u64,
     /// Guest time when the current run began: open, restart or state load.
@@ -654,13 +678,12 @@ struct Output {
     pictured: bool,
     frame: Option<Frame>,
     frame_changed: bool,
-    archive_labels: Vec<String>,
+    archive_labels: Arc<[String]>,
 }
 
 /// Whether the current run has started a picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-enum Picture {
+pub enum Picture {
     /// A VI field started. A dark field still counts: the game owns its picture.
     Shown,
     /// No field yet, within [`NO_PICTURE_TICKS`]. This includes a slow first
@@ -762,6 +785,7 @@ impl Output {
         self.pictured = false;
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
         self.frame = None;
+        self.timeline += 1;
         self.frame_changed = true;
     }
 
@@ -807,14 +831,13 @@ impl InputChange {
 }
 
 #[derive(Clone, Copy, Default)]
-#[repr(C)]
-struct InputSampling {
-    samples: u64,
-    superseded: u64,
-    last_request: u64,
-    last_wait_ns: u64,
-    max_wait_ns: u64,
-    total_wait_ns: u64,
+pub struct InputSampling {
+    pub samples: u64,
+    pub superseded: u64,
+    pub last_request: u64,
+    pub last_wait_ns: u64,
+    pub max_wait_ns: u64,
+    pub total_wait_ns: u64,
 }
 
 impl InputSampling {
@@ -880,10 +903,13 @@ impl InputSample {
     }
 }
 
-/// The handle stays on the Qt GUI thread. The emulated machine, renderer and
+/// The handle stays on the main thread. The emulated machine, renderer and
 /// save owner are constructed, used and dropped on the worker thread.
-pub(crate) struct Player {
+pub struct Player {
     pub(crate) pad_bindings: PadBindings,
+    pub(crate) key_bindings: pinch64_sdl::keyboard::Bindings,
+    session: u64,
+    request: u64,
     saved_setup: Option<Setup>,
     pause_on_disconnect: bool,
     exchange: Arc<Exchange>,
@@ -904,16 +930,30 @@ pub(crate) struct Player {
 }
 
 impl Player {
-    pub(crate) fn new(frame_ready: FrameReady) -> std::io::Result<Self> {
+    /// Construct on the event thread. The worker uses the callback only as
+    /// a hint to pull an observation. It can safely outlive the window.
+    pub fn connect(
+        profile: &std::path::Path,
+        wake: impl Fn() + Send + 'static,
+    ) -> std::io::Result<(Self, crate::SettingsStatus)> {
+        let mut player = Self::new(wake)?;
+        let status = player.load_settings(profile);
+        Ok((player, status))
+    }
+
+    fn new(wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
         let exchange = Arc::new(Exchange::default());
         let (send, requests) = mpsc::channel();
         let worker_exchange = Arc::clone(&exchange);
         let worker = thread::Builder::new()
             .name("pinch64-session".into())
-            .spawn(move || run(&worker_exchange, &requests, &frame_ready))?;
+            .spawn(move || run(&worker_exchange, &requests, &wake))?;
         Ok(Self {
             exchange,
             pad_bindings: PadBindings::default(),
+            key_bindings: Default::default(),
+            session: 0,
+            request: 0,
             saved_setup: None,
             pause_on_disconnect: false,
             requests: Some(send),
@@ -944,7 +984,7 @@ impl Player {
         true
     }
 
-    pub(crate) fn clear_controller_overrides(&mut self) -> bool {
+    pub fn clear_controller_overrides(&mut self) -> bool {
         // Use the same baseline as startup (or the last successful save).
         // An unreadable setup stays protected and keeps all slots empty.
         self.use_profile(Setup {
@@ -984,21 +1024,20 @@ impl Player {
         });
         self.requested_paks = setup
             .paks
-            .map(|code| PakPreference::decode(u32::from(code)).expect("validated profile Pak"));
+            .map(|code| PakPreference::decode(code).expect("validated profile Pak"));
         true
     }
 
-    pub(crate) fn save_setup(&mut self, path: &std::path::Path) -> crate::KeyChange {
-        use crate::KeyChange;
-        use pinch64_host::WriteStateError;
+    pub fn save_setup(&mut self, path: &std::path::Path) -> crate::EditResult {
+        use crate::EditResult;
 
         let Some(previous) = self.saved_setup else {
-            return KeyChange::Failed;
+            return EditResult::Failed;
         };
         {
             let output = self.exchange.output.lock().unwrap();
             if output.phase != Phase::Home || output.pending != Pending::None {
-                return KeyChange::Invalid;
+                return EditResult::Invalid;
             }
         }
         let setup = Setup {
@@ -1007,13 +1046,9 @@ impl Player {
             presence: self.presence.map(|v| v as u8),
             paks: self.requested_paks.map(PakPreference::code),
         };
-        let result = match setup.save(path, &previous) {
-            Ok(()) => KeyChange::Saved,
-            Err(WriteStateError::BeforeReplacement(_)) => return KeyChange::Failed,
-            Err(WriteStateError::DirectorySync(_)) => KeyChange::Unsynced,
-        };
-        self.saved_setup = Some(setup);
-        result
+        EditResult::publish(setup.save(path, &previous), || {
+            self.saved_setup = Some(setup)
+        })
     }
 
     pub(crate) fn sticks(&self) -> StickSettings {
@@ -1029,18 +1064,20 @@ impl Player {
         output.phase == Phase::Paused && output.pending == Pending::None
     }
 
-    pub(crate) fn open(
+    pub fn open(
         &mut self,
         game: PathBuf,
         profile: PathBuf,
         recovery: Option<PathBuf>,
         start_paused: bool,
         buffered: bool,
-        card_serial: u64,
     ) -> bool {
         if buffered && (recovery.is_some() || !start_paused) {
             return false;
         }
+        let Ok(card_serial) = crate::new_serial() else {
+            return false;
+        };
         self.request(Action::Open(OpenGame {
             card_serial,
             start_paused,
@@ -1060,7 +1097,7 @@ impl Player {
         }))
     }
 
-    pub(crate) fn cancel_open(&mut self) -> bool {
+    pub fn cancel_open(&mut self) -> bool {
         let output = self.exchange.output.lock().unwrap();
         match output.pending {
             Pending::Opening => {
@@ -1075,30 +1112,25 @@ impl Player {
         }
     }
 
-    pub(crate) fn archive_labels(&self, mut receive: impl FnMut(&str)) {
-        let output = self.exchange.output.lock().unwrap();
-        if output.pending == Pending::Choosing {
-            for label in &output.archive_labels {
-                receive(label);
-            }
-        }
+    pub fn reset_setup(&mut self) -> bool {
+        self.apply_setup(Default::default())
     }
 
-    pub(crate) fn set_pause_on_disconnect(&mut self, enabled: bool) {
+    pub fn set_pause_on_disconnect(&mut self, enabled: bool) {
         let output = self.exchange.output.lock().unwrap();
         if output.phase == Phase::Home && output.pending == Pending::None {
             self.pause_on_disconnect = enabled;
         }
     }
 
-    pub(crate) fn set_expansion_pak(&mut self, requested: Option<bool>) {
+    pub fn set_expansion_pak(&mut self, requested: Option<bool>) {
         let output = self.exchange.output.lock().unwrap();
         if output.phase == Phase::Home && output.pending == Pending::None {
             self.expansion = requested;
         }
     }
 
-    pub(crate) fn set_presence(&mut self, port: usize, mode: Presence) {
+    pub fn set_presence(&mut self, port: usize, mode: Presence) {
         let output = self.exchange.output.lock().unwrap();
         if output.phase == Phase::Home
             && output.pending == Pending::None
@@ -1109,66 +1141,68 @@ impl Player {
         }
     }
 
-    pub(crate) fn save_game_port(
+    pub fn save_game_port(
         &mut self,
         profile: &std::path::Path,
         port: usize,
         choice: GameChoice,
-    ) -> crate::KeyChange {
-        use crate::KeyChange;
-        use pinch64_host::WriteStateError;
+    ) -> crate::EditResult {
+        use crate::EditResult;
         let (digest, current) = {
             let output = self.exchange.output.lock().unwrap();
             if output.phase != Phase::Paused
                 || output.pending != Pending::None
                 || port >= gamepad::PORTS
             {
-                return KeyChange::Invalid;
+                return EditResult::Invalid;
             }
             let Some(current) = output.game_ports else {
-                return KeyChange::Failed;
+                return EditResult::Failed;
             };
             if let GameChoice::MountedCard(card) = choice
-                && (card == port || usize::from(output.cards[port]) != card + 1)
+                && (card >= gamepad::PORTS
+                    || card == port
+                    || usize::from(output.cards[port]) != card + 1)
             {
-                return KeyChange::Invalid;
+                return EditResult::Invalid;
             }
             (output.save_digest, current)
         };
         let mut next = current;
         match choice {
+            GameChoice::Pak(Some(PakPreference::Manual(PakChoice::GameCard))) => {
+                return EditResult::Invalid;
+            }
             GameChoice::Connection(mode) => next.presence[port] = mode,
             GameChoice::Pak(pak) => next.paks[port] = pak.map(PakPreference::code),
             GameChoice::MountedCard(card) => {
                 if !Progress::card_exists(profile, card) {
-                    return KeyChange::Failed;
+                    return EditResult::Failed;
                 }
                 next.paks[port] = GamePorts::card_code(card);
             }
         }
-        let result = match next.save(profile, digest, current) {
-            Ok(()) => KeyChange::Saved,
-            Err(WriteStateError::BeforeReplacement(_)) => return KeyChange::Failed,
-            Err(WriteStateError::DirectorySync(_)) => KeyChange::Unsynced,
-        };
-        // The GUI owns requests and the worker is paused. Leave the active
-        // topology, open progress files and temporary state unchanged.
-        self.exchange.output.lock().unwrap().game_ports = Some(next);
-        result
+        // The worker is paused. Preserve active topology and temporary state.
+        EditResult::publish(next.save(profile, digest, current), || {
+            self.exchange.output.lock().unwrap().game_ports = Some(next);
+        })
     }
 
-    pub(crate) fn set_pak(&mut self, port: usize, requested: PakPreference) {
+    pub fn set_pak(&mut self, port: usize, requested: PakPreference) {
         let output = self.exchange.output.lock().unwrap();
         if output.phase == Phase::Home
             && output.pending == Pending::None
             && let Some(slot) = self.requested_paks.get_mut(port)
         {
+            if requested == PakPreference::Manual(PakChoice::GameCard) {
+                return;
+            }
             *slot = requested;
             self.session_paks |= 1 << port;
         }
     }
 
-    pub(crate) fn gamepad_name(&self, port: usize) -> Option<String> {
+    pub fn gamepad_name(&self, port: usize) -> Option<String> {
         if port >= gamepad::PORTS {
             return None;
         }
@@ -1176,7 +1210,7 @@ impl Player {
         pad.connected().then(|| pad.name().unwrap_or_default())
     }
 
-    pub(crate) fn swap_gamepads(
+    pub fn swap_gamepads(
         &mut self,
         first: usize,
         second: usize,
@@ -1243,7 +1277,7 @@ impl Player {
         true
     }
 
-    pub(crate) fn reconnect_gamepad(&mut self, port: Option<usize>, revision: u32) -> bool {
+    pub fn reconnect_gamepad(&mut self, port: Option<usize>, revision: u32) -> bool {
         let Some(io) = self.sdl.as_mut() else {
             return false;
         };
@@ -1269,11 +1303,16 @@ impl Player {
         true
     }
 
-    pub(crate) fn request(&mut self, action: Action) -> bool {
+    pub fn request(&mut self, action: Action) -> bool {
         let mut output = self.exchange.output.lock().unwrap();
         let pending = match (&action, output.phase, output.pending) {
-            (Action::Open(_), Phase::Home, Pending::None)
-            | (Action::Select(_), Phase::Home, Pending::Choosing) => {
+            (Action::Open(_), Phase::Home, Pending::None) => {
+                self.exchange.cancel_open.store(false, Ordering::Relaxed);
+                Pending::Opening
+            }
+            (Action::Select(index), Phase::Home, Pending::Choosing)
+                if *index < output.archive_labels.len() =>
+            {
                 self.exchange.cancel_open.store(false, Ordering::Relaxed);
                 Pending::Opening
             }
@@ -1367,14 +1406,19 @@ impl Player {
                 &action,
                 Action::Resume | Action::ResumeForPaks | Action::Select(_)
             );
+        let starts_session = matches!(action, Action::Open(_));
         if self.requests.as_ref().unwrap().send(action).is_err() {
             output.problem = Problem::Worker;
             return false;
         }
+        self.request += 1;
+        if starts_session {
+            self.session += 1;
+        }
         output.pending = pending;
         if matches!(pending, Pending::LoadingState | Pending::Restarting) {
             // The worker may retire this device before the next GUI poll.
-            output.vulkan = VulkanDevice::default();
+            output.vulkan = None;
         }
         // The worker can prepare the game concurrently, but needs this lock
         // to publish Playing. Keep it until the first device attempt finishes
@@ -1419,7 +1463,7 @@ impl Player {
         true
     }
 
-    pub(crate) fn set_keys(&mut self, keys: u32, active: bool, window_focused: bool) {
+    pub fn set_keys(&mut self, keys: u32, active: bool, window_focused: bool) {
         self.input_active = active;
         self.window_focused = window_focused;
         if !window_focused {
@@ -1429,7 +1473,7 @@ impl Player {
                 io.reconnect_port = None;
             }
         }
-        // The Qt key event already arrived on the GUI thread. Publish it at
+        // The key event already arrived on the GUI thread. Publish it at
         // once, then combine it with SDL's latest sample at the guest step.
         let keyboard = if active {
             input::controller(|key| {
@@ -1477,12 +1521,14 @@ impl Player {
         (settled.filter(|_| ready), reserve_buttons)
     }
 
-    pub(crate) fn audio_queue(&self) -> QueueHealth {
+    pub fn audio_queue(&self) -> QueueHealth {
         self.exchange.audio.snapshot()
     }
 
-    pub(crate) fn poll(&mut self, service_io: bool, receive: impl FnOnce(&View)) {
-        let (mut view, frame, phase, pending, rumble_motors, presence) = {
+    /// Consume at most one frame. Only the event thread services SDL, on a
+    /// device tick. Worker wakeups can pull without waiting for that tick.
+    pub fn observe(&mut self, service_io: bool) -> Observation {
+        let (mut view, rumble_motors) = {
             let mut output = self.exchange.output.lock().unwrap();
             if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
                 *output = Output {
@@ -1512,14 +1558,27 @@ impl Player {
                 None
             };
             let (guest, work) = output.work_budget.last_window().unwrap_or_default();
-            let frame = output.frame.take();
+            let frame = if std::mem::take(&mut output.frame_changed) {
+                output
+                    .frame
+                    .take()
+                    .map_or(FrameUpdate::Clear, FrameUpdate::Replace)
+            } else {
+                FrameUpdate::Unchanged
+            };
             (
-                View {
-                    phase: output.phase as u32,
-                    pending: output.pending as u32,
-                    problem: output.problem as u32,
-                    menu_command_count: 0,
-                    menu_commands: std::ptr::null(),
+                Observation {
+                    revision: Revision {
+                        request: self.request,
+                        session: self.session,
+                        timeline: output.timeline,
+                        field: output.fields,
+                    },
+                    phase: output.phase,
+                    pending: output.pending,
+                    problem: output.problem,
+                    archive_labels: Arc::clone(&output.archive_labels),
+                    menu_commands: Vec::new(),
                     quit_requested: false,
                     controller_pause_available: self.controller_pause_available,
                     save_blocked: output.save_blocked,
@@ -1535,96 +1594,54 @@ impl Player {
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
                     worker_run: output.worker_run,
-                    input_digest_enabled: output.input_digest.is_some(),
-                    input_digest: output.input_digest.clone().map_or([0; 32], |d| d.finish()),
+                    input_digest: output.input_digest.clone().map(|d| d.finish()),
                     keyboard_sampling: output.keyboard_sampling,
                     gamepad_sampling: output.gamepad_sampling,
-                    native_cpu_enabled: cfg!(feature = "native-cpu"),
-                    native_cpu: output.native_cpu,
+                    native_cpu: cfg!(feature = "native-cpu").then_some(output.native_cpu),
                     window_guest_ns: guest.as_nanos() as u64,
                     window_work_ns: work.as_nanos() as u64,
                     sustained_over_budget: output.work_budget.over_budget(),
                     vulkan: output.vulkan,
-                    frame_changed: std::mem::take(&mut output.frame_changed),
                     pause_on_disconnect: self.pause_on_disconnect,
-                    requested_memory_mib: match self.expansion {
-                        None => 0,
-                        Some(false) => 4,
-                        Some(true) => 8,
-                    },
+                    requested_expansion: self.expansion,
                     expansion_active: output.expansion_active,
                     expansion_conflict: output.expansion_conflict,
-                    save_device: match output.save_board.map(|b| b.device) {
-                        None => 0,
-                        Some(SaveDevice::Eeprom) => 1,
-                        Some(SaveDevice::Sram) => 2,
-                        Some(SaveDevice::FlashRam(_)) => 3,
-                    },
-                    save_bytes: output.save_board.map_or(0, |b| b.bytes),
-                    save_header_hint: output
-                        .save_board
-                        .is_some_and(|b| b.source == SaveSource::HeaderHint),
-                    presence: presence.map(|mode| mode as u32),
-                    game_ports: output.game_ports.map_or([4; gamepad::PORTS], |ports| {
-                        ports
-                            .presence
-                            .map(|mode| mode.map_or(3, |mode| mode as u32))
-                    }),
-                    next_card_conflict: next_card_conflict.unwrap_or_default(),
-                    game_card_available: u32::from(output.game_card_available),
-                    card_risk_port: output.card_risk.port(),
-                    card_note_risk: matches!(output.card_risk, CardRisk::Note(_)),
-                    missing_save_card: output.missing_save_card(recommendations),
-                    auto_paks: automatic.map(|choice| match choice {
-                        PakChoice::GameCard => PakChoice::Controller as u32,
-                        _ => choice as u32,
-                    }),
-                    game_paks: output.game_ports.map_or([5; gamepad::PORTS], |ports| {
-                        ports.paks.map(|pak| pak.map_or(3, u32::from))
-                    }),
+                    save_board: output.save_board,
+                    presence,
+                    game_settings: output.game_ports.map(Into::into),
+                    next_card_conflict,
+                    game_card_available: output.game_card_available,
+                    card_risk: output.card_risk,
+                    missing_save_card: std::num::NonZeroU32::new(
+                        output.missing_save_card(recommendations),
+                    )
+                    .map(|port| port.get()),
+                    auto_paks: automatic,
                     session_ports: self.session_ports,
                     session_paks: self.session_paks,
-                    requested_paks: self.requested_paks.map(|pak| u32::from(pak.code())),
+                    requested_paks: self.requested_paks,
                     cards: output.cards,
-                    free_pages: output.space.map(|space| match space {
-                        None => 255,
-                        Some(PakSpace::Blank) => 254,
-                        Some(PakSpace::Unknown) => 253,
-                        Some(PakSpace::Formatted { free_pages, .. }) => free_pages,
-                    }),
-                    free_notes: output.space.map(|space| match space {
-                        Some(PakSpace::Formatted { free_notes, .. }) => free_notes,
-                        _ => 0,
-                    }),
+                    space: output.space,
                     notes: output.notes,
-                    installed_paks: output.installed_paks.map(|pak| pak as u32),
+                    installed_paks: output.installed_paks,
                     gamepad_revision: 0,
                     moving_gamepad_sticks: 0,
                     missing_gamepads: 0,
-                    reconnect_port: 0,
+                    reconnect_port: None,
                     has_state: output.has_state,
-                    state_result: output.state_result as u32,
-                    pak_result: output.pak_result as u32,
-                    recovery: output.recovery as u32,
-                    copy_number: output.save_copy.and_then(Result::ok).unwrap_or(0),
-                    copy_failed: matches!(output.save_copy, Some(Err(()))),
+                    state_result: output.state_result,
+                    pak_result: output.pak_result,
+                    recovery: output.recovery,
+                    save_copy: output.save_copy,
                     copy_target: output.copy_target,
-                    fields: output.fields,
                     guest_ticks: output.guest_ticks,
-                    picture: output.picture() as u32,
-                    width: frame.as_ref().map_or(0, |frame| frame.width),
-                    height: frame.as_ref().map_or(0, |frame| frame.height),
-                    rgba: frame
-                        .as_ref()
-                        .map_or(std::ptr::null(), |frame| frame.pixels.as_ptr().cast()),
+                    picture: output.picture(),
+                    frame,
                 },
-                frame,
-                output.phase,
-                output.pending,
                 output.rumble_motors,
-                presence,
             )
         };
+        let (phase, pending, presence) = (view.phase, view.pending, view.presence);
         if phase == Phase::Home
             && pending != Pending::Opening
             && let Some(io) = &mut self.sdl
@@ -1635,7 +1652,6 @@ impl Player {
         let identifying = self.window_focused
             && pending == Pending::None
             && matches!(phase, Phase::Paused | Phase::Interrupted);
-        let mut menu_commands = Vec::new();
         if service_io {
             let active = playing && self.input_active;
             let rumble_tick = active.then_some((view.guest_ticks, rumble_motors));
@@ -1673,9 +1689,7 @@ impl Player {
                 .sdl
                 .as_mut()
                 .is_some_and(|io| std::mem::take(&mut io.quit_requested));
-            menu_commands = commands;
-            view.menu_command_count = menu_commands.len();
-            view.menu_commands = menu_commands.as_ptr();
+            view.menu_commands = commands;
             if !active {
                 release_controls(&mut ports);
             } else if let Some(io) = &self.sdl {
@@ -1698,15 +1712,16 @@ impl Player {
                 && (1..gamepad::PORTS).all(|port| !presence[port].present(ports[port].is_some()))
                 && self.request(Action::Pause)
             {
-                view.pending = Pending::Pausing as u32;
-                view.menu_command_count = 0;
+                view.pending = Pending::Pausing;
+                view.revision.request = self.request;
+                view.menu_commands.clear();
             }
         }
 
         if let Some(io) = &self.sdl {
             view.gamepad_revision = io.gamepad_revision;
             view.missing_gamepads = io.missing;
-            view.reconnect_port = io.reconnect_port.map_or(0, |port| port as u32 + 1);
+            view.reconnect_port = io.reconnect_port;
         }
         if identifying {
             view.moving_gamepad_sticks = self.moving_gamepad_sticks;
@@ -1714,9 +1729,7 @@ impl Player {
         // The device stays open and can recover while the game is paused.
         view.audio_unavailable =
             (playing || phase == Phase::Paused) && !self.exchange.audio.available();
-        receive(&view);
-        drop(frame);
-        drop(menu_commands);
+        view
     }
 }
 
@@ -1731,7 +1744,7 @@ impl Drop for Player {
     }
 }
 
-// Order agrees with the Qt key adapter. SDL keyboard policy (opposing stick
+// Order agrees with the stored key bindings. SDL keyboard policy (opposing stick
 // directions and guest button assignment) stays in the shared Rust mapper.
 const KEY_ORDER: [Scancode; 18] = [
     Scancode::Left,
@@ -2294,7 +2307,7 @@ impl Active {
         !self.save_blocked
     }
 
-    fn step(&mut self, exchange: &Exchange, frame_ready: &FrameReady) -> Instant {
+    fn step(&mut self, exchange: &Exchange, wake: &Wake) -> Instant {
         let start = Instant::now();
         self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
         let (input, pickup) = exchange.input.lock().unwrap().pickup();
@@ -2370,7 +2383,7 @@ impl Active {
             }
             CartridgeField::NoField => {}
         }
-        // Publish the final step even if the guest halted. Keep the Qt
+        // Publish the final step even if the guest halted. Keep the UI
         // notification outside the lock and charge it against any wait.
         let end = Instant::now();
         let period = pace_for(ticks - before);
@@ -2396,7 +2409,7 @@ impl Active {
         }
         drop(output);
         if delivered_field {
-            frame_ready.notify();
+            wake();
         }
         end + decision.delay
     }
@@ -2520,7 +2533,7 @@ fn recovery_result(digest: [u8; 32], result: Result<(), crate::progress::Recover
     }
 }
 
-fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameReady) {
+fn run(exchange: &Exchange, requests: &Receiver<Action>, wake: &Wake) {
     let mut active: Option<Active> = None;
     let mut pak_wait = 0;
     let mut choice: Option<(OpenGame, ArchiveChoices)> = None;
@@ -2557,7 +2570,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
             action
         } else {
             let Some(game) = &mut active else { continue };
-            deadline = game.step(exchange, frame_ready);
+            deadline = game.step(exchange, wake);
             if pak_wait == 0
                 || !pause_for_paks(
                     &mut exchange.output.lock().unwrap(),
@@ -2569,6 +2582,8 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
             }
             Action::Pause
         };
+        // Includes early exits for failed opens and partial operations.
+        let _completed = Completed(wake);
         pak_wait = 0;
         match action {
             Action::RecoverCard { profile, source } => {
@@ -2774,12 +2789,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     Some(profile) => game.progress.export_saves(&game.session, &parent, profile),
                 }
                 .map_err(|error| report_error!("copy game progress: {error}"));
-                let copy_target = match export {
-                    None => 0,
-                    Some(Profile::Mupen64Plus) => 1,
-                    Some(Profile::Project64) => 2,
-                    Some(Profile::Combined) => 3,
-                };
+                let copy_target = export;
                 // Only this request's fresh, complete copy can release the
                 // stopped session. Never retry or acknowledge a profile write.
                 if end_after_copy && result.is_ok() {
@@ -2931,6 +2941,8 @@ fn content_problem(error: content::Error) -> Problem {
 
 #[cfg(test)]
 mod center_tests;
+#[cfg(test)]
+mod observation_tests;
 #[cfg(test)]
 mod presence_tests;
 #[cfg(test)]
@@ -3103,12 +3115,7 @@ mod tests {
 
     #[test]
     fn clearing_overrides_preserves_unsaved_options_and_an_unreadable_profile() {
-        extern "C" fn unused(_: *mut std::ffi::c_void) {}
-        let mut player = Player::new(FrameReady {
-            context: std::ptr::null_mut(),
-            notify: unused,
-        })
-        .unwrap();
+        let mut player = Player::new(|| {}).unwrap();
         // No successfully loaded setup. Saving defaults must stay disabled.
         player.set_expansion_pak(Some(true));
         player.set_pause_on_disconnect(true);
@@ -3234,28 +3241,24 @@ mod tests {
     fn check_disconnect_pause(io: DesktopIo) -> DesktopIo {
         use Presence::{Auto, Connected, Empty};
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
-        extern "C" fn no_wake(_: *mut std::ffi::c_void) {}
-        let mut player = Player::new(FrameReady {
-            context: std::ptr::null_mut(),
-            notify: no_wake,
-        })
-        .unwrap();
+
+        let mut player = Player::new(|| {}).unwrap();
         let joysticks = io.sdl.joystick().unwrap();
         player.sdl = Some(io);
         // A non-servicing view refresh must not consume an earlier quit.
         let events = player.sdl.as_ref().unwrap().sdl.event().unwrap();
         events.push_event(Event::Quit { timestamp: 0 }).unwrap();
         player.sdl.as_mut().unwrap().pump_events(None, true);
-        player.poll(false, |view| assert!(!view.quit_requested));
-        player.poll(true, |view| assert!(view.quit_requested));
-        player.poll(true, |view| assert!(!view.quit_requested));
+        assert!(!player.observe(false).quit_requested);
+        assert!(player.observe(true).quit_requested);
+        assert!(!player.observe(true).quit_requested);
 
         // Multiple quit events within a single pump yield one close request.
         for _ in 0..2 {
             events.push_event(Event::Quit { timestamp: 0 }).unwrap();
         }
-        player.poll(true, |view| assert!(view.quit_requested));
-        player.poll(true, |view| assert!(!view.quit_requested));
+        assert!(player.observe(true).quit_requested);
+        assert!(!player.observe(true).quit_requested);
         drop(events);
         // Inspect the exact requests at the worker boundary.
         let (send, requests) = mpsc::channel();
@@ -3279,7 +3282,7 @@ mod tests {
             (true, Auto, Auto, false, true),
         ] {
             player.exchange.output.lock().unwrap().phase = Phase::Home;
-            player.poll(true, |_| {});
+            player.observe(true);
             player.set_pause_on_disconnect(enabled);
             let primary = attach();
             let other = pair.then(attach);
@@ -3291,21 +3294,22 @@ mod tests {
                 output.active_presence = [first, second, Auto, Auto];
             }
             player.set_pause_on_disconnect(!enabled);
-            player.poll(true, |view| assert_eq!(view.pause_on_disconnect, enabled));
+            assert_eq!(player.observe(true).pause_on_disconnect, enabled);
             assert!(player.gamepad_name(0).is_some());
             drop(primary);
-            player.poll(true, |view| {
+            {
+                let view = player.observe(true);
                 assert_eq!(view.missing_gamepads, 1);
-                assert_eq!(view.pending == Pending::Pausing as u32, pause);
-            });
+                assert_eq!(view.pending == Pending::Pausing, pause);
+            }
             assert_eq!(matches!(requests.try_recv(), Ok(Action::Pause)), pause);
             // Simulate a completed resume without reconnecting.
             player.exchange.output.lock().unwrap().pending = Pending::None;
-            player.poll(true, |_| {});
+            player.observe(true);
             assert!(requests.try_recv().is_err());
             drop(other);
             player.exchange.output.lock().unwrap().phase = Phase::Home;
-            player.poll(true, |_| {});
+            player.observe(true);
         }
         // A keyboard and one pad can play together without a second
         // physical pad to swap with. Keep reserved seats out of the move.
@@ -3318,25 +3322,25 @@ mod tests {
             output.active_presence = presence;
         }
         player.set_keys(0, false, true);
-        player.poll(true, |_| {});
+        player.observe(true);
         let revision = player.sdl.as_ref().unwrap().gamepad_revision;
         assert!(!player.swap_gamepads(0, 2, revision, false));
         assert!(!player.swap_gamepads(0, 4, revision, false));
         buttons.set_virtual_button(0, true).unwrap();
-        player.poll(true, |_| {});
+        player.observe(true);
         assert!(player.swap_gamepads(0, 1, revision, false));
         assert!(!player.swap_gamepads(1, 0, revision, false));
         assert!(player.gamepad_name(0).is_none());
         assert!(player.gamepad_name(1).is_some());
         player.exchange.output.lock().unwrap().phase = Phase::Playing;
         player.set_keys(0, true, true);
-        player.poll(true, |_| {});
+        player.observe(true);
         let sample = || *player.exchange.input.lock().unwrap();
         assert_eq!(sample().gameplay(presence)[1].unwrap().buttons, 0);
         buttons.set_virtual_button(0, false).unwrap();
-        player.poll(true, |_| {});
+        player.observe(true);
         buttons.set_virtual_button(0, true).unwrap();
-        player.poll(true, |_| {});
+        player.observe(true);
         player.set_keys(1 << 9, true, true); // C maps to the N64 B button.
         let input = *player.exchange.input.lock().unwrap();
         assert_eq!(
@@ -3348,13 +3352,14 @@ mod tests {
         player.exchange.output.lock().unwrap().phase = Phase::Paused;
         assert!(player.swap_gamepads(1, 0, next, false));
         let other = attach();
-        player.poll(true, |_| {});
+        player.observe(true);
         let both = player.sdl.as_ref().unwrap().gamepad_revision;
         assert!(player.swap_gamepads(0, 1, both, false));
         drop(other);
-        player.poll(true, |view| {
+        {
+            let view = player.observe(true);
             assert_eq!(view.missing_gamepads, 1);
-        });
+        }
         let missing = player.sdl.as_ref().unwrap().gamepad_revision;
         assert!(!player.swap_gamepads(1, 0, missing, false));
         assert!(player.swap_gamepads(1, 3, missing, false));
@@ -3373,7 +3378,7 @@ mod tests {
         player.exchange.output.lock().unwrap().phase = Phase::Playing;
         player.set_keys(0, true, true);
         let read = |player: &mut Player| {
-            player.poll(true, |_| {});
+            player.observe(true);
             player
                 .exchange
                 .input
@@ -3390,7 +3395,7 @@ mod tests {
         drop(buttons);
         drop(pad);
         player.exchange.output.lock().unwrap().phase = Phase::Home;
-        player.poll(true, |_| {});
+        player.observe(true);
         player.requests = worker;
         player.sdl.take().unwrap()
     }
@@ -3734,12 +3739,7 @@ mod tests {
 
     #[test]
     fn keyboard_and_gamepads_are_picked_up_once_and_independently() {
-        extern "C" fn unused(_: *mut std::ffi::c_void) {}
-        let mut player = Player::new(FrameReady {
-            context: std::ptr::null_mut(),
-            notify: unused,
-        })
-        .unwrap();
+        let mut player = Player::new(|| {}).unwrap();
         let neutral = [None, Some(ControllerState::default()), None, None];
         let mut held = neutral;
         held[1].as_mut().unwrap().buttons = 0x8000;
@@ -3779,20 +3779,15 @@ mod tests {
     }
 
     #[test]
-    fn qt_keys_publish_before_device_poll_and_leave_gamepad_input_intact() {
-        extern "C" fn unused(_: *mut std::ffi::c_void) {}
-        let mut player = Player::new(FrameReady {
-            context: std::ptr::null_mut(),
-            notify: unused,
-        })
-        .unwrap();
+    fn keys_publish_before_device_poll_and_leave_gamepad_input_intact() {
+        let mut player = Player::new(|| {}).unwrap();
         let pad = ControllerState {
             buttons: 0x4000,
             x: 23,
             y: 0,
         };
         player.exchange.input.lock().unwrap().gamepads[0] = Some(pad);
-        // Qt's X and Left bits are A and full left on the keyboard stick.
+        // The X and Left bits are A and full left on the keyboard stick.
         player.set_keys((1 << 8) | 1, true, true);
         let input = *player.exchange.input.lock().unwrap();
         assert_eq!(input.gamepads[0], Some(pad));
@@ -3827,12 +3822,7 @@ mod tests {
 
     #[test]
     fn archive_controls_arm_only_in_the_focused_chooser() {
-        extern "C" fn unused(_: *mut std::ffi::c_void) {}
-        let mut player = Player::new(FrameReady {
-            context: std::ptr::null_mut(),
-            notify: unused,
-        })
-        .unwrap();
+        let mut player = Player::new(|| {}).unwrap();
         player.set_keys(0, false, true);
         assert!(
             player
@@ -4016,12 +4006,7 @@ mod tests {
 
     #[test]
     fn restart_refuses_busy_running_interrupted_or_unsaved_sessions() {
-        extern "C" fn no_wake(_: *mut std::ffi::c_void) {}
-        let mut player = Player::new(FrameReady {
-            context: std::ptr::null_mut(),
-            notify: no_wake,
-        })
-        .unwrap();
+        let mut player = Player::new(|| {}).unwrap();
         for (phase, pending, save_blocked) in [
             (Phase::Home, Pending::None, false),
             (Phase::Playing, Pending::None, false),
@@ -4142,12 +4127,7 @@ mod tests {
 
     #[test]
     fn fast_resume_discards_queued_menu_edges_and_samples_held_buttons() {
-        extern "C" fn no_wake(_: *mut std::ffi::c_void) {}
-        let mut player = Player::new(FrameReady {
-            context: std::ptr::null_mut(),
-            notify: no_wake,
-        })
-        .unwrap();
+        let mut player = Player::new(|| {}).unwrap();
         player.exchange.output.lock().unwrap().phase = Phase::Paused;
         player.set_keys(0, false, true);
         assert_eq!(
