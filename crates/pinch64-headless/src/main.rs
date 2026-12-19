@@ -137,6 +137,14 @@ struct InputArgs {
     /// and each request's trace row.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["poll_input", "movie", "verify_trace", "roundtrip_after", "until_memory", "until_output", "sd_card", "is_viewer"])]
     movie_out: Option<PathBuf>,
+    /// Apply this GameShark cheat file before every field request after the
+    /// game's first delivered video field: one
+    /// `XXXXXXXX YYYY` code per line, `#` comments. Supported: 80/81 cached
+    /// and A0/A1 uncached stores, D0-D3 conditionals and the 50 repeater.
+    /// Any other code, or an address outside installed RDRAM, refuses the
+    /// whole file before boot. Movies and traces do not record cheats yet.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["movie", "movie_out", "verify_trace", "code_verify"])]
+    cheats: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -753,6 +761,7 @@ fn main() -> ExitCode {
                     verify_trace: inputs.verify_trace.as_deref(),
                     movie: inputs.movie.as_deref(),
                     movie_out: inputs.movie_out.as_deref(),
+                    cheats: inputs.cheats.as_deref(),
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
                     code_record: code.code_record.as_deref(),

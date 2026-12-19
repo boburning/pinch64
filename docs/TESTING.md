@@ -3750,6 +3750,36 @@ matrix, per-game CI job, new mandatory device lab or blanket suite requirement.
 Record each optional family's adopt/narrow/defer/reject or delivered outcome and
 outstanding work in its issue; an early pilot is not universal compatibility.
 
+### Cheat pilot
+
+`pinch64 cartridge run --cheats FILE` applies a GameShark code file: one
+`XXXXXXXX YYYY` code per line with `#` comments. The supported subset is 80/81
+cached stores, A0/A1 uncached stores, D0-D3 conditionals and the 50 repeater
+(see `pinch64_host::cheats`). The runner reads the file before boot and refuses
+it whole, with a line number, for any malformed or unsupported line: another
+code type, text that is not two hex fields, a byte value above `00FF`, an odd
+halfword address or repeat step, a conditional or repeater not followed by a
+store, or an address outside installed RDRAM (8 MiB with `--expansion-pak`).
+
+Codes apply in file order before every field request once the game has
+delivered its first video field. This start is a deterministic host choice;
+the device runs its list from the game's interrupt handling. Applying codes
+from boot let boot code and early setup see the writes, and one retail game
+never produced a picture. A cached store writes the D-cache line that holds
+the address, so a program that keeps a value in a dirty line sees it. Unlike
+a CPU store, a cached store with no holding line writes RDRAM instead of
+allocating a line; the program's later loads see the same value. An uncached
+store writes RDRAM. No store takes guest time or invalidates the I-cache, so
+the pilot does not support code patches that the program has already fetched.
+A conditional reads what the program would load. A store to RDRAM that is not
+mapped yet is skipped and counted. The report adds
+`Cheats N codes SHA-256 X stores S skipped K` (JSON `cheats`).
+
+The pilot does not cover movies, traces or replay (`--cheats` conflicts with
+`--movie`, `--movie-out`, `--verify-trace` and `--code-verify`, whose files
+do not record cheats), snapshots, the libretro cheat interface,
+boot-time or button-activated codes, or a player toggle.
+
 ### Image clarity comparisons
 
 Use the [appearance choices](ENHANCEMENTS.md#resolution-and-appearance) to

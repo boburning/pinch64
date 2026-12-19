@@ -138,6 +138,8 @@ pub struct RunOptions<'a> {
     pub sd_card: Option<&'a Path>,
     /// A new file for the SD card image with the guest's writes applied.
     pub sd_card_out: Option<&'a Path>,
+    /// A GameShark cheat file applied before every field request.
+    pub cheats: Option<&'a Path>,
     /// A new file for the fetched code lines and cartridge loads, as JSON lines.
     pub code_record: Option<&'a Path>,
     /// Name the CPU store behind each recorded word (needs `code_record`).
@@ -456,6 +458,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.poll_input.map(|p| ("--poll-input", p)),
         options.verify_trace.map(|p| ("--verify-trace", p)),
         options.movie.map(|p| ("--movie", p)),
+        options.cheats.map(|p| ("--cheats", p)),
         options.sd_card.map(|p| ("--sd-card", p)),
         options.code_verify.map(|p| ("--code-verify", p)),
         // Only an existing ELF can be overwritten, and a missing one stays
@@ -596,6 +599,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None => None,
     };
     let save_id = save.as_deref().map(sha256_hex);
+    let cheats = options
+        .cheats
+        .map(|path| read_cheats(path, options.hardware.expansion_pak))
+        .transpose()
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    let mut cheat_stores = 0;
+    let mut cheat_skips = 0;
+    let mut video_started = false;
     let mut accessories = options
         .paks
         .read()
@@ -821,6 +832,16 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             index,
             &mut initial_paks,
         ));
+        // Start once the game has delivered a field, a host choice (see
+        // `pinch64_host::cheats`): stores during boot code could land
+        // before RDRAM is configured or before the game sets up memory.
+        if let Some((cheats, _)) = &cheats
+            && video_started
+        {
+            let applied = session.apply_cheats(cheats);
+            cheat_stores += applied.stores;
+            cheat_skips += applied.skipped;
+        }
         #[cfg(feature = "native-cpu")]
         if let Some(interval) = options.cpu_interval.filter(|i| i.after_request == index) {
             interval_start = Some(interval.begin(native.as_mut().expect("native engine required")));
@@ -898,6 +919,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         };
         let (outcome, digest) = match outcome {
             CartridgeField::Field => {
+                video_started = true;
                 let image = scanout(&session);
                 let digest = image.as_ref().map(|image| ScanoutDigest {
                     width: image.width,
@@ -1362,6 +1384,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(sha256) = input_sha256 {
                 println!("Input SHA-256 {sha256}");
             }
+            if let Some((cheats, sha256)) = &cheats {
+                println!(
+                    "Cheats {} codes SHA-256 {sha256} stores {cheat_stores} skipped {cheat_skips}",
+                    cheats.len()
+                );
+            }
             if let Some(report) = checkpoint_report {
                 println!("Roundtrip {report}");
             }
@@ -1734,6 +1762,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     None => json["verify_trace"] = verifier.json(),
                 }
             }
+            if let Some((cheats, sha256)) = &cheats {
+                json["cheats"] = serde_json::json!({
+                    "sha256": sha256,
+                    "codes": cheats.len(),
+                    "stores": cheat_stores,
+                    "skipped": cheat_skips,
+                });
+            }
             if let Some(out) = &movie_out {
                 json["movie_out"] = serde_json::json!({
                     "requests": out.requests,
@@ -1996,6 +2032,26 @@ fn write_movie(
             None
         }
     }
+}
+
+/// A cheat file is a list of short codes; 64 KiB holds thousands.
+const CHEATS_READ_LIMIT: u64 = 64 * 1024;
+
+/// Read and check a cheat file before boot against the installed RDRAM.
+/// Returns the cheats and the file's SHA-256.
+fn read_cheats(
+    path: &Path,
+    expansion_pak: bool,
+) -> Result<(pinch64_host::cheats::Cheats, String), String> {
+    let bytes = crate::case::read_bounded(path, CHEATS_READ_LIMIT, "--cheats")
+        .map_err(|error| error.to_string())?;
+    let sha256 = sha256_hex(&bytes);
+    let label = format!("--cheats {}", path.display());
+    let text = String::from_utf8(bytes).map_err(|_| format!("{label}: not UTF-8 text"))?;
+    let rdram = if expansion_pak { 8 << 20 } else { 4 << 20 };
+    let cheats = pinch64_host::cheats::Cheats::parse(&text, rdram)
+        .map_err(|error| format!("{label}: {error}"))?;
+    Ok((cheats, sha256))
 }
 
 /// A movie is the script plus one trace row per request. 64 MiB holds

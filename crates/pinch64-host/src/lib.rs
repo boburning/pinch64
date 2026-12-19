@@ -19,6 +19,7 @@
 mod audio;
 mod cartridge;
 pub mod cartridge_clock;
+pub mod cheats;
 #[cfg(feature = "archive-content")]
 pub mod content;
 #[cfg(feature = "rdp")]
