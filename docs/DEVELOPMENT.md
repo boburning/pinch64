@@ -845,6 +845,12 @@ execution and Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. The libretro CPU check exercises native progress,
 reset and restore without a renderer. CI lints the standalone player service and
 runs `cargo test --locked -p pinch64-player --lib` independently of Slint.
+For the workspace lint and tests, `Required` runs the default targets of
+`pinch64-slint` separately. Its development dependencies would otherwise
+enable extra features on shared crates and cause another Cranelift build.
+The default targets currently exclude the UI binary. Keep `pinch64-player`
+in the workspace to exercise its combined features as well as the separate
+service tests.
 The separate [Linux player workflow](../.github/workflows/player.yml)
 lints the desktop binary, exercises the generated Slint controls on a
 semantic backend, then boots a public guest on X11 with the software UI
@@ -1155,10 +1161,13 @@ makes conditional Actions reads about once a minute. It rechecks a quiet PR
 separately every five minutes even if CI is unchanged. Without the CLI, or with
 `--public`, it uses public REST reads with the shared unauthenticated rate
 limit. Allow 30 minutes for PRs and 45 minutes for `main` by default
-(`--timeout` in seconds). The latter allows for two 20-minute jobs across
-a supersession and queue time. The tool closes its listener and removes
-only subscriptions it created. After a hard stop, check for a surviving
-process before restarting. GitHub expires subscriptions after 24 hours.
+(`--timeout` in seconds). During the Slint migration, `Required` has a
+temporary 25-minute limit. Use `--timeout 3300` on a main wait that may
+span two such jobs and their queue time. After the cutover and Qt removal
+([#370](https://github.com/boburning/pinch64/issues/370)), check cold and
+warm timings and restore the 20-minute limit. The tool closes its listener
+and removes only subscriptions it created. After a hard stop, check for a
+surviving process before restarting. GitHub expires subscriptions after 24 hours.
 Avoid deleting another runner's subscription.
 
 Runners limited to a connector can use an equivalent completion notification
