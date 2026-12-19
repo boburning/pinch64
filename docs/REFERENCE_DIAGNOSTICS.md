@@ -104,6 +104,26 @@ unqualified.
 [Pinned VR4300 multiply probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/mul.rs) ·
 [Pinned ares multiply](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L634-L647)
 
+## Stop, step and continue
+
+A debugger drives the reference engine with `Machine::run`. These are the
+semantics it can rely on, checked on cartridge code by
+`cargo test --locked -p pinch64-core --test debug_stops`:
+
+- **Breakpoints.** `RunRequest::stop_at` stops before the instruction at that PC is fetched, and the report is `ReachedPc`. A stop at the current PC retires nothing. To continue, run one instruction with no stop, then run to the breakpoint again.
+- **Delay slots.** A stop or step at a delay slot reports the pending branch in `CpuObservation::delay_slot`. A jump-and-link has already written its link register by then.
+- **Faults.** Stepping a faulting instruction retires nothing. It delivers the exception with EPC at that instruction.
+- **Loops.** A breakpoint at any PC of a loop is hit on every pass. That includes a `b .` idle loop, which a run may otherwise retire in bulk.
+- **No side effects.** Stopping, stepping and continuing reach the same state digest and guest time as an uninterrupted run of the same number of instructions. Integer IR stops at the same counts.
+
+The expectations come from the disassembly of the
+[crash](../crates/pinch64-headless/tests/fixtures/libdragon-crash/README.md)
+and [overlay](../crates/pinch64-headless/tests/fixtures/libdragon-overlay/README.md)
+fixtures, MIPS IV Instruction Set rev. 3.2 Appendix A, and NEC VR4300 User's
+Manual U10504EJ7V0UM00 chapter 6. Data watchpoints are COP0 WatchLo/WatchHi
+guest behavior; host data breakpoints, the native engine and a remote
+debugger protocol are not qualified here.
+
 ## Cartridge image inspection
 
 ```sh
