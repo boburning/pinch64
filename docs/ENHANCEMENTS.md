@@ -201,11 +201,12 @@ those actual revisions and modes. Do not open a permanent issue per game.
 | Cheats | Select a documented code-format subset after checking reusable implementations and licenses. Define bounded parsing, conditional codes, activation at guest boundaries, ordering/conflicting writes, code-cache invalidation and state-load behavior. Test invalid and unsupported codes without partially applying them. |
 | Modern-control patches | Reuse host remapping where it suffices. Qualify guest-changing aiming/control behavior separately by revision/mode, input polling/range, reconnect, restore and any multiplayer eligibility. |
 
-The headless [cheat pilot](TESTING.md#cheat-pilot) implements the documented
-GameShark subset for `pinch64 cartridge run`. A code patch in RDRAM takes effect
-when the program next fills the patched I-cache line; tests cover KSEG0 code
-under native, reference and stepped execution. The pilot does not yet cover
-state load, movies, traces, libretro or a player toggle.
+The [cheat pilot](TESTING.md#cheat-pilot) implements the documented
+GameShark subset for `pinch64 cartridge run` and the libretro core. A code
+patch in RDRAM takes effect when the program next fills the patched I-cache
+line; tests cover KSEG0 code under native, reference and stepped execution.
+The pilot does not yet cover cheat identity in snapshots, movies, traces or
+a standalone player toggle.
 
 Keep original content identity, ordered patch recipe/effective content,
 guest-affecting runtime configuration and visual-asset/preset identity separate.

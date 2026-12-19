@@ -5,11 +5,12 @@
 //!
 //! A cheat file holds one code per line, `XXXXXXXX YYYY` in hexadecimal
 //! (either case), and `#` starts a comment. Codes apply in file order each
-//! time [`Cheats::apply`] runs. The headless runner calls it before every
-//! field request once the game has delivered its first field. That start is
-//! a deterministic host choice; the device runs its list from the game's
-//! interrupt handling once the game is running. Supported types, with
-//! `AAAAAA` a physical RDRAM address:
+//! time [`Cheats::apply`] runs. Players call it through
+//! `CartridgeSession::apply_cheats` before every request, which applies
+//! codes only while the game has the VI enabled. That rule is a deterministic
+//! host choice that reads guest state alone; the device runs its list from
+//! the game's interrupt handling once the game is running. Supported types,
+//! with `AAAAAA` a physical RDRAM address:
 //!
 //! | Code | Effect |
 //! | --- | --- |
@@ -160,16 +161,47 @@ impl Cheats {
     /// Parse and check a cheat file for a machine with `rdram_bytes` of
     /// installed RDRAM, or say which line is wrong.
     pub fn parse(text: &str, rdram_bytes: usize) -> Result<Self, String> {
+        let lines = text.lines().enumerate().filter_map(|(index, raw)| {
+            let code = raw.split('#').next().unwrap_or_default().trim();
+            (!code.is_empty()).then(|| (index + 1, code.to_owned()))
+        });
+        Self::check(lines, "line", rdram_bytes)
+    }
+
+    /// Parse one frontend cheat entry, such as a libretro code string: its
+    /// runs of hexadecimal digits pair up as `XXXXXXXX YYYY` codes in order,
+    /// whatever separates them (`+`, spaces, `:` or new lines). An error
+    /// counts codes from 1.
+    pub fn parse_entry(text: &str, rdram_bytes: usize) -> Result<Self, String> {
+        let words: Vec<&str> = text
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .filter(|word| !word.is_empty())
+            .collect();
+        if !words.len().is_multiple_of(2) {
+            return Err(format!(
+                "code {}: expected `XXXXXXXX YYYY`",
+                words.len().div_ceil(2)
+            ));
+        }
+        let codes = words
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(index, [address, value])| (index + 1, format!("{address} {value}")));
+        Self::check(codes, "code", rdram_bytes)
+    }
+
+    fn check(
+        lines: impl Iterator<Item = (usize, String)>,
+        label: &str,
+        rdram_bytes: usize,
+    ) -> Result<Self, String> {
         let mut codes = Vec::new();
         let mut pending: Option<(usize, Line)> = None;
-        for (index, raw) in text.lines().enumerate() {
-            let number = index + 1;
-            let code = raw.split('#').next().unwrap_or_default().trim();
-            if code.is_empty() {
-                continue;
-            }
-            let line =
-                parse_line(code, rdram_bytes).map_err(|error| format!("line {number}: {error}"))?;
+        for (number, code) in lines {
+            let line = parse_line(&code, rdram_bytes)
+                .map_err(|error| format!("{label} {number}: {error}"))?;
             let store = match (pending.take(), line) {
                 (None, Line::Store(store)) => Code::Store(store),
                 (None, line) => {
@@ -178,7 +210,7 @@ impl Cheats {
                 }
                 (Some(_), Line::If { .. } | Line::Repeat { .. }) => {
                     return Err(format!(
-                        "line {number}: a conditional or repeater must be followed by a store"
+                        "{label} {number}: a conditional or repeater must be followed by a store"
                     ));
                 }
                 (
@@ -214,12 +246,12 @@ impl Cheats {
                     let width = 1 + u32::from(store.halfword);
                     if store.halfword && step % 2 != 0 {
                         return Err(format!(
-                            "line {number}: a halfword repeat needs an even step, not {step:02X}"
+                            "{label} {number}: a halfword repeat needs an even step, not {step:02X}"
                         ));
                     }
                     if (last + width) as usize > rdram_bytes {
                         return Err(format!(
-                            "line {number}: the repeat ends at {last:06X}, outside the {} MiB of installed RDRAM",
+                            "{label} {number}: the repeat ends at {last:06X}, outside the {} MiB of installed RDRAM",
                             rdram_bytes >> 20
                         ));
                     }
@@ -236,7 +268,7 @@ impl Cheats {
         }
         if let Some((number, _)) = pending {
             return Err(format!(
-                "line {number}: a conditional or repeater must be followed by a store"
+                "{label} {number}: a conditional or repeater must be followed by a store"
             ));
         }
         Ok(Self { codes })
@@ -453,5 +485,31 @@ A0001008 0042
         // The Expansion Pak's RDRAM admits higher addresses.
         assert!(Cheats::parse("807FFFFF 0001", 8 << 20).is_ok());
         assert!(Cheats::parse("# none\n\n", MIB4).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_frontend_entry_pairs_its_hex_runs_into_codes() {
+        // Frontend databases join codes with `+`; any other separator works.
+        for text in [
+            "D0001000 0000+80001001 0063",
+            "D0001000:0000 80001001:0063",
+            "d0001000 0000\n80001001 0063\n",
+        ] {
+            let cheats = Cheats::parse_entry(text, MIB4).unwrap();
+            assert_eq!(cheats.len(), 1, "{text:?}");
+            let mut machine = machine();
+            assert_eq!(cheats.apply(&mut machine).stores, 1);
+            assert_eq!(bytes(&mut machine, 0x1000, 2), [0, 0x63]);
+        }
+        assert!(Cheats::parse_entry("", MIB4).unwrap().is_empty());
+        for (text, reason) in [
+            ("80001000 0001+80001000", "code 2: expected"),
+            ("80001000 0001+F1001000 0001", "code 2: boot-time"),
+            ("8001000 0001", "code 1: expected"),
+            ("80001000 0001+D0001000 0001", "code 2: a conditional"),
+        ] {
+            let error = Cheats::parse_entry(text, MIB4).unwrap_err();
+            assert!(error.contains(reason), "{error} for {text:?}");
+        }
     }
 }

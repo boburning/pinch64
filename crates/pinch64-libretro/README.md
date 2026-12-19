@@ -296,6 +296,44 @@ play. Reset and state load do not rearm it. A halt or a restore that
 discards activity before the next visible field can prevent the warning.
 The frontend controls message display and save file writes.
 
+### Cheats
+
+The frontend's cheat list (in RetroArch, **Quick Menu > Cheats**) accepts
+GameShark codes of the form `XXXXXXXX YYYY`, as N64 cheat files and the
+libretro cheat database write them; codes in one entry can be joined with
+`+`. The core supports 80/81 and A0/A1 stores, D0–D3 conditionals and the
+50 repeater, the same subset as `pinch64 cartridge run --cheats` (see
+[Cheat pilot](../../docs/TESTING.md#cheat-pilot)). An entry with any other
+code, such as a boot-time F0/F1 or button 88/89 code, or an address beyond
+installed RDRAM, applies none of its codes. Each time the frontend sends
+its cheats, the log names every refused entry, with its code and the
+reason, and the frontend shows one notice.
+
+The core receives cheats when the frontend applies them. In RetroArch that
+is **Apply Changes** in the cheat menu, or each toggle and each game load
+when **Apply Cheats After Toggle** or **Apply Cheats After Game Load** is
+on (both are off by default). RetroArch numbers only the enabled cheats
+it sends, so a log's entry number can differ from the menu position. The
+core forgets its cheats when the game unloads, and so does RetroArch's
+cheat list: after reloading the game, load and apply them again. With
+**Apply Cheats After Game Load** on, RetroArch applies a game-specific
+cheat file for you. Cheats stay set across reset and state loads.
+
+Enabled entries apply in index order before every field, but only while
+the game has the VI enabled (selects a pixel type), which can start while
+the screen is still black. Boot code runs with the VI off and never sees
+them; a game that turns the VI off pauses them. Turning a cheat off or
+removing every cheat does not undo values already written: reset, or load
+a state saved without it, for a clean game. A cheat can change saved
+progress; keep a backup save.
+
+A code that patches game code reaches it only when the game next loads
+that code into the CPU's instruction cache. Code still in the cache runs
+unchanged, and an 80/81 patch that lands in a data-cache line waits until
+the game writes that line back, so such a patch may never take effect.
+With the supplied info file, netplay and run-ahead stay unavailable,
+because it does not declare deterministic states.
+
 ### Protect saves from state loads
 
 **Protect saves from state loads** is **enabled** by default. An older
@@ -487,7 +525,7 @@ texels with a host scanout and rechecks them after later deliveries and
 renderer destruction.
 
 Not provided: cartridge video without `--features rdp`, memory maps other
-than save memory, cheats, special content, core options beyond those listed above, rendering on a
+than save memory, cheat code types beyond those [listed](#cheats), special content, core options beyond those listed above, rendering on a
 frontend-created Vulkan device without negotiation, and frontend-independent pacing. The
 frontend owns pacing, presentation, audio buffering and state files.
 

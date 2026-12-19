@@ -5672,9 +5672,10 @@ attached renderer (below).
 
 `apply_cheats` applies a parsed `pinch64_host::cheats` file through those
 host accesses at the boundary between requests, after the request has
-published any deferred RDP output; a halted session applies nothing. The
-caller decides when codes start: `pinch64 cartridge run --cheats` starts
-after the first delivered field.
+published any deferred RDP output. It applies nothing to a halted session
+or while `VI_CTRL` selects no pixel type, as during boot, so the start
+depends on guest state alone and restored snapshots agree. The headless
+runner and the libretro core's `retro_cheat_set` entries use it.
 
 The machine stores RDRAM in guest byte order. paraLLEl-RDP addresses it as
 little-endian 32-bit words, with guest byte `a` at host byte `a ^ 3`; the

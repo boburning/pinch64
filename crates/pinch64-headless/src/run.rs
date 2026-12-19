@@ -606,7 +606,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
     let mut cheat_stores = 0;
     let mut cheat_skips = 0;
-    let mut video_started = false;
     let mut accessories = options
         .paks
         .read()
@@ -832,12 +831,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             index,
             &mut initial_paks,
         ));
-        // Start once the game has delivered a field, a host choice (see
-        // `pinch64_host::cheats`): stores during boot code could land
-        // before RDRAM is configured or before the game sets up memory.
-        if let Some((cheats, _)) = &cheats
-            && video_started
-        {
+        // The session applies codes only while the game has the VI enabled.
+        if let Some((cheats, _)) = &cheats {
             let applied = session.apply_cheats(cheats);
             cheat_stores += applied.stores;
             cheat_skips += applied.skipped;
@@ -919,7 +914,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         };
         let (outcome, digest) = match outcome {
             CartridgeField::Field => {
-                video_started = true;
                 let image = scanout(&session);
                 let digest = image.as_ref().map(|image| ScanoutDigest {
                     width: image.width,
