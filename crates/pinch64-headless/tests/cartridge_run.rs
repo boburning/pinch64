@@ -5680,7 +5680,7 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     assert_eq!(report["skipped"], 0);
     assert_eq!((seen, rdram), (word(3), word(0)));
     // A cached store reaches the line the program reads. Codes apply only
-    // while the VI displays: the program configures it during request 0,
+    // while the VI is enabled: the program enables it during request 0,
     // so they apply before requests 1 and 2.
     let (report, seen, rdram) = run("cached.cht", "80003003 0063\n");
     assert_eq!(report["codes"], 1);

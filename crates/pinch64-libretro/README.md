@@ -314,9 +314,10 @@ is **Apply Changes** in the cheat menu, or each toggle and each game load
 when **Apply Cheats After Toggle** or **Apply Cheats After Game Load** is
 on (both are off by default). RetroArch numbers only the enabled cheats
 it sends, so a log's entry number can differ from the menu position. The
-core forgets its cheats when the game unloads; after reloading the game,
-apply them again unless **Apply Cheats After Game Load** is on. They stay
-set across reset and state loads.
+core forgets its cheats when the game unloads, and so does RetroArch's
+cheat list: after reloading the game, load and apply them again. With
+**Apply Cheats After Game Load** on, RetroArch applies a game-specific
+cheat file for you. Cheats stay set across reset and state loads.
 
 Enabled entries apply in index order before every field, but only while
 the game has the VI enabled (selects a pixel type), which can start while

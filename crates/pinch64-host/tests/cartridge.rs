@@ -4276,7 +4276,7 @@ fn cheats_apply_only_while_the_game_has_the_vi_enabled() {
     // off again and idles.
     let mut guest = Guest::default().video();
     guest.code.extend([
-        0x3c0c_0030, // lui t4, 0x30: about 3.1 million iterations
+        0x3c0c_0020, // lui t4, 0x20: about 2.1 million iterations
         0x258c_ffff, // addiu t4, t4, -1
         0x1580_fffe, // bnez t4, back one
         0,
@@ -4292,7 +4292,7 @@ fn cheats_apply_only_while_the_game_has_the_vi_enabled() {
     assert_eq!(session.apply_cheats(&cheats), waiting);
     let mut applied = Vec::new();
     let mut fields = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..12 {
         fields.push(session.run_field(ControllerState::default()));
         applied.push(session.apply_cheats(&cheats).stores);
     }

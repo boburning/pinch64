@@ -1013,8 +1013,7 @@ impl CartridgeSession {
     /// (`VI_CTRL` selects a pixel type), which can start while the screen
     /// is still black: boot code runs with the VI off, and a write then can
     /// stop a game from starting. A game that turns the VI off pauses them.
-    /// The
-    /// rule reads guest state alone, so a restored snapshot or a replayed
+    /// The rule reads guest state alone, so a restored snapshot or a replayed
     /// run applies codes at the same requests. A halted session, which may
     /// have stopped inside an unfinished tick, applies nothing.
     pub fn apply_cheats(&mut self, cheats: &crate::cheats::Cheats) -> crate::cheats::Applied {
