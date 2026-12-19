@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A host code patch, such as a cheat device writes, reaches running
-//! code only when the program next fills the instruction-cache line.
-//! Native and resident code run from the I-cache, so they keep the old
-//! word until then and must switch to the new one with stepping after.
+//! A host code patch in RDRAM, such as a cheat store that no D-cache
+//! line holds, reaches running code only when the program next fills
+//! the instruction-cache line. Native and resident code run from the
+//! I-cache, so they keep the old word until then and must switch to the
+//! new one with stepping after.
 
 use super::{LOOP_PC, Machine, NativeCpu, RunRequest, boot_payload_at, budget, copy};
 use crate::reference::native::NativeCpuStats;
-use crate::{ExecutionExit, PhysicalAddress};
+use crate::{ExecutionExit, VirtualAddress};
 
-const PATCH: PhysicalAddress = PhysicalAddress(0x424);
-const PATCH_ADDRESS: u64 = 0xffff_ffff_8000_0424;
+// The second word of the loop.
+const PATCH_ADDRESS: VirtualAddress = VirtualAddress(LOOP_PC.0 + 4);
 const ADD_TWO: u32 = 0x254a_0002; // addiu t2, t2, 2
 
 fn program(third: u32) -> Vec<u32> {
@@ -24,7 +25,7 @@ fn program(third: u32) -> Vec<u32> {
         0x01ab_7023, // subu t6, t5, t3
         0x1700_0003, // bnez t8, refill
         0,
-        0x1000_fff6, // b loop
+        0x1000_fff7, // b loop
         0,
         // refill:
         0xbdf0_0000, // cache Hit Invalidate I, 0(t7)
@@ -35,7 +36,7 @@ fn program(third: u32) -> Vec<u32> {
     words
 }
 
-/// Native, reference with its resident path, and stepped integer IR.
+/// Native, reference and stepped integer IR.
 struct Engines {
     native: Machine,
     engine: NativeCpu,
@@ -76,6 +77,7 @@ impl Engines {
                 report.exit,
                 ExecutionExit::BudgetExhausted | ExecutionExit::EventDue { .. }
             ));
+            assert_ne!(report.retired, 0);
             remaining -= report.retired;
         }
         let cpu = self.native.observe_cpu();
@@ -103,15 +105,17 @@ impl Engines {
     }
 }
 
-fn patch_and_refill(third: u32) -> NativeCpuStats {
+/// The native engine's statistics at the refill and at the end.
+fn patch_and_refill(third: u32) -> (NativeCpuStats, NativeCpuStats) {
     let mut engines = Engines::new(third);
     // Blocks compile after 4,096 visits to their head.
     let (_, _, native) = engines.run(200_000);
     assert!(native > 50_000, "{native}");
     engines.run_to_loop();
+    let patch = PATCH_ADDRESS.direct_physical(true).unwrap();
     for machine in engines.machines() {
         machine
-            .store_for_host(PATCH, &ADD_TWO.to_be_bytes(), true)
+            .store_for_host(patch, &ADD_TWO.to_be_bytes(), true)
             .unwrap();
     }
     // The line stays resident, so every engine keeps the old word.
@@ -121,9 +125,9 @@ fn patch_and_refill(third: u32) -> NativeCpuStats {
     // One pass through the refill path invalidates the line. The next
     // fill fetches the patched word.
     engines.run_to_loop();
-    let changed = engines.engine.stats().changed_code;
+    let refill = engines.engine.stats();
     for machine in engines.machines() {
-        machine.cpu.gpr[15] = PATCH_ADDRESS;
+        machine.cpu.gpr[15] = PATCH_ADDRESS.0;
         machine.cpu.gpr[24] = 1;
     }
     engines.run(64);
@@ -132,21 +136,21 @@ fn patch_and_refill(third: u32) -> NativeCpuStats {
     let (passes, added, native) = engines.run(200_000);
     assert_eq!(added, 2 * passes);
     assert!(native > 20_000, "{native}");
-    let stats = engines.engine.stats();
-    assert!(stats.changed_code > changed);
-    stats
+    let end = engines.engine.stats();
+    assert!(end.changed_code > refill.changed_code);
+    (refill, end)
 }
 
 #[test]
 fn a_host_code_patch_reaches_a_loop_region_after_the_line_refills() {
-    let stats = patch_and_refill(0x0169_5826); // xor t3, t3, t1
-    assert!(stats.iterations > 0);
+    let (refill, end) = patch_and_refill(0x0169_5826); // xor t3, t3, t1
+    assert!(end.iterations > refill.iterations);
 }
 
 #[test]
 fn a_host_code_patch_reaches_a_block_after_the_line_refills() {
     // Loop regions refuse the Status read, so blocks run the loop.
-    let stats = patch_and_refill(0x4019_6000); // mfc0 t9, Status
-    assert_eq!(stats.iterations, 0);
-    assert!(stats.entries > 0);
+    let (refill, end) = patch_and_refill(0x4019_6000); // mfc0 t9, Status
+    assert_eq!(end.iterations, 0);
+    assert!(end.entries > refill.entries);
 }
