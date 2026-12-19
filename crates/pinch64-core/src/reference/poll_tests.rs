@@ -463,3 +463,149 @@ fn cached_call_poll_cannot_cover_a_temporary_interrupt_enable() {
     assert_eq!(m.state_digest(), control.state_digest());
     assert_eq!(m.idle_ticks_skipped(), 0);
 }
+
+const LUI_V0: u32 = 0x3c02_8000; // lui v0, 0x8000
+const FLAG: u32 = 0x8c42_2000; // lw v0, 0x2000(v0)
+
+fn short_poll(program: &[u32]) -> Machine {
+    let code: Vec<_> = program.iter().copied().flat_map(u32::to_be_bytes).collect();
+    let mut machine = Machine::load_kernel_test_program(CODE, LOOP_PC, &code).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
+    machine.cpu_stall = Some(Default::default());
+    machine.rsp = Some(crate::rsp::Rsp::default());
+    machine.cpu.gpr[8] = 0xffff_ffff_8000_0000;
+    machine.cpu.gpr[10] = 0xffff_ffff_8000_0000;
+    // Fill both caches with two laps, then stop at the loop head.
+    let mut laps = 0;
+    while laps < 2 {
+        assert_eq!(machine.run_integer_ir(budget(1)).run.retired, 1);
+        laps += u32::from(machine.cpu.pc == LOOP_PC && machine.cpu.delay_slot.is_none());
+    }
+    machine
+}
+
+fn compare_short_poll(program: &[u32], expect_skip: bool) {
+    let machine = short_poll(program);
+    let mut probe = copy(&machine);
+    probe.device_deadlines = probe.next_device_deadlines();
+    let proof = probe.cached_poll_cost(&budget(10_000), 5000);
+    assert_eq!(proof.is_some(), expect_skip, "{program:08x?}");
+    if expect_skip {
+        // Commit the proof directly, as a hint would, and step as far.
+        let skipped =
+            crate::reference::poll::Probes::default().try_skip(&mut probe, &budget(3000), 0);
+        assert!(skipped > 300, "{program:08x?}");
+        let mut stepped = copy(&machine);
+        assert_eq!(stepped.run_integer_ir(budget(skipped)).run.retired, skipped);
+        assert_eq!(
+            probe.state_digest(),
+            stepped.state_digest(),
+            "{program:08x?}"
+        );
+    }
+    let start = machine.cpu.time.ticks();
+    let mut armed = copy(&machine);
+    let cop0 = armed.cop0.as_mut().unwrap();
+    cop0.status |= 0x8001; // IE and IM7.
+    cop0.compare = (start / 2 + 2000) as u32;
+    for (machine, cuts) in [
+        (&machine, [(3, None), (1000, Some(401)), (5000, None)]),
+        (&armed, [(2, None), (999, Some(800)), (5000, None)]),
+    ] {
+        let mut candidate = copy(machine);
+        let mut reference = copy(machine);
+        #[cfg(feature = "native-cpu")]
+        let (mut mixed, mut native) = (
+            copy(machine),
+            crate::reference::native::NativeCpu::default(),
+        );
+        for (instructions, event) in cuts {
+            let request = RunRequest {
+                event_at: event
+                    .map(|ticks| GuestTime::from_ticks(reference.cpu.time.ticks() + ticks)),
+                ..budget(instructions)
+            };
+            let expected = reference.run_integer_ir(request).run;
+            assert_eq!(candidate.run(request), expected, "{program:08x?}");
+            assert_eq!(candidate.state_digest(), reference.state_digest());
+            #[cfg(feature = "native-cpu")]
+            {
+                assert_eq!(mixed.run_native(request, &mut native), expected);
+                assert_eq!(mixed.state_digest(), reference.state_digest());
+            }
+        }
+        // A 32-byte backedge without a call link is not in the hint table.
+        let hinted = expect_skip && program.len() < 10;
+        assert_eq!(
+            candidate.idle_ticks_skipped() > 300,
+            hinted,
+            "{program:08x?} {} {}",
+            candidate.idle_ticks_skipped(),
+            candidate.stall_ticks_skipped()
+        );
+    }
+}
+
+#[test]
+fn short_cached_polls_batch_like_stepping() {
+    let call = 0x0c00_0000 | ((LOOP_PC.0 as u32 + 16) >> 2 & 0x03ff_ffff);
+    for program in [
+        // lui; lw; beqz loop; nop
+        &[LUI_V0, FLAG, 0x1040_fffd, 0][..],
+        // The same with beql, whose slot runs only when taken.
+        &[LUI_V0, FLAG, 0x5040_fffd, 0],
+        // lw v0, 0x2000(t0); beqz loop; nop
+        &[0x8d02_2000, 0x1040_fffe, 0],
+        // jal f; nop; beqz loop; nop. f: lui; lw; jr ra; nop
+        &[call, 0, 0x1040_fffd, 0, LUI_V0, FLAG, 0x03e0_0008, 0],
+        // Mask interrupts around the test and restore Status.
+        &[
+            LUI_V0,
+            FLAG,
+            0x4008_6000, // mfc0 t0, Status
+            0x2409_fffe, // addiu t1, zero, -2
+            0x0109_4824, // and t1, t0, t1
+            0x4089_6000, // mtc0 t1, Status
+            0,
+            0x4088_6000, // mtc0 t0, Status
+            0x1040_fff7, // beqz v0, loop
+            0,
+        ],
+        // An idle RSP's DMEM through KSEG1.
+        &[0x3c02_a400, 0x8c42_0000, 0x1040_fffd, 0],
+    ] {
+        compare_short_poll(program, true);
+    }
+}
+
+#[test]
+fn a_short_uncached_ram_poll_is_stepped() {
+    // The KSEG1 load sees DMA writes, so every lap must run.
+    compare_short_poll(&[0x3c02_a000, FLAG, 0x1040_fffd, 0], false);
+}
+
+#[test]
+fn only_a_lui_forming_the_next_load_base_heads_a_poll() {
+    use crate::reference::poll::lui_feeds_load;
+    assert!(lui_feeds_load(LUI_V0, FLAG));
+    assert!(lui_feeds_load(LUI_V0, 0x9442_0002)); // lhu v0, 2(v0)
+    // The walk proves no byte or signed halfword load.
+    assert!(!lui_feeds_load(LUI_V0, 0x9042_0003)); // lbu v0, 3(v0)
+    assert!(!lui_feeds_load(LUI_V0, 0x8c62_2000)); // lw v0, 0x2000(v1)
+    assert!(!lui_feeds_load(LUI_V0, 0x2442_0001)); // addiu v0, v0, 1
+    assert!(!lui_feeds_load(LUI_V0, 0xac42_2000)); // sw v0, 0x2000(v0)
+    assert!(!lui_feeds_load(0x3442_8000, FLAG)); // ori v0, v0, 0x8000
+}
+
+#[test]
+fn an_unstable_loop_under_a_lui_load_head_is_walked_only_briefly() {
+    // lui t0; lw t3, 0x2000(t0); 28 counting words; b loop; or s2, s2, zero
+    let mut program = vec![0x3c08_8000, 0x8d0b_2000];
+    program.extend([0x2529_0001; 28]); // addiu t1, t1, 1
+    program.extend([0x1000_ffe1, 0x0240_9025]);
+    let mut machine = short_poll(&program);
+    machine.device_deadlines = machine.next_device_deadlines();
+    crate::reference::poll::WALKED.with(|walked| walked.set(0));
+    assert!(machine.cached_poll_cost(&budget(10_000), 5000).is_none());
+    assert!(crate::reference::poll::WALKED.with(std::cell::Cell::get) <= 12);
+}
