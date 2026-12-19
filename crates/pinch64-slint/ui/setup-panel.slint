@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ScrollView } from "std-widgets.slint";
+import { ReleaseScope } from "button.slint";
 import { Theme } from "theme.slint";
 import { CardMessages, CardReceipt, CardStatus } from "card-receipt.slint";
 
@@ -90,7 +91,7 @@ export component Detail inherits Text {
 
 // The overview can change while the pointer is held. Dispatch the key
 // captured on press so the controller rejects a stale release.
-export component Setting inherits FocusScope {
+export component Setting inherits ReleaseScope {
     in property <string> text;
     in property <string> note;
     in property <string> key;
@@ -98,32 +99,10 @@ export component Setting inherits FocusScope {
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
-    accessible-action-default => { if (root.enabled) { root.clicked(root.key); } }
-    // Opening a native chooser on key-down can send held repeats to it.
-    // Keep the same target until release, including the overview revision.
-    private property <string> held;
-    private property <string> held-key;
-    private property <bool> pressed: pointer.pressed || (root.held != "" && root.held-key == root.key);
-    focus-changed-event => { if (!self.has-focus) { root.held = ""; } }
-    key-pressed(event) => {
-        if (event.text != Key.Space && event.text != Key.Return) { return reject; }
-        if (!event.repeat) {
-            let plain = !event.modifiers.control && !event.modifiers.alt
-                && !event.modifiers.shift && !event.modifiers.meta;
-            root.held = root.enabled && plain && root.held == "" ? event.text : "";
-            root.held-key = root.key;
-        }
-        return accept;
-    }
-    key-released(event) => {
-        if (event.text != Key.Space && event.text != Key.Return) { return reject; }
-        if (!event.repeat) {
-            let activate = root.enabled && root.has-focus && root.held == event.text && root.key == root.held-key;
-            root.held = "";
-            if (activate) { root.clicked(root.held-key); }
-        }
-        return accept;
-    }
+    accessible-action-default => { if (root.enabled) { root.cancel(); root.clicked(root.key); } }
+    revision: root.key;
+    activate => { root.clicked(root.key); }
+    private property <bool> pressed: pointer.pressed || root.armed;
     min-width: 0px;
     height: max(36px, label.preferred-height + 16px);
     Rectangle {
@@ -148,6 +127,7 @@ export component Setting inherits FocusScope {
         property <string> pressed-key;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.cancel();
                 self.pressed-key = root.key;
             }
         }
@@ -160,7 +140,7 @@ export component Setting inherits FocusScope {
     horizontal-stretch: 1;
     init => { if (self.enabled && self.preferred) { self.focus(); } }
     changed enabled => {
-        if (!self.enabled) { root.held = ""; }
+        if (!self.enabled) { root.cancel(); }
         else if (self.preferred) { self.focus(); }
     }
     // Slint scrolls to the newly focused item. Applying the same move

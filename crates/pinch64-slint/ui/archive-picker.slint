@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button } from "button.slint";
+import { Button, ReleaseScope } from "button.slint";
 import { StandardListView } from "std-widgets.slint";
 import { ControlSurface, Theme } from "theme.slint";
 
@@ -21,13 +21,16 @@ export component ArchivePicker inherits Rectangle {
     forward-focus: list;
     init => { list.focus(); }
 
-    scope := FocusScope {
-        key-pressed(event) => {
-            if (event.text == Key.Return && list.has-focus && !event.repeat && list.current-item >= 0) {
+    scope := ReleaseScope {
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        active: list.has-focus;
+        enter-only: true;
+        revision: "\{root.request-key}/\{list.current-item}";
+        activate => {
+            if (list.current-item >= 0) {
                 root.choose(root.request-key, list.current-item);
-                return accept;
             }
-            return reject;
         }
 
         VerticalLayout {
@@ -63,12 +66,14 @@ export component ArchivePicker inherits Rectangle {
                 spacing: 12px;
                 Button {
                     text: @tr("Cancel");
+                    revision: root.request-key;
                     clicked => { root.cancel(); }
                 }
                 Button {
                     text: root.importing ? @tr("Import save") : @tr("Open selected game");
                     description: root.warning;
                     enabled: list.current-item >= 0;
+                    revision: scope.revision;
                     primary: true;
                     clicked => { root.choose(root.request-key, list.current-item); }
                 }

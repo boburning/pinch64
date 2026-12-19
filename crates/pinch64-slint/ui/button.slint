@@ -3,11 +3,65 @@
 import { Button as Control, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
-// Fluent supplies sizing, focus, input and the single accessible button.
+// One instance per window. A native focus loss and regain can arrive in
+// one event batch, before changed has-focus runs on a nested control.
+export global Activation {
+    in-out property <int> generation;
+}
+
+// Intercept before Fluent dispatches on key-down. A dialog opened by a
+// held Enter could receive its repeats. Bind the release to one focused,
+// unchanged target, even if an external event replaces a row in place.
+export component ReleaseScope inherits FocusScope {
+    in property <bool> active: root.has-focus;
+    in property <string> revision;
+    in property <bool> enter-only;
+    callback activate();
+    private property <string> held;
+    private property <string> held-revision;
+    private property <int> held-generation;
+    private property <bool> available: root.enabled && root.active;
+    out property <bool> armed: root.available && root.held-generation == Activation.generation
+        && root.held != "" && root.held-revision == root.revision;
+
+    public function cancel() { root.held = ""; }
+    changed available => { if (!root.available) { root.cancel(); } }
+    changed revision => { if (root.held-revision != root.revision) { root.cancel(); } }
+    focus-lost => { root.cancel(); }
+    capture-key-pressed(event) => {
+        if (!root.active) { return reject; }
+        if (event.text != Key.Return && (root.enter-only || event.text != Key.Space)) {
+            root.cancel();
+            return reject;
+        }
+        if (!event.repeat) {
+            let plain = !event.modifiers.control && !event.modifiers.alt
+                && !event.modifiers.shift && !event.modifiers.meta;
+            root.held = root.enabled && plain && !root.armed ? event.text : "";
+            root.held-generation = Activation.generation;
+            root.held-revision = root.revision;
+        }
+        return accept;
+    }
+    capture-key-released(event) => {
+        if (!root.active || (event.text != Key.Return && (root.enter-only || event.text != Key.Space))) {
+            return reject;
+        }
+        if (!event.repeat) {
+            let fire = root.armed && root.held == event.text;
+            root.cancel();
+            if (fire) { root.activate(); }
+        }
+        return accept;
+    }
+}
+
+// Fluent supplies sizing, focus, pointer input and the single accessible button.
 // Its colors are read-only. Paint the desktop colors over it in contrast
 // mode or without a known scheme. Preserve focus across changes.
 export component Button inherits Rectangle {
     in property <string> text;
+    in property <string> revision: root.text;
     in property <string> description;
     in property <bool> enabled: true;
     in property <bool> primary;
@@ -20,15 +74,24 @@ export component Button inherits Rectangle {
     min-height: wrap-label ? max(36px, label.preferred-height + 12px) : control.min-height;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    control := Control {
-        width: parent.width;
-        height: parent.height;
+    keys := ReleaseScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        active: control.has-focus;
         enabled: root.enabled;
-        primary: root.primary;
-        text: root.wrap-label ? "" : root.text;
-        accessible-label: root.text;
-        accessible-description: root.description;
-        clicked => { root.clicked(); }
+        revision: root.revision;
+        activate => { root.clicked(); }
+        control := Control {
+            width: parent.width;
+            height: parent.height;
+            enabled: root.enabled;
+            primary: root.primary;
+            text: root.wrap-label ? "" : root.text;
+            accessible-label: root.text;
+            accessible-description: root.description;
+            changed pressed => { if (self.pressed) { keys.cancel(); } }
+            clicked => { keys.cancel(); root.clicked(); }
+        }
     }
     private property <bool> highlighted: root.enabled && (root.primary || control.pressed);
     if Theme.paint-controls : Rectangle {

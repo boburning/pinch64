@@ -25,6 +25,7 @@ pub struct Keys {
 enum Held {
     Game(u32),
     Ui,
+    Modified,
     Suppress,
 }
 
@@ -56,13 +57,16 @@ impl Keys {
     // Both physical Enter keys map to Slint's Return. In a menu expose
     // only the first press and last release. Otherwise releasing the
     // first key after a focus move can open a picker under a held key.
-    fn other_menu_enter(&self, key: KeyCode) -> bool {
+    fn other_menu_enter(&self, key: KeyCode) -> Option<Held> {
         let other = match key {
             KeyCode::Enter => KeyCode::NumpadEnter,
             KeyCode::NumpadEnter => KeyCode::Enter,
-            _ => return false,
+            _ => return None,
         };
-        self.context == Context::Menu && matches!(self.down.get(&other), Some(Held::Ui))
+        match (self.context, self.down.get(&other)) {
+            (Context::Menu, Some(held @ (Held::Ui | Held::Modified))) => Some(*held),
+            _ => None,
+        }
     }
 
     /// True when the event belongs to the player instead of a Slint control.
@@ -76,6 +80,7 @@ impl Keys {
     ) -> bool {
         use std::collections::hash_map::Entry;
 
+        let other = self.other_menu_enter(key);
         let slot = match self.down.entry(key) {
             Entry::Occupied(entry) => return !matches!(entry.get(), Held::Ui) || activation(key),
             Entry::Vacant(slot) => slot,
@@ -96,8 +101,18 @@ impl Keys {
             });
             return true;
         }
+        if let Some(held) = other {
+            slot.insert(held);
+            return true;
+        }
+        // A modifier held across a focus change may have no real press
+        // in Slint. Keep the entire overlapping Return gesture together.
+        if self.context == Context::Menu && modified && activation(key) {
+            slot.insert(Held::Modified);
+            return true;
+        }
         slot.insert(Held::Ui);
-        self.other_menu_enter(key)
+        false
     }
 
     /// Consume a physical press until its own release. A press that opened
@@ -113,8 +128,8 @@ impl Keys {
 
     pub fn release(&mut self, key: KeyCode) -> bool {
         match self.down.remove(&key) {
-            Some(Held::Game(_) | Held::Suppress) => true,
-            Some(Held::Ui) => self.other_menu_enter(key),
+            Some(Held::Game(_) | Held::Modified | Held::Suppress) => true,
+            Some(Held::Ui) => self.other_menu_enter(key).is_some(),
             None => self.context == Context::Blocked || activation(key),
         }
     }
@@ -207,6 +222,22 @@ mod tests {
     }
 
     #[test]
+    fn native_modifiers_block_menu_activation_even_after_focus_returns() {
+        for key in [Enter, NumpadEnter, Space] {
+            let mut keys = Keys::default();
+            keys.context(Context::Menu);
+            // X11 can restore a held modifier without a real key press.
+            assert!(keys.press(ControlLeft, true, false, true, DEFAULT));
+            assert!(keys.press(key, true, false, false, DEFAULT));
+            assert!(keys.release(ControlLeft));
+            assert!(keys.press(key, false, true, false, DEFAULT));
+            assert!(keys.release(key));
+            assert!(!keys.press(key, false, false, false, DEFAULT));
+            assert!(!keys.release(key));
+        }
+    }
+
+    #[test]
     fn overlapping_menu_enters_have_one_down_and_up_for_slints_return_key() {
         for (first, second) in [(Enter, NumpadEnter), (NumpadEnter, Enter)] {
             for (up, last) in [(first, second), (second, first)] {
@@ -219,6 +250,25 @@ mod tests {
                 assert!(!keys.release(last));
                 assert!(!keys.press(second, false, false, false, DEFAULT));
                 assert!(!keys.release(second));
+            }
+        }
+    }
+
+    #[test]
+    fn both_menu_enters_follow_the_first_press_across_modifier_changes() {
+        for first_modified in [true, false] {
+            for (up, last) in [(Enter, NumpadEnter), (NumpadEnter, Enter)] {
+                let mut keys = Keys::default();
+                keys.context(Context::Menu);
+                assert_eq!(
+                    keys.press(Enter, first_modified, false, false, DEFAULT),
+                    first_modified
+                );
+                assert!(keys.press(NumpadEnter, !first_modified, false, false, DEFAULT));
+                assert!(keys.release(up));
+                assert_eq!(keys.release(last), first_modified);
+                assert!(!keys.press(Enter, false, false, false, DEFAULT));
+                assert!(!keys.release(Enter));
             }
         }
     }
