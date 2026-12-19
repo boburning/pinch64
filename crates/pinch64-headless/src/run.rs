@@ -1158,10 +1158,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let symbols = symbols.map(|symbols| {
         symbols.map(|symbols| {
             let pc = symbols.lookup(session.machine(), cpu.pc);
+            let fills = code_record
+                .as_ref()
+                .map(|(record, _)| symbols.fills(session.machine(), &record.lines));
             (
                 symbols.sha256().to_owned(),
                 pc,
                 symbols.code(session.machine()),
+                fills,
             )
         })
     });
@@ -1267,7 +1271,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 println!("Halt PC {pc} ticks {ticks}");
             }
             match &symbols {
-                Some(Ok((sha256, pc, code))) => {
+                Some(Ok((sha256, pc, code, fills))) => {
                     println!("Symbols SHA-256 {sha256}");
                     println!("Symbol PC {} {}", pc.address, pc.text());
                     if let Some((index, epc)) = &first_exception {
@@ -1278,6 +1282,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         );
                     }
                     println!("Symbol code {}", code.text());
+                    if let Some(fills) = fills {
+                        println!("Symbol fills {}", fills.text());
+                    }
                 }
                 Some(Err(why)) => println!("Symbols rejected: {why}"),
                 None => {}
@@ -1490,11 +1497,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 json["input_sha256"] = sha256.into();
             }
             match &symbols {
-                Some(Ok((sha256, pc, code))) => {
+                Some(Ok((sha256, pc, code, fills))) => {
                     json["symbols"] = serde_json::json!({
                         "sha256": sha256,
                         "pc": pc,
                         "code": code,
+                        "fills": fills,
                         "first_exception": first_exception.as_ref().map(|(index, epc)| {
                             serde_json::json!({"request": index, "epc": epc})
                         }),
