@@ -260,8 +260,10 @@ the stick and other buttons pass through. A frontend observes each host input
 sample when it publishes it, so a tap between two guest reads still toggles, and
 the guest sees only the resulting buttons at its ordinary sample point.
 Releasing gameplay input (focus loss, pause, session end) or changing the
-selection releases every latch. A button already held when a latch starts must
-be released before its first press counts. `pinch64_sdl::toggles` stores each
+selection releases every latch. The first sample observed after that sets a
+new baseline: a button held in it must be released before its next press
+counts. Latches apply only to live host input. Recorded, scripted and
+diagnostic samples bypass them, and a recording stores the latched result. `pinch64_sdl::toggles` stores each
 port's selection in the profile's `toggles.bin`, so one port's choice never
 changes another's input. `pinch64_sdl::keyboard::Layout` adds left-hand and
 right-hand keyboard layouts that reach every control from one side and stay

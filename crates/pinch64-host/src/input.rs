@@ -91,8 +91,9 @@ pub struct ButtonLatch {
 }
 
 impl ButtonLatch {
-    /// A latch for the `toggles` buttons, with none latched. A button that
-    /// is already held must be released before its first press counts.
+    /// A latch for the `toggles` buttons, with none latched. The first
+    /// observed sample sets the baseline: a button held in it must be
+    /// released before its next press counts.
     pub fn new(toggles: u16) -> Option<Self> {
         (toggles & !LATCHABLE_BUTTONS == 0).then_some(Self {
             toggles,
@@ -117,9 +118,11 @@ impl ButtonLatch {
         state
     }
 
-    /// Release every latched button, as when gameplay input stops.
+    /// Release every latched button, as when gameplay input stops. The
+    /// next observed sample sets a new baseline, as after [`Self::new`].
     pub fn release(&mut self) {
-        *self = Self::new(self.toggles).unwrap_or_default();
+        self.latched = 0;
+        self.held = u16::MAX;
     }
 }
 
@@ -208,5 +211,11 @@ mod tests {
         latch.observe(A);
         assert_eq!(latch.apply(sample(A)).buttons, A);
         assert_eq!(latch.toggles(), A);
+
+        // Focus returns while a button is held that was up when it left.
+        latch.observe(0);
+        latch.release();
+        latch.observe(A);
+        assert_eq!(latch.apply(sample(A)).buttons, 0);
     }
 }

@@ -30,10 +30,12 @@ pub enum Layout {
     /// The arrow keys drive the stick, with buttons on the letters.
     Default,
     /// Every control within reach of the left hand: the stick on W A S D,
-    /// A on Space and the C buttons on T F G H.
+    /// A on Space, the C buttons on T F G H, the D-pad on 1 to 4 and Start
+    /// on R.
     LeftHand,
     /// Every control within reach of the right hand: the stick on I J K L,
-    /// A on Space, the C buttons on Y G H B and Start on Enter.
+    /// A on Space, the C buttons on Y G H B, the D-pad on 7 to 0 and Start
+    /// on Enter.
     RightHand,
 }
 
