@@ -4,12 +4,13 @@
 
 The check reads the archive's MANIFEST.json and requires the license notices,
 the SBOM and, on Windows, the Microsoft Visual C++ runtime DLLs beside the
-player, with no
-missing license text. `--boot` (Linux, in an X session with a Vulkan device)
-extracts the package, opens the boot guest of check_libretro.py in the
-packaged player with a fresh profile, and requires the guest's saved word in
-the player's save file and its red picture on screen. The player then must
-close cleanly. See README.md.
+player, with no missing license text. For a Linux AppImage it also requires
+the AppImage entry point, desktop entry and the runtime's notices and SBOM.
+`--boot` (Linux, in an X session with a Vulkan device)
+extracts the package, or runs the AppImage itself, opens the boot guest of
+check_libretro.py in the packaged player with a fresh profile, and requires
+the guest's saved word in the player's save file and its red picture on
+screen. The player then must close cleanly. See README.md.
 
 Usage: check_qt.py PACKAGE [--boot]
 """
@@ -29,17 +30,45 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_libretro import IPL3, SAVED, boot_image  # noqa: E402
+from appimage import Failure as AppImageFailure, elf_size  # noqa: E402
 
 REQUIRED = ("LICENSE", "THIRD_PARTY.md", "SBOM.cdx.json", "licenses/Qt/NOTICES.md")
 # The Visual C++ runtime DLLs the Windows player loads from its own folder.
 WINDOWS_RUNTIME = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
+# Files an AppImage adds to the player's tree, outside MANIFEST.json.
+APPIMAGE_FILES = (
+    "AppRun", "pinch64.desktop", "pinch64.svg", "licenses/AppImage-runtime/README.md",
+    "licenses/AppImage-runtime/RUNTIME.cdx.json", "licenses/AppImage-runtime/libfuse.LGPL2.txt",
+)
 
 
 class Failure(Exception):
     pass
 
 
+def image_offset(package):
+    with package.open("rb") as f:
+        try:
+            return elf_size(f.read(64))
+        except AppImageFailure as error:
+            raise Failure(str(error)) from None
+
+
+def unsquashfs(package, *args, name=()):
+    """Read an AppImage's image without running the AppImage."""
+    command = ["unsquashfs", "-q", "-no-progress", "-o", str(image_offset(package)), *args, package, *name]
+    return subprocess.run(command, check=True, capture_output=True).stdout
+
+
 def manifest_of(package):
+    if package.name.endswith(".AppImage"):
+        names = {
+            line.partition("/")[2] for line in unsquashfs(package, "-l").decode().splitlines()
+        }
+        missing = [name for name in APPIMAGE_FILES if name not in names]
+        if missing:
+            raise Failure("AppImage lacks " + ", ".join(missing))
+        return json.loads(unsquashfs(package, "-cat", name=["MANIFEST.json"]))
     if package.name.endswith(".zip"):
         with zipfile.ZipFile(package) as archive:
             return json.loads(archive.read("MANIFEST.json"))
@@ -81,8 +110,15 @@ def boot(package, timeout=120):
     """Open the boot guest in the packaged player and check its save and picture."""
     with tempfile.TemporaryDirectory() as temp:
         temp = Path(temp)
-        with tarfile.open(package) as archive:
-            archive.extractall(temp / "player", filter="tar")
+        if package.name.endswith(".AppImage"):
+            # Run the AppImage as a player would: its runtime mounts the image.
+            command = [temp / package.name]
+            shutil.copyfile(package, command[0])
+            command[0].chmod(0o755)
+        else:
+            with tarfile.open(package) as archive:
+                archive.extractall(temp / "player", filter="tar")
+            command = [temp / "player/bin/pinch64"]
         rom = temp / "boot.z64"
         rom.write_bytes(boot_image(IPL3.read_bytes()))
         profile = temp / "profile"
@@ -90,7 +126,7 @@ def boot(package, timeout=120):
         env["QT_QPA_PLATFORM"] = "xcb"
         log = (temp / "player.log").open("wb")
         player = subprocess.Popen(
-            [temp / "player/bin/pinch64", "--profile", profile, rom],
+            [*command, "--profile", profile, rom],
             stdout=log, stderr=subprocess.STDOUT, env=env,
         )
         try:
