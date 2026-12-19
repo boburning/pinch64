@@ -1273,7 +1273,7 @@ performed), `written` and the file's `sha256`, or `null`; text prints
 `Movie written N requests SHA-256 …` or `Movie not written`. A halted run
 writes nothing and fails. Recording excludes
 `--poll-input`, `--pak-change`, `--roundtrip-after`, `--sd-card`,
-`--is-viewer` and the `--until-*` objectives.
+`--is-viewer`, `--verify-trace`, `--movie` and the `--until-*` objectives.
 
 ```sh
 pinch64 cartridge run --fields 600 --input play.script --save start.sav \
@@ -1296,7 +1296,7 @@ with the same `result`, `requests`, `matched` and
 `movie.core` gives the `recorded` and `running` core identities and whether
 they are the `same`. The identity covers only the `pinch64-core` sources and
 features: the same core does not mean the same host, renderer or headless
-build, so compare `pinch64_version` and the build too. A movie from another
+build. Record the commit or binary that made each run. A movie from another
 core build is verified, not refused: its first divergence shows where that build first behaves
 differently. The state digest also changes when the core's canonical state
 encoding does, so treat a `state`-only divergence from another build with
