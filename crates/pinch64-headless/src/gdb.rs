@@ -318,7 +318,11 @@ impl Session {
                 event_at: None,
             });
             self.forward_output();
-            if report.exit != ExecutionExit::BudgetExhausted {
+            // The guest handles its own interrupts, as below.
+            if !matches!(
+                report.exit,
+                ExecutionExit::BudgetExhausted | ExecutionExit::InterruptDelivered
+            ) {
                 return Ok(stop_for(report.exit, false));
             }
             // The next instruction may be another breakpoint.
@@ -469,12 +473,19 @@ impl Session {
 fn stop_for(exit: ExecutionExit, breakpoint: bool) -> String {
     match exit {
         ExecutionExit::ReachedPc if breakpoint => format!("T{SIGTRAP:02x}swbreak:;"),
-        ExecutionExit::ReachedPc | ExecutionExit::BudgetExhausted => stop(SIGTRAP),
+        // A step that delivers an interrupt stops on the vector.
+        ExecutionExit::ReachedPc
+        | ExecutionExit::BudgetExhausted
+        | ExecutionExit::InterruptDelivered => stop(SIGTRAP),
         ExecutionExit::TlbFaultDelivered { .. }
         | ExecutionExit::AddressErrorDelivered { .. }
         | ExecutionExit::WatchpointDelivered { .. } => stop(SIGSEGV),
-        ExecutionExit::ReservedInstructionDelivered { .. } => stop(SIGILL),
-        ExecutionExit::ArithmeticOverflowDelivered => stop(SIGFPE),
+        ExecutionExit::ReservedInstructionDelivered { .. }
+        | ExecutionExit::Cop0UnusableDelivered
+        | ExecutionExit::Cop1UnusableDelivered
+        | ExecutionExit::Cop2UnusableDelivered => stop(SIGILL),
+        ExecutionExit::ArithmeticOverflowDelivered
+        | ExecutionExit::FloatingPointExceptionDelivered => stop(SIGFPE),
         ExecutionExit::SoftwareExceptionDelivered { .. } => stop(SIGTRAP),
         _ => stop(SIGABRT),
     }
@@ -538,4 +549,25 @@ fn unescape(body: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivered_exceptions_name_their_signal() {
+        assert_eq!(
+            stop_for(ExecutionExit::FloatingPointExceptionDelivered, true),
+            "S08"
+        );
+        assert_eq!(
+            stop_for(ExecutionExit::ArithmeticOverflowDelivered, true),
+            "S08"
+        );
+        assert_eq!(stop_for(ExecutionExit::Cop1UnusableDelivered, true), "S04");
+        assert_eq!(stop_for(ExecutionExit::InterruptDelivered, false), "S05");
+        assert_eq!(stop_for(ExecutionExit::ReachedPc, true), "T05swbreak:;");
+        assert_eq!(stop_for(ExecutionExit::TlbShutdown, true), "S06");
+    }
 }
