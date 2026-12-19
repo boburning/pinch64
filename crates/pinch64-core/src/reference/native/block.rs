@@ -1333,11 +1333,14 @@ fn rejoin_at(
 ) -> Option<Rejoin> {
     let route = exits.last()?;
     let main = exits.get(position(alternates, target))?;
-    // The target word, and any exit before it, see the planned producer.
-    // Another one may arrive only where the target word waits the same.
+    // The target word, and an exit before it, see the planned producer.
+    // Another one may arrive only where neither makes that word wait. An
+    // exit hands a store's wait to stepping, which drops it for an
+    // uncached or refused transfer, so equal nonzero waits are not enough.
     let word = *words.get(target)?;
     let wait = |p: Option<Producer>| p.map_or(0, |p| p.internal_wait(word));
-    (main.branch.is_none() && wait(main.producer) == wait(producer)).then(|| Rejoin {
+    let same = main.producer == producer || (wait(main.producer) == 0 && wait(producer) == 0);
+    (main.branch.is_none() && same).then(|| Rejoin {
         target,
         retired: i32::from(route.retired) - i32::from(main.retired),
         clocks: route.clocks as i32 - main.clocks as i32,

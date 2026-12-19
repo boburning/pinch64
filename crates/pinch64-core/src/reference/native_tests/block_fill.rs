@@ -294,7 +294,7 @@ fn a_block_runs_a_likely_loop_with_a_load_in_its_slot() {
         fills: false,
         native: 100_000,
     };
-    // Slot loads that miss still leave the block, before the slot.
+    // A slot load that the block cannot serve still leaves it there.
     let stats = compare(&function, false);
     assert!(
         stats.retired > 9 * (stats.entries - stats.side_exits),
