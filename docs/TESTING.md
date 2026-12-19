@@ -574,7 +574,10 @@ the stores after the loop.
 For a longer row, cut at a short beat interval and resume with the
 remaining countdown. Check DMEM ownership, hidden halfwords and audio
 frame observations through the cut. During a cached CPU wait compare
-a NOP slot with a live counter increment.
+a NOP slot with a live counter increment. A counting slot is applied
+once per completed slot: cut on both clock phases, at an event, at an
+interrupt and around SP DMA and local RSP prefixes, and check 32-bit
+and 64-bit wrap against stepped execution.
 
 For the same DMA service during cached CPU waits run
 `cargo test --locked -p pinch64-core --lib reference::active_idle_tests`.
@@ -2004,11 +2007,17 @@ mapped entry PCs, fails this test.
 `a_joined_mapped_tail_follows_a_remap_of_its_page` repeats the changes for a
 block whose taken path joins a tail at the start of the odd page, so that only
 the joined span moves. Skipping the live check of that span fails it.
+`a_kseg3_block_follows_a_tlb_remap_and_an_asid_change` repeats both tests with
+the pair mapped in KSEG3. Refusing kernel-mapped entry PCs fails it.
 `discovery_stops_at_the_top_of_the_user_segment` compiles the last line below
 `0x8000_0000` and compares one native entry with the reference. Computing the
 block offset before reading the word fails it with a debug overflow. Its
 successor PC pins the reference's choice; hardware behavior past the segment is
 unpredictable.
+`discovery_stops_below_the_last_page_of_kseg3` compiles the line below KSEG3's
+last page while that page's first line is resident too. The block must stop
+before the page. Reading words past the entry's segment, or admitting the last
+page, fails it.
 `a_mapped_block_reads_kseg0_data_through_the_cache_only_while_k0_is_cached`
 runs a mapped loop that loads a KSEG0 word. After RAM changes behind the
 resident D-cache line and Config K0 becomes uncached, every engine must read
@@ -2384,8 +2393,16 @@ no generated memory accesses, even on a miss later in the chain. If a
 previous row completed, count its reads and store once and compare the
 store wait and next load PC against ordinary execution.
 
-The reference and mixed engines share a skip for long cached polls.
+The reference and mixed engines share a skip for cached polls of any
+length. A lap starts at LW, at a call, or at a LUI that forms the base
+of the next LW, LHU or LD. A LUI-headed walk stops after a short lap.
 Compare them with integer IR and single-retirement reference requests.
+For short polls run the `short_cached_polls`, `short_uncached`,
+`only_a_lui` and `unstable_loop_under` core tests. Compare a flag
+reload, a likely branch, a call and an idle RSP's DMEM with stepping
+in runs. The masked Status lap in these tests is never hinted, so
+commit its proof directly. An uncached RAM poll must run every lap, and an unstable
+LUI-headed loop is walked only briefly.
 Check that a warm cached LW loop with a call and overlapping stack writes
 restores the complete register and D-cache state, including dirty bits.
 Compare its retirement count, load and store interlocks, guest time and state
@@ -3615,8 +3632,9 @@ For compiler and native experiments, measure three useful comparisons: controlle
 variants that account for common optimizations, the fastest qualified complete
 baseline, and the resulting player workload. In particular, account for the
 current [reference-only idle-loop shortcut](../crates/pinch64-core/src/reference.rs)
-when comparing reference and IR. It covers cached self-branches, a `J`
-to its own address with a NOP slot, and the
+when comparing reference and IR. It covers cached self-branches and a `J`
+to its own address, each with a NOP slot or with an ADDIU or DADDIU slot
+that adds to its own register, and the
 cached kernel Count wait `MFC0 Count; SUBU; SLTU; BNE; NOP` when whole
 taken iterations preserve the register state before the next deadline.
 Compare the cartridge wait against stepped IR at both ends of the

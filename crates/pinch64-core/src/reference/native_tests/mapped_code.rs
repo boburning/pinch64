@@ -11,8 +11,10 @@ use crate::tlb::{Tlb, TlbOperation};
 use crate::{ExecutionExit, VirtualAddress};
 
 // Each loop starts in the even page of a pair and continues in the odd
-// page, which can map to either of two frames.
+// page, which can map to either of two frames. The pair lies in the user
+// segment or, sign-extended, in KSEG3.
 const CODE_VA: u64 = 0x0040_0000;
+const KSEG3_VA: u64 = 0xffff_ffff_e040_0000;
 const EVEN_FRAME: u32 = 0x0010_0000;
 const ODD_ONE: u32 = 0x0010_5000;
 const ODD_TWO: u32 = 0x0010_7000;
@@ -134,11 +136,11 @@ fn entry_lo(frame: u32, cached: bool) -> u64 {
     u64::from((frame >> 12) << 6 | attribute << 3 | 1 << 2 | 1 << 1)
 }
 
-/// Map the pair, with `odd` behind the loop's second page.
-fn map(tlb: &mut Tlb, odd: u32, cached: bool) {
+/// Map the pair at `code`, with `odd` behind the loop's second page.
+fn map(tlb: &mut Tlb, code: u64, odd: u32, cached: bool) {
     assert!(
         tlb.write_word(0, 0)
-            && tlb.write_word(10, CODE_VA | ASID)
+            && tlb.write_word(10, code | ASID)
             && tlb.write_word(2, entry_lo(EVEN_FRAME, true))
             && tlb.write_word(3, entry_lo(odd, cached))
             && tlb.write_word(5, 0)
@@ -157,6 +159,10 @@ struct Engines {
 
 impl Engines {
     fn new(layout: &Layout) -> Self {
+        Self::at(layout, CODE_VA)
+    }
+
+    fn at(layout: &Layout, code: u64) -> Self {
         // A KSEG0 trampoline enters the mapped loop through k1.
         let mut native = boot_payload_at(&[0; 10], LOOP_PC);
         let at = (LOOP_PC.0 as u32 & 0x1fff_ffff) as usize;
@@ -187,11 +193,11 @@ impl Engines {
         }
         let cop0 = native.cop0.as_mut().unwrap();
         cop0.status = 0x3000_0000;
-        map(&mut cop0.tlb, ODD_ONE, true);
+        map(&mut cop0.tlb, code, ODD_ONE, true);
         native.cpu.gpr[8..17].fill(0);
-        native.cpu.gpr[27] = CODE_VA + u64::from(layout.entry);
+        native.cpu.gpr[27] = code + u64::from(layout.entry);
         Self {
-            head: VirtualAddress(CODE_VA + u64::from(layout.head)),
+            head: VirtualAddress(code + u64::from(layout.head)),
             reference: copy(&native),
             stepped: copy(&native),
             native,
@@ -277,12 +283,20 @@ fn set_asid(engines: &mut Engines, asid: u64) {
 
 #[test]
 fn a_mapped_block_follows_a_tlb_remap_and_an_asid_change() {
-    follow_remaps(&STRADDLE);
+    follow_remaps(&STRADDLE, CODE_VA);
 }
 
 #[test]
 fn a_joined_mapped_tail_follows_a_remap_of_its_page() {
-    follow_remaps(&JOINED);
+    follow_remaps(&JOINED, CODE_VA);
+}
+
+/// Kernel code mapped through KSEG3 runs in blocks under the same live
+/// checks as user-segment code.
+#[test]
+fn a_kseg3_block_follows_a_tlb_remap_and_an_asid_change() {
+    follow_remaps(&STRADDLE, KSEG3_VA);
+    follow_remaps(&JOINED, KSEG3_VA);
 }
 
 /// The guest can install a mapping that ends at the top of the user
@@ -290,22 +304,44 @@ fn a_joined_mapped_tail_follows_a_remap_of_its_page() {
 /// the word after it, which would overflow.
 #[test]
 fn discovery_stops_at_the_top_of_the_user_segment() {
-    const TOP: u64 = 0x7fff_e000;
+    // The pair's odd page is the segment's last. The address after it is
+    // not a 32-bit address, so no line can be resident there.
+    stops_at_segment_end(0x7fff_e000, ODD_ONE + 0xfe0, (0x8000_0000, None));
+}
+
+/// Blocks leave out the last page of KSEG3, so no PC after a block's
+/// words, or after a delay slot, passes the top of the address space.
+/// Discovery from the page below stops before it.
+#[test]
+fn discovery_stops_below_the_last_page_of_kseg3() {
+    const LAST: u64 = 0xffff_ffff_ffff_f000;
+    stops_at_segment_end(LAST - 0x1000, EVEN_FRAME + 0xfe0, (LAST, Some(ODD_ONE)));
+}
+
+/// Map a pair at `pair` and make a line of `addiu t1, t1, 1` resident in
+/// `frame`, with a virtual address that ends a segment. Fill the line at
+/// virtual `next` from the physical address beside it, if any. Compile the block at the first line.
+/// One native entry must retire only that line, stop at `next` and match
+/// the reference.
+fn stops_at_segment_end(pair: u64, frame: u32, next: (u64, Option<u32>)) {
     let mut machine = boot_payload_at(&[0; 10], LOOP_PC);
     let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
     assert!(
         tlb.write_word(0, 0)
-            && tlb.write_word(10, TOP | ASID)
+            && tlb.write_word(10, pair | ASID)
             && tlb.write_word(2, entry_lo(EVEN_FRAME, true))
             && tlb.write_word(3, entry_lo(ODD_ONE, true))
             && tlb.write_word(5, 0)
             && tlb.execute(TlbOperation::WriteIndexed)
     );
-    // The last line of the segment: addiu t1, t1, 1 eight times.
-    let start = VirtualAddress(TOP + 0x1fe0);
     let line: [u8; 32] = std::array::from_fn(|i| 0x2529_0001u32.to_be_bytes()[i % 4]);
+    let next_pc = VirtualAddress(next.0);
+    let start = VirtualAddress(next.0 - 0x20);
     let cache = machine.icache.as_mut().unwrap();
-    cache.fill(start, crate::PhysicalAddress(ODD_ONE + 0xfe0), line);
+    cache.fill(start, crate::PhysicalAddress(frame), line);
+    if let Some(physical) = next.1 {
+        cache.fill(next_pc, crate::PhysicalAddress(physical), line);
+    }
     let mut engine = NativeCpu::default();
     // Warm the head until it compiles, then compare one native entry with
     // the reference. Both stop at the first PC past the segment.
@@ -318,10 +354,10 @@ fn discovery_stops_at_the_top_of_the_user_segment() {
             assert_eq!(entered, (8, None));
             assert_eq!(reference.run(budget(8)).retired, 8);
             assert_eq!(machine.cpu.gpr[9], 8);
-            // Sequential execution past the segment is unpredictable on
+            // Sequential execution past a segment is unpredictable on
             // hardware. This pins the reference's choice, not a hardware
             // expectation.
-            assert_eq!(machine.cpu.pc, VirtualAddress(0x8000_0000));
+            assert_eq!(machine.cpu.pc, next_pc);
             assert_eq!(machine.observe_cpu(), reference.observe_cpu());
             return;
         }
@@ -458,8 +494,8 @@ fn a_mapped_block_loads_through_a_remapped_data_page() {
     assert_eq!(reads(&engines), before);
 }
 
-fn follow_remaps(layout: &Layout) {
-    let mut engines = Engines::new(layout);
+fn follow_remaps(layout: &Layout, code: u64) {
+    let mut engines = Engines::at(layout, code);
     // Blocks compile after 4,096 visits to their head.
     let (passes, added, native) = engines.run(200_000);
     assert_eq!(added, passes);
@@ -479,13 +515,18 @@ fn follow_remaps(layout: &Layout) {
     // The same frame, uncached. The resident line's tag still matches,
     // but the fetch must bypass it.
     for machine in engines.machines() {
-        map(&mut machine.cop0.as_mut().unwrap().tlb, ODD_ONE, false);
+        map(
+            &mut machine.cop0.as_mut().unwrap().tlb,
+            code,
+            ODD_ONE,
+            false,
+        );
     }
     refused(&mut engines);
     // The second page alone moves to another frame. The entry page and
     // the resident lines are unchanged.
     for machine in engines.machines() {
-        map(&mut machine.cop0.as_mut().unwrap().tlb, ODD_TWO, true);
+        map(&mut machine.cop0.as_mut().unwrap().tlb, code, ODD_TWO, true);
     }
     refused(&mut engines);
     let changed = engines.engine.stats().changed_code;
