@@ -17,6 +17,13 @@ export { CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, Sc
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
+    out property <string> open-title: @tr("Open game");
+    out property <string> paused-title: @tr("Open a game paused");
+    out property <string> buffered-title: @tr("Open homebrew with buffered EEPROM");
+    out property <string> game-filter: @tr("Cartridge images and ZIP files");
+    out property <string> all-files: @tr("All files");
+    out property <string> open-failed: @tr("Couldn’t start opening this game.");
+    out property <string> picker-failed: @tr("Couldn’t open the file chooser. You can open a game from the command line.");
     out property <string> read-game: @tr("Couldn’t read this game. Check the file and try again.");
     out property <string> boot: @tr("Couldn’t start this cartridge. Try a supported N64 cartridge image or ZIP.");
     out property <string> renderer: @tr("The game renderer could not start. Check Vulkan support and your graphics driver.");
