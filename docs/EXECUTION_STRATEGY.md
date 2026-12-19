@@ -348,6 +348,13 @@ completed branch slots and longer stalls, behind the existing accelerators.
 The stall check can identify an entry even when a request or a restore
 resumes partway through the wait. All outstanding clocks are still due.
 
+Blocks start in cached KSEG0 or, in kernel mode, in the mapped 32-bit user
+segment. Their loads and stores still serve only KSEG0. A TLB write or an ASID
+change can give a mapped PC other words, or none, without changing the
+I-cache. So only a complete KSEG0 block may skip its word checks while the
+I-cache view is unchanged. A mapped block reads every word again through the
+live translation and the resident I-cache line at each entry.
+
 Within the [resident interpreter](../crates/pinch64-core/src/reference/resident.rs),
 a block miss can use the same entry history without returning to dispatch.
 Record the miss here only if the whole wait and another resident entry
@@ -558,8 +565,8 @@ that starts with an ordinary non-link integer branch back to the block
 entry. An unavailable or unsupported first successor word leaves the
 branch terminal.
 
-A block can follow one nonsequential edge in cached KSEG0. Check the two resident
-spans separately up to the selected prefix. Skipped words neither retire
+A block can follow one nonsequential edge within cached KSEG0 or within the
+mapped 32-bit user segment. Check the two resident spans separately up to the selected prefix. Skipped words neither retire
 nor limit a pass. A stop among those words still applies on an exit to
 the skipped path. Price a slot interlock against its actual successor.
 

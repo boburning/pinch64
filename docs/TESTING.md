@@ -1912,8 +1912,10 @@ and continue in an odd page at an unrelated frame. s0 and s1 reach the window
 through two more pairs. Each pair is global, matches the current ASID or misses.
 It can be invalid, clean or uncached, and its window page can be even or odd.
 s1 starts at the same byte as s0 or 0x40 after it. The handler also serves the
-refill vector. Native blocks refuse mapped code, so this family compares the
-resident path's translation, permission and cache choices with stepping.
+refill vector. This family compares the resident path's translation,
+permission and cache choices with stepping. Native blocks also compile mapped
+code, so at least half of the cases must compile a block and run generated code
+after warmup.
 Test-only counters see resident runs that start at a mapped PC and loads and
 stores that the resident path serves at mapped addresses. After warmup, at least
 three quarters of the cases must retire mapped code there and half must serve
@@ -1932,11 +1934,21 @@ compile a block and run generated code after warmup, because frequent
 interrupts keep some heads below the threshold. Deliberate defects in the block,
 region and resident deadlines fail this test.
 
-Out of scope: ASID or mapping changes during a run, mapped accesses at EXL or
-ERL, user, supervisor and 64-bit addressing, page sizes other than 4 KiB,
-multiple matches and TLB shutdown, RCP and software interrupts, interrupt-enable
-changes inside a loop, and self-modifying code. For a longer replay of every
-family, run the ignored
+`a_mapped_block_follows_a_tlb_remap_and_an_asid_change` runs one mapped loop
+under native, reference and stepped execution and compares every request. After
+the loop's block runs, a different ASID and then a remap of the same page to
+another frame are installed without touching the I-cache. A direct entry
+attempt must refuse the block both times and leave the machine unchanged. The
+remapped loop then runs natively again with the other frame's words. A later
+guest fetch under the wrong ASID takes one refill exception, whose handler
+restores the ASID. Recording an I-cache view for mapped blocks, or refusing
+mapped entry PCs, fails this test.
+
+Out of scope in the generated families: ASID or mapping changes during a run,
+mapped accesses at EXL or ERL, user, supervisor and 64-bit addressing, page
+sizes other than 4 KiB, multiple matches and TLB shutdown, RCP and software
+interrupts, interrupt-enable changes inside a loop, and self-modifying code. For
+a longer replay of every family, run the ignored
 `generated_hot_blocks_match_stepped_execution_on_many_cases` with
 `PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.
 

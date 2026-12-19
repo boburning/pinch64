@@ -120,6 +120,8 @@ struct Block {
     cop1: floating::Operations,
     writes_status: bool,
     words: Box<[u32]>,
+    // KSEG0 words, whose translation no TLB write can change.
+    direct: bool,
     checked: Option<crate::icache::InstructionView>,
     exits: Box<[Exit]>,
     // Charged only when another pass actually retires its first word.
@@ -463,6 +465,22 @@ fn decode(
     })
 }
 
+/// Whether `pc` is in the 32-bit user segment, which kernel code reaches
+/// through the TLB. The live translation is checked at every entry.
+fn is_mapped_code(pc: VirtualAddress) -> bool {
+    pc.0 < 0x8000_0000
+}
+
+/// Whether a taken path from `pc` to `dest` stays in one segment, so that
+/// its words use the same kind of instruction check.
+fn same_segment(pc: VirtualAddress, dest: VirtualAddress) -> bool {
+    if pc.is_kseg0() {
+        dest.is_kseg0()
+    } else {
+        is_mapped_code(pc) && is_mapped_code(dest)
+    }
+}
+
 // An independently useful prefix needs an immediate backedge. Two
 // shorter pieces can earn a block together if the tail contains only
 // register writes around the backedge. The normal decoder still checks
@@ -522,8 +540,9 @@ fn discover(
             Some(path) => VirtualAddress(path.target.0 + (i - path.prefix) as u64 * 4),
             None => VirtualAddress(pc.0 + i as u64 * 4),
         };
-        // Both spans start in KSEG0, so even a backward call and the
-        // sequential PC after its last word fit a signed byte offset.
+        // Both spans start in KSEG0, or both in mapped 32-bit user space,
+        // so even a backward call and the sequential PC after its last
+        // word fit a signed byte offset.
         let offset = at.0 as i32 - pc.0 as i32;
         let Some(word) = machine.cached_kernel_instruction(at) else {
             break;
@@ -633,7 +652,7 @@ fn discover(
                     if words.len() < MIN_WORDS
                         && taken.is_none()
                         && let Target::Direct(dest) = target
-                        && dest.is_kseg0()
+                        && same_segment(pc, dest)
                     {
                         taken = Some(TakenPath {
                             prefix: words.len(),
@@ -676,7 +695,7 @@ fn discover(
                     // awaiting retry. Only reconsider it opposite a cold
                     // fallthrough. Keep the live predicate in every case.
                     let follow = taken.is_none()
-                        && dest.is_kseg0()
+                        && same_segment(pc, dest)
                         && match (known_taken, fallthrough, cache.history(dest)) {
                             (Some(false), ..) | (None, Warm, _) => false,
                             (Some(true), ..) | (None, _, Warm) => {
@@ -804,6 +823,7 @@ fn discover(
             .iter()
             .any(|exit| matches!(exit.producer, Some(Producer::Cop0Write))),
         words: words.into(),
+        direct: pc.is_kseg0(),
         checked: None,
         exits: exits.into(),
         code,
@@ -993,11 +1013,13 @@ impl Machine {
             return None;
         }
         let cop0 = self.cop0.as_ref()?;
-        if !pc.is_kseg0()
+        // Mapped code needs no extra entry check here: every entry below
+        // reads its words again through the live TLB translation.
+        if !(pc.is_kseg0() || is_mapped_code(pc))
             || !pc.0.is_multiple_of(4)
             || self.cpu_stall.is_some_and(|s| s.invalidated_fetch)
             || cop0.address_mode().0 != OperatingMode::Kernel
-            || !cop0.cached_kseg0()
+            || (pc.is_kseg0() && !cop0.cached_kseg0())
         {
             stats.instruction_view += 1;
             return None;
@@ -1050,7 +1072,9 @@ impl Machine {
             };
         // The PC, kernel mode and cached KSEG0 mapping have been
         // checked above. Only an unchanged, fully checked instruction
-        // view covers all prefixes of this block.
+        // view covers all prefixes of this block. A TLB write can remap
+        // mapped code without touching the I-cache, so a block with
+        // mapped words never records a view and always reads them again.
         if !self
             .icache
             .as_ref()
@@ -1067,7 +1091,7 @@ impl Machine {
                 cache.invalidated += 1;
                 return None;
             }
-            if count == full {
+            if count == full && block.direct {
                 block.checked = self.icache.as_mut()?.view();
             }
         }

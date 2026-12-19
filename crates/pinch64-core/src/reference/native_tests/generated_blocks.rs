@@ -848,6 +848,14 @@ fn generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cu
         reach.resident_code
     );
     assert!(reach.resident_data >= CASES / 2, "{}", reach.resident_data);
+    // Blocks compile mapped code too, and their words are checked
+    // through the live translation at every entry.
+    assert!(reach.compiled >= CASES / 2, "{}", reach.compiled);
+    assert!(
+        reach.native_after_warmup >= CASES / 2,
+        "{}",
+        reach.native_after_warmup
+    );
 }
 
 #[test]
