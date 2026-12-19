@@ -1012,10 +1012,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         let complete = verifier
             .as_ref()
             .is_some_and(|verifier| verifier.result() == "complete");
-        match halt.as_ref().map(|halt| describe_halt(halt).0) {
-            Some(running) if complete && running == *recorded => halt_reproduced = true,
-            Some(running) if complete => problems.push(format!(
-                "--movie: request {last} halted as {running}, but the recording halted as {recorded}"
+        // A renderer halt depends on the host, so it never reproduces one.
+        let running = halt
+            .as_ref()
+            .map(|halt| (describe_halt(halt).0, movie_halt_kind(halt).is_some()));
+        match running {
+            Some((running, true)) if complete && running == *recorded => halt_reproduced = true,
+            Some((running, guest)) if complete => problems.push(format!(
+                "--movie: request {last} halted as {running}{}, but the recording halted as {recorded}",
+                if guest { "" } else { ", which depends on the host" }
             )),
             None if complete => problems.push(format!(
                 "--movie: the recording halted during request {last} as {recorded}, but this run did not halt"

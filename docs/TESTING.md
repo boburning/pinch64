@@ -1320,9 +1320,11 @@ with the same `result`, `requests`, `matched` and
 JSON `movie.halt` is the recorded halt kind or `null` (text line `Movie halt
 KIND during request K`). A movie with a `halt` line succeeds only when the
 replay matches every row and halts during the same last request with the
-same kind; another kind, or no halt, fails with a `--movie:` problem. A
-replay that halts where the movie has no `halt` line fails as any halted
-run does.
+same kind; another kind, a renderer halt or no halt fails with a
+`--movie:` problem, and a halt at an earlier request fails as a run that
+stopped early. A replay that halts where the movie has no `halt` line
+fails as any halted run does. Halt kinds are part of the movie format:
+renaming one makes movies that name it fail.
 `movie.core` gives the `recorded` and `running` core identities and whether
 they are the `same`. The identity covers only the `pinch64-core` sources and
 features: the same core does not mean the same host, renderer or headless

@@ -906,6 +906,26 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
             "--movie: the recording halted during request 0 as unsupported_address, but this run did not halt"
         )
     );
+    // A Pak change planned after the halt was never made: no movie.
+    let unmade = scratch.0.join("unmade.movie");
+    let (output, refused) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--pak-change",
+            "1:1=rumble",
+            "--movie-out",
+            unmade.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(refused["movie_out"]["written"], false);
+    assert!(!unmade.exists());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("--pak-change 1:1=rumble was not made by the end")
+    );
 
     let (output, mut observed) = run_json(
         &rom,
