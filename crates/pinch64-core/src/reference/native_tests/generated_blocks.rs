@@ -602,6 +602,21 @@ fn function() -> impl Strategy<Value = Vec<Piece>> {
 /// innermost loop counter, or s2, which counts calls. Loops nest at most
 /// two deep and count in s5 and s6. Faults come only from straight
 /// words, so the handler resumes inside the same piece.
+/// Instructions in the longest path through `pieces`, every loop pass
+/// included, so that a call loop warms its head as often as a flat loop.
+fn longest_pass(pieces: &[Piece]) -> u64 {
+    pieces
+        .iter()
+        .map(|piece| match piece {
+            Piece::Straight(body) => body.len() as u64,
+            Piece::Diamond { then, other, .. } => {
+                3 + (longest_pass(then) + 2).max(longest_pass(other))
+            }
+            Piece::Loop { count, body, .. } => 1 + u64::from(*count) * (longest_pass(body) + 3),
+        })
+        .sum()
+}
+
 fn encode_function(pieces: &[Piece]) -> Vec<u32> {
     fn lay(words: &mut Vec<u32>, pieces: &[Piece], counter: u32) {
         for piece in pieces {
@@ -626,6 +641,8 @@ fn encode_function(pieces: &[Piece]) -> Vec<u32> {
                     words.extend([op << 26 | 19 << 21, *slot]);
                     lay(words, then, counter);
                     let to_join = words.len();
+                    // With no `other` words this branches to its own slot,
+                    // which then runs a second time: still the join.
                     words.extend([0x1000_0000, 0]); // b join
                     words[branch] |= (words.len() - branch - 1) as u32;
                     lay(words, other, counter);
@@ -637,6 +654,8 @@ fn encode_function(pieces: &[Piece]) -> Vec<u32> {
                     slot,
                     body,
                 } => {
+                    // Strategy depth 2 allows one loop inside another.
+                    debug_assert_ne!(counter, 22, "loops nest at most two deep");
                     let inner = if counter == 21 { 22 } else { 21 };
                     words.push(immediate(0x09, 0, inner, *count)); // addiu counter, zero, count
                     let top = words.len();
@@ -760,7 +779,9 @@ struct Case {
     // Words that s0 starts past the window's first line.
     shift: u64,
     // The split and function families return to the head through s4.
-    split: bool,
+    returns: bool,
+    // Instructions in the longest pass from the head back to it.
+    pass: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -859,8 +880,10 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
         },
         if family == Family::Function {
             function()
-                .prop_map(|pieces| encode_function(&pieces))
-                .prop_filter("function too long", |words| words.len() <= FUNCTION_WORDS)
+                .prop_map(|pieces| (encode_function(&pieces), 7 + longest_pass(&pieces)))
+                .prop_filter("function too long", |(words, _)| {
+                    words.len() <= FUNCTION_WORDS
+                })
                 .prop_map(Some)
                 .boxed()
         } else {
@@ -883,10 +906,11 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                 function,
             )| {
                 let returns = split.is_some() || function.is_some();
+                let pass = function.as_ref().map_or(0, |&(_, pass)| pass);
                 let mut words = if let Some(split) = &split {
                     encode_split(split)
-                } else if let Some(words) = function {
-                    words
+                } else if let Some((words, _)) = &function {
+                    words.clone()
                 } else {
                     if let Some((at, word)) = stopper.filter(|_| family != Family::Region) {
                         ops.insert(at.min(ops.len()), Op::Word(word));
@@ -918,7 +942,8 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                     timer,
                     toggle: toggle.map(|(bits, _)| bits),
                     shift,
-                    split: returns,
+                    returns,
+                    pass,
                 }
             },
         )
@@ -975,7 +1000,7 @@ fn start(template: &Machine, case: &Case) -> Machine {
         write(&mut machine.ram[at..], &case.words);
         machine.cpu.gpr[16] = CACHED_BASE + 4 * case.shift;
         machine.cpu.gpr[17] = UNCACHED_BASE;
-        if case.split {
+        if case.returns {
             machine.cpu.gpr[20] = LOOP_PC.0;
         }
     }
@@ -1059,7 +1084,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     // reach the block threshold, even on the longest body. A delivered
     // exception ends a request without retiring the faulting word, so
     // continue until the budget is spent.
-    let mut remaining = case.words.len() as u64 * 6000;
+    let mut remaining = case.pass.max(case.words.len() as u64) * 6000;
     let mapped = || (MAPPED_RETIRED.with(Cell::get), MAPPED_DATA.with(Cell::get));
     let before = mapped();
     // A request that ends at delivery starts the next one in the handler,

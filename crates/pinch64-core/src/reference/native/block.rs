@@ -1932,7 +1932,8 @@ impl Machine {
             if block.rejoins {
                 super::REJOIN_ENTRIES.with(|n| n.set(n.get() + 1));
             }
-            if progress.retired_adjust != 0 {
+            // Annulled likely slots only subtract.
+            if block.rejoins && progress.retired_adjust > 0 {
                 super::COUNTED_REJOINS.with(|n| n.set(n.get() + 1));
             }
         }

@@ -2004,13 +2004,18 @@ through s4. The function is a tree of pieces nested at most two deep:
 
 A function ends with `jr ra`. Diamonds test s2, which counts calls, or the
 innermost loop counter. Bodies draw no COP1 words, because blocks that rejoin
-planned words hold none. Cuts are shorter than 240 instructions, as for split
-blocks. Three quarters of the cases must compile a block, run generated code
-after warmup and enter blocks with rejoining spans. Two thirds must have a run
-whose rejoin changed the block's static count, as a loop does. The test-only
-`REJOIN_ENTRIES` and `COUNTED_REJOINS` in `native.rs` count both. A guard
-boundary shifted past 64 bits, for a guard near the end of a 64-word main
-path, fails this test and one authored lockstep test.
+planned words hold none. Warmup scales with the longest pass through the
+function, loops included, so call heads also reach the block threshold. Cuts
+are shorter than 240 instructions, as for split blocks. Three quarters of the
+cases must compile a block, run generated code after warmup and enter blocks
+with rejoining spans. Two thirds must have a run that retired more than its
+static count, which only a rejoined loop pass can do. The test-only
+`REJOIN_ENTRIES` and `COUNTED_REJOINS` in `native.rs` count both. Rejoining a
+word whose interlock producer differs from the main route's, which drops the
+producer check in `rejoin_at`, fails this test and no other. A guard boundary
+shifted past 64 bits, for a guard near the end of a 64-word main path, fails
+it and other tests. Ignoring rejoined routes when a fill's clocks are owed is
+not caught by any test.
 
 `a_mapped_block_follows_a_tlb_remap_and_an_asid_change` runs one mapped loop
 that crosses from an even page into an odd page, under native, reference and

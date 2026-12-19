@@ -81,7 +81,8 @@ thread_local! {
     // Block entries that ended in an alternate span.
     pub(super) static ALTERNATE_EXITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // Entries of blocks with spans that rejoin planned words, and of
-    // those whose run changed its static count by rejoining.
+    // those whose run retired more than its static count, which only a
+    // rejoined loop pass can do.
     pub(super) static REJOIN_ENTRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(super) static COUNTED_REJOINS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
