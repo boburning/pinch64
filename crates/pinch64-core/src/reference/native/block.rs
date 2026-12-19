@@ -1032,7 +1032,7 @@ struct Fill<'a> {
 impl Fill<'_> {
     // The clocks a fill at `position` leaves owed after the run.
     fn owed(&self, progress: &BlockProgress) -> u32 {
-        let full = self.block.words.len() as u32;
+        let full = self.block.main as u32;
         let prior = u32::from(progress.prior_passes);
         let last = match progress.retired {
             0 if prior == 0 => return 0,

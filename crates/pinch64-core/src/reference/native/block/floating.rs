@@ -155,7 +155,7 @@ impl Block {
             }),
             entry: machine.cpu.time.ticks(),
             video_read: machine.device_deadlines.next,
-            stride: (self.words.len() + self.exits[self.words.len()].clocks as usize) as u64
+            stride: (self.main + self.exits[self.main].clocks as usize) as u64
                 + u64::from(self.backedge_wait),
             spare,
             used: 0,

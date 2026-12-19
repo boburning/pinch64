@@ -355,9 +355,10 @@ cached TLB mapping for the current ASID, with Dirty set for a store. A miss
 fills its line under the preconditions of a resident fill: no deferred RDP
 output, an identity RDRAM map and a dirty victim in RAM. It uses the
 stepping path's line service and timing (`LineTiming`) at the issue tick of
-its word. That tick follows from the block's schedule, the pass and the step,
-which generated code passes to each transfer, plus the fills and COP1 waits
-earlier in the run. A timed fill must issue before the next device service
+its word. That tick follows from the block's schedule, the pass and the
+step's exit position, which generated code passes to each transfer, plus the
+fills and COP1 waits earlier in the run. In an alternate span the position
+selects that path's own retired words and clocks. A timed fill must issue before the next device service
 (`device_deadlines.next`). Runs end before any service other than a VI scanout
 read, and apply those reads to the RDRAM row history only at their end, while
 stepping applies them when they fall due. A fill whose word retires last stays

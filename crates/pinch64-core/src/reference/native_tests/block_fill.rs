@@ -24,6 +24,8 @@ struct Layout {
     body: &'static [u32],
     // Whether blocks must serve some misses.
     fills: bool,
+    // The least native retirement over the whole comparison.
+    native: u64,
 }
 
 const LAYOUTS: [Layout; 3] = [
@@ -40,6 +42,7 @@ const LAYOUTS: [Layout; 3] = [
             0,
         ],
         fills: true,
+        native: 100_000,
     },
     // Accu64 IRB1: stepping charges a refill before an independent SW
     // to another resident line, which a block cannot see beyond the LW.
@@ -56,6 +59,7 @@ const LAYOUTS: [Layout; 3] = [
             0,
         ],
         fills: false,
+        native: 100_000,
     },
     // A fill in the final slot is still owed when a run ends after it,
     // and the next pass's first word consumes the loaded byte.
@@ -72,6 +76,7 @@ const LAYOUTS: [Layout; 3] = [
             0,
         ],
         fills: true,
+        native: 100_000,
     },
 ];
 
@@ -126,7 +131,7 @@ fn compare(layout: &Layout, scanout: bool) -> crate::NativeCpuStats {
         );
     }
     let stats = engine.stats();
-    assert!(stats.retired > 80_000, "{}: {stats:?}", layout.name);
+    assert!(stats.retired > layout.native, "{}: {stats:?}", layout.name);
     stats
 }
 
@@ -157,6 +162,7 @@ fn block_fills_stop_before_a_video_read() {
             0,
         ],
         fills: true,
+        native: 100_000,
     };
     let stats = compare(&walk, true);
     assert!(stats.data_fills > 1_000, "{stats:?}");
@@ -189,6 +195,8 @@ fn block_fills_inside_an_alternate_span() {
             0,
         ],
         fills: true,
+        // The dispatch pair is stepped on every iteration.
+        native: 80_000,
     };
     let before = ALTERNATE_EXITS.with(Cell::get);
     let stats = compare(&cold, false);
