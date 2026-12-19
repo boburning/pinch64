@@ -138,7 +138,7 @@ struct InputArgs {
     #[arg(long, value_name = "FILE", conflicts_with_all = ["poll_input", "movie", "verify_trace", "roundtrip_after", "until_memory", "until_output", "sd_card", "is_viewer"])]
     movie_out: Option<PathBuf>,
     /// Apply this GameShark cheat file before every field request while the
-    /// game displays video: one
+    /// game has the VI enabled: one
     /// `XXXXXXXX YYYY` code per line, `#` comments. Supported: 80/81 cached
     /// and A0/A1 uncached stores, D0-D3 conditionals and the 50 repeater.
     /// Any other code, or an address outside installed RDRAM, refuses the

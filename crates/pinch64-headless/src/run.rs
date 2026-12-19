@@ -831,7 +831,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             index,
             &mut initial_paks,
         ));
-        // The session applies codes only while the game displays video.
+        // The session applies codes only while the game has the VI enabled.
         if let Some((cheats, _)) = &cheats {
             let applied = session.apply_cheats(cheats);
             cheat_stores += applied.stores;

@@ -2092,12 +2092,13 @@ pub unsafe extern "C" fn retro_run() {
                     result
                 };
                 let started = matches!(outcome, CartridgeField::Field);
-                // Give halts, state refusals and Pak warnings priority.
+                // Give halts, state refusals, Pak and cheat warnings priority.
                 if started
                     && !state.reported_eeprom_busy
                     && outputs & VIDEO != 0
                     && state.state_notice.is_none()
                     && pak_notice.is_none()
+                    && cheat_refusals.is_empty()
                     && cartridge.busy_accesses() != cartridge.busy_at_restore
                 {
                     state.reported_eeprom_busy = true;
@@ -2996,9 +2997,17 @@ impl Frontend {
                 }
                 match host::cheats::Cheats::parse_entry(&entry.code, rdram_bytes) {
                     Ok(codes) => entry.checked = Some(codes),
-                    Err(reason) => refusals.push(format!(
-                        "Pinch64: cheat {index} was not applied: {reason}\n"
-                    )),
+                    Err(reason) => {
+                        // Frontends number only the cheats they send, so
+                        // name the code as well.
+                        let mut code: String = entry.code.chars().take(60).collect();
+                        if code.len() < entry.code.len() {
+                            code.push('…');
+                        }
+                        refusals.push(format!(
+                            "Pinch64: cheat {index} ({code:?}) was not applied: {reason}\n"
+                        ));
+                    }
                 }
             }
         }

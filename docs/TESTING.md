@@ -3762,7 +3762,11 @@ halfword address or repeat step, a conditional or repeater not followed by a
 store, or an address outside installed RDRAM (8 MiB with `--expansion-pak`).
 
 Codes apply in file order before every field request, but only while the
-game displays video (`VI_CTRL` selects a pixel type). This rule is a
+game has the VI enabled (`VI_CTRL` selects a pixel type), which can start
+while the screen is still black; a game that turns the VI off pauses them.
+`cheats_apply_only_while_the_game_has_the_vi_enabled` in the host's
+cartridge tests covers the start, the pause and a state restored from boot.
+This rule is a
 deterministic host choice that reads guest state alone, so a restored
 snapshot or a replay applies codes at the same requests; the device runs
 its list from the game's interrupt handling. Applying codes from boot let

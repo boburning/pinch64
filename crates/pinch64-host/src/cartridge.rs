@@ -1009,9 +1009,11 @@ impl CartridgeSession {
     }
 
     /// Apply player cheats at the boundary between requests. Call it before
-    /// every request. Codes apply only while the game displays video
-    /// (`VI_CTRL` selects a pixel type): boot code and early setup run with
-    /// the VI blank, and a write then can stop a game from starting. The
+    /// every request. Codes apply only while the game has the VI enabled
+    /// (`VI_CTRL` selects a pixel type), which can start while the screen
+    /// is still black: boot code runs with the VI off, and a write then can
+    /// stop a game from starting. A game that turns the VI off pauses them.
+    /// The
     /// rule reads guest state alone, so a restored snapshot or a replayed
     /// run applies codes at the same requests. A halted session, which may
     /// have stopped inside an unfinished tick, applies nothing.

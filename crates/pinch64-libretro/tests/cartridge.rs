@@ -5109,8 +5109,8 @@ fn frontend_cheats_reach_the_value_the_game_keeps_in_its_cache() {
         });
     })
     .unwrap();
-    // The first field starts with the VI blank while the boot code runs, so
-    // codes wait and the game copies its own 3.
+    // An entry set before the first field reaches the game once it runs.
+    // (The host's cartridge tests cover the wait while the VI is off.)
     set_cheat(0, true, c"80003003 0063");
     core.run(1);
     assert_eq!(core.first_word(), 3);
@@ -5127,6 +5127,7 @@ fn frontend_cheats_reach_the_value_the_game_keeps_in_its_cache() {
         let notices = &messages.as_ref().unwrap().notifications;
         assert_eq!(notices.len(), 1, "one refusal notice");
         assert!(notices[0].text.contains("unsupported code"));
+        assert!(!notices[0].text.contains('\n'));
     }
     // Removing the cheats does not undo the store: the game keeps it.
     // SAFETY: content is loaded.
@@ -5147,12 +5148,11 @@ fn frontend_cheats_reach_the_value_the_game_keeps_in_its_cache() {
     assert_eq!(core.first_word(), 0x44);
     // An earlier state, whose line still holds 3, loads with the entries
     // still set, and they apply to the restored game.
-    assert!(unserialize(&before));
     set_cheat(0, true, c"80003003 0055");
+    assert!(unserialize(&before));
     core.run(RUNS);
     assert_eq!(core.first_word(), 0x55);
-    // A console reset boots the game again; codes wait for its video, then
-    // apply.
+    // A console reset boots the game again, and the entries apply to it.
     core.reset();
     core.run(RUNS);
     assert_eq!(core.first_word(), 0x55);

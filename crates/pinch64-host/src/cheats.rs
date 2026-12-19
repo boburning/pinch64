@@ -7,7 +7,7 @@
 //! (either case), and `#` starts a comment. Codes apply in file order each
 //! time [`Cheats::apply`] runs. Players call it through
 //! `CartridgeSession::apply_cheats` before every request, which applies
-//! codes only while the game displays video. That rule is a deterministic
+//! codes only while the game has the VI enabled. That rule is a deterministic
 //! host choice that reads guest state alone; the device runs its list from
 //! the game's interrupt handling once the game is running. Supported types,
 //! with `AAAAAA` a physical RDRAM address:

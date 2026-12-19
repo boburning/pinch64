@@ -4269,3 +4269,50 @@ fn a_restored_state_continues_alike_without_the_compiled_code() {
     assert_eq!(run(&mut session, &mut warm, AFTER), expected);
     assert!(warm.stats().reused_blocks > 0, "{:?}", warm.stats());
 }
+
+#[test]
+fn cheats_apply_only_while_the_game_has_the_vi_enabled() {
+    // The guest enables the VI, spins for about four fields, turns the VI
+    // off again and idles.
+    let mut guest = Guest::default().video();
+    guest.code.extend([
+        0x3c0c_0030, // lui t4, 0x30: about 3.1 million iterations
+        0x258c_ffff, // addiu t4, t4, -1
+        0x1580_fffe, // bnez t4, back one
+        0,
+        0x3c08_a440, // lui t0, VI
+        0xad00_0000, // VI_CTRL = 0: blank
+    ]);
+    let mut session = guest.idle().boot();
+    let cheats = pinch64_host::cheats::Cheats::parse("80003000 0001", 4 << 20).unwrap();
+    let at_boot = session.snapshot().unwrap();
+    // The boot code runs with the VI blank, so codes wait: nothing is
+    // stored or even attempted (RDRAM is not mapped yet either).
+    let waiting = pinch64_host::cheats::Applied::default();
+    assert_eq!(session.apply_cheats(&cheats), waiting);
+    let mut applied = Vec::new();
+    let mut fields = Vec::new();
+    for _ in 0..8 {
+        fields.push(session.run_field(ControllerState::default()));
+        applied.push(session.apply_cheats(&cheats).stores);
+    }
+    // Codes apply after every request that leaves the VI enabled, and stop
+    // once the game blanks it, when fields stop too.
+    let enabled = applied.iter().take_while(|&&stores| stores == 1).count();
+    assert!(enabled >= 2, "{applied:?}");
+    assert!(
+        applied[enabled..].iter().all(|&stores| stores == 0),
+        "{applied:?}"
+    );
+    assert!(enabled < applied.len(), "{applied:?}");
+    assert!(
+        fields[..enabled]
+            .iter()
+            .all(|field| *field == CartridgeField::Field),
+        "{fields:?}"
+    );
+    assert_eq!(fields.last(), Some(&CartridgeField::NoField));
+    // A state saved at boot restores a blank VI: codes wait again.
+    session.restore(&at_boot).unwrap();
+    assert_eq!(session.apply_cheats(&cheats), waiting);
+}
