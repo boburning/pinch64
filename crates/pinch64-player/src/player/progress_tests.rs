@@ -421,3 +421,89 @@ fn keyboard_changes_belong_to_an_idle_paused_session() {
         }
     }
 }
+
+#[test]
+fn one_handed_layouts_and_toggles_save_only_while_paused() {
+    use crate::EditResult;
+    use pinch64_sdl::keyboard::Layout;
+
+    let scratch = Scratch::new("toggles");
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let timeout = Duration::from_secs(10);
+    let toggles = scratch.0.join("toggles.bin");
+    let original = *player.keys();
+    assert_eq!(player.toggle_mask(0), Some(0));
+    assert_eq!(player.toggle_mask(4), None);
+    assert!(!player.change_toggles(&scratch.0, 1, 0x8000));
+    assert!(!player.choose_key_layout(&scratch.0, Layout::LeftHand));
+    assert!(!toggles.exists());
+
+    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    assert!(player.choose_key_layout(&scratch.0, Layout::LeftHand));
+    wake.recv_timeout(timeout).unwrap();
+    // The write is reserved until the event thread takes its result.
+    assert!(!player.change_toggles(&scratch.0, 1, 0x8020));
+    assert_eq!(*player.keys(), original);
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
+    assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHR");
+
+    // Reserved bits and ports past 4 are refused without a write.
+    assert!(!player.change_toggles(&scratch.0, 1, 0x0040));
+    assert!(!player.change_toggles(&scratch.0, 4, 0x8000));
+    assert!(!toggles.exists());
+    assert!(player.change_toggles(&scratch.0, 1, 0x8020));
+    wake.recv_timeout(timeout).unwrap();
+    assert_eq!(player.toggle_mask(1), Some(0));
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
+    assert_eq!(
+        fs::read(&toggles).unwrap(),
+        b"P64TGL\x01\0\0\x20\x80\0\0\0\0".to_vec()
+    );
+    assert_eq!(player.toggle_mask(1), Some(0x8020));
+    assert_eq!(player.observe(false).edit_result, None);
+    let saved = fs::read(&toggles).unwrap();
+
+    // Another writer replaced the file: the stale write fails and the
+    // session keeps its toggles.
+    let external = b"P64TGL\x01\0\0\0\x80\0\0\0\0";
+    fs::write(&toggles, external).unwrap();
+    assert!(player.change_toggles(&scratch.0, 1, 0));
+    wake.recv_timeout(timeout).unwrap();
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Failed));
+    assert_eq!(player.toggle_mask(1), Some(0x8020));
+    assert_eq!(fs::read(&toggles).unwrap(), external);
+    fs::write(&toggles, &saved).unwrap();
+
+    for (phase, pending) in [
+        (Phase::Paused, Pending::Resuming),
+        (Phase::Playing, Pending::None),
+    ] {
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = phase;
+            output.pending = pending;
+        }
+        assert!(!player.change_toggles(&scratch.0, 1, 0));
+        assert!(!player.choose_key_layout(&scratch.0, Layout::RightHand));
+        assert_eq!(fs::read(&toggles).unwrap(), saved);
+        assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHR");
+    }
+
+    // A fresh process reads both back.
+    let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(status.keyboard && status.toggles);
+    assert_eq!(reopened.keys(), b"ADSW1234 EZXQTGFHR");
+    assert_eq!(reopened.toggle_mask(1), Some(0x8020));
+    drop(reopened);
+
+    // An unreadable file warns, holds every button and is left in place.
+    fs::write(&toggles, b"P64TGL\x02\0\0\0\0\0\0\0\0").unwrap();
+    let (fallback, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(!status.toggles);
+    assert_eq!(fallback.toggle_mask(1), Some(0));
+    assert_eq!(fs::read(&toggles).unwrap(), b"P64TGL\x02\0\0\0\0\0\0\0\0");
+}

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use pinch64_host::WriteStateError;
-use pinch64_sdl::{keyboard, pad_bindings, stick_settings};
+use pinch64_sdl::{keyboard, pad_bindings, stick_settings, toggles};
 
 use crate::{Action, Player};
 
@@ -58,6 +58,10 @@ pub(crate) enum Change {
         old: stick_settings::Settings,
         next: stick_settings::Settings,
     },
+    Toggles {
+        old: toggles::Settings,
+        next: toggles::Settings,
+    },
 }
 
 impl SettingsWrite {
@@ -66,6 +70,7 @@ impl SettingsWrite {
             Change::Keys { old, next } => next.save(&self.profile, *old),
             Change::Buttons { old, next } => next.save(&self.profile, *old),
             Change::Range { old, next } => next.save(&self.profile, *old),
+            Change::Toggles { old, next } => next.save(&self.profile, *old),
         };
         (EditResult::from_write(result), self.change)
     }
@@ -77,6 +82,7 @@ pub struct SettingsStatus {
     pub keyboard: bool,
     pub pads: bool,
     pub sticks: bool,
+    pub toggles: bool,
     pub hardware: bool,
 }
 
@@ -85,15 +91,18 @@ impl Player {
         let keys = keyboard::Bindings::load(profile);
         let pads = pad_bindings::Bindings::load(profile);
         let sticks = stick_settings::Settings::load(profile);
+        let toggles = toggles::Settings::load(profile);
         let status = SettingsStatus {
             keyboard: keys.is_ok(),
             pads: pads.is_ok(),
             sticks: sticks.is_ok(),
+            toggles: toggles.is_ok(),
             hardware: self.load_setup(profile),
         };
         self.key_bindings = keys.unwrap_or_default();
         self.pad_bindings = pads.unwrap_or_default();
         self.set_sticks(sticks.unwrap_or_default());
+        self.set_toggles(toggles.unwrap_or_default());
         status
     }
 
@@ -117,6 +126,17 @@ impl Player {
                 next
             }
         };
+        self.queue_settings(profile, Change::Keys { old, next })
+    }
+
+    /// Replace every key with a complete layout, such as a one-handed one.
+    /// On acceptance, wait for Observation::edit_result before another edit.
+    pub fn choose_key_layout(&mut self, profile: &Path, layout: keyboard::Layout) -> bool {
+        if !self.can_edit_bindings() {
+            return false;
+        }
+        let old = self.key_bindings;
+        let next = keyboard::Bindings::layout(layout);
         self.queue_settings(profile, Change::Keys { old, next })
     }
 
@@ -165,5 +185,24 @@ impl Player {
             return false;
         };
         self.queue_settings(profile, Change::Range { old, next })
+    }
+
+    /// The controller buttons that toggle on `port`, as a button mask.
+    pub fn toggle_mask(&self, port: usize) -> Option<u16> {
+        self.toggles().0.get(port).copied()
+    }
+
+    /// Save which buttons toggle on one port. When the file is replaced,
+    /// every latched button is released, on every port. On acceptance, wait
+    /// for Observation::edit_result before another edit.
+    pub fn change_toggles(&mut self, profile: &Path, port: usize, mask: u16) -> bool {
+        if !self.can_edit_bindings() {
+            return false;
+        }
+        let old = self.toggles();
+        let Some(next) = old.with(port, mask) else {
+            return false;
+        };
+        self.queue_settings(profile, Change::Toggles { old, next })
     }
 }

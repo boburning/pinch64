@@ -432,6 +432,7 @@ fn desktop_controls_on_the_semantic_backend() {
     ui.window().set_size(LogicalSize::new(420., 400.));
     ui.show().unwrap();
     assert!(ui.get_screen().home);
+    assert_eq!(ui.get_settings_warning(), "");
     inside(&ui, "Open game");
 
     // The real callback must fail visibly when the backend has no parent
@@ -446,6 +447,26 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(!profile.exists());
     app::Desktop::finish(app).unwrap();
     ui.hide().unwrap();
+
+    // An unreadable toggle file warns at startup like the other settings,
+    // and the file stays as it was.
+    let toggles = profile.join("toggles.bin");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::write(&toggles, b"P64TGL\x02").unwrap();
+    let ui = AppWindow::new().unwrap();
+    let app = app::Desktop::connect(
+        &ui,
+        Startup {
+            profile: profile.clone(),
+            brand: None,
+            game: None,
+        },
+    )
+    .unwrap();
+    assert!(ui.get_settings_warning().contains("could not be read"));
+    app::Desktop::finish(app).unwrap();
+    assert_eq!(std::fs::read(&toggles).unwrap(), b"P64TGL\x02");
+    std::fs::remove_dir_all(&profile).unwrap();
 
     // Layout-only states. The native workflow checks their effects.
     let ui = AppWindow::new().unwrap();
