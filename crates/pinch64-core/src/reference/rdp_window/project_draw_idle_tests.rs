@@ -267,11 +267,16 @@ fn vi_deadline_excludes_the_first_observing_tick() {
 fn other_delay_slots_preserve_ordinary_retirements() {
     // A slot that counts in its own register is projected as an idle
     // loop. One that writes from another register is stepped.
-    for (slot, value, projected) in [
-        (0x2442_0001, 4, true),                      // addiu $2, $2, 1
-        (0x2462_0001, 0xffff_ffff_8000_3001, false), // addiu $2, $3, 1
+    for (slot, start, value, projected) in [
+        (0x2442_0001, None, 4, true), // addiu $2, $2, 1
+        // A projection can start before any slot sign-extends the word.
+        (0x2442_0001, Some(0x0000_0001_0000_0005), 8, true),
+        (0x2462_0001, None, 0xffff_ffff_8000_3001, false), // addiu $2, $3, 1
     ] {
-        let machine = setup(36, slot, &[0; 8]);
+        let mut machine = setup(36, slot, &[0; 8]);
+        if let Some(start) = start {
+            machine.cpu.gpr[2] = start;
+        }
         for end in advance(machine, 8, 7) {
             assert_eq!(end.cpu.time.ticks(), 43);
             expect_slot(&end);

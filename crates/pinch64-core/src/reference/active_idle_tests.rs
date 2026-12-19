@@ -1168,3 +1168,23 @@ fn only_unconditional_self_loops_with_a_nop_or_counting_slot_are_idle() {
     ));
     assert!(super::idle::is_self_jump(SELF_JUMP, BRANCH));
 }
+
+#[test]
+fn only_an_unconditional_self_loop_hints_a_counting_slot() {
+    // A countdown loop stays in resident runs instead of probing per slot.
+    for (branch, slot, hint) in [
+        (IDLE_BRANCH, 0x2442_ffff, true),
+        (SELF_JUMP, 0x6442_ffff, true),
+        (0x0401_ffff, 0x2442_ffff, false), // bgez zero, . tests a register
+        (IDLE_BRANCH, 0x2400_0001, false), // addiu zero, zero, 1
+    ] {
+        let mut machine = setup_loop(branch, slot, &[]);
+        machine.idle_hint = false;
+        let delay = DelaySlot {
+            branch_pc: BRANCH,
+            resume_pc: BRANCH,
+        };
+        machine.completed_slot_hint(delay, slot);
+        assert_eq!(machine.idle_hint, hint, "{branch:08x} {slot:08x}");
+    }
+}

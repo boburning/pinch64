@@ -26,13 +26,10 @@ struct Counter {
 
 impl Counter {
     fn decode(slot: u32) -> Option<Self> {
-        let op = slot >> 26;
-        let rs = (slot >> 21) & 31;
-        let register = (slot >> 16) & 31;
-        (matches!(op, 0x09 | 0x19) && rs == register && register != 0).then(|| Self {
-            register: register as usize,
+        counts_itself(slot).then(|| Self {
+            register: ((slot >> 16) & 31) as usize,
             step: i64::from(slot as i16) as u64,
-            doubleword: op == 0x19,
+            doubleword: slot >> 26 == 0x19,
         })
     }
 
@@ -128,6 +125,12 @@ impl IdleLoop {
         self.set_phase(machine, elapsed + ticks);
         retired
     }
+}
+
+/// ADDIU or DADDIU that adds to its own nonzero register.
+pub(super) fn counts_itself(word: u32) -> bool {
+    let register = (word >> 16) & 31;
+    matches!(word >> 26, 0x09 | 0x19) && (word >> 21) & 31 == register && register != 0
 }
 
 /// A `J` whose target is its own address. The target keeps the upper

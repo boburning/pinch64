@@ -1062,7 +1062,8 @@ impl Machine {
 
     /// Whole idle iterations change time and Random. A timed poll can
     /// also replace one unobserved Count sample in a dirty cache line.
-    /// A cached NOP prefix also advances PC. Leave the first possible
+    /// A cached NOP prefix also advances PC, and a counting slot its
+    /// register. Leave the first possible
     /// event to ordinary stepping. Polling stalls advance guest time
     /// without changing Random or consuming the retirement budget.
     #[cold]
@@ -2654,8 +2655,7 @@ impl Machine {
             0 => {
                 instruction == 0
                     || instruction >> 26 == 0x23
-                    || matches!(instruction >> 26, 0x09 | 0x19)
-                        && (instruction >> 21) & 31 == (instruction >> 16) & 31
+                    || idle::counts_itself(instruction)
                         // A conditional countdown loop is not idle.
                         && self
                             .cached_kernel_instruction(slot.branch_pc)
