@@ -300,7 +300,10 @@ export component AppWindow inherits Window {
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed : Button {
                                     text: @tr("Open game");
                                     primary: true;
-                                    enabled: !root.busy;
+                                    // A picker can finish and the game can start before Slint
+                                    // retires this button. Its enabled handler must only take
+                                    // focus when the player actually returns to Home.
+                                    enabled: root.screen.home && !root.screen.failed && !root.busy;
                                     init => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus) { self.focus(); } }
                                     changed enabled => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus) { self.focus(); } }
                                     clicked => { root.request(Intent.open-game); }
