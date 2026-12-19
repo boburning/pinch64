@@ -350,6 +350,20 @@ fn board_identification_can_survive_an_open_error_but_activity_needs_a_game() {
 }
 
 #[test]
+fn an_unverified_card_owner_remains_a_blocking_conflict_in_the_report() {
+    let mut view = home();
+    view.phase = Phase::Paused;
+    view.save_blocked = true;
+    view.conflicts = 1 << 7;
+    let report = capture(&view);
+    assert_eq!(report["failure_category"], "save_conflict");
+    assert_eq!(
+        report["session"]["save_failures"],
+        json!({"game_card_owner":"conflict"})
+    );
+}
+
+#[test]
 fn state_failures_and_save_conflicts_keep_their_priority_and_each_medium() {
     let mut view = home();
     view.phase = Phase::Interrupted;

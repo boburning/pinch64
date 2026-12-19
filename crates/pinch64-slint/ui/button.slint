@@ -123,6 +123,9 @@ export component Button inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> primary;
     in property <bool> wrap-label;
+    // A tight action row may paint a shorter caption. Keep the full
+    // accessible name and the same action across window resizes.
+    in property <string> short-label;
     out property <bool> has-focus: control.has-focus;
     in property <ActionViewport> viewport;
     callback reveal(length, length);
@@ -182,9 +185,9 @@ export component Button inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         visible: root.wrap-label || Theme.paint-controls;
-        width: max(1px, parent.width - (root.wrap-label ? 24px : 8px));
+        width: max(1px, parent.width - (root.wrap-label && root.short-label == "" ? 24px : 8px));
         height: parent.height - (root.wrap-label ? 12px : 4px);
-        text: root.text;
+        text: root.wrap-label && root.short-label != "" ? root.short-label : root.text;
         color: !root.enabled ? Theme.disabled-text
             : !Theme.paint-controls ? (root.primary ? Palette.accent-foreground : Palette.control-foreground)
             : control.pressed ? Theme.selection-text : root.primary ? Theme.action-text : Theme.control-text;

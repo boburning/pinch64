@@ -11,6 +11,16 @@ use slint::{ComponentHandle, SharedString};
 use super::{copies, recovery};
 use crate::{AppWindow, SaveMessages};
 
+// Only a mismatch on progress data proves it changed. The separate
+// owner check can also fail on a read error. A clock conflict cannot
+// explain why ending the session is blocked.
+pub(super) fn progress_changed(view: &Observation) -> bool {
+    view.save_failures().any(|(medium, fault)| {
+        fault == SaveFault::Conflict
+            && !matches!(medium, SaveMedium::Clock | SaveMedium::GameCardOwner)
+    })
+}
+
 pub(super) fn details(ui: &AppWindow, profile: &Path, view: &Observation) -> SharedString {
     let text = ui.global::<SaveMessages>();
     let mut entries = Vec::new();

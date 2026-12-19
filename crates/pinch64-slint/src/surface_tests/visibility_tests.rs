@@ -41,6 +41,93 @@ fn wheel(ui: &AppWindow, list: &ElementHandle, over_bar: bool, delta_y: f32) {
 }
 
 #[test]
+fn compact_reports_keep_the_preview_and_actions_while_reading_the_notice() {
+    use MenuCommand::{Activate, Next, ScrollDown, ScrollUp};
+
+    let ui = compact();
+    ui.set_text_size(56.);
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let set = |step| {
+        ui.set_report(ReportView {
+            step,
+            content: "{\n  \"schema\": 1\n}".into(),
+            ..Default::default()
+        })
+    };
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_report_action(move |action, text| seen.borrow_mut().push((action, text)));
+    set(ReportStep::Preview);
+    ui.show().unwrap();
+    draw(&ui);
+    let check = || {
+        inside(&ui, "Close report");
+        inside(&ui, "Save report…");
+        let notice = ElementHandle::find_by_element_id(&ui, "ReportPanel::notice")
+            .next()
+            .unwrap();
+        let preview = ElementHandle::find_by_accessible_label(&ui, "Report contents")
+            .next()
+            .unwrap();
+        assert!(notice.size().height >= 100., "notice {:?}", notice.size());
+        assert!(
+            preview.size().height >= 120.,
+            "preview {:?}",
+            preview.size()
+        );
+        assert!(
+            notice.absolute_position().y + notice.size().height
+                <= preview.absolute_position().y + 1.
+        );
+        assert!(
+            preview.absolute_position().y + preview.size().height
+                <= button(&ui, "Save report…").absolute_position().y + 1.
+        );
+        notice
+    };
+    let notice = check();
+    let headings = ElementHandle::find_by_element_id(&ui, "ReportPanel::headings")
+        .next()
+        .unwrap();
+    let top = || headings.absolute_position().y - notice.absolute_position().y;
+    assert!(top().abs() <= 1.);
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    route(ScrollDown);
+    assert!(top() < -1.);
+    route(ScrollUp);
+    assert!(top().abs() <= 1.);
+    for _ in 0..20 {
+        route(ScrollDown);
+        if top() + headings.size().height <= notice.size().height + 1. {
+            break;
+        }
+    }
+    assert!(top() + headings.size().height <= notice.size().height + 1.);
+    check();
+    route(Activate);
+    route(Next);
+    route(Activate);
+    assert_eq!(
+        requests.take(),
+        [
+            (ReportAction::Back, "".into()),
+            (ReportAction::Save, ui.get_report().content)
+        ]
+    );
+    set(ReportStep::WriteError);
+    draw(&ui);
+    check();
+    assert!(top().abs() <= 1.);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn wheel_over_the_menu_cannot_end_a_hidden_session() {
     check_end(false);
 }
@@ -257,6 +344,58 @@ fn keystroke(ui: &AppWindow, key: Key) {
     ui.window()
         .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
     draw(ui);
+}
+
+#[test]
+fn compact_home_reveals_each_action_including_the_return_from_reports() {
+    let ui = compact();
+    ui.set_text_size(56.);
+    ui.set_report(ReportView {
+        step: ReportStep::Preview,
+        ..Default::default()
+    });
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    ui.set_report(ReportView {
+        return_focus: true,
+        ..Default::default()
+    });
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "AppWindow::home")
+        .next()
+        .unwrap();
+    let check = |name| {
+        let action = button(&ui, name);
+        let offset = slint::LogicalPosition::new(
+            action.absolute_position().x - list.absolute_position().x,
+            action.absolute_position().y - list.absolute_position().y,
+        );
+        assert!(
+            offset.x >= -1.
+                && offset.x + action.size().width <= list.size().width + 1.
+                && offset.y >= -1.
+                && offset.y + action.size().height <= list.size().height + 1.,
+            "{name} at {offset:?} {:?} in {:?}",
+            action.size(),
+            list.size()
+        );
+    };
+    for name in [
+        "Diagnostics…",
+        "Open game",
+        "Game setup…",
+        "Gamepads…",
+        "Diagnostics…",
+    ] {
+        draw(&ui);
+        check(name);
+        keystroke(&ui, Key::Tab);
+    }
+    ui.hide().unwrap();
 }
 
 #[test]

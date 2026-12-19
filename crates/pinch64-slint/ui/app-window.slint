@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { ActionList, Activation, Button } from "button.slint";
+import { ActionList, Activation, Button, WrappedButton } from "button.slint";
 import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryView } from "recovery-panel.slint";
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
@@ -207,9 +207,9 @@ export component AppWindow inherits Window {
         }
 
         VerticalLayout {
-            // Leave space for import warnings and their actions in setup
-            // and the ZIP picker. Home has no interactive header controls.
-            if (!root.screen.full || !root.screen.playing)
+            // Reports, Home setup and archive imports can use this space.
+            // None of them has interactive header controls.
+            if !root.reporting && (!root.screen.full || !root.screen.playing)
                 && !(root.screen.home && (root.configuring || (root.screen.choosing && root.recovery.importing))) : Rectangle {
                 background: Theme.header;
                 vertical-stretch: 0;
@@ -363,8 +363,8 @@ export component AppWindow inherits Window {
                     command(cmd) => { root.gamepad-command(cmd); }
                 }
                 if root.reporting : ReportPanel {
-                    width: min(stage.width - 32px, 720px);
-                    height: min(stage.height - 24px, 620px);
+                    width: min(stage.width - 16px, 720px);
+                    height: min(stage.height - 8px, 620px);
                     report: root.report;
                     modal: root.screen.modal;
                     request(action, preview) => { root.report-action(action, preview); }
@@ -411,6 +411,7 @@ export component AppWindow inherits Window {
                             content-height: content.preferred-height;
                             content := VerticalLayout {
                                 width: home.visible-width;
+                                alignment: start;
                                 padding: root.height < 500px ? 14px : 24px;
                                 spacing: root.height < 500px ? 8px : 14px;
                                 Text {
@@ -458,11 +459,11 @@ export component AppWindow inherits Window {
                                     flex-wrap: no-wrap;
                                     alignment: stretch;
                                     spacing: root.height < 500px ? 8px : 14px;
-                                    Button {
+                                    WrappedButton {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
-                                        horizontal-stretch: 1;
-                                        text: @tr("Open game");
+                                        width: root.width < 510px ? parent.width : (parent.width - parent.spacing) / 2;
+                                        caption: @tr("Open game");
                                         primary: true;
                                         // A picker can finish and the game can start before Slint
                                         // retires this button. Its enabled handler must only take
@@ -472,42 +473,42 @@ export component AppWindow inherits Window {
                                         changed enabled => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus && !root.setup.return-focus) { self.focus(); } }
                                         clicked => { root.request(Intent.open-game); }
                                     }
-                                    Button {
+                                    WrappedButton {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
-                                        horizontal-stretch: 1;
-                                        text: @tr("Game setup…");
+                                        width: root.width < 510px ? parent.width : (parent.width - parent.spacing) / 2;
+                                        caption: @tr("Game setup…");
                                         enabled: !root.busy;
                                         init => { if (root.setup.return-focus) { self.focus(); } }
                                         clicked => { root.request(Intent.setup); }
                                     }
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : Button {
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
-                                    text: @tr("Gamepads…");
+                                    caption: @tr("Gamepads…");
                                     enabled: !root.busy;
                                     init => { if (root.gamepads.return-focus) { self.focus(); } }
                                     clicked => { root.request(Intent.gamepads); }
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : Button {
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
-                                    text: @tr("Diagnostics…");
+                                    caption: @tr("Diagnostics…");
                                     enabled: !root.busy;
                                     init => { if (root.report.return-focus) { self.focus(); } }
                                     clicked => { root.report-action(ReportAction.show, ""); }
                                 }
-                                if root.screen.failed : Button {
+                                if root.screen.failed : WrappedButton {
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
-                                    text: @tr("Close Pinch64");
+                                    caption: @tr("Close Pinch64");
                                     clicked => { root.request(Intent.quit); }
                                 }
-                                if root.screen.opening : Button {
+                                if root.screen.opening : WrappedButton {
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
-                                    text: @tr("Cancel");
+                                    caption: @tr("Cancel");
                                     clicked => { root.request(Intent.cancel-open); }
                                 }
                             }
