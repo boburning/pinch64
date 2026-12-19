@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pinch64_host::WriteStateError;
 use pinch64_sdl::{keyboard, pad_bindings, stick_settings};
 
-use crate::Player;
+use crate::{Action, Player};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditResult {
@@ -17,14 +17,52 @@ pub enum EditResult {
 }
 
 impl EditResult {
-    pub(crate) fn publish(result: Result<(), WriteStateError>, apply: impl FnOnce()) -> Self {
-        let status = match result {
+    fn from_write(result: Result<(), WriteStateError>) -> Self {
+        match result {
             Ok(()) => Self::Saved,
-            Err(WriteStateError::BeforeReplacement(_)) => return Self::Failed,
+            Err(WriteStateError::BeforeReplacement(_)) => Self::Failed,
             Err(WriteStateError::DirectorySync(_)) => Self::Unsynced,
-        };
-        apply();
+        }
+    }
+
+    pub(crate) fn replaced(self) -> bool {
+        matches!(self, Self::Saved | Self::Unsynced)
+    }
+
+    pub(crate) fn publish(result: Result<(), WriteStateError>, apply: impl FnOnce()) -> Self {
+        let status = Self::from_write(result);
+        if status.replaced() {
+            apply();
+        }
         status
+    }
+}
+
+/// Only the service can prepare a write. The worker gets both versions and
+/// does the stale check and sync without holding the observation lock.
+pub struct SettingsWrite {
+    profile: PathBuf,
+    pub(crate) change: Change,
+}
+
+pub(crate) enum Change {
+    Buttons {
+        old: pad_bindings::Bindings,
+        next: pad_bindings::Bindings,
+    },
+    Range {
+        old: stick_settings::Settings,
+        next: stick_settings::Settings,
+    },
+}
+
+impl SettingsWrite {
+    pub(crate) fn save(self) -> (EditResult, Change) {
+        let result = match &self.change {
+            Change::Buttons { old, next } => next.save(&self.profile, *old),
+            Change::Range { old, next } => next.save(&self.profile, *old),
+        };
+        (EditResult::from_write(result), self.change)
     }
 }
 
@@ -81,14 +119,22 @@ impl Player {
         self.pad_bindings.0.get(port)?.get(action).copied()
     }
 
+    pub(crate) fn queue_settings(&mut self, profile: &Path, change: Change) -> bool {
+        self.request(Action::SaveSettings(SettingsWrite {
+            profile: profile.to_owned(),
+            change,
+        }))
+    }
+
+    /// On acceptance, wait for Observation::edit_result before another edit.
     pub fn change_pad(
         &mut self,
         profile: &Path,
         port: usize,
         binding: Option<(usize, u8)>,
-    ) -> EditResult {
+    ) -> bool {
         if !self.can_edit_bindings() {
-            return EditResult::Invalid;
+            return false;
         }
         let old = self.pad_bindings;
         let next = match binding {
@@ -96,23 +142,23 @@ impl Player {
             None => old.reset(port),
         };
         let Some(next) = next else {
-            return EditResult::Invalid;
+            return false;
         };
-        EditResult::publish(next.save(profile, old), || self.pad_bindings = next)
+        self.queue_settings(profile, Change::Buttons { old, next })
     }
 
     pub fn stick_range(&self, port: usize) -> Option<[u8; 2]> {
         self.sticks().get(port)
     }
 
-    pub fn change_stick(&mut self, profile: &Path, port: usize, dead: u8, full: u8) -> EditResult {
+    pub fn change_stick(&mut self, profile: &Path, port: usize, dead: u8, full: u8) -> bool {
         if !self.can_edit_bindings() {
-            return EditResult::Invalid;
+            return false;
         }
         let old = self.sticks();
         let Some(next) = old.with(port, dead, full) else {
-            return EditResult::Invalid;
+            return false;
         };
-        EditResult::publish(next.save(profile, old), || self.set_sticks(next))
+        self.queue_settings(profile, Change::Range { old, next })
     }
 }

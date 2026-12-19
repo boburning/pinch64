@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export enum GamepadPage { home, assignments, controls, source, reset, travel }
+export enum GamepadAction {
+    back, toggle-pause, edit, select, deselect, move, swap, replace, reconnect, cancel-reconnect,
+    choose, bind, ask-reset, confirm-reset, dead-zone, full-travel, reset-stick,
+    capture-center, clear-center, begin-travel, apply-travel, clear-travel,
+}
+export enum GamepadStatus {
+    idle, moved, swapped, reconnected, changed, unavailable, unchanged, unconfirmed,
+    bound, restored, range-saved, centered, center-cleared, release, measured, travel-cleared,
+    incomplete, canceled, saving,
+}
+export struct GamepadCommand {
+    key: string,
+    action: GamepadAction,
+    index: int,
+}
+export struct GamepadDevice {
+    name: string,
+    connected: bool,
+    missing: bool,
+    empty: bool,
+    forced: bool,
+}
+export struct GamepadView {
+    showing: bool,
+    return-focus: bool,
+    page: GamepadPage,
+    key: string,
+    commands: [GamepadCommand],
+    focus-row: int,
+    status: GamepadStatus,
+    pad-warning: bool,
+    stick-warning: bool,
+    pause-on-disconnect: bool,
+    devices: [GamepadDevice],
+    connected: bool,
+    missing: bool,
+    can-select: bool,
+    reconnect: int,
+    selected: int,
+    moved-count: int,
+    moved-ports: string,
+    origin: int,
+    destination: int,
+    port: int,
+    binding: int,
+    sources: [int],
+    used-by: [int],
+    has-stick: bool,
+    centered: bool,
+    measured: bool,
+    directions: int,
+    dead-zone: int,
+    full-travel: int,
+}
+
+component Explanation inherits Text {
+    min-width: 0px;
+    wrap: word-wrap;
+    color: Theme.secondary;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+// Allow labels to wrap. A pointer press belongs to the seat and operation
+// shown on press, even if a hotplug replaces the row before release.
+component GamepadButton inherits Rectangle {
+    in property <string> label;
+    in property <string> detail;
+    in property <string> description: root.detail;
+    in property <string> key;
+    in property <bool> current;
+    in property <bool> primary;
+    in property <length> viewport;
+    callback activate();
+    callback reveal(length, length);
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-description: root.description;
+    accessible-enabled: root.key != "";
+    accessible-action-default => { if (root.key != "") { root.activate(); } }
+    forward-focus: target;
+    min-width: 0px;
+    height: max(38px, content.preferred-height);
+    border-radius: 6px;
+    border-width: target.has-focus ? 3px : 1px;
+    border-color: target.has-focus ? Theme.focus-ring : Theme.control-line;
+    background: pointer.pressed ? Theme.selection : root.primary ? Theme.action
+        : pointer.has-hover ? Theme.hover : Theme.raised;
+
+    function follow() {
+        if (root.current) {
+            target.focus();
+            root.reveal(root.y, root.height);
+        }
+    }
+    init => { root.follow(); }
+    changed current => { root.follow(); }
+    changed key => { root.follow(); }
+    changed y => { if (root.current) { root.reveal(root.y, root.height); } }
+    changed height => { if (root.current) { root.reveal(root.y, root.height); } }
+    changed viewport => { if (root.current) { root.reveal(root.y, root.height); } }
+
+    content := VerticalLayout {
+        padding: 9px;
+        spacing: 3px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: pointer.pressed ? Theme.selection-text : root.primary ? Theme.action-text : Theme.text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            min-width: 0px;
+            accessible-role: none;
+        }
+        if root.detail != "" : Text {
+            text: root.detail;
+            color: pointer.pressed ? Theme.selection-text : Theme.secondary;
+            horizontal-alignment: center;
+            overflow: elide;
+            min-width: 0px;
+            accessible-role: none;
+        }
+    }
+    pointer := TouchArea {
+        property <string> pressed-key;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                self.pressed-key = root.key;
+            }
+        }
+        clicked => { if (root.key != "" && self.pressed-key == root.key) { root.activate(); } }
+    }
+    target := FocusScope {
+        width: 0px;
+        focus-on-click: false;
+    }
+}
+
+export component GamepadPanel inherits Rectangle {
+    in property <GamepadView> gamepads;
+    callback command(GamepadCommand);
+
+    private property <GamepadPage> page: gamepads.page;
+    private property <bool> overview: root.page == GamepadPage.assignments;
+    private property <string> selection-key;
+    private property <int> selection: -1;
+    private property <int> current: selection-key == gamepads.key ? selection : gamepads.focus-row;
+    // Player::pad_source uses this order for each port.
+    private property <[string]> actions: [
+        @tr("A"), @tr("B"), @tr("Z"), @tr("Start"),
+        @tr("D-pad up"), @tr("D-pad down"), @tr("D-pad left"), @tr("D-pad right"),
+        @tr("L"), @tr("R"), @tr("C up"), @tr("C down"), @tr("C left"), @tr("C right")
+    ];
+    private property <[string]> inputs: [
+        @tr("Bottom face button"), @tr("Left face button"), @tr("Left trigger"), @tr("Start button"),
+        @tr("D-pad up"), @tr("D-pad down"), @tr("D-pad left"), @tr("D-pad right"),
+        @tr("Left shoulder"), @tr("Right shoulder"), @tr("Right stick up"), @tr("Right stick down"),
+        @tr("Right stick left"), @tr("Right stick right"), @tr("Right face button"),
+        @tr("Top face button"), @tr("Right trigger")
+    ];
+
+    pure function device-name(index: int) -> string {
+        let name = root.gamepads.devices[index].name;
+        return name == "" ? @tr("Gamepad") : name;
+    }
+
+    pure function device(index: int) -> string {
+        let pad = root.gamepads.devices[index];
+        let name = root.device-name(index);
+        if (pad.missing) {
+            return index == 0 ? @tr("Gamepad disconnected · Keyboard available") : @tr("Gamepad disconnected");
+        }
+        if (index == 0) {
+            return pad.connected ? @tr("Keyboard + {}", name) : @tr("Keyboard");
+        }
+        return pad.connected ? name : @tr("No gamepad");
+    }
+
+    pure function label(cmd: GamepadCommand) -> string {
+        let action = cmd.action;
+        let index = cmd.index;
+        if (action == GamepadAction.edit) {
+            let pad = root.gamepads.devices[index];
+            return pad.empty ? @tr("Controller {} controls · Empty in game", index + 1)
+                : pad.forced ? @tr("Controller {} controls · Connected in game", index + 1)
+                : @tr("Controller {} controls", index + 1);
+        }
+        if (action == GamepadAction.choose) {
+            return @tr("N64 {} · {}", root.actions[index], root.inputs[root.gamepads.sources[index]]);
+        }
+        if (action == GamepadAction.bind) {
+            let owner = root.gamepads.used-by[index];
+            return owner < 0 ? root.inputs[index]
+                : @tr("{} · Assigned to N64 {}", root.inputs[index], root.actions[owner]);
+        }
+        return action == GamepadAction.toggle-pause
+            ? (root.gamepads.pause-on-disconnect ? @tr("Pause on disconnect · On") : @tr("Pause on disconnect · Off"))
+            : action == GamepadAction.select ? @tr("Select gamepad {}", index + 1)
+            : action == GamepadAction.deselect ? @tr("Deselect gamepad {}", index + 1)
+            : action == GamepadAction.swap ? @tr("Swap with gamepad {}", index + 1)
+            : action == GamepadAction.move ? @tr("Move to controller {}", index + 1)
+            : action == GamepadAction.replace ? @tr("Replace missing gamepad {}", index + 1)
+            : action == GamepadAction.reconnect ? @tr("Reconnect gamepad {}", index + 1)
+            : action == GamepadAction.cancel-reconnect ? @tr("Cancel reconnect for gamepad {}", index + 1)
+            : action == GamepadAction.ask-reset ? @tr("Reset gamepad buttons…")
+            : action == GamepadAction.confirm-reset ? @tr("Restore default buttons")
+            : action == GamepadAction.dead-zone ? @tr("Left stick dead zone · {}%", round(root.gamepads.dead-zone * 100 / 127))
+            : action == GamepadAction.full-travel ? @tr("Full tilt at {}% travel", round(root.gamepads.full-travel * 100 / 127))
+            : action == GamepadAction.reset-stick ? @tr("Restore dead zone and travel defaults")
+            : action == GamepadAction.capture-center
+                ? (root.gamepads.centered ? @tr("Recapture left stick center") : @tr("Capture left stick center"))
+            : action == GamepadAction.clear-center ? @tr("Clear left stick center correction")
+            : action == GamepadAction.begin-travel
+                ? (root.gamepads.measured ? @tr("Measure left stick travel again…") : @tr("Measure left stick travel…"))
+            : action == GamepadAction.clear-travel ? @tr("Clear left stick travel correction")
+            : @tr("Apply measurement");
+    }
+
+    pure function help() -> string {
+        if (root.overview) {
+            return root.gamepads.selected == 0
+                ? @tr("The keyboard stays on controller 1. Use it or the mouse for menus after moving this gamepad. Paks stay in place.")
+                : root.gamepads.selected >= 0
+                ? @tr("Choose where to move or swap gamepad {}. Paks and button settings stay with their ports.", root.gamepads.selected + 1)
+                : root.gamepads.missing && root.gamepads.can-select
+                ? @tr("Reconnect a new gamepad or select an assigned gamepad and choose Replace. Paks stay in place.")
+                : root.gamepads.missing ? @tr("Choose Reconnect for a disconnected controller.")
+                : root.gamepads.can-select ? @tr("Tilt a left stick to identify its gamepad. Select a gamepad to move or swap it. Paks stay in place.")
+                : root.gamepads.connected ? @tr("Tilt a left stick to identify its gamepad.")
+                : @tr("Connect a gamepad to see its assignment. You can edit controls for any port.");
+        }
+        return root.page == GamepadPage.home
+            ? @tr("Pause during solo play if the gamepad on port 1 disconnects. To assign gamepads or edit their controls, pause an open game.")
+            : root.page == GamepadPage.source
+            ? @tr("Choose an input for N64 {}. Choosing one already in use swaps the bindings.", root.actions[root.gamepads.binding])
+            : root.page == GamepadPage.reset
+            ? @tr("Restore the default buttons for controller {}? Stick settings and the other controllers will stay the same.", root.gamepads.port + 1)
+            : root.page == GamepadPage.travel
+            ? @tr("Slowly move the left stick in a full circle along the outside edge. Then apply the measurement.")
+            : @tr("Buttons, dead zone and full tilt are saved per port. Increase the dead zone for drift. Reduce the travel for full tilt if the stick falls short.");
+    }
+
+    pure function reconnect-hint() -> string {
+        return @tr("Connect a gamepad and press its bottom face button to use it on controller {}.", root.gamepads.reconnect + 1);
+    }
+
+    pure function join(a: string, b: string) -> string {
+        return a == "" ? b : b == "" ? a : @tr("{}, {}", a, b);
+    }
+
+    pure function feedback() -> string {
+        let result = root.gamepads.status;
+        if (result == GamepadStatus.incomplete) {
+            let mask = root.gamepads.directions;
+            let horizontal = root.join(mod(mask, 2) == 1 ? @tr("left") : "", mod(floor(mask / 2), 2) == 1 ? @tr("right") : "");
+            let vertical = root.join(mod(floor(mask / 4), 2) == 1 ? @tr("down") : "", mask >= 8 ? @tr("up") : "");
+            return @tr("Move farther {} and apply again.", root.join(horizontal, vertical));
+        }
+        return result == GamepadStatus.saving ? @tr("Saving gamepad settings…")
+            : result == GamepadStatus.moved ? @tr("Gamepad moved to controller {}.", root.gamepads.destination + 1)
+            : result == GamepadStatus.swapped ? @tr("Gamepads {} and {} swapped.", root.gamepads.origin + 1, root.gamepads.destination + 1)
+            : result == GamepadStatus.reconnected ? @tr("Gamepad {} reconnected.", root.gamepads.destination + 1)
+            : result == GamepadStatus.changed ? @tr("Check the connection and choose a controller again.")
+            : result == GamepadStatus.unavailable ? @tr("That choice changed. Choose again.")
+            : result == GamepadStatus.unchanged ? @tr("No change saved. Check the profile folder and other open windows.")
+            : result == GamepadStatus.unconfirmed ? @tr("The change is active. Saving couldn’t be confirmed.")
+            : result == GamepadStatus.bound ? @tr("Button assignment saved.")
+            : result == GamepadStatus.restored ? @tr("Default buttons restored.")
+            : result == GamepadStatus.range-saved ? @tr("Stick settings saved.")
+            : result == GamepadStatus.centered ? @tr("Left stick center captured.")
+            : result == GamepadStatus.release ? @tr("Release the left stick and try again.")
+            : result == GamepadStatus.center-cleared ? @tr("Left stick center correction cleared.")
+            : result == GamepadStatus.measured ? @tr("Left stick travel measured.")
+            : result == GamepadStatus.travel-cleared ? @tr("Left stick travel correction cleared.")
+            : result == GamepadStatus.canceled ? @tr("Measurement canceled.")
+            : "";
+    }
+
+    function scroll-to(position: length) {
+        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, position));
+    }
+
+    function reveal(top: length, size: length) {
+        if (top + scroll.content-y < 0px || size > scroll.visible-height) {
+            root.scroll-to(4px - top);
+        } else if (top + size + scroll.content-y > scroll.visible-height) {
+            root.scroll-to(scroll.visible-height - top - size - 4px);
+        }
+    }
+
+    function step(delta: int) {
+        let next = root.current + delta;
+        root.selection = next < -1 ? root.gamepads.commands.length - 1
+            : next >= root.gamepads.commands.length ? -1 : next;
+        root.selection-key = root.gamepads.key;
+    }
+
+    function activate(row: int) {
+        if (!root.gamepads.showing || root.gamepads.key == "") {
+            return;
+        }
+        if (row == -1) {
+            root.command({ key: root.gamepads.key, action: GamepadAction.back, index: 0 });
+        } else if (row >= 0 && row < root.gamepads.commands.length) {
+            let cmd = root.gamepads.commands[row];
+            if (cmd.key == root.gamepads.key) { root.command(cmd); }
+        }
+    }
+
+    background: Theme.surface;
+    border-color: Theme.divider;
+    border-width: 1px;
+    border-radius: 12px;
+    forward-focus: back;
+    changed page => { if (root.current == -1) { root.scroll-to(0px); } }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (root.gamepads.key == "") { return accept; }
+            if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) { return reject; }
+            if (event.text == Key.Escape) {
+                if (!event.repeat) { root.activate(-1); }
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == Key.Space) {
+                if (!event.repeat && !event.modifiers.shift) { root.activate(root.current); }
+                return accept;
+            }
+            if (event.text == Key.PageUp || event.text == Key.PageDown) {
+                root.scroll-to(scroll.content-y + (event.text == Key.PageUp ? 0.8 : -0.8) * scroll.visible-height);
+                return accept;
+            }
+            if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)
+                    || event.text == Key.UpArrow || event.text == Key.LeftArrow) {
+                root.step(-1);
+                return accept;
+            }
+            if (event.text == Key.Tab || event.text == Key.DownArrow || event.text == Key.RightArrow) {
+                root.step(1);
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            Explanation {
+                text: root.overview || root.page == GamepadPage.home
+                    ? @tr("Controllers") : @tr("Controller {} controls", root.gamepads.port + 1);
+                color: Theme.text;
+                font-size: 22px;
+                font-weight: 700;
+            }
+            if root.overview && root.gamepads.reconnect >= 0 : Explanation {
+                text: root.reconnect-hint();
+                color: Theme.action;
+            }
+            if root.overview && root.gamepads.reconnect < 0 && root.gamepads.moved-count > 0 : Explanation {
+                text: @tr("Left stick moved on controller {}." | "Left sticks moved on controllers {}." % root.gamepads.moved-count, root.gamepads.moved-ports);
+                color: Theme.action;
+            }
+            scroll := ScrollView {
+                horizontal-scrollbar-policy: always-off;
+                content-height: items.preferred-height;
+                items := VerticalLayout {
+                    width: scroll.visible-width;
+                    alignment: start;
+                    spacing: 9px;
+                    padding: 4px;
+                    padding-right: 18px;
+                    if root.gamepads.pad-warning && (root.overview || root.page == GamepadPage.controls) : Explanation {
+                        text: @tr("Using default buttons. Check gamepads.bin in the profile folder.");
+                        color: Theme.error;
+                    }
+                    if root.gamepads.stick-warning && (root.overview || root.page == GamepadPage.controls) : Explanation {
+                        text: @tr("Using default stick settings. Check sticks.bin in the profile folder.");
+                        color: Theme.error;
+                    }
+                    if !root.overview || root.gamepads.reconnect < 0 : Explanation { text: root.help(); }
+                    if root.overview && root.gamepads.reconnect < 0 && root.gamepads.devices[0].missing : Explanation {
+                        text: @tr("For controller 1, you can also hold Back and press the bottom face button on the returning gamepad.");
+                    }
+                    if (root.page == GamepadPage.controls || root.page == GamepadPage.travel)
+                            && root.gamepads.devices[root.gamepads.port].connected : Explanation {
+                        text: root.device-name(root.gamepads.port);
+                        wrap: no-wrap;
+                        overflow: elide;
+                        color: Theme.text;
+                    }
+                    if root.page == GamepadPage.controls && root.gamepads.devices[root.gamepads.port].connected : Explanation {
+                        text: root.gamepads.has-stick
+                            ? @tr("Release the left stick before capturing its center. Center and travel corrections follow this gamepad until disconnect, remapping or game exit.")
+                            : @tr("This gamepad does not report both left stick axes.");
+                    }
+                    for cmd[row] in root.gamepads.commands : GamepadButton {
+                        key: root.gamepads.key == "" ? "" : cmd.key;
+                        label: root.label(cmd);
+                        detail: cmd.action == GamepadAction.edit ? root.device(cmd.index) : "";
+                        description: cmd.action == GamepadAction.dead-zone ? @tr("Cycle through 0%, 9% and 19%.")
+                            : cmd.action == GamepadAction.full-travel ? @tr("Cycle through 100%, 87% and 75%.")
+                            : cmd.action == GamepadAction.capture-center ? @tr("Release the left stick before capturing its center.")
+                            : cmd.action == GamepadAction.cancel-reconnect ? root.reconnect-hint()
+                            : cmd.action == GamepadAction.confirm-reset || cmd.action == GamepadAction.apply-travel
+                                || cmd.action == GamepadAction.toggle-pause ? root.help() : self.detail;
+                        primary: cmd.action == GamepadAction.deselect || cmd.action == GamepadAction.cancel-reconnect
+                            || cmd.action == GamepadAction.apply-travel
+                            || (cmd.action == GamepadAction.bind && root.gamepads.used-by[cmd.index] == root.gamepads.binding);
+                        // A closing panel still receives change notifications.
+                        // Its old rows must not take focus back from Pause.
+                        current: root.gamepads.showing && root.current == row;
+                        viewport: scroll.visible-height;
+                        reveal(top, size) => { root.reveal(top, size); }
+                        activate => { root.activate(row); }
+                    }
+                }
+            }
+            if root.gamepads.status != GamepadStatus.idle : Explanation {
+                text: root.feedback();
+                color: root.gamepads.status == GamepadStatus.unconfirmed || root.gamepads.status == GamepadStatus.unchanged
+                    || root.gamepads.status == GamepadStatus.changed || root.gamepads.status == GamepadStatus.unavailable
+                    || root.gamepads.status == GamepadStatus.release || root.gamepads.status == GamepadStatus.incomplete
+                    ? Theme.error : Theme.text;
+            }
+            back := GamepadButton {
+                key: root.gamepads.key;
+                current: root.gamepads.showing && root.current == -1;
+                label: root.overview || root.page == GamepadPage.home ? @tr("Close")
+                    : root.page == GamepadPage.reset || root.page == GamepadPage.travel ? @tr("Cancel") : @tr("Back");
+                activate => { root.activate(-1); }
+            }
+        }
+    }
+}

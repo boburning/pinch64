@@ -24,8 +24,10 @@ component Explanation inherits Text {
 
 export component SessionPanel inherits Rectangle {
     in property <Screen> screen;
+    in property <string> reconnect-hint;
     in property <ProgressView> progress;
     in property <bool> return-to-report;
+    in property <bool> return-to-gamepads;
     callback diagnostics();
     callback request(Intent);
     callback confirm(string);
@@ -93,6 +95,9 @@ export component SessionPanel inherits Rectangle {
                         : @tr("The game stopped while saving. Ending now will lose the unfinished write. Previously completed saves will be kept.");
                     color: Theme.error;
                 }
+                if !root.asking && !root.progress.showing && root.screen.pad-missing : Explanation {
+                    text: @tr("{} You can also open Gamepads.", root.reconnect-hint);
+                }
                 if !root.asking && !root.progress.showing && root.screen.no-audio : Explanation {
                     text: @tr("Audio unavailable");
                 }
@@ -153,6 +158,13 @@ export component SessionPanel inherits Rectangle {
                     preferred: root.progress.focus == Intent.progress;
                     reveal(top, size) => { root.reveal(top, size); }
                     clicked => { root.request(Intent.progress); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    text: @tr("Gamepads…");
+                    enabled: root.idle;
+                    preferred: root.return-to-gamepads;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    clicked => { root.request(Intent.gamepads); }
                 }
                 if !root.asking && !root.progress.showing : MenuButton {
                     text: @tr("Diagnostics…");

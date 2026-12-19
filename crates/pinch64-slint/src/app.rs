@@ -23,6 +23,7 @@ use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
 mod diagnostics;
+mod gamepad;
 pub(crate) mod menu;
 mod progress;
 use progress::Progress;
@@ -64,6 +65,7 @@ pub struct Desktop {
     ending: bool,
     message: SharedString,
     progress: Progress,
+    gamepads: gamepad::Editor,
     diagnostics: diagnostics::Diagnostics,
 }
 
@@ -93,6 +95,7 @@ impl Desktop {
             ending: false,
             message: SharedString::default(),
             progress: Progress::default(),
+            gamepads: gamepad::Editor::new(&settings),
             diagnostics: diagnostics::Diagnostics::default(),
         }));
 
@@ -131,6 +134,12 @@ impl Desktop {
                 } else {
                     state.borrow_mut().request(&ui, intent);
                 }
+            }
+        });
+        let (state, window) = weak();
+        ui.on_gamepad_command(move |command| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                state.borrow_mut().gamepad_command(&ui, command);
             }
         });
         let (state, window) = weak();
@@ -215,6 +224,7 @@ impl Desktop {
             && !self.picking
             && !self.closing
             && !self.diagnostics.showing()
+            && !self.gamepads.showing()
     }
 
     fn can_resume(&self) -> bool {
@@ -387,10 +397,11 @@ impl Desktop {
     }
 
     fn request(&mut self, ui: &AppWindow, intent: Intent) {
-        if self.picking || self.closing || self.diagnostics.showing() {
+        if self.picking || self.closing || self.diagnostics.showing() || self.gamepads.showing() {
             return;
         }
         self.diagnostics.clear_focus();
+        self.gamepads.clear_focus();
         // A queued shortcut or activation cannot reach another page or
         // approve a destructive action. Confirmation has its own callback.
         if self.progress.confirming() && intent != Intent::Back
@@ -409,6 +420,10 @@ impl Desktop {
             Intent::OpenGame => return,
             Intent::Quit if self.idle() || self.view.problem == Problem::Worker => {
                 self.closing = true;
+                true
+            }
+            Intent::Gamepads if self.gamepads.open(&self.view) => {
+                self.ensure_timer(ui);
                 true
             }
             Intent::CancelOpen => self.player.cancel_open(),
@@ -459,7 +474,7 @@ impl Desktop {
     }
 
     fn confirm(&mut self, ui: &AppWindow, key: u64) {
-        if self.picking || self.closing || self.diagnostics.showing() {
+        if self.picking || self.closing || self.diagnostics.showing() || self.gamepads.showing() {
             return;
         }
         if let Some(action) = self.progress.review_action(&self.view, key, Instant::now()) {
@@ -559,6 +574,27 @@ impl Desktop {
         } else if next.phase != self.view.phase || next.pending != Pending::None {
             self.diagnostics.clear_focus();
         }
+        // Keep the editor around until the matching write completes.
+        // Don't dismiss a failure or unconfirmed replacement on a queued close.
+        if self.closing
+            && next
+                .edit_result
+                .is_some_and(|result| result != pinch64_player::EditResult::Saved)
+        {
+            self.closing = false;
+        }
+        if self.closing && next.pending != Pending::SavingSettings {
+            self.gamepads.close(&mut self.player);
+        }
+        if next.phase != self.view.phase || next.pending != Pending::None {
+            self.gamepads.clear_focus();
+        }
+        if let Some(pads) = self.gamepads.observe(&mut self.player, &next, devices) {
+            if pads.key != ui.get_gamepads().key {
+                self.menu.invalidate();
+            }
+            ui.set_gamepads(pads);
+        }
         self.progress.reconcile(&next, self.closing);
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None
@@ -630,6 +666,8 @@ impl Desktop {
             full: ui.window().is_fullscreen(),
             no_audio: view.audio_unavailable,
             no_picture: view.picture == Picture::Missing,
+            primary_missing: view.missing_gamepads & 1 != 0,
+            pad_missing: view.missing_gamepads != 0,
             can_resume: self.can_resume(),
             can_retry: view.phase == Phase::Interrupted
                 && view.state_result == StateResult::RecoverRenderer,
