@@ -472,9 +472,10 @@ fn is_mapped_code(pc: VirtualAddress) -> bool {
 }
 
 /// Whether a taken path from `pc` to `dest` stays in one segment, so that
-/// its words use the same kind of instruction check. A backward branch
-/// from low user addresses wraps into TLB-mapped KSEG3, whose entry PCs
-/// blocks refuse, so this keeps joined spans inside admitted segments.
+/// its words use the same kind of instruction check. Discovery joins only
+/// forward branches and direct calls, which cannot leave either segment
+/// today. A backward join from low user addresses would wrap into
+/// TLB-mapped KSEG3, whose entry PCs blocks refuse.
 fn same_segment(pc: VirtualAddress, dest: VirtualAddress) -> bool {
     if pc.is_kseg0() {
         dest.is_kseg0()
