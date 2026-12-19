@@ -574,7 +574,10 @@ the stores after the loop.
 For a longer row, cut at a short beat interval and resume with the
 remaining countdown. Check DMEM ownership, hidden halfwords and audio
 frame observations through the cut. During a cached CPU wait compare
-a NOP slot with a live counter increment.
+a NOP slot with a live counter increment. A counting slot is applied
+once per completed slot: cut on both clock phases, at an event, at an
+interrupt and around SP DMA and local RSP prefixes, and check 32-bit
+and 64-bit wrap against stepped execution.
 
 For the same DMA service during cached CPU waits run
 `cargo test --locked -p pinch64-core --lib reference::active_idle_tests`.
@@ -3615,8 +3618,9 @@ For compiler and native experiments, measure three useful comparisons: controlle
 variants that account for common optimizations, the fastest qualified complete
 baseline, and the resulting player workload. In particular, account for the
 current [reference-only idle-loop shortcut](../crates/pinch64-core/src/reference.rs)
-when comparing reference and IR. It covers cached self-branches, a `J`
-to its own address with a NOP slot, and the
+when comparing reference and IR. It covers cached self-branches and a `J`
+to its own address, each with a NOP slot or with an ADDIU or DADDIU slot
+that adds to its own register, and the
 cached kernel Count wait `MFC0 Count; SUBU; SLTU; BNE; NOP` when whole
 taken iterations preserve the register state before the next deadline.
 Compare the cartridge wait against stepped IR at both ends of the

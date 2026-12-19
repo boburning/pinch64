@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A taken self-branch whose delay slot has no visible effect other than
-//! timing. Recheck both instructions and all live operands at each entry.
+//! timing, or only counts in a register. Recheck both instructions and all
+//! live operands at each entry.
 
 use super::{IDLE_BRANCH, sign_extend_word};
 use crate::cop0::{Cop0, OperatingMode};
@@ -11,6 +12,36 @@ use crate::{Access, DelaySlot, Machine, VirtualAddress, cpu_stall};
 pub(super) struct IdleLoop {
     branch: VirtualAddress,
     interlocked: bool,
+    count: Option<Counter>,
+}
+
+/// ADDIU or DADDIU of a register to itself in the delay slot. Neither
+/// traps, and nothing outside the CPU reads a GPR.
+#[derive(Clone, Copy)]
+struct Counter {
+    register: usize,
+    step: u64,
+    doubleword: bool,
+}
+
+impl Counter {
+    fn decode(slot: u32) -> Option<Self> {
+        counts_itself(slot).then(|| Self {
+            register: ((slot >> 16) & 31) as usize,
+            step: i64::from(slot as i16) as u64,
+            doubleword: slot >> 26 == 0x19,
+        })
+    }
+
+    /// Apply `slots` executions at once.
+    fn apply(self, value: u64, slots: u64) -> u64 {
+        let total = value.wrapping_add(self.step.wrapping_mul(slots));
+        if self.doubleword {
+            total
+        } else {
+            sign_extend_word(total as u32)
+        }
+    }
 }
 
 impl IdleLoop {
@@ -18,6 +49,22 @@ impl IdleLoop {
         Self {
             branch,
             interlocked: false,
+            count: None,
+        }
+    }
+
+    /// Delay slots completed between two clocks of a window that starts
+    /// at the branch, applied to a counting slot's register.
+    pub(super) fn retire_slots(self, machine: &mut Machine, from: u64, to: u64) {
+        if let Some(count) = self.count {
+            debug_assert!(!self.interlocked && from <= to);
+            let slots = to / 2 - from / 2;
+            // Until a slot retires, the register keeps all 64 bits.
+            if slots == 0 {
+                return;
+            }
+            let register = &mut machine.cpu.gpr[count.register];
+            *register = count.apply(*register, slots);
         }
     }
 
@@ -68,6 +115,7 @@ impl IdleLoop {
     pub(super) fn advance_cpu(self, machine: &mut Machine, elapsed: u64, ticks: u64) -> u64 {
         let now = machine.cpu.time;
         let retired = self.retired(elapsed + ticks) - self.retired(elapsed);
+        self.retire_slots(machine, elapsed, elapsed + ticks);
         machine
             .cop0
             .as_mut()
@@ -77,6 +125,12 @@ impl IdleLoop {
         self.set_phase(machine, elapsed + ticks);
         retired
     }
+}
+
+/// ADDIU or DADDIU that adds to its own nonzero register.
+pub(super) fn counts_itself(word: u32) -> bool {
+    let register = (word >> 16) & 31;
+    matches!(word >> 26, 0x09 | 0x19) && (word >> 21) & 31 == register && register != 0
 }
 
 /// A `J` whose target is its own address. The target keeps the upper
@@ -99,16 +153,19 @@ impl Machine {
             icache.read(address, physical)
         };
         let branch = word(pc)?;
-        if is_self_jump(branch, pc) {
-            let slot = word(VirtualAddress(pc.0.wrapping_add(4)))?;
-            return (slot == 0).then(|| IdleLoop::nop(pc));
-        }
-        if branch as u16 != 0xffff {
+        let unconditional = is_self_jump(branch, pc) || branch == IDLE_BRANCH;
+        if !unconditional && branch as u16 != 0xffff {
             return None;
         }
         let slot = word(VirtualAddress(pc.0.wrapping_add(4)))?;
-        if branch == IDLE_BRANCH && slot == 0 {
-            return Some(IdleLoop::nop(pc));
+        if unconditional {
+            if slot == 0 {
+                return Some(IdleLoop::nop(pc));
+            }
+            return Counter::decode(slot).map(|count| IdleLoop {
+                count: Some(count),
+                ..IdleLoop::nop(pc)
+            });
         }
         // BEQ(L) or BNE(L) with LW feeding the next branch. The loaded
         // value must already equal the entire destination register, so
@@ -149,6 +206,7 @@ impl Machine {
         (value == self.cpu.gpr[rt]).then_some(IdleLoop {
             branch: pc,
             interlocked: true,
+            count: None,
         })
     }
 }
