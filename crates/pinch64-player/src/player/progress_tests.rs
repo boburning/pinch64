@@ -319,3 +319,63 @@ fn keyboard_changes_belong_to_an_idle_paused_session() {
         }
     }
 }
+
+#[test]
+fn one_handed_layouts_and_toggles_save_only_while_paused() {
+    use crate::EditResult;
+    use pinch64_sdl::keyboard::Layout;
+
+    let scratch = Scratch::new("toggles");
+    let mut player = Player::new(|| {}).unwrap();
+    let toggles = scratch.0.join("toggles.bin");
+    assert_eq!(player.toggle_mask(0), Some(0));
+    assert_eq!(player.toggle_mask(4), None);
+    assert_eq!(
+        player.change_toggles(&scratch.0, 1, 0x8000),
+        EditResult::Invalid
+    );
+    assert_eq!(
+        player.choose_key_layout(&scratch.0, Layout::LeftHand),
+        EditResult::Invalid
+    );
+    assert!(!toggles.exists());
+
+    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    assert_eq!(
+        player.choose_key_layout(&scratch.0, Layout::LeftHand),
+        EditResult::Saved
+    );
+    assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHR");
+    assert_eq!(
+        player.change_toggles(&scratch.0, 1, 0x8020),
+        EditResult::Saved
+    );
+    // Reserved bits and ports past 4 are refused without a write.
+    assert_eq!(
+        player.change_toggles(&scratch.0, 1, 0x0040),
+        EditResult::Invalid
+    );
+    assert_eq!(
+        player.change_toggles(&scratch.0, 4, 0x8000),
+        EditResult::Invalid
+    );
+    assert_eq!(
+        fs::read(&toggles).unwrap(),
+        b"P64TGL\x01\0\0\x20\x80\0\0\0\0".to_vec()
+    );
+    assert_eq!(player.toggle_mask(1), Some(0x8020));
+
+    // A fresh process reads both back.
+    let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(status.keyboard && status.toggles);
+    assert_eq!(reopened.keys(), b"ADSW1234 EZXQTGFHR");
+    assert_eq!(reopened.toggle_mask(1), Some(0x8020));
+    drop(reopened);
+
+    // An unreadable file warns, holds every button and is left in place.
+    fs::write(&toggles, b"P64TGL\x02\0\0\0\0\0\0\0\0").unwrap();
+    let (fallback, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(!status.toggles);
+    assert_eq!(fallback.toggle_mask(1), Some(0));
+    assert_eq!(fs::read(&toggles).unwrap(), b"P64TGL\x02\0\0\0\0\0\0\0\0");
+}

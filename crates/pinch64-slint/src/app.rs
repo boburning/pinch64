@@ -93,7 +93,12 @@ impl Desktop {
             progress: Progress::default(),
         }));
 
-        if !(settings.keyboard && settings.pads && settings.sticks && settings.hardware) {
+        if !(settings.keyboard
+            && settings.pads
+            && settings.sticks
+            && settings.toggles
+            && settings.hardware)
+        {
             ui.set_settings_warning(
                 "Some settings could not be read. Check the profile folder.".into(),
             );
