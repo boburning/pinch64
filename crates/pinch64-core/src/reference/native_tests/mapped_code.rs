@@ -271,6 +271,9 @@ fn discovery_stops_at_the_top_of_the_user_segment() {
             assert_eq!(entered, (8, None));
             assert_eq!(reference.run(budget(8)).retired, 8);
             assert_eq!(machine.cpu.gpr[9], 8);
+            // Sequential execution past the segment is unpredictable on
+            // hardware. This pins the reference's choice, not a hardware
+            // expectation.
             assert_eq!(machine.cpu.pc, VirtualAddress(0x8000_0000));
             assert_eq!(machine.observe_cpu(), reference.observe_cpu());
             return;
