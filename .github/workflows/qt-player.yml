@@ -72,7 +72,7 @@ concurrency:
 jobs:
   native-workflow:
     name: Native Qt player workflow
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
       QT_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || inputs.commit != '' }}
