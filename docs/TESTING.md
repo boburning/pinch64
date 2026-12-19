@@ -2009,7 +2009,8 @@ function, loops included, so call heads also reach the block threshold. Cuts
 are shorter than 240 instructions, as for split blocks. Three quarters of the
 cases must compile a block, run generated code after warmup and enter blocks
 with rejoining spans. Two thirds must have a run that retired more than its
-static count, which only a rejoined loop pass can do. The test-only
+static count, through a rejoined loop pass or a merge from a diamond's
+longer side. Annulled likely slots only subtract. The test-only
 `REJOIN_ENTRIES` and `COUNTED_REJOINS` in `native.rs` count both. Rejoining a
 word whose interlock producer differs from the main route's, which drops the
 producer check in `rejoin_at`, fails this test and no other. A guard boundary

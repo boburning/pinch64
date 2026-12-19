@@ -597,11 +597,6 @@ fn function() -> impl Strategy<Value = Vec<Piece>> {
     prop::collection::vec(piece, 1..=4)
 }
 
-/// Lay out a caller at the loop head and the function after it. The
-/// caller returns through s4, as in the split family. Diamonds test the
-/// innermost loop counter, or s2, which counts calls. Loops nest at most
-/// two deep and count in s5 and s6. Faults come only from straight
-/// words, so the handler resumes inside the same piece.
 /// Instructions in the longest path through `pieces`, every loop pass
 /// included, so that a call loop warms its head as often as a flat loop.
 fn longest_pass(pieces: &[Piece]) -> u64 {
@@ -617,6 +612,11 @@ fn longest_pass(pieces: &[Piece]) -> u64 {
         .sum()
 }
 
+/// Lay out a caller at the loop head and the function after it. The
+/// caller returns through s4, as in the split family. Diamonds test the
+/// innermost loop counter, or s2, which counts calls. Loops nest at most
+/// two deep and count in s5 and s6. Faults come only from straight
+/// words, so the handler resumes inside the same piece.
 fn encode_function(pieces: &[Piece]) -> Vec<u32> {
     fn lay(words: &mut Vec<u32>, pieces: &[Piece], counter: u32) {
         for piece in pieces {
@@ -641,8 +641,8 @@ fn encode_function(pieces: &[Piece]) -> Vec<u32> {
                     words.extend([op << 26 | 19 << 21, *slot]);
                     lay(words, then, counter);
                     let to_join = words.len();
-                    // With no `other` words this branches to its own slot,
-                    // which then runs a second time: still the join.
+                    // With no `other` words both branches target the word
+                    // after this slot.
                     words.extend([0x1000_0000, 0]); // b join
                     words[branch] |= (words.len() - branch - 1) as u32;
                     lay(words, other, counter);
@@ -849,7 +849,7 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
         ),
         prop::collection::vec(any::<u8>(), WINDOW.len()),
         // An alternate span runs only in a request long enough for the
-        // whole block, so the split family draws longer cuts.
+        // whole block, so the split and function families draw longer cuts.
         if matches!(family, Family::Split | Family::Function) {
             prop::collection::vec((1..240u64, prop::option::weighted(0.2, 1..400u64)), 40).boxed()
         } else {
@@ -1069,7 +1069,7 @@ struct Reach {
     // Cases that left a block from its alternate span after warmup.
     alternates: u32,
     // Cases that entered blocks with rejoining spans after warmup, and
-    // cases where such a run changed its count, as a loop does.
+    // cases where such a run retired more than its static count.
     rejoined: u32,
     counted_rejoins: u32,
     retired: u64,
@@ -1447,7 +1447,8 @@ fn generated_functions_match_stepped_execution_at_short_requests_and_event_cuts(
         reach.native_after_warmup
     );
     // Most cases must also enter blocks whose spans rejoin planned
-    // words, and most of those must change their count, as loops do.
+    // words, and most of those must retire more than the static count,
+    // through a rejoined loop pass or a merge from a diamond's longer side.
     assert!(reach.rejoined >= CASES * 3 / 4, "{}", reach.rejoined);
     assert!(
         reach.counted_rejoins >= CASES * 2 / 3,
