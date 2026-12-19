@@ -22,6 +22,10 @@
 //! A fourth family flips FR, CU1 or both with MTC0 Status inside the
 //! KSEG0 loops. Blocks compiled under one setting then run under the
 //! other, and COP1 words fault with CU1 clear.
+//!
+//! A fifth family draws bodies that the loop region decoder accepts:
+//! integer work, word products and word loads and stores through s0
+//! within one span, which may cross a cached line.
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError, TestRunner};
@@ -329,6 +333,33 @@ fn branch() -> impl Strategy<Value = Op> {
         .prop_map(|(word, skip)| Op::Branch { word, skip })
 }
 
+/// Regions refuse checked arithmetic. Use the unchecked form.
+fn unchecked(word: u32) -> u32 {
+    match (word >> 26, word & 0x3f) {
+        (0, 0x20 | 0x22 | 0x2c | 0x2e) => word | 1,
+        (0x08 | 0x18, _) => word | 1 << 26,
+        _ => word,
+    }
+}
+
+// Word loads and stores through s0 that stay in one D-cache line.
+fn line_access() -> impl Strategy<Value = u32> {
+    (
+        prop::sample::select(vec![0x23, 0x2b]),
+        prop::sample::select(WORK.to_vec()),
+        0..4u16,
+    )
+        .prop_map(|(op, rt, word)| immediate(op, 16, rt, 4 * word))
+}
+
+fn region_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        8 => alu().prop_map(|word| Op::Word(unchecked(word))),
+        4 => line_access().prop_map(Op::Word),
+        1 => product().prop_map(Op::Word),
+    ]
+}
+
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         12 => alu().prop_map(Op::Word),
@@ -482,6 +513,8 @@ struct Case {
     timer: Option<u16>,
     // The Status bits that the loop flips.
     toggle: Option<u32>,
+    // Words that s0 starts past the window's first line.
+    shift: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -490,6 +523,7 @@ enum Family {
     Mapped,
     Timer,
     Status,
+    Region,
 }
 
 fn case(family: Family) -> impl Strategy<Value = Case> {
@@ -523,8 +557,15 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
         any::<u64>(),
         prop::sample::select(vec![0, 1, u64::MAX, 0x7fff_ffff, 0xffff_ffff_8000_0000]),
     ];
+    // Region bodies may start s0 inside a line, so that some spans cross
+    // into the next one.
+    let body = if family == Family::Region {
+        (prop::collection::vec(region_op(), 2..=MAX_BODY), 0..4u64).boxed()
+    } else {
+        (prop::collection::vec(op(), 6..=MAX_BODY), Just(0)).boxed()
+    };
     (
-        prop::collection::vec(op(), 6..=MAX_BODY),
+        body,
         stopper(),
         alu(),
         prop::array::uniform8(register),
@@ -555,8 +596,8 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
         },
     )
         .prop_map(
-            |(
-                mut ops,
+            move |(
+                (mut ops, shift),
                 stopper,
                 slot,
                 registers,
@@ -568,7 +609,7 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                 toggle,
             )| Case {
                 words: {
-                    if let Some((at, word)) = stopper {
+                    if let Some((at, word)) = stopper.filter(|_| family != Family::Region) {
                         ops.insert(at.min(ops.len()), Op::Word(word));
                     }
                     if let Some((_, at)) = toggle {
@@ -591,6 +632,7 @@ fn case(family: Family) -> impl Strategy<Value = Case> {
                 mapping,
                 timer,
                 toggle: toggle.map(|(bits, _)| bits),
+                shift,
             },
         )
 }
@@ -644,7 +686,7 @@ fn start(template: &Machine, case: &Case) -> Machine {
         machine.cpu.gpr[27] = CODE_VA + mapping.code_offset;
     } else {
         write(&mut machine.ram[at..], &case.words);
-        machine.cpu.gpr[16] = CACHED_BASE;
+        machine.cpu.gpr[16] = CACHED_BASE + 4 * case.shift;
         machine.cpu.gpr[17] = UNCACHED_BASE;
     }
     // CU1 and CU0 as at the boot handoff, with FR for full-width registers.
@@ -699,6 +741,10 @@ struct Reach {
     // and ended under each setting.
     toggled: u32,
     native_both: u32,
+    // Cases with a compiled loop region after warmup, and cases whose
+    // regions completed iterations after warmup.
+    regions: u32,
+    region_iterations: u32,
     retired: u64,
     native_retired: u64,
 }
@@ -750,6 +796,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
         .filter(|region| matches!(region.plan, crate::reference::native::Plan::Ready(_)))
         .count() as u64;
     reach.compiled += u32::from(engine.blocks.has_charges() && warm.compiled_regions > loops);
+    reach.regions += u32::from(loops > 0);
     let resident = mapped();
     let mut interrupted = false;
     let mut settings = [false; 2];
@@ -812,6 +859,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     reach.data_served += after.1 - before.1;
     prop_assert_eq!(native.state_digest(), stepped.state_digest());
     let end = engine.stats();
+    reach.region_iterations += u32::from(end.iterations > warm.iterations);
     reach.native_after_warmup += u32::from(end.retired > warm.retired);
     reach.retired += end.retired + end.reference_retired;
     reach.native_retired += end.retired;
@@ -840,7 +888,7 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
         "generated blocks ({family:?}): {} of {cases} compiled blocks, {} ran generated \
          code after warmup, {} took a timer interrupt after warmup, {} ended generated \
          code at one, {} flipped Status bits after warmup, {} ran generated code under \
-         both settings, {} ran mapped \
+         both settings, {} had a loop region ({} iterated after warmup), {} ran mapped \
          resident code ({} retired), {} served mapped data there ({} accesses), {} of {} \
          retired natively",
         reach.compiled,
@@ -849,6 +897,8 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
         reach.timer_bounded,
         reach.toggled,
         reach.native_both,
+        reach.regions,
+        reach.region_iterations,
         reach.resident_code,
         reach.resident_retired,
         reach.resident_data,
@@ -885,7 +935,13 @@ fn generated_hot_blocks_match_stepped_execution_on_many_cases() {
     };
     let cases = read("PINCH64_CPU_BLOCK_CASES", 500) as u32;
     let seed = read("PINCH64_CPU_BLOCK_SEED", 1);
-    for family in [Family::Kseg0, Family::Mapped, Family::Timer, Family::Status] {
+    for family in [
+        Family::Kseg0,
+        Family::Mapped,
+        Family::Timer,
+        Family::Status,
+        Family::Region,
+    ] {
         sweep(cases, seed, family);
     }
 }
@@ -936,5 +992,18 @@ fn generated_status_changes_match_stepped_execution_at_short_requests_and_event_
         reach.native_after_warmup >= CASES * 3 / 4,
         "{}",
         reach.native_after_warmup
+    );
+}
+
+#[test]
+fn generated_loop_regions_match_stepped_execution_at_short_requests_and_event_cuts() {
+    let reach = sweep(CASES, 0x07e6_10a5, Family::Region);
+    // Most cases must compile a loop region by the end of warmup and
+    // complete region iterations in the short requests after it.
+    assert!(reach.regions >= CASES * 3 / 4, "{}", reach.regions);
+    assert!(
+        reach.region_iterations >= CASES * 3 / 4,
+        "{}",
+        reach.region_iterations
     );
 }

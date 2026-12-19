@@ -1945,6 +1945,23 @@ check at block entry or in either resident COP1 path fails this test, and so
 does a block that keeps the FR setting it was compiled under. The generated bodies don't reach a guard prefix
 with CU1 clear. An authored fallthrough case covers that choice.
 
+The other families never compile a loop region: `decode_loop` accepts only
+straight integer bodies and recognized idioms, and their bodies draw words
+it refuses, such as COP1, checked arithmetic, other widths and a second base.
+`generated_loop_regions_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases drawn for that decoder: unchecked integer work, word
+products and HI/LO reads, and signed word loads and stores through s0 within
+one 16-byte span. s0 starts zero to three words into its line, so some spans
+cross into the next line and the region's data guard must refuse them. At
+least three quarters of the cases must compile a loop region by the end of
+warmup and complete region iterations after it. Dropping the line-span guard
+or the region's internal multiply wait fails this test, and the span guard is
+caught by no other test. Not caught here: a region store that leaves its line
+clean, because stepping has already dirtied the line during warmup, and the
+wait carried from the last operation into the next iteration. The idiom
+regions (streams, fills, scans, lookups and cache walks) keep their authored
+tests.
+
 Out of scope: ASID or mapping changes during a run, mapped accesses at EXL or
 ERL, user, supervisor and 64-bit addressing, page sizes other than 4 KiB,
 multiple matches and TLB shutdown, RCP and software interrupts, interrupt-enable
