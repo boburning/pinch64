@@ -1,5 +1,13 @@
 # Build-versus-adopt follow-through — December 18, 2026
 
+**Qt-specific follow-through superseded — December 18, 2026.** The approved
+[Slint routing](../SLINT_MIGRATION.md#future-roadmap-work) replaces the future Qt
+direction in R10, R13, R14 and R16 below. R13's proposed application Qt ABI
+generation task is retired in favor of typed Rust interfaces. New presenter,
+platform-service and package work targets Slint under the existing owners;
+Qt measurements and published-source obligations keep their original scope.
+The original finding rows and results remain intact as a dated record.
+
 This record reconciles the 31 findings from the source review at
 [`2b9178c`](https://github.com/boburning/pinch64/tree/2b9178c420150c5a09bb213c8cfa86eab9502278)
 with the repository at
