@@ -112,6 +112,12 @@ impl ButtonLatch {
         self.held = held;
     }
 
+    /// Treat `held` as already held, as when a device starts reporting with
+    /// buttons down. Those buttons toggle only on their next press.
+    pub fn settle(&mut self, held: u16) {
+        self.held |= held;
+    }
+
     /// Replace the toggle buttons of a host sample with their latched state.
     pub fn apply(self, mut state: ControllerState) -> ControllerState {
         state.buttons = state.buttons & !self.toggles | self.latched;
@@ -217,5 +223,14 @@ mod tests {
         latch.release();
         latch.observe(A);
         assert_eq!(latch.apply(sample(A)).buttons, 0);
+
+        // A device that appears with A down doesn't toggle it.
+        latch.observe(0);
+        latch.settle(A);
+        latch.observe(A);
+        assert_eq!(latch.apply(sample(A)).buttons, 0);
+        latch.observe(0);
+        latch.observe(A);
+        assert_eq!(latch.apply(sample(A)).buttons, A);
     }
 }

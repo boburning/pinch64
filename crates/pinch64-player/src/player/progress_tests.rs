@@ -364,6 +364,24 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
         b"P64TGL\x01\0\0\x20\x80\0\0\0\0".to_vec()
     );
     assert_eq!(player.toggle_mask(1), Some(0x8020));
+    let saved = fs::read(&toggles).unwrap();
+    for (phase, pending) in [
+        (Phase::Paused, Pending::Resuming),
+        (Phase::Playing, Pending::None),
+    ] {
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = phase;
+            output.pending = pending;
+        }
+        assert_eq!(player.change_toggles(&scratch.0, 1, 0), EditResult::Invalid);
+        assert_eq!(
+            player.choose_key_layout(&scratch.0, Layout::RightHand),
+            EditResult::Invalid
+        );
+        assert_eq!(fs::read(&toggles).unwrap(), saved);
+        assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHR");
+    }
 
     // A fresh process reads both back.
     let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
