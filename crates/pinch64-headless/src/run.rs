@@ -1802,7 +1802,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
 
 /// The kind of a halt that a movie can record: a guest-side stop, which
 /// the same core reproduces from the same input. A renderer failure
-/// depends on the host, so it has none.
+/// depends on the host, so it has none. The kind, `stalled_` prefix
+/// included, is part of the movie format.
 fn movie_halt_kind(halt: &Halt) -> Option<String> {
     match halt {
         Halt::Machine(_) | Halt::Stalled(_) => Some(describe_halt(halt).0),
