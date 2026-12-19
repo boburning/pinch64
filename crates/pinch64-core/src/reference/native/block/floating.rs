@@ -143,7 +143,7 @@ impl Block {
                 hidden: machine.hidden_rdram.as_mut(),
             },
             layout,
-            timing: timed.then(|| LineTiming {
+            timing: timed.then_some(LineTiming {
                 ri: machine.ri.as_mut(),
                 dirty_refill: &mut machine.dirty_refill,
                 picture_line,

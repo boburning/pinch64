@@ -617,6 +617,6 @@ mod tests {
                 }
             }
         }
-        assert!(DATA_LINE_FILL + DATA_LINE_WRITE_BACK <= MAX_DATA_LINE_STALL);
+        const { assert!(DATA_LINE_FILL + DATA_LINE_WRITE_BACK <= MAX_DATA_LINE_STALL) };
     }
 }
