@@ -161,13 +161,19 @@ impl Editor {
         if self.scope.is_none()
             || self.scope != scope(view)
             || view.phase != Phase::Home
-            || self.view.page != Page::Overview
             || self.view.key != key
             || self.saving.is_some()
         {
             return None;
         }
         let mode = match action {
+            Action::ImportCards
+                if self.view.page == Page::Cards
+                    && self.view.receipt.status == crate::CardStatus::Idle =>
+            {
+                super::Launch::Cards
+            }
+            _ if self.view.page != Page::Overview => return None,
             Action::OpenPaused => super::Launch::Paused,
             Action::OpenBuffered => super::Launch::Buffered,
             Action::ImportSave => super::Launch::Import,
@@ -189,6 +195,7 @@ impl Editor {
         self.view.status = match file {
             Err(()) => Status::PickerFailed,
             Ok(None) => Status::Ready,
+            Ok(Some(_)) if self.view.page == Page::Cards => Status::Ready,
             Ok(Some(_)) => {
                 self.view.page = Page::Closed;
                 self.scope = None;
@@ -202,7 +209,7 @@ impl Editor {
         self.launch_focus = match launch {
             super::Launch::Paused => Some(Action::OpenPaused),
             super::Launch::Buffered => Some(Action::OpenBuffered),
-            super::Launch::Play => None,
+            super::Launch::Play | super::Launch::Cards => None,
             super::Launch::Import => Some(Action::ImportSave),
             super::Launch::Restore => Some(Action::RestoreCard),
         };
@@ -266,7 +273,8 @@ impl Editor {
 
     pub fn observe(&mut self, ui: &AppWindow, next: &Observation, closing: bool) -> bool {
         self.restore_launch_focus(next, closing);
-        let waiting = self.saving.is_some() && next.pending == Pending::SavingSettings;
+        let waiting = (self.saving.is_some() && next.pending == Pending::SavingSettings)
+            || (self.view.page == Page::Cards && next.pending == Pending::InstallingCards);
         if self.scope.is_some() && !waiting && (closing || self.scope != scope(next)) {
             self.saving = None;
             self.scope = None;
@@ -276,6 +284,13 @@ impl Editor {
         }
         if !waiting && let Some(success) = self.saving.take() {
             self.view.status = outcome(next.edit_result.unwrap_or(EditResult::Invalid), success);
+            self.dirty = true;
+        }
+        if self.view.page == Page::Cards
+            && let Some(result) = next.card_install
+        {
+            self.view.status = Status::Ready;
+            self.view.receipt = super::cards::receipt(result);
             self.dirty = true;
         }
         if !std::mem::take(&mut self.dirty) {
@@ -288,6 +303,7 @@ impl Editor {
         panel.key = self.serial.to_string().into();
         if self.scope.is_some() {
             panel.game = next.phase == Phase::Paused;
+            panel.blocked = next.save_blocked;
             panel.available = !panel.game || next.game_settings.is_some();
             panel.uncertain = panel.game && panel.available && next.next_ports.is_none();
             panel.pause_on_disconnect = next.pause_on_disconnect;
@@ -324,6 +340,27 @@ impl Editor {
 }
 
 impl super::Desktop {
+    pub(super) fn import_cards(&mut self, source: std::path::PathBuf) {
+        self.install_cards(pinch64_player::Action::ImportCards {
+            profile: self.profile.clone(),
+            source,
+        });
+    }
+
+    fn install_cards(&mut self, request: pinch64_player::Action) {
+        let panel = &mut self.setup.view;
+        if panel.page != Page::Cards || panel.receipt.status != crate::CardStatus::Idle {
+            return;
+        }
+        panel.focus = Action::Back;
+        panel.status = if self.player.request(request) {
+            Status::Saving
+        } else {
+            Status::Unavailable
+        };
+        self.setup.dirty = true;
+    }
+
     fn apply_choice(&mut self, value: Choice) -> Status {
         let panel = &self.setup.view;
         if panel.page == Page::Memory && !panel.game {
@@ -393,8 +430,23 @@ impl super::Desktop {
                 self.setup.scope = None;
             }
             Action::Back => {
+                if panel.page == Page::Cards {
+                    panel.focus = Action::Cards;
+                    panel.receipt = Default::default();
+                }
                 panel.page = Page::Overview;
                 panel.status = Status::Ready;
+            }
+            Action::CreateCard if panel.page == Page::Cards && !panel.blocked => {
+                self.install_cards(pinch64_player::Action::CreateCard {
+                    profile: self.profile.clone(),
+                });
+            }
+            _ if panel.page == Page::Cards => return,
+            Action::Cards if overview => {
+                panel.page = Page::Cards;
+                panel.status = Status::Ready;
+                panel.receipt = Default::default();
             }
             Action::Choose if !overview && panel.available && panel.port == port => {
                 let result = self.apply_choice(value);

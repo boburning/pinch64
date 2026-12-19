@@ -292,6 +292,62 @@ fn unreadable_defaults(profile: &std::path::Path) {
     std::fs::remove_dir(profile).unwrap();
 }
 
+// A fast worker can finish before the first observation after Create.
+// In that case Back has never been disabled, and the focused row vanishes.
+#[test]
+fn keyboard_can_leave_an_immediate_card_receipt() {
+    use slint::platform::{Key, WindowEvent};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_setup(SetupView {
+        key: "1".into(),
+        page: SetupPage::Cards,
+        focus: SetupAction::Back,
+        ..Default::default()
+    });
+    let weak = ui.as_weak();
+    ui.on_setup_action(move |action, _, _, key| {
+        let ui = weak.unwrap();
+        let mut view = ui.get_setup();
+        assert_eq!(key, view.key);
+        match action {
+            SetupAction::CreateCard => {
+                view.key = "2".into();
+                view.receipt.status = CardStatus::Created;
+                view.receipt.number = 1;
+            }
+            SetupAction::Back => view.page = SetupPage::Overview,
+            other => panic!("{other:?}"),
+        }
+        ui.set_setup(view);
+    });
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
+    let tap = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        settle();
+    };
+    ui.show().unwrap();
+    settle();
+    tap(Key::Backtab);
+    tap(Key::Backtab);
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().receipt.status, CardStatus::Created);
+    inside(&ui, "Back");
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().page, SetupPage::Overview);
+    ui.hide().unwrap();
+}
+
 fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     use SetupAction as Act;
     use SetupChoice as Choice;
@@ -538,6 +594,62 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     action(Act::Choose, 3, Choice::Connected);
     assert_eq!(port().pak, Choice::Rumble);
     assert!(port().override_mode && !port().override_pak);
+    action(Act::Cards, 0, Choice::Auto);
+    inside(ui, "Back");
+    let create = button(ui, "Create blank card")
+        .accessible_description()
+        .unwrap();
+    assert!(create.contains("immediately in the first unused slot"));
+    assert!(create.contains("Existing cards stay in place"));
+    tap(Key::Backtab);
+    within_scroll(ui, "SetupPanel", "Import cards…");
+    let warning = button(ui, "Import cards…")
+        .accessible_description()
+        .unwrap();
+    for text in [
+        "starts on selection",
+        "different free slot",
+        "Restore previous card",
+    ] {
+        assert!(warning.contains(text), "{text}");
+    }
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().status, SetupStatus::PickerFailed);
+    assert_eq!(ui.get_setup().focus, Act::ImportCards);
+    assert!(!profile.join("paks").exists());
+    let old = ui.get_setup().key;
+    action(Act::Back, 0, Choice::Auto);
+    within_scroll(ui, "SetupPanel", "Controller Pak files…");
+    action(Act::Cards, 0, Choice::Auto);
+    ui.invoke_setup_action(Act::CreateCard, 0, Choice::Auto, old);
+    assert_eq!(ui.get_setup().status, SetupStatus::Ready);
+    assert!(!profile.join("paks").exists());
+    action(Act::CreateCard, 0, Choice::Auto);
+    assert_eq!(ui.get_setup().receipt.status, CardStatus::Created);
+    assert!(
+        button(ui, "Back")
+            .accessible_description()
+            .unwrap()
+            .contains("Created Card 1")
+    );
+    // Even a fresh callback is invalid on a receipt.
+    action(Act::CreateCard, 0, Choice::Auto);
+    action(Act::ImportCards, 0, Choice::Auto);
+    assert_eq!(ui.get_setup().receipt.status, CardStatus::Created);
+    assert!(!profile.join("paks/controller-2.mpk").exists());
+    assert_eq!(
+        std::fs::read(profile.join("paks/controller-1.mpk"))
+            .unwrap()
+            .len(),
+        32768
+    );
+    tap(Key::Escape);
+    assert_eq!(ui.get_setup().page, Page::Overview);
+    assert_eq!(ui.get_setup().receipt.status, CardStatus::Idle);
+    assert_eq!(std::fs::read(&setup).unwrap(), expected);
+    std::fs::remove_file(profile.join("paks/controller-1.mpk")).unwrap();
+    std::fs::remove_file(profile.join("paks/controller-1.lock")).unwrap();
+    std::fs::remove_dir(profile.join("paks")).unwrap();
     // Simulate a different window saving a valid but newer setup.
     let mut other = *expected;
     other[7] = 1;

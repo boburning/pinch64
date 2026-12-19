@@ -407,6 +407,91 @@ fn defaults_and_title_writes_preserve_overrides_and_active_hardware() {
 }
 
 #[test]
+fn card_install_reserves_the_player_through_a_partial_import() {
+    use crate::{CardInstall, ImportError};
+
+    let scratch = Scratch::new("card-install");
+    let profile = &scratch.0;
+    let source = profile.join("four.mpk");
+    let card = |n| profile.join(format!("paks/controller-{n}.mpk"));
+    let create = || Action::CreateCard {
+        profile: profile.clone(),
+    };
+    let import = || Action::ImportCards {
+        profile: profile.clone(),
+        source: source.clone(),
+    };
+    let timeout = Duration::from_secs(10);
+    let (start, held) = mpsc::channel();
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::spawn(move |exchange, requests| {
+        held.recv_timeout(timeout).unwrap();
+        run(
+            exchange,
+            requests,
+            &move || {
+                let _ = posted.send(());
+            },
+            None,
+        )
+    })
+    .unwrap();
+
+    player.exchange.observation().phase = Phase::Playing;
+    assert!(!player.request(create()));
+    player.exchange.observation().phase = Phase::Paused;
+    assert!(!player.request(import()));
+    player.exchange.observation().save_blocked = true;
+    assert!(!player.request(create()));
+    player.exchange.observation().save_blocked = false;
+    assert!(player.request(create()));
+    let before = player.observe(false);
+    assert_eq!(before.pending, Pending::InstallingCards);
+    assert!(before.card_install.is_none());
+    assert!(!card(1).exists());
+    assert!(!player.request(create()));
+    assert!(!player.request(Action::Resume));
+    start.send(()).unwrap();
+    wake.recv_timeout(timeout).unwrap();
+    let created = fs::read(card(1)).unwrap();
+    assert_eq!(created.len(), 32768);
+    assert!(!player.request(Action::Resume));
+    let after = player.observe(false);
+    assert_eq!(after.pending, Pending::None);
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.card_install, Some(CardInstall::Created(Ok(1))));
+    assert!(player.observe(false).card_install.is_none());
+
+    player.exchange.observation().phase = Phase::Home;
+    // Four nonblank, unrecognized media. Preserve each one verbatim.
+    let bytes = [0x31, 0x42, 0x53, 0x64]
+        .into_iter()
+        .flat_map(|byte| std::iter::repeat_n(byte, 32768))
+        .collect::<Vec<u8>>();
+    fs::write(&source, &bytes).unwrap();
+    assert!(player.request(import()));
+    wake.recv_timeout(timeout).unwrap();
+    assert!(!player.request(import()));
+    assert!(!player.request(create()));
+    let result = player.observe(false);
+    assert_eq!(result.pending, Pending::None);
+    assert_eq!(
+        result.card_install,
+        Some(CardInstall::Several(
+            [Some(2), Some(3), Some(4), None],
+            Err(ImportError::Full)
+        ))
+    );
+    assert!(player.observe(false).card_install.is_none());
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    assert_eq!(fs::read(card(1)).unwrap(), created);
+    for (port, expected) in bytes.as_chunks::<32768>().0.iter().take(3).enumerate() {
+        assert_eq!(fs::read(card(port + 2)).unwrap(), expected.as_slice());
+    }
+    player.finish().unwrap();
+}
+
+#[test]
 fn settings_reserve_the_paused_session_through_the_ui_handoff() {
     let scratch = Scratch::new("settings");
     let profile = &scratch.0;

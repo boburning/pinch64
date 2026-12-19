@@ -6,6 +6,7 @@ export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { Theme } from "theme.slint";
 import { CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
+export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { SetupAction, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
 export { SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
 import { SessionPanel } from "session-panel.slint";
@@ -28,6 +29,8 @@ export global PlayerMessages {
     out property <string> match-title: @tr("Choose the matching game to import the save");
     out property <string> save-filter: @tr("Cartridge saves and history");
     out property <string> restore-title: @tr("Select a previous card or a verified copy");
+    out property <string> cards-title: @tr("Import Controller Paks");
+    out property <string> cards-filter: @tr("Controller Paks and save sets");
     out property <string> card-filter: @tr("Controller Paks and history");
     out property <string> recovery-failed: @tr("Couldn’t start recovery. Choose the copy again.");
     out property <string> open-failed: @tr("Couldn’t start opening this game.");
