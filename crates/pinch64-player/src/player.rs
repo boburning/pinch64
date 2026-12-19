@@ -1696,6 +1696,9 @@ impl Player {
                         Change::Range { next, .. } => {
                             self.exchange.input.lock().unwrap().sticks = next
                         }
+                        Change::Toggles { next, .. } => {
+                            self.exchange.input.lock().unwrap().set_toggles(next)
+                        }
                     }
                 }
                 result

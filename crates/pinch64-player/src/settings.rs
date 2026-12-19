@@ -58,6 +58,10 @@ pub(crate) enum Change {
         old: stick_settings::Settings,
         next: stick_settings::Settings,
     },
+    Toggles {
+        old: toggles::Settings,
+        next: toggles::Settings,
+    },
 }
 
 impl SettingsWrite {
@@ -66,6 +70,7 @@ impl SettingsWrite {
             Change::Keys { old, next } => next.save(&self.profile, *old),
             Change::Buttons { old, next } => next.save(&self.profile, *old),
             Change::Range { old, next } => next.save(&self.profile, *old),
+            Change::Toggles { old, next } => next.save(&self.profile, *old),
         };
         (EditResult::from_write(result), self.change)
     }
@@ -125,13 +130,14 @@ impl Player {
     }
 
     /// Replace every key with a complete layout, such as a one-handed one.
-    pub fn choose_key_layout(&mut self, profile: &Path, layout: keyboard::Layout) -> EditResult {
+    /// On acceptance, wait for Observation::edit_result before another edit.
+    pub fn choose_key_layout(&mut self, profile: &Path, layout: keyboard::Layout) -> bool {
         if !self.can_edit_bindings() {
-            return EditResult::Invalid;
+            return false;
         }
         let old = self.key_bindings;
         let next = keyboard::Bindings::layout(layout);
-        EditResult::publish(next.save(profile, old), || self.key_bindings = next)
+        self.queue_settings(profile, Change::Keys { old, next })
     }
 
     pub fn pad_source(&self, port: usize, action: usize) -> Option<u8> {
@@ -186,16 +192,17 @@ impl Player {
         self.toggles().0.get(port).copied()
     }
 
-    /// Save which buttons toggle on one port. Every latched button is
-    /// released, on every port.
-    pub fn change_toggles(&mut self, profile: &Path, port: usize, mask: u16) -> EditResult {
+    /// Save which buttons toggle on one port. When the file is replaced,
+    /// every latched button is released, on every port. On acceptance, wait
+    /// for Observation::edit_result before another edit.
+    pub fn change_toggles(&mut self, profile: &Path, port: usize, mask: u16) -> bool {
         if !self.can_edit_bindings() {
-            return EditResult::Invalid;
+            return false;
         }
         let old = self.toggles();
         let Some(next) = old.with(port, mask) else {
-            return EditResult::Invalid;
+            return false;
         };
-        EditResult::publish(next.save(profile, old), || self.set_toggles(next))
+        self.queue_settings(profile, Change::Toggles { old, next })
     }
 }
