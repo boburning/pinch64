@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
+use pinch64_player::{MenuCommand, Pending, Phase};
+use slint::platform::{Key, WindowEvent};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn compact() -> AppWindow {
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.set_text_size(35.);
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui
+}
+
+fn draw(ui: &AppWindow) {
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(380));
+    ui.window().take_snapshot().unwrap();
+}
+
+fn wheel(ui: &AppWindow, list: &ElementHandle, over_bar: bool, delta_y: f32) {
+    let pos = list.absolute_position();
+    let x = if over_bar {
+        list.size().width - 7.
+    } else {
+        22.
+    };
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(pos.x + x, pos.y + 20.),
+        delta_x: 0.,
+        delta_y,
+    });
+    draw(ui);
+}
+
+#[test]
+fn wheel_over_the_menu_cannot_end_a_hidden_session() {
+    check_end(false);
+}
+
+#[test]
+fn wheel_over_the_scrollbar_cannot_end_a_hidden_session() {
+    check_end(true);
+}
+
+fn check_end(over_bar: bool) {
+    let ui = compact();
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        focus: Intent::EndGame,
+        ready: true,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    let label = "End game";
+    within_scroll(&ui, "SessionPanel", label);
+    let row = button(&ui, label);
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let hide = || {
+        wheel(&ui, &list, over_bar, -100_000.);
+        let end = row.absolute_position().y + row.size().height - list.absolute_position().y;
+        assert!(end <= 0., "still in view at {end}");
+    };
+    let activate = || {
+        app::menu::navigate(
+            &ui,
+            Phase::Paused,
+            Pending::None,
+            vec![MenuCommand::Activate],
+        );
+        draw(&ui);
+    };
+    hide();
+    activate();
+    assert!(
+        requests.borrow().is_empty(),
+        "ended with the action offscreen"
+    );
+    within_scroll(&ui, "SessionPanel", label);
+
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+    hide();
+    wheel(&ui, &list, over_bar, 100_000.);
+    within_scroll(&ui, "SessionPanel", label);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Space.into(),
+    });
+    assert!(requests.borrow().is_empty(), "revived a held action");
+    activate();
+    assert_eq!(requests.take(), [Intent::EndGame]);
+    ui.hide().unwrap();
+}
+
+fn keystroke(ui: &AppWindow, key: Key) {
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    draw(ui);
+}
+
+#[test]
+fn hidden_home_button_in_a_nested_layout_needs_a_second_press() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        home: true,
+        status: "Explanation\n".repeat(14).into(),
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "AppWindow::home")
+        .next()
+        .unwrap();
+    let action = button(&ui, "Open game");
+    wheel(&ui, &list, false, 100_000.);
+    let top = || action.absolute_position().y - list.absolute_position().y;
+    assert!(top() > list.size().height, "still visible at {}", top());
+    keystroke(&ui, Key::Return);
+    assert!(requests.borrow().is_empty());
+    assert!(
+        top() >= -1. && top() + action.size().height <= list.size().height + 1.,
+        "after reveal {}",
+        top()
+    );
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::OpenGame]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_hidden_key_mapping_cannot_begin_capture() {
+    let ui = compact();
+    ui.set_text_size(20.);
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    ui.set_keyboard(KeyboardView {
+        showing: true,
+        readable: true,
+        key: "keyboard".into(),
+        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from("F"); 18])),
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_keyboard_action(move |action, row, _| seen.borrow_mut().push((action, row)));
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+        .next()
+        .unwrap();
+    keystroke(&ui, Key::Tab);
+    let label = "Stick left · F";
+    within_scroll(&ui, "KeyboardPanel", label);
+    let row = button(&ui, label);
+    wheel(&ui, &list, true, -100_000.);
+    assert!(row.absolute_position().y + row.size().height <= list.absolute_position().y);
+    keystroke(&ui, Key::Space);
+    assert!(requests.borrow().is_empty());
+    within_scroll(&ui, "KeyboardPanel", label);
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [(KeyboardAction::Choose, 0)]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn scrolling_the_gamepad_list_cannot_activate_a_hidden_assignment() {
+    check_gamepad(false);
+}
+
+#[test]
+fn paging_the_gamepad_list_cannot_activate_a_hidden_assignment() {
+    check_gamepad(true);
+}
+
+fn assignments(ui: &AppWindow) -> Rc<RefCell<Vec<(GamepadAction, i32)>>> {
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    ui.set_gamepads(GamepadView {
+        showing: true,
+        key: "17".into(),
+        page: GamepadPage::Assignments,
+        focus_row: -1,
+        selected: -1,
+        reconnect: -1,
+        devices: std::array::from_fn::<_, 4, _>(|_| GamepadDevice::default()).into(),
+        commands: ModelRc::new(VecModel::from(
+            (0..4)
+                .map(|index| GamepadCommand {
+                    action: GamepadAction::Edit,
+                    index,
+                    key: "17".into(),
+                })
+                .collect::<Vec<_>>(),
+        )),
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_gamepad_command(move |command| seen.borrow_mut().push((command.action, command.index)));
+    ui.show().unwrap();
+    draw(ui);
+    requests
+}
+
+#[test]
+fn gamepad_navigation_and_activation_in_one_batch_uses_the_new_visible_assignment() {
+    let ui = compact();
+    ui.set_text_size(16.);
+    ui.window().set_size(LogicalSize::new(860., 740.));
+    let requests = assignments(&ui);
+    within_scroll(&ui, "GamepadPanel", "Controller 1 controls");
+    app::menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::Next, MenuCommand::Activate],
+    );
+    assert_eq!(requests.take(), [(GamepadAction::Edit, 0)]);
+    ui.hide().unwrap();
+}
+
+fn check_gamepad(paging: bool) {
+    let ui = compact();
+    ui.set_text_size(24.);
+    let requests = assignments(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "GamepadPanel::scroll")
+        .next()
+        .unwrap();
+    keystroke(&ui, Key::Tab);
+    draw(&ui);
+    let label = "Controller 1 controls";
+    let row = button(&ui, label);
+    let top = || row.absolute_position().y - list.absolute_position().y;
+    assert!(top() >= -1.);
+    if paging {
+        for _ in 0..4 {
+            keystroke(&ui, Key::PageDown);
+        }
+    } else {
+        wheel(&ui, &list, true, -100_000.);
+    }
+    assert!(
+        top() + row.size().height <= 0.,
+        "not hidden at {} + {}",
+        top(),
+        row.size().height
+    );
+    let activate = || {
+        app::menu::navigate(
+            &ui,
+            Phase::Paused,
+            Pending::None,
+            vec![MenuCommand::Activate],
+        );
+        draw(&ui);
+    };
+    activate();
+    assert!(
+        requests.borrow().is_empty(),
+        "activated a hidden gamepad command"
+    );
+    assert!(top() >= -1. && top() < list.size().height);
+
+    // Returning to the same assignment cannot revive a previous press.
+    let start = top();
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+    wheel(&ui, &list, false, -100_000.);
+    assert!(top() + row.size().height <= 0.);
+    wheel(&ui, &list, false, start - top());
+    assert!(
+        (top() - start).abs() <= 1.,
+        "expected {start}, got {}",
+        top()
+    );
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Space.into(),
+    });
+    assert!(requests.borrow().is_empty());
+    activate();
+    assert_eq!(requests.take(), [(GamepadAction::Edit, 0)]);
+    ui.hide().unwrap();
+}

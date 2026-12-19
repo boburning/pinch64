@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { ScrollView } from "std-widgets.slint";
-import { ReleaseScope } from "button.slint";
+import { ActionList, ActionViewport, ReleaseScope } from "button.slint";
 import { Theme } from "theme.slint";
 import { CardMessages, CardReceipt, CardStatus } from "card-receipt.slint";
 
@@ -90,11 +89,6 @@ export component Detail inherits Text {
     accessible-label: self.text;
 }
 
-export struct SettingViewport {
-    top: length,
-    height: length,
-}
-
 // The overview can change while the pointer is held. Dispatch the key
 // captured on press so the controller rejects a stale release.
 export component Setting inherits ReleaseScope {
@@ -140,40 +134,15 @@ export component Setting inherits ReleaseScope {
         clicked => { if (root.enabled) { root.clicked(self.pressed-key); } }
     }
     in property <bool> preferred;
-    in property <SettingViewport> viewport;
     callback reveal(length, length);
 
-    // Scrolling with the mouse can leave keyboard focus outside the
-    // viewport. Reveal that action on the first press without arming it.
-    // The fixed Back and Done buttons have no viewport.
-    private property <length> top: self.absolute-position.y - root.viewport.top;
-    private property <length> exposed: min(root.viewport.height, root.top + root.height) - max(0px, root.top);
-    // Require the start of the label even on oversized rows. Allow the
-    // 4px reveal margin and one pixel of rounding on scaled displays.
-    private property <bool> readable: root.viewport.height == 0px
-        || (root.top >= -1px && root.exposed > 0px
-            && root.exposed + 1px >= min(root.height, root.viewport.height - 4px));
-    active: root.has-focus && root.readable;
-    key-pressed(event) => {
-        if (!root.readable && (event.text == Key.Return || event.text == Key.Space)) {
-            if (!event.repeat) { root.reveal(root.y, root.height); }
-            return accept;
-        }
-        return reject;
-    }
+    request-view => { root.reveal(root.y, root.height); }
 
     horizontal-stretch: 1;
     init => { if (self.enabled && self.preferred) { self.focus(); } }
     changed enabled => {
         if (!self.enabled) { root.cancel(); }
         else if (self.preferred) { self.focus(); }
-    }
-    // Slint scrolls a newly focused item into view only if it fits.
-    // Avoid competing with that animation on ordinary rows.
-    private property <bool> oversized-focus: root.has-focus
-        && root.viewport.height > 0px && root.height > root.viewport.height;
-    changed oversized-focus => {
-        if (self.oversized-focus) { self.reveal(self.y, self.height); }
     }
     changed viewport => { if (self.has-focus) { self.reveal(self.y, self.height); } }
     changed y => { if (self.has-focus) { self.reveal(self.y, self.height); } }
@@ -258,17 +227,10 @@ export component SetupPanel inherits FocusScope {
             : @tr("Auto uses a verified accessory for the game or leaves the slot empty. Controller Pak uses the matching numbered card. Empty ports use no Pak.");
     }
 
-    private property <SettingViewport> viewport: {
-        top: scroll.absolute-position.y,
-        height: scroll.visible-height,
-    };
+    private property <ActionViewport> viewport: scroll.bounds;
 
     function reveal(top: length, size: length) {
-        if (top + scroll.content-y < 0px || size + 4px > scroll.visible-height) {
-            scroll.content-y = min(0px, 4px - top);
-        } else if (top + size + scroll.content-y > scroll.visible-height) {
-            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, scroll.visible-height - top - size - 4px));
-        }
+        scroll.reveal-row(top, size);
     }
 
     private property <[SetupChoice]> options: root.memory
@@ -319,8 +281,7 @@ export component SetupPanel inherits FocusScope {
                 : root.connection ? @tr("Controller {} connection", root.seat + 1)
                 : @tr("Controller {} accessory", root.seat + 1);
         }
-        scroll := ScrollView {
-            horizontal-scrollbar-policy: always-off;
+        scroll := ActionList {
             content-height: items.preferred-height;
             items := VerticalLayout {
                 width: scroll.visible-width;

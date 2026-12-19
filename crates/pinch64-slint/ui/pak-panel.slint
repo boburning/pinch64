@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Detail, Directory, PakFeedback, Setting, SettingViewport, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView } from "setup-panel.slint";
+import { ActionList, ActionViewport } from "button.slint";
+import { Detail, Directory, PakFeedback, Setting, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView } from "setup-panel.slint";
 
 export component PakPanel inherits FocusScope {
     in property <SetupView> setup;
@@ -75,17 +75,10 @@ export component PakPanel inherits FocusScope {
         return @tr("Note {} of {} · {} · Game {} · Blocks: {}", data.index + 1, data.count, name, data.game, data.blocks);
     }
 
-    private property <SettingViewport> viewport: {
-        top: scroll.absolute-position.y,
-        height: scroll.visible-height,
-    };
+    private property <ActionViewport> viewport: scroll.bounds;
 
     function reveal(top: length, size: length) {
-        if (top + scroll.content-y < 0px || size + 4px > scroll.visible-height) {
-            scroll.content-y = min(0px, 4px - top);
-        } else if (top + size + scroll.content-y > scroll.visible-height) {
-            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, scroll.visible-height - top - size - 4px));
-        }
+        scroll.reveal-row(top, size);
     }
 
     focus-on-click: false;
@@ -114,8 +107,7 @@ export component PakPanel inherits FocusScope {
             color: Theme.text;
             text: root.detail ? root.controller(root.setup.port, root.active) : @tr("Paks");
         }
-        scroll := ScrollView {
-            horizontal-scrollbar-policy: always-off;
+        scroll := ActionList {
             content-height: rows.preferred-height;
             rows := VerticalLayout {
                 width: scroll.visible-width;

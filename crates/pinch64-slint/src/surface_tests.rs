@@ -5,6 +5,7 @@
 
 mod archive_tests;
 mod pseudolocale_tests;
+mod visibility_tests;
 
 use super::*;
 use i_slint_backend_testing::ElementHandle;

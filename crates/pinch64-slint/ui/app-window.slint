@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Activation, Button } from "button.slint";
-import { ScrollView } from "std-widgets.slint";
+import { ActionList, Activation, Button } from "button.slint";
 import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryView } from "recovery-panel.slint";
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
@@ -395,8 +394,7 @@ export component AppWindow inherits Window {
                         border-width: 1px;
                         border-color: Theme.divider;
                         background: Theme.surface;
-                        home := ScrollView {
-                            horizontal-scrollbar-policy: always-off;
+                        home := ActionList {
                             content-height: content.preferred-height;
                             content := VerticalLayout {
                                 width: home.visible-width;
@@ -448,6 +446,8 @@ export component AppWindow inherits Window {
                                     alignment: stretch;
                                     spacing: root.height < 500px ? 8px : 14px;
                                     Button {
+                                        viewport: home.bounds;
+                                        reveal(position, size) => { home.reveal(position, size); }
                                         horizontal-stretch: 1;
                                         text: @tr("Open game");
                                         primary: true;
@@ -460,6 +460,8 @@ export component AppWindow inherits Window {
                                         clicked => { root.request(Intent.open-game); }
                                     }
                                     Button {
+                                        viewport: home.bounds;
+                                        reveal(position, size) => { home.reveal(position, size); }
                                         horizontal-stretch: 1;
                                         text: @tr("Game setup…");
                                         enabled: !root.busy;
@@ -468,22 +470,30 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed : Button {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
                                     text: @tr("Gamepads…");
                                     enabled: !root.busy;
                                     init => { if (root.gamepads.return-focus) { self.focus(); } }
                                     clicked => { root.request(Intent.gamepads); }
                                 }
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed : Button {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
                                     text: @tr("Diagnostics…");
                                     enabled: !root.busy;
                                     init => { if (root.report.return-focus) { self.focus(); } }
                                     clicked => { root.report-action(ReportAction.show, ""); }
                                 }
                                 if root.screen.failed : Button {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
                                     text: @tr("Close Pinch64");
                                     clicked => { root.request(Intent.quit); }
                                 }
                                 if root.screen.opening : Button {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
                                     text: @tr("Cancel");
                                     clicked => { root.request(Intent.cancel-open); }
                                 }

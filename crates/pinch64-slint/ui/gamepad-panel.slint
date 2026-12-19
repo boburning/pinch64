@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { ScrollView } from "std-widgets.slint";
-import { ReleaseScope } from "button.slint";
+import { ActionList, ActionViewport, ReleaseScope } from "button.slint";
 import { Theme } from "theme.slint";
 
 export enum GamepadPage { home, assignments, controls, source, reset, travel }
@@ -78,7 +77,8 @@ component GamepadButton inherits Rectangle {
     in property <string> key;
     in property <bool> current;
     in property <bool> primary;
-    in property <length> viewport;
+    in property <ActionViewport> viewport;
+    in property <int> pointer-generation;
     callback activate();
     callback cancel-press();
     callback reveal(length, length);
@@ -152,10 +152,16 @@ component GamepadButton inherits Rectangle {
         }
         clicked => { if (root.key != "" && self.pressed-key == root.key) { root.activate(); } }
     }
-    target := FocusScope {
+    // Bind the press to this visible row. The list can also move with
+    // Page Up or Page Down without changing the current assignment.
+    target := ReleaseScope {
         width: 0px;
         focus-on-click: false;
-        focus-lost => { root.cancel-press(); }
+        active: root.current && self.has-focus && root.key != "";
+        revision: "\{root.key}/\{root.pointer-generation}";
+        viewport: root.viewport;
+        request-view => { root.reveal(root.y, root.height); }
+        activate => { root.activate(); }
     }
 }
 
@@ -167,6 +173,9 @@ export component GamepadPanel inherits Rectangle {
     private property <bool> overview: root.page == GamepadPage.assignments;
     private property <string> selection-key;
     private property <int> selection: -1;
+    // A click or accessibility action on any row invalidates held input
+    // on another row, including the fixed Back button.
+    private property <int> pointer-generation;
     private property <int> current: selection-key == gamepads.key ? selection : gamepads.focus-row;
     // Player::pad_source uses this order for each port.
     private property <[string]> actions: [
@@ -304,11 +313,7 @@ export component GamepadPanel inherits Rectangle {
     }
 
     function reveal(top: length, size: length) {
-        if (top + scroll.content-y < 0px || size > scroll.visible-height) {
-            root.scroll-to(4px - top);
-        } else if (top + size + scroll.content-y > scroll.visible-height) {
-            root.scroll-to(scroll.visible-height - top - size - 4px);
-        }
+        scroll.reveal-row(top, size);
     }
 
     function step(delta: int) {
@@ -337,10 +342,7 @@ export component GamepadPanel inherits Rectangle {
     forward-focus: back;
     changed page => { if (root.current == -1) { root.scroll-to(0px); } }
 
-    keys := ReleaseScope {
-        active: root.gamepads.showing && root.gamepads.key != "";
-        revision: "\{root.gamepads.key}/\{root.current}";
-        activate => { root.activate(root.current); }
+    FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         key-pressed(event) => {
@@ -384,8 +386,7 @@ export component GamepadPanel inherits Rectangle {
                 text: @tr("Left stick moved on controller {}." | "Left sticks moved on controllers {}." % root.gamepads.moved-count, root.gamepads.moved-ports);
                 color: Theme.high-contrast ? Theme.text : Theme.action;
             }
-            scroll := ScrollView {
-                horizontal-scrollbar-policy: always-off;
+            scroll := ActionList {
                 content-height: items.preferred-height;
                 items := VerticalLayout {
                     width: scroll.visible-width;
@@ -433,10 +434,11 @@ export component GamepadPanel inherits Rectangle {
                         // A closing panel still receives change notifications.
                         // Its old rows must not take focus back from Pause.
                         current: root.gamepads.showing && root.current == row;
-                        viewport: scroll.visible-height;
+                        viewport: scroll.bounds;
+                        pointer-generation: root.pointer-generation;
                         reveal(top, size) => { root.reveal(top, size); }
-                        cancel-press => { keys.cancel(); }
-                        activate => { keys.cancel(); root.activate(row); }
+                        cancel-press => { root.pointer-generation += 1; }
+                        activate => { root.pointer-generation += 1; root.activate(row); }
                     }
                 }
             }
@@ -455,8 +457,9 @@ export component GamepadPanel inherits Rectangle {
                     current: root.gamepads.showing && root.current == -1;
                     label: root.overview || root.page == GamepadPage.home ? @tr("Close")
                         : root.page == GamepadPage.reset || root.page == GamepadPage.travel ? @tr("Cancel") : @tr("Back");
-                    cancel-press => { keys.cancel(); }
-                    activate => { keys.cancel(); root.activate(-1); }
+                    pointer-generation: root.pointer-generation;
+                    cancel-press => { root.pointer-generation += 1; }
+                    activate => { root.pointer-generation += 1; root.activate(-1); }
                 }
             }
         }
