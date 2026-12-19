@@ -1064,6 +1064,170 @@
           ]
         }
       ]
+    },
+    {
+      "id": "banjo-kazooie",
+      "title": "Banjo-Kazooie",
+      "kind": "retail",
+      "summary": "A save with 100 jigsaws and 900 notes loaded into Gruntilda’s Lair. Banjo has not been moved.",
+      "answer": "Too early to count on. An existing file with 100 jigsaws loads on Linux. Moving, collecting, saving in the app, speed and sound are unchecked.",
+      "sources": [
+        "banjo-kazooie-us-completed-seed"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, with scripted input.",
+        "sources": [
+          "banjo-kazooie-us-completed-seed"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Reading an existing save worked. A second automated boot from the save the test exported after the game’s own load write showed the same file. Saving in the app and saving new progress have not been tried.",
+        "sources": [
+          "banjo-kazooie-us-completed-seed"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only the file was loaded.",
+        "sources": [
+          "banjo-kazooie-us-completed-seed"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "note": "An automated run on Linux loaded a file with 100 jigsaws into Gruntilda’s Lair. Movement is untested.",
+          "sources": [
+            "banjo-kazooie-us-completed-seed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f-zero-x",
+      "title": "F-Zero X",
+      "kind": "retail",
+      "summary": "A save with the four main cups cleared on every difficulty showed the X Cup unlocked. No race has been run.",
+      "answer": "Too early to count on. An existing save loads its unlocked cups on Linux. Racing, creating a save, speed and sound are all unchecked.",
+      "sources": [
+        "f-zero-x-us-unlocked-seed"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, with scripted input.",
+        "sources": [
+          "f-zero-x-us-unlocked-seed"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Reading an existing save worked. Creating a new save has not been tried.",
+        "sources": [
+          "f-zero-x-us-unlocked-seed"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only the menus were checked.",
+        "sources": [
+          "f-zero-x-us-unlocked-seed"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "note": "An automated run on Linux reached course selection with the X Cup unlocked from an existing save. Racing is untested.",
+          "sources": [
+            "f-zero-x-us-unlocked-seed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "goldeneye-007",
+      "title": "GoldenEye 007",
+      "kind": "retail",
+      "summary": "A save with every mission unlocked listed all 20 missions. No mission has been played.",
+      "answer": "Too early to count on. An existing save lists every mission on Linux. Mission play, creating a save, speed and sound are unchecked.",
+      "sources": [
+        "goldeneye-us-missions-seed"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, with scripted input.",
+        "sources": [
+          "goldeneye-us-missions-seed"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Reading an existing save worked. Creating a new save has not been tried.",
+        "sources": [
+          "goldeneye-us-missions-seed"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only the menus were checked.",
+        "sources": [
+          "goldeneye-us-missions-seed"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "note": "An automated run on Linux listed all 20 missions from an existing save. Playing a mission is untested.",
+          "sources": [
+            "goldeneye-us-missions-seed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "super-smash-bros",
+      "title": "Super Smash Bros.",
+      "kind": "retail",
+      "summary": "A save with every fighter unlocked opened the full character select. No match has been played.",
+      "answer": "Too early to count on. An existing save shows all 12 fighters on Linux. Fighting, saving in the app, speed and sound are unchecked.",
+      "sources": [
+        "smash-us-roster-seed"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, with scripted input.",
+        "sources": [
+          "smash-us-roster-seed"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Reading an existing save worked. A second automated boot from the save the test exported after the game’s own menu writes showed the same roster. Saving in the app and saving new progress have not been tried.",
+        "sources": [
+          "smash-us-roster-seed"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only the menus were checked.",
+        "sources": [
+          "smash-us-roster-seed"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "note": "An automated run on Linux showed all 12 fighters from an existing save. Matches are untested.",
+          "sources": [
+            "smash-us-roster-seed"
+          ]
+        }
+      ]
     }
   ],
   "revisions": [
@@ -3892,8 +4056,30 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "banjo-kazooie-us-completed-seed",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "platform": "Linux",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot from a copy of the pinned RetroPie USA v1.0 completion EEPROM, used unchanged. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Press Start through the intro to file selection and load Game 1, then cold boot from the exported EEPROM and return to file selection.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "File select read “Game 1: Time 13:11:29, 100 jigsaws, 900 notes”. Loading it placed Banjo in Gruntilda’s Lair and wrote the EEPROM. The run produced 1,044,907 guest PCM frames. A second cold boot from the exported EEPROM showed the same Game 1 summary.",
+          "limits": "The runner exported the EEPROM explicitly; the player’s save writer was not used. Banjo was not moved and no new progress was made. Audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7862343326"
+          ]
         }
-      ]
+      ],
+      "game": "banjo-kazooie",
+      "edition": "USA, original release"
     },
     {
       "title": "BASS HUNTER 64",
@@ -5941,8 +6127,30 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "f-zero-x-us-unlocked-seed",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "platform": "Linux",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot from a copy of the pinned N64GameSaves unlocked SRAM, used unchanged. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Press Start through the title and menus to course selection.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Select Course showed the X Cup next to the Jack, Queen, King and Joker cups, each marked cleared on all four difficulties. The run produced 525,944 guest PCM frames. The SRAM bytes were unchanged.",
+          "limits": "This route reads the save and writes nothing. Racing, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7862343326"
+          ]
         }
-      ]
+      ],
+      "game": "f-zero-x",
+      "edition": "USA, original release"
     },
     {
       "title": "F1 POLE POSITION 64",
@@ -6550,8 +6758,30 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "goldeneye-us-missions-seed",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "platform": "Linux",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot from a copy of the pinned N64GameSaves mission-unlock EEPROM, used unchanged. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "At Select File, open the default folder and choose Select Mission, then do the same with the folder marked 007.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Select Mission listed all 20 missions, including Aztec and Egyptian. The default folder offered only Dam. The run produced 444,469 guest PCM frames. The EEPROM bytes were unchanged.",
+          "limits": "This route reads the save and writes nothing. Mission play, cheats, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7862343326"
+          ]
         }
-      ]
+      ],
+      "game": "goldeneye-007",
+      "edition": "USA, original release"
     },
     {
       "title": "GT64",
@@ -10758,8 +10988,30 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "smash-us-roster-seed",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "platform": "Linux",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot from a copy of the pinned N64GameSaves roster and stage SRAM, used unchanged. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Press Start through the title and menus to 1P Game character selection, then cold boot from the exported SRAM and repeat.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Character select offered all 12 fighters, including Luigi, Captain Falcon, Ness and Jigglypuff, with a total high score. The run produced 528,906 guest PCM frames. The game rewrote 3 bytes in both copies of its record during the menus. A second cold boot from the exported SRAM showed the same roster and score.",
+          "limits": "The runner exported the SRAM explicitly; the player’s save writer was not used. No gameplay progress was made between boots. Fighting, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7862343326"
+          ]
         }
-      ]
+      ],
+      "game": "super-smash-bros",
+      "edition": "USA, original release"
     },
     {
       "title": "SNOWBOARD KIDS",
