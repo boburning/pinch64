@@ -1881,19 +1881,31 @@ semantics distinct; this pilot does not require a general fuzzer or every opcode
 
 The first pilot (#938) covered halfword copies. The CPU block engine is the
 second family. `generated_hot_blocks_match_stepped_execution_at_short_requests_and_event_cuts`
-draws 24 fixed-seed loop bodies from the decoder's accepted families: ALU and
-checked arithmetic, word products and HI/LO reads, loads and stores of every
-width including LWL/LWR through a cached and an overlapping uncached view, and
-forward and likely branches. In 40% of cases it inserts a Count or Status read
-or a refused word. A small handler resumes after overflow, also from a branch
-slot. After warmup past the block threshold it compares stepped integer IR over
-40 short requests and event cuts. Every request checks the run report, PC, time,
-GPRs, HI/LO, exception registers, the data window and the D-cache. The state
+draws 48 fixed-seed loop bodies from the decoder's accepted families:
+- ALU and checked arithmetic, word products and HI/LO reads.
+- Loads and stores of every width including LWL/LWR, through a cached view and
+  an overlapping uncached view.
+- Forward and likely branches, including BC1.
+- COP1 arithmetic, conversion, comparison, GPR and FCSR moves, loads and stores.
+  Half the cases clear FR. Then doubleword compares, the one form the reference
+  refuses, use even sources. Other odd registers take the FR=0 resolution.
+  FPRs and the FCSR rounding mode, flush bit and rare enables are random.
+- In 40% of cases, a Count or Status read or a refused word.
+
+A small handler resumes after a trap, also from a branch slot. After warmup past
+the block threshold, the test compares stepped integer IR over 40 short requests
+and event cuts. Each cut checks the run report, PC, time, GPRs, HI/LO,
+exception registers, FPRs, FCSR, the data window and the D-cache. The state
 digest is checked every eighth cut and at the end. At least three quarters of the
-cases must compile a block beyond any loop region and retire generated work after
-warmup. Discovery and the oracle share integer IR lowering, so a lowering defect
-would not show. COP1, TLB-mapped and self-modifying code and interrupts are out of
-scope. For a longer replay, run the ignored
+cases must compile a block beyond any loop region and retire generated work
+after warmup.
+
+Discovery and the oracle share integer IR lowering. Blocks also call the shared
+COP1 operations. The comparison checks their plumbing, timing and exits, and the
+fast arithmetic paths that blocks take against the general ones that stepping
+takes. It is not evidence about floating-point hardware. TLB-mapped and
+self-modifying code and interrupts are out of scope. For a longer replay, run
+the ignored
 `generated_hot_blocks_match_stepped_execution_on_many_cases` with
 `PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.
 
