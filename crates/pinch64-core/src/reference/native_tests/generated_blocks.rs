@@ -15,8 +15,9 @@
 //! and cache choices, and the faults it leaves to stepping.
 //!
 //! A third family runs the KSEG0 loops with the Count/Compare timer
-//! interrupt enabled, so that interrupts arrive at generated points
-//! inside and between native and resident runs.
+//! interrupt enabled. Timer ticks then fall within spans that block,
+//! region and resident runs would otherwise cover, so their deadlines
+//! must stop before each tick.
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError, TestRunner};
@@ -47,25 +48,24 @@ const HANDLER: [u32; 5] = [
     0x4200_0018, // eret
 ];
 const WORK: [u32; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
-// The timer family's handler: rearm Compare on an interrupt, and skip
-// the faulting word on any other exception.
+// The timer family's handler: set Compare `delta` increments past the
+// Count it reads on an interrupt, and skip the faulting word on any
+// other exception.
 fn timer_handler(delta: u16) -> [u32; 13] {
-    [
+    let rearm = [
         0x401a_6800, // mfc0 k0, Cause
         0x335a_007c, // andi k0, k0, 0x7c
-        0x1740_0005, // bnez k0, skip
+        0x1740_0005, // bnez k0, HANDLER
         0,
         0x401a_4800,                    // mfc0 k0, Count
         0x275a_0000 | u32::from(delta), // addiu k0, k0, delta
         0x409a_5800,                    // mtc0 k0, Compare
         0x4200_0018,                    // eret
-        // skip:
-        0x401a_7000, // mfc0 k0, EPC
-        0x275a_0004, // addiu k0, k0, 4
-        0x409a_7000, // mtc0 k0, EPC
-        0,
-        0x4200_0018, // eret
-    ]
+    ];
+    let mut words = [0; 13];
+    words[..8].copy_from_slice(&rearm);
+    words[8..].copy_from_slice(&HANDLER);
+    words
 }
 // IE and IM7, the timer line.
 const TIMER_ENABLE: u32 = 0x8001;
@@ -656,8 +656,10 @@ struct Reach {
     resident_retired: u64,
     data_served: u64,
     native_after_warmup: u32,
-    // Cases that took a timer interrupt after warmup.
+    // Cases that took a timer interrupt after warmup, and cases where a
+    // request that retired generated code ended at one.
     interrupted: u32,
+    timer_bounded: u32,
     retired: u64,
     native_retired: u64,
 }
@@ -677,6 +679,8 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     // which retires at least four words.
     let mut requests = remaining / 2;
     let mut last = None;
+    // Whether a request that ran generated code ended at the timer.
+    let mut bounded = false;
     while remaining != 0 {
         prop_assert!(
             requests != 0,
@@ -686,8 +690,11 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
         );
         requests -= 1;
         let request = budget(remaining);
+        let native_before = engine.stats().retired;
         let run = native.run_native(request, &mut engine);
         prop_assert_eq!(run, stepped.run_integer_ir(request).run);
+        bounded |=
+            run.exit == ExecutionExit::InterruptDelivered && engine.stats().retired > native_before;
         prop_assert_eq!(native.observe_cpu(), stepped.observe_cpu());
         last = Some(run);
         remaining -= run.retired;
@@ -711,9 +718,12 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
             event_at: ticks.map(|t| GuestTime::from_ticks(native.cpu.time.ticks() + t)),
             ..budget(count)
         };
+        let native_before = engine.stats().retired;
         let run = native.run_native(request, &mut engine);
         prop_assert_eq!(run, stepped.run_integer_ir(request).run, "cut {}", i);
         interrupted |= run.exit == ExecutionExit::InterruptDelivered;
+        bounded |=
+            run.exit == ExecutionExit::InterruptDelivered && engine.stats().retired > native_before;
         prop_assert_eq!(native.observe_cpu(), stepped.observe_cpu(), "cut {}", i);
         prop_assert_eq!(
             native.exception_registers(),
@@ -742,6 +752,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
         }
     }
     reach.interrupted += u32::from(interrupted);
+    reach.timer_bounded += u32::from(bounded);
     let after = mapped();
     reach.resident_code += u32::from(after.0 > resident.0);
     reach.resident_data += u32::from(after.1 > resident.1);
@@ -775,12 +786,14 @@ fn sweep(cases: u32, seed: u64, family: Family) -> Reach {
     let reach = reach.into_inner();
     eprintln!(
         "generated blocks ({family:?}): {} of {cases} compiled blocks, {} ran generated \
-         code after warmup, {} took a timer interrupt after warmup, {} ran mapped \
+         code after warmup, {} took a timer interrupt after warmup, {} ended generated \
+         code at one, {} ran mapped \
          resident code ({} retired), {} served mapped data there ({} accesses), {} of {} \
          retired natively",
         reach.compiled,
         reach.native_after_warmup,
         reach.interrupted,
+        reach.timer_bounded,
         reach.resident_code,
         reach.resident_retired,
         reach.resident_data,
@@ -844,6 +857,8 @@ fn generated_timer_interrupts_match_stepped_execution_at_short_requests_and_even
     // generated code. Frequent interrupts keep some heads below the
     // block threshold.
     assert!(reach.interrupted >= CASES * 3 / 4, "{}", reach.interrupted);
+    // Half must take one where a request that ran generated code ends.
+    assert!(reach.timer_bounded >= CASES / 2, "{}", reach.timer_bounded);
     assert!(reach.compiled >= CASES * 2 / 3, "{}", reach.compiled);
     assert!(
         reach.native_after_warmup >= CASES * 2 / 3,
