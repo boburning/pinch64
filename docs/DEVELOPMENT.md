@@ -53,7 +53,7 @@ CARGO_BUILD_BUILD_DIR="$PWD/target/host-opt1" \
 
 - Desktop builds compile SDL from source and need CMake and a native build
   toolchain. See the [desktop guide](../crates/pinch64-desktop/README.md) and the
-  [CI workflow](../.github/workflows/ci.yml) for the tested Ubuntu package set.
+  [CI native setup](../.github/actions/native-setup/action.yml) for the tested Ubuntu package set.
 - Commands with `--workspace` include the renderer crate,
   which needs the pinned submodule and a C++17 compiler. Renderer tests also
   need a usable Vulkan implementation. Use the [renderer setup](#parallel-rdp-fixtures)
@@ -819,8 +819,16 @@ review evidence. GitHub's `Required` check supplies CI evidence.
 
 Keep a stable `Required` result for every PR. Never path-filter the entire required
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
-commands, inputs and check selection. `Required` runs on a standard hosted runner
-for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
+commands, inputs and check selection. It runs for PRs, `main` pushes, weekly
+advisory rechecks, and manual dispatch, as parallel jobs on standard hosted
+runners: check selection, repository checks, lint (with the libretro checks,
+to balance the jobs), tests and rendered checks.
+Each native job runs the shared [native setup](../.github/actions/native-setup/action.yml)
+and keeps its own dependency cache, which only `main` saves. The `Required` job
+passes only when every job passed, or when the selection skipped the native
+jobs; a failed, cancelled or unexpectedly skipped job fails it. Keep each
+long job well under its 20-minute timeout: when one grows near it, move steps
+or split it rather than raising the limit. Together the jobs check
 repository and workflow hygiene, the conformance result parser, formatting, lint,
 build, tests, and dependency policy. On PRs, the [check selector](../tools/ci/select_checks.py)
 can omit native package setup and Rust lint/build/test execution only for two
@@ -1161,13 +1169,10 @@ makes conditional Actions reads about once a minute. It rechecks a quiet PR
 separately every five minutes even if CI is unchanged. Without the CLI, or with
 `--public`, it uses public REST reads with the shared unauthenticated rate
 limit. Allow 30 minutes for PRs and 45 minutes for `main` by default
-(`--timeout` in seconds). During the Slint migration, `Required` has a
-temporary 25-minute limit. Use `--timeout 3300` on a main wait that may
-span two such jobs and their queue time. After the cutover and Qt removal
-([#370](https://github.com/boburning/pinch64/issues/370)), check cold and
-warm timings and restore the 20-minute limit. The tool closes its listener
-and removes only subscriptions it created. After a hard stop, check for a
-surviving process before restarting. GitHub expires subscriptions after 24 hours.
+(`--timeout` in seconds). The latter allows for two 20-minute jobs across
+a supersession and queue time. The tool closes its listener and removes
+only subscriptions it created. After a hard stop, check for a surviving
+process before restarting. GitHub expires subscriptions after 24 hours.
 Avoid deleting another runner's subscription.
 
 Runners limited to a connector can use an equivalent completion notification

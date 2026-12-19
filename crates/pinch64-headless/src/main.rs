@@ -124,17 +124,27 @@ struct InputArgs {
     /// script and trace rows. Supply the same image, save, controller
     /// accessories, memory choices and rendering, and a --pak-change for
     /// each of the movie's `pak` lines at its request. Stop at the first request that
-    /// differs. Succeed only when every request matches. A movie from
+    /// differs. Succeed only when every request matches, and when the movie
+    /// records a halt, the run halts the same way at its end. A movie from
     /// another core build is reported, not refused, unless this build
     /// resolves the image's save board, television or clock differently.
     #[arg(long, value_name = "MOVIE", conflicts_with_all = ["input", "poll_input", "verify_trace"])]
     movie: Option<PathBuf>,
-    /// After a run that performs every requested field without a halt, write
-    /// a new movie file: the core build, rendering, the resolved cartridge
-    /// hardware, the controller script with the boot media identities, each
-    /// Pak change at the request it took effect, and each request's trace row.
+    /// After a run that performs every requested field, or that a guest-side
+    /// halt ends, write a new movie file: the core build, rendering, the
+    /// resolved cartridge hardware, the controller script with the boot media
+    /// identities, each Pak change at the request it took effect, any halt,
+    /// and each request's trace row.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["poll_input", "movie", "verify_trace", "roundtrip_after", "until_memory", "until_output", "sd_card", "is_viewer"])]
     movie_out: Option<PathBuf>,
+    /// Apply this GameShark cheat file before every field request while the
+    /// game has the VI enabled: one
+    /// `XXXXXXXX YYYY` code per line, `#` comments. Supported: 80/81 cached
+    /// and A0/A1 uncached stores, D0-D3 conditionals and the 50 repeater.
+    /// Any other code, or an address outside installed RDRAM, refuses the
+    /// whole file before boot. Movies and traces do not record cheats yet.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["movie", "movie_out", "verify_trace", "code_verify"])]
+    cheats: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -751,6 +761,7 @@ fn main() -> ExitCode {
                     verify_trace: inputs.verify_trace.as_deref(),
                     movie: inputs.movie.as_deref(),
                     movie_out: inputs.movie_out.as_deref(),
+                    cheats: inputs.cheats.as_deref(),
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
                     code_record: code.code_record.as_deref(),

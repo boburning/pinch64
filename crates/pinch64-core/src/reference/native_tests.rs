@@ -17,6 +17,8 @@ mod cache_stream;
 mod call_loop;
 #[path = "native_tests/chain.rs"]
 mod chain;
+#[path = "native_tests/code_patch.rs"]
+mod code_patch;
 #[path = "native_tests/conditional.rs"]
 mod conditional;
 #[path = "native_tests/direct_call.rs"]
@@ -25,6 +27,8 @@ mod direct_call;
 mod dma_overlay;
 #[path = "native_tests/fallthrough.rs"]
 mod fallthrough;
+#[path = "native_tests/generated_blocks.rs"]
+mod generated_blocks;
 #[path = "native_tests/halfword_copy.rs"]
 mod halfword_copy;
 #[path = "native_tests/halfword_scan.rs"]

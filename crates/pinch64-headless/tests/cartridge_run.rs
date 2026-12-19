@@ -821,19 +821,111 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
     assert_eq!(json["halt"]["pc"], "0xFFFFFFFF8000043C");
     assert_eq!(json["halt"]["ticks"], fields[0]["ticks"]);
 
-    // A halted run records no movie.
+    // A halted run still fails, but its movie ends at the halted request
+    // and names the halt, so the stop can be shared and checked.
     let movie = scratch.0.join("halt.movie");
+    let movie_path = movie.to_str().unwrap();
     let (output, halted) = run_json(
         &rom,
-        &["--fields", "3", "--movie-out", movie.to_str().unwrap()],
+        &["--fields", "3", "--replay-trace", "--movie-out", movie_path],
     );
     assert_eq!(output.status.code(), Some(1));
+    let text = std::fs::read_to_string(&movie).unwrap();
     assert_eq!(
         halted["movie_out"],
-        serde_json::json!({"requests": 1, "written": false, "sha256": null})
+        serde_json::json!({"requests": 1, "written": true, "sha256": sha256_hex(text.as_bytes())})
     );
-    assert!(!movie.exists());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("request 0 halted"));
+    assert!(
+        text.contains("\nend 1\nhalt unsupported_address\ntrace\n0 "),
+        "{text}"
+    );
+    assert_eq!(
+        text.lines().last(),
+        halted["fields"][0]["replay_trace"].as_str()
+    );
+    // The replay reproduces the halt at the same request: verified.
+    let (output, replay) = run_json(&rom, &["--movie", movie_path]);
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete");
+    assert_eq!(replay["movie"]["matched"], 1);
+    assert_eq!(replay["movie"]["halt"], "unsupported_address");
+    assert_eq!(replay["halt"]["kind"], "unsupported_address");
+    let text_run = pinch64(&[
+        "cartridge",
+        "run",
+        "--movie",
+        movie_path,
+        rom.to_str().unwrap(),
+    ]);
+    assert!(text_run.status.success());
+    assert!(
+        String::from_utf8_lossy(&text_run.stdout)
+            .contains("Movie halt unsupported_address during request 0"),
+    );
+    // Another recorded kind, or no `halt` line, fails the same replay.
+    let other = scratch.file(
+        "other.movie",
+        text.replacen("halt unsupported_address", "halt address_error", 1)
+            .as_bytes(),
+    );
+    let (output, replay) = run_json(&rom, &["--movie", other.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{replay}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(
+            "--movie: request 0 halted as unsupported_address, but the recording halted as address_error"
+        )
+    );
+    let unexpected = scratch.file(
+        "unexpected.movie",
+        text.replacen("halt unsupported_address\n", "", 1)
+            .as_bytes(),
+    );
+    let (output, replay) = run_json(&rom, &["--movie", unexpected.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete");
+    assert_eq!(replay["halt"]["kind"], "unsupported_address");
+    // A recorded halt that the replay does not reach fails too.
+    let idle = scratch.file("idle.z64", &image(&[video(), IDLE.to_vec()].concat(), &[]));
+    let idle_movie = scratch.0.join("idle.movie");
+    let (output, recorded) = run_json(
+        &idle,
+        &["--fields", "1", "--movie-out", idle_movie.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "{recorded}");
+    let idle_text = std::fs::read_to_string(&idle_movie).unwrap();
+    let claimed = scratch.file(
+        "claimed.movie",
+        idle_text
+            .replacen("\ntrace\n", "\nhalt unsupported_address\ntrace\n", 1)
+            .as_bytes(),
+    );
+    let (output, replay) = run_json(&idle, &["--movie", claimed.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{replay}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(
+            "--movie: the recording halted during request 0 as unsupported_address, but this run did not halt"
+        )
+    );
+    // A Pak change planned after the halt was never made: no movie.
+    let unmade = scratch.0.join("unmade.movie");
+    let (output, refused) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--pak-change",
+            "1:1=rumble",
+            "--movie-out",
+            unmade.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(refused["movie_out"]["written"], false);
+    assert!(!unmade.exists());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("--pak-change 1:1=rumble was not made by the end")
+    );
 
     let (output, mut observed) = run_json(
         &rom,
@@ -5532,5 +5624,150 @@ fn migrate_save_refuses_mismatches_without_writing() {
         ]);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(!back.exists());
+    }
+}
+
+#[test]
+fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
+    let scratch = Scratch::new("cheats");
+    // The program stores 3 at 0x8000_3000 (cached), so the word lives in a
+    // dirty data-cache line over zeroed RDRAM. It then copies the cached
+    // word to uncached 0xA000_3100 forever, so RDRAM at 0x3100 shows what
+    // the program reads.
+    let code = [
+        video(),
+        vec![
+            0x3c08_8000, // lui t0, 0x8000
+            0x3508_3000, // ori t0, t0, 0x3000
+            0x3c0a_a000, // lui t2, 0xa000
+            0x354a_3100, // ori t2, t2, 0x3100
+            0x2409_0003, // addiu t1, zero, 3
+            0xad09_0000, // sw t1, 0(t0)
+            0x8d0b_0000, // loop: lw t3, 0(t0)
+            0xad4b_0000, // sw t3, 0(t2)
+            0x1000_fffd, // beq zero, zero, loop
+            0,
+        ],
+    ]
+    .concat();
+    let rom = scratch.file("lives.z64", &image(&code, &[]));
+    let word = |value: u8| sha256_hex(&[0, 0, 0, value]);
+    let run = |name: &str, cheats: &str| {
+        let file = scratch.file(name, cheats.as_bytes());
+        let (output, json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "3",
+                "--cheats",
+                file.to_str().unwrap(),
+                "--memory",
+                "0x3100:4",
+                "--memory",
+                "0x3000:4",
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+        assert_eq!(json["cheats"]["sha256"], sha256_hex(cheats.as_bytes()));
+        let seen = json["memory"][0]["sha256"].as_str().unwrap().to_owned();
+        let rdram = json["memory"][1]["sha256"].as_str().unwrap().to_owned();
+        (json["cheats"].clone(), seen, rdram)
+    };
+    // Without a cheat, the program reads its own 3 and RDRAM stays stale.
+    let (report, seen, rdram) = run("none.cht", "# nothing\n");
+    assert_eq!(report["codes"], 0);
+    assert_eq!(report["stores"], 0);
+    assert_eq!(report["skipped"], 0);
+    assert_eq!((seen, rdram), (word(3), word(0)));
+    // A cached store reaches the line the program reads. Codes apply only
+    // while the VI is enabled: the program enables it during request 0,
+    // so they apply before requests 1 and 2.
+    let (report, seen, rdram) = run("cached.cht", "80003003 0063\n");
+    assert_eq!(report["codes"], 1);
+    assert_eq!(report["stores"], 2);
+    assert_eq!(report["skipped"], 0);
+    assert_eq!((seen, rdram), (word(0x63), word(0)));
+    // The text report names the file and what it did.
+    let text = scratch.file("text.cht", b"80003003 0063\n");
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "3",
+        "--cheats",
+        text.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let expected = format!(
+        "Cheats 1 codes SHA-256 {} stores 2 skipped 0",
+        sha256_hex(b"80003003 0063\n")
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&expected));
+    // An uncached store reaches RDRAM only; the program keeps its line.
+    let (_, seen, rdram) = run("uncached.cht", "A0003003 0063\n");
+    assert_eq!((seen, rdram), (word(3), word(0x63)));
+    // A conditional reads what the program would: 3 matches once, then the
+    // store has changed it; 4 never matches.
+    let (report, seen, _) = run("once.cht", "D0003003 0003\n80003003 0063\n");
+    assert_eq!(report["stores"], 1);
+    assert_eq!(seen, word(0x63));
+    let (report, seen, _) = run("never.cht", "D0003003 0004\n80003003 0063\n");
+    assert_eq!(report["stores"], 0);
+    assert_eq!(seen, word(3));
+
+    // A file with an unsupported code or an address beyond installed RDRAM
+    // is refused before boot; movies and traces do not record cheats.
+    for (name, text) in [
+        ("boot.cht", "F1003000 0001\n"),
+        ("high.cht", "80400000 0001\n"),
+    ] {
+        let file = scratch.file(name, text.as_bytes());
+        let output = assert_startup_error(
+            &rom,
+            &["--fields", "1", "--cheats", file.to_str().unwrap()],
+            "input",
+        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--cheats"));
+    }
+    let high = scratch.file("high-8.cht", b"80400000 0001\n");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--expansion-pak",
+            "--cheats",
+            high.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let movie = scratch.0.join("cheat.movie");
+    let conflict = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--cheats",
+        high.to_str().unwrap(),
+        "--movie-out",
+        movie.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(!movie.exists());
+    for option in ["--verify-trace", "--code-verify"] {
+        let conflict = pinch64(&[
+            "cartridge",
+            "run",
+            "--fields",
+            "1",
+            "--cheats",
+            high.to_str().unwrap(),
+            option,
+            high.to_str().unwrap(),
+            rom.to_str().unwrap(),
+        ]);
+        assert_eq!(conflict.status.code(), Some(2), "{option}");
     }
 }

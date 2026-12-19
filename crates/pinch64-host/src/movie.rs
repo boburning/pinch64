@@ -14,6 +14,7 @@
 //! end N
 //! pak REQUEST PORT none|rumble|controller SHA256
 //! ...
+//! halt KIND
 //! trace
 //! 0 DIGEST VIDEO AUDIO
 //! ...
@@ -40,6 +41,9 @@
 //!   a Rumble Pak insertion or the insertion of a Controller Pak with
 //!   contents of that SHA-256. Lines are ordered by request, then port, with
 //!   at most one per port and request.
+//! - An optional `halt` line says that the run halted during its last
+//!   request, `N - 1`, and names the halt's kind in lowercase letters,
+//!   digits and underscores. That request's row is still in the trace.
 //! - `trace` is followed by exactly `N` rows in the
 //!   [trace format](crate::trace_line), for requests `0` to `N - 1`.
 //!
@@ -230,6 +234,7 @@ pub struct Movie {
     script_text: String,
     script: Script,
     paks: Vec<PakEvent>,
+    halt: Option<String>,
     trace: Vec<String>,
 }
 
@@ -242,6 +247,7 @@ impl Movie {
         cartridge: Cartridge,
         script_text: &str,
         paks: &[PakEvent],
+        halt: Option<&str>,
         trace: &[String],
     ) -> Result<Self, String> {
         let core: String = core.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -252,6 +258,9 @@ impl Movie {
         }
         for event in paks {
             text.push_str(&format!("{event}\n"));
+        }
+        if let Some(kind) = halt {
+            text.push_str(&format!("halt {kind}\n"));
         }
         text.push_str(TRACE);
         text.push('\n');
@@ -291,12 +300,31 @@ impl Movie {
         )?;
         let mut script_text = String::new();
         let mut paks = Vec::new();
+        let mut halt = None;
         let mut found_trace = false;
-        // Pak lines follow the script, from the first one to `trace`.
+        // Pak lines follow the script, from the first one to `trace` or a
+        // `halt` line, which only `trace` follows.
         for (index, line) in lines.by_ref().enumerate() {
             if line == TRACE {
                 found_trace = true;
                 break;
+            }
+            if halt.is_some() {
+                return Err(format!("line {}: only `{TRACE}` follows `halt`", index + 5));
+            }
+            if let Some(kind) = line.strip_prefix("halt ") {
+                if kind.is_empty()
+                    || !kind
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                {
+                    return Err(format!(
+                        "line {}: expected `halt KIND` in lowercase letters, digits and underscores",
+                        index + 5
+                    ));
+                }
+                halt = Some(kind.to_owned());
+                continue;
             }
             if line.starts_with("pak ") || !paks.is_empty() {
                 let event = PakEvent::parse(line).ok_or_else(|| {
@@ -325,6 +353,7 @@ impl Movie {
             script_text,
             script,
             paks,
+            halt,
             trace,
         })
     }
@@ -337,6 +366,9 @@ impl Movie {
         );
         for event in &self.paks {
             text.push_str(&format!("{event}\n"));
+        }
+        if let Some(kind) = &self.halt {
+            text.push_str(&format!("halt {kind}\n"));
         }
         text.push_str(TRACE);
         text.push('\n');
@@ -364,6 +396,11 @@ impl Movie {
     /// The number of field requests the movie covers.
     pub fn requests(&self) -> u32 {
         u32::try_from(self.trace.len()).expect("checked against the script's end")
+    }
+
+    /// The kind of the halt during the last request, if the run halted.
+    pub fn halt(&self) -> Option<&str> {
+        self.halt.as_deref()
     }
 
     /// The Pak changes, in order.
@@ -463,6 +500,7 @@ mod tests {
             CART,
             &script(2),
             &[],
+            None,
             &rows(2),
         )
         .unwrap();
@@ -502,6 +540,7 @@ mod tests {
             CART,
             script(2).trim_end(),
             &[],
+            None,
             &rows(2),
         )
         .unwrap();
@@ -511,7 +550,7 @@ mod tests {
 
     #[test]
     fn incomplete_or_inconsistent_movies_are_refused() {
-        let good = Movie::new(&[1; 32], Render::Off, CART, &script(2), &[], &rows(2))
+        let good = Movie::new(&[1; 32], Render::Off, CART, &script(2), &[], None, &rows(2))
             .unwrap()
             .to_text();
         let row_1 = &rows(2)[1];
@@ -559,8 +598,19 @@ mod tests {
             "{HEADER}\ncore {DIGEST}\nrender off\n{CART}\nprogram {DIGEST}\nstart boot\nend 0\ntrace\n"
         );
         assert!(Movie::parse(&empty).unwrap_err().contains("1 to"));
-        assert!(Movie::new(&[0; 32], Render::Off, CART, &script(3), &[], &rows(2)).is_err());
-        assert!(Movie::new(&[0; 32], Render::Scale(3), CART, &script(2), &[], &rows(2)).is_err());
+        assert!(Movie::new(&[0; 32], Render::Off, CART, &script(3), &[], None, &rows(2)).is_err());
+        assert!(
+            Movie::new(
+                &[0; 32],
+                Render::Scale(3),
+                CART,
+                &script(2),
+                &[],
+                None,
+                &rows(2)
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -582,7 +632,16 @@ mod tests {
                 slot: PakSlot::Rumble,
             },
         ];
-        let movie = Movie::new(&[2; 32], Render::Off, CART, &script(2), &paks, &rows(2)).unwrap();
+        let movie = Movie::new(
+            &[2; 32],
+            Render::Off,
+            CART,
+            &script(2),
+            &paks,
+            None,
+            &rows(2),
+        )
+        .unwrap();
         let text = movie.to_text();
         assert!(
             text.contains(&format!(
@@ -660,7 +719,7 @@ mod tests {
             assert_eq!(cartridge.to_string(), line);
             assert_eq!(Cartridge::parse(line), Some(cartridge));
         }
-        let good = Movie::new(&[1; 32], Render::Off, CART, &script(2), &[], &rows(2))
+        let good = Movie::new(&[1; 32], Render::Off, CART, &script(2), &[], None, &rows(2))
             .unwrap()
             .to_text();
         for bad in [
@@ -679,6 +738,61 @@ mod tests {
                 error.starts_with("line 4 is not `cartridge"),
                 "{error} for {bad}"
             );
+        }
+    }
+
+    #[test]
+    fn a_halt_line_comes_last_before_the_trace() {
+        let paks = [PakEvent {
+            request: 0,
+            port: 1,
+            slot: PakSlot::Rumble,
+        }];
+        let movie = Movie::new(
+            &[3; 32],
+            Render::Off,
+            CART,
+            &script(2),
+            &paks,
+            Some("stalled_address_error_delivered"),
+            &rows(2),
+        )
+        .unwrap();
+        let text = movie.to_text();
+        assert!(
+            text.contains("\nend 2\npak 0 1 rumble\nhalt stalled_address_error_delivered\ntrace\n"),
+            "{text}"
+        );
+        let read = Movie::parse(&text).unwrap();
+        assert_eq!(read.halt(), Some("stalled_address_error_delivered"));
+        assert_eq!(read.to_text(), text);
+        let plain =
+            Movie::new(&[3; 32], Render::Off, CART, &script(2), &[], None, &rows(2)).unwrap();
+        assert_eq!(plain.halt(), None);
+        for (bad, reason) in [
+            (
+                text.replace("halt stalled", "halt Stalled"),
+                "line 11: expected `halt KIND`",
+            ),
+            (
+                text.replace("halt stalled_address_error_delivered", "halt "),
+                "line 11: expected `halt KIND`",
+            ),
+            (
+                text.replace("halt stalled_address_error_delivered", "halt a b"),
+                "line 11: expected `halt KIND`",
+            ),
+            (
+                text.replace("\ntrace\n", "\nhalt unsupported_address\ntrace\n"),
+                "line 12: only `trace` follows `halt`",
+            ),
+            (
+                text.replace("\ntrace\n", "\npak 1 2 none\ntrace\n"),
+                "line 12: only `trace` follows `halt`",
+            ),
+        ] {
+            let error = Movie::parse(&bad).unwrap_err();
+            assert!(error.contains(reason), "{error} for:\n{bad}");
         }
     }
 }

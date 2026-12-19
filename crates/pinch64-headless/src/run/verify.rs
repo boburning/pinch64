@@ -82,7 +82,7 @@ impl Verifier {
         true
     }
 
-    fn result(&self) -> &'static str {
+    pub(super) fn result(&self) -> &'static str {
         if self.divergence.is_some() {
             "diverged"
         } else if self.matched as usize == self.lines.len() {

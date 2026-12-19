@@ -128,6 +128,26 @@ impl CpuObservation {
     }
 }
 
+/// Why [`Machine::load_for_host`] or [`Machine::store_for_host`] refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostAccessError {
+    /// The size is not 1, 2, 4 or 8 bytes, or the address is not aligned to it.
+    Unaligned,
+    /// No installed RDRAM backs the whole access.
+    OutsideRdram,
+}
+
+impl std::fmt::Display for HostAccessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unaligned => "the access is not 1, 2, 4 or 8 bytes aligned to its size",
+            Self::OutsideRdram => "no installed RDRAM backs the address",
+        })
+    }
+}
+
+impl std::error::Error for HostAccessError {}
+
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HiLo {
     pub(crate) hi: u64,
@@ -421,6 +441,73 @@ impl Machine {
         Some(u32::from_be_bytes(bytes.try_into().ok()?))
     }
 
+    /// Read `output.len()` bytes (1, 2, 4 or 8, aligned to that size) of
+    /// installed RDRAM at `address` as a cached CPU load would see them
+    /// between requests: from a data-cache line that holds the address (the
+    /// line at the address's KSEG0 index first, then its alias), otherwise
+    /// from RDRAM as the RDRAM interface currently returns it. Nothing
+    /// changes, including cache state.
+    pub fn load_for_host(
+        &self,
+        address: PhysicalAddress,
+        output: &mut [u8],
+    ) -> Result<(), HostAccessError> {
+        let range = self.host_access_range(address, output.len())?;
+        match self.dcache.as_ref().and_then(|cache| cache.held(address)) {
+            Some(line) => output.copy_from_slice(line.read_bytes(address, output.len())),
+            None => self.rdram_map().copy_read(&self.ram, range, output),
+        }
+        Ok(())
+    }
+
+    /// Store `bytes` (1, 2, 4 or 8, aligned to that size) to installed RDRAM
+    /// at `address` between requests, on behalf of something outside the
+    /// guest program, such as a cheat device.
+    ///
+    /// With `cached`, every data-cache line that holds the address takes
+    /// the bytes and becomes dirty, so the program's later loads see them.
+    /// Unlike a CPU store, an address no line holds does not allocate a
+    /// line: RDRAM takes the bytes instead, which the program's later loads
+    /// also see. Without `cached`, RDRAM takes them and a line that holds
+    /// the address keeps its older bytes, as after an uncached store. Bytes
+    /// written to RDRAM join the renderer's record of written RDRAM. The
+    /// store takes no guest time and leaves the instruction cache and RDRAM
+    /// timing state alone: code already in the instruction cache runs
+    /// unchanged until it is refilled, as on the console. Call it only
+    /// between requests.
+    pub fn store_for_host(
+        &mut self,
+        address: PhysicalAddress,
+        bytes: &[u8],
+        cached: bool,
+    ) -> Result<(), HostAccessError> {
+        let range = self.host_access_range(address, bytes.len())?;
+        let mut held = false;
+        if cached && let Some(cache) = &mut self.dcache {
+            for line in cache.holding(address) {
+                line.write(address, bytes);
+                held = true;
+            }
+        }
+        if !held {
+            self.ram[range.clone()].copy_from_slice(bytes);
+            crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
+        }
+        Ok(())
+    }
+
+    fn host_access_range(
+        &self,
+        address: PhysicalAddress,
+        length: usize,
+    ) -> Result<std::ops::Range<usize>, HostAccessError> {
+        if !matches!(length, 1 | 2 | 4 | 8) || !(address.0 as usize).is_multiple_of(length) {
+            return Err(HostAccessError::Unaligned);
+        }
+        self.rdram_range(address, length)
+            .ok_or(HostAccessError::OutsideRdram)
+    }
+
     pub(crate) fn rdram_map(&self) -> crate::ri::RdramMap {
         self.ri
             .as_ref()
@@ -447,3 +534,7 @@ impl Machine {
         (end <= ram_bytes).then_some(start..end)
     }
 }
+
+#[cfg(test)]
+#[path = "host_access_tests.rs"]
+mod host_access_tests;

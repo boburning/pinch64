@@ -13,6 +13,15 @@ use crate::GuestTime;
 #[cfg(test)]
 mod tests;
 
+// On this thread, instructions retired here in runs that start at a
+// TLB-mapped PC, and loads and stores served here at mapped addresses.
+// Generated tests use them to show that mapped cases reach this path.
+#[cfg(test)]
+thread_local! {
+    pub(super) static MAPPED_RETIRED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static MAPPED_DATA: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) struct Run {
     pub(super) retired: u64,
     pub(super) completed_slot: Result<Option<DelaySlot>, ExecutionExit>,
@@ -75,6 +84,8 @@ impl Machine {
         }
 
         let budget = request.instruction_budget - retired;
+        #[cfg(test)]
+        let start = self.cpu.pc;
         let mut count = 0;
         let mut elapsed = 0;
         let mut completed_slot = Ok(None);
@@ -250,6 +261,10 @@ impl Machine {
         self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
         self.stall_ticks_skipped += elapsed - count;
         debug_assert!(!self.any_device_due(self.cpu.time));
+        #[cfg(test)]
+        if !start.is_kseg0() {
+            MAPPED_RETIRED.with(|retired| retired.set(retired.get() + count));
+        }
         Some(Run {
             retired: count,
             completed_slot,
@@ -426,6 +441,10 @@ impl Machine {
                     self.write_register(rt, value);
                 }
             }
+        }
+        #[cfg(test)]
+        if address.0 < 0x8000_0000 {
+            MAPPED_DATA.with(|count| count.set(count.get() + 1));
         }
         Some(())
     }

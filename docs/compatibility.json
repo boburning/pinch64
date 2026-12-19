@@ -1228,6 +1228,211 @@
           ]
         }
       ]
+    },
+    {
+      "id": "perfect-dark",
+      "title": "Perfect Dark",
+      "kind": "retail",
+      "summary": "An existing save listed Mission 9 and both Special Assignments, each with three stars. No mission has been played.",
+      "answer": "Too early to count on. An existing save lists its missions in Mission Select on Linux with the Expansion Pak. Playing a mission, saving in the app, speed and sound are unchecked.",
+      "sources": [
+        "pd-us-rev1-5gen-seed"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, with scripted input.",
+        "sources": [
+          "pd-us-rev1-5gen-seed"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Reading an existing save worked. Saving in the app has not been tried.",
+        "sources": [
+          "pd-us-rev1-5gen-seed"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only the menus were checked.",
+        "sources": [
+          "pd-us-rev1-5gen-seed"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "note": "An automated run on Linux with the Expansion Pak reached Mission Select from an existing save. Missions are untested.",
+          "sources": [
+            "pd-us-rev1-5gen-seed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "zelda-majoras-mask",
+      "title": "The Legend of Zelda: Majora’s Mask",
+      "kind": "retail",
+      "summary": "An early saved file loaded into South Clock Town on the first day. Link has not been moved.",
+      "answer": "Too early to count on. An existing early save loads on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
+      "sources": [
+        "mm-us-5gen-seed"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, with scripted input.",
+        "sources": [
+          "mm-us-5gen-seed"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Reading an existing save worked. Saving in the app has not been tried.",
+        "sources": [
+          "mm-us-5gen-seed"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only the file was loaded.",
+        "sources": [
+          "mm-us-5gen-seed"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "note": "An automated run on Linux with the Expansion Pak loaded an early saved file into South Clock Town. Movement is untested.",
+          "sources": [
+            "mm-us-5gen-seed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mario-tennis",
+      "title": "Mario Tennis",
+      "kind": "retail",
+      "summary": "An existing save listed 18 characters on Player Select. No match was played.",
+      "answer": "Too early to count on. An existing save lists its unlocked characters on Player Select on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
+      "sources": [
+        "mario-tennis-us-retropie-seed"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, with scripted input.",
+        "sources": [
+          "mario-tennis-us-retropie-seed"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Reading an existing save worked. Saving in the app has not been tried.",
+        "sources": [
+          "mario-tennis-us-retropie-seed"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only the menus were shown.",
+        "sources": [
+          "mario-tennis-us-retropie-seed"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "note": "An automated run on Linux with the Expansion Pak reached Player Select with an existing save. Matches are untested.",
+          "sources": [
+            "mario-tennis-us-retropie-seed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "conkers-bad-fur-day",
+      "title": "Conker’s Bad Fur Day",
+      "kind": "retail",
+      "summary": "An existing save showed Game 1 on the file screen. The game was not played.",
+      "answer": "Too early to count on. An existing save shows on the file screen on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
+      "sources": [
+        "conker-us-retropie-seed"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, with scripted input.",
+        "sources": [
+          "conker-us-retropie-seed"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Reading an existing save worked. Saving in the app has not been tried.",
+        "sources": [
+          "conker-us-retropie-seed"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only the file screen was shown.",
+        "sources": [
+          "conker-us-retropie-seed"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "note": "An automated run on Linux with the Expansion Pak showed an existing Game 1 on the file screen. Play is untested.",
+          "sources": [
+            "conker-us-retropie-seed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "banjo-tooie",
+      "title": "Banjo-Tooie",
+      "kind": "retail",
+      "summary": "An existing save showed Game 1 and loaded an outdoor area. Banjo has not been moved.",
+      "answer": "Too early to count on. An existing save loads on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
+      "sources": [
+        "banjo-tooie-us-retropie-seed"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, with scripted input.",
+        "sources": [
+          "banjo-tooie-us-retropie-seed"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Reading an existing save worked. Saving in the app has not been tried.",
+        "sources": [
+          "banjo-tooie-us-retropie-seed"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only the file was loaded.",
+        "sources": [
+          "banjo-tooie-us-retropie-seed"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "note": "An automated run on Linux with the Expansion Pak loaded an existing Game 1. Movement is untested.",
+          "sources": [
+            "banjo-tooie-us-retropie-seed"
+          ]
+        }
+      ]
     }
   ],
   "revisions": [
@@ -4067,8 +4272,30 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "banjo-tooie-us-retropie-seed",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "platform": "Linux",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot from a copy of the pinned RetroPie EEPROM file (2,048 bytes), used unchanged. Expansion Pak installed. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Press Start through the title to the file select, then press A on Game 1.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "File select showed Game 1 with a time of 20:21:01 and 90 Jiggies. Pressing A loaded an outdoor area with Banjo on screen. The EEPROM bytes were unchanged.",
+          "limits": "This route reads the save and writes nothing. Moving Banjo, saving in the game, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7864185726"
+          ]
         }
-      ]
+      ],
+      "game": "banjo-tooie",
+      "edition": "USA, original release"
     },
     {
       "title": "Banjo-Kazooie",
@@ -5268,8 +5495,30 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "conker-us-retropie-seed",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "platform": "Linux",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot from a copy of the pinned RetroPie EEPROM file (2,048 bytes), used unchanged. Expansion Pak installed. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Press Start through the intro and title to the file screen, then open Game 1.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Game 1 showed 1000000 cash, a time of 8:49:03, and Play and Erase. The EEPROM bytes were unchanged.",
+          "limits": "This route reads the save and writes nothing. The chapter menu, play, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7864185726"
+          ]
         }
-      ]
+      ],
+      "game": "conkers-bad-fur-day",
+      "edition": "USA, original release"
     },
     {
       "title": "CONKER BFD",
@@ -8022,8 +8271,30 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "mario-tennis-us-retropie-seed",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "platform": "Linux",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot from a copy of the pinned RetroPie EEPROM file (2,048 bytes), used unchanged. Expansion Pak installed. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Press Start through the title to the main menu, then choose 1 Player to reach Player Select. A control run used the same input with a fresh save.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "With the seed, Player Select listed 18 characters, including Shy Guy and Donkey Kong Jr. With a fresh save, the same route listed 16 portraits, two of them locked star slots. The seed's EEPROM bytes were unchanged.",
+          "limits": "This route reads the save and writes nothing. Matches, tournaments, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7864185726"
+          ]
         }
-      ]
+      ],
+      "game": "mario-tennis",
+      "edition": "USA, original release"
     },
     {
       "title": "MASTERS'98",
@@ -9607,8 +9878,30 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "pd-us-rev1-5gen-seed",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "platform": "Linux",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot from a copy of the pinned 5Gen SummerCart64 EEPROM member, used unchanged. Expansion Pak installed. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Press Start through the intro, choose the agent whose last mission is Attack Ship, then open Solo Missions.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "File select listed an agent last on Attack Ship – Covert Assault and a new recruit. With the first agent, Mission Select listed Mission 9 and both Special Assignments, each with three stars. The game rewrote its EEPROM when the agent loaded. The run produced 437,164 guest PCM frames.",
+          "limits": "No mission was played, and the rewritten EEPROM was not reloaded. The Controller Pak member, multiplayer, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7863746029"
+          ]
         }
-      ]
+      ],
+      "game": "perfect-dark",
+      "edition": "USA, revision 1"
     },
     {
       "title": "PGA European Tour",
@@ -13060,8 +13353,30 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7833118868"
           ]
+        },
+        {
+          "id": "mm-us-5gen-seed",
+          "origin": "project",
+          "tested_at": "2026-12-19",
+          "build": "0beb795040bba308afcd288e81f55cc93dd1fa94",
+          "platform": "Linux",
+          "host": "Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot from a copy of the pinned 5Gen SummerCart64 FlashRAM member, used unchanged. Expansion Pak installed. Compiled RSP blocks at the native-rsp build default. Scripted controller on port 1 without a Pak, other ports empty.",
+          "scenario": "Press Start through the title, open file 1 and confirm, then open the pause screen.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "The file prompt showed File 1 with 3 hearts, 0 rupees and a mask count of 0. Opening it showed “Dawn of the First Day” and placed human Link in South Clock Town on the first day; the pause screen listed the Ocarina. The run produced 599,231 guest PCM frames. The FlashRAM bytes were unchanged.",
+          "limits": "This route reads the save and writes nothing. Moving Link, later days, masks, audio playback and speed remain unchecked.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7863746029"
+          ]
         }
-      ]
+      ],
+      "game": "zelda-majoras-mask",
+      "edition": "USA, original release"
     },
     {
       "title": "ﾃﾞﾝﾘｭｳｲﾗｲﾗﾎﾞｳ",

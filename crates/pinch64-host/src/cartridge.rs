@@ -1008,6 +1008,25 @@ impl CartridgeSession {
             .expect("a booted image boots again");
     }
 
+    /// Apply player cheats at the boundary between requests. Call it before
+    /// every request. Codes apply only while the game has the VI enabled
+    /// (`VI_CTRL` selects a pixel type), which can start while the screen
+    /// is still black: boot code runs with the VI off, and a write then can
+    /// stop a game from starting. A game that turns the VI off pauses them.
+    /// The rule reads guest state alone, so a restored snapshot or a replayed
+    /// run applies codes at the same requests. A halted session, which may
+    /// have stopped inside an unfinished tick, applies nothing.
+    pub fn apply_cheats(&mut self, cheats: &crate::cheats::Cheats) -> crate::cheats::Applied {
+        let displaying = self
+            .machine
+            .video_registers()
+            .is_some_and(|registers| registers[0] & 3 != 0);
+        if self.halted.is_some() || !displaying {
+            return crate::cheats::Applied::default();
+        }
+        cheats.apply(&mut self.machine)
+    }
+
     /// Remove or insert a standard Pak on port 0–3 between guest requests.
     /// Remove first, then let the guest poll the empty slot before inserting
     /// to observe both transitions. Busy SI work must finish before retrying.

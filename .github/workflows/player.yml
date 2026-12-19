@@ -105,8 +105,8 @@ jobs:
             sudo sed -Ei 's@^(https://archive\.ubuntu\.com/ubuntu/[[:blank:]]+)priority:[0-9]+([[:blank:]]|$)@\1priority:0\2@' /etc/apt/apt-mirrors.txt
           fi
       - name: Install native build and Vulkan runtime packages
-        # Keep in sync with the package list in ci.yml (SDL build and
-        # paraLLEl-RDP runtime).
+        # Keep the SDL build and paraLLEl-RDP runtime packages in sync
+        # with .github/actions/native-setup/action.yml.
         shell: bash
         run: |
           # Use the runner's signed Ubuntu sources and their mirror list.

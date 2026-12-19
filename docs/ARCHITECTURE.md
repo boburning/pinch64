@@ -1116,6 +1116,16 @@ the [pinned mapped-alias probe](https://github.com/thelemmy/nemu64-test/blob/9a8
 [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
 and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs).
 
+Between requests, `Machine::load_for_host` and `Machine::store_for_host` give
+host features such as cheats aligned 1, 2, 4 or 8 byte access to installed
+RDRAM. A load reads the line that holds the physical address (its KSEG0
+index first, then the alias index), otherwise RDRAM as the RDRAM interface
+returns it. A cached store writes every holding line and marks it dirty. On a
+miss it writes RDRAM instead of allocating, so the program's later loads see
+the same value without an eviction. An uncached store writes RDRAM and leaves
+a holding line stale. RDRAM writes join the renderer's written-page record.
+Neither takes guest time or changes RI row state or the I-cache.
+
 Covered CACHE operations use the canonical translation and cache effects,
 including the current aliases and before-effect device and address checks. The
 [pinned split-page probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/cross_page_exec.rs)
@@ -5659,6 +5669,13 @@ renderer unchanged. Mutable RAM, motor and protocol state can rewind with
 the same hardware. Adapters remain responsible for checking durable card
 and save bindings. A compatible restore clears any halt and rebuilds an
 attached renderer (below).
+
+`apply_cheats` applies a parsed `pinch64_host::cheats` file through those
+host accesses at the boundary between requests, after the request has
+published any deferred RDP output. It applies nothing to a halted session
+or while `VI_CTRL` selects no pixel type, as during boot, so the start
+depends on guest state alone and restored snapshots agree. The headless
+runner and the libretro core's `retro_cheat_set` entries use it.
 
 The machine stores RDRAM in guest byte order. paraLLEl-RDP addresses it as
 little-endian 32-bit words, with guest byte `a` at host byte `a ^ 3`; the

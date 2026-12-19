@@ -12,30 +12,47 @@ on:
 permissions:
   contents: read
 
+env:
+  # The emulator tests run for minutes unoptimized. Level 1 keeps debug
+  # assertions and overflow checks and costs less to compile than it saves.
+  CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+  # Keep source locations in backtraces without full test debug information.
+  CARGO_PROFILE_TEST_DEBUG: "limited"
+
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 # Keep Required present on every PR; do not path-filter the entire workflow.
-# Use standard public-repository runners. Only main saves the dependency cache; no
-# artifacts are uploaded.
+# Use standard public-repository runners. Only main saves the dependency caches
+# (one per job); no artifacts are uploaded. The jobs run in parallel and the
+# Required job fails closed unless every one of them passed or was skipped
+# by the check selection.
 # The checks and their order are described in docs/DEVELOPMENT.md#ci-and-merge-contract.
 jobs:
-  required:
-    name: Required
+  scope:
+    name: Select native checks
     runs-on: ubuntu-24.04
-    # The desktop adapter builds SDL 3 from source with CMake, and pinch64-rdp
-    # builds the pinned paraLLEl-RDP export with the C++ compiler.
-    # Allow slow Required runs during the Slint migration. Restore 20
-    # minutes after the cutover and Qt removal (#370).
-    timeout-minutes: 25
-    env:
-      # The emulator tests run for minutes unoptimized. Level 1 keeps debug
-      # assertions and overflow checks and costs less to compile than it saves.
-      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
-      # Keep file, line and function names in test backtraces. Full Rust
-      # debug info adds build time for each CPU and renderer configuration.
-      CARGO_PROFILE_TEST_DEBUG: "limited"
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.scope.outputs.native }}
+    steps:
+      - name: Check out the tested source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A PR checkout is a merge commit; its first parent is the base.
+          fetch-depth: 2
+      - name: Select native checks
+        id: scope
+        # A failed or missing decision cannot opt out. Main, scheduled and
+        # manual runs always exercise the full integration baseline.
+        run: python3 -I tools/ci/select_checks.py
+
+  checks:
+    name: Repository checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Check out the tested source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,11 +71,6 @@ jobs:
         run: python3 -I -B -m unittest discover -s tools/hooks
       - name: Check native check selection
         run: python3 -I -B -m unittest discover -s tools/ci
-      - name: Select native checks
-        id: scope
-        # A failed or missing decision cannot opt out. Main, scheduled and
-        # manual runs always exercise the full integration baseline.
-        run: python3 -I tools/ci/select_checks.py
       - name: Check repository skills and generated discovery files
         run: |
           python3 -I tools/skills/maintain.py
@@ -114,92 +126,138 @@ jobs:
           npm_config_ignore_scripts: "true"
         # --no-global validates it as repository, not self-hosted, configuration.
         run: npx --yes --package "renovate@${RENOVATE_VERSION}" -- renovate-config-validator --strict --no-global renovate.json
-      - name: Prefer the Ubuntu package archive
-        if: steps.scope.outputs.native != 'false'
-        # Update the existing entry to preserve APT's fallback to other mirrors.
-        shell: bash
-        run: |
-          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
-            sudo sed -Ei 's@^(https://archive\.ubuntu\.com/ubuntu/[[:blank:]]+)priority:[0-9]+([[:blank:]]|$)@\1priority:0\2@' /etc/apt/apt-mirrors.txt
-          fi
-      - name: Install native build and Vulkan runtime packages
-        if: steps.scope.outputs.native != 'false'
-        # pinch64-desktop builds SDL 3.4.22 from source (no Ubuntu 24.04 SDL3
-        # package): CMake and the development headers of its tested Ubuntu 24.04
-        # build; SDL loads the libraries at run time. The Vulkan loader and Mesa
-        # lavapipe run the paraLLEl-RDP fixtures.
-        shell: bash
-        run: |
-          # Use the runner's signed Ubuntu sources and their mirror list.
-          # Other preinstalled feeds can fail even though we use none of them.
-          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
-          test -s "$ubuntu"
-          apt=(sudo apt-get -o "Dir::Etc::SourceList=$ubuntu" -o Dir::Etc::SourceParts=-)
-          "${apt[@]}" update -q --error-on=any
-          "${apt[@]}" install --yes -q --no-install-recommends \
-            libvulkan1 mesa-vulkan-drivers \
-            cmake pkg-config \
-            libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
-            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
-            libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
-            libwayland-dev wayland-protocols libdecor-0-dev \
-            libdrm-dev libgbm-dev libgl-dev libegl-dev \
-            libdbus-1-dev libibus-1.0-dev libudev-dev
-          dpkg-query -W libvulkan1 mesa-vulkan-drivers
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
-      - name: Restore the Cargo dependency cache
-        # Dependencies only. Workspace crates and the staged SDL native library
-        # rebuild. PRs restore main's cache and never save their own.
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
+      - name: Check Cargo dependency policy
+        shell: bash
+        env:
+          CARGO_DENY_VERSION: "0.22.3"
+          CARGO_DENY_LINUX_X64_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          asset="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          archive="$RUNNER_TEMP/$asset.tar.gz"
+          curl --fail --silent --show-error --location --retry 2 --retry-all-errors \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$asset.tar.gz" \
+            --output "$archive"
+          printf '%s  %s\n' "$CARGO_DENY_LINUX_X64_SHA256" "$archive" | sha256sum --check --status
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP" "$asset/cargo-deny"
+          "$RUNNER_TEMP/$asset/cargo-deny" --locked check
+
+  lint:
+    name: Lint and libretro checks
+    runs-on: ubuntu-24.04
+    needs: scope
+    if: needs.scope.outputs.native != 'false'
+    # The desktop adapter builds SDL 3 from source with CMake, and pinch64-rdp
+    # builds the pinned paraLLEl-RDP export with the C++ compiler.
+    timeout-minutes: 20
+    steps:
+      - name: Check out the tested source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A PR checkout is a merge commit; its first parent is the base.
+          fetch-depth: 2
+          # The pinned paraLLEl-RDP export (third_party/parallel-rdp-standalone).
+          submodules: true
+      - name: Set up the native build
+        uses: ./.github/actions/native-setup
       - name: Lint the workspace
-        if: steps.scope.outputs.native != 'false'
         # Resolve the UI package separately. Even with its binary disabled,
         # its dev dependencies change shared features and rebuild Cranelift.
         run: |
           cargo clippy --locked --workspace --exclude pinch64-slint --all-targets -- -D warnings
           cargo clippy --locked -p pinch64-slint --all-targets -- -D warnings
       - name: Lint the renderer integrations and standalone player service
-        if: steps.scope.outputs.native != 'false'
         run: >-
           cargo clippy --locked -p pinch64-host -p pinch64-desktop -p pinch64-headless
           -p pinch64-libretro -p pinch64-player
           --features pinch64-host/rdp,pinch64-desktop/rdp,pinch64-headless/rdp,pinch64-libretro/rdp
           --all-targets -- -D warnings
       - name: Lint headless with only the host renderer feature
-        if: steps.scope.outputs.native != 'false'
         # Cargo unifies features: another crate can enable pinch64-host/rdp alone.
         run: cargo clippy --locked -p pinch64-headless --features pinch64-host/rdp --all-targets -- -D warnings
-      - name: Lint and execute the opt-in native CPU path
-        if: steps.scope.outputs.native != 'false'
-        run: |
-          cargo clippy --locked -p pinch64-headless -p pinch64-core -p pinch64-desktop --features pinch64-headless/native-cpu,pinch64-desktop/native-cpu,pinch64-desktop/rdp --all-targets -- -D warnings
-          cargo test --locked -p pinch64-core --features native-cpu --lib --test cartridge_ipl3
-      - name: Lint and execute the core without native RSP blocks and headless with them
-        if: steps.scope.outputs.native != 'false'
+      - name: Lint the opt-in native CPU path
+        run: cargo clippy --locked -p pinch64-headless -p pinch64-core -p pinch64-desktop --features pinch64-headless/native-cpu,pinch64-desktop/native-cpu,pinch64-desktop/rdp --all-targets -- -D warnings
+      - name: Lint the core without native RSP blocks and headless with them
         # The player frontends enable native-rsp by default, so the workspace
-        # lint and test steps unify it into the core. Keep the interpreter-only core,
-        # and headless's own feature.
+        # lint unifies it into the core. Keep the interpreter-only core, and
+        # headless's own feature.
         run: |
           cargo clippy --locked -p pinch64-headless -p pinch64-core --all-targets -- -D warnings
-          cargo test --locked -p pinch64-core --lib
           cargo clippy --locked -p pinch64-headless --features native-rsp --all-targets -- -D warnings
+
+      - name: Run the libretro native CPU and renderer checks
+        # Here, not with the other rendered checks, to balance the jobs.
+        run: |
+          cargo test --locked -p pinch64-libretro --features native-cpu --lib
+          cargo test --locked -p pinch64-libretro --features rdp --test cartridge --test vulkan -- --nocapture
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    needs: scope
+    if: needs.scope.outputs.native != 'false'
+    # The desktop adapter builds SDL 3 from source with CMake, and pinch64-rdp
+    # builds the pinned paraLLEl-RDP export with the C++ compiler.
+    timeout-minutes: 20
+    steps:
+      - name: Check out the tested source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A PR checkout is a merge commit; its first parent is the base.
+          fetch-depth: 2
+          # The pinned paraLLEl-RDP export (third_party/parallel-rdp-standalone).
+          submodules: true
+      - name: Set up the native build
+        uses: ./.github/actions/native-setup
+      - name: Execute the opt-in native CPU path
+        run: cargo test --locked -p pinch64-core --features native-cpu --lib --test cartridge_ipl3
+      - name: Execute the core without native RSP blocks and headless with them
+        # The workspace tests unify native-rsp into the core, as above.
+        run: |
+          cargo test --locked -p pinch64-core --lib
           cargo test --locked -p pinch64-headless --features native-rsp --test cartridge_run rsp_
       - name: Build the headless executable
-        if: steps.scope.outputs.native != 'false'
         run: cargo build --locked -p pinch64-headless
       - name: Run the workspace tests
-        if: steps.scope.outputs.native != 'false'
         # Keep the same separation here. The enabled UI runs in player.yml.
         run: |
           cargo test --locked --workspace --exclude pinch64-rdp --exclude pinch64-slint
           cargo test --locked -p pinch64-slint
+      - name: Run the standalone player service tests without Slint
+        run: cargo test --locked -p pinch64-player --lib
+      - name: Show the effective SDL configuration
+        shell: bash
+        run: |
+          newest="$(find target/debug/build/pinch64-sdl -path '*/run/stdout' -printf '%T@ %p\n' |
+            sort -n | tail -n 1 | cut -d ' ' -f 2-)"
+          [[ -n "${newest}" ]]
+          sed -n '/SDL3 was configured/,/Camera drivers/p' "$newest" | grep .
+
+  rendered:
+    name: Rendered checks
+    runs-on: ubuntu-24.04
+    needs: scope
+    if: needs.scope.outputs.native != 'false'
+    # The desktop adapter builds SDL 3 from source with CMake, and pinch64-rdp
+    # builds the pinned paraLLEl-RDP export with the C++ compiler.
+    timeout-minutes: 20
+    steps:
+      - name: Check out the tested source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A PR checkout is a merge commit; its first parent is the base.
+          fetch-depth: 2
+          # The pinned paraLLEl-RDP export (third_party/parallel-rdp-standalone).
+          submodules: true
+      - name: Set up the native build
+        uses: ./.github/actions/native-setup
       - name: Run the paraLLEl-RDP fixtures on a Vulkan device
-        if: steps.scope.outputs.native != 'false'
         # Each fixture prints the executing device; lavapipe is a CPU
         # implementation. It imports RDRAM, so this step covers that path.
         shell: bash
@@ -208,13 +266,11 @@ jobs:
           cargo test --locked -p pinch64-rdp -- --nocapture 2>&1 | tee "$log"
           grep -q "RDRAM imported" "$log"
       - name: Run the paraLLEl-RDP fixtures with mirrored RDRAM
-        if: steps.scope.outputs.native != 'false'
         # Forces upstream's fallback for drivers without VK_EXT_external_memory_host.
         env:
           PARALLEL_RDP_ALLOW_EXTERNAL_HOST: "0"
         run: cargo test --locked -p pinch64-rdp -- --nocapture
       - name: Qualify Vulkan dispatch across two live instances
-        if: steps.scope.outputs.native != 'false'
         shell: bash
         run: |
           dispatch_dir="$(mktemp -d)"
@@ -232,7 +288,6 @@ jobs:
               "$dispatch_dir/test.log"
           done
       - name: Select past a refused Vulkan device
-        if: steps.scope.outputs.native != 'false'
         shell: bash
         run: |
           # Two manifests for the same driver give the loader two devices.
@@ -250,7 +305,6 @@ jobs:
           GRANITE_VULKAN_DEVICE_INDEX=1 \
             cargo test --locked -p pinch64-rdp --test device_selection -- --ignored
       - name: Run the host cartridge sessions with paraLLEl-RDP
-        if: steps.scope.outputs.native != 'false'
         shell: bash
         run: |
           cargo test --locked -p pinch64-core --features rdp-output-window --lib
@@ -260,7 +314,6 @@ jobs:
           grep -q "RDRAM imported" "$log"
           if grep -q "RDRAM mirrored" "$log"; then exit 1; fi
       - name: Fill a small disk under the profile save writer
-        if: steps.scope.outputs.native != 'false'
         # Real ENOSPC while staging a save and while retaining its previous
         # generation. The test needs a dedicated, empty 256 KiB tmpfs.
         shell: bash
@@ -271,7 +324,6 @@ jobs:
           trap 'sudo umount "$small"' EXIT
           PINCH64_SMALL_TMPFS="$small" cargo test --locked -p pinch64-host --features rdp,native-cpu --test full_disk -- --ignored
       - name: Run the rendered host sessions with mirrored RDRAM
-        if: steps.scope.outputs.native != 'false'
         # CPU and DMA writes reaching texture loads, hidden RDRAM, publication,
         # scanout, restore and frontend devices, through upstream's fallback
         # for drivers without host import.
@@ -290,22 +342,11 @@ jobs:
           PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 PINCH64_RDP_DEFER=0 "${host[@]}" --test cartridge -- rendered:: --nocapture 2>&1 | tee "$log"
           grep -q "RDRAM mirrored" "$log"
           if grep -q "RDRAM imported" "$log"; then exit 1; fi
-      - name: Run the standalone player service tests without Slint
-        if: steps.scope.outputs.native != 'false'
-        run: cargo test --locked -p pinch64-player --lib
       - name: Run desktop cartridges with paraLLEl-RDP
-        if: steps.scope.outputs.native != 'false'
         run: cargo test --locked -p pinch64-desktop --features rdp,native-cpu --test cartridge --test control -- --nocapture
-      - name: Run the libretro native CPU and renderer checks
-        if: steps.scope.outputs.native != 'false'
-        run: |
-          cargo test --locked -p pinch64-libretro --features native-cpu --lib
-          cargo test --locked -p pinch64-libretro --features rdp --test cartridge --test vulkan -- --nocapture
       - name: Run headless cartridge fields with paraLLEl-RDP
-        if: steps.scope.outputs.native != 'false'
         run: cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run -- --nocapture
       - name: Run the rendered cartridge scenes with mirrored RDRAM and immediate publication
-        if: steps.scope.outputs.native != 'false'
         # The scenes read back pixels, Z and hidden coverage after CPU and DMA writes.
         shell: bash
         run: |
@@ -319,25 +360,42 @@ jobs:
           PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 PINCH64_RDP_DEFER=0 "${scenes[@]}" 2>&1 | tee "$log"
           test "$(grep -c "RDRAM mirrored" "$log")" -eq 3
           if grep -q "RDRAM imported" "$log"; then exit 1; fi
-      - name: Show the effective SDL configuration
-        if: steps.scope.outputs.native != 'false'
-        shell: bash
-        run: |
-          newest="$(find target/debug/build/pinch64-sdl -path '*/run/stdout' -printf '%T@ %p\n' |
-            sort -n | tail -n 1 | cut -d ' ' -f 2-)"
-          [[ -n "${newest}" ]]
-          sed -n '/SDL3 was configured/,/Camera drivers/p' "$newest" | grep .
-      - name: Check Cargo dependency policy
+
+  required:
+    name: Required
+    # Report on every run, including after a failure or cancellation above.
+    if: always()
+    needs: [scope, checks, lint, tests, rendered]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every check
         shell: bash
         env:
-          CARGO_DENY_VERSION: "0.22.3"
-          CARGO_DENY_LINUX_X64_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+          NEEDS: ${{ toJSON(needs) }}
+          NATIVE: ${{ needs.scope.outputs.native }}
+        # Only the native jobs may be skipped, and only when the selection
+        # said so. A new job must join `needs`, the job list below and, if
+        # the selection can skip it, the skippable pattern.
         run: |
-          asset="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
-          archive="$RUNNER_TEMP/$asset.tar.gz"
-          curl --fail --silent --show-error --location --retry 2 --retry-all-errors \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$asset.tar.gz" \
-            --output "$archive"
-          printf '%s  %s\n' "$CARGO_DENY_LINUX_X64_SHA256" "$archive" | sha256sum --check --status
-          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP" "$asset/cargo-deny"
-          "$RUNNER_TEMP/$asset/cargo-deny" --locked check
+          unreadable() {
+            echo "::error::cannot read the job results"
+            exit 1
+          }
+          # Every job of this workflow, so a job dropped from `needs` fails.
+          jq -e 'keys == ["checks", "lint", "rendered", "scope", "tests"]' <<<"$NEEDS" >/dev/null ||
+            unreadable
+          entries="$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS")" || unreadable
+          scope="$(jq -er .scope.result <<<"$NEEDS")" || unreadable
+          status=0
+          while read -r job result; do
+            if [[ "$result" == success ]]; then continue; fi
+            if [[ "$result" == skipped && "$job" =~ ^(lint|tests|rendered)$ &&
+              "$scope" == success && "$NATIVE" == false ]]; then
+              continue
+            fi
+            echo "::error::$job job: $result"
+            status=1
+          done <<<"$entries"
+          echo "native checks: ${NATIVE:-unset}"
+          exit "$status"

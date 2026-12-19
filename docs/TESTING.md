@@ -1260,8 +1260,8 @@ row with `Trace `. Hashing state on every request costs time. Leave tracing
 off when measuring throughput.
 
 To share or keep a run as one file, add `--movie-out MOVIE` (a new file).
-After a run that performs every requested field without a halt, it writes
-a `pinch64-movie 2` text file. Line 2 is `core` and the SHA-256 that
+After a run that performs every requested field, or one that a guest-side
+halt ends, it writes a `pinch64-movie 2` text file. Line 2 is `core` and the SHA-256 that
 identifies the core build's sources and features (the snapshot schema).
 Line 3 is `render off`, or the `--render-scale` used with `--render`;
 rendering writes guest memory, so it is part of the run. Line 4,
@@ -1273,12 +1273,15 @@ controller script that the run used in the recording format, from `program`
 and `start boot` (memory choices, save, clock and Pak identities at boot)
 to `end N`, one `pak REQUEST PORT none|rumble|controller SHA256` line per
 `--pak-change` at the request where it took effect (after any wait for the
-guest's serial work), a `trace` line and the N trace rows. The file holds no image,
+guest's serial work), `halt KIND` if the run halted during its last
+request (KIND as JSON `halt.kind`), a `trace` line and the N trace rows,
+including the halted request's. The file holds no image,
 save or card bytes. JSON `movie_out` gives `requests` (the requests the run
 performed), `written` and the file's `sha256`, or `null`; text prints
 `Movie written N requests SHA-256 …` or `Movie not written`. A halted run
-writes nothing and fails, and so does a run with a refused, skipped or
-unfinished Pak change. Recording excludes
+still fails after writing its movie. A renderer halt depends on the host,
+so that run writes nothing, and neither does a run with a refused, skipped
+or unfinished Pak change, including a change planned after a halt. Recording excludes
 `--poll-input`, `--roundtrip-after`, `--sd-card`,
 `--is-viewer`, `--verify-trace`, `--movie` and the `--until-*` objectives.
 
@@ -1314,6 +1317,14 @@ verifies each request as `--verify-trace` does and reports JSON `movie`
 (text lines `Verify`, after `Movie core same|differs recorded … running …`)
 with the same `result`, `requests`, `matched` and
 `divergence`. JSON `input` is `{"source": "movie", "movie_sha256": ...}`.
+JSON `movie.halt` is the recorded halt kind or `null` (text line `Movie halt
+KIND during request K`). A movie with a `halt` line succeeds only when the
+replay matches every row and halts during the same last request with the
+same kind; another kind, a renderer halt or no halt fails with a
+`--movie:` problem, and a halt at an earlier request fails as a divergence
+or early stop at that request. A replay that halts where the movie has no `halt` line
+fails as any halted run does. Halt kinds are part of the movie format:
+renaming one makes movies that name it fail.
 `movie.core` gives the `recorded` and `running` core identities and whether
 they are the `same`. The identity covers only the `pinch64-core` sources and
 features: the same core does not mean the same host, renderer or headless
@@ -1867,6 +1878,67 @@ semantics distinct; this pilot does not require a general fuzzer or every opcode
   shrinking machinery only if demonstrated debugging needs justify it.
 - Report the generator's reach, execution cost and maintenance burden, then retain,
   narrow, defer or reject it. A pilot disposition creates no new beta gate.
+
+The first pilot (#938) covered halfword copies. The CPU block engine is the
+second family. `generated_hot_blocks_match_stepped_execution_at_short_requests_and_event_cuts`
+draws 48 fixed-seed loop bodies from the decoder's accepted families:
+- ALU and checked arithmetic, word products and HI/LO reads.
+- Loads and stores of every width including LWL/LWR, through a cached view and
+  an overlapping uncached view.
+- Forward and likely branches, including BC1.
+- COP1 arithmetic, conversion, comparison, GPR and FCSR moves, loads and stores.
+  Half the cases clear FR. Then doubleword compares, the one form the reference
+  refuses, use even sources. Other odd registers take the FR=0 resolution.
+  FPRs and the FCSR rounding mode, flush bit and rare enables are random.
+- In 40% of cases, a Count or Status read or a refused word.
+
+A small handler resumes after a trap, also from a branch slot. After warmup past
+the block threshold, the test compares stepped integer IR over 40 short requests
+and event cuts. Each cut checks the run report, PC, time, GPRs, HI/LO,
+exception registers, FPRs, FCSR, the data window and the D-cache. The state
+digest is checked every eighth cut and at the end. At least three quarters of the
+cases must compile a block beyond any loop region and retire generated work
+after warmup.
+
+Discovery and the oracle share integer IR lowering. Blocks also call the shared
+COP1 operations. The comparison checks their plumbing, timing and exits, and the
+fast arithmetic paths that blocks take against the general ones that stepping
+takes. It is not evidence about floating-point hardware.
+
+`generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 more cases of the same bodies from TLB-mapped code. A trampoline in KSEG0
+enters the loop at a user address. Some loops start near the end of an even page
+and continue in an odd page at an unrelated frame. s0 and s1 reach the window
+through two more pairs. Each pair is global, matches the current ASID or misses.
+It can be invalid, clean or uncached, and its window page can be even or odd.
+s1 starts at the same byte as s0 or 0x40 after it. The handler also serves the
+refill vector. Native blocks refuse mapped code, so this family compares the
+resident path's translation, permission and cache choices with stepping.
+Test-only counters see resident runs that start at a mapped PC and loads and
+stores that the resident path serves at mapped addresses. After warmup, at least
+three quarters of the cases must retire mapped code there and half must serve
+mapped data there. The resident path never fills a mapped D-cache line. It only
+hits lines that stepping filled.
+
+`generated_timer_interrupts_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases with IE and the timer line enabled. Compare starts 50 to 800
+Count increments ahead. The handler sets it that far past the Count it reads,
+and other exceptions still skip their word. Interrupts are delivered between
+steps, so timer ticks fall within spans that block, region and resident runs
+would otherwise cover, and each run's deadline must stop before the tick. At
+least three quarters of the cases must take an interrupt after warmup, and half
+must take one where a request that ran block or region code ends. Two thirds must
+compile a block and run generated code after warmup, because frequent
+interrupts keep some heads below the threshold. Deliberate defects in the block,
+region and resident deadlines fail this test.
+
+Out of scope: ASID or mapping changes during a run, mapped accesses at EXL or
+ERL, user, supervisor and 64-bit addressing, page sizes other than 4 KiB,
+multiple matches and TLB shutdown, RCP and software interrupts, interrupt-enable
+changes inside a loop, and self-modifying code. For a longer replay of every
+family, run the ignored
+`generated_hot_blocks_match_stepped_execution_on_many_cases` with
+`PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.
 
 ### Opt-in Cranelift CPU diagnostic
 
@@ -3708,6 +3780,55 @@ smallest useful boundary and reuse existing diagnostics. This adds no exhaustive
 matrix, per-game CI job, new mandatory device lab or blanket suite requirement.
 Record each optional family's adopt/narrow/defer/reject or delivered outcome and
 outstanding work in its issue; an early pilot is not universal compatibility.
+
+### Cheat pilot
+
+`pinch64 cartridge run --cheats FILE` applies a GameShark code file: one
+`XXXXXXXX YYYY` code per line with `#` comments. The supported subset is 80/81
+cached stores, A0/A1 uncached stores, D0-D3 conditionals and the 50 repeater
+(see `pinch64_host::cheats`). The runner reads the file before boot and refuses
+it whole, with a line number, for any malformed or unsupported line: another
+code type, text that is not two hex fields, a byte value above `00FF`, an odd
+halfword address or repeat step, a conditional or repeater not followed by a
+store, or an address outside installed RDRAM (8 MiB with `--expansion-pak`).
+
+Codes apply in file order before every field request, but only while the
+game has the VI enabled (`VI_CTRL` selects a pixel type), which can start
+while the screen is still black; a game that turns the VI off pauses them.
+`cheats_apply_only_while_the_game_has_the_vi_enabled` in the host's
+cartridge tests covers the start, the pause and a state restored from boot.
+This rule is a deterministic host choice that reads guest state alone, so a
+restored snapshot or a replay applies codes at the same requests; the
+device runs its list from the game's interrupt handling. Applying codes from boot let
+boot code and early setup see the writes, and one retail game never
+produced a picture. A cached store writes the D-cache line that holds
+the address, so a program that keeps a value in a dirty line sees it. Unlike
+a CPU store, a cached store with no holding line writes RDRAM instead of
+allocating a line; the program's later loads see the same value. An uncached
+store writes RDRAM. Like the device's CPU stores, no store invalidates the
+I-cache. Unlike them, no store takes guest time. A code patch in RDRAM reaches the program when
+it next fills that I-cache line, and code still in the cache runs unchanged until
+then, so a patch to code that never leaves the cache may never take effect. A
+patch held in a D-cache line waits for that line's writeback. A cached store
+that no line holds reaches RDRAM sooner than the device's write-allocating CPU
+store would. Native loop regions and blocks check their words when the line
+changes, discard code built from the old words and warm up again. The core's
+`code_patch` tests patch a KSEG0 hot loop that a region or a block runs. Native,
+reference and stepped integer IR keep the old word while the line stays, then
+switch to the new one once the program invalidates the line, with matching state
+at every request. Guest stores to code and DMA overlays have their own tests.
+A conditional reads what the program would load. A store to RDRAM that is not
+mapped yet is skipped and counted. The report adds
+`Cheats N codes SHA-256 X stores S skipped K` (JSON `cheats`).
+
+The libretro core applies the frontend's cheat entries with the same
+parser and rule (see its [README](../crates/pinch64-libretro/README.md#cheats));
+`frontend_cheats_reach_the_value_the_game_keeps_in_its_cache` covers entry
+order, refusal, removal, state load and reset. The pilot does not cover
+movies, traces or replay (`--cheats` conflicts with `--movie`, `--movie-out`,
+`--verify-trace` and `--code-verify`, whose files do not record cheats),
+cheat identity in snapshots, boot-time or button-activated codes, or a
+standalone player toggle.
 
 ### Image clarity comparisons
 
