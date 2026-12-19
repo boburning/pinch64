@@ -1914,8 +1914,9 @@ It can be invalid, clean or uncached, and its window page can be even or odd.
 s1 starts at the same byte as s0 or 0x40 after it. The handler also serves the
 refill vector. This family compares the resident path's translation,
 permission and cache choices with stepping. Native blocks also compile mapped
-code, so at least half of the cases must compile a block and run generated code
-after warmup.
+code and serve its mapped loads and stores, so at least half of the cases must
+compile a block and run generated code after warmup, and a third must serve a
+load or store there.
 Test-only counters see resident runs that start at a mapped PC and loads and
 stores that the resident path serves at mapped addresses. After warmup, at least
 three quarters of the cases must retire mapped code there and half must serve
@@ -1993,6 +1994,13 @@ resident D-cache line and Config K0 becomes uncached, every engine must read
 the new word. Without the K0 check on block data accesses, the block reads the
 stale line. `a_mapped_block_stores_kseg0_data_through_the_cache_only_while_k0_is_cached`
 does the same for a store, which must then reach RAM with uncached timing.
+`a_mapped_block_loads_through_a_remapped_data_page` runs a mapped loop that
+loads through a mapped data page, then maps the page to another frame between
+requests. Blocks must serve the loads before and after, and every engine must
+read the new frame. The data entry then moves to another ASID while its line
+stays resident: a direct block entry may run only the word before the load, and
+every guest load takes a refill. Refusing mapped data addresses fails it, and
+so does a data translation that ignores the ASID.
 
 Out of scope in the generated families: ASID or mapping changes during a run,
 mapped accesses at EXL or ERL, user, supervisor and 64-bit addressing, page
