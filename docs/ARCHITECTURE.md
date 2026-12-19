@@ -3194,8 +3194,15 @@ once, never past the request's event. Local issues change only SP local
 memory and RSP state. They include MFC0 from SP registers 0–7, including
 the semaphore test and set, and MTC0 to the two DMA address registers and
 the semaphore. Length writes start DMA and status writes can halt or
-signal, so both require a full tick, as do all DPC moves and BREAK.
-A local word that pairs with one of these also waits for that full tick.
+signal, so both require a full tick, as do BREAK and DPC moves other
+than a read of DPC_CURRENT. A local word that pairs with one of these
+also waits for that full tick.
+
+Microcode polls DPC_CURRENT while it waits for the RDP to drain an RDRAM
+command buffer. Only a DPC write changes what CURRENT reports at a tick,
+and a lead ends before any, so a lead reads CURRENT from a copy of the
+DPC intakes taken when it began. A replay reads the same copy: device
+ticks during the lead may retire intakes that earlier ticks still report.
 
 A CPU read of SP_STATUS, including through a mirror, sees the same bits
 throughout a lead. No local issue can change HALT, BROKE, DMA state,
