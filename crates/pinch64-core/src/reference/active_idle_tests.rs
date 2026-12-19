@@ -1175,7 +1175,7 @@ fn only_an_unconditional_self_loop_hints_a_counting_slot() {
     for (branch, slot, hint) in [
         (IDLE_BRANCH, 0x2442_ffff, true),
         (SELF_JUMP, 0x6442_ffff, true),
-        (0x0401_ffff, 0x2442_ffff, false), // bgez zero, . tests a register
+        (0x0441_ffff, 0x2442_ffff, false), // bgez v0, . counts down
         (IDLE_BRANCH, 0x2400_0001, false), // addiu zero, zero, 1
     ] {
         let mut machine = setup_loop(branch, slot, &[]);
