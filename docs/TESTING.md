@@ -1903,9 +1903,22 @@ after warmup.
 Discovery and the oracle share integer IR lowering. Blocks also call the shared
 COP1 operations. The comparison checks their plumbing, timing and exits, and the
 fast arithmetic paths that blocks take against the general ones that stepping
-takes. It is not evidence about floating-point hardware. TLB-mapped and
-self-modifying code and interrupts are out of scope. For a longer replay, run
-the ignored
+takes. It is not evidence about floating-point hardware.
+
+`generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 more cases of the same bodies from TLB-mapped code. A trampoline in KSEG0
+enters the loop at a user address. Some loops start near the end of an even page
+and continue in an odd page at an unrelated frame. s0 and s1 reach the window
+through two more pairs. Each pair is global, matches the current ASID or misses.
+It can be invalid, clean or uncached, and its window page can be even or odd.
+s1 starts at the same byte as s0 or 0x40 after it. The handler also serves the
+refill vector. Native blocks refuse mapped code, so this family compares the
+resident path's translation, permission and cache choices with stepping. At
+least three quarters of the cases must retire resident work after warmup.
+
+Out of scope: ASID or mapping changes during a run, 64-bit and supervisor
+addressing, self-modifying code and interrupts. For a longer replay of both
+families, run the ignored
 `generated_hot_blocks_match_stepped_execution_on_many_cases` with
 `PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.
 

@@ -13,6 +13,13 @@ use crate::GuestTime;
 #[cfg(test)]
 mod tests;
 
+// Instructions retired here on this thread, so that generated tests can
+// show that their cases reach this path.
+#[cfg(test)]
+thread_local! {
+    pub(super) static RETIRED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) struct Run {
     pub(super) retired: u64,
     pub(super) completed_slot: Result<Option<DelaySlot>, ExecutionExit>,
@@ -250,6 +257,8 @@ impl Machine {
         self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
         self.stall_ticks_skipped += elapsed - count;
         debug_assert!(!self.any_device_due(self.cpu.time));
+        #[cfg(test)]
+        RETIRED.with(|retired| retired.set(retired.get() + count));
         Some(Run {
             retired: count,
             completed_slot,

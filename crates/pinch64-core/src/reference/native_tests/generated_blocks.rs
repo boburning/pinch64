@@ -8,14 +8,25 @@
 //! and event cuts compare the native engine with stepped integer IR.
 //! Agreement shows that generated code keeps the shared semantics and
 //! precise exits. It is not evidence about hardware.
+//!
+//! A second family runs the same loops from TLB-mapped pages, with data
+//! reached through generated mappings. Native blocks refuse mapped code,
+//! so this family compares the resident path's translation, permission
+//! and cache choices, and the faults it leaves to stepping.
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError, TestRunner};
 
 use super::{LOOP_PC, Machine, NativeCpu, RunRequest, boot_payload_at, budget, copy};
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 
-use crate::{GuestTime, dcache::DataCache};
+use crate::{
+    GuestTime,
+    dcache::DataCache,
+    reference::resident::RETIRED,
+    tlb::{Tlb, TlbOperation},
+};
 
 const CASES: u32 = 48;
 const MAX_BODY: usize = 20;
@@ -32,6 +43,19 @@ const HANDLER: [u32; 5] = [
     0x4200_0018, // eret
 ];
 const WORK: [u32; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
+// The mapped family enters its code through k1 from LOOP_PC.
+const TRAMPOLINE: [u32; 2] = [
+    0x0360_0008, // jr k1
+    0,
+];
+// Mapped code spans an even and an odd page at unrelated frames.
+const CODE_VA: u64 = 0x0040_0000;
+const CODE_FRAMES: [usize; 2] = [0x0010_0000, 0x0010_5000];
+// s0 and s1 reach the window through these two pairs.
+const DATA_VA: [u64; 2] = [0x0060_0000, 0x0080_0000];
+const WINDOW_FRAME: u32 = 0x2000;
+const SPARE_FRAME: u32 = 0x7000;
+const ASID: u64 = 0x2a;
 
 fn special(rs: u32, rt: u32, rd: u32, sa: u32, funct: u32) -> u32 {
     rs << 21 | rt << 16 | rd << 11 | sa << 6 | funct
@@ -321,6 +345,90 @@ fn encode(ops: &[Op], slot: u32) -> Vec<u32> {
     words
 }
 
+/// How a TLB lookup for a data pair resolves.
+#[derive(Clone, Copy, Debug)]
+enum Tag {
+    Global,
+    Asid,
+    // A different ASID, so every lookup misses and refills.
+    OtherAsid,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DataPage {
+    tag: Tag,
+    valid: bool,
+    dirty: bool,
+    cached: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Mapping {
+    // Byte offset of the loop head in the even code page. Near the end,
+    // the body continues in the odd page.
+    code_offset: u64,
+    code_global: bool,
+    code_cached: bool,
+    // The window is in the odd page of both data pairs. The two views
+    // then share D-cache indexes, as the KSEG0 views do.
+    odd: bool,
+    // s1 starts 0x40 bytes after s0, as in KSEG0, or at the same byte.
+    shifted: bool,
+    data: [DataPage; 2],
+}
+
+fn mapping() -> impl Strategy<Value = Mapping> {
+    let page = (
+        prop_oneof![4 => Just(Tag::Global), 4 => Just(Tag::Asid), 1 => Just(Tag::OtherAsid)],
+        prop::bool::weighted(0.9),
+        prop::bool::weighted(0.8),
+        prop::bool::weighted(0.8),
+    )
+        .prop_map(|(tag, valid, dirty, cached)| DataPage {
+            tag,
+            valid,
+            dirty,
+            cached,
+        });
+    (
+        prop_oneof![Just(0x100u64), (1..=30u64).prop_map(|k| 0x1000 - 4 * k)],
+        any::<bool>(),
+        prop::bool::weighted(0.9),
+        any::<bool>(),
+        any::<bool>(),
+        [page.clone(), page],
+    )
+        .prop_map(
+            |(code_offset, code_global, code_cached, odd, shifted, data)| Mapping {
+                code_offset,
+                code_global,
+                code_cached,
+                odd,
+                shifted,
+                data,
+            },
+        )
+}
+
+fn entry_lo(frame: u32, cached: bool, dirty: bool, valid: bool, global: bool) -> u32 {
+    (frame >> 12) << 6
+        | (if cached { 3 } else { 2 }) << 3
+        | u32::from(dirty) << 2
+        | u32::from(valid) << 1
+        | u32::from(global)
+}
+
+fn install(tlb: &mut Tlb, index: u64, hi: u64, lo: [u32; 2]) {
+    assert!(
+        tlb.write_word(0, index)
+            && tlb.write_word(10, hi)
+            && tlb.write_word(2, lo[0].into())
+            && tlb.write_word(3, lo[1].into())
+            && tlb.write_word(5, 0)
+            && tlb.execute(TlbOperation::WriteIndexed)
+    );
+}
+
 #[derive(Debug)]
 struct Case {
     words: Vec<u32>,
@@ -331,9 +439,10 @@ struct Case {
     full: bool,
     data: Vec<u8>,
     cuts: Vec<(u64, Option<u64>)>,
+    mapping: Option<Mapping>,
 }
 
-fn case() -> impl Strategy<Value = Case> {
+fn case(mapped: bool) -> impl Strategy<Value = Case> {
     // Doubles, singles in the low word, raw bits, and special values.
     let ordinary =
         (any::<i16>(), any::<u32>()).prop_map(|(e, m)| f64::from(e) / 64.0 + f64::from(m) / 1e6);
@@ -376,9 +485,15 @@ fn case() -> impl Strategy<Value = Case> {
         ),
         prop::collection::vec(any::<u8>(), WINDOW.len()),
         prop::collection::vec((1..48u64, prop::option::weighted(0.3, 1..160u64)), 40),
+        // Last, so that the KSEG0 family draws the same cases as before.
+        if mapped {
+            mapping().prop_map(Some).boxed()
+        } else {
+            Just(None).boxed()
+        },
     )
         .prop_map(
-            |(mut ops, stopper, slot, registers, (fprs, fcsr, full), data, cuts)| Case {
+            |(mut ops, stopper, slot, registers, (fprs, fcsr, full), data, cuts, mapping)| Case {
                 words: {
                     if let Some((at, word)) = stopper {
                         ops.insert(at.min(ops.len()), Op::Word(word));
@@ -395,6 +510,7 @@ fn case() -> impl Strategy<Value = Case> {
                 full,
                 data,
                 cuts,
+                mapping,
             },
         )
 }
@@ -407,14 +523,50 @@ fn start(template: &Machine, case: &Case) -> Machine {
         }
     };
     let at = (LOOP_PC.0 as u32 & 0x1fff_ffff) as usize;
-    write(&mut machine.ram[at..], &case.words);
-    // Resume after a checked overflow at the next word. A fault in a
-    // branch slot resumes in the slot, without the branch.
+    // Resume after a checked overflow or a TLB fault at the next word. A
+    // fault in a branch slot resumes in the slot, without the branch.
+    // Refills of 32-bit user addresses use the vector at 0.
     write(&mut machine.ram[0x180..], &HANDLER);
     machine.ram[WINDOW].copy_from_slice(&case.data);
     machine.cpu.gpr[8..16].copy_from_slice(&case.registers);
-    machine.cpu.gpr[16] = CACHED_BASE;
-    machine.cpu.gpr[17] = UNCACHED_BASE;
+    if let Some(mapping) = case.mapping {
+        write(&mut machine.ram[0..], &HANDLER);
+        write(&mut machine.ram[at..], &TRAMPOLINE);
+        for (i, &word) in case.words.iter().enumerate() {
+            let offset = mapping.code_offset as usize + 4 * i;
+            let at = CODE_FRAMES[offset >> 12] + (offset & 0xfff);
+            machine.ram[at..at + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
+        let lo = |frame| entry_lo(frame, mapping.code_cached, true, true, mapping.code_global);
+        let hi = if mapping.code_global { 0 } else { ASID };
+        install(tlb, 0, CODE_VA | hi, CODE_FRAMES.map(|f| lo(f as u32)));
+        for (i, page) in mapping.data.iter().enumerate() {
+            let global = matches!(page.tag, Tag::Global);
+            let hi = match page.tag {
+                Tag::Global => 0,
+                Tag::Asid => ASID,
+                Tag::OtherAsid => ASID ^ 0x15,
+            };
+            let window = entry_lo(WINDOW_FRAME, page.cached, page.dirty, page.valid, global);
+            let spare = entry_lo(SPARE_FRAME, true, true, true, global);
+            let lo = if mapping.odd {
+                [spare, window]
+            } else {
+                [window, spare]
+            };
+            install(tlb, 1 + i as u64, DATA_VA[i] | hi, lo);
+            let base = DATA_VA[i] + u64::from(mapping.odd) * 0x1000 + 0x400;
+            machine.cpu.gpr[16 + i] = base + u64::from(i == 1 && mapping.shifted) * 0x40;
+        }
+        // The current ASID.
+        assert!(tlb.write_word(10, ASID));
+        machine.cpu.gpr[27] = CODE_VA + mapping.code_offset;
+    } else {
+        write(&mut machine.ram[at..], &case.words);
+        machine.cpu.gpr[16] = CACHED_BASE;
+        machine.cpu.gpr[17] = UNCACHED_BASE;
+    }
     // CU1 and CU0 as at the boot handoff, with FR for full-width registers.
     machine.cop0.as_mut().unwrap().status = 0x3000_0000 | u32::from(case.full) << 26;
     for (i, &value) in case.fprs.iter().enumerate() {
@@ -437,6 +589,10 @@ fn cache(machine: &Machine) -> [u8; 32] {
 #[derive(Default)]
 struct Reach {
     compiled: u32,
+    // Cases where the resident path retired code after warmup, and its
+    // retirements over whole cases.
+    resident: u32,
+    resident_retired: u64,
     native_after_warmup: u32,
     retired: u64,
     native_retired: u64,
@@ -451,6 +607,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     // exception ends a request without retiring the faulting word, so
     // continue until the budget is spent.
     let mut remaining = case.words.len() as u64 * 6000;
+    let before = RETIRED.with(Cell::get);
     // A request that ends at delivery starts the next one in the handler,
     // which retires at least four words.
     let mut requests = remaining / 2;
@@ -482,6 +639,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
         .filter(|region| matches!(region.plan, crate::reference::native::Plan::Ready(_)))
         .count() as u64;
     reach.compiled += u32::from(engine.blocks.has_charges() && warm.compiled_regions > loops);
+    let resident = RETIRED.with(Cell::get);
     for (i, &(count, ticks)) in case.cuts.iter().enumerate() {
         let request = RunRequest {
             event_at: ticks.map(|t| GuestTime::from_ticks(native.cpu.time.ticks() + t)),
@@ -516,6 +674,9 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
             prop_assert_eq!(native.state_digest(), stepped.state_digest(), "cut {}", i);
         }
     }
+    let after = RETIRED.with(Cell::get);
+    reach.resident += u32::from(after > resident);
+    reach.resident_retired += after - before;
     prop_assert_eq!(native.state_digest(), stepped.state_digest());
     let end = engine.stats();
     reach.native_after_warmup += u32::from(end.retired > warm.retired);
@@ -524,7 +685,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     Ok(())
 }
 
-fn sweep(cases: u32, seed: u64) -> Reach {
+fn sweep(cases: u32, seed: u64, mapped: bool) -> Reach {
     // Eight NOPs warm the line before the loop. The body replaces the
     // zeros after them, which the stop leaves unfetched.
     let template = boot_payload_at(&[0; 8 + MAX_BODY + 5], LOOP_PC);
@@ -537,22 +698,28 @@ fn sweep(cases: u32, seed: u64) -> Reach {
     });
     let reach = std::cell::RefCell::new(Reach::default());
     runner
-        .run(&case(), |case| {
+        .run(&case(mapped), |case| {
             check(&template, &case, &mut reach.borrow_mut())
         })
         .unwrap();
     let reach = reach.into_inner();
     eprintln!(
-        "generated blocks: {} of {cases} compiled blocks, {} ran generated code after \
-         warmup, {} of {} retired natively",
-        reach.compiled, reach.native_after_warmup, reach.native_retired, reach.retired
+        "generated blocks (mapped {mapped}): {} of {cases} compiled blocks, {} ran \
+         generated code after warmup, {} ran resident code ({} retired), {} of {} retired \
+         natively",
+        reach.compiled,
+        reach.native_after_warmup,
+        reach.resident,
+        reach.resident_retired,
+        reach.native_retired,
+        reach.retired
     );
     reach
 }
 
 #[test]
 fn generated_hot_blocks_match_stepped_execution_at_short_requests_and_event_cuts() {
-    let reach = sweep(CASES, 0x0b10_c4ed);
+    let reach = sweep(CASES, 0x0b10_c4ed, false);
     // Selecting the engine is not enough: most cases must run generated
     // code, also in the short requests after warmup.
     assert!(reach.compiled >= CASES * 3 / 4, "{}", reach.compiled);
@@ -563,7 +730,8 @@ fn generated_hot_blocks_match_stepped_execution_at_short_requests_and_event_cuts
     );
 }
 
-/// A longer run, e.g. `PINCH64_CPU_BLOCK_CASES=500 PINCH64_CPU_BLOCK_SEED=7`.
+/// A longer run of both families, e.g.
+/// `PINCH64_CPU_BLOCK_CASES=500 PINCH64_CPU_BLOCK_SEED=7`.
 #[test]
 #[ignore = "long differential run"]
 fn generated_hot_blocks_match_stepped_execution_on_many_cases() {
@@ -573,8 +741,16 @@ fn generated_hot_blocks_match_stepped_execution_on_many_cases() {
             .and_then(|value| value.parse().ok())
             .unwrap_or(default)
     };
-    sweep(
-        read("PINCH64_CPU_BLOCK_CASES", 500) as u32,
-        read("PINCH64_CPU_BLOCK_SEED", 1),
-    );
+    let cases = read("PINCH64_CPU_BLOCK_CASES", 500) as u32;
+    let seed = read("PINCH64_CPU_BLOCK_SEED", 1);
+    sweep(cases, seed, false);
+    sweep(cases, seed, true);
+}
+
+#[test]
+fn generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cuts() {
+    let reach = sweep(CASES, 0x7_1b00, true);
+    // Most cases must keep resident execution after warmup, between the
+    // faults that each data mapping can raise.
+    assert!(reach.resident >= CASES * 3 / 4, "{}", reach.resident);
 }
