@@ -1785,7 +1785,8 @@
           "result": "The file entered Kokiri Forest with 20 hearts. Save then Yes reported “Game saved.” and changed 8 SRAM bytes. The run produced 811,603 guest PCM frames. A second cold boot from the exported SRAM loaded the same file and position, and the save stayed unchanged.",
           "limits": "The runner exported the SRAM explicitly; the player’s save writer was not used. Nothing changed in the game between loads, so this shows the rewritten save stays loadable, not new progress. Audio playback and speed remain unchecked.",
           "evidence": [
-            "https://github.com/boburning/pinch64/issues/38#issuecomment-7861902556"
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7861902556",
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7861958919"
           ]
         }
       ],
@@ -2867,7 +2868,8 @@
           "result": "File select showed file A with 120 stars and the other files new. Starting file A opened the castle grounds with the star counter at 120. The run produced 783,486 guest PCM frames. The EEPROM bytes were unchanged.",
           "limits": "This route reads the save and writes nothing, so it shows save recognition, not new progress. Moving Mario, audio playback and speed remain unchecked.",
           "evidence": [
-            "https://github.com/boburning/pinch64/issues/38#issuecomment-7861902556"
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7861902556",
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7861958919"
           ]
         }
       ],
@@ -7629,7 +7631,8 @@
           "result": "Game Select offered the Extra class, which the game shows only after the 150cc cups are completed. The run produced 502,010 guest PCM frames, and a repeat run matched the final state digest. The EEPROM bytes were unchanged.",
           "limits": "This route reads the save and writes nothing. Racing, ghosts, audio playback and speed remain unchecked.",
           "evidence": [
-            "https://github.com/boburning/pinch64/issues/38#issuecomment-7861902556"
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7861902556",
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7861958919"
           ]
         }
       ],
