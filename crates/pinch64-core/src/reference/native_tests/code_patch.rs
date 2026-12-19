@@ -152,8 +152,9 @@ fn a_host_code_patch_reaches_a_loop_region_after_the_line_refills() {
 
 #[test]
 fn a_host_code_patch_reaches_a_block_after_the_line_refills() {
-    // Loop regions refuse the Status read, so blocks run the loop.
+    // Loop regions refuse the Status read, so blocks run the loop. The
+    // block follows the jump back and repeats, counting its passes.
     let (refill, end) = patch_and_refill(0x4019_6000); // mfc0 t9, Status
-    assert_eq!(end.iterations, 0);
     assert!(end.entries > refill.entries);
+    assert!(end.iterations > refill.iterations);
 }

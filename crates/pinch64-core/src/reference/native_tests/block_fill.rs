@@ -15,8 +15,8 @@ const SETUP: [u32; 8] = [
     0x3c11_8000, // lui s1, 0x8000
     0x3631_3000, // ori s1, s1, 0x3000
     0x0000_4025, // or t0, zero, zero
-    0,
-    0,
+    0x3c1f_8000, // lui ra, 0x8000
+    0x37ff_0420, // ori ra, ra, 0x420: the first body word
 ];
 
 struct Layout {
@@ -177,25 +177,23 @@ fn block_fills_inside_an_alternate_span() {
 
     let cold = Layout {
         name: "load miss on the cold side of a guard",
-        // Both sides branch to a dispatch word, so the block at the loop
-        // does not repeat and can hold the cold side as an alternate.
+        // Both sides return to the loop through ra, which the setup
+        // points there. So the block at the loop does not repeat and
+        // holds the cold side as an alternate that ends at its return.
         body: &[
-            0x1000_0001, // dispatch: b loop
-            0,
             0x020a_2021, // loop: addu a0, s0, t2
             0x314b_0030, // andi t3, t2, 0x30
             0x254a_0010, // addiu t2, t2, 16
             0x314a_3ff0, // andi t2, t2, 0x3ff0
             0x1160_0003, // beq t3, zero, cold
             0,
-            0x1000_fff7, // b dispatch
+            0x03e0_0008, // jr ra
             0x0128_4821, // addu t1, t1, t0
             0x8c88_0000, // cold: lw t0, 0(a0)
-            0x1000_fff4, // b dispatch
+            0x03e0_0008, // jr ra
             0,
         ],
         fills: true,
-        // The dispatch pair is stepped on every iteration.
         native: 80_000,
     };
     let before = ALTERNATE_EXITS.with(Cell::get);

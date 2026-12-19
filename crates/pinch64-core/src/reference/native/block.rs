@@ -21,7 +21,7 @@ use crate::{
 };
 use pinch64_native::block::{
     Alternate, BlockLimit, BlockProgress, CheckedArithmetic as NativeChecked, CompiledBlock,
-    MAX_ALTERNATES, MAX_STEPS, Rejoin, Slack, Step,
+    MAX_ALTERNATES, MAX_MAIN, MAX_STEPS, Rejoin, Slack, Step,
 };
 
 // Per-engine host budgets. Profiling recurring dispatch PCs favored waiting
@@ -583,6 +583,30 @@ fn main_index(
     })
 }
 
+// The terminal branch for a guard that has no successor.
+fn ending(step: Step) -> Option<Step> {
+    let Step::Guard {
+        condition,
+        exit_when,
+        annul,
+        ..
+    } = step
+    else {
+        return None;
+    };
+    Some(if annul {
+        Step::Likely {
+            condition,
+            take_when: exit_when,
+        }
+    } else {
+        Step::Branch {
+            condition,
+            repeat_when: None,
+        }
+    })
+}
+
 // The exit position before word `index`: each alternate adds one exit,
 // before its first word.
 fn position(alternates: &[Span], index: usize) -> usize {
@@ -657,12 +681,18 @@ fn discover_with(
     let mut main = 0;
     // Words before the current span that its path did not retire.
     let mut skip = 0;
-    let mut limit = MAX_WORDS;
+    let mut limit = if rejoins { MAX_MAIN } else { MAX_WORDS };
     // Plans without rejoins keep the earlier capacity and shape.
-    let (max_steps, max_alternates) = if rejoins {
-        (MAX_STEPS, MAX_ALTERNATES)
+    let (max_steps, max_alternates, max_words, max_alternate_words, max_joins) = if rejoins {
+        (
+            MAX_STEPS,
+            MAX_ALTERNATES,
+            MAX_MAIN,
+            2 * MAX_ALTERNATE_WORDS,
+            2 * MAX_JOINS,
+        )
     } else {
-        (64, 4)
+        (64, 4, MAX_WORDS, MAX_ALTERNATE_WORDS, MAX_JOINS)
     };
     'spans: loop {
         while words.len() < limit {
@@ -793,7 +823,7 @@ fn discover_with(
                         },
                     ]);
                     let Some((condition, displacement, likely)) = decision else {
-                        let joinable = span == 0 && joins.len() < MAX_JOINS;
+                        let joinable = span == 0 && joins.len() < max_joins;
                         match target {
                             // Follow the fixed callee in the same instruction
                             // view, and remember where it returns.
@@ -827,6 +857,7 @@ fn discover_with(
                                         )),
                                         exit_when: false,
                                         allow_prefix: words.len() >= MIN_WORDS,
+                                        annul: false,
                                     },
                                     step,
                                 ]);
@@ -870,6 +901,30 @@ fn discover_with(
                         _ => None,
                     };
                     let condition = lower_expression(condition);
+                    // With rejoins a likely branch continues on its
+                    // annulling side. The taken side, after the slot, can
+                    // become an alternate.
+                    if likely
+                        && rejoins
+                        && known_taken.is_none()
+                        && producer.is_none()
+                        && let Target::Direct(dest) = target
+                        && same_segment(pc, dest)
+                        && (span == 0 || alternates.len() + sides.len() < max_alternates)
+                    {
+                        sides.push((steps.len(), dest));
+                        steps.extend([
+                            Step::Guard {
+                                condition,
+                                exit_when: take_when_true,
+                                allow_prefix: span == 0 && words.len() >= MIN_WORDS,
+                                annul: true,
+                            },
+                            step,
+                        ]);
+                        previous = producer;
+                        continue;
+                    }
                     if likely {
                         steps.extend([
                             Step::Likely {
@@ -920,6 +975,7 @@ fn discover_with(
                                     condition,
                                     exit_when: take_when_true,
                                     allow_prefix: false,
+                                    annul: false,
                                 },
                                 step,
                             ]);
@@ -929,7 +985,8 @@ fn discover_with(
                     }
                     // A backward branch into this path loops inside the
                     // block: continue past it, and let its taken side
-                    // return to the earlier word.
+                    // return to the earlier word. A branch to the entry
+                    // keeps repeating the whole block instead.
                     if rejoins
                         && span == 0
                         && known_taken.is_none()
@@ -945,6 +1002,7 @@ fn discover_with(
                                 condition,
                                 exit_when: take_when_true,
                                 allow_prefix: words.len() >= MIN_WORDS,
+                                annul: false,
                             },
                             step,
                         ]);
@@ -953,7 +1011,7 @@ fn discover_with(
                     }
                     if displacement > 1
                         && span == 0
-                        && words.len() < MAX_WORDS
+                        && words.len() < max_words
                         && let Target::Direct(dest) = target
                     {
                         use History::{AwaitingRetry, Cold, Warm};
@@ -962,7 +1020,7 @@ fn discover_with(
                         // A tail too short to compile alone can already be
                         // awaiting retry. Only reconsider it opposite a cold
                         // fallthrough. Keep the live predicate in every case.
-                        let follow = joins.len() < MAX_JOINS
+                        let follow = joins.len() < max_joins
                             && same_segment(pc, dest)
                             && match (known_taken, fallthrough, cache.history(dest)) {
                                 (Some(false), ..) | (None, Warm, _) => false,
@@ -994,12 +1052,45 @@ fn discover_with(
                                     condition,
                                     exit_when: take_when_true != follow,
                                     allow_prefix: !short,
+                                    annul: false,
                                 },
                                 step,
                             ]);
                             previous = producer;
                             continue;
                         }
+                    }
+                    // With rejoins the main path continues through any
+                    // other direct branch: on the fallthrough, with the
+                    // taken side as an alternate, or along a jump.
+                    if rejoins
+                        && span == 0
+                        && words.len() < max_words
+                        && let Target::Direct(dest) = target
+                        && dest != pc
+                        && same_segment(pc, dest)
+                        && (known_taken != Some(true) || joins.len() < max_joins)
+                    {
+                        let follow = known_taken == Some(true);
+                        if follow {
+                            joins.push(TakenPath {
+                                prefix: words.len(),
+                                target: dest,
+                            });
+                        } else if known_taken.is_none() {
+                            sides.push((steps.len(), dest));
+                        }
+                        steps.extend([
+                            Step::Guard {
+                                condition,
+                                exit_when: take_when_true != follow,
+                                allow_prefix: words.len() >= MIN_WORDS,
+                                annul: false,
+                            },
+                            step,
+                        ]);
+                        previous = producer;
+                        continue;
                     }
                     // Resampling Count requires a fixed distance between issues.
                     // A non-COP1 slot can leave a wait before the next pass.
@@ -1020,7 +1111,9 @@ fn discover_with(
             }
             // An alternate's first word follows its guard's slot.
             let follows = match alternates.last() {
-                Some(alternate) if alternate.start == i => position(&alternates, alternate.guard) + 2,
+                Some(alternate) if alternate.start == i => {
+                    position(&alternates, alternate.guard) + 2
+                }
                 _ => i + span,
             };
             let Some((step, producer)) =
@@ -1051,16 +1144,6 @@ fn discover_with(
                     // refused slot.
                     steps[path.prefix - 2] = Step::Link { link };
                 }
-            }
-            // A warm successor can be absent or unsupported in the current
-            // instruction view. Without a successor the guard ends the block.
-            if let [.., step, _] = steps.as_mut_slice()
-                && let Step::Guard { condition, .. } = *step
-            {
-                *step = Step::Branch {
-                    condition,
-                    repeat_when: None,
-                };
             }
             // Short leaves can still retire the entire body and return in
             // one entry. Keep the usual floor for other prefixes and calls.
@@ -1098,28 +1181,41 @@ fn discover_with(
                 sides.clear();
             }
             sides.retain(|&(guard, _)| {
-                guard + 2 < main && matches!(steps[guard], Step::Guard { .. })
+                (guard + 2 < main || (rejoins && guard + 2 == main))
+                    && matches!(steps[guard], Step::Guard { .. })
             });
             sides.truncate(max_alternates);
+            // A warm successor can be absent or unsupported in the current
+            // instruction view. Without a successor the guard ends the
+            // block, unless its side loops back to the planned path.
+            if !sides.iter().any(|&(guard, _)| guard + 2 == main)
+                && let [.., step, _] = steps.as_mut_slice()
+                && let Some(last) = ending(*step)
+            {
+                *step = last;
+            }
             sides.reverse();
         } else if let Some(span) = alternates.last()
             && let [.., step, _] = &mut steps[span.start..]
-            && let Step::Guard { condition, .. } = *step
+            && let Some(last) = ending(*step)
         {
             // A guard at the end of an alternate has no successor there.
-            *step = Step::Branch {
-                condition,
-                repeat_when: None,
-            };
+            *step = last;
             let guard = steps.len() - 2;
             sides.retain(|&(g, _)| g != guard);
         } else if let Some(span) = alternates.last()
             && words.len() == span.start
             && span.rejoin.is_none()
         {
-            // Nothing on this side compiled. Its guard still exits.
-            alternates.pop();
+            // Nothing on this side compiled. Its guard still exits, and
+            // one that ends the main path becomes its final branch.
+            let guard = alternates.pop().expect("current span").guard;
             exits.pop();
+            if guard + 2 == main
+                && let Some(last) = ending(steps[guard])
+            {
+                steps[guard] = last;
+            }
         }
         // Continue on the next guard's other side, after its slot.
         let Some((guard, other)) = sides.pop() else {
@@ -1139,7 +1235,7 @@ fn discover_with(
         skip = words.len() - usize::from(after_slot.retired);
         clocks = after_slot.clocks;
         previous = after_slot.producer;
-        limit = max_steps.min(words.len() + MAX_ALTERNATE_WORDS);
+        limit = max_steps.min(words.len() + max_alternate_words);
     }
     let rejoined = alternates.iter().any(|span| span.rejoin.is_some());
     if rejoined && (cop1.required() || count_register.is_some()) {
@@ -1643,7 +1739,10 @@ impl Block {
     ) -> Option<(usize, BlockLimit)> {
         let fits = |n: usize| n as u64 <= available && u64::from(self.exits[n].max_ticks) <= ticks;
         let full = self.main;
-        if !cop1_disabled && self.exits[full].branch.is_some() && fits(full - 2) {
+        // Only a final branch stops before its slot. A loop's guard there
+        // keeps its side, so it has no decision prefix.
+        let looping = self.alternates.iter().any(|span| span.guard + 2 == full);
+        if !cop1_disabled && !looping && self.exits[full].branch.is_some() && fits(full - 2) {
             return Some((full - 2, BlockLimit::Passes(0)));
         }
         let n = self
@@ -1836,6 +1935,12 @@ impl Machine {
         site.recently_used = true;
         site.misses = 0;
         let mut completed_slot = None;
+        // A block that continued past an annulled slot can stop right
+        // after it. As after stepping, the discarded slot's clock is
+        // still owed to the next issue there.
+        let annulled = exit.branch.is_some_and(|branch| {
+            completed == branch.slot + 1 && branch.likely && !branch.taken(progress.condition)
+        });
         self.cpu.pc = VirtualAddress(pc.0.wrapping_add_signed(i64::from(exit.next)));
         if let Some(branch) = exit.branch {
             let end = self.cpu.pc.0 + if completed == branch.slot { 4 } else { 0 };
@@ -1850,7 +1955,9 @@ impl Machine {
                     VirtualAddress(end)
                 },
             };
-            if completed > branch.slot {
+            if annulled {
+                // No slot retired.
+            } else if completed > branch.slot {
                 self.cpu.pc = slot.resume_pc;
                 let word = block.words[branch.slot - usize::from(branch.span)];
                 self.completed_slot_hint(slot, word);
@@ -1874,7 +1981,7 @@ impl Machine {
         let stalls = if self.cpu_stall.is_some() {
             let mut producer = exit.producer;
             let mut waits = u64::from(exit.clocks)
-                .checked_add_signed(i64::from(progress.clock_adjust))
+                .checked_add_signed(i64::from(progress.clock_adjust - i32::from(annulled)))
                 .expect("a rejoin adds to the static clocks")
                 + fp.elapsed;
             if prior != 0 {
@@ -1902,6 +2009,9 @@ impl Machine {
         }
         if fp.owed != 0 {
             self.cpu_stall.as_mut().expect("timed fill").pending += fp.owed;
+        }
+        if annulled && let Some(stall) = self.cpu_stall.as_mut() {
+            stall.pending = 1;
         }
         Some((total, completed_slot))
     }

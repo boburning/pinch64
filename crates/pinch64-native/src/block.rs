@@ -26,6 +26,10 @@ pub enum Step {
         exit_when: bool,
         /// Allow a prefix ending before the branch or after its slot.
         allow_prefix: bool,
+        /// A likely branch: when the guard does not exit, its slot is
+        /// discarded. The run then counts one word less and one clock
+        /// more than the exit positions after the slot say.
+        annul: bool,
     },
     /// Exit after the decision if the slot is annulled.
     Likely {
@@ -152,6 +156,8 @@ pub enum BlockLimit {
 
 /// The main span and its alternates together.
 pub const MAX_STEPS: usize = 128;
+/// Steps in the main span, where cuts can stop a run.
+pub const MAX_MAIN: usize = 64;
 pub const MAX_ALTERNATES: usize = 16;
 
 /// The other side of a main-span guard, compiled in the same function.
@@ -255,7 +261,7 @@ pub struct CompiledBlock {
     entry: *const u8,
     code_bytes: usize,
     repeats: bool,
-    guard_boundaries: u32,
+    guard_boundaries: u64,
 }
 
 impl CompiledBlock {
@@ -271,7 +277,7 @@ impl CompiledBlock {
     /// `i` reports `start + i + 1 + k`, so every position names one exit.
     pub fn compile_region(steps: &[Step], alternates: &[Alternate]) -> Result<Self, CompileError> {
         let main = alternates.first().map_or(steps.len(), |a| a.start);
-        if main == 0 || main > 32 || steps.len() > MAX_STEPS {
+        if main == 0 || main > MAX_MAIN || steps.len() > MAX_STEPS {
             return Err("invalid block length".into());
         }
         let mut span_ends = [steps.len(); MAX_ALTERNATES + 1];
@@ -294,7 +300,7 @@ impl CompiledBlock {
             if (alternate.start >= end && alternate.rejoin.is_none())
                 || alternate.start > end
                 || alternate.guard >= alternate.start
-                || alternate.guard + 2 >= span_end(alternate.guard)
+                || alternate.guard + 2 > span_end(alternate.guard)
                 || !matches!(steps[alternate.guard], Step::Guard { .. })
                 || alternates[..i].iter().any(|a| a.guard == alternate.guard)
             {
@@ -326,7 +332,10 @@ impl CompiledBlock {
                 }
             }
         }
-        let rejoins = alternates.iter().any(|a| a.rejoin.is_some());
+        let annuls = steps
+            .iter()
+            .any(|step| matches!(step, Step::Guard { annul: true, .. }));
+        let rejoins = annuls || alternates.iter().any(|a| a.rejoin.is_some());
         let mut repeat = None;
         let mut guard_boundaries = 0;
         let mut uses_hi_lo = false;
@@ -338,7 +347,9 @@ impl CompiledBlock {
                     allow_prefix,
                     ..
                 } => {
-                    if index + 2 >= span_end(index)
+                    // A guard can end its span: it then leaves either
+                    // way, unless its side continues in an alternate.
+                    if index + 2 > span_end(index)
                         || matches!(
                             steps[index + 1],
                             Step::Guard { .. }
@@ -349,7 +360,7 @@ impl CompiledBlock {
                                 | Step::Link { .. }
                         )
                     {
-                        return Err("a guard needs a non-branch slot and a successor".into());
+                        return Err("a guard needs a non-branch slot".into());
                     }
                     if allow_prefix && index < main {
                         guard_boundaries |= (1 << index) | (1 << (index + 2));
@@ -374,7 +385,7 @@ impl CompiledBlock {
                     }
                     // A cut before a call at the entry would retire nothing.
                     if index < main {
-                        guard_boundaries |= (u32::from(index > 0) << index) | (1 << (index + 2));
+                        guard_boundaries |= (u64::from(index > 0) << index) | (1 << (index + 2));
                     }
                 }
                 Step::Likely { condition, .. } => {
@@ -561,28 +572,19 @@ impl CompiledBlock {
                 .ins()
                 .jump(targets[rejoin.target].expect("rejoin target"), &[]);
         };
-        let mut opened = 0;
-        for (index, &step) in steps.iter().enumerate() {
-            while let Some(alternate) = alternates.get(opened).filter(|a| a.start == index) {
-                close(&mut builder, span, index, flag);
-                builder.switch_to_block(spans[opened]);
-                span = opened + 1;
-                flag = guard_flags[alternate.guard];
-                opened += 1;
-            }
-            if let Some(Some(target)) = targets.get(index) {
-                // Each route arrives with its own adjustments. No branch
-                // decision before this step is still pending.
-                builder.ins().jump(*target, &[]);
-                builder.switch_to_block(*target);
-                flag = None;
-            }
+        // Leave at `index` after a guard two steps back in this span, or at
+        // a cut on the main span.
+        let boundary = |builder: &mut FunctionBuilder,
+                        index: usize,
+                        span: usize,
+                        start: usize,
+                        flag: Option<Value>| {
             let index_at = index + span;
             // A refused slot has already exited with the pending
             // predicate. Only a completed slot can take the side exit.
             let mut leave = None;
             let mut alternate = None;
-            if index >= 2
+            if index >= start + 2
                 && let Step::Guard { exit_when, .. } = steps[index - 2]
             {
                 alternate = alternates.iter().position(|a| a.guard == index - 2);
@@ -597,7 +599,7 @@ impl CompiledBlock {
                         .icmp_imm_u(test, flag.expect("guard predicate"), 0),
                 );
             }
-            if index < 32 && guard_boundaries & (1 << index) != 0 {
+            if span == 0 && index < MAX_MAIN && guard_boundaries & (1 << index) != 0 {
                 let stop = builder.ins().icmp_imm_u(
                     IntCC::Equal,
                     pass_limit,
@@ -606,7 +608,7 @@ impl CompiledBlock {
                 leave = Some(leave.map_or(stop, |taken| builder.ins().bor(taken, stop)));
             }
             if let Some(leave) = leave {
-                let done = progress(&mut builder, prior, index_at, flag);
+                let done = progress(builder, prior, index_at, flag);
                 let next = builder.create_block();
                 if let Some(i) = alternate {
                     // A cut at this boundary still exits. Otherwise the
@@ -629,6 +631,79 @@ impl CompiledBlock {
                 }
                 builder.switch_to_block(next);
             }
+        };
+        // End a span at `index`: join a pending annulled slot, then take
+        // a guard's exit or side before the span closes.
+        let finish = |builder: &mut FunctionBuilder,
+                      annulled: &mut Option<cranelift_codegen::ir::Block>,
+                      index: usize,
+                      span: usize,
+                      start: usize,
+                      flag: Option<Value>| {
+            if let Some(after) = annulled.take() {
+                builder.ins().jump(after, &[]);
+                builder.switch_to_block(after);
+            }
+            boundary(builder, index, span, start, flag);
+        };
+        let mut opened = 0;
+        let mut start = 0;
+        // The join after an annulling guard's slot.
+        let mut annulled = None;
+        for (index, &step) in steps.iter().enumerate() {
+            while let Some(alternate) = alternates.get(opened).filter(|a| a.start == index) {
+                finish(&mut builder, &mut annulled, index, span, start, flag);
+                close(&mut builder, span, index, flag);
+                builder.switch_to_block(spans[opened]);
+                span = opened + 1;
+                start = index;
+                flag = guard_flags[alternate.guard];
+                opened += 1;
+            }
+            // Run an annulling guard's slot only when the guard exits.
+            if index > start
+                && let Step::Guard {
+                    exit_when,
+                    annul: true,
+                    ..
+                } = steps[index - 1]
+                && let Some((retired, clocks, ..)) = adjust
+            {
+                let test = if exit_when {
+                    IntCC::NotEqual
+                } else {
+                    IntCC::Equal
+                };
+                let taken = builder
+                    .ins()
+                    .icmp_imm_u(test, flag.expect("guard predicate"), 0);
+                let slot = builder.create_block();
+                let skip = builder.create_block();
+                let after = builder.create_block();
+                builder.ins().brif(taken, slot, &[], skip, &[]);
+                builder.switch_to_block(skip);
+                let r = builder.use_var(retired);
+                let c = builder.use_var(clocks);
+                let r = builder.ins().iadd_imm_s(r, -1);
+                let c = builder.ins().iadd_imm_u(c, 1);
+                builder.def_var(retired, r);
+                builder.def_var(clocks, c);
+                builder.ins().jump(after, &[]);
+                builder.switch_to_block(slot);
+                annulled = Some(after);
+            } else if let Some(after) = annulled.take() {
+                builder.ins().jump(after, &[]);
+                builder.switch_to_block(after);
+            }
+            if let Some(Some(target)) = targets.get(index) {
+                // Each route arrives with its own adjustments. No branch
+                // decision before this step is still pending.
+                builder.ins().jump(*target, &[]);
+                builder.switch_to_block(*target);
+                flag = None;
+            }
+            let index_at = index + span;
+            boundary(&mut builder, index, span, start, flag);
             if matches!(
                 step,
                 Step::Branch { .. } | Step::Likely { .. } | Step::Call { .. } | Step::Test { .. }
@@ -811,14 +886,18 @@ impl CompiledBlock {
         }
         if !alternates.is_empty() {
             // The last span, then any empty alternates after it.
+            let end = steps.len();
             while let Some(alternate) = alternates.get(opened) {
-                close(&mut builder, span, steps.len(), flag);
+                finish(&mut builder, &mut annulled, end, span, start, flag);
+                close(&mut builder, span, end, flag);
                 builder.switch_to_block(spans[opened]);
                 span = opened + 1;
+                start = end;
                 flag = guard_flags[alternate.guard];
                 opened += 1;
             }
-            close(&mut builder, span, steps.len(), flag);
+            finish(&mut builder, &mut annulled, end, span, start, flag);
+            close(&mut builder, span, end, flag);
         }
         if !alternates.is_empty() {
             // Every span has closed.
@@ -837,6 +916,7 @@ impl CompiledBlock {
                 .ins()
                 .brif(again, block, &[next.into()], exit, &[completed.into()]);
         } else {
+            finish(&mut builder, &mut annulled, steps.len(), span, start, flag);
             let completed = progress(&mut builder, prior, steps.len() + span, flag);
             builder.ins().jump(exit, &[completed.into()]);
         }
@@ -923,7 +1003,7 @@ impl CompiledBlock {
         let control = match limit {
             BlockLimit::Passes(passes) => u32::from(passes),
             BlockLimit::GuardBoundary(n) => {
-                if n >= 32 || self.guard_boundaries & (1 << n) == 0 {
+                if n >= MAX_MAIN || self.guard_boundaries & (1 << n) == 0 {
                     return BlockProgress::default();
                 }
                 GUARD_BOUNDARY + n as u32
@@ -972,6 +1052,7 @@ mod tests {
             condition: Expression::Value(Register(1)),
             exit_when: false,
             allow_prefix: true,
+            annul: false,
         };
         let clear = Step::Write {
             output: 1,
@@ -1028,6 +1109,7 @@ mod tests {
                 condition: Expression::Value(Register(1)),
                 exit_when: true,
                 allow_prefix: false,
+                annul: false,
             },
             add(3, Register(3), Immediate(1)),
             set(4, 7),
@@ -1116,6 +1198,7 @@ mod tests {
                 condition: Expression::Value(Register(1)),
                 exit_when: true,
                 allow_prefix: false,
+                annul: false,
             },
             set(5, 1),
             set(2, 10),
@@ -1164,6 +1247,131 @@ mod tests {
     }
 
     #[test]
+    fn an_annulling_guard_runs_its_slot_only_on_the_side_that_exits() {
+        let set = |output, value| Step::Write {
+            output,
+            expression: Expression::Value(Immediate(value)),
+        };
+        let steps = [
+            Step::Guard {
+                condition: Expression::Value(Register(1)),
+                exit_when: true,
+                allow_prefix: true,
+                annul: true,
+            },
+            Step::Write {
+                output: 2,
+                expression: Expression::Binary(Binary::DoublewordAdd, Register(2), Immediate(1)),
+            },
+            set(3, 5),
+            set(4, 6),
+        ];
+        let code = CompiledBlock::compile(&steps).unwrap();
+        for (taken, limit, retired, adjust) in [
+            (0, BlockLimit::Passes(1), 4, (-1, 1)),
+            (1, BlockLimit::Passes(1), 2, (0, 0)),
+            // A cut after the slot still discards it on the other side.
+            (0, BlockLimit::GuardBoundary(2), 2, (-1, 1)),
+            (1, BlockLimit::GuardBoundary(2), 2, (0, 0)),
+        ] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = taken;
+            let done = code.run(&mut registers, [&mut 0, &mut 0], limit, |_, _, _, _| None);
+            assert_eq!(done.retired, retired);
+            assert_eq!((done.retired_adjust, done.clock_adjust), adjust);
+            assert_eq!(done.condition, taken != 0);
+            assert_eq!(registers[2], taken);
+            assert_eq!(registers[3], if retired == 4 { 5 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn a_guard_that_ends_the_block_reports_its_predicate_after_the_slot() {
+        let add = Step::Write {
+            output: 2,
+            expression: Expression::Binary(Binary::DoublewordAdd, Register(2), Immediate(1)),
+        };
+        for annul in [false, true] {
+            let steps = [
+                Step::Guard {
+                    condition: Expression::Value(Register(1)),
+                    exit_when: true,
+                    allow_prefix: true,
+                    annul,
+                },
+                add,
+            ];
+            let code = CompiledBlock::compile(&steps).unwrap();
+            for taken in [0, 1] {
+                let mut registers = [0; REGISTER_COUNT];
+                registers[1] = taken;
+                let done = code.run(
+                    &mut registers,
+                    [&mut 0, &mut 0],
+                    BlockLimit::Passes(1),
+                    |_, _, _, _| None,
+                );
+                let annulled = annul && taken == 0;
+                assert_eq!(done.retired, 2);
+                assert_eq!(done.condition, taken != 0);
+                assert_eq!(
+                    (done.retired_adjust, done.clock_adjust),
+                    if annulled { (-1, 1) } else { (0, 0) }
+                );
+                assert_eq!(registers[2], u64::from(!annulled));
+            }
+        }
+    }
+
+    #[test]
+    fn a_trailing_guard_can_loop_through_an_empty_rejoin_until_its_slack_runs_out() {
+        // r2 += 1 while r1 != r2: the guard's side rejoins the entry.
+        let steps = [
+            Step::Write {
+                output: 2,
+                expression: Expression::Binary(Binary::DoublewordAdd, Register(2), Immediate(1)),
+            },
+            Step::Guard {
+                condition: Expression::Binary(Binary::Equal, Register(1), Register(2)),
+                exit_when: false,
+                allow_prefix: true,
+                annul: false,
+            },
+            Step::Write {
+                output: 3,
+                expression: Expression::Binary(Binary::DoublewordAdd, Register(3), Immediate(1)),
+            },
+        ];
+        let alternates = [Alternate {
+            guard: 1,
+            start: 3,
+            rejoin: Some(Rejoin {
+                target: 0,
+                retired: 3,
+                clocks: 0,
+            }),
+        }];
+        let code = CompiledBlock::compile_region(&steps, &alternates).unwrap();
+        for (stop, slack, retired_adjust, r2) in [(5, 100, 12, 5), (5, 6, 6, 3)] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = stop;
+            let done = code.run_with_slack(
+                &mut registers,
+                [&mut 0, &mut 0],
+                BlockLimit::Passes(1),
+                Slack {
+                    retired: slack,
+                    ticks: u16::MAX,
+                },
+                |_, _, _, _| None,
+            );
+            assert_eq!(done.retired_adjust, retired_adjust);
+            assert_eq!(registers[2], r2);
+            assert_eq!(registers[3], r2);
+        }
+    }
+
+    #[test]
     fn a_followed_call_writes_the_link_and_offers_cuts_around_it() {
         let write = |output, value| Step::Write {
             output,
@@ -1205,6 +1413,7 @@ mod tests {
             condition: Expression::Value(Register(1)),
             exit_when: false,
             allow_prefix: true,
+            annul: false,
         };
         let refused = Step::Store {
             source: Register(0),
@@ -1272,6 +1481,7 @@ mod tests {
             condition: Expression::Value(Register(1)),
             exit_when: true,
             allow_prefix: false,
+            annul: false,
         };
         let steps = [guard, write, write, write, write];
         for alternates in [
@@ -1279,12 +1489,6 @@ mod tests {
             vec![Alternate {
                 guard: 1,
                 start: 3,
-                rejoin: None,
-            }],
-            // Inside the guard's own successor.
-            vec![Alternate {
-                guard: 0,
-                start: 2,
                 rejoin: None,
             }],
             // Empty, then repeated.
@@ -1389,6 +1593,7 @@ mod tests {
             condition: Expression::Value(Register(2)),
             exit_when: true,
             allow_prefix: false,
+            annul: false,
         };
         for steps in [&[test][..], &[test, slot, slot], &[guard, test, slot]] {
             assert!(CompiledBlock::compile(steps).is_err());
@@ -1428,6 +1633,7 @@ mod tests {
             condition: Expression::Value(Register(1)),
             exit_when: true,
             allow_prefix: false,
+            annul: false,
         };
         let slot = Step::Load {
             output: 31,
@@ -1769,11 +1975,12 @@ mod tests {
     }
 
     #[test]
-    fn a_guard_needs_a_valid_predicate_one_plain_slot_and_a_successor() {
+    fn a_guard_needs_a_valid_predicate_and_one_plain_slot() {
         let guard = |r| Step::Guard {
             condition: Expression::Value(Register(r)),
             exit_when: true,
             allow_prefix: false,
+            annul: false,
         };
         let branch = Step::Branch {
             condition: Expression::Value(Register(2)),
@@ -1792,7 +1999,6 @@ mod tests {
             &[likely, copy, copy],
             &[guard(1), likely, copy],
             &[guard(1)],
-            &[guard(1), copy],
             &[guard(1), guard(2), copy, copy],
             &[guard(1), branch, copy],
             &[guard(REGISTER_COUNT), copy, copy],
