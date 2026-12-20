@@ -1811,6 +1811,9 @@ mod homebrew_overlay;
 #[path = "cartridge_run/homebrew_gdb.rs"]
 mod homebrew_gdb;
 
+#[path = "cartridge_run/homebrew_usb.rs"]
+mod homebrew_usb;
+
 #[cfg(feature = "rdp")]
 #[path = "cartridge_run/coverage_restore.rs"]
 mod coverage_restore;

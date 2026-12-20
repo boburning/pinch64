@@ -21,6 +21,8 @@ FIXTURES = {
         "d26f51aa3695c75191a74afb63bc2f0074ec42f5d069581eab502cfa125e3c4c",
     "crates/pinch64-headless/tests/fixtures/libdragon-rdp-scene/rdpscene.z64":
         "9cb25d09176af5b34256cc6ffc3c535cebea62193452bf8abc8350d5146732ba",
+    "crates/pinch64-headless/tests/fixtures/libdragon-sc64-usb/usblog.z64":
+        "68c4662fcb9c833daa67acffcd548e1d827bf32c89582591e5a299bafcb08251",
 }
 MEDIA = {".n64", ".z64", ".v64", ".ndd", ".d64", ".rom", ".bios", ".pif",
          ".mpk", ".sra", ".eep", ".fla", ".sav", ".srm", ".state", ".savestate"}

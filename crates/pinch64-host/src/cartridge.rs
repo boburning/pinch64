@@ -1709,6 +1709,12 @@ impl CartridgeSession {
         self.machine.take_is_viewer_output()
     }
 
+    /// Drain the USB packets sent through the SummerCart64 board so far,
+    /// including ones sent before a reset. Empty without the board.
+    pub fn take_sc64_usb_output(&mut self) -> pinch64_core::Sc64UsbOutput {
+        self.machine.take_sc64_usb_output()
+    }
+
     /// Attach a SummerCart64 board with `card`, or an empty SD slot, before
     /// the first field; a session takes one board. The board and the card's
     /// written sectors stay across resets. Snapshots name the card by its

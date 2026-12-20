@@ -3890,12 +3890,11 @@ impl Machine {
 
     fn read_pi_open_bus_unscheduled(&mut self, physical: PhysicalAddress) -> Option<u32> {
         // An unlocked SummerCart64 decodes its windows; where the model has no
-        // answer the load stops instead of reading the open-bus pattern.
-        if self
-            .sc64
-            .as_ref()
-            .is_some_and(|board| board.decodes_read(physical))
-        {
+        // answer the load stops instead of reading the open-bus pattern. Nor
+        // does the model serve SDRAM the guest wrote.
+        if self.sc64.as_ref().is_some_and(|board| {
+            board.decodes_read(physical) || board.reads_written_sdram(physical.0, 4)
+        }) {
             return None;
         }
         let pi = self.pi.as_mut().filter(|pi| pi.dma_idle())?;
