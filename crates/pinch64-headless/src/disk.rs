@@ -112,20 +112,30 @@ impl Changes {
         initial: Option<&Path>,
         format: crate::Format,
     ) -> Result<Self, String> {
-        let mut pending = planned
-            .iter()
-            .map(|change| {
-                let disk = change
-                    .file
-                    .as_deref()
-                    .map(|path| Ok::<_, String>((key(path), crate::read_disk_image(path, format)?)))
-                    .transpose()?;
-                Ok(Change {
-                    before: change.before,
-                    disk,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        // Each file is read once; its changes share the image.
+        let mut read: Vec<(PathBuf, DiskImage)> = Vec::new();
+        let mut pending = Vec::with_capacity(planned.len());
+        for change in planned {
+            let disk = match change.file.as_deref() {
+                None => None,
+                Some(path) => {
+                    let file = key(path);
+                    let disk = match read.iter().find(|(other, _)| *other == file) {
+                        Some((_, disk)) => disk.clone(),
+                        None => {
+                            let disk = crate::read_disk_image(path, format)?;
+                            read.push((file.clone(), disk.clone()));
+                            disk
+                        }
+                    };
+                    Some((file, disk))
+                }
+            };
+            pending.push(Change {
+                before: change.before,
+                disk,
+            });
+        }
         pending.sort_by_key(|change| change.before);
         pending.reverse();
         Ok(Self {

@@ -852,6 +852,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut motors = paks::MotorLog::default();
     let mut pak_changes = Vec::new();
     let mut disk_change_reports = Vec::new();
+    // A console booted from the drive alone is named by its boot disk, even
+    // after a --disk-change.
+    let boot_sha256 = lower_hex(&session.cartridge_sha256());
     for index in 0..requests {
         // Only restore if the run actually continues past this boundary.
         // Do not consume input or count a request on a restore failure.
@@ -1228,7 +1231,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .code_replay
         .as_ref()
         .and_then(|_| session.replay_code_capture());
-    let image_sha256 = lower_hex(&session.cartridge_sha256());
+    let image_sha256 = boot_sha256.clone();
     let mut code_verify = None;
     let code_record = options.code_record.map(|path| {
         let record = session.take_code_record().expect("enabled at boot");
@@ -1349,9 +1352,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let sd_card_report = options
         .sd_card
         .map(|_| crate::sd_card::report(session.machine(), options.sd_card_out));
-    let disk_report = (options.disk.is_some() || disk_changes.is_some())
-        .then(|| crate::disk::report(session.machine(), options.disk_out));
-    let cartridge_sha256 = lower_hex(&session.cartridge_sha256());
+    let disk_report =
+        (options.disk.is_some() || disk_changes.is_some() || options.disk_out.is_some())
+            .then(|| crate::disk::report(session.machine(), options.disk_out));
+    let cartridge_sha256 = boot_sha256;
     #[cfg(feature = "native-rsp")]
     let rsp_blocks = track_rsp.then(|| {
         let stats = session.machine().rsp_block_stats();

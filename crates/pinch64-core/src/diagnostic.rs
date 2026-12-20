@@ -332,6 +332,7 @@ impl SnapshotState<Box<[u8]>> {
             && match (&self.disk_drive, &machine.disk_drive) {
                 (Some(saved), Some(live)) => {
                     live.same_ipl(saved) && live.same_disk(saved) && live.fits_writes(saved)
+                        && live.accepts_transfer(saved)
                 }
                 _ => true,
             }

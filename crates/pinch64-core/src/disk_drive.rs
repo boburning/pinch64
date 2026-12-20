@@ -598,6 +598,11 @@ impl DiskDrive {
         self.disk_sha256 == other.disk_sha256
     }
 
+    /// Whether `saved`'s buffer manager runs only with a disk in this drive.
+    pub(crate) fn accepts_transfer(&self, saved: &Self) -> bool {
+        self.disk.is_some() || saved.bm_status & BM_STATUS_RUNNING == 0
+    }
+
     /// Whether `saved`'s written blocks fit this drive's disk; an empty
     /// drive holds no writes.
     pub(crate) fn fits_writes(&self, saved: &Self) -> bool {

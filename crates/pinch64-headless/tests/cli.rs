@@ -1279,16 +1279,26 @@ fn disk_changes_swap_disks_between_requests() {
 
     // A full drive refuses another disk, an empty one has nothing to eject,
     // and an empty drive at the end writes nothing; each fails the run.
+    // The fixture halts in its first request, so every run here exits 1;
+    // the reported problems show what failed.
+    let problems =
+        |output: &std::process::Output| String::from_utf8_lossy(&output.stderr).into_owned();
     for (changes, outcome) in [
-        (vec![at(&second_path)], "occupied"),
-        (vec![change("0:none"), change("0:none")], "empty"),
+        (vec![at(&second_path)], "insert occupied"),
+        (vec![change("0:none"), change("0:none")], "eject empty"),
     ] {
         let mut args = vec!["--disk".as_ref(), first_path.as_os_str()];
         args.extend(changes.iter().map(|change| change.as_os_str()));
         let (output, report) = run(&args);
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            problems(&output).contains(&format!("--disk-change before request 0: {outcome}")),
+            "{output:?}"
+        );
         let changes = report["disk_changes"].as_array().unwrap();
-        assert_eq!(changes.last().unwrap()["outcome"], outcome);
+        assert_eq!(
+            changes.last().unwrap()["outcome"],
+            outcome.split_once(' ').unwrap().1
+        );
     }
     let empty = dir.join("empty.ndd");
     let (output, report) = run(&[
@@ -1298,13 +1308,25 @@ fn disk_changes_swap_disks_between_requests() {
         "--disk-out".as_ref(),
         empty.as_os_str(),
     ]);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        problems(&output).contains("held no disk at the end"),
+        "{output:?}"
+    );
+    assert_eq!(report["disk"]["inserted"], false);
+    assert_eq!(report["disk"]["written"], false);
+    assert!(!empty.exists());
+    // So does a drive that never held one.
+    let (output, report) = run(&["--disk-out".as_ref(), empty.as_os_str()]);
+    assert!(
+        problems(&output).contains("held no disk at the end"),
+        "{output:?}"
+    );
     assert_eq!(report["disk"]["inserted"], false);
     assert_eq!(report["disk"]["written"], false);
     assert!(!empty.exists());
 
-    // A change must come before the last request, and a disk file must
-    // not be an output.
+    // A change must come before the last request, and a disk file is
+    // never overwritten.
     let late = Command::new(env!("CARGO_BIN_EXE_pinch64"))
         .args(["cartridge", "run", "--fields", "1", "--disk-drive-ipl"])
         .arg(&ipl_path)

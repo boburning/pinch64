@@ -844,11 +844,12 @@ in the run goes back in as the guest left it. Each change is reported
 (`disk_changes` in JSON: `request`, `change` (`eject` or `insert`),
 `sha256` of the disk inserted or taken out with its writes,
 `written_blocks` for an ejected disk, and `outcome`); a refused change
-(`empty`, `occupied`, `invalid` or `unavailable` after a halt) or one not
-made by the end fails the run. The `disk` section and `--disk-out` then
+(`empty`, `occupied` or `invalid`) or one not made by the end fails the
+run. The `disk` section and `--disk-out` then
 describe the disk in the drive at the end: `inserted` is false, and
 `--disk-out` fails the run, when the drive ends empty. Reports name the disk's SHA-256 where
-they name an image, or the IPL's without a disk. The core `disk_drive`
+they name an image, or the IPL's without a disk: the disk inserted at boot,
+whatever changes follow. The core `disk_drive`
 tests (with a synthetic disk), the `disk_image` and drive unit tests and
 the 64DD handoff unit test cover the drive with authored programs; retail
 IPLs and disks are private inputs. `--disk-drive-ipl IPL` instead attaches
