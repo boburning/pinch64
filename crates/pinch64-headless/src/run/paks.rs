@@ -35,7 +35,8 @@ pub struct PakOptions {
     /// station in its Pak slot, so the input script cannot name port 4.
     /// When the game asks the station to reset the console (step 0x5a),
     /// the run resets it before the next request, keeping the station and
-    /// the cartridge save. Movies and traces do not record it.
+    /// the cartridge save. Movies and traces do not record it, and
+    /// diagnostics kept in the machine cannot span the reset.
     #[arg(long, conflicts_with_all = ["movie", "movie_out", "verify_trace", "poll_input"])]
     snap_station: bool,
     /// Write each photo the game shows the Snap Station as a binary PPM

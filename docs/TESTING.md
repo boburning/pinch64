@@ -1081,7 +1081,8 @@ excludes the diagnostics kept in it or counted from its start:
 `--ai-activity`, `--code-record`, `--code-stores`, `--code-replay`,
 `--cpu-interval`, `--require-native-retirement`, `--rsp-block-stats`,
 `--require-rsp-segment`, `--rsp-spans-out` and `--rsp-prepare`. Native CPU
-execution totals cover the time since the last reset.
+execution totals and `eeprom_activity` cover the time since the last
+reset.
 
 To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
 once per card you want to keep. For example, write on port 1 and reopen
