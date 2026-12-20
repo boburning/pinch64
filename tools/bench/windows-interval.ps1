@@ -49,7 +49,7 @@ function Measure-Pinch64Interval {
 
     Write-Host 'Return focus to the paused game. Play starts in five seconds.'
     Start-Sleep -Seconds 5
-    $resume = Wait-Pinch64Action 'Resume game'
+    $resume = Wait-Pinch64Action 'Resume'
     Confirm-Pinch64Focus
     $Player.Refresh()
     $cpu = $Player.TotalProcessorTime
@@ -62,7 +62,7 @@ function Measure-Pinch64Interval {
     Confirm-Pinch64Focus
     $pauseSent = [System.Diagnostics.Stopwatch]::GetTimestamp()
     $pause.Invoke()
-    $null = Wait-Pinch64Action 'Resume game'
+    $null = Wait-Pinch64Action 'Resume'
     $paused = [System.Diagnostics.Stopwatch]::GetTimestamp()
     $Player.Refresh()
     [pscustomobject]@{

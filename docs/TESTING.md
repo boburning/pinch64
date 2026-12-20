@@ -66,8 +66,9 @@ validate each expected backend separately and preserve all comparable guest
 observations. Keep the ordinary build comparator strict.
 
 Use the affected adapter for interaction claims and the installed artifact
-for packaging. New standalone interaction acceptance follows [Slint W4](SLINT_MIGRATION.md#5-work-packages-and-execution-order);
-Qt baseline reproduction and SDL diagnostic checks retain their actual scope.
+for packaging. Standalone interaction checks follow
+[Slint W4](SLINT_MIGRATION.md#5-work-packages-and-execution-order).
+Keep older Qt and SDL diagnostic results tied to the tested adapter.
 For [game compatibility](#compatibility-evidence-levels),
 use an authorized route with isolated saves. Offscreen output and captured
 PCM leave physical delivery and [player experience](#player-experience-measurement-and-release-budgets)
@@ -1374,13 +1375,18 @@ worker across runs. Text reports `Input SHA-256` and JSON adds
 no field or halt. Each contributes 20 bytes, five per port from 1 to 4.
 An empty port contributes five zero bytes. A connected pad contributes
 `01`, the two button bytes (high first), then X and Y as signed two’s
-complement bytes. There is no header or padding. Before its first request a paused
-Qt session reports the SHA-256 of the empty string.
+complement bytes. There is no header or padding.
 
-Compare fresh runs with matching media, settings, initial state and request
-counts. The [Qt player](../frontend/qt/README.md) can report the same digest
-with `PINCH64_INPUT_DIGEST=1`. A match establishes the sampled input
-sequence only. Check guest polls and outputs separately.
+For the [Slint player](../crates/pinch64-player/README.md#picture-and-input),
+set `PINCH64_INPUT_DIGEST=1` before launch. Open Game setup on Home,
+choose **Open paused…** and select a cartridge. Inspect **Diagnostics…**.
+Before the first request, `session.input_sha256` is the SHA-256 of the
+empty string. After playing, compare fresh sessions with matching media,
+settings, initial state and request counts. Check the count in
+`session.worker_pacing.requests`. With only controller 1 connected and
+all controls neutral, each request contributes `01` followed by nineteen
+zero bytes. A match establishes the sampled input sequence only. Check
+guest polls and outputs separately. Unset the variable for ordinary play.
 
 Use `--controller-polls` with `--input` or the default controller to see
 which requests sampled a connected pad. Each request, including `no_field`
@@ -3779,9 +3785,9 @@ the measured result and from any optional feature comparison.
 ### Persistence stall evaluation
 
 M4-03/#36 and M4-04/#11 reuse these observations on the actual paced adapter,
-with new standalone integration targeting the Slint replacement in #370. Preserve
-recorded Qt measurements as baseline evidence. Separate ordinary cartridge/Pak
-publication from full snapshots. Attribute coherent capture and renderer
+including the standalone [Slint player](../crates/pinch64-slint/README.md).
+Preserve recorded Qt measurements as baseline evidence. Separate ordinary
+cartridge/Pak publication from full snapshots. Attribute coherent capture and renderer
 materialization, encoding or compression where present, and write/flush/rename
 time. A responsive UI does not establish uninterrupted guest/audio production on
 its session worker; an SDL result does not qualify a different standalone adapter.
@@ -3802,15 +3808,17 @@ dependency or an upstream emulator's numerical latency target.
 
 ## Frontend integration qualification
 
-The approved [Slint migration](SLINT_MIGRATION.md) owns new frontend work under
-#370; stop new Qt-specific product work. Use its [W4 test plan](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
-and [A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix) for replacement evidence.
-The [Qt native workflow](../frontend/qt/README.md#build-and-stage) remains the
-check for the currently implemented Qt path until cutover. Preserve its existing
-gates and useful assertions; do not count its results as Slint qualification.
-The early evidence below uses Qt 6.8.3 and the current baseline uses
-[Qt 6.12.1](../frontend/qt/README.md#build-and-stage), with a redistributable
-cartridge fixture and real paraLLEl-RDP.
+Use the [Slint W4 test plan](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
+and [A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix) for #370.
+Start with the [player guide](../crates/pinch64-slint/README.md) and
+[service checks](../crates/pinch64-player/README.md#verification).
+Package checks use the [delivery tools](../tools/package/README.md).
+
+The following evidence covers the earlier Qt frontend. Preserve the
+assertions and reproduce results at the measured revision. The early runs
+used Qt 6.8.3. The [pre-cutover instructions](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/frontend/qt/README.md#build-and-stage)
+cover Qt 6.12.1. The native workflow used a redistributable cartridge
+fixture and real paraLLEl-RDP.
 
 | Evidence | Scope |
 | --- | --- |
@@ -3827,8 +3835,8 @@ screen-reader and audio endpoint behavior, and representative presentation
 performance. Android, shipped packages/upgrades, and compatibility claims
 retain their own acceptance.
 
-M4-09 owns the [Slint integration slice](FRONTEND.md) before porting the remaining
-desktop screens. Use the real renderer/session or a representative redistributable
+M4-09 owns the [standalone interaction](FRONTEND.md).
+Use the real renderer/session or a representative redistributable
 fixture, the intended presentation path and an isolated profile. Record the
 candidate, toolkit/features/native inputs, host/backend, configuration,
 actual operations and remaining gaps. A fixture result does not claim retail
@@ -3861,8 +3869,11 @@ The contrast test takes headless software snapshots, checks the focus ring
 and samples text and background pixels without storing images.
 The pseudolocale test renders the default and compact layouts in software.
 It checks action bounds and reading order, long labels, doubled text size,
-ZIP selection, untranslated data and both forms of the controller activity
-message.
+ZIP picker layout, untranslated data and both forms of the controller
+activity message. The [archive tests](../crates/pinch64-slint/src/surface_tests/archive_tests.rs)
+exercise navigation, explicit selection and activation. Use a desktop
+journey to check that Cancel returns to Home and a fresh selection opens
+the intended member. Verify the resulting guest output and save bytes.
 
 For a desktop check, start the player with `PINCH64_PSEUDO_LOCALE=long`
 or `PINCH64_PSEUDO_LOCALE=rtl`. The first setting accents words and adds
@@ -3878,6 +3889,38 @@ checks separate from native presentation, input, dialog and device evidence. Run
 affected integration checks when their contracts or dependencies change, and
 release checks for the declared artifact scope. This plan adds no broad CI
 matrix, paid testing service, screenshot-golden suite or new per-PR report.
+
+### Authored player probe
+
+The [player probe](../crates/pinch64-desktop/examples/player-probe.rs)
+uses the [desktop cartridge helpers](../crates/pinch64-desktop/tests/support/mod.rs)
+and the [libdragon compatibility IPL3](../crates/pinch64-core/tests/fixtures/README.md).
+From the repository root on Linux, generate the four images in a fresh
+directory.
+
+```sh
+scratch="$(mktemp -d)" &&
+rustc --edition=2024 crates/pinch64-desktop/examples/player-probe.rs -o "$scratch/player-probe" &&
+"$scratch/player-probe" "$scratch/games"
+```
+
+The generator refuses an existing destination. Keep the images outside
+the repository. Start the player with a new `--profile` under the scratch
+directory. Use only disposable cards. The interactive images write a
+counter on boot and can change the last block of an attached Controller
+Pak. The guest also sends a repeated stereo signal. Set `SDL_AUDIO_DRIVER=dummy`
+for visual or storage checks and record the actual audio route separately.
+
+| Image | Independent observation |
+| --- | --- |
+| `fill-input.z64` | With 8 MiB, expect a blue center. Hold N64 A for green and release for red. The first new save has four zero bytes followed by 32,764 bytes of `ff`. Each fresh B press and each cold boot increments the first big-endian word. Z advances the card counter separately. |
+| `alternate.z64` | The same program has a different revision byte. In a ZIP with both images, check that selecting it uses its own save identity. |
+| `blank-vi.z64` | No VI fields. Check the missing-picture observation after ten seconds of guest time. |
+| `dark-vi.z64` | Real VI fields with a black picture. Check that the player recognizes a picture. |
+
+Pause and inspect the complete save after play, then end and reopen with
+the same profile. Check a fresh input after reopening. Keep results for
+these authored programs separate from game compatibility claims.
 
 ## Graphics portability qualification
 
@@ -3993,10 +4036,13 @@ standalone player toggle.
 Use the [appearance choices](ENHANCEMENTS.md#resolution-and-appearance) to
 frame a concrete question. Can a player read a label or track a distant
 object more easily while moving? Compare the raw VI scanout and the actual
-composed standalone view separately. New frontend trials target Slint under
-#370. A headless frame hash cannot show final frontend sampling; the existing
-[Qt sampling implementation](../frontend/qt/player.cpp) remains a baseline
-reference, not a target for more Qt presentation work.
+composed standalone view separately. The [Slint window](../crates/pinch64-slint/ui/app-window.slint)
+requests smooth sampling of the [opaque image](../crates/pinch64-slint/src/video.rs)
+at the final aperture. Inspect that view on the named backend. A headless
+frame hash alone cannot show the sampling. Keep the
+[earlier Qt implementation](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/frontend/qt/player.cpp)
+as a historical reference. The table describes comparisons to run when
+both paths exist.
 
 | Trial | Internal scale | VI resampling | Final sampling | Question |
 | --- | --- | --- | --- | --- |
@@ -4213,11 +4259,17 @@ cargo test -p pinch64-host --test sync_failure
 
 M4-03 owns validation and publication; M4-09 owns the standalone interaction.
 Reuse the writer and independent retained-copy/import fixtures for the
-cartridge/Pak and storage scope the action claims. Port the applicable GUI
-assertions to [Slint W4](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
-for new standalone evidence. Existing Qt workflow checks remain baseline
-checks and a behavior-transfer reference.
+cartridge/Pak and storage scope the action claims. Exercise the
+[Slint controls](../crates/pinch64-slint/README.md#manage-progress) and
+verify [files and completion](../crates/pinch64-player/README.md#writes-copies-and-recovery).
+Retain the earlier Qt workflow assertions as a reference.
 
+- Check a clock-only failure and a simultaneous cartridge save failure.
+  Pause must identify the affected files. Only the cartridge failure in
+  this pair blocks ending. Check the separate per-file reasons without
+  local paths in the report. Repair the cause in a disposable profile
+  and verify the retry. Exercise **Copy saves and end…** separately,
+  including cancellation, the completed receipt and the unchanged clock.
 - Start with distinguishable current and recovery contents for the same game
   or card. Through normal controls, cancel a selection, then recover into an
   occupied destination. Preserve the source and previous destination, keep the
