@@ -821,6 +821,44 @@ fn the_buffer_manager_reads_sectors_and_blocks() {
 }
 
 #[test]
+fn a_snapshot_taken_during_a_block_transfer_resumes_it() {
+    let program = Program::start()
+        .ready()
+        .seek(0x0001, 12)
+        .store(231 << 16, HOST_SECBYTE, ASIC)
+        .store(BM_START | BM_READ | BM_CTL_BLOCK | 0x5a << 16, BM_CTL, ASIC)
+        .sectors(2 * 89, false);
+    let mut machine = machine_with_disk(&program);
+    // Stop once the first block is about half read.
+    while record(&machine, 40)[0] == 0 {
+        // Delivered interrupts end a run early too.
+        run(&mut machine, 500);
+    }
+    assert_eq!(record(&machine, 89 + 40), [0; 3], "the second block waits");
+    let bytes = machine.snapshot().to_bytes();
+    run_program(&mut machine, &program);
+    let finished = machine.state_digest();
+
+    let mut restored = machine_with_disk(&program);
+    let decoded = pinch64_core::Snapshot::from_bytes(&bytes, &restored).unwrap();
+    restored.restore(&decoded);
+    run_program(&mut restored, &program);
+    assert_eq!(restored.state_digest(), finished);
+    let request = SPINNING | BM_INTERRUPT | DATA_REQUEST;
+    // The first block keeps BLOCK set until its last C2 sector.
+    for (step, lba, block) in [(0, 25, BM_STATUS_BLOCK), (89, 24, 0)] {
+        for sector in 0..85 {
+            assert_eq!(
+                record(&restored, step + sector),
+                [request, lba << 16 | sector, BM_RUNNING | block],
+                "LBA {lba} sector {sector}"
+            );
+        }
+    }
+    assert_eq!(record(&restored, 2 * 89 - 1)[2], 0, "the transfer ends");
+}
+
+#[test]
 fn written_sectors_survive_a_console_reset_and_a_snapshot() {
     // Zone 3 starts at track 0x1d1 and is rewritable on a type 0 disk;
     // its first LBA, 0x5a2, is block 1 there. Sectors are 192 bytes.
