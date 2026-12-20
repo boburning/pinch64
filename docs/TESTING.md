@@ -952,7 +952,7 @@ use `--buffered-eeprom` on both runs. Its `buffered-eeprom` marker follows
 `boot` or `expansion-pak` and precedes the save identity. Without that marker a
 boot declaration requires timed writes. A hardware mismatch in either
 direction refuses replay before the first request. A declared start
-still excludes `--is-viewer`, `--sd-card` and `--disk-drive-ipl`. Scripts without a start line use the requested
+still excludes `--is-viewer`, `--sd-card`, `--disk-drive-ipl` and `--bio-sensor`. Scripts without a start line use the requested
 launch hardware.
 
 For a recording with controller accessories, supply the same starting media.
@@ -1043,7 +1043,9 @@ from power-on (0 never beats); see
 [Bio Sensor](ARCHITECTURE.md#bio-sensor). JSON `paks` reports
 `{"kind": "bio_sensor", "beats_per_minute": BPM}` for the port. A port takes
 one Pak, and movies and traces do not record the sensor, so
-`--bio-sensor` excludes `--movie`, `--movie-out` and `--verify-trace`.
+`--bio-sensor` excludes `--movie`, `--movie-out` and `--verify-trace`. A
+declared start describes a console without the sensor, so a script with
+one refuses `--bio-sensor`.
 
 To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
 once per card you want to keep. For example, write on port 1 and reopen
