@@ -343,7 +343,6 @@ impl Machine {
 
     /// Whether the Rumble Pak in port 2, 3 or 4 (`port` 1–3) runs its motor,
     /// or `None` without a Rumble Pak there.
-
     pub fn extra_rumble_motor(&self, port: usize) -> Option<bool> {
         self.cartridge_si.as_ref()?.extra_rumble_motor(port)
     }
