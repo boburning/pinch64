@@ -49,9 +49,9 @@ To build a reproducible archive with notices and a manifest, use
 Restart RetroArch and select **Load Core → Nintendo - Nintendo 64 (Pinch64)**.
 The info file identifies the system as `nintendo_64`. Without it, querying
 `GET_STATUS` during play crashed Linux RetroArch 1.20.0 in a clean profile.
-The file advertises cartridge extensions only. Load diagnostic `.bin`
-files explicitly. Cartridge save memory is supported independently of save
-states.
+The file advertises cartridges, [64DD disks and playlists](#64dd). The core
+also accepts diagnostic `.bin` files when loaded explicitly. Cartridge save
+memory is supported independently of save states.
 
 ### Try native CPU execution
 
