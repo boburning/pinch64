@@ -1072,8 +1072,9 @@ one Pak. A `--movie-out` movie names each sensor and its rate in a
 `bio-sensor` line, and `--movie` fits them, refusing a Pak option for their
 ports; traces do not record the sensor, so `--bio-sensor` excludes
 `--movie` and `--verify-trace`. A
-declared start describes a console without the sensor, so a script with
-one refuses `--bio-sensor`.
+declared start in an `--input` script describes a console without the
+sensor, so such a script refuses `--bio-sensor`; a movie names its sensors
+in `bio-sensor` lines instead.
 
 To run a game as at a Pokémon Snap Station kiosk, add `--snap-station`. It
 plugs the station's link into port 4, so the input script cannot name that
@@ -1430,7 +1431,8 @@ pinch64 cartridge run --movie run.movie --save start.sav --render \
 
 `--movie MOVIE` replaces `--input`, `--verify-trace` and `--fields` (a
 matching `--fields` is accepted). Supply the same image, starting save and
-Paks, memory choices (`--expansion-pak`, `--buffered-eeprom`) and rendering,
+Paks (the movie supplies its mouse and Bio Sensors, so no option may put a
+Pak in their ports), memory choices (`--expansion-pak`, `--buffered-eeprom`) and rendering,
 and one `--pak-change REQUEST:PORT=…` per `pak` line at the request it names,
 with a card file of the named SHA-256 for `controller`. Other Pak changes are
 refused before boot, with the movie's list in the message. `pak` lines name

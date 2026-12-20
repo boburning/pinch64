@@ -156,6 +156,8 @@ struct InputArgs {
     /// accessories, memory choices and rendering, a --pak-change for each
     /// of the movie's `pak` lines at its request, the same 64DD IPL and
     /// boot --disk, and a --disk-change for each `disk` line at its request.
+    /// The movie supplies its mouse and Bio Sensors, so no option may put a
+    /// Pak in their ports.
     /// Stop at the first request that differs. Succeed only when every request matches, and when the movie
     /// records a halt, the run halts the same way at its end. A movie from
     /// another core build is reported, not refused, unless this build

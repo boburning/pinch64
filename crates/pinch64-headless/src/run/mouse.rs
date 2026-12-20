@@ -32,8 +32,13 @@ impl MouseOptions {
         };
         let port = usize::from(port - 1);
         if !session.attach_mouse(port) {
+            let from = if movie.is_some() {
+                "the movie's `mouse` line names"
+            } else {
+                "--mouse"
+            };
             return Err(format!(
-                "--mouse {}: the port must be free of Paks and the Voice Recognition Unit",
+                "{from} port {}, which must be free of Paks and the Voice Recognition Unit",
                 port + 1
             ));
         }

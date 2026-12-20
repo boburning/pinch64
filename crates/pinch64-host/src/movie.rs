@@ -76,7 +76,7 @@
 //!   increase from line to line. A replay says each one at its request.
 //! - Each optional `pak` line is a Pak change that took effect before
 //!   request `REQUEST` (below `N`) on controller `PORT` (1 to 4, not the
-//!   unit's): a removal,
+//!   unit's or the mouse's): a removal,
 //!   a Rumble Pak insertion or the insertion of a Controller Pak with
 //!   contents of that SHA-256. Lines are ordered by request, then port, with
 //!   at most one per port and request.
@@ -1457,6 +1457,13 @@ mod tests {
             (
                 text.replace("pak 1 4 rumble", "pak 1 2 rumble"),
                 "names port 2, which holds the mouse",
+            ),
+            (
+                text.replace(
+                    &format!("save {DIGEST}\n"),
+                    &format!("save {DIGEST} rumble\n"),
+                ),
+                "the start line puts a Pak in port 1, which holds a Bio Sensor",
             ),
             (
                 text.replace("pak 1 4 rumble\n", "voice-unit 3\npak 1 4 rumble\n"),

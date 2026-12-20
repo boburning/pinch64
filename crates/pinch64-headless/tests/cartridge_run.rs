@@ -6176,7 +6176,7 @@ fn a_mouse_reports_scripted_motion_once_per_read() {
     ]);
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("--mouse 1: the port must be free"),
+        String::from_utf8_lossy(&output.stderr).contains("--mouse port 1, which must be free"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -6209,6 +6209,20 @@ fn a_mouse_reports_scripted_motion_once_per_read() {
     let plain = scratch.file("plain.movie", text.replace("mouse 1\n", "").as_bytes());
     let (_, replay) = run_json(&rom, &["--movie", plain.to_str().unwrap()]);
     assert_eq!(replay["movie"]["result"], "diverged", "{replay}");
+    // A Pak option on the movie's mouse port is refused.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--rumble-pak",
+        "--movie",
+        movie.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("the movie's `mouse` line names port 1, which must be free"),
+        "{output:?}"
+    );
     // The movie supplies the mouse, so --mouse is refused beside it.
     let output = pinch64(&[
         "cartridge",

@@ -5672,8 +5672,9 @@ mouse take the timing of an empty port's. Attaching the mouse unplugs the
 port's controller; a reset that puts an accessory in port 1 brings that
 controller back in place of a mouse there. The mouse is part of the
 snapshot and the cartridge fingerprint (`JMOU`, its port, its buttons and
-unread motion), and a restore requires it in the same port. Movies and
-traces do not record it yet.
+unread motion), and a restore requires it in the same port. Headless
+movies name its port in a `mouse` line ([movies](TESTING.md#headless-cartridge-field-runs));
+traces do not record it.
 
 ### Bio Sensor
 
@@ -5695,8 +5696,8 @@ values. The width, the phase and the edge are model choices until a
 capture measures a real unit. The sensor is part of the snapshot and the
 cartridge fingerprint (`JBIO`, insertion report, rate and insertion time),
 a restore requires the same rate in the same slot, and a console reset
-inserts it again at the new power-on. Movies and traces do not record it
-yet.
+inserts it again at the new power-on. Headless movies name it in a
+`bio-sensor` line ([movies](TESTING.md#headless-cartridge-field-runs)); traces do not record it.
 
 ### Snap Station
 
