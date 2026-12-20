@@ -267,6 +267,53 @@ raise TimeoutError()
         self.assertIn("retired", summary)
         self.assertIn("failed", summary)
 
+    def test_player_check_suggestions(self):
+        self.test.unlink()
+        marker = ".codex/.gitignore"
+        (self.root / marker).write_bytes((SOURCE.parents[1] / marker).read_bytes())
+        source = self.root / "crates" / "pinch64-slint" / "ui" / "home.slint"
+        service = self.root / "crates" / "pinch64-player" / "src" / "lib.rs"
+        readme = self.root / "README.md"
+        for path in (source, service):
+            path.parent.mkdir(parents=True)
+        service.touch()
+        readme.touch()
+        self.git("add", "--", marker, service, readme)
+        self.git("commit", "-qm", "fixture")
+
+        def advice():
+            self.fire("PostToolUse", tool_name="apply_patch", tool_input={"command": "patch"})
+            return self.fire("Stop")["systemMessage"]
+
+        readme.write_text("Player guide")
+        self.assertEqual(advice(), "Check documentation links and whitespace.")
+        core = self.root / "crates" / "pinch64-core" / "src" / "lib.rs"
+        core.parent.mkdir(parents=True)
+        core.touch()
+        message = advice()
+        self.assertIn("conformance", message)
+        self.assertNotIn("Slint", message)
+        core.unlink()
+        source.touch()
+        message = advice()
+        self.assertIn("Slint controls", message)
+        self.assertNotIn("standalone player service tests", message)
+        self.assertNotIn("home.slint", message)
+        self.git("add", "--", source)
+        self.git("commit", "-qm", "Track the UI", "--", source)
+        service.write_text("// Updated")
+        message = advice()
+        self.assertIn("standalone player service tests", message)
+        self.assertNotIn("Slint controls", message)
+        source.write_text("// Updated")
+        message = advice()
+        self.assertIn("standalone player service tests", message)
+        self.assertIn("Slint controls", message)
+        self.assertNotIn("Qt", message)
+        self.assertNotIn("passed", message)
+        self.assertNotIn("home.slint", message)
+        self.assertNotIn("runs", self.show())
+
     def test_no_automatic_continuation(self):
         self.fire("PostToolUse", tool_name="apply_patch", tool_input={"command": "patch"})
         cmd = self.wrapper.replace(" -- ", " --continue-once -- ")
