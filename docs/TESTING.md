@@ -835,7 +835,11 @@ written blocks last for the run. Reports name the disk's SHA-256 where
 they name an image, or the IPL's without a disk. The core `disk_drive`
 tests (with a synthetic disk), the `disk_image` and drive unit tests and
 the 64DD handoff unit test cover the drive with authored programs; retail
-IPLs and disks are private inputs. Disk titles need the Expansion Pak:
+IPLs and disks are private inputs. `--disk-drive-ipl IPL` instead attaches
+the drive beside the cartridge IMAGE, which boots as usual and keeps its
+save options; `--disk` then goes into that drive. It refuses
+`--disk-drive`, `--movie` and `--movie-out`, and reports name the
+cartridge. Disk titles need the Expansion Pak:
 
 ```sh
 cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \
@@ -944,7 +948,7 @@ use `--buffered-eeprom` on both runs. Its `buffered-eeprom` marker follows
 `boot` or `expansion-pak` and precedes the save identity. Without that marker a
 boot declaration requires timed writes. A hardware mismatch in either
 direction refuses replay before the first request. A declared start
-still excludes `--is-viewer` and `--sd-card`. Scripts without a start line use the requested
+still excludes `--is-viewer`, `--sd-card` and `--disk-drive-ipl`. Scripts without a start line use the requested
 launch hardware.
 
 For a recording with controller accessories, supply the same starting media.

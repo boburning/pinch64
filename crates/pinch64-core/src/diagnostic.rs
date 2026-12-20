@@ -376,6 +376,16 @@ impl Snapshot {
         card(self.state.sc64.as_ref()) == card(machine.sc64.as_ref())
     }
 
+    /// Whether both machines agree on an attached 64DD, its IPL and the
+    /// disk in it, by digest. Written blocks are guest state.
+    pub fn matches_disk_drive(&self, machine: &Machine) -> bool {
+        match (&self.state.disk_drive, &machine.disk_drive) {
+            (Some(saved), Some(live)) => live.same_ipl(saved) && live.same_disk(saved),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     /// Compare Transfer Pak battery RAM and timers on all ports, including
     /// disconnected controllers. Hardware and ROM identity are separate checks.
     pub fn matches_transfer_pak_saves(&self, machine: &Machine) -> bool {

@@ -833,11 +833,26 @@ struct RendererRecovery {
 
 /// What a session cold-boots from.
 enum BootMedia {
-    Cartridge(Arc<CartridgeImage>),
-    DiskDrive(DiskDriveIpl, Option<DiskImage>),
+    /// A cartridge, with a 64DD attached beside it if any.
+    Cartridge(Arc<CartridgeImage>, Option<DriveMedia>),
+    /// A 64DD and an empty cartridge slot.
+    DiskDrive(DriveMedia),
 }
 
-/// One booted cartridge, or 64DD with no cartridge, and its instance-owned machine.
+/// An attached 64DD's IPL and the disk inserted in it, if any.
+struct DriveMedia {
+    ipl: DiskDriveIpl,
+    disk: Option<DiskImage>,
+}
+
+fn insert_fresh_disk(machine: &mut Machine, disk: Option<DiskImage>) {
+    if let Some(disk) = disk {
+        assert!(machine.insert_disk(disk), "a fresh drive is empty");
+    }
+}
+
+/// One booted cartridge, with or without a 64DD, or 64DD with no cartridge,
+/// and its instance-owned machine.
 pub struct CartridgeSession {
     hardware: LaunchHardware,
     machine: Machine,
@@ -923,7 +938,7 @@ impl CartridgeSession {
         accessory: Option<Accessory>,
     ) -> Result<Self, CartridgeLoadError> {
         let machine = Self::start(
-            BootMedia::Cartridge(Arc::new(cartridge)),
+            BootMedia::Cartridge(Arc::new(cartridge), None),
             save,
             hardware,
             accessory,
@@ -940,7 +955,33 @@ impl CartridgeSession {
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
     ) -> Result<Self, CartridgeLoadError> {
-        let machine = Self::start(BootMedia::DiskDrive(ipl, disk), None, hardware, accessory)?;
+        let machine = Self::start(
+            BootMedia::DiskDrive(DriveMedia { ipl, disk }),
+            None,
+            hardware,
+            accessory,
+        )?;
+        Ok(Self::with_machine(hardware, machine))
+    }
+
+    /// [`Self::boot_image`] with a 64DD holding `ipl` attached and `disk`
+    /// inserted, if any: the console boots the cartridge, which finds the
+    /// drive. The IPL is not authenticated, since nothing boots it. Resets
+    /// keep the drive, its disk and what the guest wrote to it.
+    pub fn boot_image_with_disk_drive(
+        cartridge: CartridgeImage,
+        save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
+        accessory: Option<Accessory>,
+        ipl: DiskDriveIpl,
+        disk: Option<DiskImage>,
+    ) -> Result<Self, CartridgeLoadError> {
+        let machine = Self::start(
+            BootMedia::Cartridge(Arc::new(cartridge), Some(DriveMedia { ipl, disk })),
+            save,
+            hardware,
+            accessory,
+        )?;
         Ok(Self::with_machine(hardware, machine))
     }
 
@@ -986,19 +1027,27 @@ impl CartridgeSession {
     ) -> Result<Machine, CartridgeLoadError> {
         let accessory = accessory.map(Into::into);
         let mut machine = match media {
-            BootMedia::Cartridge(cartridge) => Machine::start_shared_cartridge_ipl3(
+            BootMedia::Cartridge(cartridge, drive) => Machine::start_shared_cartridge_ipl3(
                 cartridge,
                 save,
                 accessory,
                 hardware.eeprom_mode,
-            ),
+            )
+            .map(|mut machine| {
+                if let Some(DriveMedia { ipl, disk }) = drive {
+                    assert!(
+                        machine.attach_disk_drive(ipl),
+                        "a fresh cartridge console takes a drive"
+                    );
+                    insert_fresh_disk(&mut machine, disk);
+                }
+                machine
+            }),
             // No cartridge, so no save board to take the bytes.
             BootMedia::DiskDrive(..) if save.is_some() => Err(Ipl3BootError::SaveNotDeclared),
-            BootMedia::DiskDrive(ipl, disk) => {
+            BootMedia::DiskDrive(DriveMedia { ipl, disk }) => {
                 Machine::start_disk_drive_ipl3(ipl, accessory).map(|mut machine| {
-                    if let Some(disk) = disk {
-                        assert!(machine.insert_disk(disk), "a fresh drive is empty");
-                    }
+                    insert_fresh_disk(&mut machine, disk);
                     machine
                 })
             }
@@ -1297,27 +1346,28 @@ impl CartridgeSession {
     }
 
     fn media(&self) -> BootMedia {
-        match (
-            self.machine.cartridge_image(),
-            self.machine.disk_drive_ipl(),
-        ) {
-            (Some(cartridge), _) => BootMedia::Cartridge(Arc::clone(cartridge)),
-            (None, Some(ipl)) => {
-                BootMedia::DiskDrive(ipl.clone(), self.machine.disk_image().cloned())
-            }
+        let drive = self.machine.disk_drive_ipl().map(|ipl| DriveMedia {
+            ipl: ipl.clone(),
+            disk: self.machine.disk_image().cloned(),
+        });
+        match (self.machine.cartridge_image(), drive) {
+            (Some(cartridge), drive) => BootMedia::Cartridge(Arc::clone(cartridge), drive),
+            (None, Some(drive)) => BootMedia::DiskDrive(drive),
             (None, None) => unreachable!("a session boots a cartridge or a 64DD IPL"),
         }
     }
 
     /// Canonical SHA-256 of the cartridge, independent of the dump's byte
-    /// order. A console booted from a 64DD with no cartridge reports its
-    /// disk's SHA-256, or its IPL's with no disk: the session's identity for
-    /// snapshots and per-game settings.
+    /// order, also with a 64DD attached. A console booted from a 64DD with no
+    /// cartridge reports its disk's SHA-256, or its IPL's with no disk: the
+    /// session's identity for snapshots and per-game settings.
     pub fn cartridge_sha256(&self) -> [u8; 32] {
         match self.media() {
-            BootMedia::Cartridge(cartridge) => cartridge.sha256(),
-            BootMedia::DiskDrive(_, Some(disk)) => disk.sha256(),
-            BootMedia::DiskDrive(ipl, None) => ipl.sha256(),
+            BootMedia::Cartridge(cartridge, _) => cartridge.sha256(),
+            BootMedia::DiskDrive(DriveMedia {
+                disk: Some(disk), ..
+            }) => disk.sha256(),
+            BootMedia::DiskDrive(DriveMedia { ipl, disk: None }) => ipl.sha256(),
         }
     }
 
@@ -1846,9 +1896,11 @@ impl CartridgeSession {
         if snapshot.cartridge_sha256 != self.cartridge_sha256() {
             return Err(RestoreError::OtherCartridge);
         }
-        // The SummerCart64 board and its card image are launch media too.
+        // The SummerCart64 board and its card image are launch media too,
+        // as are a 64DD beside the cartridge, its IPL and its disk.
         if snapshot.header.hardware != self.hardware
             || !snapshot.machine.matches_sd_card(&self.machine)
+            || !snapshot.machine.matches_disk_drive(&self.machine)
         {
             return Err(RestoreError::OtherHardware);
         }
@@ -2463,6 +2515,114 @@ mod tests {
             AutoPak::lookup(modified.sha256(), &catalog),
             [AutoPak::Empty; 4]
         );
+    }
+
+    /// A retail NDD dump with only its system blocks: disk type 0, no defects.
+    fn blank_disk() -> DiskImage {
+        const BLOCK: usize = 232 * 85;
+        let mut record = [0u8; 0xe8];
+        record[..4].copy_from_slice(&0xe848_d316u32.to_be_bytes());
+        record[4] = 0x10;
+        record[5] = 0x10;
+        record[0x18..0x1c].fill(0xff);
+        record[0x1c] = 0x80;
+        let mut bytes = vec![0; pinch64_core::DISK_IMAGE_BYTES];
+        for lba in [0, 1, 8, 9] {
+            for sector in bytes[lba * BLOCK..(lba + 1) * BLOCK]
+                .as_chunks_mut::<0xe8>()
+                .0
+            {
+                *sector = record;
+            }
+        }
+        DiskImage::new(bytes.into()).unwrap()
+    }
+
+    #[test]
+    fn a_cartridge_with_a_disk_drive_keeps_both_across_a_reset() {
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let cartridge = CartridgeImage::from_bytes(raw.to_vec()).unwrap();
+        let sha256 = cartridge.sha256();
+        // No drive CIC authenticates this IPL, and none needs to.
+        let mut ipl = vec![0; pinch64_core::DISK_DRIVE_IPL_BYTES];
+        ipl[..4].copy_from_slice(&0x8027_0740u32.to_be_bytes());
+        let ipl = DiskDriveIpl::new(ipl.into()).unwrap();
+        let disk = blank_disk();
+        let mut session = CartridgeSession::boot_image_with_disk_drive(
+            cartridge,
+            None,
+            LaunchHardware::default(),
+            None,
+            ipl.clone(),
+            Some(disk.clone()),
+        )
+        .unwrap();
+        // IPL2 booted the cartridge: s3 names it, not the drive.
+        assert_eq!(session.machine.observe_cpu().register(19), Some(0));
+        for _ in 0..2 {
+            assert_eq!(session.cartridge_sha256(), sha256);
+            assert!(session.machine.cartridge_image().is_some());
+            assert_eq!(
+                session.machine.disk_drive_ipl().unwrap().sha256(),
+                ipl.sha256()
+            );
+            assert_eq!(
+                session.machine.disk_image().unwrap().sha256(),
+                disk.sha256()
+            );
+            session.run_field(ControllerState::default());
+            session.reset();
+        }
+    }
+
+    #[test]
+    fn a_restore_needs_the_same_drive_beside_the_cartridge() {
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let image = || CartridgeImage::from_bytes(raw.to_vec()).unwrap();
+        let ipl = |marker: u8| {
+            let mut bytes = vec![0; pinch64_core::DISK_DRIVE_IPL_BYTES];
+            bytes[..4].copy_from_slice(&0x8027_0740u32.to_be_bytes());
+            bytes[4] = marker;
+            DiskDriveIpl::new(bytes.into()).unwrap()
+        };
+        let with_drive = |ipl: DiskDriveIpl, disk: Option<DiskImage>| {
+            CartridgeSession::boot_image_with_disk_drive(
+                image(),
+                None,
+                LaunchHardware::default(),
+                None,
+                ipl,
+                disk,
+            )
+            .unwrap()
+        };
+        let mut alone =
+            CartridgeSession::boot_image(image(), None, LaunchHardware::default(), None).unwrap();
+        let mut beside = with_drive(ipl(0), Some(blank_disk()));
+        let alone_snapshot = alone.snapshot().unwrap();
+        let beside_snapshot = beside.snapshot().unwrap();
+        assert!(matches!(
+            beside.restore(&alone_snapshot),
+            Err(RestoreError::OtherHardware)
+        ));
+        assert!(matches!(
+            alone.restore(&beside_snapshot),
+            Err(RestoreError::OtherHardware)
+        ));
+        assert!(alone.machine.disk_drive_ipl().is_none());
+        assert!(beside.machine.disk_image().is_some());
+        for mut other in [
+            with_drive(ipl(1), Some(blank_disk())),
+            with_drive(ipl(0), None),
+        ] {
+            assert!(matches!(
+                other.restore(&beside_snapshot),
+                Err(RestoreError::OtherHardware)
+            ));
+        }
+        let mut same = with_drive(ipl(0), Some(blank_disk()));
+        same.restore(&beside_snapshot).unwrap();
+        assert!(same.machine.disk_image().is_some());
     }
 
     #[test]
