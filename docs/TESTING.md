@@ -3716,7 +3716,10 @@ Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply
 into RDRAM, the framebuffer and queued audio, with and without the
 renderer, and one layout on a guest whose picture comes from the RDP. A
-session that skips the restore fails them. Another guest halts on one
+second RDP guest fills its rectangle in a colour taken from ports 1 and 2,
+so every misprediction sends the RDP a list the confirmed run never draws;
+two layouts must still match the plain run's pictures. A session that
+skips the restore fails them. Another guest halts on one
 input combination, to check speculative and confirmed halts. Each layout's
 published audio must equal the plain run's. A guest that writes its digest
 to SRAM after every poll must publish the plain run's save, and the halting

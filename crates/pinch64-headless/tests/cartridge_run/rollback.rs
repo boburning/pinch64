@@ -225,6 +225,52 @@ fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
         &["--render"],
         &[LAYOUTS[0]],
     );
+    // Predictions draw other colours through the RDP, which restores must
+    // take back.
+    check_layouts(
+        "rollback-rdp-input",
+        &input_rectangle_image(),
+        12,
+        &["--render"],
+        &[LAYOUTS[0], LAYOUTS[2]],
+    );
+}
+
+/// Poll continuously and, once the RDP has finished the last list, fill the
+/// red rectangle again through the RDP in a colour taken from port 1's and
+/// port 2's high button bytes, so a prediction draws a different picture.
+fn input_rectangle_image() -> Vec<u8> {
+    const DRAW: u32 = RDP_LIST + 128;
+    let mut code = poll_four_ports();
+    code.extend(video());
+    let top = code.len();
+    code.extend(poll_four_ports());
+    code.extend([
+        0x3c0c_a000,                // t4 = uncached RDRAM
+        0x918e_0000 | (REPLY + 3),  // t6 = port 1's high button byte
+        0x918f_0000 | (REPLY + 10), // t7 = port 2's high button byte
+        0x000e_7200,                // t6 <<= 8
+        0x01cf_7025,                // t6 |= t7
+        0x000e_7c00,                // t7 = t6 << 16
+        0x01cf_7025,                // t6 |= t7
+        0x35ce_0001,                // t6 |= 1, alpha in both halves
+        0x3c08_a410,                // t0 = DPC
+        0x8d09_0008,                // wait: t1 = DPC_CURRENT
+        0x8d0a_0004,                //       t2 = DPC_END
+        0x152a_fffd,                //       bne t1, t2, wait
+        0,
+        0xad8e_0000 | (DRAW + 28), // the SET_FILL_COLOR value
+    ]);
+    code.extend(store(0x00, DRAW));
+    code.extend(store(0x04, DRAW + 4 * RED_RECTANGLE.len() as u32));
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    let list: Vec<u32> = poll_frame()
+        .into_iter()
+        .chain([0; 16])
+        .chain(RED_RECTANGLE)
+        .collect();
+    image(&code, &list)
 }
 
 /// Poll continuously, write the first 16 reply bytes to SRAM, and halt on
