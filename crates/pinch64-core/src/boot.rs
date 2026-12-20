@@ -458,6 +458,9 @@ impl Machine {
             Some(Accessory::BioSensor { beats_per_minute }) => {
                 si.attach_bio_sensor(beats_per_minute, time)
             }
+            Some(Accessory::SnapStation { step, photos_shown }) => {
+                si.attach_snap_station(step, photos_shown)
+            }
             None => {}
         }
     }

@@ -14,6 +14,9 @@ mod mouse;
 mod mouse_tests;
 #[cfg(test)]
 mod poll_tests;
+mod snap_station;
+#[cfg(test)]
+mod snap_station_tests;
 mod transfer_pak;
 mod voice;
 #[cfg(test)]
@@ -28,6 +31,8 @@ use eeprom::Eeprom;
 pub use game_boy::{GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper};
 pub use game_boy_clock::{GUEST_TICKS_PER_SECOND, GameBoyClock};
 pub use mouse::{MOUSE_BUTTONS, MouseInput};
+use snap_station::SnapStation;
+pub use snap_station::SnapStationStatus;
 pub use voice::{Utterance, VoiceOutcomes};
 
 const PIF_ROM_ADDRESS: u32 = 0x1fc0_0000;
@@ -118,6 +123,10 @@ pub enum Accessory {
     /// A SETA Bio Sensor whose synthetic pulse beats this many times a
     /// minute of guest time, from its insertion; zero never beats.
     BioSensor { beats_per_minute: u16 },
+    /// A Pokémon Snap Station's console link, at this print step with this
+    /// many photos shown, as it stays through a console reset. A new
+    /// station starts at step 0 with no photos.
+    SnapStation { step: u8, photos_shown: u32 },
 }
 
 /// A standard controller in port 2, 3 or 4.
@@ -508,6 +517,16 @@ impl Si {
         cartridge.controller_pak = Some(ControllerPak::bio_sensor(beats_per_minute, time));
     }
 
+    pub(crate) fn attach_snap_station(&mut self, step: u8, photos_shown: u32) {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("Snap Station is attached only to cartridge SI")
+        };
+        cartridge.controller_pak = Some(ControllerPak::snap_station(SnapStation::after_reset(
+            step,
+            photos_shown,
+        )));
+    }
+
     pub(crate) fn attach_transfer_pak(
         &mut self,
         game_boy: Option<GameBoyCartridge>,
@@ -784,6 +803,9 @@ impl Si {
             Accessory::BioSensor { beats_per_minute } => {
                 ControllerPak::bio_sensor(beats_per_minute, time)
             }
+            Accessory::SnapStation { step, photos_shown } => {
+                ControllerPak::snap_station(SnapStation::after_reset(step, photos_shown))
+            }
         });
         true
     }
@@ -864,6 +886,19 @@ impl Si {
             _ => self.extra_pak(port)?,
         };
         pak.beats_per_minute()
+    }
+
+    /// The Snap Station in controller `port + 1` (`port` 0–3), or `None`
+    /// without one there.
+    pub(crate) fn snap_station(&self, port: usize) -> Option<SnapStationStatus> {
+        let pak = match port {
+            0 => match &self.joybus {
+                Joybus::Cartridge(cartridge) => cartridge.controller_pak.as_ref()?,
+                Joybus::Diagnostic => return None,
+            },
+            _ => self.extra_pak(port)?,
+        };
+        pak.station().map(SnapStation::status)
     }
 
     pub(crate) fn extra_rumble_motor(&self, port: usize) -> Option<bool> {

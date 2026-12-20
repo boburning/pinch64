@@ -6221,3 +6221,224 @@ fn a_bio_sensor_answers_its_pulse_block_and_is_reported() {
         "{text:?}"
     );
 }
+
+/// Port 4 frames for the Snap Station guests, at `RDP_LIST`: the status
+/// query, a read of block 0xc000 (address CRC 0x1b) and a write of 32
+/// bytes of `step` there.
+fn snap_station_frames(step: u8) -> Vec<u32> {
+    let mut write = vec![0x03, 0xc0, 0x1b];
+    write.extend([step; 32]);
+    let frames = [
+        pak_frame(4, &[0x00], 3),
+        pak_frame(4, &[0x02, 0xc0, 0x1b], 33),
+        pak_frame(4, &write, 1),
+    ];
+    frames
+        .as_flattened()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect()
+}
+
+/// The last data byte of the 0xc000 read: port 4's packet follows three
+/// skipped channels, then TX, RX, command and two address bytes.
+const SNAP_STEP_REPLY: u32 = PAK_REPLIES + 3 + 5 + 31;
+
+/// Report the station, read its step, and write `step` unless the step
+/// read is already `step`; then show green.
+fn snap_station_image(step: u8) -> Vec<u8> {
+    let mut code = joybus_exchange(RDP_LIST, PAK_REPLIES);
+    code.extend(joybus_exchange(RDP_LIST + 64, PAK_REPLIES));
+    let write = joybus_exchange(RDP_LIST + 128, PAK_STATUS_FRAME);
+    code.extend([
+        0x3c0c_a000,                      // t4 = uncached RDRAM
+        0x918b_0000 | SNAP_STEP_REPLY,    // t3 = the step read
+        0x340d_0000 | u32::from(step),    // t5 = step
+        0x116d_0000 | write.len() as u32, // beq t3, t5, past the write
+        0,
+    ]);
+    code.extend(write);
+    code.extend(cpu_fill_green());
+    code.extend(video());
+    code.extend(IDLE);
+    image(&code, &snap_station_frames(step))
+}
+
+#[test]
+fn the_snap_station_resets_the_console_when_the_game_asks() {
+    let scratch = Scratch::new("snap-station-reset");
+    let rom = scratch.file("reset.z64", &snap_station_image(0x5a));
+    let step = format!("{SNAP_STEP_REPLY:#x}:1");
+    // The first boot reads step 0 and writes 0x5a, so the run resets the
+    // console before request 1. The station keeps its step, so the second
+    // boot reads 0x5a and writes nothing.
+    let (output, report) = run_json(
+        &rom,
+        &["--fields", "3", "--snap-station", "--memory", &step],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(
+        report["snap_station"],
+        serde_json::json!({
+            "port": 4,
+            "step": 0x5a,
+            "photos_shown": 0,
+            "photos_captured": null,
+            "photos_missed": null,
+            "resets_before": [1],
+            "reset_due": false,
+            "out": null,
+        })
+    );
+    assert_eq!(report["memory"][0]["sha256"], sha256_hex(&[0x5a]).as_str());
+    // The reset waits for the next request, so a run that ends with the
+    // request that asked for it reports that request's console: the first
+    // boot read step 0.
+    let (output, report) = run_json(
+        &rom,
+        &["--fields", "1", "--snap-station", "--memory", &step],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(
+        report["snap_station"]["resets_before"],
+        serde_json::json!([])
+    );
+    assert_eq!(report["snap_station"]["reset_due"], true);
+    assert_eq!(report["memory"][0]["sha256"], sha256_hex(&[0x00]).as_str());
+    assert_eq!(
+        report["paks"],
+        serde_json::json!([null, null, null, {"kind": "snap_station", "step": 0x5a, "photos_shown": 0}])
+    );
+    // Port 4 is the station's, a station takes no Pak beside it, and
+    // movies do not record it.
+    let script = scratch.file("port4.txt", b"0 port 4 0x0000 0 0\n");
+    let rom_path = rom.to_str().unwrap();
+    let movie = scratch.0.join("snap.movie");
+    let record = scratch.0.join("snap.code");
+    for (extra, reason) in [
+        (
+            ["--input", script.to_str().unwrap()].as_slice(),
+            "port 4, which holds the Snap Station",
+        ),
+        (&["--port-rumble-pak", "4"], "more than one Pak for port 4"),
+        (&["--movie-out", movie.to_str().unwrap()], "--movie-out"),
+        // Diagnostics that live in the machine do not survive its reset.
+        (&["--ai-activity"], "--ai-activity does not survive"),
+        (
+            &["--code-record", record.to_str().unwrap()],
+            "--code-record does not survive",
+        ),
+    ] {
+        let mut args = vec!["cartridge", "run", "--fields", "2", "--snap-station"];
+        args.extend_from_slice(extra);
+        args.push(rom_path);
+        let output = pinch64(&args);
+        assert_eq!(
+            output.status.code(),
+            if reason == "--movie-out" {
+                Some(2)
+            } else {
+                Some(1)
+            },
+            "{reason}"
+        );
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(text.contains(reason), "{reason}: {text}");
+    }
+}
+
+#[cfg(feature = "rdp")]
+#[test]
+fn the_snap_station_keeps_each_photo_the_game_shows() {
+    let scratch = Scratch::new("snap-station-photo");
+    let rom = scratch.file("photo.z64", &snap_station_image(0x02));
+    let out = scratch.0.join("photos");
+    std::fs::create_dir(&out).unwrap();
+    // The game shows one photo at boot; a field a quarter second later,
+    // about 15 fields, is kept.
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "30",
+            "--render",
+            "--snap-station",
+            "--snap-station-out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["snap_station"]["photos_shown"], 1);
+    assert_eq!(
+        report["snap_station"]["photos_captured"],
+        serde_json::json!([1])
+    );
+    let photo = std::fs::read(out.join("photo-01.ppm")).unwrap();
+    let header = b"P6\n640 240\n255\n";
+    assert_eq!(&photo[..header.len()], header);
+    // The kept field is one the run scanned out, a quarter second (15 or
+    // 16 fields) after the guest showed the photo during request 0, and it
+    // shows the guest's green screen.
+    let pixels = &photo[header.len()..];
+    let digest = sha256_hex(pixels);
+    let kept: Vec<usize> = report["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| field["scanout"]["rgb_sha256"] == digest.as_str())
+        .map(|(index, _)| index)
+        .collect();
+    assert!(
+        kept.iter().any(|index| (14..=16).contains(index)),
+        "{kept:?}"
+    );
+    // Sample away from the VI window's blanked edges; only the upper five
+    // bits of each channel are specified (see `rendered`).
+    for (x, y) in [(16, 1), (320, 120), (624, 237)] {
+        let at = 3 * (y * WIDTH + x) as usize;
+        let pixel = [pixels[at] >> 3, pixels[at + 1] >> 3, pixels[at + 2] >> 3];
+        assert_eq!(pixel, [0, 31, 0], "green at ({x}, {y})");
+    }
+    // A second run would replace it, which is refused.
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "30",
+            "--render",
+            "--snap-station",
+            "--snap-station-out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    // A directory that does not exist fails before the run.
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "30",
+            "--render",
+            "--snap-station",
+            "--snap-station-out",
+            scratch.0.join("missing").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert!(report.get("snap_station").is_none(), "{report}");
+    // Ending within the hold misses the photo.
+    let (output, report) = run_json(&rom, &["--fields", "5", "--render", "--snap-station"]);
+    assert!(output.status.success(), "{report}");
+    assert_eq!(
+        report["snap_station"]["photos_missed"],
+        serde_json::json!([1])
+    );
+}

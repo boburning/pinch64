@@ -69,8 +69,8 @@ pub use is_viewer::{IsViewerAttachError, IsViewerOutput};
 pub use m1::{
     Accessory, AudioBatch, CONTROLLER_PAK_BYTES, CartridgeClock, ControllerPolls, ControllerState,
     GUEST_TICKS_PER_SECOND, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
-    MOUSE_BUTTONS, MouseInput, PakChange, PakChangeError, SnapshotError, Utterance, VideoError,
-    VideoFrame, VoiceOutcomes,
+    MOUSE_BUTTONS, MouseInput, PakChange, PakChangeError, SnapStationStatus, SnapshotError,
+    Utterance, VideoError, VideoFrame, VoiceOutcomes,
 };
 pub use machine::{
     CpuObservation, DebugRegisters, DelaySlot, ExceptionRegisters, GuestTime, HostAccessError,

@@ -25,7 +25,7 @@ const BIO_SENSOR_REST: u8 = 0x03;
 /// chooses. No measurement gives the real width.
 const BIO_SENSOR_PULSE_TICKS: u64 = crate::GUEST_TICKS_PER_SECOND / 5;
 
-use super::{game_boy::GameBoyCartridge, transfer_pak::TransferPak};
+use super::{game_boy::GameBoyCartridge, snap_station::SnapStation, transfer_pak::TransferPak};
 use crate::GuestTime;
 
 /// What an accessory in the controller's Pak slot holds.
@@ -35,6 +35,7 @@ enum Kind {
     Rumble { motor: bool },
     Transfer(Box<TransferPak>),
     Bio(BioSensor),
+    SnapStation(SnapStation),
 }
 
 /// A Bio Sensor's synthetic pulse train: a beat every `60 /
@@ -60,7 +61,8 @@ impl BioSensor {
 }
 
 /// An accessory in the controller's Pak slot: a Controller Pak, a Rumble
-/// Pak, a Transfer Pak or a Bio Sensor. (The name predates the other two.)
+/// Pak, a Transfer Pak, a Bio Sensor or a Snap Station. (The name predates
+/// the others.)
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ControllerPak {
     kind: Kind,
@@ -103,6 +105,14 @@ impl ControllerPak {
         }
     }
 
+    /// A Snap Station that has taken the game through these print steps.
+    pub(super) fn snap_station(station: SnapStation) -> Self {
+        Self {
+            kind: Kind::SnapStation(station),
+            inserted: true,
+        }
+    }
+
     /// Supply decoded state's Game Boy ROM from `live`, the restoring
     /// machine's accessory in the same slot.
     pub(super) fn adopt_game_boy_rom(&mut self, live: Option<&Self>) -> bool {
@@ -122,6 +132,7 @@ impl ControllerPak {
         match (&self.kind, &other.kind) {
             (Kind::Memory(_), Kind::Memory(_)) | (Kind::Rumble { .. }, Kind::Rumble { .. }) => true,
             (Kind::Bio(a), Kind::Bio(b)) => a.beats_per_minute == b.beats_per_minute,
+            (Kind::SnapStation(_), Kind::SnapStation(_)) => true,
             (Kind::Transfer(a), Kind::Transfer(b)) => {
                 a.cartridge().map(GameBoyCartridge::rom_sha256)
                     == b.cartridge().map(GameBoyCartridge::rom_sha256)
@@ -136,7 +147,7 @@ impl ControllerPak {
     pub(super) fn power_cycle(&mut self) {
         self.inserted = true;
         match &mut self.kind {
-            Kind::Memory(_) | Kind::Bio(_) => {}
+            Kind::Memory(_) | Kind::Bio(_) | Kind::SnapStation(_) => {}
             Kind::Rumble { motor } => *motor = false,
             Kind::Transfer(pak) => pak.power_cycle(),
         }
@@ -145,7 +156,7 @@ impl ControllerPak {
     pub(super) fn into_contents(self) -> Option<Box<[u8; CONTROLLER_PAK_BYTES]>> {
         match self.kind {
             Kind::Memory(bytes) => Some(bytes),
-            Kind::Rumble { .. } | Kind::Bio(_) => None,
+            Kind::Rumble { .. } | Kind::Bio(_) | Kind::SnapStation(_) => None,
             Kind::Transfer(_) => unreachable!("Transfer Paks require separate media handling"),
         }
     }
@@ -153,7 +164,7 @@ impl ControllerPak {
     pub(super) fn contents(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         match &self.kind {
             Kind::Memory(bytes) => Some(bytes),
-            Kind::Rumble { .. } | Kind::Transfer(_) | Kind::Bio(_) => None,
+            Kind::Rumble { .. } | Kind::Transfer(_) | Kind::Bio(_) | Kind::SnapStation(_) => None,
         }
     }
 
@@ -161,7 +172,7 @@ impl ControllerPak {
     pub(super) fn motor(&self) -> Option<bool> {
         match self.kind {
             Kind::Rumble { motor } => Some(motor),
-            Kind::Memory(_) | Kind::Transfer(_) | Kind::Bio(_) => None,
+            Kind::Memory(_) | Kind::Transfer(_) | Kind::Bio(_) | Kind::SnapStation(_) => None,
         }
     }
 
@@ -173,12 +184,20 @@ impl ControllerPak {
         }
     }
 
+    /// A Snap Station's state, or `None` for another accessory.
+    pub(super) fn station(&self) -> Option<&SnapStation> {
+        match &self.kind {
+            Kind::SnapStation(station) => Some(station),
+            _ => None,
+        }
+    }
+
     /// A Transfer Pak's Game Boy cartridge, or `None` for another accessory
     /// or an empty Transfer Pak.
     pub(super) fn game_boy_cartridge(&self) -> Option<&GameBoyCartridge> {
         match &self.kind {
             Kind::Transfer(pak) => pak.cartridge(),
-            Kind::Memory(_) | Kind::Rumble { .. } | Kind::Bio(_) => None,
+            Kind::Memory(_) | Kind::Rumble { .. } | Kind::Bio(_) | Kind::SnapStation(_) => None,
         }
     }
 
@@ -251,6 +270,13 @@ impl ControllerPak {
                     });
                 }
             }
+            Some(Kind::SnapStation(station)) => {
+                if read {
+                    station.read(offset, data, time);
+                } else {
+                    station.write(offset, data, time);
+                }
+            }
             Some(Kind::Transfer(pak)) => {
                 let address = offset as u16;
                 if read {
@@ -278,7 +304,7 @@ impl ControllerPak {
     }
 
     /// Encode a Controller Pak as before Rumble Paks existed, and a Rumble,
-    /// Transfer Pak or Bio Sensor as a tagged extension, so states without one keep their encoding.
+    /// Transfer Pak, Bio Sensor or Snap Station as a tagged extension, so states without one keep their encoding.
     pub(super) fn encode(&self, output: &mut Vec<u8>) {
         match &self.kind {
             Kind::Memory(bytes) => {
@@ -294,6 +320,11 @@ impl ControllerPak {
                 output.push(u8::from(self.inserted));
                 output.extend(sensor.beats_per_minute.to_le_bytes());
                 output.extend(sensor.anchor.ticks().to_le_bytes());
+            }
+            Kind::SnapStation(station) => {
+                output.extend(b"JSNP\0");
+                output.push(u8::from(self.inserted));
+                station.encode(output);
             }
             Kind::Transfer(pak) => {
                 output.extend(b"JTPK\0");
