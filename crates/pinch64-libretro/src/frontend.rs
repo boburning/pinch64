@@ -130,15 +130,15 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 7] = [
     (STICK_DEADZONE, c"Left stick dead zone; standard|frontend"),
     (
         VOICE_UNIT,
-        c"Voice Recognition Unit (reload game; controller 1 Select picks a word, L3 says it); off|controller 4|controller 3|controller 2",
+        c"Voice Recognition Unit (reload game, controller 1 Select picks a word, L3 says it); off|controller 4|controller 3|controller 2",
     ),
     (
         MOUSE,
-        c"N64 Mouse (reload game; reads the frontend's mouse for that port); off|controller 1|controller 2|controller 3|controller 4",
+        c"N64 Mouse (reload game, reads the frontend's mouse for that port); off|controller 1|controller 2|controller 3|controller 4",
     ),
     (
         BIO_SENSOR,
-        c"Bio Sensor in controller 1 (reload game; replaces its Pak); off|40 bpm|50 bpm|60 bpm|70 bpm|80 bpm|90 bpm|100 bpm|110 bpm|120 bpm|130 bpm|140 bpm|150 bpm",
+        c"Bio Sensor in controller 1 (reload game, replaces its Pak); off|40 bpm|50 bpm|60 bpm|70 bpm|80 bpm|90 bpm|100 bpm|110 bpm|120 bpm|130 bpm|140 bpm|150 bpm",
     ),
 ];
 
