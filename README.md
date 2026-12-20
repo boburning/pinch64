@@ -19,8 +19,8 @@ remain active work.
 | What you want to do | Start here |
 | --- | --- |
 | Run a downloaded standalone player | Follow `PLAYER.md` in the extracted archive. The [player guide](tools/package/PLAYER.md) covers first launch, save backups and startup problems. |
-| Build the current standalone baseline | [Frozen Qt player setup and controls](frontend/qt/README.md) |
-| Develop the replacement standalone player | [Approved Slint migration](docs/SLINT_MIGRATION.md), tracked in [#370](https://github.com/boburning/pinch64/issues/370) |
+| Build and use the standalone player | [Desktop setup, controls and progress](crates/pinch64-slint/README.md) |
+| Work on the Slint frontend | [Player integration and acceptance](docs/SLINT_MIGRATION.md), tracked in [#370](https://github.com/boburning/pinch64/issues/370) |
 | Install or build the RetroArch core | [Libretro guide](crates/pinch64-libretro/README.md) |
 | Run a small public diagnostic | [Headless setup](docs/DEVELOPMENT.md#bootstrap-and-build-inputs) |
 | Use desktop diagnostic tools | [SDL desktop guide](crates/pinch64-desktop/README.md) |
@@ -95,11 +95,9 @@ accepted decisions, testing contracts and specialist tools.
 [AGENTS.md](AGENTS.md) is the shared entry point for development agents.
 
 Pinch64 uses paraLLEl-RDP as its initial renderer, Cranelift as its first CPU
-native backend and SDL services where appropriate. The implemented standalone
-player uses Qt Quick; new frontend work follows the approved
-[Slint replacement](docs/SLINT_MIGRATION.md). Qt-specific development is frozen
-while the migration preserves its working behavior and replaces its delivery
-pipeline. The [dependency guide](docs/DEPENDENCIES.md) records the selected
+native backend and SDL services where appropriate. The desktop player uses Slint
+and the shared Rust player service. The
+[dependency guide](docs/DEPENDENCIES.md) records the selected
 versions, upstream work, provenance and distribution requirements.
 
 Original Pinch64 code is **GPL-3.0-or-later**; third-party material keeps its own

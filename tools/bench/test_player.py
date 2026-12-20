@@ -16,7 +16,7 @@ SPEC.loader.exec_module(player)
 
 
 def report():
-    # Fields consumed from PlayerModel::diagnosticReport in frontend/qt/player.cpp.
+    # Historical fields from the Qt player's PlayerModel::diagnosticReport.
     return {
         "scope": "pinch64-qt-player", "schema": 1, "outcome": "observed",
         "failure_category": "none",
@@ -62,7 +62,7 @@ def native():
 
 
 def slint(value=None):
-    # The same authored worker and queue observations in the Slint format.
+    # Same observations in the format from crates/pinch64-slint/src/report.rs.
     value = report() if value is None else value
     value["scope"] = "pinch64-slint-player"
     del value["build"]["qt_runtime"], value["backend"]["qt_graphics"]
