@@ -7,23 +7,27 @@
 //! pinch64-session-contract 1
 //! core SHA256
 //! render off|1|2
+//! rsp reference|native
 //! cartridge save KIND television ntsc|pal clock no|yes
 //! program SHA256
 //! patches none|SHA256...
 //! start boot ...
 //! ports none|PORT...
+//! timeline predict|delay REQUESTS
 //! ```
 //!
 //! Every line comes once, in this order, in the spelling its writer uses,
-//! so two contracts agree exactly when their texts are equal.
+//! each ending in a line feed, so two contracts agree exactly when their
+//! texts are equal.
 //!
 //! - `core` is the core's [snapshot schema](pinch64_core::snapshot_schema),
-//!   which identifies its sources and features. Peers run one build until
-//!   other builds are shown to run the same machine.
+//!   which identifies its sources and features. It does not identify the
+//!   renderer's or the host's build: until other builds are shown to run
+//!   the same machine, peers also run one release of those.
 //! - `render` and `cartridge` are a [movie](crate::movie)'s lines: whether
 //!   RDP work is rendered and at which launch scale, since rendering writes
 //!   guest memory, and what the core resolved from the image's header and
-//!   tables.
+//!   tables. `rsp` is the RSP engine the session runs.
 //! - `program` is the SHA-256 of the canonical image that boots, after any
 //!   patches, and `patches` the SHA-256 of each applied patch file in order.
 //!   Two patch sets that give the same bytes still differ: initially, peers
@@ -33,11 +37,14 @@
 //!   accessory at boot by content.
 //! - `ports` lists the controllers connected at the first request, which
 //!   stay so for the session.
+//! - `timeline` is how the session runs input: every peer predicts late
+//!   ports and rolls back, or every peer applies each entry `REQUESTS`
+//!   requests late.
 //!
 //! A contract leaves out what may differ between peers: file names and
 //! host paths, the catalog or table versions that chose the hardware (only
-//! the result counts), how a host delivers rumble, presentation, and each
-//! peer's input lateness.
+//! the result counts), how a host delivers rumble, presentation, and, when
+//! peers predict, how late each peer's inputs arrive.
 
 use std::fmt::Write as _;
 
@@ -48,9 +55,10 @@ const MAGIC: &str = "pinch64-session-contract 1";
 
 /// The keys of a contract's lines after the first, in order, with what a
 /// difference in each means for the player.
-const LINES: [(&str, &str); 7] = [
+const LINES: [(&str, &str); 9] = [
     ("core", "another Pinch64 build or feature set"),
     ("render", "another rendering setting"),
+    ("rsp", "another RSP engine"),
     (
         "cartridge",
         "the cartridge resolves to other hardware (save board, television or clock)",
@@ -62,18 +70,41 @@ const LINES: [(&str, &str); 7] = [
         "other boot hardware or media (memory, EEPROM mode, save, clock or Paks)",
     ),
     ("ports", "other connected controllers"),
+    (
+        "timeline",
+        "another input timeline (prediction, or the input delay)",
+    ),
 ];
+
+/// How a session runs its inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timeline {
+    /// Late ports are predicted, and wrong predictions rolled back.
+    Predict,
+    /// Every entry applies this many requests late.
+    Delay(u32),
+}
+
+impl std::fmt::Display for Timeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Predict => write!(f, "predict"),
+            Self::Delay(requests) => write!(f, "delay {requests}"),
+        }
+    }
+}
 
 /// What one peer would boot, as a [`Contract`] text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contract {
-    lines: [String; 7],
+    lines: [String; 9],
 }
 
 /// Everything a peer resolved before boot, from which its contract is made.
 pub struct ContractParts<'a> {
     pub core: &'a [u8; 32],
     pub render: Render,
+    pub native_rsp: bool,
     pub cartridge: Cartridge,
     /// The canonical SHA-256 of the image that boots, in lower-case hex.
     pub program: &'a str,
@@ -82,6 +113,7 @@ pub struct ContractParts<'a> {
     /// A `Start::Boot`.
     pub start: &'a Start,
     pub connected: [bool; 4],
+    pub timeline: Timeline,
 }
 
 impl Contract {
@@ -110,11 +142,20 @@ impl Contract {
             lines: [
                 core,
                 format!("render {}", parts.render),
+                format!(
+                    "rsp {}",
+                    if parts.native_rsp {
+                        "native"
+                    } else {
+                        "reference"
+                    }
+                ),
                 parts.cartridge.to_string(),
                 format!("program {}", parts.program),
                 format!("patches {}", list(parts.patches.to_vec())),
                 parts.start.to_string(),
                 format!("ports {}", list(ports)),
+                format!("timeline {}", parts.timeline),
             ],
         }
     }
@@ -131,6 +172,11 @@ impl Contract {
     /// Read a contract another peer wrote. Only the form is checked here:
     /// [`Contract::differences`] compares the values.
     pub fn parse(text: &str) -> Result<Self, String> {
+        if text.contains('\r') || !text.ends_with('\n') {
+            return Err(String::from(
+                "a session contract has line feeds only, after every line",
+            ));
+        }
         let mut lines = text.lines();
         if lines.next() != Some(MAGIC) {
             return Err(format!(
@@ -194,6 +240,7 @@ mod tests {
         Contract::new(&ContractParts {
             core: &[0xab; 32],
             render: Render::Off,
+            native_rsp: false,
             cartridge: Cartridge {
                 save: None,
                 pal: false,
@@ -203,6 +250,7 @@ mod tests {
             patches,
             start,
             connected,
+            timeline: Timeline::Delay(3),
         })
     }
 
@@ -214,9 +262,10 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "pinch64-session-contract 1\ncore {}\nrender off\n\
+                "pinch64-session-contract 1\ncore {}\nrender off\nrsp reference\n\
                  cartridge save none television ntsc clock no\nprogram {}\n\
-                 patches {}\nstart boot expansion-pak pak {} port 3 rumble\nports 1 2\n",
+                 patches {}\nstart boot expansion-pak pak {} port 3 rumble\nports 1 2\n\
+                 timeline delay 3\n",
                 "ab".repeat(32),
                 "cd".repeat(32),
                 "01".repeat(32),
@@ -227,7 +276,7 @@ mod tests {
         assert_eq!(read, ours);
         assert!(read.differences(&ours).is_empty());
         let none = contract(&start, &[], [false; 4]).to_text();
-        assert!(none.contains("\npatches none\n") && none.ends_with("\nports none\n"));
+        assert!(none.contains("\npatches none\n") && none.contains("\nports none\n"));
     }
 
     #[test]
@@ -255,11 +304,15 @@ mod tests {
         let refused = |text: String| Contract::parse(&text).unwrap_err();
         assert!(refused(text.replacen("contract 1", "contract 2", 1)).contains("first line"));
         // A line missing, two swapped, one repeated, one extra.
-        assert!(refused(lines[..7].join("\n")).contains("line 8: expected a `ports` line"));
+        assert!(
+            refused(lines[..9].join("\n") + "\n").contains("line 10: expected a `timeline` line")
+        );
         let mut swapped = lines.clone();
         swapped.swap(1, 2);
-        assert!(refused(swapped.join("\n")).contains("line 2: expected `core ...`"));
-        assert!(refused(format!("{text}ports 1\n")).contains("line 9: the contract has ended"));
+        assert!(refused(swapped.join("\n") + "\n").contains("line 2: expected `core ...`"));
+        assert!(refused(format!("{text}ports 1\n")).contains("line 11: the contract has ended"));
+        assert!(refused(text.replace('\n', "\r\n")).contains("line feeds only"));
+        assert!(refused(text.trim_end().to_owned()).contains("line feeds only"));
         assert!(refused(text.replace("render off", "render ")).contains("line 3"));
         assert!(refused(text.replace("render off", "render  off")).contains("line 3"));
     }

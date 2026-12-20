@@ -3721,17 +3721,20 @@ mode; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
 
 Before the session, `--contract-out FILE` writes this peer's session
 contract (`pinch64_host::session`): the core's snapshot schema, the render
-setting, what the core resolved from the image, the canonical SHA-256 of the
-image that boots, each `--patch` file's SHA-256 in order, the script's
-`start boot` line (memory, EEPROM mode, save, clock and each port's Pak by
-content) and the ports connected at the first request. `--join FILE` reads
+setting, the RSP engine, what the core resolved from the image, the
+canonical SHA-256 of the image that boots, each `--patch` file's SHA-256 in
+order, the script's `start boot` line (memory, EEPROM mode, save, clock and
+each port's Pak by content), the ports connected at the first request, and
+the timeline: `predict`, or `delay D` under `--delay`. `--join FILE` reads
 another peer's contract and refuses to start (exit 1, startup stage
 `contract`) unless every line is equal, naming each difference on stderr.
-Two patch sets that give the same bytes still differ. Lateness, output
-format, paths and host rumble delivery are each peer's own. A test checks
-that equal peers join with different lateness and that peers with another
-memory choice, Pak, save, connected port, patched image or patch set are
-refused with the matching reasons.
+Two patch sets that give the same bytes still differ. The renderer's and
+the host's builds are not identified yet, so peers also run one release.
+Output format, paths, host rumble delivery and, when peers predict, each
+peer's lateness are its own. A test checks that equal peers join with
+different lateness and that peers with another memory choice, Pak, save,
+connected port, patched image or header, patch set or delay are refused
+with the matching reasons.
 
 Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply

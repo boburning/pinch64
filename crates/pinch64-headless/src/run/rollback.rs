@@ -43,7 +43,7 @@ use pinch64_host::{
 use sha2::{Digest, Sha256};
 
 use pinch64_host::movie::{Cartridge, Render};
-use pinch64_host::session::{Contract, ContractParts};
+use pinch64_host::session::{Contract, ContractParts, Timeline};
 
 use super::paks;
 use crate::result::lower_hex;
@@ -443,8 +443,8 @@ impl Rollback<'_> {
     }
 }
 
-/// A contract holds eight short lines.
-const CONTRACT_READ_LIMIT: u64 = 4096;
+/// A contract's lines are short, but `patches` names every patch.
+const CONTRACT_READ_LIMIT: u64 = 64 * 1024;
 
 /// Refuse a session whose peer, as its contract at `path` describes it,
 /// would boot anything other than `ours`.
@@ -624,14 +624,20 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         } else {
             Render::Off
         },
+        native_rsp: session.native_rsp(),
         cartridge: cartridge.expect("the image booted"),
         program: &lower_hex(&session.cartridge_sha256()),
         patches: &patches,
         start: &start,
         connected,
+        timeline: if options.delay {
+            Timeline::Delay(late.into_iter().max().unwrap_or(0))
+        } else {
+            Timeline::Predict
+        },
     });
     if let Some(path) = options.contract_out {
-        std::fs::write(path, contract.to_text())
+        pinch64_host::write_state(path, contract.to_text().as_bytes())
             .inspect_err(|_| fail(StartupStage::Contract))
             .map_err(|error| format!("--contract-out {}: {error}", path.display()))?;
     }

@@ -743,12 +743,21 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
     let (_, plain) = run_json(&rom, &["--fields", "1", "--input", input.to_str().unwrap()]);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "pinch64-session-contract 1");
+    assert_eq!(lines[3], "rsp reference");
     assert_eq!(
-        lines[4],
+        lines[5],
         format!("program {}", plain["cartridge_sha256"].as_str().unwrap())
     );
-    assert_eq!(&lines[5..], ["patches none", "start boot", "ports 1 2 3 4"]);
-    // Lateness and the output format are each peer's own.
+    assert_eq!(
+        &lines[6..],
+        [
+            "patches none",
+            "start boot",
+            "ports 1 2 3 4",
+            "timeline predict"
+        ]
+    );
+    // When peers predict, lateness and the output format are each peer's own.
     let (output, report) = session(&["--late", "3=2"], true);
     assert!(output.status.success(), "{report}");
     let joined = Command::new(env!("CARGO_BIN_EXE_pinch64"))
@@ -785,6 +794,28 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
         &["--patch", &path(&to_22)],
         &["another cartridge image", "other patches"],
     );
+    // The header declares EEPROM instead of SRAM.
+    let eeprom = scratch.file("eeprom.bps", &bps_replacing(&original, 0x3f, 0x10));
+    refused(
+        &["--patch", &path(&eeprom)],
+        &[
+            "the cartridge resolves to other hardware",
+            "another cartridge image",
+            "other patches",
+        ],
+    );
+    // A delay session runs every entry late by the same agreed delay.
+    refused(&["--delay"], &["another input timeline"]);
+    let (output, report) = session(&["--delay"], false);
+    assert!(output.status.success(), "{report}");
+    refused(
+        &["--delay", "--late", "3=2"],
+        &["here `timeline delay 2`, the peer `timeline delay 1`"],
+    );
+    let (output, report) = session(&["--delay", "--late", "3=1"], true);
+    assert!(output.status.success(), "{report}");
+    let (output, report) = session(&[], false);
+    assert!(output.status.success(), "{report}");
 
     // Peers agree on how the image was made as well as on its bytes.
     let (output, report) = session(&["--patch", &path(&to_22)], false);
@@ -798,10 +829,10 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
     );
 
     // A contract must be one, whole.
-    std::fs::write(&contract, text.replace("ports 1 2 3 4\n", "")).unwrap();
+    std::fs::write(&contract, text.replace("timeline predict\n", "")).unwrap();
     let (output, _) = session(&[], true);
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("expected a `ports` line"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("expected a `timeline` line"));
 }
 
 #[test]
