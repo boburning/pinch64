@@ -1096,9 +1096,10 @@ parked.
 
     Pooled with the earlier solo runs, which probably used a different
     binary, native/reference is 1.11 and R2/reference 0.98 (0.91–1.04).
-    Reference windows spread from 16.4 to 19.5 s. Three later runs with
-    address-space randomization off spread 19.0–19.4 s, so memory layout is
-    a possible source of the noise.
+    Reference windows spread from 16.4 to 19.5 s. A
+    [later check](https://github.com/boburning/pinch64/issues/10#issuecomment-7888321333)
+    found that the fastest and slowest layouts did not reproduce their
+    times when repeated, so no controllable layout effect was found.
   - Decision: stop. No cost of the I-cache checks was resolved, but the
     interval allows up to about 7–8%. Against current native, about 12%
     is an upper bound on what a faithful trace engine could keep, and that
