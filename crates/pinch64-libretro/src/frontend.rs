@@ -955,11 +955,11 @@ impl Cartridge {
             .session
             .encoded_snapshot_parts()
             .map_or(0, |(header, machine)| {
-                let disk = if self.disks.is_some() {
-                    DISK_STATE_MARGIN
-                } else {
-                    0
-                };
+                // Another listed disk can bring its earlier writes.
+                let disk = self
+                    .disks
+                    .as_ref()
+                    .map_or(0, |disks| DISK_STATE_MARGIN + disks.largest_writes());
                 header.len() + machine.len() + STATE_MARGIN + disk
             });
     }
@@ -1903,9 +1903,16 @@ pub unsafe extern "C" fn retro_set_environment(callback: sys::retro_environment_
             SUBSYSTEMS.0.as_ptr().cast_mut().cast(),
         );
     }
-    // Before any content, so the frontend can choose a playlist's first disk.
+    // Before any content, so the frontend can choose a playlist's first
+    // disk. A frontend can call this again with content loaded, which keeps
+    // whether that content offers it.
+    let offer = match &frontend().content {
+        Some(Content::Cartridge(cartridge)) => cartridge.disks.is_some(),
+        Some(Content::Program(_)) => false,
+        None => true,
+    };
     if let Some(environment) = registration.callback() {
-        offer_disk_control(environment, true);
+        offer_disk_control(environment, offer);
     }
 }
 
@@ -1971,7 +1978,7 @@ fn save_disk_writes(after_run: bool) {
         }
     };
     if let Some(warning) = warning {
-        warn_text(&warning);
+        disk::report(&warning);
     }
 }
 
@@ -3369,7 +3376,7 @@ fn load(
         }
     };
     for warning in drive.iter().flat_map(|(_, _, media)| &media.warnings) {
-        warn_text(warning);
+        disk::report(warning);
     }
     let game_boy = match game_boy.map(GameBoyMemory::new).transpose() {
         Ok(memory) => memory,

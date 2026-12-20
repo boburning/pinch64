@@ -4523,7 +4523,12 @@ fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
                             ("rtc".to_owned(), MEMORY_RTC),
                         ],
                     ),
-                    ("64DD Disk".to_owned(), "ndd|d64|m3u".to_owned(), true, vec![]),
+                    (
+                        "64DD Disk".to_owned(),
+                        "ndd|d64|m3u".to_owned(),
+                        true,
+                        vec![]
+                    ),
                 ],
             )
         ]

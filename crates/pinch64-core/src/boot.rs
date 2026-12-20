@@ -310,12 +310,15 @@ impl Machine {
 
     /// Replace what the guest wrote to the inserted disk with `writes`, as
     /// a host does before the console runs to resume a disk written in an
-    /// earlier session. The drive's status does not change. Returns false
-    /// without a disk or when `writes` does not fit it.
+    /// earlier session. The drive's status does not change. Returns false,
+    /// changing nothing, once the console has run, without a disk, or when
+    /// `writes` does not fit it.
     pub fn set_disk_writes(&mut self, writes: DiskWrites) -> bool {
-        self.disk_drive
-            .as_mut()
-            .is_some_and(|drive| drive.set_writes(writes))
+        self.cpu.time == crate::GuestTime::default()
+            && self
+                .disk_drive
+                .as_mut()
+                .is_some_and(|drive| drive.set_writes(writes))
     }
 
     /// The disk in the attached 64DD, if any.

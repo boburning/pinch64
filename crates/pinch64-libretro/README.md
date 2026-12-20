@@ -272,7 +272,8 @@ uses a disk, such as F-Zero X with its Expansion Kit, load the subsystem
 **N64 Cartridge and 64DD Disk** (`ndd`) with the cartridge, then the disk.
 Either can instead be an `.m3u` playlist of disk images: one file per line,
 relative to the playlist, with an optional `|label` after the file name.
-Lines starting with `#` are skipped. Every disk in it must load.
+Lines starting with `#` are skipped. Every disk in it must load. The core
+reads the listed files itself, so a playlist inside an archive does not work.
 
 The drive needs its IPL, which you dump from your own drive, in the
 frontend's system directory. The disk's system area selects the file:
@@ -300,10 +301,14 @@ something new, and when the content is closed, each time by replacing the
 whole file through a temporary file. Loading the disk again puts the writes
 back before the game starts. A file for another disk, or one that cannot be
 read, is left as it is: the log names it, and that disk's writes are then not
-saved. Without a save directory or a disk path, writes last for the session.
+saved. Two disks of one list with the same file name share one file name in
+the save directory, so only the first one listed is saved. Each such case,
+and a save that fails, shows an on-screen warning. Without a save directory
+or a disk path, writes last for the session.
 
-States hold the writes, with room for about 400 written blocks; a state that
-outgrows that is refused. A state loads only with the same disk in the
+States hold the writes. Their size is fixed at load, with room for about 400
+blocks more than any listed disk had written by then; a state that outgrows
+that is refused. A state loads only with the same disk in the
 drive. With save protection on, a state whose disk writes differ from the
 drive's is refused, as for cartridge saves.
 

@@ -963,6 +963,8 @@ fn written_sectors_survive_a_console_reset_and_a_snapshot() {
     for sector in 0..85 {
         assert_eq!(record(&later, sector)[1], 86 - sector, "sector {sector}");
     }
+    // Once it has run, the disk would change under the guest.
+    assert!(!later.set_disk_writes(DiskWrites::default()));
 }
 
 #[test]

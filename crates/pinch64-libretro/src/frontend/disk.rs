@@ -20,7 +20,8 @@
 //! temporary file and a rename. Loading the disk again puts the file's
 //! writes back before the console runs. A file that holds writes to another
 //! disk, or that cannot be read, is left as it is, and that disk's writes
-//! are not saved.
+//! are not saved; neither are those of a later list entry whose file an
+//! earlier entry already uses. The player is told on screen.
 //!
 //! The callbacks run between entry points, on the frontend's thread, and
 //! take the frontend lock like any entry point. They call no frontend
@@ -37,7 +38,7 @@ use pinch64_core::{
 };
 use pinch64_host::CartridgeSession;
 
-use super::{Content, frontend, warn_text};
+use super::{Content, environment, frontend, notify_warning, warn_text};
 use crate::sys;
 
 /// Content extensions of 64DD disk images.
@@ -168,6 +169,9 @@ fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
     let temporary = PathBuf::from(temporary);
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)?;
+    }
     let mut file = std::fs::File::create(&temporary)?;
     file.write_all(bytes)?;
     file.sync_all()?;
@@ -181,6 +185,9 @@ struct Save {
     /// there must be left as it is.
     file: Option<PathBuf>,
     saved: DiskWrites,
+    /// Whether the last save failed and was reported, so a failure that
+    /// repeats is reported once.
+    failing: bool,
 }
 
 impl Save {
@@ -209,6 +216,7 @@ impl Save {
                 Self {
                     file: Some(file),
                     saved,
+                    failing: false,
                 },
                 None,
             ),
@@ -226,6 +234,7 @@ impl Save {
         Self {
             file: None,
             saved: DiskWrites::default(),
+            failing: false,
         }
     }
 
@@ -239,12 +248,15 @@ impl Save {
         match replace_file(file, &writes.to_file(image)) {
             Ok(()) => {
                 self.saved = writes.clone();
+                self.failing = false;
                 None
             }
-            Err(error) => Some(format!(
-                "Pinch64: the disk's writes were not saved to {}: {error}\n",
-                file.display()
-            )),
+            Err(error) => (!std::mem::replace(&mut self.failing, true)).then(|| {
+                format!(
+                    "Pinch64: the disk's writes were not saved to {}: {error}\n",
+                    file.display()
+                )
+            }),
         }
     }
 }
@@ -316,6 +328,40 @@ impl Disk {
     pub(super) fn label(&self) -> std::borrow::Cow<'_, str> {
         self.label.to_string_lossy()
     }
+
+    /// Save the writes the disk took out of the drive, if they changed.
+    fn save(&mut self) -> Option<String> {
+        self.save.update(&self.image, &self.writes)
+    }
+
+    /// Stop saving the disk, numbered `number` in the list, if one of
+    /// `others` keeps its writes in the same file: two entries saving to one
+    /// file would replace each other's progress.
+    fn share_file<'a>(
+        &mut self,
+        number: usize,
+        mut others: impl Iterator<Item = (usize, &'a Disk)>,
+    ) -> Option<String> {
+        let file = self.save.file.as_ref()?;
+        let (other, _) = others.find(|(_, other)| other.save.file.as_ref() == Some(file))?;
+        let warning = format!(
+            "Pinch64: {} already keeps the writes of disk {} in the list, so those of disk {number} ({}) will not be saved\n",
+            file.display(),
+            other + 1,
+            self.label(),
+        );
+        self.save = Save::none();
+        Some(warning)
+    }
+}
+
+/// Log `warning`, which says that a disk's writes are not saved, and tell
+/// the player on screen. Call it without the frontend lock.
+pub(super) fn report(warning: &str) {
+    warn_text(warning);
+    if let Some(environment) = environment() {
+        notify_warning(environment, c"64DD disk progress\nis not being saved.");
+    }
 }
 
 /// The disks a playlist at `path` names: one file per line, relative to the
@@ -375,10 +421,11 @@ impl Media {
         let mut warnings = Vec::new();
         let disks = if is_playlist(path) {
             let file = path_of(path.ok_or("a playlist needs its path")?);
-            let mut disks = Vec::new();
+            let mut disks: Vec<Disk> = Vec::new();
             for (entry, label) in playlist(bytes, &file)? {
-                let (disk, warning) = Disk::read(&entry, label.as_deref(), saves)?;
+                let (mut disk, warning) = Disk::read(&entry, label.as_deref(), saves)?;
                 warnings.extend(warning);
+                warnings.extend(disk.share_file(disks.len() + 1, disks.iter().enumerate()));
                 disks.push(disk);
             }
             disks
@@ -444,7 +491,7 @@ impl Disks {
 
     /// Save new writes to the disk in the drive. The warning says why they
     /// were not saved.
-    pub(super) fn save(&mut self, session: &CartridgeSession) -> Option<String> {
+    fn save_inserted(&mut self, session: &CartridgeSession) -> Option<String> {
         if self.ejected {
             return None;
         }
@@ -453,14 +500,41 @@ impl Disks {
         disk.save.update(&disk.image, writes)
     }
 
-    /// Count a run, and save new writes every [`SAVE_RUNS`] runs.
+    /// Save new writes to every listed disk, as the content closes: a save
+    /// that failed at eject is tried again.
+    pub(super) fn save(&mut self, session: &CartridgeSession) -> Option<String> {
+        let inserted = (!self.ejected).then_some(self.index);
+        let mut warnings: String = self
+            .disks
+            .iter_mut()
+            .enumerate()
+            .filter(|&(index, _)| Some(index) != inserted)
+            .filter_map(|(_, disk)| disk.as_mut()?.save())
+            .collect();
+        warnings.extend(self.save_inserted(session));
+        (!warnings.is_empty()).then_some(warnings)
+    }
+
+    /// Count a run, and save new writes to the disk in the drive every
+    /// [`SAVE_RUNS`] runs.
     pub(super) fn after_run(&mut self, session: &CartridgeSession) -> Option<String> {
         self.runs += 1;
         if self.runs < SAVE_RUNS {
             return None;
         }
         self.runs = 0;
-        self.save(session)
+        self.save_inserted(session)
+    }
+
+    /// The most a listed disk's writes add to a state: room a state needs
+    /// beyond the disk inserted at load, should another disk go in.
+    pub(super) fn largest_writes(&self) -> usize {
+        self.disks
+            .iter()
+            .flatten()
+            .map(|disk| disk.writes.to_file(&disk.image).len())
+            .max()
+            .unwrap_or(0)
     }
 }
 
@@ -482,7 +556,7 @@ fn with_disks<T>(
         }
     };
     if let Some(warning) = warning {
-        warn_text(&warning);
+        report(&warning);
     }
     result
 }
@@ -577,7 +651,7 @@ unsafe extern "C" fn replace_image_index(index: c_uint, info: *const sys::retro_
         Some(info) => match unsafe { disk_from(info, saves.as_deref()) } {
             Ok((disk, warning)) => {
                 if let Some(warning) = warning {
-                    warn_text(&warning);
+                    report(&warning);
                 }
                 Some(disk)
             }
@@ -592,8 +666,22 @@ unsafe extern "C" fn replace_image_index(index: c_uint, info: *const sys::retro_
         if !disks.ejected || index >= disks.disks.len() {
             return (false, None);
         }
+        // The entry's progress is saved before it goes.
+        let mut warning = disks.disks[index].as_mut().and_then(Disk::save);
         match replacement {
-            Some(disk) => disks.disks[index] = Some(disk),
+            Some(mut disk) => {
+                let others = disks
+                    .disks
+                    .iter()
+                    .enumerate()
+                    .filter(|&(other, _)| other != index);
+                let others = others.filter_map(|(other, disk)| Some((other, disk.as_ref()?)));
+                warning = warning
+                    .into_iter()
+                    .chain(disk.share_file(index + 1, others))
+                    .reduce(|a, b| a + &b);
+                disks.disks[index] = Some(disk);
+            }
             None => {
                 disks.disks.remove(index);
                 if disks.index == index {
@@ -603,7 +691,7 @@ unsafe extern "C" fn replace_image_index(index: c_uint, info: *const sys::retro_
                 }
             }
         }
-        (true, None)
+        (true, warning)
     })
 }
 
@@ -692,6 +780,11 @@ mod tests {
     /// A retail NDD dump of type 0 for `region` (the system area's first
     /// word), or a development one for `None`.
     fn disk(region: Option<u32>) -> DiskImage {
+        DiskImage::new(disk_bytes(region).into()).unwrap()
+    }
+
+    /// The bytes of [`disk`]`(region)`.
+    fn disk_bytes(region: Option<u32>) -> Vec<u8> {
         const BLOCK: usize = 232 * 85;
         let (record_bytes, lbas) = match region {
             Some(_) => (0xe8, [0, 1, 8, 9]),
@@ -709,7 +802,7 @@ mod tests {
                 sector.copy_from_slice(&record);
             }
         }
-        DiskImage::new(bytes.into()).unwrap()
+        bytes
     }
 
     /// Writes of `fill` to one block of a type 0 disk, built as the file
@@ -779,6 +872,36 @@ mod tests {
         assert!(playlist(b"# nothing\n\n", path).is_err());
         assert!(playlist(&[0xff, 0xfe], path).is_err());
         assert!(playlist(&vec![b'a'; PLAYLIST_MAX_BYTES + 1], path).is_err());
+    }
+
+    #[test]
+    fn list_entries_never_share_a_save_file() {
+        let directory = scratch("shared");
+        let saves = directory.join("saves");
+        std::fs::create_dir_all(directory.join("sub")).unwrap();
+        std::fs::write(directory.join("Game.ndd"), disk_bytes(Some(0xe848_d316))).unwrap();
+        std::fs::write(directory.join("sub/Game.ndd"), disk_bytes(None)).unwrap();
+        std::fs::write(directory.join("Other.ndd"), disk_bytes(None)).unwrap();
+        let playlist = directory.join("Set.m3u");
+        // The same disk twice, and another disk whose name is the same.
+        for (text, shared) in [
+            ("Game.ndd\nOther.ndd\nGame.ndd\n", 2),
+            ("Game.ndd\nOther.ndd\nsub/Game.ndd\n", 2),
+        ] {
+            let path = frontend_path(&playlist).unwrap();
+            let media = Media::read(text.as_bytes(), Some(&path), Some(&saves)).unwrap();
+            let files: Vec<_> = media
+                .disks
+                .iter()
+                .map(|disk| disk.save.file.clone())
+                .collect();
+            assert_eq!(files[0], Some(saves.join("Game.pinch64-disk")));
+            assert_eq!(files[1], Some(saves.join("Other.pinch64-disk")));
+            assert_eq!(files[shared], None, "{text}");
+            assert_eq!(media.warnings.len(), 1);
+            assert!(media.warnings[0].contains("disk 1") && media.warnings[0].contains("disk 3"));
+        }
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
