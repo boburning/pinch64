@@ -3663,7 +3663,8 @@ the state a request ran with, the session restores the latest in-memory
 checkpoint at or before that request and runs again up to the frontier. After
 the last request every entry is known, and the remaining predictions are
 repaired. Checkpoints are full `CartridgeSnapshot`s taken before each request
-in the window, with the renderer's continuation under `--render`. Each field
+in the window, or every Nth request (below), with the renderer's continuation
+under `--render`. Each field
 reports the [replay trace](#headless-cartridge-field-runs) line of its last execution, and
 `confirmed` when the entries known at the end confirm every state it ran
 with. A complete session (`complete`, exit 0) has every field confirmed and
@@ -3677,17 +3678,40 @@ halt, or when the renderer cannot give its continuation), and the encoded
 size of the latest checkpoint, and gives p50, p95 and maximum host times for
 checkpoint capture, restore, first executions and replays. Each capture
 allocates a new checkpoint; retained memory, allocations and GPU waits are
-not yet measured separately. It runs the reference CPU engine only. Transport,
-peers, save publication and rumble or audio delivery during replay are not
-part of it; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
+not yet measured separately. It runs the reference CPU engine only.
+
+The session holds each request's audio and the save bytes after it until
+that request and every earlier one are confirmed, then publishes them once,
+in request order. `published` gives the number of published requests, the
+frames and digest of the published PCM (the plain run's `audio` for a
+complete session), and the digest of the published save with the number of
+published requests that changed it. The save is the board's committed
+bytes; a pending flash or EEPROM operation is not shown. `--save-out` writes
+that save, so a halt on a prediction writes the save as of the last
+confirmed request, and a failed write exits 1 even when the session is
+`complete`. A failed repair publishes nothing after it.
+`--checkpoint-every N` (1 to 64, reported as `rollback.checkpoint_every`)
+keeps a checkpoint before every Nth request only, so a repair may start
+before published requests and run them again. Their outcome, end time and
+effects are compared with what was published (`rechecked_requests`) and
+never published twice; a difference stops publication and fails the
+session, and `--save-out` still writes the save published before it. Transport, peers, rumble and live audio delivery are not part of
+it; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
 
 Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply
 into RDRAM, the framebuffer and queued audio, with and without the
 renderer, and one layout on a guest whose picture comes from the RDP. A
 session that skips the restore fails them. Another guest halts on one
-input combination, to check speculative and confirmed halts. The tests do
-not cover RDP work that depends on input or unavailable checkpoints.
+input combination, to check speculative and confirmed halts. Each layout's
+published audio must equal the plain run's. A guest that writes its digest
+to SRAM after every poll must publish the plain run's save, and the halting
+guest, which writes its poll replies to SRAM, must publish the save of the
+plain run up to its last confirmed request, and a confirmed halt must
+publish the plain run's effects including its own. With a checkpoint before
+every fourth request, published requests run again and must match. The
+tests do not cover RDP work that depends on input, a repair that fails, a
+published request that runs again differently, or rumble.
 
 ### Focused regression cases
 

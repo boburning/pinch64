@@ -326,8 +326,10 @@ enum CartridgeAction {
     /// are repaired. Each request reports the replay trace line of its last
     /// execution, which a correct session shares with `cartridge run
     /// --replay-trace` on the same script, and the report adds rollback
-    /// counts and host times. Exits 0 when every request ran and every
-    /// prediction was repaired; otherwise 1.
+    /// counts and host times. Audio and the save are published only from
+    /// confirmed requests. Exits 0 when every request ran, every prediction
+    /// was repaired, rerun published requests matched and any --save-out
+    /// was written; otherwise 1.
     Rollback {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
@@ -345,6 +347,16 @@ enum CartridgeAction {
         /// Boot with this file as the cartridge save board's committed bytes.
         #[arg(long, value_name = "FILE")]
         save: Option<PathBuf>,
+        /// After the session, write the save board's bytes as of the last
+        /// published request: the last one confirmed together with every
+        /// request before it. Fails for an image without a save board.
+        #[arg(long, value_name = "FILE")]
+        save_out: Option<PathBuf>,
+        /// Take a checkpoint only before every Nth request. Fewer
+        /// checkpoints make repairs start earlier, so a repair can run
+        /// requests whose effects were already published; it checks them.
+        #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
+        checkpoint_every: u32,
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
@@ -749,6 +761,8 @@ fn main() -> ExitCode {
                     input,
                     late,
                     save,
+                    save_out,
+                    checkpoint_every,
                     expansion_pak,
                     render,
                     format,
@@ -758,6 +772,8 @@ fn main() -> ExitCode {
                     input: &input,
                     late: &late,
                     save: save.as_deref(),
+                    save_out: save_out.as_deref(),
+                    checkpoint_every,
                     expansion_pak,
                     render,
                     format,

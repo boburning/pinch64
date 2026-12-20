@@ -13,6 +13,14 @@
 //! repairs the remaining predictions the same way. Each request's reported
 //! result is that of its last execution, so a correct session reports the
 //! trace of a plain run of the same script.
+//!
+//! The guest's effects are held as a rollback session must hold them: a
+//! request's audio and the save bytes after it are published once, in
+//! request order, when it and every request before it are confirmed, so a
+//! prediction never reaches what is published. A published request can
+//! only run again when a repair has to start from an older checkpoint;
+//! its effects are then checked against what was published, never
+//! published again.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -22,12 +30,14 @@ use std::time::{Duration, Instant};
 use pinch64_core::ControllerState;
 use pinch64_host::script::{Script, Start};
 use pinch64_host::{CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware};
+use sha2::{Digest, Sha256};
 
 use crate::result::lower_hex;
 use crate::{Format, StartupStage};
 
-/// The most requests a port's entries may arrive late. The session keeps one
-/// full checkpoint per request in the window, each holding all of RDRAM.
+/// The most requests a port's entries may arrive late. The session keeps up
+/// to one full checkpoint per request in the window, each holding all of
+/// RDRAM.
 pub const MAX_LATENESS: u32 = 15;
 
 pub struct RollbackOptions<'a> {
@@ -37,6 +47,10 @@ pub struct RollbackOptions<'a> {
     /// Ports, counted from 0, and how many requests late their entries arrive.
     pub late: &'a [(usize, u32)],
     pub save: Option<&'a Path>,
+    /// Write the published save here after the session.
+    pub save_out: Option<&'a Path>,
+    /// Take a checkpoint only before every this many requests.
+    pub checkpoint_every: u32,
     pub expansion_pak: bool,
     pub render: bool,
     pub format: Format,
@@ -65,6 +79,54 @@ struct Record {
     outcome: &'static str,
     ticks: u64,
     trace: String,
+    /// Effects not yet published.
+    held: Option<Effects>,
+}
+
+/// A request's effects that a session publishes only once confirmed.
+struct Effects {
+    /// Big-endian PCM, as `cartridge run` digests it.
+    pcm: Vec<u8>,
+    /// Whether any audio batch was incomplete.
+    incomplete: bool,
+    /// The save board's bytes after the request.
+    save: Option<Box<[u8]>>,
+}
+
+/// What the session has published from the confirmed timeline.
+struct Published {
+    /// Requests published, a prefix of the session's.
+    requests: usize,
+    pcm: Sha256,
+    audio_frames: usize,
+    audio_incomplete: bool,
+    /// The save board's bytes as of the last published request, or at boot.
+    save: Option<Box<[u8]>>,
+    /// Published requests after which the save differed from the one
+    /// published before them.
+    save_changes: u32,
+    /// Each published request's effects, to check a later execution
+    /// against.
+    digests: Vec<[u8; 32]>,
+    /// Executions of published requests whose effects matched.
+    rechecked: u32,
+    /// The first execution of a published request whose effects differed.
+    mismatch: Option<String>,
+}
+
+impl Effects {
+    /// With the request's outcome and end time, which a rerun must also
+    /// reproduce.
+    fn digest(&self, outcome: &str, ticks: u64) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        digest.update(outcome.as_bytes());
+        digest.update(ticks.to_le_bytes());
+        digest.update((self.pcm.len() as u64).to_le_bytes());
+        digest.update(&self.pcm);
+        digest.update([u8::from(self.incomplete), u8::from(self.save.is_some())]);
+        digest.update(self.save.as_deref().unwrap_or_default());
+        digest.finalize().into()
+    }
 }
 
 /// Elapsed host times of one kind of step.
@@ -126,6 +188,8 @@ struct Rollback<'a> {
     restore: Times,
     request: Times,
     replay: Times,
+    published: Published,
+    checkpoint_every: u32,
 }
 
 impl Rollback<'_> {
@@ -155,7 +219,9 @@ impl Rollback<'_> {
     /// checkpoint before it, and record its result. Returns false on a halt.
     fn run(&mut self, request: u32, frontier: u32, replay: bool) -> bool {
         let index = request as usize;
-        if !self.checkpoints.iter().any(|(at, _)| *at == request) {
+        if request.is_multiple_of(self.checkpoint_every)
+            && !self.checkpoints.iter().any(|(at, _)| *at == request)
+        {
             match self.capture.time(|| self.session.snapshot()) {
                 Some(snapshot) => self.checkpoints.push_back((request, snapshot)),
                 None => self.unavailable += 1,
@@ -179,10 +245,40 @@ impl Rollback<'_> {
             }
         };
         let batches = self.session.take_audio();
+        let pcm = batches
+            .iter()
+            .flat_map(|batch| super::pcm_be(&batch.samples))
+            .collect();
+        let incomplete = batches.iter().any(|batch| batch.incomplete);
+        let effects = Effects {
+            pcm,
+            incomplete,
+            save: self.session.save().map(Box::from),
+        };
+        let ticks = self.session.machine().observe_cpu().time.ticks();
+        // A repair from an older checkpoint runs published requests again.
+        let held = if let Some(digest) = self.published.digests.get(index) {
+            if effects.digest(outcome, ticks) == *digest {
+                self.published.rechecked += 1;
+            } else {
+                self.published.mismatch.get_or_insert_with(|| {
+                    format!(
+                        "request {request} ran again with another outcome, end time, audio or save than it published"
+                    )
+                });
+            }
+            None
+        } else if self.published.mismatch.is_some() {
+            // Nothing more is published.
+            None
+        } else {
+            Some(effects)
+        };
         let record = Record {
             outcome,
-            ticks: self.session.machine().observe_cpu().time.ticks(),
+            ticks,
             trace: super::replay_trace(request, &self.session, image.as_ref(), &batches),
+            held,
         };
         self.ran.truncate(index);
         self.ran.push(ports);
@@ -250,6 +346,30 @@ impl Rollback<'_> {
         Ok(true)
     }
 
+    /// Publish the effects of the requests that are now confirmed together
+    /// with every request before them.
+    fn publish(&mut self) {
+        while self.published.mismatch.is_none()
+            && self.published.requests < self.records.len()
+            && self.confirmed(self.published.requests as u32, self.known)
+        {
+            let published = &mut self.published;
+            let record = &mut self.records[published.requests];
+            let effects = record.held.take().expect("held until published");
+            published
+                .digests
+                .push(effects.digest(record.outcome, record.ticks));
+            published.pcm.update(&effects.pcm);
+            published.audio_frames += effects.pcm.len() / 4;
+            published.audio_incomplete |= effects.incomplete;
+            if effects.save != published.save {
+                published.save = effects.save;
+                published.save_changes += 1;
+            }
+            published.requests += 1;
+        }
+    }
+
     /// After repairing at `frontier`, forget checkpoints no later repair
     /// can need: the latest one at or before the oldest request whose
     /// entries may still change is kept.
@@ -280,6 +400,21 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         .inspect_err(|_| fail(StartupStage::ReadSave))
         .map_err(|error| error.to_string())?;
     let save_id = save.as_deref().map(pinch64_host::sha256_hex);
+    let inputs: Vec<_> = [
+        Some(("cartridge image", options.image)),
+        Some(("--input", options.input)),
+        options.save.map(|path| ("--save", path)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let outputs: Vec<_> = options
+        .save_out
+        .map(|path| ("--save-out", path))
+        .into_iter()
+        .collect();
+    pinch64_host::check_output_paths(&inputs, &outputs)
+        .inspect_err(|_| fail(StartupStage::OutputPaths))?;
     let hardware = LaunchHardware {
         expansion_pak: options.expansion_pak,
         ..LaunchHardware::default()
@@ -362,6 +497,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         None
     };
     let window = late.into_iter().max().unwrap_or(0);
+    let boot_save = session.save().map(Box::from);
     let mut rollback = Rollback {
         session,
         script: &script,
@@ -381,6 +517,18 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         restore: Times::default(),
         request: Times::default(),
         replay: Times::default(),
+        published: Published {
+            requests: 0,
+            pcm: Sha256::new(),
+            audio_frames: 0,
+            audio_incomplete: false,
+            save: boot_save,
+            save_changes: 0,
+            digests: Vec::new(),
+            rechecked: 0,
+            mismatch: None,
+        },
+        checkpoint_every: options.checkpoint_every,
     };
     let mut problem = None;
     let mut ran = true;
@@ -396,6 +544,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             break;
         }
         rollback.forget(frontier);
+        rollback.publish();
         if !rollback.run(frontier, frontier, false) {
             ran = false;
             break;
@@ -410,6 +559,32 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                 false
             }
         };
+    // A failed repair leaves a divergence unresolved: nothing after it is
+    // published.
+    if problem.is_none() {
+        rollback.publish();
+    }
+    let complete = complete && rollback.published.mismatch.is_none();
+    if let Some(mismatch) = &rollback.published.mismatch {
+        add_problem(&mut problem, mismatch.clone());
+    }
+    let published = &rollback.published;
+    let mut save_written = false;
+    if let Some(path) = options.save_out {
+        match &published.save {
+            Some(bytes) => match super::write_save(path, bytes) {
+                Ok(()) => save_written = true,
+                Err(error) => add_problem(&mut problem, error),
+            },
+            None => add_problem(
+                &mut problem,
+                format!(
+                    "--save-out: the image has no recognized save board, so {} was not written",
+                    path.display()
+                ),
+            ),
+        }
+    }
     // A halt on a prediction may not be in the confirmed timeline.
     let speculative = rollback.halt.is_some()
         && !rollback.confirmed(rollback.records.len() as u32 - 1, rollback.known);
@@ -441,10 +616,25 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             "replay_trace": record.trace,
             "confirmed": rollback.confirmed(index as u32, rollback.known),
         })).collect::<Vec<_>>(),
+        "published": {
+            "requests": published.requests,
+            "audio": {
+                "frames": published.audio_frames,
+                "pcm_sha256": lower_hex(&published.pcm.clone().finalize()),
+                "incomplete": published.audio_incomplete,
+            },
+            "save": published.save.as_ref().map(|save| serde_json::json!({
+                "sha256": pinch64_host::sha256_hex(save),
+                "changes": published.save_changes,
+            })),
+            "rechecked_requests": published.rechecked,
+        },
+        "save_written": save_written,
         "rollback": {
             "rollbacks": rollback.rollbacks,
             "replayed_requests": rollback.replayed,
             "longest_replay": rollback.longest,
+            "checkpoint_every": rollback.checkpoint_every,
             "checkpoints_unavailable": rollback.unavailable,
             "checkpoint_bytes": checkpoint_bytes,
             "capture": rollback.capture.json(),
@@ -466,6 +656,13 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                 "Rollbacks {}, requests replayed {}, longest replay {}, checkpoints unavailable {}",
                 rollback.rollbacks, rollback.replayed, rollback.longest, rollback.unavailable
             );
+            println!(
+                "Published {} requests, audio {} frames, save changes {}, rechecked {}",
+                published.requests,
+                published.audio_frames,
+                published.save_changes,
+                published.rechecked
+            );
             if let Some((reason, _)) = &rollback.halt {
                 println!(
                     "Halted: {reason}{}",
@@ -474,9 +671,17 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             }
         }
     }
-    Ok(if complete {
+    Ok(if complete && problem.is_none() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// Keep every problem, as `cartridge run` does.
+fn add_problem(problem: &mut Option<String>, another: String) {
+    *problem = Some(match problem.take() {
+        Some(first) => format!("{first}; {another}"),
+        None => another,
+    });
 }
