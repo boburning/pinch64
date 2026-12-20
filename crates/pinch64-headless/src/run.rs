@@ -553,25 +553,28 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     };
     // Keep the core identity for the report, the resolved cartridge for
     // the check before boot and the halt for the end; the run takes the rest.
-    let (movie_core, movie_cartridge, movie_halt, movie_drive, movie_cheats, movie) = match movie {
-        Some((movie, sha256)) => {
-            let core = movie.core().to_owned();
-            let cartridge = movie.cartridge();
-            let halt = movie.halt().map(str::to_owned);
-            let drive = (movie.drive().cloned(), movie.disks().to_vec());
-            let cheats = (movie.cheats().cloned(), movie.presses().to_vec());
-            let (script, voice, paks, trace) = movie.into_parts();
-            (
-                Some(core),
-                Some(cartridge),
-                Some(halt),
-                Some(drive),
-                cheats,
-                Some((script, voice, paks, trace, sha256)),
-            )
-        }
-        None => (None, None, None, None, (None, Vec::new()), None),
-    };
+    let (movie_core, movie_cartridge, movie_halt, movie_drive, movie_devices, movie_cheats, movie) =
+        match movie {
+            Some((movie, sha256)) => {
+                let core = movie.core().to_owned();
+                let cartridge = movie.cartridge();
+                let halt = movie.halt().map(str::to_owned);
+                let drive = (movie.drive().cloned(), movie.disks().to_vec());
+                let devices = movie.devices().clone();
+                let cheats = (movie.cheats().cloned(), movie.presses().to_vec());
+                let (script, voice, paks, trace) = movie.into_parts();
+                (
+                    Some(core),
+                    Some(cartridge),
+                    Some(halt),
+                    Some(drive),
+                    Some(devices),
+                    cheats,
+                    Some((script, voice, paks, trace, sha256)),
+                )
+            }
+            None => (None, None, None, None, None, (None, Vec::new()), None),
+        };
     let (movie_cheats, movie_presses) = movie_cheats;
     #[cfg(feature = "native-cpu")]
     if options
@@ -668,6 +671,25 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .paks
         .read()
         .inspect_err(|_| options.format.startup_failure(StartupStage::ReadPak))?;
+    // A movie's Bio Sensors replace the option, which clap refuses with
+    // `--movie`.
+    for sensor in movie_devices
+        .iter()
+        .flat_map(|devices| &devices.bio_sensors)
+    {
+        let slot = &mut accessories[usize::from(sensor.port) - 1];
+        if slot.is_some() {
+            options.format.startup_failure(StartupStage::Input);
+            return Err(format!(
+                "--movie {}: port {} holds the movie's Bio Sensor, but the options put a Pak there",
+                options.movie.expect("read").display(),
+                sensor.port
+            ));
+        }
+        *slot = Some(pinch64_host::Accessory::BioSensor {
+            beats_per_minute: sensor.beats_per_minute,
+        });
+    }
     let mut planned_changes = options
         .paks
         .changes()
@@ -801,10 +823,27 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None => options.voice.start(&mut session),
     }
     .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    // A movie's mouse replaces the option, which clap refuses with `--movie`.
     let mouse = options
         .mouse
-        .start(&mut session)
+        .start(
+            &mut session,
+            movie_devices.as_ref().and_then(|devices| devices.mouse),
+        )
         .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    // What a recorded movie names beside the script: the mouse and the
+    // Bio Sensors fitted at boot.
+    let devices = pinch64_host::movie::Devices {
+        mouse: mouse.map(|port| port as u8 + 1),
+        bio_sensors: (0..4)
+            .filter_map(|port| {
+                Some(pinch64_host::movie::BioSensor {
+                    port: port as u8 + 1,
+                    beats_per_minute: session.machine().bio_sensor(port)?,
+                })
+            })
+            .collect(),
+    };
     // A kiosk reset replaces the machine, and these diagnostics live in it
     // or count from its start, so a run cannot carry them across one.
     if options.paks.has_snap_station() {
@@ -1080,6 +1119,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if let Some(digest) = &mut input_digest {
             digest.record(&ports);
         }
+        // The script's entry for the mouse's port is the mouse's input.
+        if let Some(recorder) = &mut recorder {
+            recorder.record(u64::from(index), ports);
+        }
         if let Some(port) = mouse {
             mouse::apply(&mut session, port, &mut ports);
         }
@@ -1088,9 +1131,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         {
             poll_error = Some(error);
             break;
-        }
-        if let Some(recorder) = &mut recorder {
-            recorder.record(u64::from(index), ports);
         }
         let mut exceptions = Exceptions::default();
         let mut record = |registers| {
@@ -1513,6 +1553,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             path,
             recorder,
             complete.map(|(paks, halt)| Recorded {
+                devices: devices.clone(),
                 drive: drive.clone(),
                 disks: planned_disks.clone(),
                 voice: voice.as_ref().map(voice::VoiceRun::recorded),
@@ -2423,6 +2464,7 @@ struct MovieOut {
 struct Recorded {
     drive: Option<pinch64_host::movie::DiskDrive>,
     disks: Vec<pinch64_host::movie::DiskEvent>,
+    devices: pinch64_host::movie::Devices,
     voice: Option<pinch64_host::movie::VoiceUnit>,
     paks: Vec<pinch64_host::movie::PakEvent>,
     cheats: Option<pinch64_host::cheats::Cheats>,
@@ -2446,6 +2488,7 @@ fn write_movie(
     let Recorded {
         drive,
         disks,
+        devices,
         voice,
         paks,
         cheats,
@@ -2470,6 +2513,7 @@ fn write_movie(
             drive: drive.as_ref(),
             disks: &disks,
         },
+        &devices,
         voice.as_ref(),
         &paks,
         CheatParts {

@@ -13,21 +13,32 @@ pub struct MouseOptions {
     /// values are the motion added before each request while the entry
     /// holds, positive to the right and upward. A game's read returns the
     /// motion since its previous read, each axis saturating at a signed
-    /// byte. Movies, traces and poll input do not cover the mouse.
-    #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(1..=4), conflicts_with_all = ["movie", "movie_out", "verify_trace", "poll_input"])]
+    /// byte. A --movie-out movie names the mouse's port and --movie plugs
+    /// it in there; traces and poll input do not cover the mouse.
+    #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(1..=4), conflicts_with_all = ["movie", "verify_trace", "poll_input"])]
     mouse: Option<u8>,
 }
 
 impl MouseOptions {
-    /// Plug in the mouse, returning its port counted from 0.
-    pub fn start(&self, session: &mut CartridgeSession) -> Result<Option<usize>, String> {
-        let Some(port) = self.mouse else {
+    /// Plug in the mouse, into a movie's port if `movie` names one,
+    /// returning its port counted from 0.
+    pub fn start(
+        &self,
+        session: &mut CartridgeSession,
+        movie: Option<u8>,
+    ) -> Result<Option<usize>, String> {
+        let Some(port) = movie.or(self.mouse) else {
             return Ok(None);
         };
         let port = usize::from(port - 1);
         if !session.attach_mouse(port) {
+            let from = if movie.is_some() {
+                "the movie's `mouse` line names"
+            } else {
+                "--mouse"
+            };
             return Err(format!(
-                "--mouse {}: the port must be free of Paks and the Voice Recognition Unit",
+                "{from} port {}, which must be free of Paks and the Voice Recognition Unit",
                 port + 1
             ));
         }

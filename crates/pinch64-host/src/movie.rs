@@ -15,6 +15,9 @@
 //! disk-drive IPL_SHA256 [disk DISK_SHA256]
 //! disk REQUEST none|DISK_SHA256
 //! ...
+//! mouse PORT
+//! bio-sensor PORT BPM
+//! ...
 //! voice-unit PORT
 //! say REQUEST WORD|none
 //! ...
@@ -57,6 +60,14 @@
 //!   earlier in the run. Requests never decrease from line to line, changes
 //!   in one request happen in file order, and each eject finds a disk in
 //!   the drive and each insertion an empty drive.
+//! - An optional `mouse` line says that an N64 Mouse was plugged into
+//!   controller `PORT` (1 to 4) at boot. The script's entries for that port
+//!   are the mouse's buttons and motion. Each optional `bio-sensor` line
+//!   says that a Bio Sensor beating `BPM` times a minute of guest time was
+//!   in the Pak slot of controller `PORT` at boot; lines come in port
+//!   order. The start line puts no Pak in those ports, no `pak` line names
+//!   the mouse's port, and the mouse, the sensors and the voice unit hold
+//!   different ports.
 //! - An optional `voice-unit` line says that a Voice Recognition Unit was
 //!   plugged into controller `PORT` (2 to 4) at boot, where the start line
 //!   puts no Pak. Each `say` line that
@@ -66,7 +77,7 @@
 //!   increase from line to line. A replay says each one at its request.
 //! - Each optional `pak` line is a Pak change that took effect before
 //!   request `REQUEST` (below `N`) on controller `PORT` (1 to 4, not the
-//!   unit's): a removal,
+//!   unit's or the mouse's): a removal,
 //!   a Rumble Pak insertion or the insertion of a Controller Pak with
 //!   contents of that SHA-256. Lines are ordered by request, then port, with
 //!   at most one per port and request.
@@ -338,6 +349,38 @@ impl DiskEvent {
     }
 }
 
+/// A Bio Sensor in the Pak slot of controller `port` (1 to 4) at boot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BioSensor {
+    pub port: u8,
+    pub beats_per_minute: u16,
+}
+
+impl std::fmt::Display for BioSensor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "bio-sensor {} {}", self.port, self.beats_per_minute)
+    }
+}
+
+impl BioSensor {
+    fn parse(line: &str) -> Option<Self> {
+        let (port, rate) = line.strip_prefix("bio-sensor ")?.split_once(' ')?;
+        let port = decimal::<u8>(port).filter(|port| (1..=4).contains(port))?;
+        Some(Self {
+            port,
+            beats_per_minute: decimal(rate)?,
+        })
+    }
+}
+
+/// Controller-port devices fitted at boot that the start line cannot name:
+/// an N64 Mouse in controller `mouse` (1 to 4) and Bio Sensors.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Devices {
+    pub mouse: Option<u8>,
+    pub bio_sensors: Vec<BioSensor>,
+}
+
 /// An utterance said to the Voice Recognition Unit before `request`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SayEvent {
@@ -388,9 +431,11 @@ fn decimal<T: std::str::FromStr + ToString>(word: &str) -> Option<T> {
 
 /// The kinds of line between the controller script and `trace`, in the
 /// order they come.
-const SECTIONS: [&str; 8] = [
+const SECTIONS: [&str; 10] = [
     "disk-drive",
     "disk",
+    "mouse",
+    "bio-sensor",
     "voice-unit",
     "say",
     "pak",
@@ -409,6 +454,7 @@ pub struct Movie {
     script: Script,
     drive: Option<DiskDrive>,
     disks: Vec<DiskEvent>,
+    devices: Devices,
     voice: Option<VoiceUnit>,
     paks: Vec<PakEvent>,
     cheats: Option<Cheats>,
@@ -443,6 +489,7 @@ impl Movie {
         cartridge: Cartridge,
         script_text: &str,
         drive: DriveParts<'_>,
+        devices: &Devices,
         voice: Option<&VoiceUnit>,
         paks: &[PakEvent],
         cheats: CheatParts<'_>,
@@ -455,7 +502,7 @@ impl Movie {
         if !text.ends_with('\n') {
             text.push('\n');
         }
-        push_tail(&mut text, drive, voice, paks, cheats, halt, trace);
+        push_tail(&mut text, drive, devices, voice, paks, cheats, halt, trace);
         Self::parse(&text)
     }
 
@@ -489,6 +536,7 @@ impl Movie {
         let mut script_text = String::new();
         let mut drive: Option<DiskDrive> = None;
         let mut disks = Vec::new();
+        let mut devices = Devices::default();
         let mut voice: Option<VoiceUnit> = None;
         let mut paks = Vec::new();
         let mut cheat_lines: Vec<String> = Vec::new();
@@ -497,8 +545,8 @@ impl Movie {
         let mut first_cheat = 0;
         let mut halt = None;
         let mut found_trace = false;
-        // After the script come `disk-drive`, `disk`, `voice-unit`, `say`,
-        // `pak`, `cheat`, `gameshark` and `halt` lines, in that order, then `trace`. Once one of them has come, every
+        // After the script come `disk-drive`, `disk`, `mouse`, `bio-sensor`,
+        // `voice-unit`, `say`, `pak`, `cheat`, `gameshark` and `halt` lines, in that order, then `trace`. Once one of them has come, every
         // later line until `trace` is one of them.
         let mut section = None;
         for (index, line) in lines.by_ref().enumerate() {
@@ -517,7 +565,7 @@ impl Movie {
             let Some(kind) = kind else {
                 if section.is_some() {
                     return Err(format!(
-                        "line {number}: expected a `disk-drive`, `disk`, `voice-unit`, `say`, `pak`, `cheat`, `gameshark` or `halt` line, or `{TRACE}`"
+                        "line {number}: expected a `disk-drive`, `disk`, `mouse`, `bio-sensor`, `voice-unit`, `say`, `pak`, `cheat`, `gameshark` or `halt` line, or `{TRACE}`"
                     ));
                 }
                 script_text.push_str(line);
@@ -526,10 +574,11 @@ impl Movie {
             };
             if section.is_some_and(|section| kind < section)
                 || (kind == 0 && drive.is_some())
-                || (kind == 2 && voice.is_some())
+                || (kind == 2 && devices.mouse.is_some())
+                || (kind == 4 && voice.is_some())
             {
                 return Err(format!(
-                    "line {number}: `{}` lines come after the controller script in the order `disk-drive`, `disk`, `voice-unit`, `say`, `pak`, `cheat`, `gameshark`, `halt`, and there is at most one `disk-drive` and one `voice-unit` line",
+                    "line {number}: `{}` lines come after the controller script in the order `disk-drive`, `disk`, `mouse`, `bio-sensor`, `voice-unit`, `say`, `pak`, `cheat`, `gameshark`, `halt`, and there is at most one `disk-drive`, `mouse` and `voice-unit` line",
                     SECTIONS[kind]
                 ));
             }
@@ -554,6 +603,28 @@ impl Movie {
                 }
                 2 => {
                     let port = line
+                        .strip_prefix("mouse ")
+                        .and_then(decimal::<u8>)
+                        .filter(|port| (1..=4).contains(port))
+                        .ok_or_else(|| expected("mouse 1|2|3|4"))?;
+                    devices.mouse = Some(port);
+                }
+                3 => {
+                    let sensor =
+                        BioSensor::parse(line).ok_or_else(|| expected("bio-sensor PORT BPM"))?;
+                    if devices
+                        .bio_sensors
+                        .last()
+                        .is_some_and(|last| last.port >= sensor.port)
+                    {
+                        return Err(format!(
+                            "line {number}: `bio-sensor` lines come in increasing port order"
+                        ));
+                    }
+                    devices.bio_sensors.push(sensor);
+                }
+                4 => {
+                    let port = line
                         .strip_prefix("voice-unit ")
                         .and_then(decimal::<u8>)
                         .filter(|port| (2..=4).contains(port))
@@ -563,7 +634,7 @@ impl Movie {
                         said: Vec::new(),
                     });
                 }
-                3 => {
+                5 => {
                     let event =
                         SayEvent::parse(line).ok_or_else(|| expected("say REQUEST WORD|none"))?;
                     voice
@@ -576,12 +647,12 @@ impl Movie {
                         .said
                         .push(event);
                 }
-                4 => {
+                6 => {
                     paks.push(PakEvent::parse(line).ok_or_else(|| {
                         expected("pak REQUEST PORT none|rumble|controller SHA256")
                     })?)
                 }
-                5 => {
+                7 => {
                     let code = line
                         .strip_prefix("cheat ")
                         .filter(|code| cheat_spelling(code))
@@ -594,7 +665,7 @@ impl Movie {
                     }
                     cheat_lines.push(code.to_owned());
                 }
-                6 => {
+                8 => {
                     let request = line
                         .strip_prefix("gameshark ")
                         .and_then(decimal::<u32>)
@@ -628,6 +699,7 @@ impl Movie {
         let trace: Vec<String> = lines.map(str::to_owned).collect();
         let script = check_script(&script_text, trace.len())?;
         check_disks(drive.as_ref(), &disks, trace.len())?;
+        check_devices(&devices, voice.as_ref(), &script, &paks)?;
         check_voice(voice.as_ref(), &script, &paks, trace.len())?;
         check_paks(&paks, trace.len())?;
         let cheats = check_cheats(&cheat_lines, first_cheat, &script)?;
@@ -650,6 +722,7 @@ impl Movie {
             script,
             drive,
             disks,
+            devices,
             voice,
             paks,
             cheats,
@@ -671,6 +744,7 @@ impl Movie {
                 drive: self.drive.as_ref(),
                 disks: &self.disks,
             },
+            &self.devices,
             self.voice.as_ref(),
             &self.paks,
             CheatParts {
@@ -712,6 +786,11 @@ impl Movie {
         self.drive.as_ref()
     }
 
+    /// The mouse and Bio Sensors fitted at boot.
+    pub fn devices(&self) -> &Devices {
+        &self.devices
+    }
+
     /// The 64DD disk changes, in order.
     pub fn disks(&self) -> &[DiskEvent] {
         &self.disks
@@ -745,9 +824,11 @@ impl Movie {
 }
 
 /// Write the lines that follow the controller script.
+#[allow(clippy::too_many_arguments)]
 fn push_tail(
     text: &mut String,
     drive: DriveParts<'_>,
+    devices: &Devices,
     voice: Option<&VoiceUnit>,
     paks: &[PakEvent],
     cheats: CheatParts<'_>,
@@ -759,6 +840,12 @@ fn push_tail(
     }
     for event in drive.disks {
         text.push_str(&format!("{event}\n"));
+    }
+    if let Some(port) = devices.mouse {
+        text.push_str(&format!("mouse {port}\n"));
+    }
+    for sensor in &devices.bio_sensors {
+        text.push_str(&format!("{sensor}\n"));
     }
     if let Some(voice) = voice {
         text.push_str(&format!("voice-unit {}\n", voice.port));
@@ -839,6 +926,54 @@ fn check_script(text: &str, rows: usize) -> Result<Script, String> {
         ));
     }
     Ok(script)
+}
+
+fn check_devices(
+    devices: &Devices,
+    voice: Option<&VoiceUnit>,
+    script: &Script,
+    paks: &[PakEvent],
+) -> Result<(), String> {
+    let held = devices
+        .mouse
+        .map(|port| (port, "the mouse"))
+        .into_iter()
+        .chain(
+            devices
+                .bio_sensors
+                .iter()
+                .map(|sensor| (sensor.port, "a Bio Sensor")),
+        );
+    let mut taken: Vec<(u8, &str)> = voice
+        .map(|voice| (voice.port, "the Voice Recognition Unit"))
+        .into_iter()
+        .collect();
+    for (port, device) in held {
+        if let Some((_, other)) = taken.iter().find(|(other, _)| *other == port) {
+            return Err(format!("port {port} holds both {other} and {device}"));
+        }
+        if let Some(Start::Boot { pak, ports, .. }) = script.start() {
+            let boot = if port == 1 {
+                pak.as_ref()
+            } else {
+                ports[usize::from(port) - 2].as_ref()
+            };
+            if boot.is_some() {
+                return Err(format!(
+                    "the start line puts a Pak in port {port}, which holds {device}"
+                ));
+            }
+        }
+        taken.push((port, device));
+    }
+    if let Some(port) = devices.mouse
+        && let Some(event) = paks.iter().find(|event| event.port == port)
+    {
+        return Err(format!(
+            "`{event}` names port {port}, which holds the mouse"
+        ));
+    }
+    Ok(())
 }
 
 fn check_voice(
@@ -970,6 +1105,7 @@ mod tests {
             CART,
             &script(2),
             DriveParts::default(),
+            &Devices::default(),
             None,
             &[],
             CheatParts::default(),
@@ -1014,6 +1150,7 @@ mod tests {
             CART,
             script(2).trim_end(),
             DriveParts::default(),
+            &Devices::default(),
             None,
             &[],
             CheatParts::default(),
@@ -1033,6 +1170,7 @@ mod tests {
             CART,
             &script(2),
             DriveParts::default(),
+            &Devices::default(),
             None,
             &[],
             CheatParts::default(),
@@ -1093,6 +1231,7 @@ mod tests {
                 CART,
                 &script(3),
                 DriveParts::default(),
+                &Devices::default(),
                 None,
                 &[],
                 CheatParts::default(),
@@ -1108,6 +1247,7 @@ mod tests {
                 CART,
                 &script(2),
                 DriveParts::default(),
+                &Devices::default(),
                 None,
                 &[],
                 CheatParts::default(),
@@ -1143,6 +1283,7 @@ mod tests {
             CART,
             &script(2),
             DriveParts::default(),
+            &Devices::default(),
             None,
             &paks,
             CheatParts::default(),
@@ -1222,6 +1363,7 @@ mod tests {
                 drive: Some(&drive),
                 disks: &disks,
             },
+            &Devices::default(),
             None,
             &paks,
             CheatParts::default(),
@@ -1288,6 +1430,101 @@ mod tests {
     }
 
     #[test]
+    fn mouse_and_bio_sensor_lines_follow_the_disk_lines() {
+        let devices = Devices {
+            mouse: Some(2),
+            bio_sensors: vec![
+                BioSensor {
+                    port: 1,
+                    beats_per_minute: 75,
+                },
+                BioSensor {
+                    port: 3,
+                    beats_per_minute: 0,
+                },
+            ],
+        };
+        let paks = [PakEvent {
+            request: 1,
+            port: 4,
+            slot: PakSlot::Rumble,
+        }];
+        let movie = Movie::new(
+            &[2; 32],
+            Render::Off,
+            CART,
+            &script(2),
+            DriveParts::default(),
+            &devices,
+            None,
+            &paks,
+            CheatParts::default(),
+            None,
+            &rows(2),
+        )
+        .unwrap();
+        let text = movie.to_text();
+        assert!(
+            text.contains(
+                "\nend 2\nmouse 2\nbio-sensor 1 75\nbio-sensor 3 0\npak 1 4 rumble\ntrace\n"
+            ),
+            "{text}"
+        );
+        let read = Movie::parse(&text).unwrap();
+        assert_eq!(read.devices(), &devices);
+        assert_eq!(read.to_text(), text);
+        for (bad, reason) in [
+            (
+                text.replace("mouse 2\n", "mouse 5\n"),
+                "expected `mouse 1|2|3|4`",
+            ),
+            (
+                text.replace("mouse 2\n", "mouse 2\nmouse 4\n"),
+                "at most one",
+            ),
+            (
+                text.replace("mouse 2\n", "")
+                    .replace("bio-sensor 3 0\n", "bio-sensor 3 0\nmouse 2\n"),
+                "in the order",
+            ),
+            (
+                text.replace("bio-sensor 3 0\n", "bio-sensor 1 60\n"),
+                "increasing port order",
+            ),
+            (
+                text.replace("bio-sensor 3 0", "bio-sensor 3 x"),
+                "bio-sensor PORT BPM",
+            ),
+            (
+                text.replace("bio-sensor 3 0", "bio-sensor 0 60"),
+                "bio-sensor PORT BPM",
+            ),
+            (
+                text.replace("bio-sensor 3 0", "bio-sensor 2 60"),
+                "port 2 holds both the mouse and a Bio Sensor",
+            ),
+            (
+                text.replace("pak 1 4 rumble", "pak 1 2 rumble"),
+                "names port 2, which holds the mouse",
+            ),
+            (
+                text.replace(
+                    &format!("save {DIGEST}\n"),
+                    &format!("save {DIGEST} rumble\n"),
+                ),
+                "the start line puts a Pak in port 1, which holds a Bio Sensor",
+            ),
+            (
+                text.replace("pak 1 4 rumble\n", "voice-unit 3\npak 1 4 rumble\n"),
+                "port 3 holds both the Voice Recognition Unit and a Bio Sensor",
+            ),
+        ] {
+            let error = Movie::parse(&bad).unwrap_err();
+            assert!(error.contains(reason), "{error} for:\n{bad}");
+        }
+    }
+
+    #[test]
     fn voice_lines_come_between_the_script_and_the_pak_lines() {
         let voice = VoiceUnit {
             port: 4,
@@ -1313,6 +1550,7 @@ mod tests {
             CART,
             &script(3),
             DriveParts::default(),
+            &Devices::default(),
             Some(&voice),
             &paks,
             CheatParts::default(),
@@ -1341,6 +1579,7 @@ mod tests {
             CART,
             &script(3),
             DriveParts::default(),
+            &Devices::default(),
             Some(&quiet),
             &[],
             CheatParts::default(),
@@ -1478,6 +1717,7 @@ mod tests {
             CART,
             &script(2),
             DriveParts::default(),
+            &Devices::default(),
             None,
             &[],
             CheatParts::default(),
@@ -1518,6 +1758,7 @@ mod tests {
             CART,
             &script(2),
             DriveParts::default(),
+            &Devices::default(),
             None,
             &paks,
             CheatParts::default(),
@@ -1539,6 +1780,7 @@ mod tests {
             CART,
             &script(2),
             DriveParts::default(),
+            &Devices::default(),
             None,
             &[],
             CheatParts::default(),
@@ -1583,6 +1825,7 @@ mod tests {
             CART,
             &script(3),
             DriveParts::default(),
+            &Devices::default(),
             None,
             &[],
             CheatParts {
@@ -1657,6 +1900,7 @@ mod tests {
             CART,
             &script(2),
             DriveParts::default(),
+            &Devices::default(),
             None,
             &paks,
             CheatParts {
@@ -1685,6 +1929,7 @@ mod tests {
             CART,
             &script(2),
             DriveParts::default(),
+            &Devices::default(),
             None,
             &[],
             CheatParts::default(),

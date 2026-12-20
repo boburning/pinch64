@@ -104,6 +104,7 @@ fn main() {
             "native/render-pass-count.patch",
             "native/upscaled-hidden.patch",
             "native/upscaled-allocation.patch",
+            "native/scratch-reuse.patch",
         ],
     );
 
