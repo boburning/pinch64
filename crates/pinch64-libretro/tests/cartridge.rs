@@ -1380,12 +1380,13 @@ fn system_ram_follows_runs_resets_and_restores_at_one_address() {
         allow_rollback();
     })
     .unwrap();
-    // Before the first run the frontend sees the booted machine.
-    let address = core.system_ram().as_ptr();
-    assert_eq!(system_word(core.system_ram(), 0x30_0000), 0);
+    // The core copies nothing until the frontend first asks; that request
+    // shows the machine as it is now.
     core.run(RUNS);
     let boots = core.first_word();
+    let address = core.system_ram().as_ptr();
     assert_eq!(system_word(core.system_ram(), BUFFER as usize), boots);
+    assert_eq!(system_word(core.system_ram(), 0x30_0000), 0x1357_9bdf);
     let state = serialize();
     // A frontend write lasts only until the core next copies RDRAM.
     // The reset boots the console again, before the guest stores there.

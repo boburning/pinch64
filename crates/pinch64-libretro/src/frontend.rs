@@ -19,10 +19,11 @@
 //!   `retro_load_game_special` and `retro_run`.
 //!   The Transfer Pak subsystem's Game Boy save memory
 //!   ([`GAME_BOY_SAVE_MEMORY`]) and a cartridge clock's `RETRO_MEMORY_RTC`
-//!   ([`ClockMemory`]) follow the same rules. `RETRO_MEMORY_SYSTEM_RAM`
-//!   ([`SystemMemory`]) does too, except that Rust code also rewrites it in
-//!   `retro_reset`, `retro_unserialize` and the first
-//!   `retro_get_memory_data` that asks for it.
+//!   ([`ClockMemory`]) follow the same rules.
+//! - the frontend accesses `RETRO_MEMORY_SYSTEM_RAM` ([`SystemMemory`]) only
+//!   between entry points, as rcheevos does after each `retro_run`: Rust code
+//!   rewrites it in `retro_run`, `retro_reset`, `retro_unserialize` and the
+//!   first `retro_get_memory_data` that asks for it.
 //!
 //! Frontends re-enter the core from inside callbacks: RetroArch 1.18 calls
 //! `retro_set_environment` and `retro_get_system_av_info` from inside
@@ -1563,8 +1564,6 @@ impl Cartridge {
         notice
     }
 
-    /// Store the committed save and Controller Paks in save memory, for the
-    /// frontend to persist.
     /// Bring `RETRO_MEMORY_SYSTEM_RAM` up to date, if the frontend uses it.
     fn refresh_system_memory(&mut self) {
         if let Some(memory) = self.system_memory.as_mut() {
@@ -1572,6 +1571,8 @@ impl Cartridge {
         }
     }
 
+    /// Store the committed save and Controller Paks in save memory, for the
+    /// frontend to persist.
     fn publish_save(&mut self) {
         if let Some(save) = self.session.save() {
             self.save_memory.publish(save);

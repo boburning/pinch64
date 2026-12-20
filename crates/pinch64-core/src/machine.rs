@@ -496,7 +496,9 @@ impl Machine {
             }
         }
         if let Some(cache) = &self.dcache {
-            cache.overlay_for_host(output);
+            cache.overlay_for_host(output, |line| {
+                map.range(line, crate::dcache::LINE_BYTES).is_some()
+            });
         }
     }
 

@@ -182,4 +182,17 @@ fn a_whole_rdram_read_matches_word_reads_and_zeroes_the_rest() {
     let mut head = vec![0; 0x2004];
     machine.read_rdram_for_host(&mut head);
     assert_eq!(&head[..], &all[..0x2004]);
+    // A line holding an address no RDRAM device answers stays out, as a
+    // host load there is refused.
+    let unanswered = PhysicalAddress(0x5000);
+    assert!(unanswered.0 as usize >= installed);
+    let cache = machine.dcache.as_mut().unwrap();
+    cache.write_indexed_tag(
+        VirtualAddress(0xffff_ffff_8000_0000 | u64::from(DATA.0)),
+        5,
+        true,
+    );
+    assert!(machine.load_for_host(unanswered, &mut [0; 4]).is_err());
+    machine.read_rdram_for_host(&mut all);
+    assert_eq!(&all[unanswered.0 as usize..][..16], &[0; 16]);
 }
