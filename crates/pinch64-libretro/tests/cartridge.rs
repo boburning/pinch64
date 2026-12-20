@@ -714,6 +714,8 @@ static REPLUG_SECOND: Mutex<bool> = Mutex::new(false);
 static OFFER_RUMBLE: Mutex<bool> = Mutex::new(false);
 /// The frontend's system directory, where the core looks for the 64DD IPL.
 static SYSTEM_DIRECTORY: Mutex<Option<std::ffi::CString>> = Mutex::new(None);
+/// The frontend's save directory, where the core keeps 64DD disk writes.
+static SAVE_DIRECTORY: Mutex<Option<std::ffi::CString>> = Mutex::new(None);
 /// The disk control interface the core offered last; `None` once withdrawn.
 static DISK_CONTROL: Mutex<Option<DiskControl>> = Mutex::new(None);
 static REFUSE_RUMBLE: Mutex<Option<(c_uint, c_uint, u16)>> = Mutex::new(None);
@@ -1057,8 +1059,12 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             unsafe { *data.cast::<c_int>() = enabled };
             true
         }
-        ENVIRONMENT_GET_SYSTEM_DIRECTORY => {
-            let directory = SYSTEM_DIRECTORY.lock().unwrap();
+        ENVIRONMENT_GET_SYSTEM_DIRECTORY | ENVIRONMENT_GET_SAVE_DIRECTORY => {
+            let directory = if command == ENVIRONMENT_GET_SAVE_DIRECTORY {
+                SAVE_DIRECTORY.lock().unwrap()
+            } else {
+                SYSTEM_DIRECTORY.lock().unwrap()
+            };
             let Some(directory) = directory.as_ref() else {
                 return false;
             };
@@ -4542,7 +4548,12 @@ fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
                             ("rtc".to_owned(), MEMORY_RTC),
                         ],
                     ),
-                    ("64DD Disk".to_owned(), "ndd|d64".to_owned(), true, vec![]),
+                    (
+                        "64DD Disk".to_owned(),
+                        "ndd|d64|m3u".to_owned(),
+                        true,
+                        vec![]
+                    ),
                 ],
             )
         ]
@@ -5650,6 +5661,7 @@ fn the_voice_unit_keeps_its_port_when_the_mouse_option_names_it() {
 
 const SUBSYSTEM_DISK_DRIVE: c_uint = 2;
 const ENVIRONMENT_GET_SYSTEM_DIRECTORY: c_uint = 9;
+const ENVIRONMENT_GET_SAVE_DIRECTORY: c_uint = 31;
 const ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: c_uint = 58;
 /// An NDD dump's size.
 const NDD_BYTES: usize = 0x3dec800;
@@ -5715,9 +5727,13 @@ fn system_directory(name: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
 }
 
 fn set_system_directory(directory: Option<&std::path::Path>) {
-    *SYSTEM_DIRECTORY.lock().unwrap() =
-        directory.map(|directory| std::ffi::CString::new(directory.to_str().unwrap()).unwrap());
+    *SYSTEM_DIRECTORY.lock().unwrap() = directory.map(c_path);
+    *SAVE_DIRECTORY.lock().unwrap() = None;
     *DISK_CONTROL.lock().unwrap() = None;
+}
+
+fn c_path(path: &std::path::Path) -> std::ffi::CString {
+    std::ffi::CString::new(path.to_str().unwrap()).unwrap()
 }
 
 fn disk_control() -> DiskControl {
@@ -5751,6 +5767,18 @@ impl Core {
         disk_path: Option<&std::ffi::CStr>,
         directory: Option<&std::path::Path>,
     ) -> Option<Self> {
+        Self::load_disk_drive_configured(n64, disk, disk_path, directory, || {})
+    }
+
+    /// [`Self::load_disk_drive`], with `configure` run before loading, once
+    /// the core is initialized.
+    fn load_disk_drive_configured(
+        n64: &[u8],
+        disk: &[u8],
+        disk_path: Option<&std::ffi::CStr>,
+        directory: Option<&std::path::Path>,
+        configure: impl FnOnce(),
+    ) -> Option<Self> {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -5778,6 +5806,7 @@ impl Core {
             retro_set_input_state(Some(input));
             retro_init();
         }
+        configure();
         let info = [(n64, None), (disk, disk_path)].map(|(content, path)| GameInfo {
             path: path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr),
             data: content.as_ptr().cast(),
@@ -5830,9 +5859,8 @@ fn disk_content_needs_the_ipl_for_its_region_in_the_system_directory() {
     }
     // The US IPL is found for the US disk (the adapter's unit tests check
     // which file each region needs); no drive CIC authenticates it, so the
-    // boot still fails, and the core offers no disk control.
+    // boot still fails.
     assert!(Core::load_with(&american, || set_system_directory(Some(&wrong))).is_none());
-    assert!(DISK_CONTROL.lock().unwrap().is_none());
     // A file that is not a disk image is not loaded as one.
     let mut short = japanese.clone();
     short.truncate(NDD_BYTES - 1);
@@ -5861,7 +5889,6 @@ fn the_disk_drive_subsystem_swaps_disks_through_disk_control() {
     )
     .unwrap();
     let control = disk_control();
-    assert!(control.set_initial_image.is_none());
     // SAFETY: these calls happen between runs, as a frontend makes them.
     unsafe {
         assert_eq!((control.get_num_images)(), 1);
@@ -5969,6 +5996,164 @@ fn a_cartridge_without_a_drive_offers_no_disk_control() {
     }
     let _core = Core::load_with(&n64, || {}).unwrap();
     assert!(DISK_CONTROL.lock().unwrap().is_none());
+    // A frontend that sets the environment again, as RetroArch does on a
+    // driver restart, still gets none.
+    // SAFETY: the callback keeps libretro's signature.
+    unsafe { retro_set_environment(Some(environment)) };
+    assert!(DISK_CONTROL.lock().unwrap().is_none());
+}
+
+/// A save file holding a write of `fill` to LBA 30 of `disk`, in the
+/// format the core documents.
+fn disk_writes_file(disk: &[u8], fill: Option<u8>) -> Vec<u8> {
+    let image = pinch64_core::DiskImage::from_dump(disk).unwrap();
+    let mut file = b"P64DDW\x00\x01".to_vec();
+    file.extend(image.sha256());
+    file.extend(u32::from(fill.is_some()).to_be_bytes());
+    if let Some(fill) = fill {
+        file.extend(30u16.to_be_bytes());
+        file.extend(vec![fill; DISK_BLOCK]);
+    }
+    file
+}
+
+#[test]
+fn disk_writes_are_kept_in_the_save_directory_between_sessions() {
+    let n64 = compatibility_rom(vec![0x1000_ffff, 0], false);
+    let disk = disk_image(JAPAN, 1);
+    let directory = system_directory("dd-saves", &[("64DD_IPL.bin", &unsigned_ipl())]);
+    let saves = system_directory("dd-saves-files", &[]);
+    let file = saves.join("Saved Disk.pinch64-disk");
+    let load = |protect: Option<&'static std::ffi::CStr>| {
+        Core::load_disk_drive_configured(
+            &n64,
+            &disk,
+            Some(c"/games/Saved Disk.ndd"),
+            Some(&directory),
+            || {
+                *SAVE_DIRECTORY.lock().unwrap() = Some(c_path(&saves));
+                *PROTECT_OPTION.lock().unwrap() = protect;
+            },
+        )
+        .unwrap()
+    };
+
+    // Unwritten, the disk leaves no file.
+    let core = load(None);
+    core.run(RUNS);
+    let unwritten = core.save_state();
+    assert!(core.load_state(&unwritten));
+    drop(core);
+    assert!(!file.exists());
+
+    // A file the core saved before puts its writes back at load. Save
+    // protection then refuses a state without them, and a session that
+    // changes nothing leaves the file as it is.
+    let written = disk_writes_file(&disk, Some(0x5a));
+    std::fs::write(&file, &written).unwrap();
+    let core = load(None);
+    core.run(RUNS);
+    assert!(!core.load_state(&unwritten));
+    let with_writes = core.save_state();
+    drop(core);
+    assert_eq!(std::fs::read(&file).unwrap(), written);
+
+    // Rolling back is saved when the disk is ejected, and again at unload.
+    let core = load(Some(c"allow rollback"));
+    assert!(core.load_state(&unwritten));
+    let control = disk_control();
+    // SAFETY: these calls happen between runs, as a frontend makes them.
+    unsafe { assert!((control.set_eject_state)(true)) };
+    let empty = disk_writes_file(&disk, None);
+    assert_eq!(std::fs::read(&file).unwrap(), empty);
+    assert!(!saves.join("Saved Disk.pinch64-disk.tmp").exists());
+    // SAFETY: as above.
+    unsafe { assert!((control.set_eject_state)(false)) };
+    assert!(core.load_state(&with_writes));
+    drop(core);
+    assert_eq!(std::fs::read(&file).unwrap(), written);
+
+    // A file for another disk is left as it is, and nothing is saved.
+    let other = disk_writes_file(&disk_image(JAPAN, 2), Some(1));
+    std::fs::write(&file, &other).unwrap();
+    let core = load(Some(c"allow rollback"));
+    assert!(core.load_state(&with_writes));
+    core.run(RUNS);
+    drop(core);
+    assert_eq!(std::fs::read(&file).unwrap(), other);
+    std::fs::remove_dir_all(&saves).unwrap();
+}
+
+#[test]
+fn a_playlist_lists_its_disks_and_starts_with_the_frontends_choice() {
+    let n64 = compatibility_rom(vec![0x1000_ffff, 0], false);
+    let directory = system_directory(
+        "dd-playlist",
+        &[
+            ("64DD_IPL.bin", &unsigned_ipl()),
+            ("First.ndd", &disk_image(JAPAN, 1)),
+            ("Second.d64", b"not a disk"),
+        ],
+    );
+    std::fs::create_dir(directory.join("sub")).unwrap();
+    std::fs::write(directory.join("sub/Second.ndd"), disk_image(JAPAN, 2)).unwrap();
+    let playlist = directory.join("Set.m3u");
+    let text = b"# two disks\nFirst.ndd\nsub/Second.ndd | Disk B\n";
+    std::fs::write(&playlist, text).unwrap();
+    let second = c_path(&directory.join("sub/Second.ndd"));
+    let load = |initial: Option<(c_uint, &std::ffi::CStr)>| {
+        Core::load_disk_drive_configured(
+            &n64,
+            text,
+            Some(&c_path(&playlist)),
+            Some(&directory),
+            || {
+                // Offered before content, so the frontend can choose.
+                let control = disk_control();
+                if let Some((index, path)) = initial {
+                    // SAFETY: a frontend calls this before loading content.
+                    assert!(unsafe { control.set_initial_image.unwrap()(index, path.as_ptr()) });
+                }
+            },
+        )
+    };
+
+    let core = load(Some((1, &second))).unwrap();
+    let control = disk_control();
+    // SAFETY: these calls happen between runs, as a frontend makes them.
+    unsafe {
+        assert_eq!((control.get_num_images)(), 2);
+        assert_eq!((control.get_image_index)(), 1);
+    }
+    assert_eq!(
+        disk_text(control.get_image_label, 0).as_deref(),
+        Some("First")
+    );
+    assert_eq!(
+        disk_text(control.get_image_label, 1).as_deref(),
+        Some("Disk B")
+    );
+    assert_eq!(
+        disk_text(control.get_image_path, 1).as_deref(),
+        second.to_str().ok()
+    );
+    core.run(RUNS);
+    drop(core);
+
+    // A choice whose path does not match its index starts with the first.
+    let core = load(Some((0, &second))).unwrap();
+    // SAFETY: as above.
+    assert_eq!(unsafe { (disk_control().get_image_index)() }, 0);
+    drop(core);
+    let core = load(None).unwrap();
+    // SAFETY: as above.
+    assert_eq!(unsafe { (disk_control().get_image_index)() }, 0);
+    drop(core);
+
+    // A playlist naming a file that is not a disk image is refused.
+    let bad = b"First.ndd\nSecond.d64\n";
+    std::fs::write(&playlist, bad).unwrap();
+    assert!(Core::load_disk_drive(&n64, bad, Some(&c_path(&playlist)), Some(&directory)).is_none());
 }
 
 /// RDRAM address of the Bio Sensor guest's PIF frames.

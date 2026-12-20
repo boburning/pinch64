@@ -16,8 +16,8 @@
 //! mupen64plus's `disk.c` at eb403312.
 
 use pinch64_core::{
-    DISK_IMAGE_BYTES, DiskDriveIpl, DiskDriveIplError, DiskImage, ExecutionExit, Ipl3BootError,
-    Machine, PhysicalAddress, RunRequest, VirtualAddress,
+    DISK_IMAGE_BYTES, DiskDriveIpl, DiskDriveIplError, DiskImage, DiskWrites, ExecutionExit,
+    Ipl3BootError, Machine, PhysicalAddress, RunRequest, VirtualAddress,
 };
 use std::sync::Arc;
 
@@ -933,6 +933,38 @@ fn written_sectors_survive_a_console_reset_and_a_snapshot() {
         assert_eq!(record(&reloaded, sector)[1], 86 - sector, "sector {sector}");
     }
     assert_eq!(reloaded.written_disk_image().unwrap().1, 0);
+
+    // Taken out with its writes beside it, the disk goes back in as the
+    // same disk: the earlier snapshot, taken with it inserted, restores.
+    let (taken, writes) = before.take_disk().unwrap();
+    assert_eq!(taken.sha256(), disk().sha256());
+    assert_eq!(writes.len(), 1);
+    assert!(before.disk_image().is_none());
+    let file = writes.to_file(&taken);
+    let mut resumed = machine(&read);
+    assert!(resumed.insert_disk_with_writes(taken.clone(), DiskWrites::default()));
+    assert!(
+        !resumed.insert_disk_with_writes(taken.clone(), writes.clone()),
+        "occupied"
+    );
+    let (again, none) = resumed.take_disk().unwrap();
+    assert!(none.is_empty());
+    assert!(resumed.insert_disk_with_writes(again, DiskWrites::from_file(&taken, &file).unwrap()));
+    assert_eq!(resumed.disk_writes(), Some(&writes));
+    let decoded = pinch64_core::Snapshot::from_bytes(&snapshot, &resumed).unwrap();
+    resumed.restore(&decoded);
+    assert_eq!(resumed.state_digest(), carried);
+
+    // A disk written in an earlier session resumes with its writes before
+    // the console runs.
+    let mut later = machine_with_disk(&read);
+    assert!(later.set_disk_writes(writes));
+    run_program(&mut later, &read);
+    for sector in 0..85 {
+        assert_eq!(record(&later, sector)[1], 86 - sector, "sector {sector}");
+    }
+    // Once it has run, the disk would change under the guest.
+    assert!(!later.set_disk_writes(DiskWrites::default()));
 }
 
 #[test]

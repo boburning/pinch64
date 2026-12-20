@@ -429,6 +429,18 @@ impl Snapshot {
             && (saved.is_none() || self.state.cpu.time == machine.cpu.time)
     }
 
+    /// Compare what the guest wrote to the 64DD's disk: both without a
+    /// disk, or the same writes. [`Self::matches_disk_drive`] checks that
+    /// the disk is the same.
+    pub fn matches_disk_writes(&self, machine: &Machine) -> bool {
+        let saved = self
+            .state
+            .disk_drive
+            .as_ref()
+            .and_then(crate::disk_drive::DiskDrive::writes);
+        saved == machine.disk_writes()
+    }
+
     /// The checkpoint's controller 1 memory Pak bytes.
     pub fn cartridge_controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         self.state.cartridge_si.as_ref()?.controller_pak_contents()

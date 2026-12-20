@@ -240,8 +240,9 @@ static TRANSFER_PAK_ROMS: SubsystemRoms = SubsystemRoms([
     },
 ]);
 
-/// The cartridge keeps its own saves. The disk's writes are kept only for
-/// the session and its states, so it has no memory for the frontend.
+/// The cartridge keeps its own saves. The core keeps the disk's writes in
+/// the save directory itself, so the disk has no memory for the frontend.
+/// The disk may be an M3U playlist of disks.
 static DISK_DRIVE_ROMS: SubsystemRoms = SubsystemRoms([
     sys::retro_subsystem_rom_info {
         desc: c"N64 Cartridge".as_ptr(),
@@ -254,7 +255,7 @@ static DISK_DRIVE_ROMS: SubsystemRoms = SubsystemRoms([
     },
     sys::retro_subsystem_rom_info {
         desc: c"64DD Disk".as_ptr(),
-        valid_extensions: c"ndd|d64".as_ptr(),
+        valid_extensions: c"ndd|d64|m3u".as_ptr(),
         need_fullpath: false,
         block_extract: false,
         required: true,
@@ -977,11 +978,11 @@ impl Cartridge {
             .session
             .encoded_snapshot_parts()
             .map_or(0, |(header, machine)| {
-                let disk = if self.disks.is_some() {
-                    DISK_STATE_MARGIN
-                } else {
-                    0
-                };
+                // Another listed disk can bring its earlier writes.
+                let disk = self
+                    .disks
+                    .as_ref()
+                    .map_or(0, |disks| DISK_STATE_MARGIN + disks.largest_writes());
                 header.len() + machine.len() + STATE_MARGIN + disk
             });
     }
@@ -1102,6 +1103,12 @@ impl Cartridge {
                 return Err(StateRefusal {
                     detail: "save protection blocked a change to the cartridge clock".into(),
                     notice: c"No load (clock)\nProgress protected.",
+                });
+            }
+            if !state.matches_disk_writes(&self.session) {
+                return Err(StateRefusal {
+                    detail: "save protection blocked a change to 64DD disk progress".into(),
+                    notice: c"No load (disk)\nProgress protected.",
                 });
             }
         }
@@ -1786,7 +1793,7 @@ const LIBRARY_VERSION: &CStr =
         Ok(version) => version,
         Err(_) => panic!("the package version contains a NUL"),
     };
-const EXTENSIONS: &CStr = c"z64|n64|v64|bin|ndd|d64";
+const EXTENSIONS: &CStr = c"z64|n64|v64|bin|ndd|d64|m3u";
 
 // The exported signatures must match the declarations generated from the pinned
 // header. Building this array fails to compile if any of them differ.
@@ -1926,6 +1933,17 @@ pub unsafe extern "C" fn retro_set_environment(callback: sys::retro_environment_
             SUBSYSTEMS.0.as_ptr().cast_mut().cast(),
         );
     }
+    // Before any content, so the frontend can choose a playlist's first
+    // disk. A frontend can call this again with content loaded, which keeps
+    // whether that content offers it.
+    let offer = match &frontend().content {
+        Some(Content::Cartridge(cartridge)) => cartridge.disks.is_some(),
+        Some(Content::Program(_)) => false,
+        None => true,
+    };
+    if let Some(environment) = registration.callback() {
+        offer_disk_control(environment, offer);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1962,6 +1980,7 @@ pub unsafe extern "C" fn retro_init() {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_deinit() {
     pacing::stop();
+    save_disk_writes(false);
     let rumble = std::mem::replace(&mut *callbacks(), NO_CALLBACKS).rumble;
     let vibrating = {
         let mut state = frontend();
@@ -1969,6 +1988,28 @@ pub unsafe extern "C" fn retro_deinit() {
         unload(&mut state)
     };
     set_rumbles(rumble, vibrating);
+}
+
+/// Save new writes to the 64DD disk in the drive to its file: after a run,
+/// every [`disk::SAVE_RUNS`] runs, else at once. A failure is logged once
+/// the frontend lock is released.
+fn save_disk_writes(after_run: bool) {
+    let warning = {
+        let mut state = frontend();
+        match state.content.as_mut() {
+            Some(Content::Cartridge(cartridge)) => cartridge.disks.as_mut().and_then(|disks| {
+                if after_run {
+                    disks.after_run(&cartridge.session)
+                } else {
+                    disks.save(&cartridge.session)
+                }
+            }),
+            _ => None,
+        }
+    };
+    if let Some(warning) = warning {
+        disk::report(&warning);
+    }
 }
 
 /// Drop the content; a stop for each controller it left vibrating.
@@ -2416,6 +2457,7 @@ pub unsafe extern "C" fn retro_run() {
             c"Pinch64: guest audio capture was incomplete; delivering the captured samples\n",
         );
     }
+    save_disk_writes(true);
     let rate = audio
         .as_ref()
         .filter(|batch| !batch.samples.is_empty() && batch.clocks_per_sample != 0)
@@ -3344,26 +3386,29 @@ fn load(
         warn_text("Pinch64: a 64DD disk beside a cartridge needs an N64 cartridge image\n");
         return false;
     }
-    let drive_disk = match (disk_only, disk) {
-        (true, _) => Some(disk::Disk::new(program, path)),
-        (false, Some((bytes, disk_path))) => Some(disk::Disk::new(bytes, disk_path)),
-        (false, None) => None,
+    let media = match (disk_only, disk) {
+        (true, _) => Some((program, path)),
+        (false, disk) => disk,
     };
-    let drive = match drive_disk.transpose().and_then(|drive_disk| {
-        drive_disk
-            .map(|drive_disk| {
-                let system = system_directory();
-                disk::read_ipl(system.as_deref(), drive_disk.image())
-                    .map(|(ipl, ipl_path)| (ipl, ipl_path, drive_disk))
-            })
-            .transpose()
-    }) {
+    let saves = media.as_ref().and_then(|_| save_directory());
+    let drive = match media
+        .map(|(bytes, disk_path)| {
+            let media = disk::Media::read(bytes, disk_path, saves.as_deref())?;
+            let system = system_directory();
+            disk::read_ipl(system.as_deref(), media.first().image())
+                .map(|(ipl, ipl_path)| (ipl, ipl_path, media))
+        })
+        .transpose()
+    {
         Ok(drive) => drive,
         Err(error) => {
             warn_text(&format!("Pinch64: the disk was not loaded: {error}\n"));
             return false;
         }
     };
+    for warning in drive.iter().flat_map(|(_, _, media)| &media.warnings) {
+        disk::report(warning);
+    }
     let game_boy = match game_boy.map(GameBoyMemory::new).transpose() {
         Ok(memory) => memory,
         Err(error) => {
@@ -3413,7 +3458,7 @@ fn load(
         // The cartridge names the game, or else the disk.
         let identity = match (&image, &drive) {
             (Some(image), _) => image.sha256(),
-            (None, Some((_, _, disk))) => disk.image().sha256(),
+            (None, Some((_, _, media))) => media.names().image().sha256(),
             (None, None) => unreachable!("a disk-only load has a disk"),
         };
         let mut choice = PakRequest::resolve(requests, identity);
@@ -3486,13 +3531,15 @@ fn load(
                 ));
                 save_board_report = Some(save_board_line(plan));
             }
-            if let Some((ipl, ipl_path, disk)) = &drive {
+            if let Some((ipl, ipl_path, media)) = &drive {
+                let disk = media.first();
                 info_text(&format!(
-                    "Pinch64: 64DD IPL {} ({}), disk {} of type {}\n",
+                    "Pinch64: 64DD IPL {} ({}), disk {} of type {}, {} written blocks restored\n",
                     ipl_path.display(),
                     String::from_utf8_lossy(&ipl.game_code()),
                     disk.label(),
-                    disk.image().disk_type()
+                    disk.image().disk_type(),
+                    disk.writes().len()
                 ));
             }
         }
@@ -3505,8 +3552,8 @@ fn load(
             },
             |plan| plan.hardware,
         );
-        let (drive_ipl, drive_disk) = drive.map(|(ipl, _, disk)| (ipl, disk)).unzip();
-        let inserted = drive_disk.as_ref().map(|disk| disk.image().clone());
+        let (drive_ipl, media) = drive.map(|(ipl, _, media)| (ipl, media)).unzip();
+        let inserted = media.as_ref().map(|media| media.first().image().clone());
         let booted = match (image, drive_ipl) {
             (Some(image), None) => CartridgeSession::boot_image(image, None, hardware, accessory),
             (Some(image), Some(ipl)) => CartridgeSession::boot_image_with_disk_drive(
@@ -3519,7 +3566,14 @@ fn load(
         };
         let what = if cartridge { "cartridge" } else { "disk" };
         booted
-            .map(|session| {
+            .map(|mut session| {
+                // The disk goes in as the guest left it in an earlier session.
+                if let Some(media) = &media {
+                    assert!(
+                        session.resume_disk_writes(media.first().writes().clone()),
+                        "a booted drive holds the disk its saved writes were read for"
+                    );
+                }
                 // A frontend can persist the old default of "disabled" without
                 // the player ever choosing it. Require an explicit opt-in before
                 // a state load can replace progress, even on an upgrade.
@@ -3533,8 +3587,8 @@ fn load(
                         "Pinch64: Bio Sensor in controller 1 at {rate} beats per minute\n"
                     ));
                 }
-                if let Some(drive_disk) = drive_disk {
-                    cartridge.disks = Some(disk::Disks::new(drive_disk));
+                if let Some(media) = media {
+                    cartridge.disks = Some(disk::Disks::new(media, saves));
                     cartridge.measure_state();
                 }
                 if let Some(port) = voice_port {
@@ -3647,24 +3701,31 @@ fn load(
 
 /// The frontend's system directory, where the player keeps firmware.
 fn system_directory() -> Option<std::path::PathBuf> {
+    frontend_directory(sys::RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY)
+}
+
+/// The frontend's save directory, where the player's saves are kept.
+fn save_directory() -> Option<std::path::PathBuf> {
+    frontend_directory(sys::RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY)
+}
+
+/// The directory a `GET_*_DIRECTORY` environment `command` returns.
+fn frontend_directory(command: c_uint) -> Option<std::path::PathBuf> {
     let current = environment()?;
     let mut directory: *const c_char = core::ptr::null();
     // SAFETY: frontend callback with writable `const char *` storage; a
     // non-null result is a NUL-terminated path readable during this call.
     unsafe {
-        if !current(
-            sys::RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY,
-            (&raw mut directory).cast(),
-        ) || directory.is_null()
-        {
+        if !current(command, (&raw mut directory).cast()) || directory.is_null() {
             return None;
         }
         Some(disk::path_of(CStr::from_ptr(directory)))
     }
 }
 
-/// Offer disk control while content with a 64DD is loaded, and withdraw it
-/// otherwise, so a frontend shows no disk list for other content.
+/// Offer disk control, or withdraw it so a frontend shows no disk list for
+/// content without a 64DD. The core offers it before any content, for a
+/// playlist's first disk, and again after loading content with a drive.
 fn offer_disk_control(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool, offer: bool) {
     let interface = if offer {
         (&raw const disk::DISK_CONTROL).cast_mut().cast()
@@ -3798,6 +3859,7 @@ pub unsafe extern "C" fn retro_load_game_special(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_unload_game() {
     pacing::stop();
+    save_disk_writes(false);
     let vibrating = {
         let mut state = frontend();
         let vibrating = unload(&mut state);

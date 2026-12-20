@@ -702,6 +702,11 @@ impl CartridgeSnapshot {
         self.machine.matches_cartridge_clock(&session.machine)
     }
 
+    /// Whether the checkpoint's 64DD disk writes match the session's.
+    pub fn matches_disk_writes(&self, session: &CartridgeSession) -> bool {
+        self.machine.matches_disk_writes(&session.machine)
+    }
+
     /// Controller 1's memory Pak contents included in the checkpoint.
     pub fn controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         self.machine.cartridge_controller_pak()
@@ -1159,6 +1164,37 @@ impl CartridgeSession {
     /// drive alone then names this disk in [`Self::cartridge_sha256`].
     pub fn insert_disk(&mut self, disk: DiskImage) -> bool {
         self.halted.is_none() && self.machine.insert_disk(disk)
+    }
+
+    /// Take the disk out as [`Self::eject_disk`] does, returning the
+    /// inserted image unchanged and the guest's writes beside it, so
+    /// [`Self::insert_disk_with_writes`] can put it back as the same disk.
+    /// Returns `None` without a disk or after a halt.
+    pub fn take_disk(&mut self) -> Option<(DiskImage, pinch64_core::DiskWrites)> {
+        if self.halted.is_some() {
+            return None;
+        }
+        self.machine.take_disk()
+    }
+
+    /// Insert `disk` as [`Self::insert_disk`] does, with `writes` as what
+    /// the guest wrote to it before. Returns `false`, changing nothing,
+    /// also when `writes` does not fit `disk`.
+    pub fn insert_disk_with_writes(
+        &mut self,
+        disk: DiskImage,
+        writes: pinch64_core::DiskWrites,
+    ) -> bool {
+        self.halted.is_none() && self.machine.insert_disk_with_writes(disk, writes)
+    }
+
+    /// Put back what the guest wrote to the inserted disk in an earlier
+    /// session, in place of its writes so far. Call it before the console
+    /// runs: later, the disk would change under the guest. Returns `false`,
+    /// changing nothing, without a disk, after a halt, or when `writes` does
+    /// not fit the disk.
+    pub fn resume_disk_writes(&mut self, writes: pinch64_core::DiskWrites) -> bool {
+        self.halted.is_none() && self.machine.set_disk_writes(writes)
     }
 
     /// Insert, replace or remove the accessory in the Pak slot of port 2, 3

@@ -144,7 +144,7 @@ This crate only translates between the core and libretro callbacks:
 
 | libretro | Adapter behaviour |
 | --- | --- |
-| Content | Content whose path ends in `.z64`, `.v64` or `.n64`, or whose first word is the cartridge header's PI timing word `0x80371240` in one of those three byte orders, is a cartridge image; content whose path ends in `.ndd` or `.d64`, or with an NDD or MAME dump's size, is a [64DD disk](#64dd); anything else (`.bin`) is a diagnostic program. Before copying cartridge data, the core checks the N64 image length and byte order and, for the Transfer Pak subsystem, the Game Boy header and declared ROM size. The frontend owns the original buffers. |
+| Content | Content whose path ends in `.z64`, `.v64` or `.n64`, or whose first word is the cartridge header's PI timing word `0x80371240` in one of those three byte orders, is a cartridge image; content whose path ends in `.ndd`, `.d64` or `.m3u`, or with an NDD or MAME dump's size, is a [64DD disk](#64dd) or a playlist of them; anything else (`.bin`) is a diagnostic program. Before copying cartridge data, the core checks the N64 image length and byte order and, for the Transfer Pak subsystem, the Game Boy header and declared ROM size. The frontend owns the original buffers. |
 | Cartridges | `pinch64-host`'s cartridge session: the core authenticates the image and runs the guest's own IPL3, and each `retro_run` runs to the next VI field start. An image or boot the core refuses is refused with its reason logged. A halted game keeps its last frame. The core logs the reason and requests a frontend warning once per halt. Reset cold-boots the image with the committed save. If EEPROM or FlashRAM is still busy at the halt, the warning explains that Reset discards the unfinished operation. Video comes from paraLLEl-RDP with `--features rdp` (see Video); a reset keeps a renderer attached with fresh RDP state. The boot VI clock selects the announced region and nominal field rate. PAL uses 50 Hz and NTSC starts at the direct-load cadence. See [Field timing](#field-timing). States are offered (see `retro_serialize*`). |
 | Expansion Pak | `pinch64_expansion_pak` defaults to Auto. Auto installs the Pak (8 MiB) unless homebrew with an `ED` header declares it unused. Select Disabled for the base 4 MiB console. Disabled keeps 4 MiB and warns when the header or a [verified revision](../../docs/HARDWARE_RESEARCH.md#expansion-pak-requirements) requires 8 MiB. Saved choices still apply. Missing or unknown values select Auto. Close and reload to apply a change. Reset and save layout are unaffected. |
 | Controller Pak | Select `memory` to use a Controller Pak, including to reconnect an existing card after resetting frontend options. Controller *n*'s Controller Pak is stored in the save file's *n*th Pak region. The first `retro_run` or `retro_reset` cold-boots with the Paks the frontend loaded, as for the save board, and every run publishes the committed contents back. A new Pak has 123 free blocks and 16 free note slots. Loading a save keeps the supplied cards, even if blank or damaged. Removing a card preserves its last committed bytes in that region. After publication the region stays untouched while empty or occupied by a Rumble Pak. |
@@ -289,6 +289,10 @@ Load a 64DD disk image (`.ndd` or `.d64`: an NDD, MAME or SDK D64 image) as
 content to boot the drive alone, as for Mario Artist. For a cartridge that
 uses a disk, such as F-Zero X with its Expansion Kit, load the subsystem
 **N64 Cartridge and 64DD Disk** (`ndd`) with the cartridge, then the disk.
+Either can instead be an `.m3u` playlist of disk images: one file per line,
+relative to the playlist, with an optional `|label` after the file name.
+Lines starting with `#` are skipped. Every disk in it must load. The core
+reads the listed files itself, so a playlist inside an archive does not work.
 
 The drive needs its IPL, which you dump from your own drive, in the
 frontend's system directory. The disk's system area selects the file:
@@ -299,22 +303,38 @@ Disk-only content runs with the Expansion Pak unless its option says
 `disabled`, as retail drives shipped with one; beside a cartridge the
 option works as it does for the cartridge alone.
 
-Swap disks with RetroArch's **Disk Control** (the core offers it only while
-a drive is attached): eject the disk, choose another or **Load New Disc**, and
-close the tray again. Ejecting takes the disk out even while the game reads
-it, as the drive's eject button would. The list keeps an ejected disk with
-what the game wrote to it, so inserting it again puts it back as the game
-left it. Without playlists, the core sets no initial disk. An added entry
-that has no disk yet cannot be selected.
+Swap disks with RetroArch's **Disk Control** (the core withdraws it for
+content without a drive): eject the disk, choose another or **Load New
+Disc**, and close the tray again. Ejecting takes the disk out even while the
+game reads it, as the drive's eject button would. The list keeps an ejected
+disk with what the game wrote to it, so inserting it again puts it back as
+the game left it. A playlist starts with its first disk, or with the disk
+RetroArch remembers for it. An added entry that has no disk yet cannot be
+selected.
+
+The core never changes a disk image. What a game writes to the disk
+`Name.ndd` goes to `Name.pinch64-disk` in the frontend's save directory,
+which holds the image's SHA-256 and the written blocks. It is saved when the
+disk is ejected, about every ten seconds of play when the game has written
+something new, and when the content is closed, each time by replacing the
+whole file through a temporary file. Loading the disk again puts the writes
+back before the game starts. A file for another disk, or one that cannot be
+read, is left as it is: the log names it, and that disk's writes are then not
+saved. Two disks of one list with the same file name share one file name in
+the save directory, so only the first one listed is saved. The core compares
+names exactly, so on a file system that ignores case, give such disks names
+that differ by more than case. Each such case,
+and a save that fails, shows an on-screen warning. Without a save directory
+or a disk path, writes last for the session.
+
+States hold the writes. Their size is fixed at load, with room for about 400
+blocks more than any listed disk had written by then; a state that outgrows
+that is refused. A state loads only with the same disk in the
+drive. With save protection on, a state whose disk writes differ from the
+drive's is refused, as for cartridge saves.
 
 So far this has been checked through the core's C entry points with a
 scratch frontend, not in RetroArch itself.
-
-What a game writes to a disk lasts for the session and its states only:
-nothing saves it to a file yet, so closing the content loses it. States hold
-the writes, with room for about 400 written blocks; a state that outgrows
-that is refused. A state loads only with the same disk in the drive, and
-a disk that was ejected after a write is a different disk from then on.
 
 ### When a state fails to load
 
@@ -787,7 +807,7 @@ echo "469b0fbe2919ca9f5372b48a94ff8af51f70ee00c364798ec70670ecf6b7f9da  ${TMPDIR
 ```
 
 ```bash
-bindgen "${TMPDIR:-/tmp}/libretro.h" --use-core --ctypes-prefix core::ffi --no-doc-comments --allowlist-var 'RETRO_API_VERSION|RETRO_ENVIRONMENT_(SET_MESSAGE|GET_MESSAGE_INTERFACE_VERSION|SET_MESSAGE_EXT)|RETRO_ENVIRONMENT_SET_PIXEL_FORMAT|RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS|RETRO_ENVIRONMENT_GET_LOG_INTERFACE|RETRO_DEVICE_JOYPAD|RETRO_DEVICE_ANALOG|RETRO_DEVICE_ID_JOYPAD_.*|RETRO_DEVICE_INDEX_ANALOG_LEFT|RETRO_DEVICE_ID_ANALOG_[XY]|RETRO_REGION_NTSC|RETRO_REGION_PAL|RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO|RETRO_DEVICE_INDEX_ANALOG_RIGHT|RETRO_MEMORY_SAVE_RAM|RETRO_MEMORY_RTC|RETRO_ENVIRONMENT_(GET_VARIABLE|GET_VARIABLE_UPDATE|SET_VARIABLES|GET_RUMBLE_INTERFACE|SET_CONTROLLER_INFO|SET_SUBSYSTEM_INFO)|RETRO_DEVICE_NONE|RETRO_DEVICE_MOUSE|RETRO_DEVICE_ID_MOUSE_(X|Y|LEFT|RIGHT)|RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE|RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT|RETRO_ENVIRONMENT_GET_THROTTLE_STATE|RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK|RETRO_ENVIRONMENT_(SET_HW_RENDER|GET_HW_RENDER_INTERFACE|SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE|GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT)|RETRO_ENVIRONMENT_(GET_SYSTEM_DIRECTORY|SET_DISK_CONTROL_EXT_INTERFACE)' --allowlist-type 'retro_message|retro_message_ext|retro_av_enable_flags|retro_savestate_context|retro_pixel_format|retro_input_descriptor|retro_log_callback|retro_log_level|retro_variable|retro_rumble_interface|retro_rumble_effect|retro_controller_info|retro_controller_description|retro_throttle_state|retro_audio_buffer_status_callback|retro_subsystem_info|retro_subsystem_rom_info|retro_subsystem_memory_info|retro_hw_render_callback|retro_hw_context_type|retro_hw_render_interface_type|retro_hw_render_context_negotiation_interface_type|retro_hw_render_context_negotiation_interface|retro_disk_control_ext_callback' --allowlist-function 'retro_(set_environment|set_video_refresh|set_audio_sample|set_audio_sample_batch|set_input_poll|set_input_state|init|deinit|api_version|get_system_info|get_system_av_info|set_controller_port_device|reset|run|serialize_size|serialize|unserialize|cheat_reset|cheat_set|load_game|load_game_special|unload_game|get_region|get_memory_data|get_memory_size)' --rustified-enum retro_message_target --rustified-enum retro_message_type --rustified-enum retro_pixel_format --rustified-enum retro_log_level --rustified-enum retro_rumble_effect -o "${TMPDIR:-/tmp}/sys.rs"
+bindgen "${TMPDIR:-/tmp}/libretro.h" --use-core --ctypes-prefix core::ffi --no-doc-comments --allowlist-var 'RETRO_API_VERSION|RETRO_ENVIRONMENT_(SET_MESSAGE|GET_MESSAGE_INTERFACE_VERSION|SET_MESSAGE_EXT)|RETRO_ENVIRONMENT_SET_PIXEL_FORMAT|RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS|RETRO_ENVIRONMENT_GET_LOG_INTERFACE|RETRO_DEVICE_JOYPAD|RETRO_DEVICE_ANALOG|RETRO_DEVICE_ID_JOYPAD_.*|RETRO_DEVICE_INDEX_ANALOG_LEFT|RETRO_DEVICE_ID_ANALOG_[XY]|RETRO_REGION_NTSC|RETRO_REGION_PAL|RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO|RETRO_DEVICE_INDEX_ANALOG_RIGHT|RETRO_MEMORY_SAVE_RAM|RETRO_MEMORY_RTC|RETRO_ENVIRONMENT_(GET_VARIABLE|GET_VARIABLE_UPDATE|SET_VARIABLES|GET_RUMBLE_INTERFACE|SET_CONTROLLER_INFO|SET_SUBSYSTEM_INFO)|RETRO_DEVICE_NONE|RETRO_DEVICE_MOUSE|RETRO_DEVICE_ID_MOUSE_(X|Y|LEFT|RIGHT)|RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE|RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT|RETRO_ENVIRONMENT_GET_THROTTLE_STATE|RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK|RETRO_ENVIRONMENT_(SET_HW_RENDER|GET_HW_RENDER_INTERFACE|SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE|GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT)|RETRO_ENVIRONMENT_(GET_SYSTEM_DIRECTORY|GET_SAVE_DIRECTORY|SET_DISK_CONTROL_EXT_INTERFACE)' --allowlist-type 'retro_message|retro_message_ext|retro_av_enable_flags|retro_savestate_context|retro_pixel_format|retro_input_descriptor|retro_log_callback|retro_log_level|retro_variable|retro_rumble_interface|retro_rumble_effect|retro_controller_info|retro_controller_description|retro_throttle_state|retro_audio_buffer_status_callback|retro_subsystem_info|retro_subsystem_rom_info|retro_subsystem_memory_info|retro_hw_render_callback|retro_hw_context_type|retro_hw_render_interface_type|retro_hw_render_context_negotiation_interface_type|retro_hw_render_context_negotiation_interface|retro_disk_control_ext_callback' --allowlist-function 'retro_(set_environment|set_video_refresh|set_audio_sample|set_audio_sample_batch|set_input_poll|set_input_state|init|deinit|api_version|get_system_info|get_system_av_info|set_controller_port_device|reset|run|serialize_size|serialize|unserialize|cheat_reset|cheat_set|load_game|load_game_special|unload_game|get_region|get_memory_data|get_memory_size)' --rustified-enum retro_message_target --rustified-enum retro_message_type --rustified-enum retro_pixel_format --rustified-enum retro_log_level --rustified-enum retro_rumble_effect -o "${TMPDIR:-/tmp}/sys.rs"
 ```
 
 ```bash

@@ -549,12 +549,19 @@ impl DiskDrive {
     /// changed, as ares's `dd.cpp` `connect` does. Returns false when a disk
     /// is already inserted.
     pub(crate) fn insert(&mut self, disk: DiskImage) -> bool {
-        if self.disk.is_some() {
+        self.insert_with_writes(disk, DiskWrites::default())
+    }
+
+    /// Insert `disk` as [`insert`](Self::insert) does, with `writes` as
+    /// what the guest wrote to it before. Returns false, changing nothing,
+    /// when a disk is already inserted or `writes` does not fit `disk`.
+    pub(crate) fn insert_with_writes(&mut self, disk: DiskImage, writes: DiskWrites) -> bool {
+        if self.disk.is_some() || !disk.fits(&writes) {
             return false;
         }
         self.disk_sha256 = Some(disk.sha256());
         self.disk = Some(disk);
-        self.writes = DiskWrites::default();
+        self.writes = writes;
         self.status |= STATUS_DISK_PRESENT | STATUS_DISK_CHANGE;
         true
     }
@@ -567,10 +574,16 @@ impl DiskDrive {
     /// NDD dump with the guest's writes in place and how many blocks the
     /// guest wrote, or `None` when the drive is empty.
     pub(crate) fn eject(&mut self) -> Option<(Vec<u8>, usize)> {
-        let written = self.written_disk()?;
-        self.disk = None;
+        self.take()
+            .map(|(disk, writes)| (disk.with_writes(&writes), writes.len()))
+    }
+
+    /// Take the disk out as [`eject`](Self::eject) does, returning the
+    /// inserted image and the guest's writes beside it.
+    pub(crate) fn take(&mut self) -> Option<(DiskImage, DiskWrites)> {
+        let disk = self.disk.take()?;
+        let writes = std::mem::take(&mut self.writes);
         self.disk_sha256 = None;
-        self.writes = DiskWrites::default();
         self.status &= !STATUS_DISK_PRESENT;
         if self.status & STATUS_BUSY_STATE != 0 {
             self.status |= STATUS_MECHANIC_ERROR;
@@ -579,11 +592,26 @@ impl DiskDrive {
             self.bm_status = (self.bm_status & !BM_STATUS_RUNNING) | BM_STATUS_ERROR;
         }
         self.motor_stop();
-        Some(written)
+        Some((disk, writes))
     }
 
     pub(crate) fn disk(&self) -> Option<&DiskImage> {
         self.disk.as_ref()
+    }
+
+    /// What the guest wrote to the inserted disk.
+    pub(crate) fn writes(&self) -> Option<&DiskWrites> {
+        self.disk.as_ref().map(|_| &self.writes)
+    }
+
+    /// Replace what the guest wrote to the inserted disk with `writes`,
+    /// which must fit it. The drive's status does not change.
+    pub(crate) fn set_writes(&mut self, writes: DiskWrites) -> bool {
+        if !self.disk.as_ref().is_some_and(|disk| disk.fits(&writes)) {
+            return false;
+        }
+        self.writes = writes;
+        true
     }
 
     /// The inserted disk as an NDD dump with the guest's writes in place,
@@ -608,7 +636,7 @@ impl DiskDrive {
     pub(crate) fn fits_writes(&self, saved: &Self) -> bool {
         match &self.disk {
             Some(disk) => disk.fits(&saved.writes),
-            None => saved.writes.len() == 0,
+            None => saved.writes.is_empty(),
         }
     }
 
