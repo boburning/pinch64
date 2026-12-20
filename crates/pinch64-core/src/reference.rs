@@ -1756,7 +1756,7 @@ impl Machine {
                 .is_some_and(|due| due <= time.ticks())
     }
 
-    /// Mirror the 64DD's interrupt line in Cause IP3.
+    /// Mirror the 64DD's interrupt line in Cause bit 11 (libultra's `CAUSE_IP4`).
     fn sync_cartridge_interrupt(&mut self) {
         if let (Some(drive), Some(cop0)) = (&self.disk_drive, self.cop0.as_mut()) {
             cop0.set_cartridge_interrupt(drive.interrupt());

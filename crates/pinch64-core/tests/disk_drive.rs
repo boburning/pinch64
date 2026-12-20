@@ -5,8 +5,8 @@
 //! Register addresses, the status and BM_CTL bits and the mechanism
 //! interrupt acknowledge come from libultra's 64DD driver as decompiled in
 //! ultralib (e24c836796df4bf520ff8b11a5c9d2cea3a66cbd): `piint.h` (`LEO_*`)
-//! and `__osLeoInterrupt`, which receives the drive on Cause IP4
-//! (`OS_IM_CART`, bit 11). Command results with no disk, the drive ID, the
+//! and `__osLeoInterrupt`, which receives the drive on Cause bit 11
+//! (`CAUSE_IP4` in `R4300.h`, enabled by `OS_IM_CART`). Command results with no disk, the drive ID, the
 //! clock commands and HARD_RESET's key follow ares's `n64/dd` comparator.
 //! Open-bus values follow N64brew PI rev. 5761, as in `cartridge_bus.rs`.
 
@@ -45,7 +45,7 @@ const MECHANIC_INTERRUPT: u32 = 1 << 25;
 const POWER_ON: u32 = RESET_STATE | DISK_CHANGE | HEAD_RETRACTED | MOTOR_NOT_SPINNING;
 /// LEO_BM_CTL_CLR_MECHANIC_INTR.
 const CLEAR_MECHANIC_INTERRUPT: u32 = 1 << 24;
-/// Cause IP4, where libultra's `OS_IM_CART` receives the drive.
+/// Cause bit 11, libultra's `CAUSE_IP4`, where the drive's line arrives.
 const CAUSE_CARTRIDGE: u64 = 1 << 11;
 
 /// A minimal MIPS encoder for the guest sequences.

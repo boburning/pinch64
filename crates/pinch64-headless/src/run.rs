@@ -640,21 +640,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             ));
         }
     }
-    let booted = if options.disk_drive {
+    // The resolved cartridge goes into a recorded movie.
+    let (mut session, cartridge) = if options.disk_drive {
         // Clap refuses a movie, a save and an SD card with --disk-drive.
-        pinch64_core::DiskDriveIpl::new(bytes.into())
-            .map_err(|error| format!("{}: 64DD IPL: {error}", options.image.display()))
-            .and_then(|ipl| {
-                CartridgeSession::boot_disk_drive(ipl, options.hardware, accessories[0].take())
-                    .map(|session| (session, None))
-                    .map_err(|error| format!("{}: {error}", options.image.display()))
-            })
+        boot_disk_drive(options, bytes, accessories[0].take())
     } else {
         boot_cartridge(options, bytes, save, movie_cartridge, accessories[0].take())
-    };
-    // The resolved cartridge goes into a recorded movie.
-    let (mut session, cartridge) =
-        booted.inspect_err(|_| options.format.startup_failure(StartupStage::Boot))?;
+    }?;
     // Workspace builds unify `native-rsp` into the host through the player
     // frontends; this reference tool runs blocks only with its own feature.
     if !cfg!(feature = "native-rsp") {
@@ -1858,15 +1850,33 @@ fn describe_halt(halt: &Halt) -> (String, Option<String>) {
     }
 }
 
+type Booted = (CartridgeSession, Option<pinch64_host::movie::Cartridge>);
+
+fn boot_disk_drive(
+    options: &RunOptions,
+    bytes: Vec<u8>,
+    accessory: Option<pinch64_host::Accessory>,
+) -> Result<Booted, String> {
+    pinch64_core::DiskDriveIpl::new(bytes.into())
+        .map_err(|error| format!("{}: 64DD IPL: {error}", options.image.display()))
+        .and_then(|ipl| {
+            CartridgeSession::boot_disk_drive(ipl, options.hardware, accessory)
+                .map(|session| (session, None))
+                .map_err(|error| format!("{}: {error}", options.image.display()))
+        })
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
+}
+
 fn boot_cartridge(
     options: &RunOptions,
     bytes: Vec<u8>,
     save: Option<Box<[u8]>>,
     movie_cartridge: Option<pinch64_host::movie::Cartridge>,
     accessory: Option<pinch64_host::Accessory>,
-) -> Result<(CartridgeSession, Option<pinch64_host::movie::Cartridge>), String> {
+) -> Result<Booted, String> {
     let image = pinch64_core::CartridgeImage::from_bytes(bytes)
         .map_err(pinch64_host::CartridgeLoadError::Image)
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
         .map_err(|error| format!("{}: {error}", options.image.display()))?;
     // Compare before boot, which refuses a save that does not fit the board
     // this build resolves, so that the reason names the movie.
@@ -1882,6 +1892,7 @@ fn boot_cartridge(
     }
     CartridgeSession::boot_image(image, save, options.hardware, accessory)
         .map(|session| (session, Some(cartridge)))
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
         .map_err(|error| format!("{}: {error}", options.image.display()))
 }
 

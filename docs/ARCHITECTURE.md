@@ -1468,7 +1468,7 @@ never count as retail boot compatibility.
 | Area | Supported | Not supported or not qualified |
 |---|---|---|
 | Image | z64, v64 and n64 byte orders with the standard PI timing word, 4 KiB to 252 MiB. Identity is the SHA-256 of the normalized image. | Other first words, shorter or larger images and partial swap units are refused (`CartridgeImageError`). |
-| Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge) and 6106/7106, identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. Live serial CIC exchanges and the boot watchdog are not modeled. 5167 (64DD conversion cartridges), 64DD and Aleck64 seeds are not supported; the iQue Player is a different console. |
+| Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge) and 6106/7106, identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. Live serial CIC exchanges and the boot watchdog are not modeled. 5167 (64DD conversion cartridges) and Aleck64 seeds are not supported; the iQue Player is a different console. A 64DD IPL boots a console with no cartridge (see the 64DD paragraph below), not a cartridge. |
 | Boot code | Retail IPL3s of those families, and libdragon's production and compatibility IPL3s (both signed for 6102/7101). | Other IPL3s boot only if they reproduce a supported checksum; otherwise `Ipl3BootError::ChecksumMismatch`. |
 | Region | NTSC, or PAL by the header destination code, as listed in the [handoff](#cartridge-ipl3-handoff). An ED header can declare region-free, which boots NTSC. | MPAL (Brazil) consoles. |
 | Memory | 4 MiB, or 8 MiB with the Expansion Pak, chosen at cold boot (`Machine::install_expansion_pak`). Qt and libretro Auto install the Pak unless an ED header declares it unused; the core entries, `CartridgeSession::boot` and headless default to 4 MiB. | Changing memory without a cold boot. |
@@ -1594,7 +1594,8 @@ These offsets lack a direct hardware capture here.
 
 The cartridge profile has no 64DD. Its register window
 `0x05000000–0x05ffffff` and IPL window `0x06000000–0x07ffffff` expose
-the PI open bus. The save window `0x08000000–0x0fffffff` also exposes
+the PI open bus (see the 64DD paragraph below for a console with a
+drive). The save window `0x08000000–0x0fffffff` also exposes
 open bus when no parallel save device is attached. An idle CPU word
 load receives the low halfword of the cartridge bus address twice.
 Its PI_CART_ADDR advances by one bus word when the PI is idle. A pending
@@ -1703,6 +1704,36 @@ write latch. PI_RD_LEN into the window stops, as for other unpopulated
 ROM space.
 Retail games probe the window for a development board and must see the
 open bus rather than a stop.
+
+`Machine::start_disk_drive_ipl3` boots a console with a 64DD attached, no
+disk inserted and an empty cartridge slot, from a user-supplied 4 MiB IPL
+ROM whose first word is `0x80270740`. IPL2 authenticates the IPL's IPL3
+with the CIC-NUS-8303 or 8401 seed `0xdd` or the US development seed
+`0xde` and the pinned ares checksums, sets PI Domain 1 timing from that
+first word and hands off with `s3 = 1` (the 64DD), as the
+[mupen64plus boot ROM HLE](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c)
+does. The drive decodes its C2 and sector buffers, ASIC registers and
+microsequencer RAM at `0x05000000–0x050005bf` and the read-only IPL at
+`0x06000000–0x063fffff`; the rest of both windows and the empty cartridge
+slot stay open bus. Registers are the high halfword of each PI word, with
+the names and bits of libultra's driver
+([ultralib `piint.h`](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/include/PRinternal/piint.h)).
+PI DMA moves buffers either way and the IPL toward RDRAM. A command sets
+BUSY, completes after a delay and raises the mechanism interrupt, which
+reaches the CPU as Cause bit 11 (libultra's `CAUSE_IP4`, in `OS_IM_CART`) until a BM_CTL write with
+`CLR_MECHANIC_INTR`. Without a disk, commands that need one set the
+mechanism error, and the results, delays, drive ID and HARD_RESET key
+follow the pinned
+[ares comparator](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/dd);
+the delays are its estimates, not measurements. The drive clock is BCD
+year, month, day, hour, minute and second, counted in guest seconds from
+2000-01-01 00:00:00 and kept across HARD_RESET; reading the minute and
+second brings it up to date. Snapshots name the IPL by SHA-256 and take
+the image from the restoring machine. Disks, seeks, sectors and the
+buffer manager, a host-set clock, and a cartridge with a disk drive are
+not modeled. The retail Japanese IPL reaches its no-disk logo and clock
+screen in a private check; headless `cartridge run --disk-drive IPL`
+boots this console.
 
 A launch may also attach a SummerCart64 board, with a raw SD card image or
 an empty SD slot, before the first retired instruction. The model follows

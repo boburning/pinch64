@@ -14,7 +14,8 @@
 //! (`LEO_*`), and its interrupt handler `__osLeoInterrupt`: a mechanism
 //! interrupt is acknowledged by writing BM_CTL with
 //! `LEO_BM_CTL_CLR_MECHANIC_INTR`. The drive raises the cartridge
-//! interrupt, which libultra receives as Cause IP4 (`OS_IM_CART`, bit 11).
+//! interrupt, Cause bit 11, which libultra names `CAUSE_IP4` and enables
+//! with `OS_IM_CART`.
 //!
 //! Without a disk the buffer manager never starts, so no BM interrupt or
 //! sector request arises. Commands follow the pinned ares comparator
@@ -351,7 +352,7 @@ fn bcd(value: u8) -> u8 {
 }
 
 fn to_bcd(value: u8) -> u8 {
-    (value / 10) << 4 | value % 10
+    ((value / 10) << 4) | (value % 10)
 }
 
 impl DiskDrive {
@@ -508,7 +509,7 @@ impl DiskDrive {
         match index {
             DATA => self.data,
             STATUS_CMD => {
-                self.status | u16::from(self.mechanic_interrupt) * STATUS_MECHANIC_INTERRUPT
+                self.status | (u16::from(self.mechanic_interrupt) * STATUS_MECHANIC_INTERRUPT)
             }
             // No disk: the heads have never found a track.
             CUR_TK => 0,
@@ -523,11 +524,7 @@ impl DiskDrive {
         }
     }
 
-    /// Whether the model can complete a store of `word` to `address`. A
-    /// command outside the model stops the store before any effect.
-
-    /// Complete a store that [`Self::accepts_write`] accepted. `at` is when
-    /// the PI finished the bus write.
+    /// Complete a store the PI finished at `at`.
     pub(crate) fn write_word(&mut self, address: PhysicalAddress, word: u32, at: GuestTime) {
         for (address, value) in halves(address.0, word) {
             let bytes = value.to_be_bytes();
