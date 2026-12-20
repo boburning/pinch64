@@ -778,6 +778,8 @@ struct Output {
     /// Frame advance, only meaningful while [`Phase::Playing`].
     hold: Option<Hold>,
     /// Play resumed only to reach a Pak change, which ends in its own pause.
+    /// Read only while [`Phase::Playing`]. A halt can leave it set until the
+    /// next resume.
     pak_run: bool,
 }
 

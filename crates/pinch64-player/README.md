@@ -320,7 +320,8 @@ Each step runs one request with the live input sample. Held steps are left
 out of `worker_pacing` and the input sampling totals, but `guest_ticks`,
 field counts and the input digest include them. Their audio is dropped and
 rumble stays off. Saves synchronize after each step as in play, so a held
-step's effects are not isolated. Pause, resume and a halt end the hold. A
+step's effects are not isolated. Pause, resume, return and a halt end the
+hold. A
 run toward a Pak change refuses a hold.
 
 ### Picture and input
