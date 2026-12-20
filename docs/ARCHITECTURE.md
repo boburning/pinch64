@@ -5447,7 +5447,9 @@ settled one-port READ service plus 1,500 Count per further byte on the wire,
 as the Pak block estimate does. The unit is part of the snapshot and the
 cartridge fingerprint (`JVRU`, its port, then its state), and a restore
 requires it in the same port. It has no microphone; the recognized word is
-host input applied between requests.
+host input applied between requests. A movie records the unit's port and
+each utterance with the request it was said before, so a replay says the
+same words at the same requests ([movies](TESTING.md#headless-cartridge-field-runs)).
 
 ### Cartridge audio DMA
 

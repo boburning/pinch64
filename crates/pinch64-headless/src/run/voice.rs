@@ -2,14 +2,18 @@
 
 //! A virtual Voice Recognition Unit and scripted utterances.
 
+use pinch64_host::movie::{SayEvent, VoiceUnit};
 use pinch64_host::{CartridgeSession, Utterance, VoiceOutcomes};
 
 #[derive(clap::Args, Default)]
 pub struct VoiceOptions {
     /// Plug a Voice Recognition Unit into controller port 2, 3 or 4 at
     /// boot. That port then takes no controller. Games that use the unit
-    /// expect port 4. Movies and traces do not record the unit yet.
-    #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(2..=4), conflicts_with_all = ["movie", "movie_out", "verify_trace"])]
+    /// expect port 4. `--movie-out` records the unit and each utterance at
+    /// the request it was said before, and `--movie` says them again, so
+    /// this option does not go with `--movie`. Traces do not record the
+    /// unit.
+    #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(2..=4), conflicts_with_all = ["movie", "verify_trace"])]
     voice_unit: Option<u8>,
     /// Before request N, or the first later request at which the unit is
     /// listening and its dictionary holds the word, say dictionary word
@@ -64,6 +68,10 @@ pub struct VoiceRun {
     said: Vec<SaidReport>,
     /// The unit's outcome counts when the latest utterance was said.
     counted: VoiceOutcomes,
+    /// A movie's utterances, each said at exactly its request.
+    replay: bool,
+    /// The request at which the unit refused a movie's utterance.
+    refused: Option<u32>,
 }
 
 impl VoiceOptions {
@@ -72,13 +80,8 @@ impl VoiceOptions {
         let Some(port) = self.voice_unit else {
             return Ok(None);
         };
-        let port = usize::from(port - 1);
-        if !session.attach_voice_unit(port) {
-            return Err(format!(
-                "--voice-unit {}: the port has a controller or a Pak",
-                port + 1
-            ));
-        }
+        let port =
+            attach(session, port).map_err(|error| format!("--voice-unit {port}: {error}"))?;
         if self
             .say
             .windows(2)
@@ -91,6 +94,8 @@ impl VoiceOptions {
             planned: self.say.clone(),
             said: Vec::new(),
             counted: VoiceOutcomes::default(),
+            replay: false,
+            refused: None,
         }))
     }
 
@@ -99,14 +104,76 @@ impl VoiceOptions {
     }
 }
 
+/// Plug the unit into `port`, counted from 1, and return the port counted
+/// from 0.
+fn attach(session: &mut CartridgeSession, port: u8) -> Result<usize, String> {
+    let index = usize::from(port - 1);
+    if session.attach_voice_unit(index) {
+        Ok(index)
+    } else {
+        Err("the port has a controller or a Pak".to_owned())
+    }
+}
+
 impl VoiceRun {
+    /// Plug in a movie's unit and say its utterances at their requests.
+    pub fn replay(session: &mut CartridgeSession, unit: &VoiceUnit) -> Result<Self, String> {
+        let port = attach(session, unit.port)
+            .map_err(|error| format!("the movie's `voice-unit {}`: {error}", unit.port))?;
+        Ok(Self {
+            port,
+            planned: unit
+                .said
+                .iter()
+                .map(|said| PlannedSay {
+                    before: said.request,
+                    utterance: said.utterance,
+                })
+                .collect(),
+            said: Vec::new(),
+            counted: VoiceOutcomes::default(),
+            replay: true,
+            refused: None,
+        })
+    }
+
+    /// The unit and what was said to it, for a movie.
+    pub fn recorded(&self) -> VoiceUnit {
+        VoiceUnit {
+            port: u8::try_from(self.port + 1).expect("ports 2 to 4"),
+            said: self
+                .said
+                .iter()
+                .map(|said| SayEvent {
+                    request: said.request,
+                    utterance: said.word.map_or(Utterance::Unmatched, Utterance::Word),
+                })
+                .collect(),
+        }
+    }
+
+    /// How problems name a planned utterance.
+    fn label(&self, planned: &PlannedSay) -> String {
+        if self.replay {
+            let word = match planned.utterance {
+                Utterance::Word(word) => word.to_string(),
+                Utterance::Unmatched => "none".to_owned(),
+            };
+            format!("--movie `say {} {word}`", planned.before)
+        } else {
+            format!("--say {}", planned.before)
+        }
+    }
+
     /// Settle the latest utterance, then say the next planned one before
     /// request `index` when it is due, the previous one has been read, and
     /// the unit is listening with the word in its dictionary.
     pub fn apply(&mut self, session: &mut CartridgeSession, index: u32) {
         // Wait for the game to read the latest utterance. After a discarded
-        // one the run has failed, so say no more.
-        if !self.settle(session) {
+        // one the run has failed, so say no more. A movie's utterance comes
+        // at its request, after the previous one was read.
+        let answered = self.settle(session);
+        if (!answered && !self.replay) || self.refused.is_some() {
             return;
         }
         let machine = session.machine();
@@ -118,24 +185,41 @@ impl VoiceRun {
         else {
             return;
         };
+        // The recording said it before this request, so the unit took it.
+        if self.replay {
+            let planned = planned.clone();
+            if answered && session.say(planned.utterance) {
+                self.said_now(&planned, index, outcomes);
+            } else {
+                self.refused = Some(index);
+            }
+            return;
+        }
         let words = machine.voice_words().map_or(0, <[_]>::len);
-        let word = match planned.utterance {
-            Utterance::Word(word) if usize::from(word) >= words => return,
-            Utterance::Word(word) => Some(word),
-            Utterance::Unmatched => None,
-        };
-        if !machine.voice_listening() {
+        if matches!(planned.utterance, Utterance::Word(word) if usize::from(word) >= words)
+            || !machine.voice_listening()
+        {
             return;
         }
         // A halted session refuses; the utterance then stays unsaid.
         if !session.say(planned.utterance) {
             return;
         }
+        let planned = planned.clone();
+        self.said_now(&planned, index, outcomes);
+    }
+
+    /// Count an utterance that the unit took before request `index`, when
+    /// its outcome counts were `outcomes`.
+    fn said_now(&mut self, planned: &PlannedSay, index: u32, outcomes: VoiceOutcomes) {
         self.counted = outcomes;
         self.said.push(SaidReport {
             planned: planned.before,
             request: index,
-            word,
+            word: match planned.utterance {
+                Utterance::Word(word) => Some(word),
+                Utterance::Unmatched => None,
+            },
             outcome: "said",
         });
     }
@@ -159,26 +243,39 @@ impl VoiceRun {
 
     /// Settle the latest utterance at the end of the run, and list the
     /// problems that fail it.
-    pub fn finish(&mut self, session: &CartridgeSession) -> Vec<String> {
+    /// `ran` is the number of requests the run performed.
+    pub fn finish(&mut self, session: &CartridgeSession, ran: u32) -> Vec<String> {
         self.settle(session);
         let mut problems: Vec<String> = self
             .said
             .iter()
-            .filter(|said| said.outcome != "answered")
-            .map(|said| {
+            .zip(&self.planned)
+            .filter(|(said, _)| said.outcome != "answered")
+            .map(|(said, planned)| {
                 let what = if said.outcome == "discarded" {
                     "the game discarded it before reading it"
                 } else {
                     "the game had not read it by the end of the run"
                 };
-                format!("--say {}: {what}", said.planned)
+                format!("{}: {what}", self.label(planned))
             })
             .collect();
-        problems.extend(self.planned[self.said.len()..].iter().map(|planned| {
-            format!(
-                "--say {}: not said by the end of the run: the unit was not listening for that word, or an earlier utterance was unread or discarded",
-                planned.before
-            )
+        let unsaid = &self.planned[self.said.len()..];
+        if let (Some(request), Some(planned)) = (self.refused, unsaid.first()) {
+            problems.push(format!(
+                "{}: the unit refused it before request {request}: it was not listening for that word, still held an unread utterance, or the game had not read the previous one",
+                self.label(planned)
+            ));
+        }
+        problems.extend(unsaid.iter().skip(usize::from(self.refused.is_some())).map(|planned| {
+            if planned.before >= ran {
+                format!("{}: not reached before the run ended", self.label(planned))
+            } else {
+                format!(
+                    "{}: not said by the end of the run: the unit was not listening for that word, or an earlier utterance was unread, discarded or refused",
+                    self.label(planned)
+                )
+            }
         }));
         problems
     }
