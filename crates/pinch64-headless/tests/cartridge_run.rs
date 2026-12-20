@@ -5948,7 +5948,7 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     assert_eq!(seen, word(3));
 
     // A file with an unsupported code or an address beyond installed RDRAM
-    // is refused before boot; movies and traces do not record cheats.
+    // is refused before boot.
     for (name, text) in [
         ("boot.cht", "F1003000 0001\n"),
         ("high.cht", "80400000 0001\n"),
@@ -5973,20 +5973,76 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
         ],
     );
     assert!(output.status.success(), "{json}");
+    // A movie records the codes and its replay applies them. Comments,
+    // blank lines and extra spaces do not reach the movie.
+    let cached = scratch.file("movie.cht", b"# lives\n\n80003003  0063\n");
     let movie = scratch.0.join("cheat.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--cheats",
+            cached.to_str().unwrap(),
+            "--movie-out",
+            movie.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie_out"]["written"], true, "{json}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert!(
+        text.contains("\nend 3\ncheat 80003003 0063\ntrace\n"),
+        "{text}"
+    );
+    let replay = |movie: &std::path::Path| {
+        run_json(
+            &rom,
+            &["--movie", movie.to_str().unwrap(), "--memory", "0x3100:4"],
+        )
+    };
+    let (output, json) = replay(&movie);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "complete", "{json}");
+    assert_eq!(json["movie"]["matched"], 3, "{json}");
+    assert_eq!(json["cheats"]["codes"], 1, "{json}");
+    assert_eq!(json["cheats"]["stores"], 2, "{json}");
+    assert_eq!(json["cheats"]["sha256"], sha256_hex(b"80003003 0063\n"));
+    assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
+    // Without its cheat line the replay runs another game from request 1,
+    // where the codes first applied.
+    let bare = scratch.file(
+        "bare.movie",
+        text.replace("cheat 80003003 0063\n", "").as_bytes(),
+    );
+    let (output, json) = replay(&bare);
+    assert!(!output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "diverged", "{json}");
+    assert_eq!(json["movie"]["divergence"]["request"], 1, "{json}");
+    assert!(json["cheats"].is_null(), "{json}");
+    // A movie's code that the start line's RDRAM cannot hold is refused
+    // before boot, and the replay refuses another cheat file.
+    let high_movie = scratch.file(
+        "high.movie",
+        text.replace("cheat 80003003 0063", "cheat 80400000 0001")
+            .as_bytes(),
+    );
+    let output = assert_startup_error(&rom, &["--movie", high_movie.to_str().unwrap()], "input");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("the `cheat` lines"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let conflict = pinch64(&[
         "cartridge",
         "run",
-        "--fields",
-        "1",
-        "--cheats",
-        high.to_str().unwrap(),
-        "--movie-out",
+        "--movie",
         movie.to_str().unwrap(),
+        "--cheats",
+        cached.to_str().unwrap(),
         rom.to_str().unwrap(),
     ]);
     assert_eq!(conflict.status.code(), Some(2));
-    assert!(!movie.exists());
     for option in ["--verify-trace", "--code-verify"] {
         let conflict = pinch64(&[
             "cartridge",

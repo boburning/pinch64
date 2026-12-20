@@ -1392,7 +1392,10 @@ to `end N`, `voice-unit PORT` and one `say REQUEST WORD|none` line per
 utterance at the request it was said before if the run used `--voice-unit`,
 one `pak REQUEST PORT none|rumble|controller SHA256` line per
 `--pak-change` at the request where it took effect (after any wait for the
-guest's serial work), `halt KIND` if the run halted during its last
+guest's serial work), one `cheat XXXXXXXX YYYY` line per code line of the `--cheats` file, in
+file order (uppercase, one space, comments and blank lines dropped; a file
+without codes adds none),
+`halt KIND` if the run halted during its last
 request (KIND as JSON `halt.kind`), a `trace` line and the N trace rows,
 including the halted request's. The file holds no image,
 save or card bytes. JSON `movie_out` gives `requests` (the requests the run
@@ -1426,6 +1429,11 @@ there, after the game read the previous one, or the run fails with a
 ``--movie `say REQUEST WORD`: the unit refused it`` problem; the outcomes
 must be `answered`, as for `--say`. JSON `voice_unit` reports them with
 `planned` equal to the line's request.
+A movie with `cheat` lines applies those codes under the `--cheats` rule
+and refuses `--cheats`. The replay's `cheats` SHA-256 is that of the lines'
+codes, one per line with a final newline, so it equals the recording's only
+for a file already in that form. A code outside the memory that the start
+line chooses is refused before boot.
 A replayed change that takes effect at another request than its line names
 fails the run with a problem on stderr; JSON shows it as a `pak_changes`
 entry whose `request` differs from `planned`, even when every trace row matches.
@@ -4199,10 +4207,13 @@ mapped yet is skipped and counted. The report adds
 The libretro core applies the frontend's cheat entries with the same
 parser and rule (see its [README](../crates/pinch64-libretro/README.md#cheats));
 `frontend_cheats_reach_the_value_the_game_keeps_in_its_cache` covers entry
-order, refusal, removal, state load and reset. The pilot does not cover
-movies, traces or replay (`--cheats` conflicts with `--movie`, `--movie-out`,
-`--verify-trace` and `--code-verify`, whose files do not record cheats),
-cheat identity in snapshots, boot-time or button-activated codes, or a
+order, refusal, removal, state load and reset. `--movie-out` records the
+codes as `cheat` lines, and `--movie` applies the movie's own codes and so
+refuses `--cheats` (see `--movie-out` under
+[headless cartridge field runs](#headless-cartridge-field-runs)). Trace and
+code-record files do not record cheats, so `--cheats` conflicts with
+`--verify-trace` and `--code-verify`. The pilot does not cover cheat
+identity in snapshots, boot-time or button-activated codes, or a
 standalone player toggle.
 
 ### Image clarity comparisons
