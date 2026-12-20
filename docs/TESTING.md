@@ -1003,7 +1003,9 @@ listens from its init, which can come before the game loads its words, and a
 game may read voice input only while the player holds a talk button, so
 script that input around the utterance. JSON `voice_unit` gives the `port`,
 the `dictionary` the game loaded (each word as hex bytes, which can identify
-the game, so keep reports from retail runs private), whether the unit is
+the game, so keep reports from retail runs private), each word's readable
+`names` (the kana of a word in the Japanese unit's Shift JIS form, `null`
+for other words such as the English unit's phonetic codes), whether the unit is
 still `listening`, and each utterance with its `planned` and actual
 `request`, `word` and `outcome`: `answered` once the game read it,
 `discarded` when the game restarted, stopped or reset recognition first, or

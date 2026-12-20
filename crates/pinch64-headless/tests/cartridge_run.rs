@@ -3696,9 +3696,21 @@ fn a_movie_records_pak_changes_where_they_took_effect() {
 fn voice_frames() -> Vec<u32> {
     let write4 = |data: [u8; 4]| [vec![0xff, 7, 1, 0x0c, 0, 0], data.to_vec(), vec![0xff]].concat();
     let read36 = [vec![0xff, 3, 37, 0x09, 0, 0], vec![0xff; 37]].concat();
-    // Init, then the loop: result, read the 36 result bytes, start again.
+    // One dictionary word as osVoiceSetWord writes it: leading zeros, the
+    // marker 3, a zero halfword, the word's Shift JIS characters あ and い
+    // as little-endian halfwords, and a closing zero halfword.
+    let mut word = vec![0xff, 23, 1, 0x0a, 0, 0];
+    word.extend([0; 10]);
+    word.extend([3, 0, 0, 0, 0xa0, 0x82, 0xa2, 0x82, 0, 0]);
+    word.push(0xff);
+    let read2 = [vec![0xff, 3, 3, 0x0b, 0, 0], vec![0xff; 3]].concat();
+    // Init, room for one word, the word, the status read that loads it,
+    // then the loop: result, read the 36 result bytes, start again.
     let packets = [
         write4([0, 0, 1, 0]),
+        write4([2, 0, 1, 0]),
+        word,
+        read2,
         write4([0, 0, 6, 0]),
         read36,
         write4([5, 0, 0, 0]),
@@ -3721,15 +3733,20 @@ fn voice_frames() -> Vec<u32> {
         .collect()
 }
 
-/// Initialize the unit, then ask it for a result, read it, start
-/// recognition again and wait, over and over.
+/// Initialize the unit and load one word, then ask it for a result, read
+/// it, start recognition again and wait, over and over.
 fn voice_image() -> Vec<u8> {
     const REPLY: u32 = PAYLOAD_END;
-    let frame = |index: u32| RDP_LIST + 64 * index;
-    let mut code = joybus_exchange(frame(0), REPLY);
+    // The seven frames end at the payload's end, the last four at RDP_LIST.
+    const FRAMES: u32 = RDP_LIST - 3 * 64;
+    let frame = |index: u32| FRAMES + 64 * index;
+    let mut code = Vec::new();
+    for index in 0..4 {
+        code.extend(joybus_exchange(frame(index), REPLY));
+    }
     code.extend(video());
     let top = code.len();
-    for index in 1..4 {
+    for index in 4..7 {
         code.extend(joybus_exchange(frame(index), REPLY));
     }
     // Listen for most of each lap, so that utterances find the unit
@@ -3742,7 +3759,12 @@ fn voice_image() -> Vec<u8> {
     ]);
     let back = top as i32 - code.len() as i32 - 1;
     code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
-    image(&code, &voice_frames())
+    assert!(SEGMENT + 4 * code.len() as u32 <= FRAMES);
+    code.resize(((FRAMES - SEGMENT) / 4) as usize, 0);
+    let frames = voice_frames();
+    let (first, list) = frames.split_at(3 * 16);
+    code.extend(first);
+    image(&code, list)
 }
 
 #[test]
@@ -3768,6 +3790,11 @@ fn a_movie_records_utterances_and_says_them_again() {
         ],
     );
     assert!(output.status.success(), "{json} {}", stderr(&output));
+    assert_eq!(
+        json["voice_unit"]["dictionary"],
+        serde_json::json!(["82a082a2"])
+    );
+    assert_eq!(json["voice_unit"]["names"], serde_json::json!(["あい"]));
     let said = &json["voice_unit"]["said"];
     assert_eq!(said[0]["outcome"], "answered", "{json}");
     let request = said[0]["request"].as_u64().unwrap();
@@ -3875,7 +3902,7 @@ fn a_movie_records_utterances_and_says_them_again() {
             "--voice-unit",
             "4",
             "--say",
-            "1=0",
+            "1=1",
             "--movie-out",
             &unsaid,
         ],
