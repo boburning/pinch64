@@ -486,9 +486,11 @@ impl GameBoyCartridge {
     }
 
     /// The Game Boy Camera is capturing: the guest wrote bit 0 of A000 and
-    /// has not cleared it. No capture is modeled, so this lasts until the
-    /// guest stops it or the cartridge is reset, and RAM reads zero
-    /// meanwhile, as Pan Docs describes for a running capture.
+    /// has not cleared it. RAM reads zero meanwhile, as Pan Docs describes
+    /// for a running capture. Real hardware finishes after Pan Docs' cycle
+    /// count and writes the image into battery-backed RAM bank 0; finishing
+    /// here would invent that image in the user's save, so this lasts until
+    /// the guest stops it or the cartridge is reset.
     pub fn camera_capturing(&self) -> bool {
         self.mapper == GameBoyMapper::PocketCamera && self.registers.camera_trigger & 1 != 0
     }
@@ -678,6 +680,11 @@ impl GameBoyCartridge {
             }
             (GameBoyMapper::Mbc5, 2) => registers.secondary = value & 0x0f,
             (GameBoyMapper::Mbc5, _) => {}
+            // Pan Docs defines bank values 00-3F and selects with bit 4;
+            // dropping the other bits (so 0x20-0x2F map RAM) is Pinch64's
+            // choice. RAM writes are accepted after 0x0A, although Pan Docs
+            // gates them on the cartridge's PHI pin, which the Transfer Pak
+            // may not drive (unqualified).
             (GameBoyMapper::PocketCamera, 1) => registers.rom_bank = u16::from(value & 0x3f),
             (GameBoyMapper::PocketCamera, 2) => registers.secondary = value & 0x1f,
             (GameBoyMapper::PocketCamera, _) => {}
@@ -810,6 +817,33 @@ mod tests {
         cartridge.write(0xa123, 0x55, T);
         assert_eq!(cartridge.read(0xa123), 0x55);
         assert_eq!(cartridge.save().unwrap()[15 * 0x2000 + 0x123], 0x55);
+    }
+
+    #[test]
+    fn camera_registers_take_writes_without_ram_enable_and_count_in_the_digest() {
+        let mut cartridge = camera();
+        let mut idle = Vec::new();
+        cartridge.encode(&mut idle);
+        cartridge.write(0x4000, 0x10, T);
+        cartridge.write(0xa000, 1, T);
+        assert!(cartridge.camera_capturing());
+        assert_eq!(cartridge.read(0xa000), 1);
+        let mut capturing = Vec::new();
+        cartridge.encode(&mut capturing);
+        assert_ne!(idle, capturing);
+        // A disable after an enable stops RAM writes again.
+        cartridge.write(0xa000, 0, T);
+        cartridge.write(0x4000, 0, T);
+        cartridge.write(0x0000, 0x0a, T);
+        cartridge.write(0x0000, 0x00, T);
+        cartridge.write(0xa000, 0x55, T);
+        assert_eq!(cartridge.read(0xa000), 0x80);
+        // A camera image without RAM reads open bus and ignores writes.
+        let mut bare = GameBoyCartridge::new(rom(0xfc, 5, 0), None).unwrap();
+        assert_eq!(bare.save(), None);
+        bare.write(0x0000, 0x0a, T);
+        bare.write(0xa000, 0x12, T);
+        assert_eq!(bare.read(0xa000), 0xff);
     }
 
     #[test]
