@@ -185,6 +185,12 @@ supported floor. Compare latency, stall frequency, effective delay and memory
 against the same delay-only session under identical network traces. Ready a
 delay-only supported profile if correct rollback exceeds its resource budget.
 
+The headless [rollback reference](TESTING.md#rollback-reference) gives a
+first full-checkpoint baseline: a new checkpoint before every request in the
+window, restore and replay to the frontier, checked against the plain
+confirmed run. It does not reuse buffers yet or separate GPU waits and
+memory peaks.
+
 Evaluate reuse before dirty pages/deltas or copy-on-write. Dirty tracking must
 include CPU, cache writeback, DMA, mirrored/imported GPU and hidden writes;
 full restore and a hardware-derived workload provide a correctness control.

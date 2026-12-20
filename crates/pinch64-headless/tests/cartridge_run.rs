@@ -1814,6 +1814,9 @@ mod homebrew_gdb;
 #[path = "cartridge_run/homebrew_usb.rs"]
 mod homebrew_usb;
 
+#[path = "cartridge_run/rollback.rs"]
+mod rollback;
+
 #[cfg(feature = "rdp")]
 #[path = "cartridge_run/coverage_restore.rs"]
 mod coverage_restore;

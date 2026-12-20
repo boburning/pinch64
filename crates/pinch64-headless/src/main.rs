@@ -296,6 +296,50 @@ enum CartridgeAction {
         #[arg(long, value_name = "N")]
         trace_from_retired: Option<u64>,
     },
+    /// Run a controller script as a rollback session would, where some
+    /// ports' entries arrive late, and report the confirmed timeline.
+    ///
+    /// Boots the image with the reference CPU engine as `cartridge run`
+    /// does. Each --late port's entry for a request becomes known that many
+    /// requests later; until then the session repeats the port's last known
+    /// state. When an entry contradicts the state a request ran with, the
+    /// session restores the latest in-memory checkpoint at or before that
+    /// request and runs the requests again with what it now knows. After
+    /// the last request every entry is known and the remaining predictions
+    /// are repaired. Each request reports the replay trace line of its last
+    /// execution, which a correct session shares with `cartridge run
+    /// --replay-trace` on the same script, and the report adds rollback
+    /// counts and host times. Exits 0 when every request ran and every
+    /// prediction was repaired; otherwise 1.
+    Rollback {
+        /// A raw z64, v64 or n64 image.
+        image: PathBuf,
+        /// Number of VI field requests.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        fields: u32,
+        /// A per-field controller script for ports 1–4, in the desktop's
+        /// format. Occupancy of a late port must not change.
+        #[arg(long, value_name = "FILE")]
+        input: PathBuf,
+        /// Entries for port PORT (1–4) arrive REQUESTS (1–15) requests late.
+        /// Repeat for each late port; other ports are local.
+        #[arg(long, value_name = "PORT=REQUESTS", required = true, value_parser = run::rollback::parse_late)]
+        late: Vec<(usize, u32)>,
+        /// Boot with this file as the cartridge save board's committed bytes.
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
+        /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
+        #[arg(long)]
+        expansion_pak: bool,
+        /// Render RDP work and scan out each field with paraLLEl-RDP on the
+        /// first usable Vulkan device (requires the `rdp` build feature).
+        /// Checkpoints then include the renderer's continuation.
+        #[arg(long)]
+        render: bool,
+        /// Output encoding.
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
     /// Serve one GDB remote protocol client on the reference machine.
     ///
     /// Boots the image as `cartridge boot` does and waits for one client on
@@ -682,6 +726,25 @@ fn main() -> ExitCode {
                         symbols.as_deref(),
                     )
                 }
+                CartridgeAction::Rollback {
+                    image,
+                    fields,
+                    input,
+                    late,
+                    save,
+                    expansion_pak,
+                    render,
+                    format,
+                } => run::rollback::run(&run::rollback::RollbackOptions {
+                    image: &image,
+                    fields,
+                    input: &input,
+                    late: &late,
+                    save: save.as_deref(),
+                    expansion_pak,
+                    render,
+                    format,
+                }),
                 CartridgeAction::Gdb {
                     image,
                     listen,

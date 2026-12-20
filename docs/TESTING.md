@@ -3618,6 +3618,44 @@ virtual device, such as the Linux uinput pads of
 [`tools/virtual-gamepad`](../tools/virtual-gamepad/README.md), covers the OS device-discovery path. Driving an
 external frontend such as RetroArch with them is not qualified yet.
 
+### Rollback reference
+
+`pinch64 cartridge rollback IMAGE --fields N --input SCRIPT --late PORT=K`
+runs a controller script the way a rollback session would. Each late port's
+entry for a request becomes known K requests later (1 to 15). Until then the
+session predicts the port's last known state, or a resting controller before
+it knows any. A late port's occupancy is agreed before the session, so a
+script that connects or disconnects it is refused. When an entry contradicts
+the state a request ran with, the session restores the latest in-memory
+checkpoint at or before that request and runs again up to the frontier. After
+the last request every entry is known, and the remaining predictions are
+repaired. Checkpoints are full `CartridgeSnapshot`s taken before each request
+in the window, with the renderer's continuation under `--render`. Each field
+reports the [replay trace](#headless-cartridge-field-runs) line of its last execution, and
+`confirmed` when the entries known at the end confirm every state it ran
+with. A complete session (`complete`, exit 0) has every field confirmed and
+reports exactly the trace of `cartridge run --replay-trace` on the same
+script. A halt stops the session; `halt.speculative` says the halting
+request ran on a prediction, so the confirmed timeline may not reach that
+halt, and later fields are missing. `rollback` counts rollbacks and
+replayed requests, the capture attempts at boundaries without a checkpoint
+(`checkpoints_unavailable`: while RDP output is pending, after a render
+halt, or when the renderer cannot give its continuation), and the encoded
+size of the latest checkpoint, and gives p50, p95 and maximum host times for
+checkpoint capture, restore, first executions and replays. Each capture
+allocates a new checkpoint; retained memory, allocations and GPU waits are
+not yet measured separately. It runs the reference CPU engine only. Transport,
+peers, save publication and rumble or audio delivery during replay are not
+part of it; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
+
+Authored tests compare four lateness layouts, including several seats for
+one participant, with the plain run on a guest that folds every poll reply
+into RDRAM, the framebuffer and queued audio, with and without the
+renderer, and one layout on a guest whose picture comes from the RDP. A
+session that skips the restore fails them. Another guest halts on one
+input combination, to check speculative and confirmed halts. The tests do
+not cover RDP work that depends on input or unavailable checkpoints.
+
 ### Focused regression cases
 
 - Author a redistributable guest that reads all four separate digital/analog
