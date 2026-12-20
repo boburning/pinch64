@@ -63,7 +63,9 @@ const DEVELOPMENT_SYSTEM_LBAS: [u16; 4] = [2, 3, 10, 11];
 const RETAIL_SYSTEM_BYTES: usize = 0xe8;
 const DEVELOPMENT_SYSTEM_BYTES: usize = 0xc0;
 const DEFECT_ENTRIES: usize = 0xc0;
-const RETAIL_REGIONS: [u32; 2] = [0xe848_d316, 0x2263_ee56];
+const JAPAN_REGION: u32 = 0xe848_d316;
+const USA_REGION: u32 = 0x2263_ee56;
+const RETAIL_REGIONS: [u32; 2] = [JAPAN_REGION, USA_REGION];
 const DEVELOPMENT_REGION: u32 = 0;
 
 /// Tracks the drive's seek command accepts, per head.
@@ -144,11 +146,22 @@ pub struct DiskImage {
     sha256: [u8; 32],
     disk_type: u8,
     development: bool,
+    region: DiskRegion,
     /// The LBA at each head, track and block, `u16::MAX` where none.
     positions: Arc<[u16]>,
     blocks: Arc<[Block]>,
     /// LBAs the drive reads with C1 errors.
     unreadable: Arc<[u16]>,
+}
+
+/// The market a disk's system area names, which selects the IPL that
+/// boots it: retail drives check the region, and development disks need a
+/// development IPL.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiskRegion {
+    Japan,
+    Usa,
+    Development,
 }
 
 /// Rejection of a disk image.
@@ -265,6 +278,13 @@ impl DiskImage {
         }
         unreadable.sort_unstable();
         let disk_type = system[5] & 0xf;
+        let region = if development {
+            DiskRegion::Development
+        } else if system[..4] == USA_REGION.to_be_bytes() {
+            DiskRegion::Usa
+        } else {
+            DiskRegion::Japan
+        };
         let blocks: Arc<[Block]> = Self::map(system, disk_type).into();
         let mut positions = vec![u16::MAX; 2 * usize::from(TRACKS) * 2];
         for (lba, block) in blocks.iter().enumerate() {
@@ -277,6 +297,7 @@ impl DiskImage {
             sha256,
             disk_type,
             development,
+            region,
             positions: positions.into(),
             blocks,
             unreadable: unreadable.into(),
@@ -493,6 +514,11 @@ impl DiskImage {
         self.development
     }
 
+    /// The region the system area names.
+    pub fn region(&self) -> DiskRegion {
+        self.region
+    }
+
     /// The LBA at a head, track and block, if any.
     pub(crate) fn lba(&self, head: u8, track: u16, block: u8) -> Option<u16> {
         (head < 2 && track < TRACKS && block < 2)
@@ -584,6 +610,7 @@ impl fmt::Debug for DiskImage {
             .debug_struct("DiskImage")
             .field("disk_type", &self.disk_type)
             .field("development", &self.development)
+            .field("region", &self.region)
             .finish_non_exhaustive()
     }
 }
@@ -981,6 +1008,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_retail_disk_names_its_region() {
+        let mut bytes = image(0, &[]);
+        assert_eq!(disk(bytes.clone()).region(), DiskRegion::Japan);
+        for lba in RETAIL_SYSTEM_LBAS {
+            let start = usize::from(lba) * BLOCK;
+            for sector in bytes[start..start + BLOCK]
+                .as_chunks_mut::<RETAIL_SYSTEM_BYTES>()
+                .0
+            {
+                sector[..4].copy_from_slice(&USA_REGION.to_be_bytes());
+            }
+        }
+        let disk = disk(bytes);
+        assert!(!disk.development());
+        assert_eq!(disk.region(), DiskRegion::Usa);
+    }
+
+    #[test]
     fn a_development_disk_reads_lba_12() {
         let mut bytes = image(2, &[]);
         let record = bytes[..DEVELOPMENT_SYSTEM_BYTES].to_vec();
@@ -997,6 +1042,7 @@ pub(crate) mod tests {
         let disk = disk(bytes);
         assert!(disk.development());
         assert_eq!(disk.disk_type(), 2);
+        assert_eq!(disk.region(), DiskRegion::Development);
         let unreadable: Vec<_> = (0..LBAS as u16)
             .filter(|&lba| disk.unreadable(lba))
             .collect();
