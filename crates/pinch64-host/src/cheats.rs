@@ -205,12 +205,12 @@ impl Cheats {
         for (number, code) in lines {
             let line = parse_line(&code, rdram_bytes)
                 .map_err(|error| format!("{label} {number}: {error}"))?;
-            canonical.push(
-                code.split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .to_ascii_uppercase(),
-            );
+            // `parse_line` accepted two hexadecimal words, so spell their values.
+            let mut words = code
+                .split_whitespace()
+                .map(|word| u32::from_str_radix(word, 16).expect("checked digits"));
+            let (first, value) = (words.next().unwrap(), words.next().unwrap());
+            canonical.push(format!("{first:08X} {value:04X}"));
             let store = match (pending.take(), line) {
                 (None, Line::Store(store)) => Code::Store(store),
                 (None, line) => {

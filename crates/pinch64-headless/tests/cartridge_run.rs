@@ -5974,8 +5974,8 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     );
     assert!(output.status.success(), "{json}");
     // A movie records the codes and its replay applies them. Comments,
-    // blank lines and lowercase do not reach the movie.
-    let cached = scratch.file("movie.cht", b"# lives\n\n80003003 0063\n");
+    // blank lines and extra spaces do not reach the movie.
+    let cached = scratch.file("movie.cht", b"# lives\n\n80003003  0063\n");
     let movie = scratch.0.join("cheat.movie");
     let (output, json) = run_json(
         &rom,
@@ -5998,7 +5998,7 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     let replay = |movie: &std::path::Path| {
         run_json(
             &rom,
-            &["--movie", movie.to_str().unwrap(), "--memory", "0x3000:4"],
+            &["--movie", movie.to_str().unwrap(), "--memory", "0x3100:4"],
         )
     };
     let (output, json) = replay(&movie);
@@ -6008,6 +6008,7 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     assert_eq!(json["cheats"]["codes"], 1, "{json}");
     assert_eq!(json["cheats"]["stores"], 2, "{json}");
     assert_eq!(json["cheats"]["sha256"], sha256_hex(b"80003003 0063\n"));
+    assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
     // Without its cheat line the replay runs another game from request 1,
     // where the codes first applied.
     let bare = scratch.file(

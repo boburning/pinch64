@@ -368,6 +368,8 @@ impl Movie {
         let mut voice: Option<VoiceUnit> = None;
         let mut paks = Vec::new();
         let mut cheat_lines: Vec<String> = Vec::new();
+        // The file line of the first `cheat` line; the lines are contiguous.
+        let mut first_cheat = 0;
         let mut halt = None;
         let mut found_trace = false;
         // After the script come `voice-unit`, `say`, `pak`, `cheat` and `halt` lines,
@@ -443,6 +445,9 @@ impl Movie {
                             expected("cheat XXXXXXXX YYYY")
                                 + " in uppercase hexadecimal, separated by one space"
                         })?;
+                    if cheat_lines.is_empty() {
+                        first_cheat = number;
+                    }
                     cheat_lines.push(code.to_owned());
                 }
                 _ => {
@@ -468,7 +473,7 @@ impl Movie {
         let script = check_script(&script_text, trace.len())?;
         check_voice(voice.as_ref(), &script, &paks, trace.len())?;
         check_paks(&paks, trace.len())?;
-        let cheats = check_cheats(&cheat_lines, &script)?;
+        let cheats = check_cheats(&cheat_lines, first_cheat, &script)?;
         check_rows(&trace)?;
         Ok(Self {
             core,
@@ -592,9 +597,9 @@ fn cheat_spelling(code: &str) -> bool {
         .is_some_and(|(first, second)| hex(first, 8) && hex(second, 4))
 }
 
-/// Check the cheat lines as a cheat file for the RDRAM the start line
-/// installs. No lines means no cheats.
-fn check_cheats(lines: &[String], script: &Script) -> Result<Option<Cheats>, String> {
+/// Check the cheat lines, the first at file line `first`, as a cheat file
+/// for the RDRAM the start line installs. No lines means no cheats.
+fn check_cheats(lines: &[String], first: usize, script: &Script) -> Result<Option<Cheats>, String> {
     if lines.is_empty() {
         return Ok(None);
     }
@@ -604,7 +609,7 @@ fn check_cheats(lines: &[String], script: &Script) -> Result<Option<Cheats>, Str
     let rdram = if *expansion_pak { 8 << 20 } else { 4 << 20 };
     Cheats::parse(&lines.join("\n"), rdram)
         .map(Some)
-        .map_err(|error| format!("the `cheat` lines, counted from 1: {error}"))
+        .map_err(|error| format!("the `cheat` lines (line 1 is file line {first}): {error}"))
 }
 
 fn check_script(text: &str, rows: usize) -> Result<Script, String> {
@@ -1291,7 +1296,7 @@ mod tests {
         for (bad, reason) in [
             (
                 small,
-                "the `cheat` lines, counted from 1: line 3: address 500000 is outside the 4 MiB of installed RDRAM".to_owned(),
+                "the `cheat` lines (line 1 is file line 11): line 3: address 500000 is outside the 4 MiB of installed RDRAM".to_owned(),
             ),
             (
                 text.replace("cheat 8033B21E", "cheat 8033b21e"),
@@ -1311,7 +1316,7 @@ mod tests {
             ),
             (
                 text.replace("cheat 8033B21E 0063", "cheat 7033B21E 0063"),
-                "the `cheat` lines, counted from 1: line 1:".to_owned(),
+                "the `cheat` lines (line 1 is file line 11): line 1:".to_owned(),
             ),
             (
                 text.replace("cheat 8133B220 0102\n", "cheat 8133B220 0102\npak 1 2 none\n"),
