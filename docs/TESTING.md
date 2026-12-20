@@ -3931,7 +3931,13 @@ Use two Pinch64 comparisons when changing execution defaults.
   work, refusals and fallback. Alternate run order and retain timing without
   tracing. Compare guest seconds per active wall second and CPU time per
   guest second. Report elapsed time saved on the affected interval against
-  unchanged repeats. Keep overlapping waits separate. Fewer host instructions,
+  unchanged repeats. In the 4-vCPU cloud container, solo runs of one binary
+  on one Ocarina of Time window, with address-space randomization on, varied
+  by up to about ±10% in emulation-thread CPU. Repeats with fixed stack and code addresses still
+  varied by about ±3%, and a layout that ran fast once did not stay fast
+  ([#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7888321333)).
+  Use about seven or more alternating runs per arm there and report an
+  interval. Keep overlapping waits separate. Fewer host instructions,
   more native work or a smaller queue alone cannot establish a speedup.
   Controller pressure thresholds cannot certify 1×.
 - **Delivered experience.** Let the real player pick up input naturally.
