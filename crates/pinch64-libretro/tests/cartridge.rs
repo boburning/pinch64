@@ -706,6 +706,8 @@ static VOICE_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 static MOUSE_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The value of `pinch64_bio_sensor`, or none for an unset option.
 static BIO_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The value of `pinch64_debug_boards`, or none for an unset option.
+static DEBUG_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
@@ -923,6 +925,8 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
                 *MOUSE_OPTION.lock().unwrap()
             } else if key == c"pinch64_bio_sensor" {
                 *BIO_OPTION.lock().unwrap()
+            } else if key == c"pinch64_debug_boards" {
+                *DEBUG_OPTION.lock().unwrap()
             } else {
                 let port = [
                     c"pinch64_pak1",
@@ -1175,6 +1179,7 @@ impl Core {
         *VOICE_OPTION.lock().unwrap() = None;
         *MOUSE_OPTION.lock().unwrap() = None;
         *BIO_OPTION.lock().unwrap() = None;
+        *DEBUG_OPTION.lock().unwrap() = None;
         *MICE.lock().unwrap() = [[0; 4]; 4];
         *STATE_CONTEXT.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
@@ -2984,6 +2989,10 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
                 "pinch64_bio_sensor".to_owned(),
                 "Bio Sensor in controller 1 (reload game, replaces its Pak); off|40 bpm|50 bpm|60 bpm|70 bpm|80 bpm|90 bpm|100 bpm|110 bpm|120 bpm|130 bpm|140 bpm|150 bpm".to_owned()
             ),
+            (
+                "pinch64_debug_boards".to_owned(),
+                "Homebrew debug boards (reload game, IS-Viewer 64 and SummerCart64 USB text go to the log); off|on".to_owned()
+            ),
         ]
     );
     // RetroArch splits a value at its first "; ": a second one would put
@@ -4469,6 +4478,7 @@ impl Core {
         *VOICE_OPTION.lock().unwrap() = None;
         *MOUSE_OPTION.lock().unwrap() = None;
         *BIO_OPTION.lock().unwrap() = None;
+        *DEBUG_OPTION.lock().unwrap() = None;
         configure();
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
@@ -5795,6 +5805,7 @@ impl Core {
         *VOICE_OPTION.lock().unwrap() = None;
         *MOUSE_OPTION.lock().unwrap() = None;
         *BIO_OPTION.lock().unwrap() = None;
+        *DEBUG_OPTION.lock().unwrap() = None;
         *OPTION_UPDATE.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
         *PROTECT_OPTION.lock().unwrap() = None;
@@ -6334,5 +6345,44 @@ fn the_transfer_pak_subsystem_keeps_controller_1_from_the_bio_sensor() {
     for _ in 0..90 {
         core.run(1);
         assert_ne!(bio_byte(&mut core), 0x03);
+    }
+}
+
+/// libdragon's UNFLoader USB log, which runs only with a SummerCart64.
+const USB_LOG: &[u8] =
+    include_bytes!("../../pinch64-headless/tests/fixtures/libdragon-sc64-usb/usblog.z64");
+
+#[test]
+fn a_state_with_the_debug_boards_loads_only_with_them() {
+    let state = {
+        let core = Core::load_with(USB_LOG, || {
+            *DEBUG_OPTION.lock().unwrap() = Some(c"on");
+        })
+        .unwrap();
+        core.run(RUNS);
+        serialize()
+    };
+    let without = {
+        let core = Core::load_with(USB_LOG, || {}).unwrap();
+        core.run(RUNS);
+        serialize()
+    };
+    for (option, accepted) in [(None, false), (Some(c"off"), false), (Some(c"on"), true)] {
+        let core = Core::load_with(USB_LOG, || {
+            allow_rollback();
+            *DEBUG_OPTION.lock().unwrap() = option;
+        })
+        .unwrap();
+        core.run(1);
+        assert_eq!(unserialize(&state), accepted, "{option:?}");
+        // A state without the boards loads only without them.
+        assert_eq!(unserialize(&without), !accepted, "{option:?}");
+        if accepted {
+            // Reset keeps the boards.
+            core.reset();
+            core.run(RUNS);
+            assert!(unserialize(&state));
+            core.run(RUNS);
+        }
     }
 }
