@@ -19,7 +19,10 @@
 //!   `retro_load_game_special` and `retro_run`.
 //!   The Transfer Pak subsystem's Game Boy save memory
 //!   ([`GAME_BOY_SAVE_MEMORY`]) and a cartridge clock's `RETRO_MEMORY_RTC`
-//!   ([`ClockMemory`]) follow the same rules.
+//!   ([`ClockMemory`]) follow the same rules. `RETRO_MEMORY_SYSTEM_RAM`
+//!   ([`SystemMemory`]) does too, except that Rust code also rewrites it in
+//!   `retro_reset`, `retro_unserialize` and the first
+//!   `retro_get_memory_data` that asks for it.
 //!
 //! Frontends re-enter the core from inside callbacks: RetroArch 1.18 calls
 //! `retro_set_environment` and `retro_get_system_av_info` from inside
@@ -383,6 +386,37 @@ impl GameBoyMemory {
 /// `retro_load_game`: the 32-byte layout of
 /// [`host::cartridge_clock`]. Its address and size stay fixed until unload.
 struct ClockMemory(FrontendMemory);
+
+/// RDRAM as `RETRO_MEMORY_SYSTEM_RAM`, for frontend tools such as
+/// RetroAchievements (rcheevos) and memory viewers. It follows
+/// mupen64plus-libretro's layout, which N64 achievement sets are written
+/// against: 8 MiB whatever is installed, with each 32-bit word in host byte
+/// order, so on a little-endian host N64 byte `a` sits at offset `a ^ 3`.
+/// Bytes past installed RDRAM read as zero. The core copies the machine's
+/// view (as the CPU would load it, data cache included) only once the
+/// frontend has asked for the memory, and then after every run, reset and
+/// restore. It is read-only: the next copy replaces what the frontend
+/// writes. Its address stays fixed until unload.
+struct SystemMemory(FrontendMemory);
+
+impl SystemMemory {
+    const BYTES: usize = 8 << 20;
+
+    fn new(machine: &pinch64_core::Machine) -> Self {
+        let mut memory = Self(FrontendMemory::new(vec![0; Self::BYTES].into_boxed_slice()));
+        memory.refresh(machine);
+        memory
+    }
+
+    fn refresh(&mut self, machine: &pinch64_core::Machine) {
+        self.0.fill(|bytes| {
+            machine.read_rdram_for_host(bytes);
+            for word in bytes.as_chunks_mut::<4>().0 {
+                *word = u32::from_be_bytes(*word).to_ne_bytes();
+            }
+        });
+    }
+}
 
 impl ClockMemory {
     /// An unwritten file, so a frontend without one starts the clock at
@@ -898,6 +932,8 @@ pub(crate) struct Cartridge {
     bio_sensor: Option<u16>,
     /// With a 64DD attached, the frontend's disk list and the tray.
     disks: Option<disk::Disks>,
+    /// Created when the frontend first asks for it.
+    system_memory: Option<SystemMemory>,
     /// With the debug boards attached at load, their text in progress.
     debug_log: Option<debug_log::DebugLog>,
     /// Under the SummerCart64 subsystem, its SD card and save file.
@@ -1012,6 +1048,7 @@ impl Cartridge {
             mouse: None,
             bio_sensor: None,
             disks: None,
+            system_memory: None,
             debug_log: None,
             sd_card: None,
         };
@@ -1208,6 +1245,7 @@ impl Cartridge {
         // restored one: frontends read it between runs (module contract).
         // A later restore with empty slots leaves removed cards alone.
         self.removed_after_restore.get_or_insert_default();
+        self.refresh_system_memory();
         Ok(())
     }
 
@@ -1527,6 +1565,13 @@ impl Cartridge {
 
     /// Store the committed save and Controller Paks in save memory, for the
     /// frontend to persist.
+    /// Bring `RETRO_MEMORY_SYSTEM_RAM` up to date, if the frontend uses it.
+    fn refresh_system_memory(&mut self) {
+        if let Some(memory) = self.system_memory.as_mut() {
+            memory.refresh(self.session.machine());
+        }
+    }
+
     fn publish_save(&mut self) {
         if let Some(save) = self.session.save() {
             self.save_memory.publish(save);
@@ -2220,6 +2265,7 @@ pub unsafe extern "C" fn retro_reset() {
                 let choices = PakRequest::resolve(requests, cartridge.session.cartridge_sha256());
                 cartridge.select_auto_cards(requests, choices);
                 cartridge.reset(choices);
+                cartridge.refresh_system_memory();
                 resolved = Some((cartridge.pak, cartridge.auto_cards));
                 cartridge.rumble_change(false)
             }
@@ -2425,6 +2471,7 @@ pub unsafe extern "C" fn retro_run() {
                     None
                 });
                 cartridge.publish_save();
+                cartridge.refresh_system_memory();
                 if let Some(log) = cartridge.debug_log.as_mut() {
                     // A halted guest sends nothing more to end its line.
                     if matches!(outcome, CartridgeField::Halted(_)) {
@@ -4086,9 +4133,10 @@ pub unsafe extern "C" fn retro_get_region() -> c_uint {
 
 /// A cartridge's save memory as `RETRO_MEMORY_SAVE_RAM`, a cartridge clock's
 /// file as `RETRO_MEMORY_RTC` and under the Transfer Pak subsystem the Game
-/// Boy save as [`GAME_BOY_SAVE_MEMORY`], which the frontend persists; no
-/// other memory is exposed. The address stays fixed until the
-/// content is unloaded (see [`SaveMemory`]).
+/// Boy save as [`GAME_BOY_SAVE_MEMORY`], which the frontend persists, and
+/// RDRAM as `RETRO_MEMORY_SYSTEM_RAM` (see [`SystemMemory`]); no other
+/// memory is exposed. Each address stays fixed until the content is unloaded
+/// (see [`SaveMemory`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
     match frontend().content.as_mut() {
@@ -4099,6 +4147,18 @@ pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
             .clock
             .as_mut()
             .map_or(core::ptr::null_mut(), |clock| clock.0.as_ptr().cast()),
+        Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_SYSTEM_RAM => {
+            let Cartridge {
+                system_memory,
+                session,
+                ..
+            } = &mut **cartridge;
+            system_memory
+                .get_or_insert_with(|| SystemMemory::new(session.machine()))
+                .0
+                .as_ptr()
+                .cast()
+        }
         Some(Content::Cartridge(cartridge)) if id == GAME_BOY_SAVE_MEMORY => cartridge
             .game_boy
             .as_mut()
@@ -4119,6 +4179,7 @@ pub unsafe extern "C" fn retro_get_memory_size(id: c_uint) -> usize {
         Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_RTC => {
             cartridge.clock.as_ref().map_or(0, |clock| clock.0.len())
         }
+        Some(Content::Cartridge(_)) if id == sys::RETRO_MEMORY_SYSTEM_RAM => SystemMemory::BYTES,
         Some(Content::Cartridge(cartridge)) if id == GAME_BOY_SAVE_MEMORY => cartridge
             .game_boy
             .as_ref()

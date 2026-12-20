@@ -104,6 +104,13 @@ impl FrontendMemory {
         bytes
     }
 
+    /// Let `fill` rewrite all of the memory in place.
+    pub fn fill(&mut self, fill: impl FnOnce(&mut [u8])) {
+        // SAFETY: this owns `len` bytes at `data`, and the frontend lock
+        // keeps the frontend out of them while the slice lives.
+        fill(unsafe { core::slice::from_raw_parts_mut(self.data, self.len) });
+    }
+
     /// Store `bytes` at `offset`.
     pub fn write(&mut self, offset: usize, bytes: &[u8]) {
         assert!(

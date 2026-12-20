@@ -137,3 +137,49 @@ fn host_accesses_need_alignment_and_installed_rdram() {
     );
     assert_eq!(&machine.ram[DATA.0 as usize..][..4], &[0xaa; 4]);
 }
+
+/// Each word of `bytes`, read one at a time by `load_for_host`, or `None`
+/// where it refuses.
+fn loads(machine: &Machine, bytes: usize) -> Vec<Option<[u8; 4]>> {
+    (0..bytes)
+        .step_by(4)
+        .map(|address| {
+            let mut word = [0; 4];
+            machine
+                .load_for_host(PhysicalAddress(address as u32), &mut word)
+                .ok()
+                .map(|()| word)
+        })
+        .collect()
+}
+
+#[test]
+fn a_whole_rdram_read_matches_word_reads_and_zeroes_the_rest() {
+    let mut machine = dirty_line();
+    // A second line, at the alias index, holds the same address with other
+    // bytes; the line at the address's own index wins, as for one load.
+    let alias = VirtualAddress(0xffff_ffff_8000_3000);
+    let cache = machine.dcache.as_mut().unwrap();
+    cache.write_indexed_tag(alias, DATA.0 >> 12, true);
+    let installed = machine.ram.len();
+    // Past installed RDRAM, up to the Expansion Pak's 8 MiB, reads as zero.
+    let mut all = vec![0xee; 8 << 20];
+    let digest = machine.state_digest();
+    machine.read_rdram_for_host(&mut all);
+    assert_eq!(machine.state_digest(), digest);
+    assert_eq!(&all[DATA.0 as usize..][..4], &[0x11; 4]);
+    let words = loads(&machine, all.len());
+    for (index, (word, chunk)) in words.iter().zip(all.as_chunks::<4>().0).enumerate() {
+        match word {
+            Some(word) => assert_eq!(word, chunk, "word {index:#x}"),
+            None => assert!(
+                index * 4 >= installed && *chunk == [0; 4],
+                "word {index:#x}"
+            ),
+        }
+    }
+    // A shorter buffer takes the start.
+    let mut head = vec![0; 0x2004];
+    machine.read_rdram_for_host(&mut head);
+    assert_eq!(&head[..], &all[..0x2004]);
+}

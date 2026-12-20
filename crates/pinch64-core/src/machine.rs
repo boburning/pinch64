@@ -469,6 +469,37 @@ impl Machine {
         Ok(())
     }
 
+    /// Copy RDRAM from physical address 0 into `output`, as cached CPU
+    /// loads would see it between requests: each address from a data-cache
+    /// line that holds it (the line at its KSEG0 index first, then its
+    /// alias), otherwise from RDRAM as the RDRAM interface currently
+    /// returns it, as [`Self::load_for_host`] reads one address. Addresses
+    /// that no RDRAM device answers read as zero. Nothing changes,
+    /// including cache state.
+    pub fn read_rdram_for_host(&self, output: &mut [u8]) {
+        const CHIP_BYTES: usize = 1 << 21;
+        let map = self.rdram_map();
+        for (chip, chunk) in output.chunks_mut(CHIP_BYTES).enumerate() {
+            let address = PhysicalAddress((chip * CHIP_BYTES) as u32);
+            match map.range(address, chunk.len()) {
+                Some(range) => map.copy_read(&self.ram, range, chunk),
+                None => {
+                    chunk.fill(0);
+                    // Linear RDRAM can end inside a chip's span.
+                    let start = chip * CHIP_BYTES;
+                    if let crate::ri::RdramMap::Linear(bytes) = map
+                        && let Some(ram) = self.ram.get(start..bytes.min(start + chunk.len()))
+                    {
+                        chunk[..ram.len()].copy_from_slice(ram);
+                    }
+                }
+            }
+        }
+        if let Some(cache) = &self.dcache {
+            cache.overlay_for_host(output);
+        }
+    }
+
     /// Store `bytes` (1, 2, 4 or 8, aligned to that size) to installed RDRAM
     /// at `address` between requests, on behalf of something outside the
     /// guest program, such as a cheat device.

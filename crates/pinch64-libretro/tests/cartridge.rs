@@ -618,6 +618,7 @@ struct GameInfo {
 // libretro.h values used by this frontend.
 const MEMORY_SAVE_RAM: c_uint = 0;
 const MEMORY_RTC: c_uint = 1;
+const MEMORY_SYSTEM_RAM: c_uint = 2;
 const ENVIRONMENT_SET_MESSAGE: c_uint = 6;
 const ENVIRONMENT_SET_PIXEL_FORMAT: c_uint = 10;
 const ENVIRONMENT_SET_INPUT_DESCRIPTORS: c_uint = 11;
@@ -1289,6 +1290,17 @@ impl Core {
         // SAFETY: content is loaded.
         unsafe { retro_get_memory_data(MEMORY_SAVE_RAM) as usize }
     }
+
+    /// RDRAM as a frontend tool such as rcheevos reads it.
+    fn system_ram(&mut self) -> &mut [u8] {
+        // SAFETY: as for `save_ram`.
+        unsafe {
+            let size = retro_get_memory_size(MEMORY_SYSTEM_RAM);
+            let data = retro_get_memory_data(MEMORY_SYSTEM_RAM);
+            assert!(!data.is_null());
+            std::slice::from_raw_parts_mut(data.cast::<u8>(), size)
+        }
+    }
 }
 
 impl Drop for Core {
@@ -1327,6 +1339,65 @@ fn a_save_the_frontend_loads_is_the_one_the_guest_reads() {
     assert_eq!(core.first_word(), 7);
     // The frontend keeps the address it was given.
     assert_eq!(core.address(), address);
+}
+
+/// The guest's word at RDRAM `address`, from system RAM in
+/// Mupen64Plus-Next's layout: whole words in host byte order.
+fn system_word(memory: &[u8], address: usize) -> u32 {
+    u32::from_ne_bytes(memory[address..][..4].try_into().unwrap())
+}
+
+#[test]
+fn system_ram_shows_rdram_in_mupen64plus_layout() {
+    let rom = expansion_probe();
+    for (expansion, upper) in [(c"enabled", 0x2468_ace0), (c"disabled", 0)] {
+        let mut core =
+            Core::load_with(&rom, || *EXPANSION_OPTION.lock().unwrap() = Some(expansion)).unwrap();
+        core.run(RUNS);
+        let boots = core.first_word();
+        let memory = core.system_ram();
+        // Always 8 MiB, the base console's upper half reading as zero.
+        assert_eq!(memory.len(), 8 << 20);
+        assert_eq!(system_word(memory, BUFFER as usize), boots);
+        assert_eq!(system_word(memory, 0x30_0000), 0x1357_9bdf);
+        assert_eq!(system_word(memory, 0x70_0000), upper);
+        // Byte by byte, the guest's big-endian word sits at `a ^ 3` on a
+        // little-endian host.
+        #[cfg(target_endian = "little")]
+        assert_eq!(memory[0x30_0000..][..4], [0xdf, 0x9b, 0x57, 0x13]);
+        if expansion == c"disabled" {
+            assert!(memory[0x40_0000..].iter().all(|&byte| byte == 0));
+        }
+    }
+}
+
+#[test]
+fn system_ram_follows_runs_resets_and_restores_at_one_address() {
+    let rom = expansion_probe();
+    let mut core = Core::load_with(&rom, || {
+        *EXPANSION_OPTION.lock().unwrap() = Some(c"enabled");
+        // The restore takes the boot count in SRAM back.
+        allow_rollback();
+    })
+    .unwrap();
+    // Before the first run the frontend sees the booted machine.
+    let address = core.system_ram().as_ptr();
+    assert_eq!(system_word(core.system_ram(), 0x30_0000), 0);
+    core.run(RUNS);
+    let boots = core.first_word();
+    assert_eq!(system_word(core.system_ram(), BUFFER as usize), boots);
+    let state = serialize();
+    // A frontend write lasts only until the core next copies RDRAM.
+    // The reset boots the console again, before the guest stores there.
+    core.system_ram()[0x30_0000..][..4].fill(0xff);
+    core.reset();
+    assert_eq!(system_word(core.system_ram(), 0x30_0000), 0);
+    core.run(RUNS);
+    assert_eq!(system_word(core.system_ram(), BUFFER as usize), boots + 1);
+    // A restore shows the restored machine before the next run.
+    assert!(unserialize(&state));
+    assert_eq!(system_word(core.system_ram(), BUFFER as usize), boots);
+    assert_eq!(core.system_ram().as_ptr(), address);
 }
 
 #[test]
