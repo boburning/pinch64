@@ -20,8 +20,7 @@ tracks native invocation and the value of each workflow on real tasks.
 | [pinch64-divergence](../.agents/skills/pinch64-divergence/SKILL.md) | A reproducible wrong guest observation or execution/restore disagreement | Localize evidence before a generalized fix; covers unified execution boundaries without inventing future backends. |
 | [pinch64-conformance](../.agents/skills/pinch64-conformance/SKILL.md) | An uncertain hardware expectation or a hardware-derived regression | Independent derivation and the existing test owner; not every Rust test. |
 | [pinch64-performance](../.agents/skills/pinch64-performance/SKILL.md) | A measured slowdown or optimization adoption claim | Artifact identity, equivalent guest work and attributable costs; not a mandatory profiling pass. |
-| [pinch64-session](../.agents/skills/pinch64-session/SKILL.md) | Public diagnostic qualification or graphics/input/progress recovery across guest and host | Uses the actual case/adapter path. New standalone UI evidence targets Slint; SDL diagnostics and necessary Qt baseline reproduction retain their scopes. No dependency on unfinished renderer checkpoints or future platforms. |
-| [pinch64-qml](../.agents/skills/pinch64-qml/SKILL.md) | Inspect or reproduce the existing Qt baseline for behavior preservation or retirement | Transitional reference for the [Slint migration](SLINT_MIGRATION.md); does not authorize new Qt product work. |
+| [pinch64-session](../.agents/skills/pinch64-session/SKILL.md) | Public diagnostic qualification or graphics/input/progress recovery across guest and host | Exercise the affected adapter. Distinguish Slint semantic tests, installed player behavior and SDL diagnostics. |
 
 Game compatibility, saved progress and graphics investigations use the relevant
 boundary above. Architecture/prior-art evaluation, dependency selection,
@@ -29,10 +28,9 @@ work coordination/delivery, release qualification and documentation reconciliati
 stay with their existing guides. Add a separate skill only after a recurring
 task demonstrates a gap that these workflows and normal model judgment do not cover.
 
-Current frontend implementation follows [SLINT_MIGRATION.md](SLINT_MIGRATION.md)
-and #370. Previous QML evaluation results remain historical evidence; they do not
-select Qt for new work. The existing session/performance workflows can inspect
-current adapters, while new UI integration targets Slint.
+For the standalone player, use the [Slint interaction checks](TESTING.md#frontend-integration-qualification)
+and [paced session comparisons](../tools/bench/README.md#compare-paced-sessions)
+under #370. The [earlier QML evaluation](#third-party-provenance) is historical.
 
 ## Discovery and invocation
 
@@ -124,19 +122,16 @@ and [dependency adoption](DEPENDENCIES.md#agent-workflow).
 
 ## Third-party provenance
 
-`pinch64-qml` adapts selected workflow ideas from
-[The Qt Company's qt-qml](https://github.com/TheQtCompanyRnD/agent-skills/blob/6b14b705c2cda548cf7d40d0473320ffea5bb642/skills/qt-qml/SKILL.md).
-The [provenance record](../tools/skills/provenance.json) pins its source revision,
-source digest and [complete BSD-3-Clause notice](../.agents/skills/pinch64-qml/LICENSE.txt).
-The generated Claude copy retains that notice. No Qt scripts, linters, MCP
-servers, plugin configuration or installers are incorporated.
+The [retired QML workflow](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/.agents/skills/pinch64-qml/SKILL.md)
+adapted selected ideas from [The Qt Company's qt-qml](https://github.com/TheQtCompanyRnD/agent-skills/blob/6b14b705c2cda548cf7d40d0473320ffea5bb642/skills/qt-qml/SKILL.md).
+The [archived provenance](../tools/skills/evals/retired-qml/provenance.json)
+records the upstream revision, digest and changes. Keep the
+[complete BSD-3-Clause notice](../tools/skills/evals/retired-qml/LICENSE.txt)
+with that record. No endorsement by The Qt Company is implied.
 
-The adaptation narrows activation to native player behavior, uses Pinch64's
-existing tools, and removes blanket style, approval and reporting rules.
-It corrects upstream claims about readonly binding reevaluation, clipping and
-item opacity against primary Qt documentation linked in the skill. Original
-Pinch64 workflow text and tooling follow [COPYING.md](../COPYING.md).
-No endorsement by The Qt Company is implied.
+[Active adaptations](../tools/skills/provenance.json) cover the two current
+skill catalogs. Original Pinch64 workflow text and tooling follow
+[COPYING.md](../COPYING.md).
 
 ## Evaluation and scope
 
