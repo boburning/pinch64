@@ -320,8 +320,8 @@ memory accesses saves more than validation and state reconstruction cost.
 A changed instruction view, unknown target, exception or deadline must
 return the exact completed prefix. Include first-use compilation, code
 size and invalidation in the [transfer trial](#decisions-unresolved-questions-and-next-result).
-CPU region speed work is [parked](#native-cpu-speed-parked) until one of its
-reopen premises changes.
+CPU region speed work is [parked](#native-cpu-speed-parked) until its
+reopen condition is met.
 
 **RSP regions.** [Ready blocks already chain](../crates/pinch64-core/src/rsp/blocks.rs).
 If returning to the host between them is expensive, test compiling a hot
@@ -927,9 +927,10 @@ tooling and its regression coverage remain.
   threshold of 16 visits, the native share of Ocarina of Time's non-idle
   work rose from about 53% to 75%. Still, only 36% of block exits land on
   compiled code (45% on Banjo-Kazooie). Most of the rest end at stop words
-  (instructions discovery cannot compile) or at exits that are not at a
-  branch slot, such as refusals and data guards. The remainder are cold, paused or aliased sites
-  and backedges handed to loop regions.
+  (instructions discovery cannot compile) or at exits that leave a block
+  before completing a branch delay slot and land on a PC with no site, such
+  as refusals and data guards. The remainder are cold, paused or aliased
+  sites and backedges handed to loop regions.
 - **Bound (projected).** The ratio is the warm ratio × (1 − share of
   native time removed). From the 1.10 warm ratio, removing all entry glue on
   every entry, inlining cached D-cache hits and adding the ceiling's coverage
