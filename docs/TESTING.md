@@ -3716,8 +3716,9 @@ Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply
 into RDRAM, the framebuffer and queued audio, with and without the
 renderer, and one layout on a guest whose picture comes from the RDP. A
-second RDP guest fills its rectangle in a colour taken from ports 1 and 2,
-so every misprediction sends the RDP a list the confirmed run never draws;
+second RDP guest fills one row at a time in the fill colour that the
+previous list left in the RDP, then sets a colour taken from ports 1 and 2,
+so a restore that keeps the predicted renderer state changes later rows;
 two layouts must still match the plain run's pictures. A session that
 skips the restore fails them. Another guest halts on one
 input combination, to check speculative and confirmed halts. Each layout's

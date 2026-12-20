@@ -225,8 +225,8 @@ fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
         &["--render"],
         &[LAYOUTS[0]],
     );
-    // Predictions draw other colours through the RDP, which restores must
-    // take back.
+    // Predictions leave other colours in the RDP, which restores must take
+    // back.
     check_layouts(
         "rollback-rdp-input",
         &input_rectangle_image(),
@@ -236,11 +236,15 @@ fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
     );
 }
 
-/// Poll continuously and, once the RDP has finished the last list, fill the
-/// red rectangle again through the RDP in a colour taken from port 1's and
-/// port 2's high button bytes, so a prediction draws a different picture.
+/// Poll continuously and, once the RDP has finished the last list, send it
+/// a list that fills one row of the rectangle and only then sets the fill
+/// colour, taken from port 1's and port 2's high button bytes. Each row is
+/// filled in the colour the previous list left in the RDP, and the rows
+/// cycle through 64 lines of a framebuffer nobody clears, so a restore that
+/// keeps the predicted renderer state shows in later pictures.
 fn input_rectangle_image() -> Vec<u8> {
     const DRAW: u32 = RDP_LIST + 128;
+    const COUNTER: u32 = DRAW + 64;
     let mut code = poll_four_ports();
     code.extend(video());
     let top = code.len();
@@ -251,24 +255,44 @@ fn input_rectangle_image() -> Vec<u8> {
         0x918f_0000 | (REPLY + 10), // t7 = port 2's high button byte
         0x000e_7200,                // t6 <<= 8
         0x01cf_7025,                // t6 |= t7
+        0x35ce_0001,                // t6 |= 1, alpha
         0x000e_7c00,                // t7 = t6 << 16
-        0x01cf_7025,                // t6 |= t7
-        0x35ce_0001,                // t6 |= 1, alpha in both halves
+        0x01cf_7025,                // t6 |= t7, both pixels
         0x3c08_a410,                // t0 = DPC
         0x8d09_0008,                // wait: t1 = DPC_CURRENT
         0x8d0a_0004,                //       t2 = DPC_END
         0x152a_fffd,                //       bne t1, t2, wait
         0,
-        0xad8e_0000 | (DRAW + 28), // the SET_FILL_COLOR value
+        0x8d8d_0000 | COUNTER, // t5 = the list count
+        0x25ad_0001,           // t5 += 1
+        0xad8d_0000 | COUNTER, // store it
+        0x31b8_003f,           // t8 = t5 & 63
+        0x2718_0020,           // t8 += 32, the row
+        0x0018_c080,           // t8 <<= 2, 10.2 fixed point
+        0x3c19_363f,           // t9 = FILL_RECTANGLE, x 255
+        0x3739_c000,
+        0x0338_c825,               //      | row
+        0xad99_0000 | (DRAW + 24), // the lower right corner
+        0x3c19_0010,               // t9 = x 64
+        0x0338_c825,               //      | row
+        0xad99_0000 | (DRAW + 28), // the upper left corner
+        0xad8e_0000 | (DRAW + 36), // the SET_FILL_COLOR value
     ]);
     code.extend(store(0x00, DRAW));
-    code.extend(store(0x04, DRAW + 4 * RED_RECTANGLE.len() as u32));
+    code.extend(store(0x04, DRAW + 48));
     let back = top as i32 - code.len() as i32 - 1;
     code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    let draw = [
+        &RED_RECTANGLE[..6],   // colour image, scissor, fill cycle
+        &RED_RECTANGLE[8..10], // FILL_RECTANGLE
+        &RED_RECTANGLE[6..8],  // SET_FILL_COLOR for the next list
+        &RED_RECTANGLE[10..],  // SYNC_FULL
+    ]
+    .concat();
     let list: Vec<u32> = poll_frame()
         .into_iter()
         .chain([0; 16])
-        .chain(RED_RECTANGLE)
+        .chain(draw)
         .collect();
     image(&code, &list)
 }
