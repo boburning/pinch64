@@ -3509,12 +3509,8 @@ fn load(
     let bio_sensor = bio_sensor_rate();
     let debug_boards = debug_boards();
     // The unit's word picker already uses controller 1's free buttons.
-    let gameshark = gameshark_button() && voice_port.is_none();
-    if gameshark_button() && !gameshark {
-        warn_text(
-            "Pinch64: the Voice Recognition Unit uses controller 1 Select, so it is not the GameShark button\n",
-        );
-    }
+    let gameshark_option = gameshark_button();
+    let gameshark = gameshark_option && voice_port.is_none();
     if let Some(current) = environment() {
         describe_inputs(current, voice_port.is_some(), gameshark);
     }
@@ -3530,6 +3526,11 @@ fn load(
     });
     let logger = log.log.filter(|_| has_log);
     callbacks().log = logger;
+    if gameshark_option && !gameshark {
+        warn_text(
+            "Pinch64: the Voice Recognition Unit uses controller 1 Select, so it is not the GameShark button\n",
+        );
+    }
     // The frontend still owns both buffers. Check their layouts before
     // copying either ROM, even when a dump extension selected this path.
     let cartridge = is_cartridge(path, program);

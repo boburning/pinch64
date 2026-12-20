@@ -6131,7 +6131,7 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     let json = pressed(&["0"], None);
     assert_eq!(json["cheats"]["stores"], 0, "{json}");
     let button_movie = scratch.0.join("button.movie");
-    let json = pressed(&["2", "0", "2", "9"], Some(&button_movie));
+    let json = pressed(&["2", "0", "2"], Some(&button_movie));
     assert_eq!(json["cheats"]["stores"], 1, "{json}");
     assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
     // The movie records each press the run covers once, in order, and its
@@ -6154,6 +6154,21 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     let (output, json) = replay(&unpressed);
     assert!(!output.status.success(), "{json}");
     assert_eq!(json["movie"]["divergence"]["request"], 2, "{json}");
+    // A press beyond the run is refused, as for the other per-request
+    // options.
+    let output = assert_startup_error(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--cheats",
+            button.to_str().unwrap(),
+            "--gameshark-press",
+            "3",
+        ],
+        "input",
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--gameshark-press"));
     // A press needs a cheat file, and the replay takes its presses from
     // the movie alone.
     let conflict = pinch64(&[

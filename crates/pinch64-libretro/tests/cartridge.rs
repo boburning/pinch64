@@ -5360,6 +5360,24 @@ fn frontend_button_cheats_wait_for_the_bound_gameshark_button() {
     assert_eq!(held(&mut core, true), 0x63);
     set_cheat(0, true, c"88003003 0044");
     assert_eq!(held(&mut core, false), 0x63);
+    drop(core);
+    // A Voice Recognition Unit keeps Select for its word picker, so the
+    // option does nothing with the unit plugged in.
+    let mut core = Core::load_with(&cheat_target(), || {
+        *GAMESHARK_OPTION.lock().unwrap() = Some(c"on");
+        *VOICE_OPTION.lock().unwrap() = Some(c"controller 4");
+    })
+    .unwrap();
+    let names = INPUT_NAMES.lock().unwrap().clone();
+    assert_eq!(
+        names
+            .get(&(0, DEVICE_JOYPAD, 0, JOYPAD_SELECT))
+            .map(|n| n.to_str().unwrap()),
+        Some("Voice word: next")
+    );
+    set_cheat(0, true, c"88003003 0063");
+    core.run(RUNS);
+    assert_eq!(held(&mut core, true), 3);
 }
 
 #[test]

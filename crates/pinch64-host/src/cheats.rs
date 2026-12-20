@@ -34,7 +34,7 @@
 //! A conditional or repeater must be followed by a store that is not a
 //! boot-time code. Comparisons read what the program would load (see
 //! [`Machine::load_for_host`]). Other code types, such as boot-time
-//! `2A`/`2C`, the button conditionals `D8`–`DB` and
+//! `2A`/`2C`, `D8`–`DB` and
 //! `DE`/`EE`/`FF` device settings, are refused with a reason, as is any
 //! address outside installed RDRAM, so a file applies whole or not at all.
 //! Disabling a code does not undo earlier stores.
@@ -175,7 +175,6 @@ fn parse_line(code: &str, rdram_bytes: usize) -> Result<Line, String> {
             button: false,
         })),
         0x2a | 0x2c => Err("boot-time codes other than F0/F1 are not supported".to_owned()),
-        0xd8..=0xdb => Err("button conditionals are not supported".to_owned()),
         0xde | 0xee | 0xff => Err("device settings codes are not supported".to_owned()),
         _ => Err(format!("code type {kind:02X} is not supported")),
     }
@@ -579,6 +578,16 @@ A0001008 0042
         );
         // Their lines keep their own code types.
         assert_eq!(cheats.lines()[1], "A9001002 2233");
+
+        // A repeater of a button store, and an uncached byte store, wait
+        // for the button too.
+        let cheats = Cheats::parse("50000202 0001\n89001010 1000\nA8001020 0077", MIB4).unwrap();
+        machine = super::tests::machine();
+        assert_eq!(cheats.apply(&mut machine, false).stores, 0);
+        assert_eq!(bytes(&mut machine, 0x1010, 4), [0; 4]);
+        assert_eq!(cheats.apply(&mut machine, true).stores, 3);
+        assert_eq!(bytes(&mut machine, 0x1010, 4), [0x10, 0x00, 0x10, 0x01]);
+        assert_eq!(bytes(&mut machine, 0x1020, 1), [0x77]);
     }
 
     #[test]
@@ -603,7 +612,7 @@ A0001008 0042
                 "50000201 0001\nF0001000 0001",
                 "line 2: a conditional or repeater must be followed by an 80",
             ),
-            ("D8001000 0001", "button conditionals"),
+            ("D8001000 0001", "code type D8 is not supported"),
             ("89001001 0001", "is odd"),
             ("EE000000 0000", "device settings"),
             ("12001000 0001", "code type 12"),

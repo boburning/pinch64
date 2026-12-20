@@ -501,7 +501,7 @@ GameShark button is held. The button is unbound by default: the
 **GameShark button** core option makes controller 1's Select the button
 (remap it like any other RetroPad button). A Voice Recognition Unit
 already uses Select, so with the unit plugged in the option does nothing.
-An entry with any other code, such as a D8 button conditional, or an address beyond
+An entry with any other code, such as a D8 code, or an address beyond
 installed RDRAM, applies none of its codes. Each time the frontend sends
 its cheats, the log names every refused entry, with its code and the
 reason, and the frontend shows one notice.

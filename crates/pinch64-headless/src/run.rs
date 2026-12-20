@@ -593,6 +593,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.format.startup_failure(StartupStage::Input);
         return Err("--disk-change request numbers must be less than the request count".into());
     }
+    if options.gameshark_presses.iter().any(|&n| n >= requests) {
+        options.format.startup_failure(StartupStage::Input);
+        return Err("--gameshark-press request numbers must be less than the request count".into());
+    }
     if options.roundtrip_after.is_some_and(|n| n >= requests) {
         options.format.startup_failure(StartupStage::Input);
         return Err("--roundtrip-after must be less than the request count".into());

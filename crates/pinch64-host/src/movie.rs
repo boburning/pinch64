@@ -498,7 +498,7 @@ impl Movie {
         let mut halt = None;
         let mut found_trace = false;
         // After the script come `disk-drive`, `disk`, `voice-unit`, `say`,
-        // `pak`, `cheat` and `halt` lines, in that order, then `trace`. Once one of them has come, every
+        // `pak`, `cheat`, `gameshark` and `halt` lines, in that order, then `trace`. Once one of them has come, every
         // later line until `trace` is one of them.
         let mut section = None;
         for (index, line) in lines.by_ref().enumerate() {
@@ -517,7 +517,7 @@ impl Movie {
             let Some(kind) = kind else {
                 if section.is_some() {
                     return Err(format!(
-                        "line {number}: expected a `disk-drive`, `disk`, `voice-unit`, `say`, `pak`, `cheat` or `halt` line, or `{TRACE}`"
+                        "line {number}: expected a `disk-drive`, `disk`, `voice-unit`, `say`, `pak`, `cheat`, `gameshark` or `halt` line, or `{TRACE}`"
                     ));
                 }
                 script_text.push_str(line);
@@ -1573,6 +1573,7 @@ mod tests {
             assert!(error.contains(reason), "{error} for:\n{bad}");
         }
     }
+
     #[test]
     fn gameshark_lines_name_the_requests_that_hold_the_button() {
         let cheats = Cheats::parse("8933B220 0102", 8 << 20).unwrap();

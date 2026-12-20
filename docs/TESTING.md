@@ -4232,7 +4232,7 @@ outstanding work in its issue; an early pilot is not universal compatibility.
 
 `pinch64 cartridge run --cheats FILE` applies a GameShark code file: one
 `XXXXXXXX YYYY` code per line with `#` comments. The supported subset is 80/81
-cached stores, A0/A1 uncached stores, D0-D3 conditionals, the 50 repeater
+cached stores, A0/A1 uncached stores, D0-D3 conditionals, the 50 repeater,
 F0/F1 boot-time stores and 88/89/A8/A9 button stores (see `pinch64_host::cheats`). The runner reads the file before boot and refuses
 it whole, with a line number, for any malformed or unsupported line: another
 code type, text that is not two hex fields, a byte value above `00FF`, an odd
@@ -4256,7 +4256,7 @@ reads from its own button. The button is a host input, unbound by
 default: `--gameshark-press REQUEST` holds it before that request, and the
 libretro core's `pinch64_gameshark_button` option makes controller 1's
 Select the button. A conditional before a button code still decides
-whether it stores; D8-DB button conditionals are refused.
+whether it stores. Other code types, such as D8, are refused.
 `button_cheats_store_only_while_the_host_holds_the_gameshark_button` covers
 the session rule.
 
@@ -4302,9 +4302,9 @@ codes as `cheat` lines, and `--movie` applies the movie's own codes and so
 refuses `--cheats` (see `--movie-out` under
 [headless cartridge field runs](#headless-cartridge-field-runs)). A trace
 binds no cheats, as it binds no input: `--verify-trace` needs the same
-`--cheats` file as the run that wrote it. Code-record files do not record
+`--cheats` file and `--gameshark-press` requests as the run that wrote it. Code-record files do not record
 cheats, so `--cheats` conflicts with `--code-verify`. The pilot does not
-cover button-activated codes, revision association, or a
+cover revision association or a
 standalone player toggle.
 
 ### Image clarity comparisons
