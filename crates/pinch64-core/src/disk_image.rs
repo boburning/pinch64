@@ -319,6 +319,14 @@ impl DiskImage {
             let from = MAME_ZONE_START[pzone] as usize
                 + usize::from(block.track - first_track) * 2 * block_bytes
                 + usize::from(block.block) * block_bytes;
+            // A defect list longer than the zone's spare tracks would move
+            // blocks past the zone.
+            let zone_end = MAME_ZONE_START
+                .get(pzone + 1)
+                .map_or(MAME_DISK_IMAGE_BYTES, |&start| start as usize);
+            if from + block_bytes > zone_end {
+                return Err(DiskImageError::SystemArea);
+            }
             let to = block.offset as usize;
             ndd[to..to + block_bytes].copy_from_slice(&mame[from..from + block_bytes]);
         }
@@ -356,16 +364,21 @@ impl DiskImage {
         system[..DEVELOPMENT_SYSTEM_BYTES].copy_from_slice(&header[..DEVELOPMENT_SYSTEM_BYTES]);
         system[4] = 0x10;
         system[5] = 0x10 | disk_type;
-        // An SDK header leaves the record's reserved word zero; an NDD dump's
-        // system record holds 0xffffffff there, so the converted disk is an
-        // NDD dump that loads again. ares leaves it zero.
+        // An SDK header leaves the record's reserved word zero, which ares
+        // and mupen64plus show the guest; an NDD dump's system record holds
+        // 0xffffffff there, and without it the converted disk would not be
+        // a valid NDD dump, so the guest sees 0xffffffff here.
         system[0x18..0x1c].fill(0xff);
         let rom = SYSTEM_AREA_LBAS..=SYSTEM_AREA_LBAS.saturating_add(rom_end);
         let ram = (ram_start != 0xffff).then(|| {
             SYSTEM_AREA_LBAS.saturating_add(ram_start)..=SYSTEM_AREA_LBAS.saturating_add(ram_end)
         });
-        let stored =
-            |lba: u16| rom.contains(&lba) || ram.as_ref().is_some_and(|ram| ram.contains(&lba));
+        // ares's `transform` skips every LBA past the RAM area's end, so a
+        // ROM area that runs past it is cut there.
+        let stored = |lba: u16| match &ram {
+            Some(ram) => (rom.contains(&lba) || ram.contains(&lba)) && lba <= *ram.end(),
+            None => rom.contains(&lba),
+        };
         let blocks = Self::map(&system, disk_type);
         let block_bytes = |block: &Block| usize::from(block.sector_bytes) * SECTORS_PER_BLOCK;
         let size = D64_HEADER_BYTES
@@ -380,7 +393,8 @@ impl DiskImage {
         let system_block = ZONE_SECTOR_BYTES[0] * SECTORS_PER_BLOCK;
         for lba in DEVELOPMENT_SYSTEM_LBAS {
             let start = usize::from(lba) * system_block;
-            for sector in ndd[start..start + system_block]
+            // 85 records, as ares writes; the rest of the block stays zero.
+            for sector in ndd[start..start + DEVELOPMENT_SYSTEM_BYTES * SECTORS_PER_BLOCK]
                 .as_chunks_mut::<DEVELOPMENT_SYSTEM_BYTES>()
                 .0
             {
@@ -738,6 +752,23 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_mame_dump_with_more_defects_than_spare_tracks_is_refused() {
+        // Thirteen defects in head 1's innermost zone move its blocks past
+        // the end of the dump.
+        let ndd = image(0, &[(15, 0); 13]);
+        assert_eq!(ndd[8 + 15], 13);
+        let mut mame = vec![0; MAME_DISK_IMAGE_BYTES];
+        for lba in RETAIL_SYSTEM_LBAS {
+            let start = usize::from(lba) * BLOCK;
+            mame[start..start + BLOCK].copy_from_slice(&ndd[start..start + BLOCK]);
+        }
+        assert_eq!(
+            DiskImage::from_dump(&mame).unwrap_err(),
+            DiskImageError::SystemArea
+        );
+    }
+
     /// A D64 header for a type 0 disk with ROM LBAs 24–25 and RAM LBA
     /// 0x5a2, the first of type 0's RAM area.
     fn d64_header() -> Vec<u8> {
@@ -805,6 +836,13 @@ pub(crate) mod tests {
         no_ram[0xe2..0xe6].fill(0xff);
         no_ram.truncate(D64_HEADER_BYTES + 2 * 0x4d08);
         assert!(DiskImage::from_dump(&no_ram).is_ok());
+        // As in ares, a RAM area that ends before the ROM area cuts it:
+        // ROM LBAs 24–27 with RAM LBA 25 store only LBAs 24 and 25.
+        let mut cut = d64_header();
+        cut[0xe0..0xe2].copy_from_slice(&3u16.to_be_bytes());
+        cut[0xe2..0xe6].copy_from_slice(&[0, 1, 0, 1]);
+        cut.extend(vec![0; 2 * 0x4d08]);
+        assert!(DiskImage::from_dump(&cut).is_ok());
         for (at, value) in [(0x00, 0xe8), (0x05, 7), (0x1c, 0), (0xe4, 0xff)] {
             let mut bad = d64.clone();
             bad[at] = value;

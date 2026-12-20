@@ -924,7 +924,7 @@ fn disk_drive_boots_refuse_an_ipl_no_drive_cic_authenticates() {
 }
 
 #[test]
-fn a_disk_needs_the_drive_and_an_ndd_sized_image() {
+fn a_disk_needs_the_drive_and_a_disk_image() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-drive-disk");
     std::fs::create_dir_all(&dir).unwrap();
     let mut ipl = vec![0; 4 << 20];
