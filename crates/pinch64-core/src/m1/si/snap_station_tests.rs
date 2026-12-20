@@ -74,8 +74,10 @@ fn station_at(step: u8) -> Si {
 #[test]
 fn the_game_finds_the_station_and_saves_through_it() {
     let mut si = station_at(0);
-    // The probe: 32 0xfe, then 32 0x85 written, and 0x85 read back. libultra's
-    // data CRC of 32 0x85 bytes is 0xf5.
+    // The probe: 32 0xfe, then 32 0x85 written, and 0x85 read back. The
+    // write-up's log shows zeros read after the 0xfe write; the model always
+    // answers 0x85, as Chambers' Project64 station does. libultra's data
+    // CRC of 32 0x85 bytes is 0xf5.
     write_block(&mut si, PROBE, 0xfe, ms(1));
     assert_eq!(read_block(&mut si, PROBE, ms(2)), ([0x85; 32], 0xf5));
     write_block(&mut si, PROBE, 0x85, ms(3));
@@ -185,18 +187,21 @@ fn the_station_works_in_port_4_and_survives_snapshots() {
     assert_eq!((status.step, status.photos_shown), (0x02, 1));
     assert_eq!(status.shown_at, Some(GuestTime::from_ticks(ms(3))));
     // A station's state shows in the fingerprint, and another device in
-    // its place does not restore.
-    let mut fresh = Si::cartridge(None);
-    fresh.set_cartridge_controller(3, Some(Default::default()));
-    fresh.set_extra_pak(
-        3,
-        Some(Accessory::SnapStation {
-            step: 0,
-            photos_shown: 0,
-        }),
-        GuestTime::from_ticks(0),
-    );
-    assert_ne!(fingerprint(&fresh), fingerprint(&si));
+    // its place does not restore. Two consoles that differ only in the
+    // station's step or photo count have different fingerprints.
+    let station = |step, photos_shown| {
+        let mut si = Si::cartridge(None);
+        si.set_cartridge_controller(3, Some(Default::default()));
+        si.set_extra_pak(
+            3,
+            Some(Accessory::SnapStation { step, photos_shown }),
+            GuestTime::from_ticks(0),
+        );
+        si
+    };
+    let fresh = station(0, 0);
+    assert_ne!(fingerprint(&fresh), fingerprint(&station(0x33, 0)));
+    assert_ne!(fingerprint(&fresh), fingerprint(&station(0, 1)));
     assert!(fresh.same_cartridge_paks(&si));
     let mut rumble = Si::cartridge(None);
     rumble.set_cartridge_controller(3, Some(Default::default()));

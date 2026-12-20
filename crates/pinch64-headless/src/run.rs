@@ -716,10 +716,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .mouse
         .start(&mut session)
         .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    if let Some(dir) = options.paks.snap_station_out() {
+        snap_station::check_out(dir)
+            .inspect_err(|_| options.format.startup_failure(StartupStage::OutputPaths))?;
+    }
     let mut kiosk = options
         .paks
         .has_snap_station()
-        .then(snap_station::Kiosk::default);
+        .then(|| snap_station::Kiosk::new(cfg!(feature = "rdp") && options.render));
     let mut kiosk_error = None;
     let mut initial_paks = paks::identities(&session);
     let [pak, second, third, fourth] = initial_paks.clone();
@@ -870,6 +874,20 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     // after a --disk-change.
     let boot_sha256 = lower_hex(&session.cartridge_sha256());
     for index in 0..requests {
+        // The kiosk resets the console between requests, as the game asked
+        // during the previous one. Its replacement starts a new timeline.
+        if let Some(kiosk) = &mut kiosk
+            && kiosk.reset_if_due(&mut session, index)
+        {
+            #[cfg(feature = "native-cpu")]
+            if let Some(native) = &mut native {
+                native.restart();
+            }
+            #[cfg(feature = "rdp")]
+            if options.rdp_draws {
+                session.enable_rdp_draws();
+            }
+        }
         // Only restore if the run actually continues past this boundary.
         // Do not consume input or count a request on a restore failure.
         if options.roundtrip_after == Some(index) {
@@ -1064,6 +1082,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         {
             first_exception = Some((index, symbols.lookup(session.machine(), registers.epc)));
         }
+        let scanned = digest.is_some();
         fields.push(FieldRecord {
             replay_trace,
             exceptions: options.cpu_exceptions.then(|| Box::new(exceptions)),
@@ -1091,12 +1110,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if let Some(kiosk) = &mut kiosk
             && halt.is_none()
         {
-            let field = (outcome == "field")
+            // Only this request's own picture: `last` may be an older one.
+            let field = scanned
                 .then_some(last.as_ref())
                 .flatten()
                 .map(|image| (image.width, image.height, image.rgb.as_slice()));
             if let Err(error) =
-                kiosk.after_request(&mut session, index, field, options.paks.snap_station_out())
+                kiosk.after_request(&session, field, options.paks.snap_station_out())
             {
                 kiosk_error = Some(error);
                 break;

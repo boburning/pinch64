@@ -3,7 +3,7 @@
 //! The kiosk side of a virtual Snap Station: it resets the console when the
 //! game asks and keeps the photos the game shows it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pinch64_core::{ControllerState, GUEST_TICKS_PER_SECOND};
 use pinch64_host::CartridgeSession;
@@ -15,8 +15,11 @@ pub const PORT: usize = 3;
 const CAPTURE_AFTER_TICKS: u64 = GUEST_TICKS_PER_SECOND / 4;
 
 /// What the kiosk did during a run.
-#[derive(Default)]
 pub struct Kiosk {
+    /// Whether the run has a renderer, so that photos can be captured.
+    captures: bool,
+    /// The game asked for a reset that the next request starts with.
+    reset_due: bool,
     /// Requests before which the console was reset, counted from 0.
     resets: Vec<u32>,
     /// Photos the game has shown, as the station counted them.
@@ -43,13 +46,37 @@ pub fn connect(index: u32, ports: &mut [Option<ControllerState>; 4]) -> Result<(
 }
 
 impl Kiosk {
-    /// Act after request `index`: note photos, capture one from `field`
-    /// (the request's scanout as RGB8, with its size) when due, and reset
-    /// the console if the game asked. Returns a write failure.
+    /// A kiosk that captures photos only when `captures`: the run renders.
+    pub fn new(captures: bool) -> Self {
+        Self {
+            captures,
+            reset_due: false,
+            resets: Vec::new(),
+            seen: 0,
+            pending: None,
+            written: Vec::new(),
+            missed: Vec::new(),
+        }
+    }
+
+    /// Reset the console before request `index` if the game asked for it
+    /// after the previous one. Returns whether it did, so the caller can
+    /// restart what depends on the old timeline.
+    pub fn reset_if_due(&mut self, session: &mut CartridgeSession, index: u32) -> bool {
+        if !std::mem::take(&mut self.reset_due) {
+            return false;
+        }
+        session.reset();
+        self.resets.push(index);
+        true
+    }
+
+    /// Act after a request: note photos, capture one from `field` (the
+    /// request's scanout as RGB8, with its size) when due, and plan a reset
+    /// before the next request if the game asked. Returns a write failure.
     pub fn after_request(
         &mut self,
-        session: &mut CartridgeSession,
-        index: u32,
+        session: &CartridgeSession,
         field: Option<(u32, u32, &[u8])>,
         out: Option<&Path>,
     ) -> Result<(), String> {
@@ -57,13 +84,15 @@ impl Kiosk {
             return Ok(());
         };
         if station.photos_shown > self.seen {
-            if let Some((photo, _)) = self.pending.take() {
-                self.missed.push(photo);
+            if self.captures {
+                if let Some((photo, _)) = self.pending.take() {
+                    self.missed.push(photo);
+                }
+                self.missed.extend(self.seen + 1..station.photos_shown);
+                let shown = station.shown_at.expect("a shown photo has a time");
+                self.pending = Some((station.photos_shown, shown.ticks() + CAPTURE_AFTER_TICKS));
             }
-            self.missed.extend(self.seen + 1..station.photos_shown);
             self.seen = station.photos_shown;
-            let shown = station.shown_at.expect("a shown photo has a time");
-            self.pending = Some((self.seen, shown.ticks() + CAPTURE_AFTER_TICKS));
         }
         let now = session.machine().observe_cpu().time.ticks();
         if let Some((photo, due)) = self.pending
@@ -85,8 +114,7 @@ impl Kiosk {
             if let Some((photo, _)) = self.pending.take() {
                 self.missed.push(photo);
             }
-            session.reset();
-            self.resets.push(index + 1);
+            self.reset_due = true;
         }
         Ok(())
     }
@@ -104,9 +132,10 @@ impl Kiosk {
             "port": PORT + 1,
             "step": station.map(|station| station.step),
             "photos_shown": self.seen,
-            "photos_captured": self.written,
-            "photos_missed": self.missed,
+            "photos_captured": self.captures.then_some(&self.written),
+            "photos_missed": self.captures.then_some(&self.missed),
             "resets_before": self.resets,
+            "reset_due": self.reset_due,
             "out": out.map(Path::display).map(|dir| dir.to_string()),
         })
     }
@@ -124,23 +153,51 @@ impl Kiosk {
                     .join(", ")
             }
         };
-        vec![
+        let mut lines = vec![if self.captures {
             format!(
                 "Snap Station photos shown {}, captured {}, missed {}",
                 self.seen,
                 list(&self.written),
                 list(&self.missed)
-            ),
-            format!("Snap Station resets before requests {}", list(&self.resets)),
-        ]
+            )
+        } else {
+            format!(
+                "Snap Station photos shown {}, not captured without --render",
+                self.seen
+            )
+        }];
+        lines.push(format!(
+            "Snap Station resets before requests {}",
+            list(&self.resets)
+        ));
+        if self.reset_due {
+            lines.push("Snap Station reset due after the last request".to_owned());
+        }
+        lines
     }
 }
 
-fn write_photo(path: &PathBuf, width: u32, height: u32, rgb: &[u8]) -> Result<(), String> {
+/// Check before the run that photos can be written to `dir`.
+pub fn check_out(dir: &Path) -> Result<(), String> {
+    if dir.is_dir() {
+        Ok(())
+    } else {
+        Err(format!(
+            "--snap-station-out {}: not an existing directory",
+            dir.display()
+        ))
+    }
+}
+
+/// Write a binary PPM to a new file, removing it if the write fails.
+fn write_photo(path: &Path, width: u32, height: u32, rgb: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
     ppm.extend_from_slice(rgb);
-    std::fs::File::create_new(path)
-        .and_then(|mut file| file.write_all(&ppm))
-        .map_err(|error| format!("--snap-station-out {}: {error}", path.display()))
+    let mut file = std::fs::File::create_new(path)
+        .map_err(|error| format!("--snap-station-out {}: {error}", path.display()))?;
+    file.write_all(&ppm).map_err(|error| {
+        let _ = std::fs::remove_file(path);
+        format!("--snap-station-out {}: {error}", path.display())
+    })
 }

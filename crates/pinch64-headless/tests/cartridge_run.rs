@@ -6283,13 +6283,28 @@ fn the_snap_station_resets_the_console_when_the_game_asks() {
             "port": 4,
             "step": 0x5a,
             "photos_shown": 0,
-            "photos_captured": [],
-            "photos_missed": [],
+            "photos_captured": null,
+            "photos_missed": null,
             "resets_before": [1],
+            "reset_due": false,
             "out": null,
         })
     );
     assert_eq!(report["memory"][0]["sha256"], sha256_hex(&[0x5a]).as_str());
+    // The reset waits for the next request, so a run that ends with the
+    // request that asked for it reports that request's console: the first
+    // boot read step 0.
+    let (output, report) = run_json(
+        &rom,
+        &["--fields", "1", "--snap-station", "--memory", &step],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(
+        report["snap_station"]["resets_before"],
+        serde_json::json!([])
+    );
+    assert_eq!(report["snap_station"]["reset_due"], true);
+    assert_eq!(report["memory"][0]["sha256"], sha256_hex(&[0x00]).as_str());
     assert_eq!(
         report["paks"],
         serde_json::json!([null, null, null, {"kind": "snap_station", "step": 0x5a, "photos_shown": 0}])
@@ -6395,6 +6410,20 @@ fn the_snap_station_keeps_each_photo_the_game_shows() {
         ],
     );
     assert_eq!(output.status.code(), Some(1), "{report}");
+    // A directory that does not exist fails before the run.
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "30",
+            "--render",
+            "--snap-station",
+            "--snap-station-out",
+            scratch.0.join("missing").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert!(report.get("snap_station").is_none(), "{report}");
     // Ending within the hold misses the photo.
     let (output, report) = run_json(&rom, &["--fields", "5", "--render", "--snap-station"]);
     assert!(output.status.success(), "{report}");

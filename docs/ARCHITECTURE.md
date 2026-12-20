@@ -5666,7 +5666,9 @@ James Chambers' 2021 [protocol write-up](https://jamchamb.github.io/2021/08/17/s
 for facts only; no capture of a kiosk exists. The port answers as a
 controller with the station in its Pak slot. A read from `0x8000` returns
 32 bytes of `0x85`, the identifier the game checks at power-on after it
-writes `0xfe` and `0x85` blocks there. Only the last byte of a write to
+writes `0xfe` and `0x85` blocks there. The write-up's log shows zeros read
+after the `0xfe` write; answering `0x85` always follows the Project64
+station and is a model choice. Only the last byte of a write to
 `0xc000` counts: it sets the station's step. The game writes `0xcc` before
 its save and `0x33` after it, `0x5a` when the kiosk may reset the console,
 and `0x01`, then `0x02` for each photo, then `0x04` around the print
@@ -5678,8 +5680,9 @@ read zeros. The echo, the hold length and the busy byte are model choices
 that agree with the reported game replies. The station is part of the
 snapshot and the cartridge fingerprint (`JSNP`), and a restore needs a
 station in the same port. The station asks for a reset rather than doing
-it; the host chooses how. The headless kiosk resets with a cold boot, which
-keeps the station's step and photo count and the cartridge save. Movies and
+it; the host chooses how. The headless kiosk cold boots before the next
+request, after the request's results are sampled, and keeps the station's
+step and photo count and the cartridge save. Movies and
 traces do not record it yet. The kiosk board, cartridge selector, printer
 and print format are unmodeled.
 

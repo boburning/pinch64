@@ -1072,7 +1072,9 @@ keeping the station and the cartridge save; see
 existing directory as `photo-NN.ppm`, from the field that ends a quarter
 second after the game shows it. JSON `paks` reports the station's step and
 photo count, and `snap_station` reports `photos_shown`, the photos captured
-and missed, and the requests before which the console was reset.
+and missed (null without `--render`), the requests before which the console
+was reset, and `reset_due` when the game asked for a reset in the last
+request. The directory must exist when the run starts.
 `--snap-station` excludes movies, traces, `--poll-input`, a declared start
 and another Pak on port 4.
 
