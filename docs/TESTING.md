@@ -851,11 +851,12 @@ loads. `--disk-change N:none|FILE` takes the disk out before request
 `N`, even mid-transfer, or inserts the NDD image FILE into the empty
 drive; `N:none` then `N:FILE` swaps disks, and a disk of an image taken
 out earlier in the run, from any file of that image, goes back in as the
-guest left it. Each change is reported
+same disk, with what the guest wrote to it. Each change is reported
 (`disk_changes` in JSON: `request`, `change` (`eject` or `insert`),
 `sha256` of the disk inserted or taken out with its writes,
-`written_blocks` for an ejected disk, and `outcome`); a refused change
-(`empty`, `occupied` or `invalid`) or one not made by the end fails the
+`written_blocks` for an ejected disk, counted over the whole run, and
+`outcome`); a refused change
+(`empty` or `occupied`) or one not made by the end fails the
 run. The `disk` section and `--disk-out` then
 describe the disk in the drive at the end: `inserted` is false, and
 `--disk-out` fails the run, when the drive ends empty. Reports name the disk's SHA-256 where
