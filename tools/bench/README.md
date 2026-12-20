@@ -952,9 +952,30 @@ target/release/pinch64 cartridge run --render --fields 1200 \
 python3 -I tools/bench/code_origin.py "$work/code.jsonl" IMAGE.z64
 ```
 
-Use the same big-endian z64 image. With a `--code-stores` record the
-report adds `stores`: per class, the lines whose every word a CPU store
-wrote, and the producer store PCs ranked by words written. It also adds
+Use the same big-endian z64 image. Add `--code-stores` to the run to
+distinguish matching bytes from recorded cartridge origins. For example,
+a CPU store of the same value after a PI copy leaves a line
+`loaded_verbatim` but clears the origin of the word it touches. In the
+opposite order the word can name both the store and the cartridge address.
+
+When the lines have `rom` entries the report adds a `rom` summary.
+`words` counts named words across line entries. `complete_lines` counts
+entries with all eight words named and `partial_lines` those with one
+to seven. `versions` counts distinct pairs of physical line address and
+bytes. `image_versions` counts those with all eight origins in **one**
+entry, even if different loads supplied the words. Compare that count
+with `code_replay_out.image_versions` on a successful export **without**
+a replay range. A replay takes precedence over the image.
+
+The tool checks each named word against four bytes at its recorded
+address. It rejects mismatches and mixed records with origins on only
+some lines. Older records without `rom` omit the summary. This check
+cannot identify the whole image or recover missing observations.
+A restore forgets origins for future fills until new copies arrive.
+
+With `--code-stores` the report includes `stores`, which ranks producer
+store PCs by words written and counts lines with a store for every
+word in each class. It also adds
 `inputs`, which groups producer store PCs into routines and lists the
 cartridge extents that loads near each routine read. That link is a
 heuristic: PCs within `--window` bytes (default `0x100`) count as one

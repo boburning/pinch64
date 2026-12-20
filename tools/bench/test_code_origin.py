@@ -23,10 +23,13 @@ def load(ticks, offset, dram, length):
                      "dram": f"0x{dram:08X}", "length": length}}
 
 
-def line(ticks, physical, data, stores=None):
+def line(ticks, physical, data, stores=None, rom=None):
     entry = {"line": {"ticks": ticks, "physical": f"0x{physical:08X}", "bytes": data.hex()}}
     if stores is not None:
         entry["line"]["stores"] = [None if pc is None else f"0x{pc:08X}" for pc in stores]
+    if rom is not None:
+        entry["line"]["rom"] = [None if offset is None else f"0x{0x1000_0000 + offset:08X}"
+                                for offset in rom]
     return entry
 
 
@@ -56,6 +59,9 @@ class CodeOrigin(unittest.TestCase):
         self.assertEqual(report["loads"], sum(1 for entry in entries if "load" in entry))
         self.stores = report.get("stores")
         self.inputs = report.get("inputs")
+        self.rom = report.get("rom")
+        if not any("rom" in e.get("line", {}) for e in entries):
+            self.assertNotIn("rom", report)
         return report["classes"]
 
     def test_a_covered_line_matches_or_differs_from_its_load(self):
@@ -281,6 +287,77 @@ class CodeOrigin(unittest.TestCase):
         self.run_tool([load(10, 0x1000, 0x400, 0x100), line(20, 0x400, CPU_MADE)])
         self.assertIsNone(self.stores)
         self.assertIsNone(self.inputs)
+
+    def test_equal_bytes_and_producer_can_have_different_rom_coverage(self):
+        # Same-value store after the PI copy, then the opposite order.
+        # The store PC survives either way. Only the later copy names word 0.
+        offsets = list(range(0x40, 0x60, 4))
+        stores = [0x8000_050C] + [None] * 7
+        for rom, complete in (([None] + offsets[1:], 0), (offsets, 1)):
+            entries = [load(1, 0x40, 0x800, 32), line(2, 0x800, IMAGE[0x40:0x60], stores, rom)]
+            self.assertEqual(self.run_tool(entries), only("loaded_verbatim"))
+            self.assertEqual(self.stores["producers"], [{"pc": "0x8000050C", "words": 1}])
+            self.assertEqual(self.rom, {"words": 7 + complete, "complete_lines": complete,
+                                        "partial_lines": 1 - complete, "versions": 1,
+                                        "image_versions": complete})
+
+    def test_rom_versions_need_one_complete_fill_at_that_address_with_those_bytes(self):
+        offsets = list(range(0x40, 0x60, 4))
+        data = IMAGE[0x40:0x60]
+        empty = [None] * 8
+        entries = [
+            # Complementary partial fills cannot establish a complete version.
+            line(1, 0x400, data, empty, [None] + offsets[1:]),
+            line(2, 0x400, data, empty, offsets[:-1] + [None]),
+            # Same bytes elsewhere. Two complete fills count once.
+            line(3, 0x420, data, empty, offsets),
+            line(4, 0x420, data, [0x8000_1000] * 8, offsets),
+            line(5, 0x420, data, empty, empty),
+            # Other bytes at a reused address, first partial then complete.
+            line(6, 0x420, IMAGE[:32], empty, [0] + [None] * 7),
+            line(7, 0x420, IMAGE[:32], empty, range(0, 32, 4)),
+        ]
+        for order in (entries, entries[::-1]):
+            self.assertEqual(self.run_tool(order), only("image_elsewhere", 7))
+            self.assertEqual(self.rom, {"words": 39, "complete_lines": 3, "partial_lines": 3,
+                                        "versions": 3, "image_versions": 2})
+
+    def test_rom_words_can_come_from_separate_places_up_to_the_image_end(self):
+        offsets = [len(IMAGE) - 4, 0x102, 0x20, 0, 0x80, 0x84, 0x88, 0x8c]
+        data = b"".join(IMAGE[i:i + 4] for i in offsets)
+        self.assertEqual(self.run_tool([line(1, 0x400, data, [None] * 8, offsets)]),
+                         only("not_in_image"))
+        self.assertEqual(self.rom, {"words": 8, "complete_lines": 1, "partial_lines": 0,
+                                    "versions": 1, "image_versions": 1})
+
+    def test_only_named_rom_words_must_match(self):
+        entry = line(1, 0x400, IMAGE[0x40:0x60], [None] * 8, [0x40] + [None] * 7)
+        altered = bytearray(IMAGE)
+        altered[0x44] ^= 1
+        self.run_tool([entry], altered)
+        self.assertEqual(self.rom["words"], 1)
+        altered[0x43] ^= 1
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), redirect_stderr(err):
+            self.run_tool([entry], altered)
+        self.assertIn("record line 1", err.getvalue())
+        self.assertIn("match", err.getvalue())
+
+    def test_mixed_missing_or_invalid_rom_evidence_is_refused(self):
+        data, empty = IMAGE[32:64], [None] * 8
+        tagged = line(1, 0x400, data, empty, empty)
+        legacy = line(2, 0x420, data, empty)
+        for entries in ([tagged, legacy], [legacy, tagged], [line(1, 0x400, data, rom=empty)],
+                        [line(1, 0x404, data, empty, empty)],
+                        [line(1, 1 << 32, data, empty, empty)]):
+            with self.subTest(entries=entries), self.assertRaises(SystemExit), \
+                    redirect_stderr(io.StringIO()):
+                self.run_tool(entries)
+        for rom in (None, {}, empty[:7], empty + [None], [1] * 8, ["unknown"] * 8,
+                    ["0x1000_0020"] + empty[1:], ["0x0FFFFFFF"] * 8, ["0x1FC00000"] * 8,
+                    [f"0x{0x1000_0000 + len(IMAGE) - 3:08X}"] + empty[1:]):
+            with self.subTest(rom=rom), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                self.run_tool([{"line": {**tagged["line"], "rom": rom}}])
 
     def test_inputs_link_reads_near_a_routine_of_store_pcs(self):
         entries = [
