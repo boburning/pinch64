@@ -1090,7 +1090,8 @@ without RAM has neither digest, and `changed` is then false. A cartridge
 that keeps neither RAM nor a timer refuses `--game-boy-save-out`. Movies, traces
 and declared starts do not record the Pak, so `--transfer-pak` excludes
 `--movie`, `--movie-out` and `--verify-trace`, and a script with a start
-line refuses it.
+line refuses it. A Transfer Pak stays in its slot, so `--pak-change` cannot
+name its port.
 
 To run a game as at a Pokémon Snap Station kiosk, add `--snap-station`. It
 plugs the station's link into port 4, so the input script cannot name that
