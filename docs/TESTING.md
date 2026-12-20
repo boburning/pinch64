@@ -967,7 +967,7 @@ use `--buffered-eeprom` on both runs. Its `buffered-eeprom` marker follows
 `boot` or `expansion-pak` and precedes the save identity. Without that marker a
 boot declaration requires timed writes. A hardware mismatch in either
 direction refuses replay before the first request. A declared start
-still excludes `--is-viewer`, `--sd-card`, `--disk-drive-ipl` and `--bio-sensor`. Scripts without a start line use the requested
+still excludes `--is-viewer`, `--sd-card`, `--disk-drive-ipl`, `--bio-sensor` and `--snap-station`. Scripts without a start line use the requested
 launch hardware.
 
 For a recording with controller accessories, supply the same starting media.
@@ -1061,6 +1061,20 @@ one Pak, and movies and traces do not record the sensor, so
 `--bio-sensor` excludes `--movie`, `--movie-out` and `--verify-trace`. A
 declared start describes a console without the sensor, so a script with
 one refuses `--bio-sensor`.
+
+To run a game as at a Pokémon Snap Station kiosk, add `--snap-station`. It
+plugs the station's link into port 4, so the input script cannot name that
+port, and port 4 answers as a controller at rest. When the game asks the
+station to reset the console, the run cold boots before the next request,
+keeping the station and the cartridge save; see
+[Snap Station](ARCHITECTURE.md#snap-station). With `--render`,
+`--snap-station-out DIR` writes each photo the game shows the station to an
+existing directory as `photo-NN.ppm`, from the field that ends a quarter
+second after the game shows it. JSON `paks` reports the station's step and
+photo count, and `snap_station` reports `photos_shown`, the photos captured
+and missed, and the requests before which the console was reset.
+`--snap-station` excludes movies, traces, `--poll-input`, a declared start
+and another Pak on port 4.
 
 To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
 once per card you want to keep. For example, write on port 1 and reopen
