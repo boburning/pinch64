@@ -1029,7 +1029,7 @@ reference CPU stays the default and native CPU speed stays parked.
   [Re-measured solo](https://github.com/boburning/pinch64/issues/3#issuecomment-7885697430);
   earlier figures came from arms run concurrently and are superseded.
   Sharing the host biased them, and it inflated the compiled arms' ratios
-  more.
+  more than the reference's.
 - **Interpretation.** Relaxing timing alone does not help: R is slower than
   exact native. R2's advantage over exact native, about 13% (10–16% across
   runs), comes from what it added inside units (COP1 in traces, linked
