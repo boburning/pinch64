@@ -202,6 +202,10 @@ enum CartridgeAction {
     Boot {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
+        /// IMAGE is a 4 MiB 64DD IPL ROM in big-endian order: boot a console
+        /// with the 64DD attached, no disk inserted and no cartridge.
+        #[arg(long, conflicts_with = "sd_card")]
+        disk_drive: bool,
         /// Maximum retired instructions, starting at the IPL2 handoff.
         #[arg(long, value_name = "N")]
         instruction_budget: u64,
@@ -290,6 +294,10 @@ enum CartridgeAction {
     Run {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
+        /// IMAGE is a 4 MiB 64DD IPL ROM in big-endian order: boot a console
+        /// with the 64DD attached, no disk inserted and no cartridge.
+        #[arg(long, conflicts_with_all = ["save", "save_out", "sd_card", "movie", "movie_out"])]
+        disk_drive: bool,
         /// Number of field requests. A request with a blank VI ends at the
         /// session's field budget and is reported as `no_field`.
         /// Required unless --movie supplies it.
@@ -578,6 +586,7 @@ fn main() -> ExitCode {
                 }),
                 CartridgeAction::Boot {
                     image,
+                    disk_drive,
                     instruction_budget,
                     stop_at,
                     format,
@@ -619,6 +628,7 @@ fn main() -> ExitCode {
                         format,
                         engine,
                         BootBoard {
+                            disk_drive,
                             is_viewer,
                             expansion_pak,
                             sd_card,
@@ -668,6 +678,7 @@ fn main() -> ExitCode {
                     .exit(),
                 CartridgeAction::Run {
                     image,
+                    disk_drive,
                     fields,
                     #[cfg(feature = "native-cpu")]
                     engine,
@@ -713,6 +724,7 @@ fn main() -> ExitCode {
                     format,
                 } => run::run(&run::RunOptions {
                     image: &image,
+                    disk_drive,
                     fields,
                     #[cfg(feature = "native-cpu")]
                     native_cpu: matches!(engine, FieldEngine::Native),
@@ -798,6 +810,15 @@ fn report_publication_failure(native: Option<&pinch64_core::NativeCpu>) {
     }
 }
 
+fn read_disk_drive_ipl(path: &Path, format: Format) -> Result<pinch64_core::DiskDriveIpl, String> {
+    let bytes = case::read_bounded(path, pinch64_core::DISK_DRIVE_IPL_BYTES as u64, "64DD IPL")
+        .inspect_err(|_| format.startup_failure(StartupStage::ReadImage))
+        .map_err(|error| error.to_string())?;
+    pinch64_core::DiskDriveIpl::new(bytes.into())
+        .inspect_err(|_| format.startup_failure(StartupStage::Boot))
+        .map_err(|error| format!("64DD IPL {}: {error}", path.display()))
+}
+
 fn read_cartridge(path: &Path, format: Format) -> Result<CartridgeImage, String> {
     let bytes = case::read_bounded(path, CARTRIDGE_ROM_MAX_BYTES as u64, "cartridge image")
         .inspect_err(|_| format.startup_failure(StartupStage::ReadImage))
@@ -881,6 +902,7 @@ struct BootLimits {
 }
 
 struct BootBoard {
+    disk_drive: bool,
     is_viewer: bool,
     expansion_pak: bool,
     sd_card: Option<PathBuf>,
@@ -900,16 +922,27 @@ fn boot_cartridge(
     // Read before running, so the report states the file the run used.
     let symbols = symbols.map(symbols::read);
     let BootBoard {
+        disk_drive,
         is_viewer,
         expansion_pak,
         sd_card,
         sd_card_out,
     } = board;
-    let image = read_cartridge(path, format)?;
-    let cartridge_sha256 = result::lower_hex(&image.sha256());
-    let mut machine = Machine::start_cartridge_ipl3(image)
-        .inspect_err(|_| format.startup_failure(StartupStage::Boot))
-        .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    let (cartridge_sha256, mut machine) = if disk_drive {
+        let ipl = read_disk_drive_ipl(path, format)?;
+        let sha256 = result::lower_hex(&ipl.sha256());
+        let machine = Machine::start_disk_drive_ipl3(ipl, None)
+            .inspect_err(|_| format.startup_failure(StartupStage::Boot))
+            .map_err(|error| format!("64DD IPL {}: {error}", path.display()))?;
+        (sha256, machine)
+    } else {
+        let image = read_cartridge(path, format)?;
+        let sha256 = result::lower_hex(&image.sha256());
+        let machine = Machine::start_cartridge_ipl3(image)
+            .inspect_err(|_| format.startup_failure(StartupStage::Boot))
+            .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+        (sha256, machine)
+    };
     if expansion_pak {
         machine
             .install_expansion_pak()

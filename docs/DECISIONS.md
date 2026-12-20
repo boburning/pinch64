@@ -29,7 +29,7 @@ result; they are not an obligation to ship every candidate.
 | D10 | Cranelift as the first CPU native backend | Approved starting choice | Measure integrated correctness, reconstruction, execution/compilation cost, memory and host behavior. Compare another backend only to resolve a concrete limitation or question. |
 | D11 | Complementary optimizing backend; LLVM and MLIR remain conditional | Conditional experiment | For a measured compiler limitation, compare representative CPU regions or selected RSP workloads under the same guest effects and continuation. LLVM AOT/ORC is a candidate; MLIR needs its own representation or transformation benefit. Neither is a prerequisite to AOT or a universal runtime dependency. |
 | D12 | Copy-and-patch compilation | Conditional experiment | Investigate if compilation latency or compiler footprint is a demonstrated problem. |
-| D13 | Slint product frontend with a Slint-independent Rust player library and narrow presentation adapter | December 18 owner-approved big-bang migration; Qt remains the implemented baseline until cutover | Stop new Qt-specific work. Execute [W0–W6 and A01–A20](SLINT_MIGRATION.md) under #370, retaining Rust services and current behavior. Android has separate platform acceptance. [Frontend direction](FRONTEND.md) |
+| D13 | Slint product frontend with a Slint-independent Rust player library and narrow presentation adapter | Owner approved December 18, 2026 | Keep the Rust services and Slint adapter together in a single desktop cutover. Verify [W0–W6 and A01–A20](SLINT_MIGRATION.md) under #370. Android has separate platform acceptance. [Frontend direction](FRONTEND.md) |
 | D14 | Thin libretro adapter using the same core | Approved | Exercise lifecycle, execution, serialization, input, audio/video and graphics negotiation early. |
 | D15 | Solver-assisted checks for selected transformations | Conditional experiment | Use bounded arithmetic/vector proofs where they resolve a real uncertainty; do not require a proof framework before useful execution or invoke a solver during ordinary play. |
 | D16 | CPU rendering alongside GPU rendering | Experiment | Adopt only if reduced readback/state costs outweigh duplicated computation on measured workloads. |
@@ -68,19 +68,18 @@ prerequisite. Existing alternatives remain open when new evidence warrants them.
 
 The December 18, 2026 owner decision selects the [Slint big-bang migration](SLINT_MIGRATION.md),
 superseding the December 9 Qt direction and December 14 retain-Qt checkpoint.
-Stop starting, extending or merging Qt/QML-specific product work; reconcile
-active claims under [M4-09 / #370](https://github.com/boburning/pinch64/issues/370).
-Preserve reusable Rust services, branches and evidence. The [Qt player](../frontend/qt/README.md)
-remains the current implemented baseline, with its build/test/package paths,
-until the single cutover. Existing SDL3 and Kotlin diagnostics retain their roles.
+The [Rust player service](../crates/pinch64-player/README.md) owns commands,
+observations, lifetime and recovery. The [Slint frontend](../crates/pinch64-slint/README.md)
+owns the executable, native input and dialogs, and presentation. SDL3
+desktop and Kotlin Android diagnostics retain their roles.
 
-Refactor the Rust adapter into `pinch64-player` and use `pinch64-slint` for the
-integrated UI, native input/dialogs and presentation. Prove the real game slice
-before porting all screens, retain current player behavior, and remove the
-active Qt application C ABI and delivery wiring in the same final integration.
-Use [W0–W6](SLINT_MIGRATION.md#5-work-packages-and-execution-order) and
-[A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix); no dual-product rollout
-or repeated framework evaluation is required.
+[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) coordinates
+one cutover. Keep the application C ABI, active Qt application and delivery
+wiring retired together. Preserve historical behavior and evidence. Track
+implementation with [W0–W6](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
+and verify the integrated result against
+[A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix). The framework
+decision alone grants no release acceptance.
 
 M5-05 owns packages/source/notices, including historical Qt source obligations.
 M4-05 owns later Android acceptance of the shared Rust/Slint direction, with its

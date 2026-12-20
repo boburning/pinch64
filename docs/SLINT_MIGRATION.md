@@ -1,5 +1,17 @@
 # Pinch64 — Slint big-bang implementation plan
 
+> **Reading this plan after the frontend change**
+>
+> This is the December 18 design and acceptance plan. The runner directions,
+> versions and outstanding work below describe the starting point.
+> Use the [desktop guide](../crates/pinch64-slint/README.md) for the player,
+> [development guide](DEVELOPMENT.md) for current checks and
+> [dependency guide](DEPENDENCIES.md) for source obligations, including
+> earlier previews. The [behavior inventory](audits/2026-12-19-slint-player.md)
+> links to the evidence for the integration. Check
+> [#1577](https://github.com/boburning/pinch64/pull/1577) for the revision,
+> independent review, combined checks and main verification.
+
 **Approved direction — December 18, 2026.** This specification records the maintainer-approved Qt → Slint big-bang migration following the current Slint documentation audit and Gopher64 comparison. [M4-09 / #370](https://github.com/boburning/pinch64/issues/370) owns implementation. The migration and native Slint qualification are not yet delivered.
 
 ## Immediate runner direction

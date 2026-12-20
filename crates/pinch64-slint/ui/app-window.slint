@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { ActionList, Activation, Button, WrappedButton } from "button.slint";
+import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryView } from "recovery-panel.slint";
+export { RecoveryMedia, RecoveryStatus, RecoveryView }
+import { ArchivePicker } from "archive-picker.slint";
+import { SystemColors, Theme } from "theme.slint";
+import { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
+export { CardReceipt, CardStatus } from "card-receipt.slint";
+import { PakPanel } from "pak-panel.slint";
+import { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
+export { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
+import { SessionPanel } from "session-panel.slint";
+import { SaveDetails, SaveMessages } from "save-details.slint";
+export { SaveMessages }
+import { KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
+export { KeyboardAction, KeyboardStatus, KeyboardView }
+import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView } from "gamepad-panel.slint";
+export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
+import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
+export { ReportAction, ReportStep, ReportView }
+export { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, Screen, SystemColors, Theme }
+
+// Keep service decisions typed. Only the interface supplies the translated text.
+export global PlayerMessages {
+    out property <string> open-title: @tr("Open game");
+    out property <string> paused-title: @tr("Open a game paused");
+    out property <string> buffered-title: @tr("Open homebrew with buffered EEPROM");
+    out property <string> report-title: @tr("Save diagnostics");
+    out property <string> report-filter: @tr("JSON files");
+    out property <string> game-filter: @tr("Cartridge images and ZIP files");
+    out property <string> all-files: @tr("All files");
+    out property <string> import-title: @tr("Select a cartridge save or a previous version");
+    out property <string> match-title: @tr("Choose the matching game to import the save");
+    out property <string> save-filter: @tr("Cartridge saves and history");
+    out property <string> restore-title: @tr("Select a previous card or a verified copy");
+    out property <string> cards-title: @tr("Import Controller Paks");
+    out property <string> cards-filter: @tr("Controller Paks and save sets");
+    out property <string> card-filter: @tr("Controller Paks and history");
+    out property <string> recovery-failed: @tr("Couldn’t start recovery. Choose the copy again.");
+    out property <string> open-failed: @tr("Couldn’t start opening this game.");
+    out property <string> picker-failed: @tr("Couldn’t open the file chooser. You can open a game from the command line.");
+    out property <string> read-game: @tr("Couldn’t read this game. Check the file and try again.");
+    out property <string> boot: @tr("Couldn’t start this cartridge. Try a supported N64 cartridge image or ZIP.");
+    out property <string> renderer: @tr("The game renderer could not start. Check Vulkan support and your graphics driver.");
+    out property <string> game-stopped: @tr("The game stopped unexpectedly.");
+    out property <string> read-save: @tr("Couldn’t read this game’s save or open its folder. Check the profile folder before trying again.");
+    out property <string> write-save: @tr("Couldn’t save progress. Check the profile folder and try again.");
+    out property <string> action-unavailable: @tr("That action is no longer available.");
+    out property <string> could-not-end: @tr("Couldn’t end the game.");
+    out property <string> still-open: @tr("Progress still needs attention. The game is open.");
+    out property <string> invalid-picture: @tr("The game returned an invalid picture.");
+    out property <string> game-in-use: @tr("This game is open in another window. End that session before opening it here.");
+    out property <string> worker: @tr("The session stopped unexpectedly. Progress may be incomplete. Close Pinch64 and check your saves before starting again.");
+    out property <string> read-controller-pak: @tr("Couldn’t read the Controller Pak. Check the profile folder or choose No accessory in Game setup.");
+    out property <string> controller-pak-in-use: @tr("Another window is using this Controller Pak. End that session or choose No accessory in Game setup.");
+    out property <string> read-archive: @tr("Couldn’t open this ZIP. Check the archive and try again.");
+    out property <string> unsupported-archive: @tr("Choose a ZIP using Store or Deflate without a password.");
+    out property <string> archive-limit: @tr("The file exceeds the loading limits. Try the original cartridge image or a smaller ZIP.");
+    out property <string> archive-no-game: @tr("This ZIP contains no supported N64 cartridge image.");
+    out property <string> archive-changed: @tr("The ZIP or its selection changed. Choose the ZIP again.");
+    out property <string> optional-expansion-renderer: @tr("Graphics couldn’t start. Try Standard (4 MB) in Game setup or check your Vulkan graphics driver.");
+    out property <string> unmatched-save: @tr("A save already exists, but no cartridge save hardware was detected. Keep the file and try the version that saved it.");
+    out property <string> save-size: @tr("The cartridge save has the wrong size. If it’s short, leave it in place and use Game setup → Import cartridge save… with a verified copy. Keep an oversized file safe outside the profile before importing.");
+    out property <string> missing-card: @tr("The saved card is missing. In Game setup, choose Restore previous card… to recover a copy or No accessory to play without it.");
+    out property <string> card-conflict: @tr("Two controllers request the same card. Choose No accessory on one port in Game setup, then edit this game’s settings while paused.");
+    out property <string> unreadable-card-binding: @tr("Couldn’t read this game’s controller settings. In Game setup, choose No accessory or select Controller Pak again to use the card matching that port.");
+    out property <string> buffered-eeprom-unavailable: @tr("Buffered EEPROM requires a game declaring 4 or 16 Kbit EEPROM. Open the game normally to use standard saves.");
+    out property <string> game-card-unavailable: @tr("This game’s Controller Pak may be missing, damaged or in use. End other sessions using it. In Game setup, choose Restore previous card… for an earlier copy or No accessory to play without it.");
+    out property <string> missing-save-with-history: @tr("The cartridge save is missing. Back up its .sav.previous folder in saves, then use Game setup → Import cartridge save… to restore a copy.");
+    out property <string> missing-card-with-history: @tr("A card is missing. Keep its backups in the .mpk.previous folder in paks. In Game setup, choose Restore previous card… or No accessory.");
+    out property <string> save-conflict: @tr("Progress changed outside Pinch64. Your game is still open.");
+    out property <string> card-risk: @tr("Check the Controller Pak before resuming.");
+    out property <string> copy-end-title: @tr("Copy saves here and end without retrying profile saves");
+    out property <string> copy-title: @tr("Copy the cartridge save and installed memory cards");
+    out property <string> mupen-title: @tr("Export saves for Mupen64Plus");
+    out property <string> project-title: @tr("Export saves for Project64");
+    out property <string> retroarch-title: @tr("Export saves for RetroArch");
+    out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
+}
+
+export component AppWindow inherits Window {
+    in property <length> text-size <=> root.default-font-size;
+    in property <Screen> screen;
+    in property <ProgressView> progress;
+    callback confirm(string);
+    callback copy-saves(Intent, string);
+    in property <ReportView> report;
+    private property <bool> reporting: report.step != ReportStep.closed;
+    callback report-action(ReportAction, string);
+    in property <SetupView> setup;
+    private property <bool> configuring: root.setup.page != SetupPage.closed;
+    private property <bool> live-paks: root.setup.page == SetupPage.paks || root.setup.page == SetupPage.slot;
+    callback setup-action(SetupAction, int, SetupChoice, string);
+    in property <KeyboardView> keyboard;
+    callback keyboard-action(KeyboardAction, int, string);
+    in property <GamepadView> gamepads;
+    private property <string> reconnect-hint: root.screen.primary-missing
+        ? @tr("To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad.")
+        : @tr("Gamepad disconnected.");
+    private property <string> memory-hint: root.screen.memory-conflict
+        ? @tr("Expansion Pak required. End the game and choose Auto in Game setup.") : "";
+    private property <string> pak-hint: root.screen.missing-pak > 0
+        ? @tr("Saving needs a Controller Pak on controller {}. Check Game setup.", root.screen.missing-pak) : "";
+    private property <string> hardware-hint: root.memory-hint == "" ? root.pak-hint
+        : root.pak-hint == "" ? root.memory-hint : @tr("{} {}", root.memory-hint, root.pak-hint);
+    callback gamepad-command(GamepadCommand);
+    in property <string> game-name;
+    in property <RecoveryView> recovery;
+    callback review-recovery(string, bool);
+    in property <string> settings-warning;
+    in property <image> game-image;
+    in property <image> app-icon;
+    in property <image> light-wordmark;
+    in property <image> dark-wordmark;
+    in property <[StandardListViewItem]> members;
+    in property <string> archive-key;
+    out property <bool> game-focused: game-scope.has-focus;
+    callback game-focus-changed(bool);
+    public function cancel-activation() { Activation.generation += 1; }
+    public function focus-game() { game-scope.focus(); }
+    function toggle-fullscreen() {
+        // The focused header button disappears in fullscreen. Give the
+        // game its keys before retiring the button, including for F11.
+        if (root.screen.playing && !root.busy) {
+            game-scope.focus();
+        }
+        root.request(Intent.fullscreen);
+    }
+    callback request(Intent);
+    callback choose(string, int);
+    callback observe(bool);
+    private property <image> brand: Theme.dark ? root.dark-wordmark : root.light-wordmark;
+    private property <bool> busy: root.screen.waiting || root.screen.modal;
+
+    title: screen.home ? "Pinch64" : @tr("{} — Pinch64", game-name);
+    icon: app-icon;
+    min-width: 420px;
+    min-height: 400px;
+    preferred-width: 1060px;
+    preferred-height: 690px;
+    background: Theme.background;
+    forward-focus: keys;
+
+    keys := FocusScope {
+        // This scope handles shortcuts. Leave Tab and focus indication to
+        // the controls and the active picture.
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (root.screen.modal || event.repeat) {
+                return reject;
+            }
+            if (root.configuring) {
+                if (event.text == Key.Escape) {
+                    root.setup-action(SetupAction.back, 0, SetupChoice.auto, root.setup.key);
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.keyboard.showing) {
+                if (event.text == Key.Escape) {
+                    root.keyboard-action(KeyboardAction.back, 0, root.keyboard.key);
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.gamepads.showing) { return reject; }
+            if (root.reporting) {
+                if (event.text == Key.Escape) {
+                    root.report-action(ReportAction.back, "");
+                    return accept;
+                }
+                return reject;
+            }
+            if (event.modifiers.control && (event.text == "q" || event.text == "Q") && root.screen.home && !root.busy) {
+                root.request(Intent.quit);
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                if (root.recovery.key != "") {
+                    root.review-recovery(root.recovery.key, false);
+                    return accept;
+                }
+                if (root.screen.opening || root.screen.choosing) {
+                    root.request(Intent.cancel-open);
+                    return accept;
+                }
+                if ((root.screen.paused || root.screen.interrupted) && !root.busy) {
+                    root.request(Intent.back);
+                    return accept;
+                }
+                if (root.screen.playing && !root.busy) {
+                    root.request(Intent.pause);
+                    return accept;
+                }
+            }
+            if (event.text == Key.F11 && !root.screen.home && !root.busy) {
+                root.toggle-fullscreen();
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "o" || event.text == "O") && root.screen.home && !root.busy) {
+                root.request(Intent.open-game);
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            // Reports, Home setup and archive imports can use this space.
+            // None of them has interactive header controls.
+            if !root.reporting && (!root.screen.full || !root.screen.playing)
+                && !(root.screen.home && (root.configuring || (root.screen.choosing && root.recovery.importing))) : Rectangle {
+                background: Theme.header;
+                vertical-stretch: 0;
+                FlexboxLayout {
+                    flex-direction: Theme.row;
+                    flex-wrap: no-wrap;
+                    alignment: stretch;
+                    padding: 12px;
+                    spacing: 8px;
+                    if root.brand.width > 0 : Image {
+                        source: root.brand;
+                        width: 110px;
+                        height: 36px;
+                        image-fit: contain;
+                    }
+                    if root.brand.width == 0 : Text {
+                        horizontal-alignment: Theme.reading;
+                        text: "Pinch64";
+                        color: Theme.text;
+                        font-weight: 700;
+                        font-size: 21px;
+                    }
+                    Text {
+                        horizontal-alignment: Theme.reading;
+                        text: root.screen.home ? "" : root.game-name;
+                        // Keep both controls readable when only an ellipsis would fit.
+                        opacity: self.width < 60px ? 0 : 1;
+                        color: Theme.secondary;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                    }
+                    if root.screen.playing : Button {
+                        text: @tr("Pause");
+                        enabled: !root.busy;
+                        clicked => { root.request(Intent.pause); }
+                    }
+                    if root.screen.playing : Button {
+                        text: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
+                        enabled: !root.screen.modal;
+                        clicked => { root.toggle-fullscreen(); }
+                    }
+                }
+            }
+            stage := Rectangle {
+                vertical-stretch: 1;
+                background: root.screen.home ? Theme.background : #0b0a0e;
+                clip: true;
+
+                if !root.screen.home : Image {
+                    width: min(stage.width, stage.height * 4 / 3);
+                    height: self.width * 3 / 4;
+                    x: (stage.width - self.width) / 2;
+                    y: (stage.height - self.height) / 2;
+                    source: root.game-image;
+                    image-fit: fill;
+                    image-rendering: smooth;
+                }
+                game-scope := FocusScope {
+                    enabled: root.screen.playing && !root.busy;
+                    focus-changed-event => { root.game-focus-changed(self.has-focus); }
+                    if root.screen.playing : TouchArea {
+                        clicked => { game-scope.focus(); }
+                    }
+                }
+                if root.screen.playing && root.screen.no-picture : Text {
+                    x: 16px;
+                    width: stage.width - 32px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    text: @tr("Waiting for a picture from the game.");
+                    color: #f7ecdf;
+                    horizontal-alignment: center;
+                }
+                if root.screen.playing && (root.screen.save-blocked || root.screen.no-audio || root.screen.pad-missing || root.hardware-hint != "") : Rectangle {
+                    height: notices.preferred-height + 16px;
+                    y: stage.height - self.height;
+                    background: #18151ce6;
+                    notices := VerticalLayout {
+                        x: 8px;
+                        y: 8px;
+                        width: parent.width - 16px;
+                        height: self.preferred-height;
+                        if root.screen.save-blocked || root.screen.no-audio : Text {
+                            text: root.screen.conflict ? @tr("Progress changed outside Pinch64. Pause for recovery steps.")
+                                : root.screen.save-blocked ? @tr("Saving needs attention. Pause for recovery steps.")
+                                : @tr("Audio unavailable");
+                            wrap: word-wrap;
+                            color: #f7ecdf;
+                            horizontal-alignment: center;
+                            accessible-role: text;
+                            accessible-label: self.text;
+                        }
+                        if root.hardware-hint != "" : Text {
+                            text: root.hardware-hint;
+                            wrap: word-wrap;
+                            color: #f7ecdf;
+                            horizontal-alignment: center;
+                            accessible-role: text;
+                            accessible-label: self.text;
+                        }
+                        if root.screen.pad-missing : Text {
+                            text: @tr("{} Press Esc for Gamepads.", root.reconnect-hint);
+                            wrap: word-wrap;
+                            color: #f7ecdf;
+                            horizontal-alignment: center;
+                            accessible-role: text;
+                            accessible-label: self.text;
+                        }
+                    }
+                }
+                if root.recovery.key != "" : RecoveryPanel {
+                    width: min(stage.width - 32px, 620px);
+                    height: min(stage.height - 24px, 560px);
+                    data: root.recovery;
+                    game: root.game-name;
+                    decide(token, replace) => { root.review-recovery(token, replace); }
+                }
+                if root.screen.choosing : ArchivePicker {
+                    width: min(stage.width - 32px, 660px);
+                    height: min(stage.height - 24px, 480px);
+                    request-key: root.archive-key;
+                    importing: root.recovery.importing;
+                    members: root.members;
+                    choose(token, row) => { root.choose(token, row); }
+                    cancel => { root.request(Intent.cancel-open); }
+                }
+                if root.live-paks : PakPanel {
+                    has-state: root.progress.has-state;
+                    width: min(stage.width - 32px, 540px);
+                    height: min(stage.height - 24px, 620px);
+                    setup: root.setup;
+                    action(kind, index, value, key) => { root.setup-action(kind, index, value, key); }
+                }
+                if root.configuring && !root.live-paks : SetupPanel {
+                    width: min(stage.width - 32px, 540px);
+                    height: min(stage.height - 24px, 620px);
+                    setup: root.setup;
+                    action(kind, index, value, key) => { root.setup-action(kind, index, value, key); }
+                }
+                if root.keyboard.showing : KeyboardPanel {
+                    width: min(stage.width - 32px, 500px);
+                    height: min(stage.height - 24px, 580px);
+                    keyboard: root.keyboard;
+                    action(kind, index, key) => { root.keyboard-action(kind, index, key); }
+                }
+                if root.gamepads.showing : GamepadPanel {
+                    width: min(stage.width - 32px, 580px);
+                    height: min(stage.height - 24px, 610px);
+                    gamepads: root.gamepads;
+                    command(cmd) => { root.gamepad-command(cmd); }
+                }
+                if root.reporting : ReportPanel {
+                    width: min(stage.width - 16px, 720px);
+                    height: min(stage.height - 8px, 620px);
+                    report: root.report;
+                    modal: root.screen.modal;
+                    request(action, preview) => { root.report-action(action, preview); }
+                }
+                if !root.configuring && !root.keyboard.showing && !root.gamepads.showing && !root.reporting && (root.screen.paused || root.screen.interrupted) : Rectangle {
+                    background: #100d159e;
+                    if root.progress.details != "" : SaveDetails {
+                        width: min(stage.width - 32px, 600px);
+                        height: min(stage.height - 24px, 540px);
+                        details: root.progress.details;
+                        enabled: !root.busy;
+                        back => { root.request(Intent.back); }
+                    }
+                    if root.progress.details == "" : SessionPanel {
+                        width: min(stage.width - 32px, 500px);
+                        height: min(stage.height - 24px, 440px);
+                        screen: root.screen;
+                        progress: root.progress;
+                        return-to-report: root.report.return-focus;
+                        return-to-gamepads: root.gamepads.return-focus;
+                        return-to-keyboard: root.keyboard.return-focus;
+                        return-to-setup: root.setup.return-focus && !root.setup.live;
+                        return-to-paks: root.setup.return-focus && root.setup.live;
+                        reconnect-hint: root.reconnect-hint;
+                        hardware-hint: root.hardware-hint;
+                        diagnostics => { root.report-action(ReportAction.show, ""); }
+                        request(intent) => { root.request(intent); }
+                        confirm(token) => { root.confirm(token); }
+                        copy-saves(intent, key) => { root.copy-saves(intent, key); }
+                    }
+                }
+                if root.screen.home && root.recovery.key == "" && !root.screen.choosing && !root.configuring && !root.reporting && !root.gamepads.showing : Rectangle {
+                    background: transparent;
+                    panel := Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: min(520px, stage.width - 40px);
+                        height: min(content.min-height, stage.height - 24px);
+                        border-radius: 12px;
+                        border-width: 1px;
+                        border-color: Theme.divider;
+                        background: Theme.surface;
+                        home := ActionList {
+                            content-height: content.preferred-height;
+                            content := VerticalLayout {
+                                width: home.visible-width;
+                                alignment: start;
+                                padding: root.height < 500px ? 14px : 24px;
+                                spacing: root.height < 500px ? 8px : 14px;
+                                Text {
+                                    horizontal-alignment: Theme.reading;
+                                    text: root.screen.failed ? @tr("Session stopped")
+                                        : root.recovery.status == RecoveryStatus.working ? @tr("Checking and saving progress…")
+                                        : root.screen.opening ? @tr("Opening game…")
+                                        : @tr("Open a game");
+                                    color: Theme.text;
+                                    font-size: 25px;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
+                                }
+                                if root.screen.home && !root.busy && !root.screen.failed : Text {
+                                    horizontal-alignment: Theme.reading;
+                                    text: @tr("Choose a cartridge image or ZIP, or drop it here.");
+                                    color: Theme.secondary;
+                                    wrap: word-wrap;
+                                }
+                                if root.settings-warning != "" && root.screen.home : Text {
+                                    horizontal-alignment: Theme.reading;
+                                    text: root.settings-warning;
+                                    color: Theme.error;
+                                    wrap: word-wrap;
+                                }
+                                if root.recovery.status != RecoveryStatus.idle && root.recovery.status != RecoveryStatus.working : RecoveryFeedback {
+                                    data: root.recovery;
+                                }
+                                if root.screen.copied-folder != "" : Text {
+                                    horizontal-alignment: Theme.reading;
+                                    text: @tr("Session ended. Your latest progress is in {} in the folder you chose. Reopening the game uses the profile saves.", root.screen.copied-folder);
+                                    color: Theme.text;
+                                    wrap: word-wrap;
+                                    accessible-role: text;
+                                    accessible-label: self.text;
+                                }
+                                if root.screen.status != "" : Text {
+                                    horizontal-alignment: Theme.reading;
+                                    text: root.screen.status;
+                                    color: Theme.error;
+                                    wrap: word-wrap;
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : FlexboxLayout {
+                                    flex-direction: root.width < 510px ? FlexboxLayoutDirection.column : Theme.row;
+                                    flex-wrap: no-wrap;
+                                    alignment: stretch;
+                                    spacing: root.height < 500px ? 8px : 14px;
+                                    WrappedButton {
+                                        viewport: home.bounds;
+                                        reveal(position, size) => { home.reveal(position, size); }
+                                        width: root.width < 510px ? parent.width : (parent.width - parent.spacing) / 2;
+                                        caption: @tr("Open game");
+                                        primary: true;
+                                        // A picker can finish and the game can start before Slint
+                                        // retires this button. Its enabled handler must only take
+                                        // focus when the player actually returns to Home.
+                                        enabled: root.screen.home && !root.screen.failed && !root.busy;
+                                        init => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus && !root.setup.return-focus) { self.focus(); } }
+                                        changed enabled => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus && !root.setup.return-focus) { self.focus(); } }
+                                        clicked => { root.request(Intent.open-game); }
+                                    }
+                                    WrappedButton {
+                                        viewport: home.bounds;
+                                        reveal(position, size) => { home.reveal(position, size); }
+                                        width: root.width < 510px ? parent.width : (parent.width - parent.spacing) / 2;
+                                        caption: @tr("Game setup…");
+                                        enabled: !root.busy;
+                                        init => { if (root.setup.return-focus) { self.focus(); } }
+                                        clicked => { root.request(Intent.setup); }
+                                    }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
+                                    caption: @tr("Gamepads…");
+                                    enabled: !root.busy;
+                                    init => { if (root.gamepads.return-focus) { self.focus(); } }
+                                    clicked => { root.request(Intent.gamepads); }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
+                                    caption: @tr("Diagnostics…");
+                                    enabled: !root.busy;
+                                    init => { if (root.report.return-focus) { self.focus(); } }
+                                    clicked => { root.report-action(ReportAction.show, ""); }
+                                }
+                                if root.screen.failed : WrappedButton {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
+                                    caption: @tr("Close Pinch64");
+                                    clicked => { root.request(Intent.quit); }
+                                }
+                                if root.screen.opening : WrappedButton {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
+                                    caption: @tr("Cancel");
+                                    clicked => { root.request(Intent.cancel-open); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

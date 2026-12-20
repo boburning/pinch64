@@ -1,0 +1,591 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
+use pinch64_player::{MenuCommand, Pending, Phase};
+use slint::platform::{Key, WindowEvent};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn compact() -> AppWindow {
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.set_text_size(35.);
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui
+}
+
+fn draw(ui: &AppWindow) {
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(380));
+    ui.window().take_snapshot().unwrap();
+}
+
+fn wheel(ui: &AppWindow, list: &ElementHandle, over_bar: bool, delta_y: f32) {
+    let pos = list.absolute_position();
+    let x = if over_bar {
+        list.size().width - 7.
+    } else {
+        22.
+    };
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(pos.x + x, pos.y + 20.),
+        delta_x: 0.,
+        delta_y,
+    });
+    draw(ui);
+}
+
+#[test]
+fn compact_reports_keep_the_preview_and_actions_while_reading_the_notice() {
+    use MenuCommand::{Activate, Next, ScrollDown, ScrollUp};
+
+    let ui = compact();
+    ui.set_text_size(56.);
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let set = |step| {
+        ui.set_report(ReportView {
+            step,
+            content: "{\n  \"schema\": 1\n}".into(),
+            ..Default::default()
+        })
+    };
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_report_action(move |action, text| seen.borrow_mut().push((action, text)));
+    set(ReportStep::Preview);
+    ui.show().unwrap();
+    draw(&ui);
+    let check = || {
+        inside(&ui, "Close report");
+        inside(&ui, "Save report…");
+        let notice = ElementHandle::find_by_element_id(&ui, "ReportPanel::notice")
+            .next()
+            .unwrap();
+        let preview = ElementHandle::find_by_accessible_label(&ui, "Report contents")
+            .next()
+            .unwrap();
+        assert!(notice.size().height >= 100., "notice {:?}", notice.size());
+        assert!(
+            preview.size().height >= 120.,
+            "preview {:?}",
+            preview.size()
+        );
+        assert!(
+            notice.absolute_position().y + notice.size().height
+                <= preview.absolute_position().y + 1.
+        );
+        assert!(
+            preview.absolute_position().y + preview.size().height
+                <= button(&ui, "Save report…").absolute_position().y + 1.
+        );
+        notice
+    };
+    let notice = check();
+    let headings = ElementHandle::find_by_element_id(&ui, "ReportPanel::headings")
+        .next()
+        .unwrap();
+    let top = || headings.absolute_position().y - notice.absolute_position().y;
+    assert!(top().abs() <= 1.);
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    route(ScrollDown);
+    assert!(top() < -1.);
+    route(ScrollUp);
+    assert!(top().abs() <= 1.);
+    for _ in 0..20 {
+        route(ScrollDown);
+        if top() + headings.size().height <= notice.size().height + 1. {
+            break;
+        }
+    }
+    assert!(top() + headings.size().height <= notice.size().height + 1.);
+    check();
+    route(Activate);
+    route(Next);
+    route(Activate);
+    assert_eq!(
+        requests.take(),
+        [
+            (ReportAction::Back, "".into()),
+            (ReportAction::Save, ui.get_report().content)
+        ]
+    );
+    set(ReportStep::WriteError);
+    draw(&ui);
+    check();
+    assert!(top().abs() <= 1.);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn wheel_over_the_menu_cannot_end_a_hidden_session() {
+    check_end(false);
+}
+
+#[test]
+fn wheel_over_the_scrollbar_cannot_end_a_hidden_session() {
+    check_end(true);
+}
+
+fn check_end(over_bar: bool) {
+    let ui = compact();
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        focus: Intent::EndGame,
+        ready: true,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    let label = "End game";
+    within_scroll(&ui, "SessionPanel", label);
+    let row = button(&ui, label);
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let hide = || {
+        wheel(&ui, &list, over_bar, -100_000.);
+        let end = row.absolute_position().y + row.size().height - list.absolute_position().y;
+        assert!(end <= 0., "still in view at {end}");
+    };
+    let activate = || {
+        app::menu::navigate(
+            &ui,
+            Phase::Paused,
+            Pending::None,
+            vec![MenuCommand::Activate],
+        );
+        draw(&ui);
+    };
+    hide();
+    activate();
+    assert!(
+        requests.borrow().is_empty(),
+        "ended with the action offscreen"
+    );
+    within_scroll(&ui, "SessionPanel", label);
+
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+    hide();
+    wheel(&ui, &list, over_bar, 100_000.);
+    within_scroll(&ui, "SessionPanel", label);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Space.into(),
+    });
+    assert!(requests.borrow().is_empty(), "revived a held action");
+    activate();
+    assert_eq!(requests.take(), [Intent::EndGame]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn save_warning_leaves_room_to_act_and_stays_named_while_scrolling() {
+    let ui = compact();
+    ui.set_text_size(56.);
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        save_alert: true,
+        save_blocked: true,
+        status: "Progress still needs attention. The game is open.".into(),
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        focus: Intent::SaveDetails,
+        ready: true,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let label = "Review save problem…";
+    let review = button(&ui, label);
+    let top = list.absolute_position().y;
+    let starts_in_view = || {
+        let y = review.absolute_position().y;
+        assert!(y >= top - 1. && y < top + list.size().height);
+    };
+    starts_in_view();
+    for next in ["Resume", "Fullscreen", "Retry save and end"] {
+        keystroke(&ui, Key::Tab);
+        within_scroll(&ui, "SessionPanel", next);
+    }
+    for previous in ["Fullscreen", "Resume"] {
+        keystroke(&ui, Key::Backtab);
+        within_scroll(&ui, "SessionPanel", previous);
+    }
+    keystroke(&ui, Key::Backtab);
+    starts_in_view();
+    wheel(&ui, &list, false, -100_000.);
+    assert!(review.absolute_position().y + review.size().height <= top);
+    let alert = ElementHandle::find_by_accessible_label(&ui, "Paused · Check saves")
+        .next()
+        .unwrap();
+    assert!(alert.absolute_position().y + alert.size().height <= top);
+    keystroke(&ui, Key::Return);
+    starts_in_view();
+    assert!(requests.borrow().is_empty());
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::SaveDetails]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_fast_retry_stays_visible_when_the_warning_rewraps() {
+    let ui = compact();
+    ui.set_text_size(56.);
+    let messages = ui.global::<crate::PlayerMessages>();
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        save_alert: true,
+        save_blocked: true,
+        status: messages.get_still_open(),
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        focus: Intent::SaveDetails,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    for _ in 0..3 {
+        keystroke(&ui, Key::Tab);
+    }
+    let retry = "Retry save and end";
+    within_scroll(&ui, "SessionPanel", retry);
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [Intent::EndGame]);
+    // A failed return can complete between polls. The next status
+    // wraps differently, but the focused action never lost focus.
+    ui.set_progress(ProgressView {
+        focus: Intent::EndGame,
+        ..ui.get_progress()
+    });
+    ui.set_screen(Screen {
+        status: messages.get_save_conflict(),
+        ..ui.get_screen()
+    });
+    draw(&ui);
+    within_scroll(&ui, "SessionPanel", retry);
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::EndGame]);
+
+    // Scrolling away intentionally still requires a press to reveal it.
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let row = button(&ui, retry);
+    wheel(&ui, &list, false, 100_000.);
+    assert!(row.absolute_position().y >= list.absolute_position().y + list.size().height);
+    keystroke(&ui, Key::Space);
+    assert!(requests.borrow().is_empty());
+    within_scroll(&ui, "SessionPanel", retry);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn save_details_leave_reading_space_above_back() {
+    let ui = compact();
+    ui.set_text_size(56.);
+    ui.set_screen(Screen {
+        paused: true,
+        save_alert: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        details: "Cartridge clock\nThe file changed outside Pinch64.".into(),
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    inside(&ui, "Back");
+    let list = ElementHandle::find_by_element_id(&ui, "SaveDetails::scroll")
+        .next()
+        .unwrap();
+    assert!(list.size().height >= ui.get_text_size());
+    assert!(
+        list.absolute_position().y + list.size().height
+            <= button(&ui, "Back").absolute_position().y
+    );
+    ui.hide().unwrap();
+}
+
+fn keystroke(ui: &AppWindow, key: Key) {
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    draw(ui);
+}
+
+#[test]
+fn compact_home_reveals_each_action_including_the_return_from_reports() {
+    let ui = compact();
+    ui.set_text_size(56.);
+    ui.set_report(ReportView {
+        step: ReportStep::Preview,
+        ..Default::default()
+    });
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    ui.set_report(ReportView {
+        return_focus: true,
+        ..Default::default()
+    });
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "AppWindow::home")
+        .next()
+        .unwrap();
+    let check = |name| {
+        let action = button(&ui, name);
+        let offset = slint::LogicalPosition::new(
+            action.absolute_position().x - list.absolute_position().x,
+            action.absolute_position().y - list.absolute_position().y,
+        );
+        assert!(
+            offset.x >= -1.
+                && offset.x + action.size().width <= list.size().width + 1.
+                && offset.y >= -1.
+                && offset.y + action.size().height <= list.size().height + 1.,
+            "{name} at {offset:?} {:?} in {:?}",
+            action.size(),
+            list.size()
+        );
+    };
+    for name in [
+        "Diagnostics…",
+        "Open game",
+        "Game setup…",
+        "Gamepads…",
+        "Diagnostics…",
+    ] {
+        draw(&ui);
+        check(name);
+        keystroke(&ui, Key::Tab);
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn hidden_home_button_in_a_nested_layout_needs_a_second_press() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        home: true,
+        status: "Explanation\n".repeat(14).into(),
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "AppWindow::home")
+        .next()
+        .unwrap();
+    let action = button(&ui, "Open game");
+    wheel(&ui, &list, false, 100_000.);
+    let top = || action.absolute_position().y - list.absolute_position().y;
+    assert!(top() > list.size().height, "still visible at {}", top());
+    keystroke(&ui, Key::Return);
+    assert!(requests.borrow().is_empty());
+    assert!(
+        top() >= -1. && top() + action.size().height <= list.size().height + 1.,
+        "after reveal {}",
+        top()
+    );
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::OpenGame]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_hidden_key_mapping_cannot_begin_capture() {
+    let ui = compact();
+    ui.set_text_size(20.);
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    ui.set_keyboard(KeyboardView {
+        showing: true,
+        readable: true,
+        key: "keyboard".into(),
+        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from("F"); 18])),
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_keyboard_action(move |action, row, _| seen.borrow_mut().push((action, row)));
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+        .next()
+        .unwrap();
+    keystroke(&ui, Key::Tab);
+    let label = "Stick left · F";
+    within_scroll(&ui, "KeyboardPanel", label);
+    let row = button(&ui, label);
+    wheel(&ui, &list, true, -100_000.);
+    assert!(row.absolute_position().y + row.size().height <= list.absolute_position().y);
+    keystroke(&ui, Key::Space);
+    assert!(requests.borrow().is_empty());
+    within_scroll(&ui, "KeyboardPanel", label);
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [(KeyboardAction::Choose, 0)]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn scrolling_the_gamepad_list_cannot_activate_a_hidden_assignment() {
+    check_gamepad(false);
+}
+
+#[test]
+fn paging_the_gamepad_list_cannot_activate_a_hidden_assignment() {
+    check_gamepad(true);
+}
+
+fn assignments(ui: &AppWindow) -> Rc<RefCell<Vec<(GamepadAction, i32)>>> {
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    ui.set_gamepads(GamepadView {
+        showing: true,
+        key: "17".into(),
+        page: GamepadPage::Assignments,
+        focus_row: -1,
+        selected: -1,
+        reconnect: -1,
+        devices: std::array::from_fn::<_, 4, _>(|_| GamepadDevice::default()).into(),
+        commands: ModelRc::new(VecModel::from(
+            (0..4)
+                .map(|index| GamepadCommand {
+                    action: GamepadAction::Edit,
+                    index,
+                    key: "17".into(),
+                })
+                .collect::<Vec<_>>(),
+        )),
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_gamepad_command(move |command| seen.borrow_mut().push((command.action, command.index)));
+    ui.show().unwrap();
+    draw(ui);
+    requests
+}
+
+#[test]
+fn gamepad_navigation_and_activation_in_one_batch_uses_the_new_visible_assignment() {
+    let ui = compact();
+    ui.set_text_size(16.);
+    ui.window().set_size(LogicalSize::new(860., 740.));
+    let requests = assignments(&ui);
+    within_scroll(&ui, "GamepadPanel", "Controller 1 controls");
+    app::menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::Next, MenuCommand::Activate],
+    );
+    assert_eq!(requests.take(), [(GamepadAction::Edit, 0)]);
+    ui.hide().unwrap();
+}
+
+fn check_gamepad(paging: bool) {
+    let ui = compact();
+    ui.set_text_size(24.);
+    let requests = assignments(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "GamepadPanel::scroll")
+        .next()
+        .unwrap();
+    keystroke(&ui, Key::Tab);
+    draw(&ui);
+    let label = "Controller 1 controls";
+    let row = button(&ui, label);
+    let top = || row.absolute_position().y - list.absolute_position().y;
+    assert!(top() >= -1.);
+    if paging {
+        for _ in 0..4 {
+            keystroke(&ui, Key::PageDown);
+        }
+    } else {
+        wheel(&ui, &list, true, -100_000.);
+    }
+    assert!(
+        top() + row.size().height <= 0.,
+        "not hidden at {} + {}",
+        top(),
+        row.size().height
+    );
+    let activate = || {
+        app::menu::navigate(
+            &ui,
+            Phase::Paused,
+            Pending::None,
+            vec![MenuCommand::Activate],
+        );
+        draw(&ui);
+    };
+    activate();
+    assert!(
+        requests.borrow().is_empty(),
+        "activated a hidden gamepad command"
+    );
+    assert!(top() >= -1. && top() < list.size().height);
+
+    // Returning to the same assignment cannot revive a previous press.
+    let start = top();
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+    wheel(&ui, &list, false, -100_000.);
+    assert!(top() + row.size().height <= 0.);
+    wheel(&ui, &list, false, start - top());
+    assert!(
+        (top() - start).abs() <= 1.,
+        "expected {start}, got {}",
+        top()
+    );
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Space.into(),
+    });
+    assert!(requests.borrow().is_empty());
+    activate();
+    assert_eq!(requests.take(), [(GamepadAction::Edit, 0)]);
+    ui.hide().unwrap();
+}

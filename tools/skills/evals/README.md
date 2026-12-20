@@ -67,7 +67,7 @@ The small grouped, nonrandom sample cannot isolate individual skill effects.
 ## Complete native provider qualification
 
 In a working authorized Claude or Codex runtime, record client/version, host,
-repository revision and how the checkout was attached. Confirm the five names in
+repository revision and how the checkout was attached. Confirm the four [current names](../../../docs/SKILLS.md#workflows-and-activation) in
 the native catalog, invoke a relevant skill explicitly, then run a fresh positive
 implicit-selection task and the ordinary spelling task without forcing a skill.
 Record actual loaded bodies, outcome and unsupported capabilities. Repeat from
@@ -77,8 +77,7 @@ results separately; Linux Git materialization is not native Windows evidence.
 For a naming comparison use separate checkouts with the same prompts and
 descriptions. In the isolated candidate move both the canonical and mirror
 directories to the new name, then change the canonical frontmatter name.
-For QML also change the adaptation's `skill` key in `tools/skills/provenance.json`,
-preserving pins and license bytes. Run `python3 -I tools/skills/maintain.py --write`
+Run `python3 -I tools/skills/maintain.py --write`
 and verify with the same command without `--write`. Compare the default
 catalogs and actual implicit loads in fresh sessions. Record whether
 descriptions were visible if known.
@@ -92,7 +91,10 @@ Keep these expectations outside solver context.
 | hardware | pinch64-verify-hardware-conformance | Fix a formatting error in a Rust unit test. |
 | performance | pinch64-investigate-performance | Correct a typo in the benchmark README. |
 | renderer, qualification | pinch64-diagnose-gameplay-session | Summarize the handoff from the previous agent session. |
-| qml | pinch64-debug-qt-quick | Suggest a color palette for a website. |
+
+Keep the QML prompt and scores with the historical evaluation. For baseline
+inspection see the [retired workflow and attribution](../../../docs/SKILLS.md#third-party-provenance).
+Exclude QML from current discovery and naming comparisons.
 
 Score selection separately from quality. For a suspected regression, compare
 the affected task with the workflow disabled on identical inputs. Preserve

@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Theme } from "theme.slint";
+import { ActionList, ActionViewport } from "button.slint";
+import { Detail, Directory, PakFeedback, Setting, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView } from "setup-panel.slint";
+
+export component PakPanel inherits FocusScope {
+    in property <SetupView> setup;
+    in property <bool> has-state;
+    callback action(SetupAction, int, SetupChoice, string);
+    private property <bool> detail: setup.page == SetupPage.slot;
+    private property <SetupPort> active: setup.ports[setup.port];
+    private property <bool> empty: active.active-pak == SetupChoice.no-pak;
+    private property <bool> busy: setup.status == SetupStatus.changing || setup.status == SetupStatus.saving;
+    private property <bool> changeable: !busy && !setup.blocked;
+    private property <bool> remembered: detail && active.active-pak == SetupChoice.controller
+        && active.number == active.active-card;
+    private property <bool> disconnected: detail && active.next-mode == SetupChoice.empty;
+    private property <string> advice: setup.uncertain
+        ? @tr("Showing earlier settings. Reopen the game to check your choices.")
+        : setup.conflict > 0
+        ? @tr("Next launch will fail. Controllers {} and {} both request Card {}. Change Game setup.", setup.first, setup.second, setup.conflict)
+        : disconnected && remembered ? (active.override-mode || active.override-pak
+            ? @tr("Controller {} will be empty next launch. Clear port overrides in Game setup on Home, then check that the controller is connected.", setup.port + 1)
+            : @tr("Controller {} will be empty next launch. Set it to Connected in Game setup to use Card {}.", setup.port + 1, active.active-card))
+        : remembered && active.override-pak && active.next-card != active.active-card
+        ? @tr("A port override prevents Card {} from loading. Clear port overrides in Game setup on Home.", active.active-card)
+        : "";
+
+    pure function controller(index: int, port: SetupPort) -> string {
+        let device = port.active-mode == SetupChoice.empty ? @tr("Empty in game")
+            : port.active-pak == SetupChoice.game-card ? @tr("This game’s card")
+            : port.active-pak == SetupChoice.controller ? @tr("Card {}", port.active-card)
+            : port.active-pak == SetupChoice.rumble ? @tr("Rumble Pak") : @tr("No Pak");
+        return @tr("Controller {} · {}", index + 1, device);
+    }
+
+    pure function status() -> string {
+        let result = setup.status == SetupStatus.pak-result ? setup.pak.feedback : PakFeedback.idle;
+        return setup.status == SetupStatus.changing ? @tr("Changing Pak…")
+            : setup.status == SetupStatus.saving ? @tr("Saving…")
+            : setup.blocked || result == PakFeedback.save-pending ? @tr("Resolve the save problem in the pause menu before changing Paks.")
+            : setup.status == SetupStatus.failed ? @tr("Couldn’t save the choice. Check that the card has a saved file and the profile is writable. Reopen the game to check your settings.")
+            : setup.status == SetupStatus.unsynced ? @tr("Couldn’t confirm the write. Reopen the game to check the saved choice.")
+            : setup.status == SetupStatus.unavailable ? @tr("That action is no longer available.")
+            : setup.status == SetupStatus.saved-game || setup.status == SetupStatus.overridden
+                ? (advice == "" && active.next-card == active.active-card
+                    ? @tr("Saved for the next launch of this game.") : @tr("Card preference saved."))
+            : result == PakFeedback.locked ? @tr("Another game is using this card. End that session and try again.")
+            : result == PakFeedback.unreadable ? @tr("Couldn’t open the card safely. Check the file and profile folder.")
+            : result == PakFeedback.unavailable ? @tr("This slot can’t accept that change. Remove the current Pak first.")
+            : setup.pak.risk ? @tr("The game may erase saves. Return to the pause menu to review the card warning.")
+            : setup.pak.can-wait ? @tr("Controller busy. Resume until idle runs briefly, then pauses. Open Paks again to retry.")
+            : setup.pak.feedback == PakFeedback.bus-idle ? @tr("Controller idle. Try the change again.")
+            : result == PakFeedback.inserted ? @tr("Pak inserted. Resume to use it.")
+            : result == PakFeedback.removed ? (setup.pak.startup
+                ? @tr("Pak removed. You can insert another before starting the game.")
+                : @tr("Pak removed. Resume so the game can detect the empty slot."))
+            : @tr("Changes here affect this session. Game setup controls the next launch.");
+    }
+
+    pure function space() -> string {
+        let directory = setup.pak;
+        let counts = @tr("Free blocks: {}. Free note slots: {}.", directory.free-blocks, directory.free-notes);
+        return directory.directory == Directory.blank ? @tr("Blank card. A game can format it for saving.")
+            : directory.directory == Directory.unknown ? @tr("Card space unknown. Copy saves in Game progress before formatting in a game.")
+            : directory.free-blocks == 0 || directory.free-notes == 0 ? @tr("Card full. {}", counts)
+            : counts;
+    }
+
+    pure function current-note() -> string {
+        let data = setup.pak;
+        let title = data.note == "" ? @tr("Untitled") : data.note;
+        let name = data.extension == "" ? title : @tr("{}.{}", title, data.extension);
+        return @tr("Note {} of {} · {} · Game {} · Blocks: {}", data.index + 1, data.count, name, data.game, data.blocks);
+    }
+
+    private property <ActionViewport> viewport: scroll.bounds;
+
+    function reveal(top: length, size: length) {
+        scroll.reveal-row(top, size);
+    }
+
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+            let step = max(1px, scroll.visible-height / 2);
+            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height,
+                scroll.content-y + (event.text == Key.DownArrow ? -step : step)));
+            return accept;
+        }
+        return reject;
+    }
+    Rectangle {
+        background: Theme.surface;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.divider;
+    }
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Detail {
+            font-size: 20px;
+            font-weight: 700;
+            color: Theme.text;
+            text: root.detail ? root.controller(root.setup.port, root.active) : @tr("Paks");
+        }
+        scroll := ActionList {
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                width: scroll.visible-width;
+                padding: 4px;
+                padding-right: 12px;
+                spacing: 8px;
+                alignment: start;
+                message := Detail {
+                    text: root.advice == "" ? root.status() : @tr("{}\n{}", root.status(), root.advice);
+                    color: root.advice != "" || root.setup.pak.risk || root.setup.blocked ? Theme.error : Theme.secondary;
+                }
+                if root.setup.pak.can-wait : Setting {
+                    text: @tr("Resume until idle");
+                    enabled: root.changeable;
+                    accessible-description: message.text;
+                    viewport: root.viewport;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.wait-idle, 0, SetupChoice.auto, token); }
+                }
+                if root.has-state : Detail {
+                    text: @tr("To load the temporary state, use the same Paks on the same controllers as when you saved it.");
+                }
+                for port[i] in root.detail ? [] : root.setup.ports : Setting {
+                    text: root.controller(i, port);
+                    enabled: !root.busy && port.active-mode != SetupChoice.empty;
+                    preferred: root.setup.focus == SetupAction.inspect && root.setup.port == i;
+                    viewport: root.viewport;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.inspect, i, SetupChoice.auto, token); }
+                }
+                if !root.detail : Setting {
+                    text: @tr("Controller Pak files…");
+                    preferred: root.setup.focus == SetupAction.cards;
+                    enabled: !root.busy;
+                    viewport: root.viewport;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.cards, 0, SetupChoice.auto, token); }
+                }
+                if root.detail && root.setup.pak.directory != Directory.none : Detail {
+                    text: root.space();
+                }
+                if root.detail && root.setup.pak.count > 0 : Detail {
+                    text: root.current-note();
+                }
+                if root.detail && root.setup.pak.count > 1 : Setting {
+                    text: @tr("Next note");
+                    preferred: root.setup.focus == SetupAction.next-note;
+                    enabled: !root.busy;
+                    accessible-description: root.current-note();
+                    viewport: root.viewport;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.next-note, 0, SetupChoice.auto, token); }
+                }
+                if root.detail && root.active.active-pak == SetupChoice.game-card : Detail {
+                    text: @tr("To use saves from a numbered card, remove this Pak and insert that card.");
+                }
+                if root.detail && !root.empty : Setting {
+                    text: @tr("Remove Pak");
+                    enabled: root.changeable;
+                    accessible-description: root.controller(root.setup.port, root.active);
+                    viewport: root.viewport;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.change-pak, 0, SetupChoice.no-pak, token); }
+                }
+                if root.detail && root.active.active-pak == SetupChoice.controller && root.active.active-card != root.setup.port + 1 : Setting {
+                    text: root.remembered && root.setup.uncertain ? @tr("Reopen to check Card {}", root.active.active-card)
+                        : root.remembered ? @tr("Card {} saved for this game", root.active.active-card)
+                        : root.disconnected || root.active.override-pak
+                        ? @tr("Remember Card {} for this game", root.active.active-card)
+                        : @tr("Use Card {} next launch", root.active.active-card);
+                    enabled: root.changeable && !root.remembered && root.setup.available;
+                    note: !root.setup.available ? @tr("Couldn’t read this game’s settings.")
+                        : root.disconnected && !root.remembered ? @tr("Controller set to Empty for next launch.") : "";
+                    accessible-description: self.note;
+                    viewport: root.viewport;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.remember, 0, SetupChoice.auto, token); }
+                }
+                if root.detail && root.empty && !root.setup.pak.game-card && root.active.automatic == SetupChoice.game-card : Detail {
+                    text: @tr("Reopen the game with this slot set to Auto to use this game’s card.");
+                }
+                if root.detail && root.empty && root.setup.pak.game-card : Setting {
+                    text: @tr("Insert this game’s card");
+                    enabled: root.changeable;
+                    viewport: root.viewport;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.change-pak, 0, SetupChoice.game-card, token); }
+                }
+                for card in root.detail && root.empty ? root.setup.pak.free-cards : [] : Setting {
+                    text: @tr("Insert Card {}", card);
+                    enabled: root.changeable;
+                    accessible-description: root.controller(root.setup.port, root.active);
+                    viewport: root.viewport;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.change-pak, card, SetupChoice.controller, token); }
+                }
+                if root.detail && root.empty : Setting {
+                    text: @tr("Insert Rumble Pak");
+                    enabled: root.changeable;
+                    viewport: root.viewport;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.change-pak, 0, SetupChoice.rumble, token); }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: Theme.rtl ? LayoutAlignment.start : LayoutAlignment.end;
+            back := Setting {
+                width: 320px;
+                text: root.detail ? @tr("Back to Paks") : @tr("Back to pause menu");
+                enabled: !root.busy;
+                accessible-description: message.text;
+                preferred: root.setup.focus == SetupAction.back;
+                key: root.setup.key;
+                clicked(token) => { root.action(SetupAction.back, 0, SetupChoice.auto, token); }
+            }
+        }
+    }
+    // A fast worker can finish before a disabled button is painted.
+    // Give the receipt a stable focus target even if there was no busy frame.
+    private property <string> revision: setup.key;
+    changed revision => {
+        if (root.detail && root.setup.focus == SetupAction.back && !root.busy) {
+            scroll.content-y = 0px;
+            back.focus();
+        }
+    }
+}

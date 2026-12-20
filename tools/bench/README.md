@@ -1432,50 +1432,70 @@ needs investigation and cannot be classified as contention.
 
 ## Reproduce player and regression results
 
-New standalone performance and qualification work targets the [Slint player](../../docs/SLINT_MIGRATION.md#future-roadmap-work)
-under #10/#11/#370, with delivered-package claims under #41/#1264. The Qt
-recipes below retain baseline reproduction and measurement contracts; they
-are not a queue for new Qt-only campaigns. Adapt and verify those contracts
-against the actual Slint build when it is available. SDL/headless and libretro
-work keep their existing scopes.
+Use the [Slint desktop player](../../crates/pinch64-slint/README.md) for
+standalone work under #10, #11 and #370. Name the installed candidate for
+#41 or #1264. Keep SDL, headless and libretro measurements separate.
 
-### Compare paced Qt sessions
+### Slint diagnostic reports
 
-For necessary baseline reproduction, use [Qt diagnostics](../../frontend/qt/README.md) with
-`PINCH64_INPUT_DIGEST=1` and a fresh process per observation. Keep the
-cartridge revision, starting progress, route, host, device, cache and RSP
-settings fixed. Compare uninterrupted runs at the same request boundary.
-Capture while running from a local test driver or export from Diagnostics
-after pausing at the boundary. Pause clears the queue. The tool uses
-session totals and the most recent complete worker window.
+Choose **Diagnostics…** on Home to check the build and presentation
+backend, or pause a game for a session report. Read the preview and save
+it to a new local JSON file. Keep reports and input fingerprints private.
+Use the [report reference](../../crates/pinch64-player/README.md#reading-a-desktop-report)
+for counter lifetimes, missing fields and failure categories.
+
+The first preview installs a rendering notifier to identify the UI
+graphics API. On FemtoVG in Slint 1.19.1 the notifier adds a flush on
+subsequent redraws until process exit. Label `--qpc` intervals between
+such reports as instrumented. Keep that condition the same across the
+comparison. Use fresh processes without a preview to measure normal play.
+
+### Compare paced sessions
+
+Use a fresh process per observation with `PINCH64_INPUT_DIGEST=1`.
+Play one uninterrupted timeline from launch to the final pause. Discard
+runs with interim pauses, restarts, state loads or an earlier Diagnostics
+preview. Pausing can change pacing and audio even when the totals match.
+
+Use the same cartridge revision, starting progress, controls and route.
+Fix the host, devices, cache conditions, RSP path and picture scale. If
+comparing CPU engines, identify the distinct builds and verify independent
+output first.
+Collect a complete worker window of at least one guest second. Pause at
+the same request boundary and save the report in each process.
+A manual route can miss the boundary. Keep mismatches as rejected trials.
 
 ```sh
 python3 -I tools/bench/player.py control.json candidate.json repeat-control.json
 ```
 
-Each sample retains its build hash and counters in capture order. Signed
-differences use the first sample as the baseline. Check repeat variation,
-late work, callback deficits, inserted silence, capacity drops, backlog
-trims and available native CPU work separately. A `trimmed_frames` delta
-requires both builds to report the counter. The comparator rejects
-different input digests, request counts, guest audio batch totals, window
-durations or reported backend and configuration mismatches. It needs
-active audio demand.
-Check actual controller reads, guest output and audible continuity separately.
-Qt omits cartridge identity and original save bytes. Keep input fingerprints
-and local reports private. A lower shortage count alone cannot establish
-smoother playback.
+The [comparator](player.py) retains each build hash and counters in
+capture order. It reports differences from the first sample. It requires
+matching input digests, request counts, guest audio batch totals, last
+complete worker window duration, phase, backend, save board, controller
+modes, Pak choices and memory settings.
+For Slint it also matches guest ticks, the RSP engine and the effective
+scale. Use one toolkit and version per comparison. A Slint report needs
+an identified Winit presentation path and guest Vulkan device. The UI
+and guest renderers can use different APIs.
+
+Check repeat variation, late work, missing frames, inserted silence,
+capacity drops, backlog trims and available native CPU work separately.
+Active callback demand is required. A paused queue can be empty even
+after successful playback. The input digest cannot prove which buttons
+the guest read, what it drew or what reached a speaker. Confirm those
+observations independently.
 
 ### Measure a continuous installed Windows interval
 
 Use the [three route markers](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790325417)
 and [two-clock method](https://github.com/boburning/pinch64/issues/1264#issuecomment-7776006917)
-on the owner's PC. New standalone evidence uses a named #41 installed Slint
-candidate when available, with the actual adapter's worker observations.
-The existing [`worker_run` contract](../../frontend/qt/README.md#boundaries-and-qualification)
-is a porting reference; verify its equivalent on the replacement before using it.
-Keep the [earlier installed baseline](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790917686)
-separate. Its session counters cannot reconstruct a run's bursts.
+on the owner's PC. Use a named installed Windows Slint candidate and the
+[worker timing boundaries](../../crates/pinch64-player/README.md#timing-boundaries).
+`--qpc` compares two paused reports from one reference CPU session.
+It needs the resumed `worker_run` and the advance in session counters.
+The [earlier installed baseline](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790917686)
+has session totals alone. They cannot reconstruct that run’s bursts.
 
 Before each start record the revision, route, endpoints, display mode,
 normal controls, cache conditions and planned duration privately. Check for
@@ -1497,8 +1517,10 @@ snapshot. From the repository root, run the following in Windows PowerShell.
 Use a new private report directory outside the checkout for each pair.
 Set `$seconds` before starting. Open the game normally, reach the first
 marker, pause and save **Diagnostics…** to `before.json`. Close Diagnostics.
-Leave the pause menu showing **Resume game**. Press Enter in the console
-when prompted, then return focus to the player during the five-second lead.
+Check that the paused Slint player shows **Resume**. Resolve any card
+warning separately before collecting a fresh pair. Press Enter in the
+console when prompted and return focus to the player during the five-second
+lead. Keep the English UI and the pause menu visible.
 
 ```powershell
 . .\tools\bench\windows-lease.ps1
@@ -1530,8 +1552,10 @@ Invoke-Pinch64Benchmark {
 }
 ```
 
-The helper invokes **Resume game** and **Pause** on that player's window
-through Windows UI Automation. You play between them. Check both actions,
+The helper uses Windows UI Automation to invoke **Resume** and **Pause**
+on that player's window. It requires the enabled **Resume** button again
+after pausing. **Review card warning…** cannot acknowledge either check.
+You play between the two actions. Check both actions,
 visible route markers, movement, response, audio gaps and recovery, save and
 clean exit. Keep interruptions, wrong routes, hidden controls or lost focus
 as invalid trials. If the helper stops early, check the player and pause
@@ -1597,9 +1621,9 @@ the expectation to `80000000` must fail. The save check requires completed
 writes and verifies the file mounted on reboot and preserved on disk.
 The temporary files are removed on exit. A poll proves the controller was
 read. Use a missed-action control to establish an input-dependent objective.
-This checks the headless cartridge session. The Slint player, once delivered,
-and real RetroArch still need their own play, exit and resume observations;
-preserve earlier Qt results under their original scope.
+This checks the headless cartridge session. Verify play, exit and a fresh
+action after reopening in Slint and in RetroArch separately. Preserve
+the original scope of earlier Qt results.
 
 ### Test gameplay with a TAS recording
 
@@ -2160,7 +2184,8 @@ before comparing. Record the profile and executable digests, workload,
 renderer, first-use cost and memory observations. Check the optimized executable
 with the training files absent. SDL needs its own measurements. Any later
 standalone promotion needs measurements on the delivered Slint package under
-#10/#11/#370; the earlier Qt recipes and results remain baseline evidence.
+#10, #11 and #370. Keep [earlier Qt measurements](#earlier-qt-measurements)
+with their original conditions.
 
 ### Windows SDL profile training and holdout
 
@@ -2227,223 +2252,16 @@ profile-use-first, with a maximum absolute stock/stock difference of
 Paced retail audio and presentation remain separate qualification.
 [Native SDL measurement and executable hashes](https://github.com/boburning/pinch64/issues/10#issuecomment-7638695294)
 
-### Windows Qt player profile training and holdout
+### Earlier Qt measurements
 
-This is a frozen Qt baseline recipe. Future standalone PGO/holdout work belongs
-to #10/#11 with #370's Slint integration and #41's delivered package; adapt the
-recipe to the actual replacement build before using it for promotion.
-
-For necessary baseline reproduction, train the installed [Qt player](../../frontend/qt/README.md) separately.
-CMake runs Cargo with an explicit target and links the Rust static library
-into the C++ executable. For the instrumented arm, give the final MSVC link
-the profiling runtime from the same Rust toolchain with
-[`/DEFAULTLIB`](https://learn.microsoft.com/en-us/cpp/build/reference/defaultlib-specify-default-library?view=msvc-180). The stock and profile-use
-links need no extra library.
-
-Start in a fresh x64 Developer PowerShell with Ninja and the Qt SDK on
-`PATH`. Set `$QtSdk` to the SDK prefix. Use the submodule and Rust component
-from the [Windows PGO setup](#profile-guided-builds-on-windows).
-Use a short checkout path. SDL's nested MSBuild can exceed its path limit
-when writing tracking logs. This example keeps the experimental native CPU
-on across builds. Current x64 Qt builds run compiled RSP blocks by default.
-To reproduce the earlier experiment's interpreted RSP, set
-`$env:PINCH64_NATIVE_RSP = '0'` before training and holdouts. Keep the
-chosen RSP mode, memory mode, graphics settings and training inputs fixed.
-
-```powershell
-$ErrorActionPreference = 'Stop'
-$target = 'x86_64-pc-windows-msvc'
-$profdata = Join-Path (rustc --print sysroot) "lib\rustlib\$target\bin\llvm-profdata.exe"
-$work = Join-Path (Resolve-Path .).Path ('target\pgo-' + [IO.Path]::GetRandomFileName())
-if (Test-Path $work) { throw 'Use a fresh Qt profile directory' }
-$raw = Join-Path $work 'raw'
-[IO.Directory]::CreateDirectory($raw) | Out-Null
-$env:RUSTFLAGS = $null
-$env:LLVM_PROFILE_FILE = $null
-$env:CMAKE_GENERATOR = $null
-$libdir = rustc --print target-libdir
-if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the Rust target libraries' }
-$libs = @(Get-ChildItem -LiteralPath $libdir -Filter 'libprofiler_builtins-*.rlib')
-if ($libs.Count -ne 1) { throw 'Expected one Rust profiling runtime' }
-$runtime = $libs[0].FullName.Replace('\', '/')
-if ($runtime -match '\s') { throw 'Use a toolchain path without spaces for this link flag' }
-$merged = Join-Path $work 'qt.profdata'
-
-function Build-QtPgoArm([ValidateSet('stock', 'instrumented', 'optimized')] [string] $name) {
-    $build = Join-Path $work $name
-    $stage = Join-Path $work "install-$name"
-    if ((Test-Path $build) -or (Test-Path $stage)) { throw "Reused Qt arm $name" }
-    $flags = @('--cfg=pinch64_host_pgo_bench')
-    $link = @()
-    if ($name -eq 'instrumented') {
-        $flags += "-Cprofile-generate=$raw"
-        $link += "-DCMAKE_EXE_LINKER_FLAGS:STRING=/DEFAULTLIB:$runtime"
-    }
-    if ($name -eq 'optimized') {
-        if (!(Test-Path -LiteralPath $merged -PathType Leaf)) { throw 'Missing Qt profile' }
-        $flags += @("-Cprofile-use=$merged", '-Cllvm-args=-pgo-warn-missing-function')
-    }
-    $env:CARGO_ENCODED_RUSTFLAGS = [string]::Join([char]31, $flags)
-    cmake -S frontend/qt -B $build -G Ninja -DCMAKE_CXX_COMPILER=cl.exe `
-        -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$QtSdk" -DPINCH64_QT_NATIVE_CPU=ON @link
-    if ($LASTEXITCODE -ne 0) { throw "Qt configure failed for $name" }
-    cmake --build $build --target pinch64 --parallel 2
-    if ($LASTEXITCODE -ne 0) { throw "Qt build failed for $name" }
-    cmake --install $build --config Release --prefix $stage
-    if ($LASTEXITCODE -ne 0) { throw "Qt install failed for $name" }
-}
-
-Build-QtPgoArm stock
-Build-QtPgoArm instrumented
-```
-
-Generate the authored cartridges with `tools/bench/roms.py`. Launch the
-instrumented install with a fresh `--profile` directory for each training
-input. Before each launch set `LLVM_PROFILE_FILE` to a distinct pattern
-such as `Join-Path $raw 'compute-%m-%p.profraw'`. Check that the game runs,
-quit normally and wait for the process to exit. Require a nonempty raw
-profile for each input. Keep failed launches and holdouts out of the merge.
-The [installed player experiment](https://github.com/boburning/pinch64/issues/10#issuecomment-7740909212)
-used compute, mapped, tone, idle, ring, weighted, rsp-compute and phases,
-plus the two libdragon training cartridges above.
-
-```powershell
-$env:LLVM_PROFILE_FILE = $null
-& $profdata merge -o $merged $raw
-if ($LASTEXITCODE -ne 0) { throw 'Qt profile merge failed' }
-foreach ($symbol in 'Machine10run_engine', 'Mixer7deliver', 'player3run') {
-    $active = & $profdata show "--function=$symbol" --counts --value-cutoff=1 $merged
-    if ($LASTEXITCODE -ne 0 -or !($active -like "*$symbol*")) {
-        throw "No live Qt training counts for $symbol"
-    }
-}
-Build-QtPgoArm optimized
-Get-FileHash $merged, (Join-Path $work 'install-stock\pinch64.exe'),
-    (Join-Path $work 'install-optimized\pinch64.exe')
-```
-
-The cutoff excludes functions with only zero counts. The native CPU
-runs through `Machine::run_engine`. Its reference entry point
-`Machine::run` can have all zero counts in this build. If a filter stops
-matching, inspect the merged names and confirm the exercised path.
-Investigate profile mismatches and record missing function coverage.
-Keep training files private and outside the installs.
-Compare the two staged players on withheld games, with isolated progress
-and matching effective settings. Use [worker pacing](../../frontend/qt/README.md#boundaries-and-qualification)
-and audio diagnostics across startup, sustained play and pause/resume.
-Check guest work, inputs and outputs separately. Equal wall time with
-different guest requests does not establish an equal-work speedup.
-
-## Profile-guided Qt builds on Linux
-
-This recipe remains for necessary Qt baseline reproduction. Future standalone
-PGO/holdout work targets the actual Slint build under #10/#11/#370 and its
-delivered package under #41. The commands below do not qualify that replacement.
-
-Use a clean Bash session at the repository root on x86-64 GNU/Linux with
-Ninja, the [Qt build prerequisites](../../frontend/qt/README.md#build-and-stage)
-and `QtSdk` set to the SDK prefix. Use paths without spaces. Run both blocks
-in order in that shell. This trains the Rust code in the installed player
-with the reference CPU and compiled RSP.
-
-The [Qt build](../../frontend/qt/CMakeLists.txt) passes an explicit Cargo
-target, then links the Rust static library with the C++ driver. Only the
-instrumented build needs the Rust toolchain's profiling runtime. Request
-`__llvm_profile_runtime` at the final ELF link and place its archive
-**after** the Rust library so the linker can resolve the instrumentation.
-
-```bash
-set -euo pipefail
-umask 077
-git submodule update --init third_party/parallel-rdp-standalone
-rustup component add llvm-tools-preview
-unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS LLVM_PROFILE_FILE
-libdir=$(rustc --print target-libdir)
-profdata="$libdir/../bin/llvm-profdata"
-"$profdata" --version
-runtime=("$libdir"/libprofiler_builtins-*.rlib)
-[[ ${#runtime[@]} == 1 && -f ${runtime[0]} ]]
-[[ $PWD != *[[:space:]]* && $libdir != *[[:space:]]* ]]
-mkdir -p target
-work=$(mktemp -d "$PWD/target/qt-pgo.XXXXXXXX")
-echo "$work"
-mkdir "$work/raw"
-merged="$work/qt.profdata"
-
-build_qt_pgo() (
-    build="$work/build-$1"
-    stage="$work/install-$1"
-    [[ ! -e $build && ! -e $stage ]]
-    export RUSTFLAGS=--cfg=pinch64_host_pgo_bench
-    link=()
-    case "$1" in
-        stock) ;;
-        instrumented)
-            RUSTFLAGS+=" -Cprofile-generate=$work/raw"
-            link+=(-DCMAKE_EXE_LINKER_FLAGS:STRING=-Wl,-u,__llvm_profile_runtime
-                   "-DCMAKE_CXX_STANDARD_LIBRARIES:STRING=${runtime[0]}") ;;
-        optimized)
-            RUSTFLAGS+=" -Cprofile-use=$merged"
-            RUSTFLAGS+=' -Cllvm-args=-pgo-warn-missing-function' ;;
-        *) exit 1 ;;
-    esac
-    cmake -S frontend/qt -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_PREFIX_PATH="$QtSdk" -DCMAKE_INSTALL_PREFIX="$stage" \
-        -DPINCH64_QT_NATIVE_CPU=OFF "${link[@]}"
-    cmake --build "$build" --target pinch64 --parallel 2
-    cmake --install "$build" --config Release
-)
-build_qt_pgo stock
-build_qt_pgo instrumented
-```
-
-Use the eight [authored cartridges](#cartridges) below. For each launch
-check that the player enters play, let it run in the foreground and close
-it normally. Stop on any failed launch or profiling warning. Restart with
-a fresh directory to exclude partial or stale profiles.
-
-```bash
-python3 tools/bench/roms.py "$work/train"
-export PINCH64_NATIVE_RSP=1
-player="$work/install-instrumented/bin/pinch64"
-profiles=()
-check_counts() {
-    local symbol live
-    for symbol in "${@:2}"; do
-        live=$("$profdata" show --counts --value-cutoff=1 --function="$symbol" "$1")
-        if [[ $live != *"$symbol"* ]]; then
-            echo "No live counts for $symbol in $1" >&2
-            exit 1
-        fi
-    done
-}
-for name in compute mapped tone idle ring weighted rsp-compute phases; do
-    mkdir "$work/profile-$name"
-    LLVM_PROFILE_FILE="$work/raw/$name-%m-%p.profraw" \
-        "$player" --profile "$work/profile-$name" "$work/train/$name.z64"
-    raw=("$work/raw/$name-"*.profraw)
-    [[ ${#raw[@]} == 1 && -s ${raw[0]} ]]
-    check_counts "${raw[0]}" Machine3run player3run
-    profiles+=("${raw[0]}")
-done
-"$profdata" merge --failure-mode=any -o "$merged" "${profiles[@]}"
-check_counts "$merged" Machine3run Mixer7deliver player3run
-build_qt_pgo optimized
-sha256sum "$merged" "$work"/install-{stock,optimized}/bin/pinch64
-```
-
-The cutoff excludes all-zero records. If names change, inspect the
-profile and verify which paths ran. Resolve any profile mismatches. For a
-missing function warning, check whether its object actually contributes
-to the executable. Repeating the final link with `-Wl,-Map=player.map`
-lists the selected archive members.
-
-Keep profiles local. Leave the training directory out of both installs.
-Compare the stock and optimized players on separate inputs with fresh
-profiles and the same settings. Apply the
-[Qt holdout checks](#windows-qt-player-profile-training-and-holdout)
-to startup, sustained play and pause/resume. Close the dedicated shell
-before returning to ordinary builds.
+For reproduction, use the source and tools at the measured revision.
+Instructions preserved at a pre-cutover revision cover
+[paired Qt sessions](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/tools/bench/README.md#compare-paced-qt-sessions),
+[Windows profile training and holdout](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/tools/bench/README.md#windows-qt-player-profile-training-and-holdout)
+and [Linux profile-guided builds](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/tools/bench/README.md#profile-guided-qt-builds-on-linux).
+Keep the original host, toolkit, feature and training scope with each
+result. Older reports can omit `trimmed_frames`. A trim difference
+requires the counter in both reports.
 
 ## Profile
 

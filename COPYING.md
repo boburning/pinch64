@@ -29,9 +29,9 @@ covers reuse of the metadata to the extent of the operator's rights.
 Third-party rights in game names, trademarks and content remain with
 their owners. The release catalog distributes metadata only.
 
-The Qt-derived agent workflow retains its BSD-3-Clause notice and attribution;
-see [skill provenance](docs/SKILLS.md#third-party-provenance). Generated discovery
-copies retain the same license text.
+The source tree retains the archived QML workflow's BSD-3-Clause notice in
+`tools/skills/evals/retired-qml/LICENSE.txt` and its attribution in the
+third-party provenance section of `docs/SKILLS.md`.
 
 Do not commit proprietary game images or firmware, private saves, credentials, or
 unlicensed test material. The one owner-approved exception is the 32-byte

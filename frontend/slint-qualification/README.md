@@ -7,8 +7,9 @@ current plan under [#370](https://github.com/boburning/pinch64/issues/370).
 The comparison is complete and the isolated executable, adapter, build inputs
 and lockfile have been retired. This directory retains the dated research and
 raw evidence; it is not a maintained Cargo workspace or a second product UI.
-The [Qt player guide](../qt/README.md) describes the implemented baseline until
-cutover. Do not restore this retired probe as a second maintained frontend.
+The [archived Qt player guide](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/frontend/qt/README.md)
+describes the former frontend. Use the [Slint player guide](../../crates/pinch64-slint/README.md)
+for current builds. Keep this retired probe out of the maintained frontend.
 
 The [assessment](../../docs/audits/2026-12-13-frontend-reassessment.md)
 records the earlier decision. The [integrated verification](https://github.com/boburning/pinch64/pull/1000#issuecomment-7706957139)

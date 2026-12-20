@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    Accessory, CartridgeImage, EepromMode, Machine, PhysicalAddress, VirtualAddress,
+    Accessory, CartridgeImage, DiskDriveIpl, EepromMode, Machine, PhysicalAddress, VirtualAddress,
     m1::CONTROLLER_PAK_BYTES,
 };
 use std::{fmt, sync::Arc};
@@ -120,12 +120,59 @@ impl CartridgeCic {
     }
 }
 
+/// The CICs that authenticate a 64DD IPL, with seeds and IPL2 checksums
+/// from the [pinned ares CIC table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cic/cic.cpp).
+/// Only the retail 8303 has been tested with a real IPL image.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiskDriveCic {
+    /// CIC-NUS-8303, the retail Japanese drive.
+    Nus8303,
+    /// CIC-NUS-8401, a Japanese development drive.
+    Nus8401,
+    /// The US development drive.
+    DevelopmentUs,
+}
+
+impl DiskDriveCic {
+    /// Every supported drive, in identification order.
+    pub const ALL: [Self; 3] = [Self::Nus8303, Self::Nus8401, Self::DevelopmentUs];
+
+    /// The seed IPL2 receives from the CIC and passes to IPL3 in `s6`.
+    pub const fn seed(self) -> u8 {
+        match self {
+            Self::Nus8303 | Self::Nus8401 => 0xdd,
+            Self::DevelopmentUs => 0xde,
+        }
+    }
+
+    /// The IPL2 checksum the CIC reports for its genuine IPL3.
+    pub const fn checksum(self) -> [u8; 6] {
+        match self {
+            Self::Nus8303 => [0x32, 0xb2, 0x94, 0xe2, 0xab, 0x90],
+            Self::Nus8401 => [0x6e, 0xe8, 0xd9, 0xe8, 0x49, 0x70],
+            Self::DevelopmentUs => [0x05, 0xba, 0x2e, 0xf0, 0xa5, 0xf1],
+        }
+    }
+
+    /// The drive whose seed and checksum authenticate this IPL's IPL3.
+    pub fn identify(ipl: &DiskDriveIpl) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|cic| ipl.ipl2_checksum(cic.seed()) == cic.checksum())
+    }
+}
+
 /// Rejection before the cartridge's boot code can run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ipl3BootError {
     /// No CIC the entry accepts authenticates the IPL3. `actual` is the
     /// checksum with the 6102/7101 seed.
     ChecksumMismatch {
+        actual: [u8; 6],
+    },
+    /// No 64DD CIC authenticates the IPL's IPL3. `actual` is the checksum
+    /// with the 8303 seed.
+    DiskDriveChecksumMismatch {
         actual: [u8; 6],
     },
     SaveNotDeclared,
@@ -142,6 +189,15 @@ impl fmt::Display for Ipl3BootError {
             Self::ChecksumMismatch { actual } => {
                 formatter.write_str(
                     "IPL2 checksum matches no accepted CIC; CIC 6102/7101 IPL2 checksum mismatch (calculated ",
+                )?;
+                for byte in actual {
+                    write!(formatter, "{byte:02x}")?;
+                }
+                formatter.write_str(")")
+            }
+            Self::DiskDriveChecksumMismatch { actual } => {
+                formatter.write_str(
+                    "the 64DD IPL matches no accepted CIC; CIC 8303 IPL2 checksum mismatch (calculated ",
                 )?;
                 for byte in actual {
                     write!(formatter, "{byte:02x}")?;
@@ -170,6 +226,27 @@ impl Machine {
     /// The normalized, immutable image currently mounted in this machine.
     pub fn cartridge_image(&self) -> Option<&Arc<CartridgeImage>> {
         self.cartridge.as_ref()
+    }
+
+    /// Carry the 64DD's battery-backed clock from `previous` into this
+    /// machine's drive, as a console reset keeps it. The fraction of a second
+    /// already counted starts again. Returns whether both machines have a
+    /// drive.
+    pub fn carry_disk_drive_clock_from(&mut self, previous: &Self) -> bool {
+        match (self.disk_drive.as_mut(), previous.disk_drive.as_ref()) {
+            (Some(drive), Some(old)) => {
+                drive.carry_clock(old, previous.cpu.time);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The IPL of the attached 64DD, if the machine has one.
+    pub fn disk_drive_ipl(&self) -> Option<&DiskDriveIpl> {
+        self.disk_drive
+            .as_ref()
+            .map(crate::disk_drive::DiskDrive::ipl)
     }
 
     /// Authenticate the IPL3 against each supported CIC and enter it using the
@@ -272,15 +349,54 @@ impl Machine {
             save_contents,
             eeprom_mode,
         )?;
-        let time = machine.cpu.time;
-        let si = machine.cartridge_si.as_mut().expect("cartridge SI");
+        machine.insert_port_one_accessory(accessory);
+        Ok(machine)
+    }
+
+    fn insert_port_one_accessory(&mut self, accessory: Option<Accessory>) {
+        let time = self.cpu.time;
+        let si = self.cartridge_si.as_mut().expect("console SI");
         match accessory {
             Some(Accessory::ControllerPak(contents)) => si.attach_controller_pak(contents),
             Some(Accessory::RumblePak) => si.attach_rumble_pak(),
             Some(Accessory::TransferPak(game_boy)) => si.attach_transfer_pak(game_boy, time),
             None => {}
         }
+    }
+
+    /// Authenticate a 64DD IPL and cold-boot the console with the drive
+    /// attached, no disk inserted and an empty cartridge slot.
+    ///
+    /// IPL2 takes the drive's CIC seed and boots from the IPL ROM at
+    /// `0x06000000` instead of the cartridge: `s3` reports the 64DD as the
+    /// boot device, and the PI Domain 1 timing comes from the IPL's first
+    /// word, as in the
+    /// [mupen64plus boot ROM HLE](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c).
+    /// The drives are Japanese and American NTSC units. `accessory`, if any,
+    /// is in port 1's controller as in [`Self::start_shared_cartridge_ipl3`].
+    pub fn start_disk_drive_ipl3(
+        ipl: DiskDriveIpl,
+        accessory: Option<Accessory>,
+    ) -> Result<Self, Ipl3BootError> {
+        let cic = DiskDriveCic::identify(&ipl).ok_or(Ipl3BootError::DiskDriveChecksumMismatch {
+            actual: ipl.ipl2_checksum(DiskDriveCic::Nus8303.seed()),
+        })?;
+        let mut machine = Self::start_authenticated_disk_drive_ipl3(ipl, cic);
+        machine.insert_port_one_accessory(accessory);
         Ok(machine)
+    }
+
+    fn start_authenticated_disk_drive_ipl3(ipl: DiskDriveIpl, cic: DiskDriveCic) -> Self {
+        let mut machine = Self::console_profile(None, IPL3_ENTRY, false, None);
+        let boot = BootMedia {
+            bootcode: &ipl.bytes()[..IPL3_ROM_END],
+            seed: cic.seed(),
+            television_type: 1,
+            disk_drive: true,
+        };
+        machine.hand_off_to_ipl3(boot, EepromMode::Timed, false);
+        machine.disk_drive = Some(crate::disk_drive::DiskDrive::new(ipl));
+        machine
     }
 
     /// Authenticate and enter the cartridge's IPL3 for a cold NTSC CIC-6102 boot.
@@ -339,28 +455,35 @@ impl Machine {
             }
         }
 
-        let mut machine =
-            Self::cartridge_profile(cartridge, IPL3_ENTRY, television_type == 0, save_contents);
-        machine
-            .vi
-            .as_mut()
-            .expect("cartridge VI")
-            .enter_cold_handoff();
-        let si = machine.cartridge_si.as_mut().expect("cartridge SI");
+        let mut machine = Self::cartridge_profile(
+            cartridge.clone(),
+            IPL3_ENTRY,
+            television_type == 0,
+            save_contents,
+        );
+        let boot = BootMedia {
+            bootcode: &cartridge.bytes()[..IPL3_ROM_END],
+            seed: cic.seed(),
+            television_type,
+            disk_drive: false,
+        };
+        machine.hand_off_to_ipl3(boot, eeprom_mode, cic == CartridgeCic::Nus6105);
+        Ok(machine)
+    }
+
+    /// Leave the console as IPL2 does on entering IPL3 from `boot`.
+    fn hand_off_to_ipl3(&mut self, boot: BootMedia<'_>, eeprom_mode: EepromMode, x105: bool) {
+        self.vi.as_mut().expect("console VI").enter_cold_handoff();
+        let si = self.cartridge_si.as_mut().expect("console SI");
         si.enter_cold_handoff(eeprom_mode);
-        if cic == CartridgeCic::Nus6105 {
+        if x105 {
             si.attach_x105_challenge();
         }
-        machine
-            .ri
-            .as_mut()
-            .expect("cartridge RI")
-            .enable_chip_routing();
-        let cartridge = machine.cartridge.as_ref().expect("attached cartridge");
-        let rsp = machine.rsp.as_mut().expect("cartridge SP");
-        let pi = machine.pi.as_mut().expect("cartridge PI");
-        let cop0 = machine.cop0.as_mut().expect("cartridge CPU control");
-        let rom = cartridge.bytes();
+        self.ri.as_mut().expect("console RI").enable_chip_routing();
+        let rsp = self.rsp.as_mut().expect("console SP");
+        let pi = self.pi.as_mut().expect("console PI");
+        let cop0 = self.cop0.as_mut().expect("console CPU control");
+        let rom = boot.bootcode;
 
         let timing = u32::from_be_bytes(rom[..4].try_into().expect("validated header"));
         pi.set_rom_timing(timing);
@@ -378,23 +501,37 @@ impl Machine {
             assert!(rsp.write_local_word(address, word));
         }
         rsp.enable_cpu_clock();
-        machine.cpu_stall = Some(crate::cpu_stall::CpuStall::default());
+        self.cpu_stall = Some(crate::cpu_stall::CpuStall::default());
 
         // IPL1 and IPL2 leave the CPU in the big-endian kernel profile
         // with CU0, CU1, FR and cached KSEG0 enabled.
         cop0.status = 0x3400_0000;
         cop0.config = (cop0.config & !7) | 3;
-        // s3..s7 are cartridge, television type, reset type, CIC seed
-        // and PIF version. The IPL1 stack points into SP IMEM.
-        machine.cpu.gpr[19..24].copy_from_slice(&[0, television_type, 0, u64::from(cic.seed()), 1]);
-        machine.cpu.gpr[29] = 0xffff_ffff_a400_1ff0;
+        // s3..s7 are the boot device (0 cartridge, 1 64DD), television
+        // type, reset type, CIC seed and PIF version. The IPL1 stack points
+        // into SP IMEM.
+        self.cpu.gpr[19..24].copy_from_slice(&[
+            u64::from(boot.disk_drive),
+            boot.television_type,
+            0,
+            u64::from(boot.seed),
+            1,
+        ]);
+        self.cpu.gpr[29] = 0xffff_ffff_a400_1ff0;
         // IPL2 runs from SP IMEM and enters IPL3 through t3, leaving its
         // return address in ra. The X105 IPL3 reads its own words through
         // t3 before anything sets it.
-        machine.cpu.gpr[11] = IPL3_ENTRY.0;
-        machine.cpu.gpr[31] = 0xffff_ffff_a400_1550;
-        Ok(machine)
+        self.cpu.gpr[11] = IPL3_ENTRY.0;
+        self.cpu.gpr[31] = 0xffff_ffff_a400_1550;
     }
+}
+
+/// What IPL2 boots: the first 4 KiB of the cartridge ROM or 64DD IPL.
+struct BootMedia<'a> {
+    bootcode: &'a [u8],
+    seed: u8,
+    television_type: u64,
+    disk_drive: bool,
 }
 
 #[cfg(test)]
@@ -3911,6 +4048,60 @@ mod tests {
             CartridgeCic::identify(&cartridge),
             Some(CartridgeCic::Nus6102)
         );
+    }
+
+    #[test]
+    fn a_64dd_ipl_boots_as_the_64dd_with_its_drive_seed_and_timing() {
+        // Seeds and checksums from the pinned ares CIC table (as above);
+        // s3 = 1 for the 64DD and Domain 1 timing from the IPL's first word
+        // follow mupen64plus bootrom_hle.c at eb40331.
+        for (cic, seed, checksum) in [
+            (DiskDriveCic::Nus8303, 0xdd_u8, 0x32b2_94e2_ab90),
+            (DiskDriveCic::Nus8401, 0xdd, 0x6ee8_d9e8_4970),
+            (DiskDriveCic::DevelopmentUs, 0xde, 0x05ba_2ef0_a5f1),
+        ] {
+            assert_eq!(cic.checksum(), checksum_bytes(checksum), "{cic:?}");
+            let mut bytes = vec![0; crate::DISK_DRIVE_IPL_BYTES];
+            // The retail IPL's header word: latency $40, pulse width 7, page
+            // size 7 and release 2, where cartridges' $80371240 has pulse
+            // width $12 and release 3.
+            bytes[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+            for (index, byte) in bytes[IPL3_ROM_START..IPL3_ROM_END].iter_mut().enumerate() {
+                *byte = index as u8;
+            }
+            let ipl = DiskDriveIpl::new(Arc::from(bytes.clone())).unwrap();
+            let machine = Machine::start_authenticated_disk_drive_ipl3(ipl, cic);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.pc, IPL3_ENTRY);
+            for (register, expected) in [(19, 1), (20, 1), (21, 0), (22, u64::from(seed)), (23, 1)]
+            {
+                assert_eq!(
+                    cpu.register(register),
+                    Some(expected),
+                    "{cic:?} r{register}"
+                );
+            }
+            let rsp = machine.rsp.as_ref().unwrap();
+            for offset in (IPL3_ROM_START..IPL3_ROM_END).step_by(0x3c4) {
+                let word = rsp
+                    .read_local_word(PhysicalAddress(
+                        IPL3_DMEM_START + (offset - IPL3_ROM_START) as u32,
+                    ))
+                    .unwrap();
+                let expected = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
+                assert_eq!(word, expected, "{cic:?} IPL3 word at {offset:#x}");
+            }
+            let pi = machine.pi.as_ref().unwrap();
+            let timing: Vec<u32> = (0..4)
+                .map(|index| {
+                    pi.read_word(PhysicalAddress(0x0460_0014 + 4 * index))
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(timing, [0x40, 0x07, 0x07, 0x02], "{cic:?}");
+            assert!(machine.disk_drive.is_some());
+            assert!(machine.cartridge.is_none());
+        }
     }
 
     #[test]

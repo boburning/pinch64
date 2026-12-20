@@ -1,0 +1,17 @@
+[package]
+name = "pinch64-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Standalone session, device and progress services for Pinch64"
+
+[features]
+native-cpu = ["pinch64-host/native-cpu"]
+
+[dependencies]
+getrandom = "0.4.4"
+pinch64-core = { path = "../pinch64-core" }
+pinch64-host = { path = "../pinch64-host", features = ["rdp", "archive-content", "native-rsp"] }
+pinch64-sdl = { path = "../pinch64-sdl" }
+sdl3.workspace = true

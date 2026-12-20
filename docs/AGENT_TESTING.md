@@ -23,14 +23,12 @@ single-pad `verify` uses stderr and timed holds. Its `ports` mode exercises
 four distinct pads through the SDL diagnostic control endpoint. Use the
 [scope for each mode](../tools/virtual-gamepad/README.md#scope).
 The [SDL agent endpoint](../crates/pinch64-desktop/README.md#agent-control)
-implements local diagnostic control. The [Qt tests](TESTING.md#frontend-integration-qualification)
-cover scoped semantic interactions on the native player. The table below
+implements local diagnostic control. The [Slint checks](TESTING.md#frontend-integration-qualification)
+cover standalone interaction. Check semantic behavior and native event
+delivery separately. [W4](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
+uses production commands, observations and independent expectations under #370.
+SDL, libretro and Android diagnostics retain their own scope. The table below
 defines the remaining shared and adapter qualification.
-
-New standalone automation follows [Slint W4](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
-under #370, using the same production commands, observations and independent
-expectations. Qt checks remain baseline evidence and porting references;
-SDL, libretro and Android diagnostic evidence keep their existing scopes.
 
 | Delivery | Owner | Acceptance added by this roadmap |
 | --- | --- | --- |

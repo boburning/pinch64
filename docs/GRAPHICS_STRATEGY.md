@@ -1,10 +1,9 @@
 # Long-term graphics architecture and portability
 
 Use paraLLEl-RDP and its pinned Vulkan shader pipeline for the initial PC beta.
-The [Slint migration](SLINT_MIGRATION.md) replaces the standalone Qt frontend;
-libretro continues its negotiated Vulkan path. Stop new Qt-specific presentation
-work and preserve its current evidence for the migration. Qualify more devices
-with the same renderer first. Use CPU RDP
+The [Slint player](../crates/pinch64-slint/README.md) and libretro use
+different presentation paths. Keep earlier Qt results with their measured
+builds. Qualify more devices with the same guest renderer first. Use CPU RDP
 initially for focused comparison and test Apple translation before pricing
 a native Metal implementation.
 
@@ -18,11 +17,12 @@ own live work and acceptance.
 
 The [cartridge host session](ARCHITECTURE.md#cartridge-host-session) describes
 the path from guest DPC commands and submitting-store memory versions through
-readback, TMEM, VI and renderer reconstruction. The current Qt implementation consumes a completed CPU
-frame, with native presentation independently selected. Libretro renders on
+readback, TMEM, VI and renderer reconstruction. The Rust player hands the
+Slint window a completed CPU frame. The UI renderer is independent of the
+guest Vulkan device. Libretro renders on
 the frontend's negotiated Vulkan device and passes scanout images; without
 negotiation it falls back to a core-owned device with software video delivery. Android's
-direct-load diagnostic uses CPU frames. See the [Qt guide](../frontend/qt/README.md),
+direct-load diagnostic uses CPU frames. See the [player report](../crates/pinch64-player/README.md#reading-a-desktop-report),
 [libretro guide](../crates/pinch64-libretro/README.md) and
 [Android guide](../android/README.md) for the actual adapter paths.
 
@@ -145,11 +145,11 @@ device the frontend chooses the device, and the other rows apply as written.
 | Control | Values | Applies |
 | --- | --- | --- |
 | Device | Granite preference order, or `GRANITE_VULKAN_DEVICE_INDEX` | At creation. Restoring a healthy renderer keeps the device; a cold boot, or recovery after a failed rebuild, selects again. |
-| RDRAM memory path | Imported when the device supports host import within the caller's alignment and the import maps the caller's pages, otherwise mirrored. A `PARALLEL_RDP_ALLOW_EXTERNAL_HOST` value that is not a positive number, such as `0`, forces mirroring. | Each time a processor is built, at creation and rebuild. `DeviceInfo::rdram_imported` reports the result, which the [desktop control protocol](../crates/pinch64-desktop/README.md#agent-control) and the Qt player's diagnostics (`guest_vulkan.rdram`) include. |
+| RDRAM memory path | Imported when the device supports host import within the caller's alignment and the import maps the caller's pages, otherwise mirrored. A `PARALLEL_RDP_ALLOW_EXTERNAL_HOST` value that is not a positive number, such as `0`, forces mirroring. | Each time a processor is built, at creation and rebuild. `DeviceInfo::rdram_imported` reports the result, which the [desktop control protocol](../crates/pinch64-desktop/README.md#agent-control) and the standalone player's diagnostics (`backend.guest_vulkan.rdram`) include. |
 | Host texture uploads | `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE`: unset is the device default (host on the qualified Windows configuration, Vulkan otherwise; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)), `1` host, `2` counted host, other values Vulkan. Above native scale both always use Vulkan. | Each time a processor is built. |
 | Upstream shader and dispatch variables | `PARALLEL_RDP_UBERSHADER`, `PARALLEL_RDP_FORCE_SYNC_SHADER`, `PARALLEL_RDP_SUBGROUP`, `PARALLEL_RDP_SMALL_TYPES`, `PARALLEL_RDP_SINGLE_THREADED_COMMAND` (diagnostics; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)) | Each time a processor is built. |
 | Draw publication | `PINCH64_RDP_DEFER=0` publishes each submission; otherwise deferred | Each time a host renderer is built: creation, cold boot and restore rebuild. |
-| Rendering scale | Native 1× by default in every player. For the [first higher resolution trial](#first-higher-resolution-trial), `Rdp::scaled`, the headless `cartridge run --render-scale 2` diagnostic and the Qt player's development setting `PINCH64_RENDER_SCALE=2` offer 2×. If 2× cannot start, the Qt player retries at 1×. At 2× only scanouts change size; every pass still renders at native scale for RDRAM. Repeat scanouts use the 1× check with the origin held fixed and a wider native footprint. Host writes to hidden memory are copied into the scaled copy. | Launch-only: read when a renderer is created; restore and reattachment rebuild at the same scale. Scaled samples are not saved: a rebuild starts them from replicated native pixels, so a framebuffer shown again without a redraw loses its 2× detail after a restore. |
+| Rendering scale | Native 1× by default in every player. For the [first higher resolution trial](#first-higher-resolution-trial), `Rdp::scaled`, the headless `cartridge run --render-scale 2` diagnostic and the standalone player's development setting `PINCH64_RENDER_SCALE=2` offer 2×. If 2× cannot start, the standalone player retries at 1×. At 2× only scanouts change size; every pass still renders at native scale for RDRAM. Repeat scanouts use the 1× check with the origin held fixed and a wider native footprint. Host writes to hidden memory are copied into the scaled copy. | Launch-only: read when a renderer is created; restore and reattachment rebuild at the same scale. Scaled samples are not saved: a rebuild starts them from replicated native pixels, so a framebuffer shown again without a redraw loses its 2× detail after a restore. |
 | VI output | Upstream default scanout options: all VI filters, no crop, upscale deinterlacing | Fixed; the guest's VI registers select the filters. |
 
 Every control is fixed or launch-only: the environment rows come from the
@@ -248,26 +248,28 @@ can run independently.
   multisampled hidden memory). Measure peak memory separately. If any
   allocation returns an empty handle, the [renderer refuses that device
   at 2×](../crates/pinch64-rdp/native/upscaled-allocation.patch).
-  If no 2× renderer starts, the [Qt adapter](../crates/pinch64-qt/src/player.rs)
+  If no 2× renderer starts, the [player service](../crates/pinch64-player/src/player.rs)
   tries 1× and reports a launch failure if native creation also fails.
   [Injected refusals](https://github.com/boburning/pinch64/issues/1520#issuecomment-7850961744)
   exercised the guards and retry on software Vulkan. Actual driver behavior
   under memory pressure remains unverified.
 - Measure GPU readback, frontend conversion/upload, memory peaks and slow frames
-  through the [Slint replacement](#frontend-entry-points) with
-  [#10](https://github.com/boburning/pinch64/issues/10). Retain recorded Qt
-  measurements as baseline evidence rather than extending its presentation path.
+  through the [Slint player](#frontend-entry-points) with
+  [#10](https://github.com/boburning/pinch64/issues/10). The recorded Qt
+  measurements remain baseline evidence.
 
 Keep 1× available. A passing fixed trial leaves live transitions and rollback
 to [E16](IMPLEMENTATION_PLAN.md#state-preserving-renderer-transitions).
 
 ### Frontend entry points
 
-- **Standalone Slint target.** Retain the bounded frame exchange and one
-  GUI/event owner under [M4-09 / #370](https://github.com/boburning/pinch64/issues/370).
-  Start with a validated latest-frame RGBA adapter, preserving the current
-  4:3 aperture and filtering independently of raw field dimensions. Attribute
-  readback, conversion, upload and UI contention using existing measurements.
+- **Standalone Slint player.** The [frame adapter](../crates/pinch64-slint/src/video.rs)
+  validates the latest RGBA frame and makes it opaque. The
+  [window](../crates/pinch64-slint/ui/app-window.slint) uses smooth filtering
+  and a 4:3 aperture regardless of raw field dimensions. Preserve the bounded
+  exchange and single event owner under
+  [M4-09 / #370](https://github.com/boburning/pinch64/issues/370). Measure
+  readback, conversion, upload and UI contention separately.
   Keep the host's native-image delivery/retention contract available. If the
   measured cost requires direct sharing, qualify a concrete adapter's device,
   queue, format, synchronization, thread and lifetime requirements. Slint's

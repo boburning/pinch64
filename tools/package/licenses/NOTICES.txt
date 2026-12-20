@@ -1,0 +1,51 @@
+Supplementary notices for the source archive
+
+The vendor/ directories carry the locked crate sources. These additional
+texts cover files omitted from the crate archives and the resources below.
+The player package lists the selected target's components in THIRD_PARTY.md.
+
+taffy 0.15.1 (taffy-MIT.txt)
+https://github.com/DioxusLabs/taffy/blob/0064bd54cbe38bf1d8bcd6ec6ab0704d45fb048a/LICENSE
+
+clipboard-win 5.5.0 (clipboard-win-BSL-1.0.txt)
+https://github.com/DoumanAsh/clipboard-win/blob/a71229f8eab05000491982a0e6b4b3e66b3e0c6c/LICENSE
+
+Slint 1.19.1 (GPL-3.0-only)
+Copyright © SixtyFPS GmbH <info@slint.dev>
+https://github.com/slint-ui/slint/blob/5d235f5fbf237c74d18c1c6af4dd1821fe46acd0/REUSE.toml
+
+The i-slint-compiler widgets include the following upstream artwork.
+The desktop player builds with the Fluent style.
+
+* fluent/_*.svg, Microsoft Fluent UI System Icons (Fluent-MIT.txt)
+  Copyright © Microsoft Corporation
+  https://github.com/microsoft/fluentui-system-icons/blob/06f559c29c761ca979894d07a14b3a44c94a24d1/LICENSE
+* material, cupertino and qt widget SVGs, Material Icons, Apache-2.0
+  https://github.com/material-icons/material-icons/blob/master/LICENSE
+* cosmic/_*.svg, "Cosmic Icons" by System76, CC-BY-SA-4.0
+  https://github.com/pop-os/cosmic-icons
+  https://creativecommons.org/licenses/by-sa/4.0/
+* common/MadeWithSlint-*.svg, Copyright © SixtyFPS GmbH <info@slint.dev>,
+  CC-BY-ND-4.0, https://creativecommons.org/licenses/by-nd/4.0/
+
+The Apache-2.0 and CC-BY-ND-4.0 texts are in i-slint-compiler's LICENSES/.
+The Android spline in i-slint-core/animations/simulations/android/spline.rs
+includes code from OverScroller.java, Copyright (C) 2010 The Android Open
+Source Project, Apache-2.0.
+The scroll simulations and velocity trackers in i-slint-core include ports
+of Flutter code, Copyright 2014 The Flutter Authors. All rights reserved.
+Flutter-BSD-3-Clause.txt
+https://github.com/flutter/flutter/blob/d6bed8ff6135cdd414f14edc3063f761d47ca846/LICENSE
+
+Fonts (OFL-1.1.txt)
+https://github.com/slint-ui/slint/blob/5d235f5fbf237c74d18c1c6af4dd1821fe46acd0/LICENSES/OFL-1.1.txt
+
+* sctk-adwaita 0.10.1, src/title/Cantarell-Regular.ttf, version 0.05
+  Copyright (c) 2009-2011, Understanding Limited (dave@understandinglimited.com),
+  Copyright (c) 2010-2011, Jakub Steiner (jimmac@gmail.com).
+  https://github.com/PolyMeilex/sctk-adwaita/tree/d5f343c45c04d4a026db57f76760819b7325db00/src/title
+* i-slint-common, sharedfontique/Inter-VariableFont.ttf
+  Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+  Copyright 2020 The Inter Project Authors <https://fonts.google.com/specimen/Inter/license>
+  The accompanying .license file identifies OFL-1.1-RFN. This font is
+  included in the source archive for other targets and tests.

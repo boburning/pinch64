@@ -1993,7 +1993,7 @@ fn a_damaged_cartridge_is_refused() {
     assert!(Core::load_from(Some(c"/roms/game.z64"), &counter()).is_some());
 }
 
-/// The Qt interrupted-erase fixture (`frontend/qt/tests/workflow.cpp`),
+/// The interrupted-erase fixture from `frontend/qt/tests/workflow.cpp` at `99d88dce`,
 /// optionally skipping the erase so the same access halts with idle FlashRAM.
 fn flash_halt(start_erase: bool) -> Vec<u8> {
     let mut code = Vec::new();
@@ -3830,8 +3830,8 @@ fn cartridge_polls_see_shaped_sticks_on_all_four_ports() {
     .unwrap();
     core.run(RUNS);
 
-    // The Qt player policy in frontend/qt/README.md specifies an 85-unit
-    // circular gate (about 60 on each diagonal axis) and a 9% resting zone.
+    // The cartridge range in pinch64-player/README.md specifies an 85-unit
+    // circular gate (about 60 on each diagonal axis) and a 12-unit resting zone.
     // The guest saves the actual Joybus replies: buttons, then signed X/Y
     // bytes with positive Y pointing up, opposite to the RetroPad Y axis.
     assert_eq!(

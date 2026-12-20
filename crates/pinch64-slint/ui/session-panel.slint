@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { ActionList, WrappedButton } from "button.slint";
+import { Theme } from "theme.slint";
+import { CopyStatus, Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
+
+component MenuButton inherits WrappedButton {
+    in property <bool> preferred;
+    horizontal-stretch: 1;
+
+    init => { if (preferred && self.enabled) { self.focus(); } }
+    changed enabled => { if (preferred && self.enabled) { self.focus(); } }
+}
+
+component Explanation inherits Text {
+    horizontal-alignment: Theme.reading;
+    min-width: 0px;
+    wrap: word-wrap;
+    color: Theme.secondary;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+export component SessionPanel inherits FocusScope {
+    in property <Screen> screen;
+    in property <string> reconnect-hint;
+    in property <string> hardware-hint;
+    in property <ProgressView> progress;
+    in property <bool> return-to-report;
+    in property <bool> return-to-gamepads;
+    in property <bool> return-to-keyboard;
+    in property <bool> return-to-setup;
+    in property <bool> return-to-paks;
+    private property <bool> returning: root.return-to-paks || root.return-to-setup || root.return-to-gamepads || root.return-to-keyboard || root.return-to-report;
+    callback diagnostics();
+    callback request(Intent);
+    callback confirm(string);
+    callback copy-saves(Intent, string);
+    private property <bool> idle: !screen.waiting && !screen.modal;
+    private property <bool> asking: progress.question != Question.none;
+    private property <bool> alert: !root.asking && !root.progress.showing && root.screen.save-alert;
+    private property <string> session-title: root.screen.interrupted ? @tr("Game stopped") : @tr("Paused");
+    private property <bool> paused: screen.paused && root.idle;
+    private property <bool> can-load: (root.paused && progress.has-state) || (screen.can-retry && root.idle);
+    private property <string> save-hint: root.screen.rejected-write
+        ? @tr("The cartridge was busy and rejected some save writes. The game may have retried. Keep an earlier backup until you check your progress after reopening.")
+        : root.screen.buffered
+            ? @tr("Buffered EEPROM is on for this session. Writes finish without the usual delay. This uses the same save file. Copy saves before resuming to keep an earlier version.")
+            : "";
+    private property <string> feedback:
+        progress.copy-result.status == CopyStatus.copying ? @tr("Copying saves…")
+        : progress.copy-result.status == CopyStatus.copied ? @tr("Copied to {} in the folder you chose. Your profile is unchanged.", progress.copy-result.folder)
+        : progress.copy-result.status == CopyStatus.exported ? @tr("Exported to {}. If needed, rename the files to match the names {} uses for this game.", progress.copy-result.folder, progress.copy-result.emulator)
+        : progress.copy-result.status == CopyStatus.export-failed ? @tr("Couldn’t export for {}. Check that this format supports the save and choose a writable folder.", progress.copy-result.emulator)
+        : progress.copy-result.status == CopyStatus.no-picker ? @tr("The native folder chooser is unavailable.")
+        : progress.copy-result.status == CopyStatus.picker-failed ? @tr("Couldn’t open the folder chooser.")
+        : progress.copy-result.status == CopyStatus.unavailable ? @tr("Couldn’t use that location. Choose a local folder for this game.")
+        : progress.copy-result.status == CopyStatus.review-failed ? @tr("Couldn’t confirm the copy. The game is still open.")
+        : progress.copy-result.status == CopyStatus.start-failed ? @tr("Couldn’t start the copy. Check the folder and try again.")
+        : progress.copy-result.status == CopyStatus.copy-failed ? @tr("Couldn’t complete the copy. Choose another writable folder and try again.")
+        : "";
+    private property <bool> card-alert: progress.warning.port > 0;
+    private property <string> card-name: progress.warning.game-card ? @tr("this game’s card")
+        : @tr("Card {}", progress.warning.card);
+    private property <string> card-notice: progress.warning.note
+        ? @tr("Saving may replace another note whose name starts with FREEDOOM on {} in controller {}.", card-name, progress.warning.port)
+        : @tr("Pinch64 couldn’t verify {} in controller {}. The game may erase saves or format the card.", card-name, progress.warning.port);
+    private property <string> warning:
+        progress.question == Question.card ? @tr("{} Stay paused to copy saves from Game progress first.", card-notice)
+        : progress.question == Question.copy-end ? @tr("The cartridge is still saving. Copying and ending now loses the unfinished write. The copy keeps previously completed saves. Profile files stay unchanged.")
+        : progress.question == Question.end ? @tr("The cartridge is still saving. Ending now will lose the unfinished write. Previously completed saves will be kept.")
+        : progress.question == Question.replace ? @tr("You’ll lose the previous temporary state. You can’t undo this.")
+        : progress.programming ? @tr("The cartridge is still saving. Restarting now will lose the unfinished write and unsaved play. Cancel and resume to let saving finish.")
+        : @tr("Unsaved play will be lost. Cartridge and Controller Pak saves will be kept.");
+
+    focus-on-tab-navigation: false;
+    focus-on-click: false;
+    key-pressed(event) => {
+        if (root.asking && (event.text == Key.DownArrow || event.text == Key.UpArrow)) {
+            let step = max(1px, scroll.visible-height / 2);
+            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height,
+                scroll.content-y + (event.text == Key.DownArrow ? -step : step)));
+            return accept;
+        }
+        return reject;
+    }
+    Rectangle {
+        background: Theme.surface;
+        border-color: Theme.divider;
+        border-width: 1px;
+        border-radius: 12px;
+    }
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        Text {
+            horizontal-alignment: Theme.reading;
+            text: root.progress.question == Question.card ? @tr("Controller Pak warning")
+                : root.progress.question == Question.copy-end ? @tr("Copy and end during a save?")
+                : root.progress.question == Question.end ? @tr("End during a save?")
+                : root.progress.question == Question.replace ? @tr("Replace temporary state?")
+                : root.progress.question == Question.restart ? @tr("Restart game?")
+                : root.progress.showing ? @tr("Game progress")
+                : root.alert && root.screen.save-blocked ? @tr("{} · Check saves", root.session-title)
+                : root.alert ? @tr("{} · Check clock", root.session-title)
+                : root.session-title;
+            color: Theme.text;
+            font-size: 22px;
+            font-weight: 700;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        if !root.asking && root.progress.showing && root.feedback != "" : Explanation {
+            text: root.feedback;
+            color: root.progress.copy-result.status == CopyStatus.copying
+                || root.progress.copy-result.status == CopyStatus.copied
+                || root.progress.copy-result.status == CopyStatus.exported ? Theme.text : Theme.error;
+        }
+        scroll := ActionList {
+            content-height: items.preferred-height;
+            items := VerticalLayout {
+                width: scroll.visible-width;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                padding-left: 4px;
+                padding-right: 18px;
+                spacing: 8px;
+                alignment: start;
+                if root.asking : Explanation {
+                    text: root.warning;
+                    color: Theme.text;
+                }
+                if !root.asking && root.screen.status != "" : Explanation {
+                    text: root.screen.status;
+                    color: Theme.error;
+                }
+                if !root.asking && !root.progress.showing && root.card-alert : Explanation {
+                    text: root.card-notice;
+                    color: Theme.error;
+                }
+                if !root.asking && root.progress.programming : Explanation {
+                    text: root.screen.paused
+                        ? @tr("The cartridge is still saving. Ending now will lose the unfinished write. Resume to let saving finish.")
+                        : @tr("The game stopped while saving. Ending now will lose the unfinished write. Previously completed saves will be kept.");
+                    color: Theme.error;
+                }
+                if !root.asking && !root.progress.showing && root.hardware-hint != "" : Explanation {
+                    text: root.hardware-hint;
+                    color: Theme.error;
+                }
+                if !root.asking && !root.progress.showing && root.screen.pad-missing : Explanation {
+                    text: root.screen.paused ? @tr("{} You can also open Gamepads.", root.reconnect-hint)
+                        : root.reconnect-hint;
+                }
+                if !root.asking && !root.progress.showing && root.screen.no-audio : Explanation {
+                    text: @tr("Audio unavailable");
+                }
+                if !root.asking && root.progress.showing && root.screen.paused : Explanation {
+                    text: @tr("A temporary state keeps one point in this session. It clears when you end the game.");
+                }
+                if !root.asking && root.progress.showing && root.progress.status != PointStatus.idle : Explanation {
+                    text: root.progress.status == PointStatus.capturing ? @tr("Saving temporary state…")
+                        : root.progress.status == PointStatus.loading ? @tr("Loading temporary state…")
+                        : root.progress.status == PointStatus.restarting ? @tr("Restarting game…")
+                        : root.progress.status == PointStatus.captured ? @tr("Temporary state saved.")
+                        : root.progress.status == PointStatus.loaded ? @tr("State loaded. Resume from the pause menu.")
+                        : root.progress.status == PointStatus.unavailable ? @tr("A state couldn’t be saved here. Resume and try again.")
+                        : root.progress.status == PointStatus.save-pending ? @tr("Check the pause menu for save recovery steps.")
+                        : root.progress.status == PointStatus.protect-progress ? @tr("Loading would replace your cartridge progress. Save a new temporary state to keep your current progress.")
+                        : root.progress.status == PointStatus.protect-pak ? @tr("Loading would replace Controller Pak progress. Save a new temporary state to keep your current progress.")
+                        : root.progress.status == PointStatus.different-paks ? @tr("Use the same cards and Paks on the same controllers as when you saved this state.")
+                        : root.progress.status == PointStatus.failed ? @tr("The state couldn’t load. Your current game and progress were kept.")
+                        : root.progress.status == PointStatus.recover ? @tr("Graphics stopped during loading. Recover the current game to keep playing.")
+                        : root.progress.status == PointStatus.recovered ? @tr("The current game recovered. You can resume or try loading again.")
+                        : root.progress.status == PointStatus.restarted ? @tr("Game restarted. Resume from the pause menu.")
+                        : root.progress.status == PointStatus.restart-stopped ? @tr("Graphics stopped during restart. Go back to the pause menu, end the game and reopen it.")
+                        : @tr("The game’s Controller Pak is unavailable. The current game is still paused.");
+                    color: Theme.text;
+                }
+                if !root.asking && !root.progress.showing && root.save-hint != "" : Explanation {
+                    text: root.save-hint;
+                    color: root.screen.rejected-write ? Theme.error : Theme.text;
+                }
+                // Keep the warning in the heading. A wrapped button outside
+                // the list can leave no space for Resume or Retry.
+                if root.alert : MenuButton {
+                    caption: root.screen.save-blocked ? @tr("Review save problem…") : @tr("Cartridge clock problem…");
+                    description: root.screen.status;
+                    preferred: !root.returning && root.progress.focus == Intent.save-details;
+                    enabled: root.idle;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.save-details); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: root.card-alert ? @tr("Review card warning…") : @tr("Resume");
+                    description: root.card-alert ? root.card-notice : root.save-hint;
+                    enabled: root.idle && (root.card-alert || root.screen.can-resume);
+                    preferred: !root.returning && root.progress.focus == Intent.resume;
+                    primary: true;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(root.card-alert ? Intent.review-card : Intent.resume); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.can-retry : MenuButton {
+                    caption: @tr("Retry");
+                    enabled: root.idle;
+                    preferred: !root.returning && root.progress.focus == Intent.retry;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.retry); }
+                }
+                if !root.asking && !root.progress.showing : MenuButton {
+                    caption: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
+                    enabled: root.idle;
+                    preferred: !root.returning && root.progress.focus == Intent.fullscreen;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.fullscreen); }
+                }
+                if !root.asking && !root.progress.showing : MenuButton {
+                    caption: root.progress.programming ? @tr("End session…")
+                        : root.screen.save-blocked ? @tr("Retry save and end") : @tr("End game");
+                    enabled: root.idle;
+                    preferred: !root.returning && root.progress.focus == Intent.end-game;
+                    viewport: scroll.bounds;
+                    // A quick refusal can rewrap the status above Retry
+                    // without a focus change. Watch the row in the layout
+                    // so wheel scrolling alone never pulls the list back.
+                    changed y => {
+                        if (self.has-focus && root.screen.save-blocked) {
+                            scroll.reveal-row(self.y, self.height);
+                        }
+                    }
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.end-game); }
+                }
+                if !root.asking && !root.progress.showing : MenuButton {
+                    caption: @tr("Game progress…");
+                    enabled: root.idle;
+                    preferred: !root.returning && root.progress.focus == Intent.progress;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.progress); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: @tr("Game setup…");
+                    enabled: root.idle;
+                    preferred: root.return-to-setup;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.setup); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: @tr("Paks…");
+                    enabled: root.idle;
+                    preferred: root.return-to-paks;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.paks); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: @tr("Keyboard…");
+                    enabled: root.idle;
+                    preferred: root.return-to-keyboard;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.keyboard); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: @tr("Gamepads…");
+                    enabled: root.idle;
+                    preferred: root.return-to-gamepads;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.gamepads); }
+                }
+                if !root.asking && !root.progress.showing : MenuButton {
+                    caption: @tr("Diagnostics…");
+                    enabled: root.idle;
+                    preferred: root.return-to-report;
+                    // Wrap from the first command directly to the end.
+                    // Leave intermediate rows to Slint. A second scroll on
+                    // focus can carry a wrapped button out of view.
+                    changed has-focus => {
+                        if (self.has-focus && self.height <= scroll.visible-height) {
+                            scroll.content-y = min(0px, scroll.visible-height - scroll.content-height);
+                        }
+                    }
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.diagnostics(); }
+                }
+                if !root.asking && root.progress.showing : MenuButton {
+                    caption: root.progress.has-state ? @tr("Replace temporary state…") : @tr("Save temporary state");
+                    enabled: root.paused;
+                    preferred: root.progress.focus == Intent.capture;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.capture); }
+                }
+                if !root.asking && root.progress.showing : MenuButton {
+                    caption: root.screen.can-retry ? @tr("Recover current game") : @tr("Load temporary state");
+                    enabled: root.can-load;
+                    preferred: root.progress.focus == Intent.load;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.load); }
+                }
+                if !root.asking && root.progress.showing : MenuButton {
+                    caption: @tr("Restart game…");
+                    enabled: root.paused && !root.screen.save-blocked;
+                    preferred: root.progress.focus == Intent.restart;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.restart); }
+                }
+                if !root.asking && root.progress.copies : Explanation {
+                    text: root.progress.copy-end
+                        ? @tr("Copy saves and end leaves the profile alone. Only a complete copy ends the game.")
+                        : @tr("Copy the cartridge save and installed memory cards to a new folder. Profile saves stay unchanged.");
+                }
+                for item in !root.asking && root.progress.copies
+                    ? (root.progress.copy-end
+                        ? [Intent.copy, Intent.copy-end, Intent.mupen, Intent.project, Intent.retroarch]
+                        : [Intent.copy, Intent.mupen, Intent.project, Intent.retroarch])
+                    : [] : MenuButton {
+                    caption: item == Intent.copy ? @tr("Copy saves…")
+                        : item == Intent.copy-end ? @tr("Copy saves and end…")
+                        : item == Intent.mupen ? @tr("Export for Mupen64Plus…")
+                        : item == Intent.project ? @tr("Export for Project64…")
+                        : @tr("Export for RetroArch…");
+                    enabled: root.idle;
+                    preferred: root.progress.focus == item;
+                    description: root.feedback != "" ? root.feedback
+                        : item == Intent.copy-end ? @tr("End only after copying current saves. Leave profile files unchanged.")
+                        : item == Intent.mupen ? @tr("Export for Mupen64Plus or RMG. Installed cards share one .mpk file.")
+                        : item == Intent.project ? @tr("Write cartridge files and a separate .mpk for each installed card for Project64.")
+                        : item == Intent.retroarch ? @tr("Write one .srm for the Mupen64Plus-Next or ParaLLEl-N64 core in RetroArch.")
+                        : @tr("Write to a new folder. Leave profile files unchanged.");
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    revision: "\{root.progress.copy-key}/\{self.caption}";
+                    clicked => { root.copy-saves(item, root.progress.copy-key); }
+                }
+            }
+        }
+        // Initial focus must not scroll a warning out of view. Back remains
+        // reachable even if an interruption disables the entire list.
+        if !root.asking && root.progress.showing : HorizontalLayout {
+            alignment: Theme.rtl ? LayoutAlignment.start : LayoutAlignment.end;
+            MenuButton {
+                width: 320px;
+                caption: @tr("Back to pause menu");
+                enabled: root.idle;
+                preferred: root.progress.focus == Intent.back;
+                init => { if (self.preferred) { scroll.content-y = 0px; } }
+                description: root.feedback;
+                clicked => { root.request(Intent.back); }
+            }
+        }
+        // Keep these actions away from scrollable content and make Cancel
+        // the initial keyboard/controller target, even on a compact display.
+        if root.asking : WrappedButton {
+            caption: root.progress.question == Question.card ? @tr("Stay paused") : @tr("Cancel");
+            primary: root.progress.question == Question.card;
+            enabled: root.idle;
+            description: root.warning;
+            horizontal-stretch: 1;
+            init => { scroll.content-y = 0px; self.focus(); }
+            clicked => { root.request(Intent.back); }
+        }
+        if root.asking : WrappedButton {
+            property <string> review-key;
+            init => { self.review-key = root.progress.key; }
+            caption: root.progress.question == Question.card ? @tr("Resume and risk erasing saves")
+                : root.progress.question == Question.copy-end ? @tr("Copy saves and end")
+                : root.progress.question == Question.end ? @tr("End session")
+                : root.progress.question == Question.replace ? @tr("Replace state")
+                : @tr("Restart game");
+            enabled: root.idle && root.progress.ready;
+            description: root.warning;
+            horizontal-stretch: 1;
+            revision: root.progress.key;
+            clicked => { root.confirm(self.review-key); }
+        }
+    }
+}

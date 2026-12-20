@@ -80,8 +80,9 @@ contracts. Add interfaces when a diagnostic, compiler or service consumes them.
 
 The core, shared host library, headless binary and desktop binary forbid unsafe
 Rust in first-party production code. JNI, libretro and the renderer own their
-foreign interfaces. The current `pinch64-qt` adapter owns the Qt bridge's foreign
-interface, which the [Slint migration](SLINT_MIGRATION.md) removes at cutover.
+foreign interfaces. The desktop [player service](../crates/pinch64-player/README.md)
+also owns [SDL audio calls](../crates/pinch64-player/src/audio.rs), including
+detaching the playback callback before its Rust state can be dropped.
 Document the safety obligations of interfaces still present.
 Integration tests may exercise a foreign interface directly when that is the
 boundary being verified.
@@ -111,15 +112,14 @@ at the boundary they share.
 
 ## Standalone UI and presentation
 
-D13 selects the [Slint big-bang migration](SLINT_MIGRATION.md). The current Qt
-implementation remains the behavior/evidence baseline until cutover; stop new
-Qt-specific product work. The target has two lean crates: `pinch64-player` owns
-application commands, observations, lifecycle and recovery; `pinch64-slint`
-owns the executable, compiled UI, view models, native input/dialog integration
-and presentation adapter. Reuse launch/configuration, input/Pak, progress and
-effective-capability services. Generated UI types, native handles and display
-strings stay out of the guest machine and durable domain representations.
-Headless, libretro and player-service builds remain independent of Slint.
+Under [D13](DECISIONS.md#d13-frontend-delivery-boundaries),
+[`pinch64-player`](../crates/pinch64-player/README.md) owns application
+commands, observations, lifecycle and recovery.
+[`pinch64-slint`](../crates/pinch64-slint/README.md) owns the executable,
+compiled UI, view models, input and dialog integration, and presentation.
+The service can build and run its tests independently of Slint. Generated
+UI types, native handles and display strings stay out of the guest machine
+and durable state. Headless and libretro retain separate entry points.
 
 Use typed requests and observations across the narrow UI boundary. Distinguish
 accepted from completed operations and preserve session/resource identity so
@@ -136,14 +136,20 @@ qualified, with explicit event pumping, thread and focus rules; do not run
 competing window/swapchain or pacing owners. UI overlays, modal interactions
 and controller navigation must obey the same session pause/input policy.
 
-Slint owns the main-thread window/event loop and UI models; the existing worker
-owns session/emulation work. Preserve required SDL thread affinity. Separate
-physical gameplay keys from logical shortcuts/text input, and enforce modal
-and held-input policy in Rust. Complete required persistence and teardown before
-quitting the event loop. The [Slint contract](SLINT_MIGRATION.md#3-slint-specific-implementation-contract)
-defines backend initialization, dialog lifetime, bounded notifications and
-the initial RGBA presentation path; native image sharing remains separately
-qualified work.
+Slint owns the main-thread window and event loop. The
+[desktop adapter](../crates/pinch64-slint/src/app.rs) submits work to the
+[player](../crates/pinch64-player/src/player.rs), observes results and
+projects the active session onto the window. A worker owns emulation.
+Preserve SDL thread affinity. Keep physical gameplay keys separate from
+logical shortcuts and text. Enforce modal and held-input rules in Rust.
+Wait for required writes before quitting the event loop. A failed save
+can return the player to Pause. Finish the worker before exiting.
+
+The [presenter](../crates/pinch64-slint/src/video.rs) copies the guest
+colors into an opaque RGBA image. See the
+[Slint contract](SLINT_MIGRATION.md#3-slint-specific-implementation-contract)
+for backend initialization, dialog lifetime and bounded notifications.
+Native image sharing requires separate qualification.
 
 Negotiate the renderer's instance/device/queue requirements before resource
 creation, including required presentation extensions and synchronization.
@@ -1468,10 +1474,10 @@ never count as retail boot compatibility.
 | Area | Supported | Not supported or not qualified |
 |---|---|---|
 | Image | z64, v64 and n64 byte orders with the standard PI timing word, 4 KiB to 252 MiB. Identity is the SHA-256 of the normalized image. | Other first words, shorter or larger images and partial swap units are refused (`CartridgeImageError`). |
-| Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge) and 6106/7106, identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. Live serial CIC exchanges and the boot watchdog are not modeled. 5167 (64DD conversion cartridges), 64DD and Aleck64 seeds are not supported; the iQue Player is a different console. |
+| Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge) and 6106/7106, identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. Live serial CIC exchanges and the boot watchdog are not modeled. 5167 (64DD conversion cartridges) and Aleck64 seeds are not supported; the iQue Player is a different console. A 64DD IPL boots a console with no cartridge (see the 64DD paragraph below), not a cartridge. |
 | Boot code | Retail IPL3s of those families, and libdragon's production and compatibility IPL3s (both signed for 6102/7101). | Other IPL3s boot only if they reproduce a supported checksum; otherwise `Ipl3BootError::ChecksumMismatch`. |
 | Region | NTSC, or PAL by the header destination code, as listed in the [handoff](#cartridge-ipl3-handoff). An ED header can declare region-free, which boots NTSC. | MPAL (Brazil) consoles. |
-| Memory | 4 MiB, or 8 MiB with the Expansion Pak, chosen at cold boot (`Machine::install_expansion_pak`). Qt and libretro Auto install the Pak unless an ED header declares it unused; the core entries, `CartridgeSession::boot` and headless default to 4 MiB. | Changing memory without a cold boot. |
+| Memory | 4 MiB, or 8 MiB with the Expansion Pak, chosen at cold boot (`Machine::install_expansion_pak`). In the standalone player and libretro, Auto installs the Pak unless an ED header declares it unused. The core entries, `CartridgeSession::boot` and headless default to 4 MiB. | Changing memory without a cold boot. |
 | Save board, ED header | 4 and 16 Kibit EEPROM, 32 KiB SRAM, banked 96 KiB SRAM, linear 128 KiB SRAM (SummerCart64 wiring), Matsushita FlashRAM, Joybus clock (bit 0 of `0x3F`). | Exact flashcart write and commit timing. |
 | Save board, retail | EEPROM, 32 and 96 KiB SRAM and FlashRAM (Matsushita, or MX29L1100 for eight game IDs) from a table taken from ares and keyed by header game ID, and by region and revision for a few IDs; the clock for game ID `NAF`. | The table is a header inference, not identity-scoped: hacks that keep a retail ID inherit its board. FlashRAM of unknown model assumes Matsushita. Unlisted IDs get no save device. |
 | EEPROM mode | Timed by default: an accepted block programs for the [documented upper bound](#cartridge-si-eeprom-and-controller-pak) while the chip answers busy. Buffered only by explicit choice for ED-declared EEPROM. | Measured retail and flashcart commit times. |
@@ -1527,7 +1533,7 @@ All of these work before a machine starts.
   The [pinned table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749)
   names MX29L1100 for eight IDs and leaves twelve models unknown.
   Matsushita is a fallback for those twelve and ED-declared FlashRAM.
-- `pinch64-host`: Qt and libretro call `LaunchHardware::for_play` before
+- The player service and libretro call `LaunchHardware::for_play` before
   opening progress. The `LaunchPlan` keeps the memory request, evidence
   (`ExpansionPakUse`) and effective hardware separate, and reports the
   television profile, save board and Joybus clock. Only the effective
@@ -1594,7 +1600,8 @@ These offsets lack a direct hardware capture here.
 
 The cartridge profile has no 64DD. Its register window
 `0x05000000–0x05ffffff` and IPL window `0x06000000–0x07ffffff` expose
-the PI open bus. The save window `0x08000000–0x0fffffff` also exposes
+the PI open bus (see the 64DD paragraph below for a console with a
+drive). The save window `0x08000000–0x0fffffff` also exposes
 open bus when no parallel save device is attached. An idle CPU word
 load receives the low halfword of the cartridge bus address twice.
 Its PI_CART_ADDR advances by one bus word when the PI is idle. A pending
@@ -1703,6 +1710,39 @@ write latch. PI_RD_LEN into the window stops, as for other unpopulated
 ROM space.
 Retail games probe the window for a development board and must see the
 open bus rather than a stop.
+
+`Machine::start_disk_drive_ipl3` boots a console with a 64DD attached, no
+disk inserted and an empty cartridge slot, from a user-supplied 4 MiB IPL
+ROM whose first word is `0x80270740`. IPL2 authenticates the IPL's IPL3
+with the CIC-NUS-8303 or 8401 seed `0xdd` or the US development seed
+`0xde` and the pinned ares checksums, sets PI Domain 1 timing from that
+first word and hands off with `s3 = 1` (the 64DD), as the
+[mupen64plus boot ROM HLE](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c)
+does. The drive decodes its C2 and sector buffers, ASIC registers and
+microsequencer RAM at `0x05000000–0x050005bf` and the read-only IPL at
+`0x06000000–0x063fffff`; the rest of both windows and the empty cartridge
+slot stay open bus. Registers are the high halfword of each PI word, with
+the names and bits of libultra's driver
+([ultralib `piint.h`](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/include/PRinternal/piint.h)).
+PI DMA moves buffers either way and the IPL toward RDRAM. A command sets
+BUSY, completes after a delay and raises the mechanism interrupt, which
+reaches the CPU as Cause bit 11 (libultra's `CAUSE_IP4`, in `OS_IM_CART`) until a BM_CTL write with
+`CLR_MECHANIC_INTR`. Without a disk, commands that need one set the
+mechanism error, and the results, delays, drive ID and HARD_RESET key
+follow the pinned
+[ares comparator](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/dd);
+the delays are its estimates, not measurements. The drive clock is BCD
+year, month, day, hour, minute and second, counted in guest seconds from
+2000-01-01 00:00:00 and kept across HARD_RESET and a host reset; each
+clock command brings it up to date first, as mupen64plus's
+`dd_controller.c` does. Snapshots name the IPL by SHA-256 and take
+the image from the restoring machine. Disks, seeks, sectors and the
+buffer manager, a host-set clock, and a cartridge with a disk drive are
+not modeled. Byte and halfword stores to the drive's register window stop
+before any effect, as libleo and the IPL store whole words; narrow loads
+use the PI halfword lanes. The retail Japanese IPL reaches its no-disk logo and clock
+screen in a private check; headless `cartridge run --disk-drive IPL`
+boots this console.
 
 A launch may also attach a SummerCart64 board, with a raw SD card image or
 an empty SD slot, before the first retired instruction. The model follows
@@ -1862,7 +1902,7 @@ Hosts choose it per session (`LaunchHardware` in `pinch64-host`), and a
 renderer must use the matching 8 MiB RDRAM size.
 See [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944).
 
-For Qt and libretro Auto, the shared host reads the normalized homebrew declaration
+For the player and libretro in Auto mode, the shared host reads the normalized homebrew declaration
 ([`ED` at 0x3C–0x3D](https://n64brew.dev/wiki/ROM_Header?oldid=5943#Homebrew_ROM_Header_special_flags),
 [libdragon producer](https://github.com/DragonMinded/libdragon/pull/1005)).
 Bits 3:2 at 0x3F encode unspecified, unused, recommended or required in
@@ -1879,7 +1919,7 @@ there. The `ED` declaration describes the supplied bytes and confers no
 known-revision identity or save assignment. A manual choice wins. Libretro
 logs the selection, its source (declaration or exact revision) and effective
 memory when possible and warns on a disabled required Pak, declared or
-recorded. Reset keeps the resolved hardware. Qt resolves the selected raw or
+recorded. Reset keeps the resolved hardware. The player resolves the raw or
 ZIP image before opening progress and reports a conflict during play and
 pause. Diagnostic CLI launches retain their existing explicit policies.
 
@@ -4491,7 +4531,8 @@ A cold cartridge Count write sets it to the written value and the origin
 to the issue tick plus two, saturating at the end of guest time. Until
 the origin, the value stays fixed. Snapshots carry both fields. The
 build schema rejects earlier serialized states. The fingerprint appends
-the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
+the canonical ROM SHA-256 after the kernel CPU fields (absent on a 64DD
+console with no cartridge), followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
 one-byte pending-slot flag and, if pending, the BE u16 slot resume PC.
@@ -4525,7 +4566,8 @@ RDRAM to SRAM = 2, linear FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4,
 unpopulated PI window to RDRAM = 5, RDRAM to unpopulated PI window = 6,
 large-page byte-indexed FlashRAM array read crossing a 32 KiB boundary = 7,
 halfword-indexed FlashRAM array read = 8, SummerCart64 data buffer to
-RDRAM = 9, RDRAM to the SummerCart64 data buffer = 10),
+RDRAM = 9, RDRAM to the SummerCart64 data buffer = 10, 64DD to RDRAM = 11,
+RDRAM to a 64DD buffer = 12),
 remaining requested bytes and
 current buffer's fetched and published byte counts (BE u32 each), the start
 guest tick and the cumulative deadline in half CPU ticks
@@ -4538,7 +4580,8 @@ write (empty window, beyond linear SRAM or beyond the Matsushita array)
 appends `PIEW` and a zero. A pending SRAM write appends
 `PISW`, a zero and the store's starting physical address (BE u32). A pending
 IS-Viewer write appends `PIIW`, a zero and the same address, and a
-pending SummerCart64 write `PI6W`, a zero and the same address. Each
+pending SummerCart64 write `PI6W`, a zero and the same address, and a
+pending 64DD write `PIDW`, a zero and the same address. Each
 appends the latched word (BE u32), its start retirement and its duration
 in half CPU ticks (BE u64 each).
 The MI mask
@@ -4634,6 +4677,14 @@ byte. With a card it appends a one, its initialized, locked and byte-swap
 flags (one byte each), the image's SHA-256, the number of written sectors
 (BE u64) and each written sector's number (BE u32) and 512 bytes in
 ascending order.
+An attached 64DD then appends `64DD` and a zero, the IPL's SHA-256, the
+1 KiB C2 buffer, 256-byte sector buffer and 64-byte microsequencer RAM,
+then ASIC_DATA, the kept status bits, the error flags, the kept BM_CTL
+bits and the drive ID (BE u16 each), then one byte each for the current
+sector, microsequencer enable, host sector bytes, sector bytes, sector
+block, disk type and mechanism interrupt line, the six BCD clock bytes
+(year to second), the tick its current second began (BE u64) and the
+tick the command in progress completes (BE u64, all ones when idle).
 The CPU stall model then appends `CPST`, a zero, the owed stall ticks
 (BE u32), and the prior COP1 result register (one byte, 0–31 or 255 for none).
 Only a pending Count writeback appends `CTWB`, a zero, and the destination
@@ -5341,12 +5392,17 @@ ares layout has no version field; the format is that fixed layout.
 time, and `WallClock::now` reads the host's local time through jiff. The
 desktop adapter keeps the file with `--clock`, and the libretro core
 exposes it as `RETRO_MEMORY_RTC` for the frontend's `.rtc` file and mounts
-it before the first field. The Qt player keeps
-`saves/<image SHA-256>.rtc` in its profile and writes it when none exists,
-when the guest changes the control or block 1, and when the session ends;
-clock conflicts and write failures are shown in Pause (bit 5 of the
-failure masks) and retried without blocking the session, and a file of
-another length is left unused (the desktop adapter refuses one).
+it before the first field. The standalone player keeps
+`saves/<image SHA-256>.rtc` in its profile. It writes when the file is
+missing, when control or block 1 changes and when the session ends.
+While the session is open, Pause can show a clock failure (bit 5) and
+its file. Play can continue after a clock write failure. The player
+retries the initial write and unsaved clock settings during play. Ending
+normally also attempts the time write. Copying and ending skips that
+attempt. A final failure can appear only on standard error. At startup a
+failure to lock or read the clock file can prevent opening the game.
+A wrong-length file stays unused in the player. The desktop adapter refuses one.
+
 A recording's boot start names the clock's blocks (`clock HEX`), and a
 replay in the desktop adapter or `pinch64 cartridge run` boots that state
 instead of one corrected for the time now. `cartridge run` itself starts a
@@ -6335,7 +6391,7 @@ community corrections as ordinary source changes with a scoped evidence record
 and regression, without requiring a separate service. See the
 [source audit](HARDWARE_RESEARCH.md#data-sources-and-adoption).
 
-For Qt and libretro, Auto uses 8 MiB unless the normalized `ED` header
+For the player and libretro, Auto uses 8 MiB unless the normalized `ED` header
 declares the Pak unused. If memory use is unspecified, an exact match in
 [Expansion Pak requirements](HARDWARE_RESEARCH.md#expansion-pak-requirements)
 records a requirement. A manual 4 MiB selection still boots and reports a

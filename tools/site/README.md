@@ -67,7 +67,7 @@ opposite outcomes via `compared_with`.
 ## Application download labels
 
 Follow the [preview criteria](../../docs/IMPLEMENTATION_PLAN.md#december-15-audit-follow-through)
-and [package handoff](../package/README.md#tag-build-and-handoff). Candidate
+and [candidate and release scope](../package/README.md#candidate-and-release-scope). Candidate
 tags only rehearse builds. Before publication, attach the approved application
 assets and give each a GitHub release **label** starting with
 `Pinch64 package: ` and a clear description of target, architecture and type,

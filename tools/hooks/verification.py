@@ -113,7 +113,8 @@ def suggest(repo):
             ((b"tools/",), "Run affected Python tests."),
             ((b"cpu", b"rsp", b"core/"), "Check regressions and conformance."),
             ((b"rdp", b"graphics", b"render"), "Check renderer fixtures."),
-            ((b"qt/",), "Check the Qt adapter and native player."),
+            ((b"crates/pinch64-slint/",), "Check Slint controls and the native player."),
+            ((b"crates/pinch64-player/",), "Run the standalone player service tests."),
             ((b".github/", b"AGENTS.md"), "Verify workflow and policy review.")]:
         if any(key in path for key in keys for path in paths):
             advice.append(message)

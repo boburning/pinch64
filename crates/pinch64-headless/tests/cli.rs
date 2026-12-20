@@ -891,3 +891,34 @@ fn cartridge_run_services_a_session_with_launch_hardware() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("--features rdp"));
     }
 }
+
+#[test]
+fn disk_drive_boots_refuse_an_ipl_no_drive_cic_authenticates() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-drive-ipl");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ipl = vec![0; 4 << 20];
+    ipl[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+    let unsigned = dir.join("unsigned.n64");
+    std::fs::write(&unsigned, &ipl).unwrap();
+    let short = dir.join("short.n64");
+    std::fs::write(&short, &ipl[..1 << 20]).unwrap();
+    for action in [
+        &["cartridge", "boot", "--instruction-budget", "1"][..],
+        &["cartridge", "run", "--fields", "1"],
+    ] {
+        for (path, reason) in [
+            (&unsigned, "matches no accepted CIC"),
+            (&short, "is 4 MiB, not 1048576 bytes"),
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+                .args(action)
+                .arg("--disk-drive")
+                .arg(path)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{action:?} {output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(reason), "{action:?}: {stderr}");
+        }
+    }
+}

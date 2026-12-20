@@ -21,23 +21,20 @@ verification, integration and cleanup.
 
 ## Current frontend work — December 18, 2026
 
-The maintainer approved a single Qt-to-Slint desktop cutover under
-[M4-09 / #370](https://github.com/boburning/pinch64/issues/370). The
-[Slint implementation plan](SLINT_MIGRATION.md) owns W0–W6 and A01–A20:
-extract the Slint-independent player library, prove the integrated game view,
-port existing workflows, replace UI automation and packaging, then retire the
-active Qt frontend in one integration change. M5-05 owns delivered-package
-verification; M4-05 owns later Android integration.
+The December 18 [D13 decision](DECISIONS.md#d13-frontend-delivery-boundaries)
+selects a single Slint desktop player for Windows and Linux.
+[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) owns the
+[integrated player journey](SLINT_MIGRATION.md#6-final-acceptance-matrix).
+Follow [W0–W6](SLINT_MIGRATION.md#5-work-packages-and-execution-order) for the
+cutover. Keep the game view, window input and native dialogs in the
+[Slint frontend](../crates/pinch64-slint/README.md) and session, progress and
+recovery policy in the [Rust player service](../crates/pinch64-player/README.md).
 
-**Stop new Qt/QML product work now.** Do not expand the application C ABI,
-Qt-specific UI/tests/tooling, SDK integration or Qt-only package/announcement
-qualification. Checkpoint active claims and preserve reusable Rust changes,
-fixtures and evidence for the Slint owner. Existing Qt builds, release guides,
-CI and published source remain the frozen baseline until the migration replaces
-their active consumers; this planning change does not deliver Slint or disable CI.
-Shared core, execution, renderer, input, persistence, audio and libretro work can
-continue with coordinated ownership. Earlier Qt results retain their tested scope
-and do not count as Slint acceptance.
+M5-05 owns verification of the [delivered packages](../tools/package/README.md#standalone-player-candidate).
+M4-05 owns later Android integration. Coordinate changes to the shared service
+with the other adapters. Preserve earlier Qt results with their original
+artifacts and keep published Qt and ICU sources available for those releases.
+Repeat affected checks on the Slint player before claiming coverage.
 
 ## 1. Product goal
 
@@ -491,8 +488,8 @@ and state application, with recoverable progress belonging to the right owner.
 
 ### Desktop, Android, and libretro
 
-- **Desktop.** M4-09 replaces Qt with the integrated Slint player and qualifies
-  the ordinary journey with the shared session, save and settings owners. Follow
+- **Desktop.** M4-09 qualifies ordinary play on the integrated Slint player
+  with the shared session, save and settings owners. Follow
   the [cutover plan](SLINT_MIGRATION.md), [frontend stages](FRONTEND.md#delivery-through-existing-work-packages)
   and [player-facing and host boundaries](ARCHITECTURE.md#player-workflows-and-host-boundaries).
 - **Android.** Prepare the bridge, loading, renderer and lifecycle boundaries
@@ -507,11 +504,10 @@ and state application, with recoverable progress belonging to the right owner.
   synchronization, presentation, pacing and save ownership with its adapter
   contract. See the [current core path](../crates/pinch64-libretro/README.md).
 
-The Slint cutover removes the [application Qt bridge](../frontend/qt/bridge.h)
-in favor of typed Rust interfaces. It supersedes the proposed `cbindgen` versus
-compiled-layout maintenance trial for that bridge; do not expand or generate a
-replacement application C ABI. The renderer's native FFI and other retained
-foreign interfaces keep their own lifetime, layout and verification contracts.
+Use the [typed Rust interface](../crates/pinch64-player/README.md) between
+the service and the window. Retire the proposed `cbindgen` comparison with the
+old application C ABI. The renderer and other foreign interfaces keep their
+own lifetime, layout and verification contracts.
 
 ## 7. Milestone roadmap and work packages
 
@@ -628,7 +624,7 @@ If Cranelift exposes a material limitation, preserve the machine and IR contract
 | M4-06 | Complete libretro options, serialization, memory/device interfaces, and adaptive-policy integration | Basic options/input/memory: runnable M2/host slices. Final graphics/restore: M3-06 and applicable M4-03; M6-27 for later adaptive integration. | Consume M4-01 for automatic defaults and respect frontend selections. Frontend execution and standalone execution preserve equivalent guest behavior for matching effective configuration. Verify negotiated input/device and save ownership with real frontend support or refusal, including independently absent/connected ports and correct region/rate reporting for the claimed NTSC/PAL scope. Apply only qualified core-owned controls; respect frontend pacing/audio/shaders/geometry and available metrics, with no competing limiter. Verify startup-only or restricted operation where live controls/measurements are unavailable and freeze unqualified speculative adaptation. Honor actual frontend serialization size/buffer/lifetime constraints in the adapter without freezing the internal Rust layout or standalone format. Qualify real frontend multiplayer with four ports, persistence ownership, repeated state restore and the tested rendering context. Record actual rollback or lockstep; online remains optional for the first beta. |
 | M4-07 | Conditionally add opt-in rewind/runahead integration after restore correctness and measured benefit are demonstrated | M4-03, M4-06, E10 | Nonblocking for M4 and beta: repeated restoration is stable, speculative side effects are controlled, and resource costs justify adoption. Enable only for paths whose writes, output and external reads can be safely contained. Reuse qualified checkpoint and output-isolation behavior without making rewind/runahead a netplay dependency. |
 | M4-08 | Deliver the beta's fixed native quality setting, its explanation and bounded startup recovery | M4-04 sustained observations; qualified native configuration and capability evidence from M3-04/M3-05 | Under [D32](DECISIONS.md#d32-delivery-boundaries) the first beta renders at fixed native 1× with no Auto mode. In the standalone player, show the effective setting and its reason, and explain when sustained pressure persists and no picture setting can help. Keep the bounded startup policy in [Launch, output and device continuity](#launch-output-and-device-continuity). Change no guest timing, rendering or pacing. The shared automatic policy moves to M6-27. |
-| M4-09 | Replace Qt with Slint and complete the standalone player journey | Early slice: runnable M2/M3 session/renderer behavior; full journey: usable M4-01/02/03/04 and M4-08 slices | Complete the [single Slint cutover and A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix), proving real integrated gameplay before porting the remaining UI. Use the scoped [frontend qualification](TESTING.md#frontend-integration-qualification). From clean settings, open and play a supported image with a default controller or keyboard, pause and return, and manage progress and accessories. Show effective automatic and manual per-port selections, explain conflicts and unavailable modes with practical next actions, and provide accessory changes and return to Auto. A player can finish the journey using documented accessible controls and recover from representative failures using the explanation shown. Exercise accessible seat assignment, reconnect, accessories and progress ownership for local play. Exercise ordinary Open, drag-and-drop and positional launch with raw and ZIP games, explicit selection for multiple members, cancellation and retry. Exercise focus/exit and recoverable failures. Record interventions and the affected host/backend. |
+| M4-09 | Replace Qt with Slint and complete the standalone player journey | Early slice: runnable M2/M3 session/renderer behavior; full journey: usable M4-01/02/03/04 and M4-08 slices | Verify the [single Slint cutover and A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix) against the integrated revision. Keep the evidence for integrated gameplay from W2 with the affected build. Use the scoped [frontend qualification](TESTING.md#frontend-integration-qualification). From clean settings, open and play a supported image with a default controller or keyboard, pause and return, and manage progress and accessories. Show effective automatic and manual per-port selections, explain conflicts and unavailable modes with practical next actions, and provide accessory changes and return to Auto. A player can finish the journey using documented accessible controls and recover from representative failures using the explanation shown. Exercise accessible seat assignment, reconnect, accessories and progress ownership for local play. Exercise ordinary Open, drag-and-drop and positional launch with raw and ZIP games, explicit selection for multiple members, cancellation and retry. Exercise focus/exit and recoverable failures. Record interventions and the affected host/backend. |
 
 **Exit:** demonstrate the default journey through M4-09 and equivalent guest
 behavior plus frontend-owned workflows through M4-06 on the qualified PC paths.
@@ -703,11 +699,11 @@ Keep the complete delivery path within the [**$0 upfront and $0 recurring** budg
 Use an established updater's package/feed facilities and existing release hosting.
 The delivery boundaries above remain the acceptance contract.
 
-**First, Windows portable.** After the Slint package exists under W5, trial one
-maintained updater on that actual bundle. Declare a supported older-to-newer
-package pair, play and save on the
-older package, update, cold-relaunch and resume the newest cartridge/Pak progress
-and preferences. Current archives need one documented manual move to an
+**First, Windows portable.** Trial one maintained updater on the
+[portable Slint player](../tools/package/README.md#make-a-candidate).
+Declare a supported pair of versions. Play and save on the older package,
+update, relaunch from a cold start and resume the newest cartridge and Pak
+progress with the same preferences. Current archives need one documented manual move to an
 update-capable package that preserves or deliberately adopts the existing profile.
 Qualify authenticity, normal shutdown of all instances, failure recovery and
 offline launch before enabling the relevant update behavior.
@@ -887,7 +883,7 @@ consumed behavior exists; their order is a dependency guide, not a second board.
 | Authored native services | M6-02 #4, E18 | Author the guest baseline and independent expected trace now; execute the comparison when compiled callbacks and the selected service interaction are available. Exercise timer, queue, yield/resume, dynamic-code/indirect continuation and a second fixture; decide shared-machine, separate-runtime, narrow or reject. |
 | Native-game delivery and reuse | Later M6-02 #4 stage | Positive service evidence and runnable game coverage. First one exact revision, then a different engine/service pattern on the same shared revision. Demonstrate feedback into shared machine/compiler/analysis and from emulator observations into native preparation. |
 | RSP and game-aware presentation | M3-01 #32, graphics owners, M6-20/25 #420/#499 | Measured workload or presentation need. Preserve distinct RSP semantics and native framebuffer/hidden-state feedback. Verified object/camera information may drive a scoped enhancement; simulation changes retain opt-in ownership. |
-| Player delivery and cumulative reuse | Existing M4/M5 owners | Usable production session slices. Continue the Slint migration, controls, saves, audio/pacing, libretro and packages in parallel with coordinated ownership. Qualify exact features and measure maintenance across game revisions, modified code and compiler/timing changes. |
+| Player delivery and cumulative reuse | Existing M4/M5 owners | Usable production session slices. Coordinate parallel work on the Slint player, controls, saves, audio, pacing, libretro and packages. Qualify exact features and measure maintenance across game revisions, modified code and compiler/timing changes. |
 
 The early native-service experiment consumes a narrow executable subset; it does
 not wait for all-M2 or all-M5 closure, cache adoption, a production JIT speedup or
@@ -921,12 +917,11 @@ issues. The [December 9](audits/2026-12-09-roadmap.md) and
 [December 11](audits/2026-12-11-architecture.md#delivery-and-experiments)
 assessments preserve earlier evidence.
 
-**Replace the desktop frontend first.** Claim bounded Slint work under #370
-using [W0–W6](SLINT_MIGRATION.md#5-work-packages-and-execution-order), with one
-integration owner for shared contracts. Preserve current Qt evidence and stop
-new Qt-only implementation and qualification. Shared service and libretro slices
-remain independently available. Retarget standalone package/announcement checks
-under #41/#1264 to the Slint candidate when it exists.
+**Use the integrated desktop player.** Use the integrated Slint player
+under #370 for standalone trials. Coordinate shared contracts with one
+integration owner. Shared service and libretro work can proceed independently.
+Use the delivered Slint packages for #41 and the installed-player announcement
+checks under #1264.
 
 **Identify one candidate across paths.** Start with staged builds while the
 packages mature. Pin one source revision and distinguish each artifact and
@@ -1151,7 +1146,7 @@ prerequisites and M5-05's artifact obligations. They replace none of them.
 | **Use the December 16 comparison** | M5-03 [#40](https://github.com/boburning/pinch64/issues/40) | Keep the [three attract sequences](https://github.com/boburning/pinch64/issues/40#issuecomment-7759800013) as [scoped historical evidence](ECOSYSTEM.md#gopher64s-interpreter-economics). The [ordinary save comparison](https://github.com/boburning/pinch64/issues/40#issuecomment-7752313433) covers a different outcome. Neither qualifies sustained play. |
 | **Try build settings on retail routes** | #10 | Under the [delivered performance options](#comparative-engineering-follow-through) row and its promotion and fallback rules, compare link-time optimization, one codegen unit and a higher x86-64 level on the owner's PC. Try each alone, then combine those that help. Keep a baseline x86-64 path. |
 | **Keep one timing contract** | D05, D22 and D23, M2-04 [#29](https://github.com/boburning/pinch64/issues/29) | Add no reduced-timing mode. Bring the question to the owner under the [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) only if the attribution shows that required guest work, not its implementation, accounts for the shortfall. |
-| **Preview before beta** | M5-05 [#41](https://github.com/boburning/pinch64/issues/41), M4-09 [#370](https://github.com/boburning/pinch64/issues/370), M4-04 [#11](https://github.com/boburning/pinch64/issues/11), #15 | Verify [clean Windows and Linux launches](https://github.com/boburning/pinch64/issues/41#issuecomment-7784693601) of the pinned standalone packages. Under the [owner's December 18 decision](https://github.com/boburning/pinch64/issues/41#issuecomment-7826749569), gated [preview releases](DEVELOPMENT.md#preview-releases) publish the standalone player and the libretro cores nightly and on request without the owner's PC. Existing `qt-candidate-*` automation remains a frozen build route under the [CI and merge contract](DEVELOPMENT.md#ci-and-merge-contract) until W5 replaces it; do not start new Qt-only candidate qualification. The next standalone announcement candidate is Slint. Announce a labeled preview when Super Mario 64, Mario Kart 64 and Ocarina of Time each sustain 1× with audible output in the installed shipping configuration on the owner’s PC and the player returns to saved progress. Keep [Zelda’s cold return](https://github.com/boburning/pinch64/issues/370#issuecomment-7778392379) scoped to its package. The libretro condition for preview, that an older state cannot overwrite newer progress without consent, is met by default: M4-06 [#13](https://github.com/boburning/pinch64/issues/13) and M4-03 [#36](https://github.com/boburning/pinch64/issues/36) retain [save protection](../crates/pinch64-libretro/README.md#protect-saves-from-state-loads), with [Windows cancellation, incompatible loads, Pak and clock controls verified on d5043258](https://github.com/boburning/pinch64/issues/1261#issuecomment-7795166870). Steam Deck evidence on a named SteamOS build remains optional. |
+| **Preview before beta** | M5-05 [#41](https://github.com/boburning/pinch64/issues/41), M4-09 [#370](https://github.com/boburning/pinch64/issues/370), M4-04 [#11](https://github.com/boburning/pinch64/issues/11), #15 | Verify [clean Windows and Linux launches](https://github.com/boburning/pinch64/issues/41#issuecomment-7784693601) of the pinned standalone packages. Under the [owner's December 18 decision](https://github.com/boburning/pinch64/issues/41#issuecomment-7826749569), gated [preview releases](DEVELOPMENT.md#preview-releases) publish the standalone player and the libretro cores nightly and on request without the owner's PC. Use the [player candidate workflows](../tools/package/README.md#candidate-and-release-scope) for package checks on a pinned revision. A candidate run leaves the release and announcement gates open. Announce a labeled preview when Super Mario 64, Mario Kart 64 and Ocarina of Time each sustain 1× with audible output in the installed shipping configuration on the owner’s PC and the player returns to saved progress. Keep [Zelda’s cold return](https://github.com/boburning/pinch64/issues/370#issuecomment-7778392379) scoped to its package. The libretro condition for preview, that an older state cannot overwrite newer progress without consent, is met by default: M4-06 [#13](https://github.com/boburning/pinch64/issues/13) and M4-03 [#36](https://github.com/boburning/pinch64/issues/36) retain [save protection](../crates/pinch64-libretro/README.md#protect-saves-from-state-loads), with [Windows cancellation, incompatible loads, Pak and clock controls verified on d5043258](https://github.com/boburning/pinch64/issues/1261#issuecomment-7795166870). Steam Deck evidence on a named SteamOS build remains optional. |
 | **Publish compatibility by title** | M5-02 [#39](https://github.com/boburning/pinch64/issues/39) | The [unattended survey](../tools/bench/README.md#survey-a-private-collection) records title-level Boots evidence under the [publication rule](TESTING.md#compatibility-evidence-levels). Repeat the [initial collection survey](https://github.com/boburning/pinch64/issues/39#issuecomment-7776011399) when execution or renderer changes warrant it. Check a known answer first. Keep inconclusive routes pending unless another route passes. Scanout digests alone cannot show motion. If the [earlier deep pass](https://github.com/boburning/pinch64/issues/39#issuecomment-7690581769) judged motion from them, its moving-picture count may be too high. |
 
 The [first higher resolution trial](GRAPHICS_STRATEGY.md#first-higher-resolution-trial)
