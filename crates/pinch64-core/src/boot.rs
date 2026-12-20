@@ -270,6 +270,17 @@ impl Machine {
             .is_some_and(|drive| drive.insert(disk))
     }
 
+    /// Take the disk out of the attached 64DD, as pressing its eject button
+    /// would, even while the guest is using it: see
+    /// [`written_disk_image`](Self::written_disk_image) for what is
+    /// returned. The drive then reports no disk until [`insert_disk`](Self::insert_disk).
+    /// Returns `None` without a drive or a disk.
+    pub fn eject_disk(&mut self) -> Option<(Vec<u8>, usize)> {
+        self.disk_drive
+            .as_mut()
+            .and_then(crate::disk_drive::DiskDrive::eject)
+    }
+
     /// The disk in the attached 64DD, if any.
     pub fn disk_image(&self) -> Option<&DiskImage> {
         self.disk_drive

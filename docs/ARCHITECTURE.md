@@ -1801,8 +1801,15 @@ hundredth of each, charged only from standby or a stopped motor.
 Snapshots name the disk by SHA-256 and need the restoring machine to
 hold the same disk. `Machine::written_disk_image` returns the inserted
 disk as an NDD dump with the written blocks in place, and how many
-there are; the inserted image never changes. A host-set clock, disk
-ejection and swapping, and D64 and other dump formats are not modeled. With the retail Japanese
+there are; the inserted image never changes. `Machine::eject_disk`
+takes the disk out at any point, as ares's `dd.cpp` `disconnect` does:
+the drive reports no disk, a command in progress completes with a
+mechanic error, a running buffer manager stops with an error and the
+motor stops. The disk-change flag stays as it was until a disk is
+inserted, which sets it. The ejected disk comes back as an NDD dump with
+its writes, and the drive forgets them, so a host that keeps the disk
+inserts that dump again. A swapped disk stays across a console reset.
+A host-set clock and D64 and other dump formats are not modeled. With the retail Japanese
 IPL and a retail disk-only title, a private check boots the disk to the
 title's title screen; headless `cartridge run --disk-drive IPL --disk
 IMAGE` inserts a disk.

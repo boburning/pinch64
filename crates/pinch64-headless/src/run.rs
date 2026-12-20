@@ -87,8 +87,11 @@ pub struct RunOptions<'a> {
     pub disk_drive_ipl: Option<&'a Path>,
     /// A 64DD disk to insert with `disk_drive` or `disk_drive_ipl`.
     pub disk: Option<&'a Path>,
-    /// Where to write `disk` with the guest's writes applied.
+    /// Where to write the disk in the drive at the end with the guest's
+    /// writes applied.
     pub disk_out: Option<&'a Path>,
+    /// Disks taken out and inserted between requests.
+    pub disk_changes: &'a [crate::disk::PlannedChange],
     /// The request count. `None` takes it from `movie`.
     pub fields: Option<u32>,
     #[cfg(feature = "native-cpu")]
@@ -488,6 +491,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     .flatten()
     .chain(rsp_prepare_inputs(options))
     .chain(options.paks.files())
+    .chain(crate::disk::files(options.disk_changes))
     .collect();
     let outputs: Vec<_> = [
         options.save_out.map(|p| ("--save-out", p)),
@@ -576,6 +580,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.format.startup_failure(StartupStage::Input);
         return Err("--pak-change request numbers must be less than the request count".into());
     }
+    if crate::disk::last_change(options.disk_changes).is_some_and(|n| n >= requests) {
+        options.format.startup_failure(StartupStage::Input);
+        return Err("--disk-change request numbers must be less than the request count".into());
+    }
     if options.roundtrip_after.is_some_and(|n| n >= requests) {
         options.format.startup_failure(StartupStage::Input);
         return Err("--roundtrip-after must be less than the request count".into());
@@ -639,6 +647,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .paks
         .changes()
         .inspect_err(|_| options.format.startup_failure(StartupStage::ReadPak))?;
+    let mut disk_changes = (!options.disk_changes.is_empty())
+        .then(|| crate::disk::Changes::load(options.disk_changes, options.disk, options.format))
+        .transpose()?;
     if let Some(expected) = &movie_paks {
         let planned = paks::planned_events(&planned_changes);
         if planned != *expected {
@@ -844,6 +855,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut poll_error = None;
     let mut motors = paks::MotorLog::default();
     let mut pak_changes = Vec::new();
+    let mut disk_change_reports = Vec::new();
+    // A console booted from the drive alone is named by its boot disk, even
+    // after a --disk-change.
+    let boot_sha256 = lower_hex(&session.cartridge_sha256());
     for index in 0..requests {
         // Only restore if the run actually continues past this boundary.
         // Do not consume input or count a request on a restore failure.
@@ -872,6 +887,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             index,
             &mut initial_paks,
         ));
+        if let Some(changes) = &mut disk_changes {
+            disk_change_reports.extend(changes.apply(&mut session, index));
+        }
         // The session applies codes only while the game has the VI enabled.
         if let Some((cheats, _)) = &cheats {
             let applied = session.apply_cheats(cheats);
@@ -1217,7 +1235,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .code_replay
         .as_ref()
         .and_then(|_| session.replay_code_capture());
-    let image_sha256 = lower_hex(&session.cartridge_sha256());
+    let image_sha256 = boot_sha256.clone();
     let mut code_verify = None;
     let code_record = options.code_record.map(|path| {
         let record = session.take_code_record().expect("enabled at boot");
@@ -1338,10 +1356,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let sd_card_report = options
         .sd_card
         .map(|_| crate::sd_card::report(session.machine(), options.sd_card_out));
-    let disk_report = options
-        .disk
-        .map(|_| crate::disk::report(session.machine(), options.disk_out));
-    let cartridge_sha256 = lower_hex(&session.cartridge_sha256());
+    let disk_report =
+        (options.disk.is_some() || disk_changes.is_some() || options.disk_out.is_some())
+            .then(|| crate::disk::report(session.machine(), options.disk_out));
+    let cartridge_sha256 = boot_sha256;
     #[cfg(feature = "native-rsp")]
     let rsp_blocks = track_rsp.then(|| {
         let stats = session.machine().rsp_block_stats();
@@ -1435,6 +1453,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
     problems.extend(paks::pending(&planned_changes, fields.len() as u32));
+    problems.extend(
+        disk_change_reports
+            .iter()
+            .filter_map(crate::disk::ChangeReport::problem),
+    );
+    if let Some(changes) = &disk_changes {
+        problems.extend(changes.pending());
+    }
     problems.extend(voice_problems);
     if movie_core.is_some() {
         problems.extend(paks::moved(&pak_changes));
@@ -1673,6 +1699,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(card) = &sd_card_report {
                 card.print();
             }
+            for change in &disk_change_reports {
+                change.print();
+            }
             if let Some(disk) = &disk_report {
                 disk.print();
             }
@@ -1810,6 +1839,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if !pak_changes.is_empty() {
                 json["pak_changes"] = serde_json::json!(pak_changes);
+            }
+            if !disk_change_reports.is_empty() {
+                json["disk_changes"] = serde_json::json!(disk_change_reports);
             }
             if let Some(voice) = &voice {
                 json["voice_unit"] = voice.report(&session);

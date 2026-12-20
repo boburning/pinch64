@@ -330,7 +330,10 @@ impl SnapshotState<Box<[u8]>> {
             }
             // The restoring machine supplies the same 64DD IPL and disk.
             && match (&self.disk_drive, &machine.disk_drive) {
-                (Some(saved), Some(live)) => live.same_ipl(saved) && live.same_disk(saved),
+                (Some(saved), Some(live)) => {
+                    live.same_ipl(saved) && live.same_disk(saved) && live.fits_writes(saved)
+                        && live.accepts_transfer(saved)
+                }
                 _ => true,
             }
     }
