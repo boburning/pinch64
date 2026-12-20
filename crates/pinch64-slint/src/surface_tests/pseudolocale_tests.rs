@@ -176,6 +176,27 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
     let pause = center(ui, &label("Pause", "Påüšé··"));
     let fullscreen = center(ui, &label("Fullscreen", "Füllšçrééñ····"));
     assert_eq!(fullscreen < pause, rtl);
+
+    // Translated and scaled instructions can move below the controls.
+    // Stepping, including a request without a field, keeps the picture still.
+    let mut top = None;
+    for (held_fields, held_blank) in [(0, false), (0, true), (1, false), (2, false)] {
+        ui.set_screen(Screen {
+            playing: true,
+            holding: true,
+            held_fields,
+            held_blank,
+            ..Default::default()
+        });
+        draw(ui);
+        assert!((center(ui, &label("Pause", "Påüšé··")) - pause).abs() <= 1.);
+        assert!((center(ui, &label("Fullscreen", "Füllšçrééñ····")) - fullscreen).abs() <= 1.);
+        let stage = ElementHandle::find_by_element_id(ui, "AppWindow::stage")
+            .next()
+            .unwrap();
+        let y = stage.absolute_position().y;
+        assert_eq!(*top.get_or_insert(y), y);
+    }
     ui.set_screen(Screen {
         paused: true,
         can_resume: true,

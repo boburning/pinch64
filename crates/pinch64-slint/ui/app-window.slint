@@ -132,8 +132,11 @@ export component AppWindow inherits Window {
     callback observe(bool);
     private property <image> brand: Theme.dark ? root.dark-wordmark : root.light-wordmark;
     private property <bool> busy: root.screen.waiting || root.screen.modal;
+    pure function no-field-text(count: int) -> string {
+        return @tr("Frame advance: {n} field. Last step reached no field. F9 steps, Esc pauses." | "Frame advance: {n} fields. Last step reached no field. F9 steps, Esc pauses." % count);
+    }
     private property <string> hold-text: root.screen.held-blank
-        ? @tr("Frame advance: {n} field. Last step reached no field. F9 steps, Esc pauses." | "Frame advance: {n} fields. Last step reached no field. F9 steps, Esc pauses." % root.screen.held-fields)
+        ? root.no-field-text(root.screen.held-fields)
         : @tr("Frame advance: {n} field. F9 steps, Esc pauses." | "Frame advance: {n} fields. F9 steps, Esc pauses." % root.screen.held-fields);
 
     title: screen.home ? "Pinch64" : @tr("{} — Pinch64", game-name);
@@ -219,40 +222,65 @@ export component AppWindow inherits Window {
             if !root.reporting && (!root.screen.full || !root.screen.playing)
                 && !(root.screen.home && (root.configuring || (root.screen.choosing && root.recovery.importing))) : Rectangle {
                 background: Theme.header;
-                vertical-stretch: 0;
-                FlexboxLayout {
+                height: controls.preferred-height + (status.below ? status.height + 12px : 0px);
+                // Measure the longest count even for one field. A change of
+                // plural or step outcome mustn't keep resizing the picture.
+                reserve := Text {
+                    visible: false;
+                    text: status.visible ? root.no-field-text(2147483647) : "";
+                    width: parent.width - 24px;
+                    wrap: word-wrap;
+                }
+                // Use the name slot while the whole notice fits. When space
+                // is tight, give it the full width below the header controls.
+                status := Text {
+                    property <bool> below: self.visible
+                        && max(self.preferred-width, reserve.preferred-width) > title.width;
+                    // Cap the space reserved below the actions. The 400px
+                    // minimum must still fit the picture and save warnings.
+                    property <length> limit: 120px;
+                    property <bool> compact: self.visible && reserve.preferred-height > self.limit;
+                    visible: root.screen.playing && root.screen.holding;
+                    x: self.below ? 12px : title.x;
+                    y: self.below ? controls.height : (controls.height - self.height) / 2;
+                    width: self.below ? parent.width - 24px : title.width;
+                    height: self.below ? max(self.preferred-height, min(reserve.preferred-height, self.limit))
+                        : self.preferred-height;
+                    horizontal-alignment: Theme.reading;
+                    text: !self.compact ? self.accessible-label
+                        : root.screen.held-blank
+                            ? @tr("{n} field. No field this step." | "{n} fields. No field this step." % root.screen.held-fields)
+                            : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields);
+                    color: Theme.text;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.visible ? root.hold-text : "";
+                }
+                controls := FlexboxLayout {
+                    x: 0px;
+                    width: parent.width;
+                    height: self.preferred-height;
                     flex-direction: Theme.row;
                     flex-wrap: no-wrap;
                     alignment: stretch;
                     padding: 12px;
                     spacing: 8px;
-                    if root.brand.width > 0 : Image {
+                    if !status.compact && root.brand.width > 0 : Image {
                         source: root.brand;
                         width: 110px;
                         height: 36px;
                         image-fit: contain;
                     }
-                    if root.brand.width == 0 : Text {
+                    if !status.compact && root.brand.width == 0 : Text {
                         horizontal-alignment: Theme.reading;
                         text: "Pinch64";
                         color: Theme.text;
                         font-weight: 700;
                         font-size: 21px;
                     }
-                    // Frame advance replaces the name, above the picture.
-                    if root.screen.playing && root.screen.holding : Text {
+                    title := Text {
                         horizontal-alignment: Theme.reading;
-                        text: root.hold-text;
-                        color: Theme.text;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        accessible-role: text;
-                        accessible-label: self.text;
-                    }
-                    if !(root.screen.playing && root.screen.holding) : Text {
-                        horizontal-alignment: Theme.reading;
-                        text: root.screen.home ? "" : root.game-name;
+                        text: root.screen.home || status.visible ? "" : root.game-name;
                         // Keep both controls readable when only an ellipsis would fit.
                         opacity: self.width < 60px ? 0 : 1;
                         color: Theme.secondary;

@@ -45,6 +45,83 @@ fn wheel(ui: &AppWindow, list: &ElementHandle, over_bar: bool, delta_y: f32) {
 }
 
 #[test]
+fn a_step_without_a_field_is_visible_even_when_the_count_stays_zero() {
+    let ui = compact();
+    ui.show().unwrap();
+    // Both requests show zero. An elided notice can change its accessible
+    // name without changing a single pixel in the header.
+    let ink = |blank, label: &str| {
+        ui.set_screen(Screen {
+            playing: true,
+            holding: true,
+            held_blank: blank,
+            save_blocked: true,
+            conflict: true,
+            ..Default::default()
+        });
+        draw(&ui);
+        for action in ["Pause", "Fullscreen"] {
+            inside(&ui, action);
+        }
+        let status = ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap();
+        let p = status.absolute_position();
+        let size = status.size();
+        let warning = ElementHandle::find_by_accessible_label(
+            &ui,
+            "Progress changed outside Pinch64. Pause for recovery steps.",
+        )
+        .next()
+        .unwrap();
+        assert!(p.y >= 0. && p.y + size.height < warning.absolute_position().y);
+        let image = ui.window().take_snapshot().unwrap();
+        assert!(p.x >= 0. && p.x + size.width <= image.width() as f32 + 1.);
+        let theme = ui.global::<Theme>();
+        // Count pixels closer to the text color than the background.
+        let (text, background) = (theme.get_text().red(), theme.get_header().red());
+        let mut pixels = 0;
+        for y in p.y.ceil() as usize..(p.y + size.height) as usize {
+            for x in p.x.ceil() as usize..(p.x + size.width) as usize {
+                let pixel = image.as_slice()[y * image.width() as usize + x];
+                pixels += usize::from(pixel.r.abs_diff(text) < pixel.r.abs_diff(background));
+            }
+        }
+        pixels
+    };
+    let ordinary = || {
+        ui.set_screen(Screen {
+            playing: true,
+            ..Default::default()
+        });
+        draw(&ui);
+        ElementHandle::find_by_element_id(&ui, "AppWindow::stage")
+            .next()
+            .unwrap()
+            .absolute_position()
+            .y
+    };
+    for size in [14., 28., 35.] {
+        ui.set_text_size(size);
+        let top = ordinary();
+        let held = ink(false, "Frame advance: 0 fields. F9 steps, Esc pauses.");
+        let notice = "Frame advance: 0 fields. Last step reached no field. F9 steps, Esc pauses.";
+        let blank = ink(true, notice);
+        assert!(
+            held > 0 && blank > held,
+            "{size}px: {held} held, {blank} after step"
+        );
+        assert_eq!(ordinary(), top);
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, notice)
+                .next()
+                .is_none()
+        );
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 fn compact_reports_keep_the_preview_and_actions_while_reading_the_notice() {
     use MenuCommand::{Activate, Next, ScrollDown, ScrollUp};
 
