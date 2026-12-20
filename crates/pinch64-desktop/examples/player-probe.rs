@@ -7,7 +7,8 @@
 //! A libdragon IPL3 image whose base RDP fill follows the Joybus A button.
 //! Expanded memory initially draws blue from a framebuffer above 4 MiB.
 //! Each new B press advances the same persistent SRAM counter as boot.
-//! Each new Z press advances the Controller Pak counter without changing SRAM.
+//! Boot also advances the counter on the Controller Pak in port 1.
+//! Each new Z press advances that counter without changing SRAM.
 //! A third image spins after boot without configuring the VI, so it never
 //! starts a field. A fourth scans out untouched, black RDRAM and spins.
 
@@ -205,8 +206,8 @@ fn main() -> io::Result<()> {
 
     let mut image = interactive();
     write("fill-input.z64", &image)?;
-    // Change the header's revision byte while retaining the authored guest.
-    // Selecting this entry would produce a different canonical save path.
+    // Keep the same guest code. Setting bit 0 in this ED header also
+    // enables the Joybus clock. The two images have separate save paths.
     image[0x3f] ^= 1;
     write("alternate.z64", &image)?;
     let blank = rom(vec![

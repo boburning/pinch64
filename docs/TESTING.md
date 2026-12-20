@@ -3906,15 +3906,18 @@ rustc --edition=2024 crates/pinch64-desktop/examples/player-probe.rs -o "$scratc
 
 The generator refuses an existing destination. Keep the images outside
 the repository. Start the player with a new `--profile` under the scratch
-directory. Use only disposable cards. The interactive images write a
-counter on boot and can change the last block of an attached Controller
-Pak. The guest also sends a repeated stereo signal. Set `SDL_AUDIO_DRIVER=dummy`
-for visual or storage checks and record the actual audio route separately.
+directory. Use only disposable cards. The interactive images write SRAM
+on boot. With a Controller Pak on port 1, boot and each fresh Z press
+increment the first byte of its last block at `0x7fe0` and zero the other
+31 bytes. Check the card mounted on that port, which may be a different
+numbered card. The guest also sends a repeated stereo signal. Set
+`SDL_AUDIO_DRIVER=dummy` for visual or storage checks and record the
+actual audio route separately.
 
 | Image | Independent observation |
 | --- | --- |
 | `fill-input.z64` | With 8 MiB, expect a blue center. Hold N64 A for green and release for red. The first new save has four zero bytes followed by 32,764 bytes of `ff`. Each fresh B press and each cold boot increments the first big-endian word. Z advances the card counter separately. |
-| `alternate.z64` | The same program has a different revision byte. In a ZIP with both images, check that selecting it uses its own save identity. |
+| `alternate.z64` | Header byte `0x3f` changes from `0x30` to `0x31`. This enables the Joybus clock and can create a separate `.rtc` file. In a ZIP with both images, check that selecting this entry uses its own SRAM file. |
 | `blank-vi.z64` | No VI fields. Check the missing-picture observation after ten seconds of guest time. |
 | `dark-vi.z64` | Real VI fields with a black picture. Check that the player recognizes a picture. |
 
