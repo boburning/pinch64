@@ -85,6 +85,8 @@ pub struct RunOptions<'a> {
     pub disk_drive_ipl: Option<&'a Path>,
     /// A 64DD disk to insert with `disk_drive` or `disk_drive_ipl`.
     pub disk: Option<&'a Path>,
+    /// Where to write `disk` with the guest's writes applied.
+    pub disk_out: Option<&'a Path>,
     /// The request count. `None` takes it from `movie`.
     pub fields: Option<u32>,
     #[cfg(feature = "native-cpu")]
@@ -488,6 +490,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.save_out.map(|p| ("--save-out", p)),
         options.scanout.map(|p| ("--scanout", p.as_path())),
         options.sd_card_out.map(|p| ("--sd-card-out", p)),
+        options.disk_out.map(|p| ("--disk-out", p)),
         options.code_record.map(|p| ("--code-record", p)),
         options.code_replay_out.map(|p| ("--code-replay-out", p)),
         options.movie_out.map(|p| ("--movie-out", p)),
@@ -502,6 +505,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .inspect_err(|_| options.format.startup_failure(StartupStage::OutputPaths))?;
     for (flag, out) in [
         ("--sd-card-out", options.sd_card_out),
+        ("--disk-out", options.disk_out),
         ("--code-record", options.code_record),
         ("--code-replay-out", options.code_replay_out),
         ("--movie-out", options.movie_out),
@@ -1320,6 +1324,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let sd_card_report = options
         .sd_card
         .map(|_| crate::sd_card::report(session.machine(), options.sd_card_out));
+    let disk_report = options
+        .disk
+        .map(|_| crate::disk::report(session.machine(), options.disk_out));
     let cartridge_sha256 = lower_hex(&session.cartridge_sha256());
     #[cfg(feature = "native-rsp")]
     let rsp_blocks = track_rsp.then(|| {
@@ -1649,6 +1656,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(card) = &sd_card_report {
                 card.print();
             }
+            if let Some(disk) = &disk_report {
+                disk.print();
+            }
             if options.hardware.is_viewer {
                 println!("IS-Viewer bytes {}", output.bytes.len());
                 println!("IS-Viewer dropped {}", output.dropped);
@@ -1844,6 +1854,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(card) = &sd_card_report {
                 json["sd_card"] = card.json();
             }
+            if let Some(disk) = &disk_report {
+                json["disk"] = disk.json();
+            }
             if options.hardware.eeprom_mode == pinch64_core::EepromMode::Buffered {
                 json["buffered_eeprom"] = true.into();
             }
@@ -1861,6 +1874,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
     if let Some(error) = sd_card_report.and_then(crate::sd_card::Report::export_error) {
+        problems.push(error);
+    }
+    if let Some(error) = disk_report.and_then(crate::disk::Report::export_error) {
         problems.push(error);
     }
     if let Some(text) = options.until_output

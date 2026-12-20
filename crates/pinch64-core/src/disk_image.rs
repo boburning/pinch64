@@ -388,6 +388,18 @@ impl DiskImage {
     }
 }
 
+impl DiskImage {
+    /// The image as an NDD dump with each block in `writes` in place.
+    pub(crate) fn with_writes(&self, writes: &DiskWrites) -> Vec<u8> {
+        let mut bytes = self.bytes.to_vec();
+        for (&lba, block) in &writes.blocks {
+            let offset = self.blocks[usize::from(lba)].offset as usize;
+            bytes[offset..offset + block.len()].copy_from_slice(block);
+        }
+        bytes
+    }
+}
+
 impl fmt::Debug for DiskImage {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -405,6 +417,11 @@ pub(crate) struct DiskWrites {
 }
 
 impl DiskWrites {
+    /// How many blocks the guest has written.
+    pub(crate) fn len(&self) -> usize {
+        self.blocks.len()
+    }
+
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
         hash.update((self.blocks.len() as u64).to_be_bytes());
         for (lba, block) in &self.blocks {
@@ -630,5 +647,13 @@ pub(crate) mod tests {
         disk.write_sector(&mut writes, lba, 85, &[9; 232]);
         disk.read_sector(&writes, lba, 85, &mut sector);
         assert_eq!(sector, [0; 232]);
+
+        // The written dump holds the write at the block's place in zone 0.
+        let written = disk.with_writes(&writes);
+        let sector_2 = offset + 2 * 232;
+        assert_eq!(written[sector_2..sector_2 + 232], [7; 232]);
+        assert_eq!(written[..sector_2], disk.bytes[..sector_2]);
+        assert_eq!(written[sector_2 + 232..], disk.bytes[sector_2 + 232..]);
+        assert_eq!(writes.len(), 1);
     }
 }

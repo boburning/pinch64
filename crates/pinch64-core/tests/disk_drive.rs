@@ -857,6 +857,25 @@ fn written_sectors_survive_a_console_reset_and_a_snapshot() {
     let decoded = pinch64_core::Snapshot::from_bytes(&snapshot, &restored).unwrap();
     restored.restore(&decoded);
     assert_eq!(restored.state_digest(), carried);
+
+    // The written image changes one block's span and holds the writes for
+    // a fresh drive, while the inserted image stays as it was.
+    let (written, blocks) = before.written_disk_image().unwrap();
+    assert_eq!(blocks, 1);
+    let original = disk_bytes();
+    let changed: Vec<_> = (0..original.len())
+        .filter(|&at| written[at] != original[at])
+        .collect();
+    assert!(!changed.is_empty());
+    assert!(changed.last().unwrap() - changed[0] < 192 * 85);
+    assert_eq!(before.disk_image().unwrap().sha256(), disk().sha256());
+    let mut reloaded = machine(&read);
+    assert!(reloaded.insert_disk(DiskImage::new(Arc::from(written)).unwrap()));
+    run_program(&mut reloaded, &read);
+    for sector in 0..85 {
+        assert_eq!(record(&reloaded, sector)[1], 86 - sector, "sector {sector}");
+    }
+    assert_eq!(reloaded.written_disk_image().unwrap().1, 0);
 }
 
 #[test]

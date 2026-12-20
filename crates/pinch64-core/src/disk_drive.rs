@@ -563,6 +563,13 @@ impl DiskDrive {
         self.disk.as_ref()
     }
 
+    /// The inserted disk as an NDD dump with the guest's writes in place,
+    /// and how many blocks the guest wrote.
+    pub(crate) fn written_disk(&self) -> Option<(Vec<u8>, usize)> {
+        let disk = self.disk.as_ref()?;
+        Some((disk.with_writes(&self.writes), self.writes.len()))
+    }
+
     /// Whether `other` holds the same disk, or neither holds one.
     pub(crate) fn same_disk(&self, other: &Self) -> bool {
         self.disk_sha256 == other.disk_sha256
