@@ -34,6 +34,7 @@ pub(super) enum PortDevice {
     Empty,
     Controller,
     Voice,
+    Mouse,
 }
 
 /// The devices on the cartridge's Joybus channel.
@@ -116,6 +117,12 @@ fn supported(
 ) -> bool {
     match channel {
         port if port < PORTS && ports[port] == PortDevice::Controller => matches!(
+            (tx, rx, command),
+            (1, 1.., 0 | 1 | RESET_INFO) | (3, 1.., 2) | (35, 1.., 3)
+        ),
+        // A mouse answers Info, reset and reads. It gives Pak commands no
+        // answer.
+        port if port < PORTS && ports[port] == PortDevice::Mouse => matches!(
             (tx, rx, command),
             (1, 1.., 0 | 1 | RESET_INFO) | (3, 1.., 2) | (35, 1.., 3)
         ),

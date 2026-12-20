@@ -1018,6 +1018,16 @@ at the request it was said before, and `--movie` says them again, so the unit
 options exclude `--movie`. Traces do not record the unit, so they also
 exclude `--verify-trace`.
 
+To use an N64 Mouse, add `--mouse PORT` (1–4). That port takes no
+controller and no Pak. The input script's entry for that port drives the
+mouse instead: A and B are the left and right buttons, and the stick values
+are the motion added before each request while the entry holds, positive to
+the right and upward. A game's read returns the motion since its previous
+read, so with `--controller-polls` a request's first read shows its motion
+and later reads show none. JSON `mouse` gives the `port`. Movies and traces
+do not record the mouse, so `--mouse` excludes `--movie`, `--movie-out` and
+`--verify-trace`.
+
 To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
 once per card you want to keep. For example, write on port 1 and reopen
 that card on port 3 with a matching second script.

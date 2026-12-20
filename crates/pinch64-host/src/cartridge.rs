@@ -1112,6 +1112,28 @@ impl CartridgeSession {
         self.halted.is_none() && self.machine.attach_voice_unit(port)
     }
 
+    /// Plug an N64 Mouse into `port` (0–3) at the boundary between
+    /// requests, in place of its controller and with no Pak. It stays
+    /// plugged in across resets, with no motion. Every later request must
+    /// leave that port's controller input `None`; [`Self::move_mouse`]
+    /// drives the mouse instead. Returns `false`, changing nothing, under
+    /// the conditions `Machine::attach_mouse` names or after a halt.
+    ///
+    /// # Panics
+    ///
+    /// A later request panics if it gives that port controller input.
+    pub fn attach_mouse(&mut self, port: usize) -> bool {
+        self.halted.is_none()
+            && self.machine.set_cartridge_controller(port, None)
+            && self.machine.attach_mouse(port)
+    }
+
+    /// Hold the mouse's buttons and add its motion, between requests. See
+    /// `Machine::move_mouse`.
+    pub fn move_mouse(&mut self, input: crate::MouseInput) -> bool {
+        self.halted.is_none() && self.machine.move_mouse(input)
+    }
+
     /// Tell the Voice Recognition Unit what the player said, between
     /// requests. See `Machine::say`.
     pub fn say(&mut self, utterance: crate::Utterance) -> bool {
@@ -1199,6 +1221,7 @@ impl CartridgeSession {
         let save = save.or_else(|| self.save().map(Box::from));
         let extras = self.extra_copies();
         let voice = self.machine.voice_unit_port();
+        let mouse = self.machine.mouse_port();
         // The battery-backed clock keeps counting across a reset.
         let clock = self.machine.cartridge_clock();
         let mut machine = Self::start(self.media(), save, self.hardware, accessory)?;
@@ -1225,6 +1248,11 @@ impl CartridgeSession {
         // A Voice Recognition Unit stays plugged in and powers up empty.
         if let Some(port) = voice {
             assert!(self.machine.attach_voice_unit(port));
+        }
+        // So does a mouse, with no motion.
+        if let Some(port) = mouse {
+            assert!(self.machine.set_cartridge_controller(port, None));
+            assert!(self.machine.attach_mouse(port));
         }
         self.halted = None;
         #[cfg(feature = "rdp")]
@@ -1367,6 +1395,13 @@ impl CartridgeSession {
             assert!(
                 ports[port].is_none(),
                 "controller input for port {}, which holds the Voice Recognition Unit",
+                port + 1
+            );
+        }
+        if let Some(port) = self.machine.mouse_port() {
+            assert!(
+                ports[port].is_none(),
+                "controller input for port {}, which holds the mouse",
                 port + 1
             );
         }

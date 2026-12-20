@@ -13,7 +13,9 @@ pub use si::{
     Accessory, CONTROLLER_PAK_BYTES, CartridgeClock, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
     GameBoyCartridgeError, GameBoyClock, GameBoyMapper, PakChange, PakChangeError,
 };
-pub use si::{ControllerPolls, ControllerState, Utterance, VoiceOutcomes};
+pub use si::{
+    ControllerPolls, ControllerState, MOUSE_BUTTONS, MouseInput, Utterance, VoiceOutcomes,
+};
 pub use vi::{VideoError, VideoFrame};
 
 use crate::{GuestTime, Machine, RunReport, RunRequest, ri::RdramMap};
@@ -276,6 +278,41 @@ impl Machine {
         self.cartridge_si
             .as_ref()
             .is_some_and(|si| si.voice_listening())
+    }
+
+    /// Plug an N64 Mouse, with no motion and no buttons held, into `port`
+    /// (0–3, port 1 first). The port then answers as the mouse and refuses
+    /// a controller. Returns `false`, changing nothing, for another port,
+    /// without cartridge SI, inside an unfinished tick, with a mouse already
+    /// plugged in, or while that port has a controller, a Pak or the Voice
+    /// Recognition Unit. The port's Pak slot then refuses accessories.
+    pub fn attach_mouse(&mut self, port: usize) -> bool {
+        if self.input_closed() {
+            return false;
+        }
+        self.cartridge_si
+            .as_mut()
+            .is_some_and(|si| si.attach_mouse(port))
+    }
+
+    /// Hold the mouse's buttons (A and B, see [`MOUSE_BUTTONS`]) and add
+    /// its motion since the previous input. The guest's next read returns
+    /// the motion summed since its previous read, each axis saturating at a
+    /// signed byte. Returns `false`, changing nothing, without a mouse or
+    /// inside an unfinished tick.
+    pub fn move_mouse(&mut self, input: MouseInput) -> bool {
+        if self.input_closed() {
+            return false;
+        }
+        self.cartridge_si
+            .as_mut()
+            .is_some_and(|si| si.move_mouse(input))
+    }
+
+    /// The port of the mouse, numbered as in [`Self::attach_mouse`], or
+    /// `None` without one.
+    pub fn mouse_port(&self) -> Option<usize> {
+        self.cartridge_si.as_ref()?.mouse_port()
     }
 
     /// Committed contents of the Controller Pak in port 2, 3 or 4 (`port`

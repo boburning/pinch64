@@ -5999,3 +5999,75 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
         assert_eq!(conflict.status.code(), Some(2), "{option}");
     }
 }
+
+#[test]
+fn a_mouse_reports_scripted_motion_once_per_read() {
+    let scratch = Scratch::new("mouse");
+    let rom = scratch.file("poll.z64", &controller_image());
+    // Port 1 holds the mouse: A and motion (5, -3), then B and no motion,
+    // then (100, 100). A script entry holds until the next, so each request
+    // moves the mouse again.
+    let input = scratch.file(
+        "mouse.script",
+        b"0 0x8000 5 -3\n0 port 3 0x1000 7 7\n1 0x4000 0 0\n2 0x0000 100 100\n",
+    );
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "4",
+            "--mouse",
+            "1",
+            "--input",
+            input.to_str().unwrap(),
+            "--controller-polls",
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["mouse"]["port"], 1, "{json}");
+    let polls = |request: usize| json["fields"][request]["polls"][0].clone();
+    // The guest polls many times a request: the first read of a request
+    // takes its motion, and later reads see none.
+    for (request, buttons, motion) in [
+        (0, 0x80, [5, 0xfd]),
+        (1, 0x40, [0, 0]),
+        (2, 0x00, [100, 100]),
+        (3, 0x00, [100, 100]),
+    ] {
+        let port = polls(request);
+        assert!(port["count"].as_u64().unwrap() > 1, "{json}");
+        assert_eq!(
+            port["first"]["bytes"],
+            serde_json::json!([buttons, 0, motion[0], motion[1]]),
+            "{json}"
+        );
+        assert_eq!(
+            port["bytes"],
+            serde_json::json!([buttons, 0, 0, 0]),
+            "{json}"
+        );
+    }
+    // Port 3's controller still reads its own scripted stick.
+    assert_eq!(
+        json["fields"][0]["polls"][2]["bytes"],
+        serde_json::json!([0x10, 0, 7, 7])
+    );
+
+    // The mouse has no Pak slot.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--mouse",
+        "1",
+        "--rumble-pak",
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--mouse 1: the port must be free"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

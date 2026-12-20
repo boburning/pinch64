@@ -5566,6 +5566,25 @@ host input applied between requests. A movie records the unit's port and
 each utterance with the request it was said before, so a replay says the
 same words at the same requests ([movies](TESTING.md#headless-cartridge-field-runs)).
 
+### N64 Mouse
+
+The host can plug a virtual N64 Mouse (NUS-017) into any controller port
+in place of a controller (`Machine::attach_mouse`). The port then takes no
+controller and its Pak slot no accessory. libdragon's `joybus.h` and
+`joypad.c` identify the mouse by Info type `02 00` and read it with the
+controller READ, whose stick bytes report "the relative value since it was
+last read", with only A and B. ares `n64/controller/mouse` is the
+comparator for the rest. Info and reset answer `02 00 02` (no accessory),
+READ returns the held buttons (A left, B right, other bits clear) and the
+X and Y motion as signed bytes, positive to the right and upward, and Pak
+commands get no response. READ takes the four-port poll's controller
+service time. No capture shows how the mouse sums motion between reads, so
+these are model choices: the host's `Machine::move_mouse` adds motion
+between requests, each axis saturating at a signed byte, and READ and reset
+clear it. The mouse is part of the snapshot and the cartridge fingerprint
+(`JMOU`, its port, its buttons and unread motion), and a restore requires
+it in the same port. Movies and traces do not record it yet.
+
 ### Cartridge audio DMA
 
 Uncached AI words use the `0x04500000–0x045fffff` register region with
