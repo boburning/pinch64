@@ -120,6 +120,19 @@ export component SessionPanel inherits FocusScope {
         }
         scroll := ActionList {
             content-height: items.preferred-height;
+            // A raw content-y write leaves Slint's smooth scroll running.
+            // Start at the opposite end so even a rapid return to the
+            // current row makes an instant scroll cancel that animation.
+            list-end := Rectangle {
+                x: 0px;
+                y: scroll.content-height - 1px;
+                width: 1px;
+                height: 1px;
+            }
+            function show-end() {
+                self.content-y = 0px;
+                list-end.ensure-visible(ScrollBehavior.instant);
+            }
             items := VerticalLayout {
                 width: scroll.visible-width;
                 padding-top: 4px;
@@ -191,7 +204,22 @@ export component SessionPanel inherits FocusScope {
                     preferred: !root.returning && root.progress.focus == Intent.save-details;
                     enabled: root.idle;
                     viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
+                    // A wrapped warning can already be taller than the list
+                    // when it receives initial focus. Slint only scrolls
+                    // focused rows that fit.
+                    init => {
+                        if (self.has-focus && self.height > scroll.visible-height) {
+                            scroll.reveal-row(self.y, self.height);
+                        }
+                    }
+                    // Follow text reflow above the row, not wheel scrolling.
+                    changed y => {
+                        if (self.has-focus) { scroll.reveal-row(self.y, self.height); }
+                    }
+                    reveal(position, size) => {
+                        if (size > scroll.visible-height) { scroll.show-end(); }
+                        scroll.reveal-row(self.y, size);
+                    }
                     clicked => { root.request(Intent.save-details); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
@@ -286,7 +314,7 @@ export component SessionPanel inherits FocusScope {
                     // focus can carry a wrapped button out of view.
                     changed has-focus => {
                         if (self.has-focus && self.height <= scroll.visible-height) {
-                            scroll.content-y = min(0px, scroll.visible-height - scroll.content-height);
+                            scroll.show-end();
                         }
                     }
                     viewport: scroll.bounds;
