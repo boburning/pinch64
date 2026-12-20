@@ -92,10 +92,12 @@ const VOICE_UNIT: &CStr = c"pinch64_voice_unit";
 
 const MOUSE: &CStr = c"pinch64_mouse";
 
+const BIO_SENSOR: &CStr = c"pinch64_bio_sensor";
+
 /// The core options for controller Paks, console memory, saves and input, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
-const OPTIONS: [(&CStr, &CStr); PORTS + 6] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 7] = [
     (
         c"pinch64_pak1",
         c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none",
@@ -133,6 +135,10 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 6] = [
         MOUSE,
         c"N64 Mouse (reload game; reads the frontend's mouse for that port); off|controller 1|controller 2|controller 3|controller 4",
     ),
+    (
+        BIO_SENSOR,
+        c"Bio Sensor in controller 1 (reload game; replaces its Pak); off|40 bpm|50 bpm|60 bpm|70 bpm|80 bpm|90 bpm|100 bpm|110 bpm|120 bpm|130 bpm|140 bpm|150 bpm",
+    ),
 ];
 
 /// The port, counted from 0, that the voice unit option names, read at load.
@@ -154,6 +160,16 @@ fn mouse_port() -> Option<usize> {
         b"controller 3" => Some(2),
         b"controller 4" => Some(3),
         _ => None,
+    })
+    .flatten()
+}
+
+/// The beats per minute of the Bio Sensor option, read at load, or `None`
+/// when it is off, missing or unknown.
+fn bio_sensor_rate() -> Option<u16> {
+    option(BIO_SENSOR, |value| {
+        let rate = value.strip_suffix(b" bpm")?;
+        std::str::from_utf8(rate).ok()?.parse().ok()
     })
     .flatten()
 }
@@ -400,6 +416,9 @@ enum PakChoice {
     /// The Transfer Pak with the subsystem's Game Boy cartridge. No option
     /// chooses it.
     Transfer,
+    /// A Bio Sensor at this many beats per minute, which only the Bio
+    /// Sensor option chooses, for controller 1 at load.
+    Bio(u16),
 }
 
 /// Only a boot or reset resolves Auto. Live swaps require an explicit
@@ -449,7 +468,7 @@ impl PakRequest {
                 }
                 PakChoice::Empty => "no verified Pak recommendation, leaving slot empty",
                 PakChoice::Memory => "Controller Pak verified for saving on this revision",
-                PakChoice::Transfer => continue,
+                PakChoice::Transfer | PakChoice::Bio(_) => continue,
             };
             let message = std::ffi::CString::new(format!(
                 "Pinch64: controller {} Pak auto, {reason}\n",
@@ -794,6 +813,8 @@ pub(crate) struct Cartridge {
     voice: Option<voice::VoicePicker>,
     /// The port of an N64 Mouse plugged in at load.
     mouse: Option<usize>,
+    /// The rate of the Bio Sensor the option put in controller 1 at load.
+    bio_sensor: Option<u16>,
 }
 
 /// Room above the state measured at load for what can grow later in the
@@ -898,6 +919,7 @@ impl Cartridge {
             state_size: 0,
             voice: None,
             mouse: None,
+            bio_sensor: None,
         };
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
@@ -1114,6 +1136,7 @@ impl Cartridge {
                 .game_boy
                 .as_ref()
                 .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
+            PakChoice::Bio(beats_per_minute) => Some(Accessory::BioSensor { beats_per_minute }),
         }
     }
 
@@ -1138,7 +1161,7 @@ impl Cartridge {
 
     fn select_auto_cards(&mut self, requests: [PakRequest; PORTS], choices: [PakChoice; PORTS]) {
         self.auto_cards = std::array::from_fn(|port| {
-            !(port == 0 && self.game_boy.is_some())
+            !(port == 0 && (self.game_boy.is_some() || self.bio_sensor.is_some()))
                 && self.slotless(port).is_none()
                 && choices[port] == PakChoice::Memory
                 && requests[port].protects_card(self.session.cartridge_sha256())
@@ -1197,6 +1220,10 @@ impl Cartridge {
         // The subsystem's Transfer Pak stays in controller 1.
         if self.game_boy.is_some() {
             choices[0] = PakChoice::Transfer;
+        }
+        // So does the option's Bio Sensor.
+        if let Some(rate) = self.bio_sensor {
+            choices[0] = PakChoice::Bio(rate);
         }
         self.pending_paks = [None; PORTS];
         self.report_paks = true;
@@ -1324,6 +1351,12 @@ impl Cartridge {
             if current == next || current == PakChoice::Transfer {
                 continue;
             }
+            if matches!(current, PakChoice::Bio(_)) {
+                notice = Some(
+                    c"Controller 1's Pak slot holds the Bio Sensor. Turn off its core option and reload the game to use a Pak.",
+                );
+                continue;
+            }
             if let Some(slotless) = self.slotless(port) {
                 notice = Some(slotless);
                 continue;
@@ -1340,7 +1373,7 @@ impl Cartridge {
                     host::PakChange::InsertController(&card)
                 }
                 PakChoice::Rumble => host::PakChange::InsertRumble,
-                PakChoice::Transfer => continue,
+                PakChoice::Transfer | PakChoice::Bio(_) => continue,
             };
             match self.session.change_pak(port, change) {
                 Ok(removed) => {
@@ -3227,6 +3260,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     // Read the option first: the query can replace the environment.
     let voice_port = voice_unit_port();
     let mouse_port = mouse_port();
+    let bio_sensor = bio_sensor_rate();
     if let Some(current) = environment() {
         describe_inputs(current, voice_port.is_some());
     }
@@ -3303,6 +3337,17 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         if game_boy.is_some() {
             choice[0] = PakChoice::Transfer;
         }
+        // The Bio Sensor takes controller 1's Pak slot, unless the
+        // Transfer Pak subsystem holds it.
+        let bio_sensor = bio_sensor.filter(|_| {
+            if game_boy.is_some() {
+                warn_text("Pinch64: controller 1 holds the Transfer Pak, so the Bio Sensor is not inserted\n");
+            }
+            game_boy.is_none()
+        });
+        if let Some(rate) = bio_sensor {
+            choice[0] = PakChoice::Bio(rate);
+        }
         // The Voice Recognition Unit takes its port's controller and Pak.
         if let Some(port) = voice_port {
             choice[port] = PakChoice::Empty;
@@ -3313,6 +3358,8 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 Some("the Voice Recognition Unit")
             } else if port == 0 && game_boy.is_some() {
                 Some("the Transfer Pak")
+            } else if port == 0 && bio_sensor.is_some() {
+                Some("the Bio Sensor")
             } else {
                 None
             };
@@ -3337,6 +3384,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             PakChoice::Transfer => game_boy
                 .as_ref()
                 .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
+            PakChoice::Bio(beats_per_minute) => Some(Accessory::BioSensor { beats_per_minute }),
         };
         let buffer_homebrew_eeprom = option(HOMEBREW_EEPROM, |v| v == b"buffered").unwrap_or(false);
         let plan = LaunchHardware::for_play(&image, requested, buffer_homebrew_eeprom);
@@ -3360,6 +3408,12 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                     option(PROTECT_SAVES, |v| v != b"allow rollback").unwrap_or(true);
                 let mut cartridge =
                     Box::new(Cartridge::new(session, choice, game_boy, protect_saves));
+                if let Some(rate) = bio_sensor {
+                    cartridge.bio_sensor = Some(rate);
+                    info_text(&format!(
+                        "Pinch64: Bio Sensor in controller 1 at {rate} beats per minute\n"
+                    ));
+                }
                 if let Some(port) = voice_port {
                     assert!(
                         cartridge.attach_voice(port),
@@ -3903,6 +3957,40 @@ mod tests {
             Some(c"That port holds the N64 Mouse, which has no Pak slot.")
         );
         assert_eq!(cart.pak[0], Empty);
+    }
+
+    #[test]
+    fn the_bio_sensor_keeps_controller_1s_slot() {
+        use PakChoice::{Bio, Empty, Memory};
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let session = CartridgeSession::boot_image(
+            CartridgeImage::from_bytes(raw.to_vec()).unwrap(),
+            None,
+            LaunchHardware::default(),
+            Some(Accessory::BioSensor {
+                beats_per_minute: 60,
+            }),
+        )
+        .unwrap();
+        let mut cart = Cartridge::new(session, [Bio(60), Empty, Empty, Empty], None, false);
+        cart.bio_sensor = Some(60);
+        // An automatic card for controller 1 is dropped at the first run and
+        // at a later reset, and the sensor stays.
+        let choices = [Memory, Empty, Memory, Empty];
+        for started in [false, true] {
+            cart.started = started;
+            cart.select_auto_cards([PakRequest::Auto; PORTS], choices);
+            assert!(!cart.auto_cards[0]);
+            // Before the first run, reset adopts the memory itself.
+            cart.reset(choices);
+            assert_eq!(cart.pak, [Bio(60), Empty, Memory, Empty]);
+            assert_eq!(cart.session.machine().bio_sensor(0), Some(60));
+        }
+        // A live Pak change cannot replace it.
+        cart.pending_paks[0] = Some(Empty);
+        assert!(cart.change_paks(None).is_some());
+        assert_eq!(cart.pak[0], Bio(60));
+        assert_eq!(cart.session.machine().bio_sensor(0), Some(60));
     }
 
     #[test]

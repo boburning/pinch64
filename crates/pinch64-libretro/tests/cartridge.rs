@@ -704,6 +704,8 @@ static EEPROM_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 static VOICE_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The value of `pinch64_mouse`, or none for an unset option.
 static MOUSE_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The value of `pinch64_bio_sensor`, or none for an unset option.
+static BIO_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
@@ -913,6 +915,8 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
                 *VOICE_OPTION.lock().unwrap()
             } else if key == c"pinch64_mouse" {
                 *MOUSE_OPTION.lock().unwrap()
+            } else if key == c"pinch64_bio_sensor" {
+                *BIO_OPTION.lock().unwrap()
             } else {
                 let port = [
                     c"pinch64_pak1",
@@ -1142,6 +1146,7 @@ impl Core {
         *EEPROM_OPTION.lock().unwrap() = None;
         *VOICE_OPTION.lock().unwrap() = None;
         *MOUSE_OPTION.lock().unwrap() = None;
+        *BIO_OPTION.lock().unwrap() = None;
         *MICE.lock().unwrap() = [[0; 4]; 4];
         *STATE_CONTEXT.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
@@ -2946,6 +2951,10 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
             (
                 "pinch64_mouse".to_owned(),
                 "N64 Mouse (reload game; reads the frontend's mouse for that port); off|controller 1|controller 2|controller 3|controller 4".to_owned()
+            ),
+            (
+                "pinch64_bio_sensor".to_owned(),
+                "Bio Sensor in controller 1 (reload game; replaces its Pak); off|40 bpm|50 bpm|60 bpm|70 bpm|80 bpm|90 bpm|100 bpm|110 bpm|120 bpm|130 bpm|140 bpm|150 bpm".to_owned()
             ),
         ]
     );
@@ -5575,4 +5584,101 @@ fn the_voice_unit_keeps_its_port_when_the_mouse_option_names_it() {
         press(&core, JOYPAD_SELECT),
         ["Voice word 1 of 2. L3 says it."]
     );
+}
+
+/// RDRAM address of the Bio Sensor guest's PIF frames.
+const BIO_FRAMES: u32 = 0x1000;
+
+/// A guest that asks for controller 1's status, then reads Pak block
+/// 0xc000 (address checksum 0x1b) over and over and copies the first
+/// data byte to SRAM: 0x00 during a beat and 0x03 between beats on a Bio
+/// Sensor (Raphnet's measurements).
+fn bio_guest() -> Vec<u8> {
+    let status = pif_frame(0, &[1, 3, 0], 3);
+    let read = pif_frame(0, &[3, 33, 2, 0xc0, 0x1b], 33);
+    let mut code = Vec::new();
+    configure_ntsc_vi(&mut code);
+    // Ask for the status each time, as games do: the Pak reports its
+    // insertion again whenever its controller connects.
+    let top = code.len();
+    code.extend(pif_exchange(BIO_FRAMES));
+    code.extend(pif_exchange(BIO_FRAMES + 64));
+    code.extend([
+        0x3c0c_a000,                   // t4 = uncached RDRAM
+        0x918d_0000 | (PIF_REPLY + 5), // t5 = the first data byte
+        0xad8d_0000 | (PIF_REPLY + 0x80),
+        0x3c08_a460,                      // lui t0, PI
+        0x3409_0000 | (PIF_REPLY + 0x80), // t1 = the copy
+        0x3c0a_0800,                      // t2 = SRAM, PI address 0x0800_0000
+        0x340b_0003,                      // t3 = 4 bytes minus one
+        0xad09_0000,                      // PI_DRAM_ADDR
+        0xad0a_0004,                      // PI_CART_ADDR
+        0xad0b_0008,                      // PI_RD_LEN copies RDRAM to SRAM
+    ]);
+    code.extend(pi_wait());
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    assert!(0x400 + 4 * code.len() as u32 <= PIF_REPLY);
+    code.resize(((BIO_FRAMES - 0x400) / 4) as usize, 0);
+    code.extend(status);
+    code.extend(read);
+    compatibility_rom(code, true)
+}
+
+#[test]
+fn the_bio_sensor_option_beats_in_controller_1() {
+    // The guest stores the byte as the low byte of a 32-bit word, and
+    // SRAM's file stores each word's bytes reversed.
+    let byte = |core: &mut Core| core.save_ram()[SRAM][0];
+    let mut core = Core::load_with(&bio_guest(), || {
+        *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
+        // Controller 1's Pak option is set, but the sensor takes the slot.
+        PAK_OPTION.lock().unwrap()[0] = Some(c"rumble");
+    })
+    .unwrap();
+    core.run(RUNS);
+    // 60 beats a minute, each 200 ms: about a fifth of 300 fields (five
+    // seconds) read a beat, in five runs of consecutive fields.
+    let mut beats = 0;
+    let mut starts = 0;
+    let mut last = 0x03;
+    for _ in 0..300 {
+        core.run(1);
+        let now = byte(&mut core);
+        assert!(now == 0x00 || now == 0x03, "{now:#x}");
+        if now == 0x00 {
+            beats += 1;
+            if last == 0x03 {
+                starts += 1;
+            }
+        }
+        last = now;
+    }
+    assert!((50..=70).contains(&beats), "{beats}");
+    assert!((4..=6).contains(&starts), "{starts}");
+    // Reset keeps the sensor.
+    core.reset();
+    core.run(RUNS);
+    let mut seen = [false; 2];
+    for _ in 0..90 {
+        core.run(1);
+        seen[usize::from(byte(&mut core) == 0x03)] = true;
+    }
+    assert_eq!(seen, [true; 2]);
+    drop(core);
+    *PAK_OPTION.lock().unwrap() = [None; 4];
+
+    // Without the option, the slot answers as it holds: here a Rumble Pak,
+    // whose 0xc000 block reads zero, and never 0x03.
+    let mut core = Core::load_with(&bio_guest(), || {
+        PAK_OPTION.lock().unwrap()[0] = Some(c"rumble");
+    })
+    .unwrap();
+    core.run(RUNS);
+    for _ in 0..90 {
+        core.run(1);
+        assert_eq!(byte(&mut core), 0x00);
+    }
+    drop(core);
+    *PAK_OPTION.lock().unwrap() = [None; 4];
 }

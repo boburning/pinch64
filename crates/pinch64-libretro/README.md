@@ -264,6 +264,22 @@ it captures the pointer, are frontend settings. As with controllers, the fronten
 that port (in RetroArch, Max Users at least the port's number). Reset keeps the mouse, and
 a state loads only with the mouse in the same port.
 
+### Bio Sensor
+
+For games that use the SETA Bio Sensor, choose a rate under **Bio Sensor
+in controller 1** in **Quick Menu → Core Options** (`pinch64_bio_sensor`),
+from `40 bpm` to `150 bpm`. Close and reload the game to apply a change. The
+default, `off`, also applies to missing or unknown values. The sensor is not
+inserted, with a logged warning, when the Transfer Pak subsystem holds
+controller 1, and the [N64 Mouse](#n64-mouse) option cannot then name
+controller 1.
+
+The sensor takes controller 1's Pak slot, whatever its Pak option says. A
+live Pak change there shows a notice instead. The sensor reports a
+synthetic pulse at the chosen rate in guest time, not a real heartbeat;
+see [Bio Sensor](../../docs/ARCHITECTURE.md#bio-sensor). Reset keeps it,
+and a state loads only with the same rate.
+
 ### When a state fails to load
 
 A frontend can announce a successful file read before Pinch64 checks the
