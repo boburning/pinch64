@@ -1678,7 +1678,7 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 them applied, and `written` when export was requested) with `--sd-card`,
 `disk` (`inserted`, then `written_blocks` and `sha256` of the disk in the
 drive with them applied, and `written` when export was requested) with
-`--disk` or `--disk-change`, `disk_changes` after a `--disk-change`,
+`--disk`, `--disk-change` or `--disk-out`, `disk_changes` after a `--disk-change`,
 and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, and `code_verify` with `--code-verify`.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). With `--cpu-requests`, each field

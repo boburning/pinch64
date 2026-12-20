@@ -1335,6 +1335,11 @@ fn disk_changes_swap_disks_between_requests() {
         .output()
         .unwrap();
     assert_eq!(late.status.code(), Some(1), "{late:?}");
+    assert!(
+        problems(&late)
+            .contains("--disk-change request numbers must be less than the request count"),
+        "{late:?}"
+    );
     let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
         .args(["cartridge", "run", "--fields", "1", "--disk-drive-ipl"])
         .arg(&ipl_path)
