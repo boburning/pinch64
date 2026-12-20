@@ -6961,7 +6961,7 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
     for (extra, reason) in [
         (
             ["--game-boy-save", save_path.as_str()].as_slice(),
-            "--game-boy-save 1 needs --transfer-pak 1=GB_ROM",
+            "--game-boy-save 1 needs a Game Boy cartridge: --transfer-pak 1=GB_ROM",
         ),
         (
             &[
@@ -7166,6 +7166,160 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
     assert_eq!(output.status.code(), Some(1), "{json}");
     assert_eq!(json["verify_trace"]["result"], "diverged");
     assert_eq!(json["verify_trace"]["divergence"]["request"], 0);
+}
+
+#[test]
+fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
+    let scratch = Scratch::new("empty-transfer-pak");
+    let rom = scratch.file("tpak.z64", &transfer_pak_image());
+    let rom_path = rom.to_str().unwrap();
+    // Empty Paks in port 1 and in port 3, which uses the extra-port path,
+    // report no cartridge and nothing to save.
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--replay-trace",
+            "--transfer-pak",
+            "1=none",
+            "--transfer-pak",
+            "3=none",
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let empty = serde_json::json!({"kind": "transfer_pak", "changed": false});
+    assert_eq!(json["paks"], serde_json::json!([empty, null, empty, null]));
+    let text = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--transfer-pak",
+        "1=none",
+        "--transfer-pak",
+        "3=none",
+        rom_path,
+    ]);
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    for port in [1, 3] {
+        assert!(
+            stdout.contains(&format!("Port {port} Transfer Pak with no cartridge")),
+            "{text:?}"
+        );
+    }
+    // A trace checks the empty Pak through the machine state: it matches
+    // with the empty Pak and diverges at once with a cartridge in it.
+    let lines: Vec<&str> = json["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field["replay_trace"].as_str().unwrap())
+        .collect();
+    let trace = scratch.file("empty.trace", (lines.join("\n") + "\n").as_bytes());
+    let trace_path = trace.to_str().unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--verify-trace",
+            trace_path,
+            "--transfer-pak",
+            "1=none",
+            "--transfer-pak",
+            "3=none",
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["verify_trace"]["matched"], 2);
+    let game_boy = scratch.file("game.gb", &game_boy_rom());
+    let game_boy_path = format!("1={}", game_boy.to_str().unwrap());
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--verify-trace",
+            trace_path,
+            "--transfer-pak",
+            &game_boy_path,
+            "--transfer-pak",
+            "3=none",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["verify_trace"]["divergence"]["request"], 0);
+    // A start names a Pak only by its cartridge, so movies and declared
+    // starts refuse an empty one, and it takes no save.
+    let movie = scratch.0.join("plain.movie");
+    let (output, json) = run_json(
+        &rom,
+        &["--fields", "2", "--movie-out", movie.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "{json}");
+    let plain = scratch.file(
+        "plain.script",
+        format!(
+            "program {}\nstart boot\n0 0x0000 0 0\nend 2\n",
+            sha256_hex(&transfer_pak_image())
+        )
+        .as_bytes(),
+    );
+    let save = scratch.file("save.sav", &[0; 0x2000]);
+    let save_path = format!("1={}", save.to_str().unwrap());
+    let empty_movie = scratch.0.join("empty.movie");
+    for (extra, reason) in [
+        (
+            ["--movie-out", empty_movie.to_str().unwrap()].as_slice(),
+            "--movie-out cannot name the empty Transfer Pak in port 1",
+        ),
+        (
+            &["--movie", movie.to_str().unwrap()],
+            "--movie cannot name the empty Transfer Pak in port 1",
+        ),
+        (
+            &["--input", plain.to_str().unwrap()],
+            "omit --transfer-pak PORT=none",
+        ),
+        (
+            &["--game-boy-save", &save_path],
+            "--game-boy-save 1 needs a Game Boy cartridge",
+        ),
+        (
+            &["--game-boy-save-out", &save_path],
+            "--game-boy-save-out 1 needs a Game Boy cartridge",
+        ),
+        (
+            &["--transfer-pak", "1=none"],
+            "more than one Pak for port 1",
+        ),
+        (&["--rumble-pak"], "more than one Pak for port 1"),
+        (
+            &["--pak-change", "1:1=rumble"],
+            "--pak-change cannot change port 1, which holds a Transfer Pak",
+        ),
+    ] {
+        let output = pinch64(
+            &[
+                &[
+                    "cartridge",
+                    "run",
+                    "--fields",
+                    "2",
+                    "--transfer-pak",
+                    "1=none",
+                ],
+                extra,
+                &[rom_path],
+            ]
+            .concat(),
+        );
+        assert!(!output.status.success(), "{extra:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{extra:?}: {stderr}");
+    }
+    assert!(!empty_movie.exists());
 }
 
 /// Port 4 frames for the Snap Station guests, at `RDP_LIST`: the status

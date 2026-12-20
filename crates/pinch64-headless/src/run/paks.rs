@@ -66,8 +66,10 @@ pub struct PakOptions {
     /// saved photos but no live capture). Its RAM starts at zero and a
     /// timer at day 0 unless --game-boy-save gives a save. Repeatable.
     /// Declared starts and movies name the ROM and save by SHA-256.
-    #[arg(long, value_name = "PORT=GB_ROM", value_parser = port_file)]
-    transfer_pak: Vec<(usize, PathBuf)>,
+    /// PORT=none inserts a Transfer Pak with no cartridge, which movies and
+    /// declared starts cannot name; give a ROM file named none as ./none.
+    #[arg(long, value_name = "PORT=GB_ROM|none", value_parser = transfer_slot)]
+    transfer_pak: Vec<(usize, Option<PathBuf>)>,
     /// Start the Game Boy cartridge in controller PORT's Transfer Pak from
     /// a copy of this save file: its RAM and, for an MBC3 timer, a clock
     /// footer in the layout BGB and SameBoy use. A file of RAM alone starts
@@ -179,6 +181,12 @@ pub(crate) fn port_file(text: &str) -> Result<(usize, PathBuf), String> {
     Ok((index, file.into()))
 }
 
+/// `PORT=GB_ROM`, or `PORT=none` for a Transfer Pak with no cartridge.
+fn transfer_slot(text: &str) -> Result<(usize, Option<PathBuf>), String> {
+    let (port, rom) = port_file(text)?;
+    Ok((port, (rom.as_os_str() != "none").then_some(rom)))
+}
+
 fn bio_sensor(text: &str) -> Result<(usize, u16), String> {
     let (port, rate) = port_file(text).map_err(|_| "expected PORT=BPM with a port from 1 to 4")?;
     let rate = rate
@@ -242,7 +250,7 @@ impl PakOptions {
             .chain(
                 self.transfer_pak
                     .iter()
-                    .map(|(_, path)| ("--transfer-pak", path.as_path())),
+                    .filter_map(|(_, path)| Some(("--transfer-pak", path.as_deref()?))),
             )
             .chain(
                 self.game_boy_save
@@ -315,6 +323,15 @@ impl PakOptions {
         self.pak_change.iter().map(|change| change.before).max()
     }
 
+    /// The first port, counted from 1, whose Transfer Pak holds no
+    /// cartridge, which a declared start cannot name.
+    pub fn empty_transfer_pak(&self) -> Option<usize> {
+        self.transfer_pak
+            .iter()
+            .find(|(_, rom)| rom.is_none())
+            .map(|(port, _)| port + 1)
+    }
+
     /// The accessory each port starts with, and the SHA-256 of each Transfer
     /// Pak's Game Boy save file as read, which declared starts name.
     pub fn read(&self) -> Result<(PortAccessories, GameBoySaves), String> {
@@ -362,6 +379,10 @@ impl PakOptions {
                     port + 1
                 ));
             }
+            let Some(rom) = rom else {
+                paks[*port] = Some(Accessory::TransferPak(None));
+                continue;
+            };
             let (cartridge, save) = self.game_boy(*port, rom)?;
             game_boy_saves[*port] = save;
             let saved = self.game_boy_save_out.iter().any(|(at, _)| at == port);
@@ -379,9 +400,13 @@ impl PakOptions {
         ] {
             let mut seen = [false; 4];
             for (port, _) in list {
-                if !self.transfer_pak.iter().any(|(mounted, _)| mounted == port) {
+                if !self
+                    .transfer_pak
+                    .iter()
+                    .any(|(mounted, rom)| mounted == port && rom.is_some())
+                {
                     return Err(format!(
-                        "{option} {} needs --transfer-pak {}=GB_ROM",
+                        "{option} {} needs a Game Boy cartridge: --transfer-pak {}=GB_ROM",
                         port + 1,
                         port + 1
                     ));
@@ -768,9 +793,11 @@ pub enum Report {
     BioSensor {
         beats_per_minute: u16,
     },
-    /// RAM digests leave out the clock, whose footer changes with time.
+    /// RAM digests leave out the clock, whose footer changes with time. An
+    /// empty Transfer Pak has no ROM digest.
     TransferPak {
-        rom_sha256: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rom_sha256: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         initial_ram_sha256: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -785,12 +812,17 @@ pub enum Report {
     },
 }
 
-fn game_boy(session: &CartridgeSession, port: usize) -> Option<&GameBoyCartridge> {
+/// The port's Transfer Pak, holding its cartridge if any.
+fn transfer_pak(session: &CartridgeSession, port: usize) -> Option<Option<&GameBoyCartridge>> {
     if port == 0 {
-        session.transfer_pak()?
+        session.transfer_pak()
     } else {
-        session.extra_transfer_pak(port)?
+        session.extra_transfer_pak(port)
     }
+}
+
+fn game_boy(session: &CartridgeSession, port: usize) -> Option<&GameBoyCartridge> {
+    transfer_pak(session, port)?
 }
 
 /// The RAM digest of each port's Game Boy cartridge at boot.
@@ -808,10 +840,19 @@ pub fn reports(
     // Report what each slot holds at the end. Without changes that is
     // the accessory mounted at boot.
     std::array::from_fn(|port| {
-        if let Some(cartridge) = game_boy(session, port) {
+        if let Some(slot) = transfer_pak(session, port) {
+            let Some(cartridge) = slot else {
+                return Some(Report::TransferPak {
+                    rom_sha256: None,
+                    initial_ram_sha256: None,
+                    final_ram_sha256: None,
+                    changed: false,
+                    written: None,
+                });
+            };
             let final_ram_sha256 = cartridge.save().map(sha256_hex);
             return Some(Report::TransferPak {
-                rom_sha256: lower_hex(cartridge.rom_sha256()),
+                rom_sha256: Some(lower_hex(cartridge.rom_sha256())),
                 changed: initial_rams[port] != final_ram_sha256,
                 initial_ram_sha256: initial_rams[port].clone(),
                 final_ram_sha256,
