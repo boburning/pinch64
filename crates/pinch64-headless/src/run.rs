@@ -535,12 +535,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             let core = movie.core().to_owned();
             let cartridge = movie.cartridge();
             let halt = movie.halt().map(str::to_owned);
-            let (script, paks, trace) = movie.into_parts();
+            let (script, voice, paks, trace) = movie.into_parts();
             (
                 Some(core),
                 Some(cartridge),
                 Some(halt),
-                Some((script, paks, trace, sha256)),
+                Some((script, voice, paks, trace, sha256)),
             )
         }
         None => (None, None, None, None),
@@ -565,7 +565,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.format.startup_failure(StartupStage::Input);
         return Err("--roundtrip-after must be less than the request count".into());
     }
-    let (mut verifier, movie, movie_paks) = match (options.verify_trace, movie) {
+    let (mut verifier, movie, movie_voice, movie_paks) = match (options.verify_trace, movie) {
         (Some(path), None) => (
             Some(
                 verify::Verifier::read(path, requests)
@@ -573,13 +573,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             ),
             None,
             None,
+            None,
         ),
-        (None, Some((script, paks, trace, sha256))) => (
+        (None, Some((script, voice, paks, trace, sha256))) => (
             Some(verify::Verifier::new("--movie", trace)),
             Some((script, sha256)),
+            voice,
             Some(paks),
         ),
-        (None, None) => (None, None, None),
+        (None, None) => (None, None, None, None),
         (Some(_), Some(_)) => unreachable!("clap refuses --verify-trace with --movie"),
     };
     let sd_card = match options.sd_card {
@@ -682,10 +684,19 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             );
         }
     }
-    let mut voice = options
-        .voice
-        .start(&mut session)
-        .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    // A movie's unit replaces the options, which clap refuses with `--movie`.
+    let mut voice = match &movie_voice {
+        Some(unit) => voice::VoiceRun::replay(&mut session, unit)
+            .map(Some)
+            .map_err(|error| {
+                format!(
+                    "--movie {}: {error}",
+                    options.movie.expect("read").display()
+                )
+            }),
+        None => options.voice.start(&mut session),
+    }
+    .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
     let mut initial_paks = paks::identities(&session);
     let [pak, second, third, fourth] = initial_paks.clone();
     // A cartridge clock starts at the core's default time, in guest time only.
@@ -1227,6 +1238,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
 
+    // A movie records only utterances that the game read.
+    let voice_problems = voice
+        .as_mut()
+        .map(|voice| voice.finish(&session))
+        .unwrap_or_default();
     let movie_out = options.movie_out.zip(recorder).map(|(path, recorder)| {
         // A movie needs the whole run, or one that a guest-side halt ended,
         // and every Pak change it planned.
@@ -1245,13 +1261,19 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             )),
             None => Ok(None),
         }
-        .and_then(|halt| {
-            paks::made_events(&planned_changes, &pak_changes).map(|paks| (paks, halt))
+        .and_then(|halt| paks::made_events(&planned_changes, &pak_changes).map(|paks| (paks, halt)))
+        .and_then(|recorded| {
+            if voice_problems.is_empty() {
+                Ok(recorded)
+            } else {
+                Err("an utterance planned by --say was not said or not read".to_owned())
+            }
         });
         write_movie(
             path,
             recorder,
             complete.map(|(paks, halt)| Recorded {
+                voice: voice.as_ref().map(voice::VoiceRun::recorded),
                 paks,
                 halt,
                 rows: movie_rows,
@@ -1388,8 +1410,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
     problems.extend(paks::pending(&planned_changes, fields.len() as u32));
-    if let Some(voice) = &mut voice {
-        problems.extend(voice.finish(&session));
+    if voice.is_some() {
+        problems.extend(voice_problems);
     }
     if movie_core.is_some() {
         problems.extend(paks::moved(&pak_changes));
@@ -2002,9 +2024,11 @@ struct MovieOut {
     sha256: Option<String>,
 }
 
-/// What a recorded run adds to its script: the Pak changes it made, the
-/// kind of a halt that ended it, and each request's trace row.
+/// What a recorded run adds to its script: the Voice Recognition Unit and
+/// what was said to it, the Pak changes it made, the kind of a halt that
+/// ended it, and each request's trace row.
 struct Recorded {
+    voice: Option<pinch64_host::movie::VoiceUnit>,
     paks: Vec<pinch64_host::movie::PakEvent>,
     halt: Option<String>,
     rows: Vec<String>,
@@ -2022,7 +2046,12 @@ fn write_movie(
     problems: &mut Vec<String>,
 ) -> Option<MovieOut> {
     use pinch64_host::movie::{Movie, Render};
-    let Recorded { paks, halt, rows } = complete
+    let Recorded {
+        voice,
+        paks,
+        halt,
+        rows,
+    } = complete
         .map_err(|error| {
             problems.push(format!(
                 "--movie-out: {error}, so {} was not written",
@@ -2036,6 +2065,7 @@ fn write_movie(
         render.map_or(Render::Off, Render::Scale),
         cartridge,
         &script,
+        voice.as_ref(),
         &paks,
         halt.as_deref(),
         &rows,

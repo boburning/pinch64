@@ -3690,6 +3690,178 @@ fn a_movie_records_pak_changes_where_they_took_effect() {
     );
 }
 
+/// PIF frames for a Voice Recognition Unit in port 4, as ultralib's
+/// `src/voice` builds them: three skipped channels, a padding byte, the
+/// packet at address 0 (codeword 0), the end marker and the configure bit.
+fn voice_frames() -> Vec<u32> {
+    let write4 = |data: [u8; 4]| [vec![0xff, 7, 1, 0x0c, 0, 0], data.to_vec(), vec![0xff]].concat();
+    let read36 = [vec![0xff, 3, 37, 0x09, 0, 0], vec![0xff; 37]].concat();
+    // Init, then the loop: result, read the 36 result bytes, start again.
+    let packets = [
+        write4([0, 0, 1, 0]),
+        write4([0, 0, 6, 0]),
+        read36,
+        write4([5, 0, 0, 0]),
+    ];
+    let mut bytes = Vec::new();
+    for packet in packets {
+        let mut frame = vec![0; 3];
+        frame.extend(packet);
+        frame.push(0xfe);
+        frame.resize(64, 0);
+        frame[63] = 1;
+        bytes.extend(frame);
+    }
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect()
+}
+
+/// Initialize the unit, then ask it for a result, read it and start
+/// recognition again, over and over.
+fn voice_image() -> Vec<u8> {
+    const REPLY: u32 = PAYLOAD_END;
+    let frame = |index: u32| RDP_LIST + 64 * index;
+    let mut code = joybus_exchange(frame(0), REPLY);
+    code.extend(video());
+    let top = code.len();
+    for index in 1..4 {
+        code.extend(joybus_exchange(frame(index), REPLY));
+    }
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    image(&code, &voice_frames())
+}
+
+#[test]
+fn a_movie_records_utterances_and_says_them_again() {
+    let scratch = Scratch::new("movie-voice");
+    let rom = scratch.file("voice.z64", &voice_image());
+    let path = |name: &str| scratch.0.join(name).to_str().unwrap().to_owned();
+    let movie = path("voice.movie");
+    let stderr = |output: &Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "6",
+            "--voice-unit",
+            "4",
+            "--say",
+            "2=none",
+            "--movie-out",
+            &movie,
+        ],
+    );
+    assert!(output.status.success(), "{json} {}", stderr(&output));
+    let said = &json["voice_unit"]["said"];
+    assert_eq!(said[0]["outcome"], "answered", "{json}");
+    let request = said[0]["request"].as_u64().unwrap();
+    assert!((2..6).contains(&request), "{json}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert!(
+        text.contains(&format!(
+            "\nend 6\nvoice-unit 4\nsay {request} none\ntrace\n"
+        )),
+        "{text}"
+    );
+
+    // The movie plugs in the unit and says the word at its request.
+    let (output, json) = run_json(&rom, &["--movie", &movie]);
+    assert!(output.status.success(), "{json} {}", stderr(&output));
+    assert_eq!(json["movie"]["result"], "complete", "{json}");
+    assert_eq!(json["voice_unit"]["said"][0]["request"], request, "{json}");
+    assert_eq!(
+        json["voice_unit"]["said"][0]["outcome"], "answered",
+        "{json}"
+    );
+
+    // Without the utterance, or without the unit, the run differs.
+    let edit = |name: &str, from: &str, to: &str| {
+        let edited = path(name);
+        assert!(text.contains(from));
+        std::fs::write(&edited, text.replacen(from, to, 1)).unwrap();
+        edited
+    };
+    // The unit's state is part of each row, so the run without the unit
+    // differs at once and the one without the utterance where it was said.
+    for (edited, differs) in [
+        (
+            edit("unsaid.movie", &format!("say {request} none\n"), ""),
+            request,
+        ),
+        (
+            edit(
+                "no-unit.movie",
+                &format!("voice-unit 4\nsay {request} none\n"),
+                "",
+            ),
+            0,
+        ),
+    ] {
+        let (output, json) = run_json(&rom, &["--movie", &edited]);
+        assert_eq!(output.status.code(), Some(1), "{json}");
+        assert_eq!(json["movie"]["result"], "diverged", "{json}");
+        assert_eq!(json["movie"]["divergence"]["request"], differs, "{json}");
+    }
+
+    // Before the first field the unit is not listening, so it refuses.
+    let early = edit("early.movie", &format!("say {request} none"), "say 0 none");
+    let (output, json) = run_json(&rom, &["--movie", &early]);
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert!(
+        stderr(&output).contains("--movie `say 0 none`: the unit refused it before request 0"),
+        "{}",
+        stderr(&output)
+    );
+
+    // The movie's unit replaces the options.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--movie",
+        &movie,
+        "--voice-unit",
+        "4",
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("cannot be used with"),
+        "{}",
+        stderr(&output)
+    );
+
+    // A word the dictionary lacks is never said, so no movie is written.
+    let unsaid = path("word.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "4",
+            "--voice-unit",
+            "4",
+            "--say",
+            "1=0",
+            "--movie-out",
+            &unsaid,
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["movie_out"]["written"], false, "{json}");
+    assert!(!Path::new(&unsaid).exists());
+    assert!(
+        stderr(&output)
+            .contains("--movie-out: an utterance planned by --say was not said or not read"),
+        "{}",
+        stderr(&output)
+    );
+}
+
 #[test]
 fn an_input_script_drives_controllers_per_field() {
     let scratch = Scratch::new("input");
