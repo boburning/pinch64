@@ -992,8 +992,10 @@ alternative contracts. The
 [outcome](https://github.com/boburning/pinch64/issues/3#issuecomment-7884361989)
 was reviewed independently (supported with changes, all applied), then
 [corrected and extended](https://github.com/boburning/pinch64/issues/3#issuecomment-7885056604),
-and [re-measured solo](https://github.com/boburning/pinch64/issues/3#issuecomment-7885697430). The
-reference CPU stays the default and native CPU speed stays parked.
+and [re-measured solo](https://github.com/boburning/pinch64/issues/3#issuecomment-7885697430).
+A [larger solo sample](https://github.com/boburning/pinch64/issues/3#issuecomment-7887939385) then superseded the
+exact native and R2 ratios. The reference CPU stays the default and native CPU speed stays
+parked.
 
 - **Experiment.** A research-only runtime ("contract R") runs relaxed
   traces that Cranelift compiles from RDRAM words. It charges 1 tick per
@@ -1030,6 +1032,10 @@ reference CPU stays the default and native CPU speed stays parked.
   earlier figures came from arms run concurrently and are superseded.
   Sharing the host biased them, and it inflated the compiled arms' ratios
   more than the reference's.
+  A [larger sample in a later session](https://github.com/boburning/pinch64/issues/3#issuecomment-7887939385)
+  superseded the exact native and R2 rows. There, exact native was 1.15
+  and R2 1.00, so both rows above came from too few runs, a session
+  or binary effect, or both.
 - **Interpretation.** Relaxing timing alone does not help: R is slower than
   exact native. R2's advantage over exact native, about 13% (10–16% across
   runs), comes from what it added inside units (COP1 in traces, linked
@@ -1055,6 +1061,62 @@ reference CPU stays the default and native CPU speed stays parked.
   CACHE and COP0 words inside units) is the lever, and it does
   not depend on the contract. Reuse across launches
   ([#6](https://github.com/boburning/pinch64/issues/6)) waits for that.
+- **Faithful transfer follow-up.**
+  The owner then authorized a bounded follow-up: can the existing exact
+  native engine keep part of R2's result? The
+  [scope and criteria](https://github.com/boburning/pinch64/issues/3#issuecomment-7887149947)
+  were fixed before any measurement.
+  - Classification. Exact native blocks already run COP1 inside units and
+    follow calls and returns. Three more R2 mechanisms would fit the
+    existing engine: chaining between blocks, inline D-cache hits and a
+    per-fill budget. Their combined bound is at most 3.5–6% of current
+    native. A fresh count on current main found the same chainable share,
+    31% of block exits. R2's long multi-entry traces are a different unit
+    architecture. Its missing I-cache model and its 1 tick per instruction
+    are relaxed semantics.
+  - Gate. A cost-only control gives a lower bound on the exact I-cache
+    cost. It adds a tag compare per line that each basic block touches,
+    against a shadow tag array, and a host call that only counts each miss.
+    It does no line fill, fill stall, budget recheck or check of the filled
+    words, and its tags ignore interpreted code and CACHE operations. It also does not change behavior. Exact static timing adds no
+    runtime work, but it would change guest progress, so the control is not
+    a faithful engine. R2 also does different guest work from reference and
+    native.
+  - Results. Ocarina of Time, same window, solo sequential runs in balanced
+    order, with one binary for every arm. The design grew beyond the
+    declared 3 runs per arm, adding a native arm and a second balanced
+    round. Means with bootstrap 95% intervals:
+
+    | Arms (runs) | Ratio |
+    |---|---|
+    | Exact native / reference (4 / 7) | 1.15 (1.10–1.20) |
+    | R2 / reference (7) | 1.00 (0.92–1.08) |
+    | R2 with I-cache checks / R2 (7) | 0.99 (0.93–1.07) |
+    | R2 with I-cache checks / exact native | 0.87 (0.83–0.90) |
+
+    Pooled with the earlier solo runs, which probably used a different
+    binary, native/reference is 1.11 and R2/reference 0.98 (0.91–1.04).
+    Reference windows spread from 16.4 to 19.5 s. Three later runs with
+    address-space randomization off spread 19.0–19.4 s, so memory layout is
+    a possible source of the noise.
+  - Decision: stop. No cost of the I-cache checks was resolved, but the
+    interval allows up to about 7–8%. Against current native, about 12%
+    is an upper bound on what a faithful trace engine could keep, and that
+    only reaches parity with the interpreter. Getting it would mean
+    replacing native block formation with trace units, which is not
+    contained. The contained candidates cannot reach the 5% adoption bar,
+    so nothing was built or merged. A faithful trace-unit program could
+    be proposed, but its expected value is parity, not a speed-up.
+  - Preparation. Compiling earlier would remove first-use stalls: R2
+    compiled for 47–56 s of CPU on demand, all before field 1800. Against
+    the interpreter there is no recurring gain to repay a longer load.
+    Against current native, a 12% saving would repay that compile time
+    after roughly 25,000 fields, about 7 minutes of play, but native is not
+    the default. The player runs at fixed 1x, so this matters only on hosts
+    that cannot keep up. Reuse across launches was not built, and its
+    benefit is unmeasured.
+  - Not tested: gameplay routes, a fresh holdout, the owner's PC and
+    handhelds.
 - **Ceiling.** The CPU is about 50–60% of the emulation thread and the RSP
   about a quarter. Even with CPU time near zero, the CPU-side ceiling is
   roughly 2–2.5 times faster. That figure is arithmetic, not a measurement.
