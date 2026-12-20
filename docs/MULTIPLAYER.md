@@ -214,6 +214,30 @@ to four replays, about 170 ms on this host, to a request that otherwise
 takes about 33 ms. This is one title and a fixed lateness on a software
 renderer, not a network trace or a supported-floor device.
 
+With more ports late, rollback cost follows how often a late port's input
+changes. On one private title that polls four controllers (900 rendered
+fields of menus, lavapipe on a 4-vCPU cloud host, release build, one run
+each), port 1 was local and ports 2 to 4 changed every 3, 5 and 2 requests,
+a harsher rate than steady play:
+
+| Ports | Lateness | Rollback wall | Rollbacks | Replayed | Delay wall |
+| --- | --- | --- | --- | --- | --- |
+| 2 | port 2: 4 | 57.0 s | 300 | 1,199 | 22.5 s |
+| 3 | ports 2-3: 4 | 73.3 s | 420 | 1,679 | 21.2 s |
+| 4 | ports 2/3/4: 2/3/4 | 86.6 s | 660 | 2,308 | |
+| 4 | ports 2-4: 4, one remote participant | 91.9 s | 658 | 2,632 | 22.3 s |
+
+Plain runs of the same scripts took 22.2 to 24.0 s. Every rollback session
+was complete and reported the plain run's traces and audio. Per operation
+the costs stayed flat with more ports: request p50 12 to 16 ms, replay p50
+15 to 17 ms, restore p50 8 to 9 ms and capture p50 1.0 to 1.2 ms, with the
+longest correction 4 requests. Peak RSS was 333 to 340 MB against 273 to
+278 MB for delay. A worst-case correction (one restore and four replays
+before the next request) is about 70 ms on this host, over four 60 Hz
+fields, and even the plain run is slower than real time here. So this
+host shows only relative cost: real-time headroom needs a supported-floor
+device with a hardware GPU.
+
 Evaluate reuse before dirty pages/deltas or copy-on-write. Dirty tracking must
 include CPU, cache writeback, DMA, mirrored/imported GPU and hidden writes;
 full restore and a hardware-derived workload provide a correctness control.
