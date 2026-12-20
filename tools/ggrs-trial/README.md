@@ -5,12 +5,21 @@ session scheduler for Pinch64 cartridge sessions. It informs the M6-03
 adoption decision in [#411](https://github.com/boburning/pinch64/issues/411).
 The result is recorded in
 [Multiplayer](../../docs/MULTIPLAYER.md#ggrs-trial) and in the
-[dependency candidates](../../docs/DEPENDENCIES.md#candidates-at-their-first-use).
+[dependency candidates][candidates].
 
 The tool has its own Cargo workspace and lock file. The product workspace
 does not build it, lock it or audit it. CI does not run it, Renovate does
-not update it, and no package ships it. GGRS stays out of every default build until there is evidence for
-adoption.
+not update it, and no package ships it. GGRS stays out of every default
+build until there is evidence for adoption.
+
+Nothing keeps the trial building as the workspace moves on. To repeat the
+results, check out the commit named under [Results](#results). To rerun it
+on a newer commit, refresh the lock with `cargo update`, rerun
+`cargo deny check` as shown below and record the new commit. A security
+alert on this lock file affects no shipped build. Close it with that note,
+or refresh the lock if the trial is in use again.
+
+[candidates]: ../../docs/DEPENDENCIES.md#candidates-at-their-first-use
 
 ## What it checks
 
@@ -64,20 +73,28 @@ CARGO_TARGET_DIR=/tmp/ggrs-target cargo build --release --locked
 
 The tool prints one JSON report. It has `matched` and, for each peer,
 `first_divergence` and the request counts and times. It exits with 1 when a
-peer differs from the plain run, and with 2 for bad arguments. The guest
+peer differs from the plain run, when GGRS reports a desync that
+`--perturb` did not ask for, or when a sync-test finds a checksum mismatch.
+It exits with 2 for bad arguments, including p2p options with
+`--sync-test` and a peer that owns no connected port. The guest
 must not need the RDP, because the trial runs without a renderer.
 
 ## Results
 
-These results come from commit `d5603fb6` plus this tool, a release build on
+These results come from commit `e72e7d61` plus this tool, a release build on
 a 4-vCPU cloud host, one run for each row, 48 fields, ports 1 to 4
 connected. They are the history guest's costs, not a retail workload's.
 
 - Every layout matched the plain run on both peers, and GGRS reported no
-  desyncs. The layouts were sync-test at distance 2 and 7, latency 1, 2, 3
-  and 5 turns, a prediction window of 3, sparse saving, input delay 2 and
-  6, desync checks off, and three different port owners, with one peer
-  owning three ports. No layout hit the prediction limit.
+  desyncs. The 15 layouts were sync-test at distance 2 and 7, latency 1,
+  2, 3, 5 and 8 turns, prediction windows of 2 and 3, sparse saving, input
+  delay 2 and 6, desync checks off, and three different port owners, with
+  one peer owning three ports.
+- Three layouts reached the prediction limit. With latency 5 and a window
+  of 3, each peer stalled on 47 or 48 turns. With latency 8 and a window of
+  2, each stalled on 167 or 168 turns. Both still matched. At the limit
+  GGRS returns no advance, but without sparse saving it still asks for a
+  save, with its checksum: 219 saves for 85 advances at latency 8.
 - With `--perturb 20`, peer 1 first differed at field 20. Both peers
   reported 23 desyncs with checks on every field, or 5 with checks every 4
   fields. With checks off, GGRS reported nothing and only the trial's own
@@ -88,14 +105,15 @@ connected. They are the history guest's costs, not a retail workload's.
   ran 48 requests plus 70 replays, 83 checkpoints and 35 restores. The
   schedules are about the same.
 - Each operation took about the same time as in the reference: an advance
-  0.6 to 1.1 ms, a save 0.9 to 1.9 ms, and a load 1.0 to 1.4 ms. The load
+  0.6 to 1.1 ms, a save 0.9 to 1.9 ms, and a load 1.0 to 1.7 ms. The load
   borrows the saved state through `GameStateCell::data`. `load` would clone
   the 6 MB snapshot.
-- Desync checksums were the largest cost. Hashing the encoded snapshot took
-  5.8 to 8.5 ms for each save. GGRS asks for the checksum when it saves a
-  state, before it knows which states it will check. So each save pays for
-  it, even with longer check intervals. At latency 5, checksums made peer
-  1's work 1.9 s instead of 0.5 s.
+- Desync checksums were the largest cost. Encoding and hashing the
+  snapshot took 6 to 11 ms for each save, about a third of it encoding.
+  GGRS asks for the checksum when it saves a state, before it knows which
+  states it will check. So each save pays for it, even with longer check
+  intervals. At latency 5, checksums made peer 1's work 1.9 to 2.7 s
+  instead of 0.5 s.
 
 `cargo deny check` with the repository's `deny.toml` (cargo-deny 0.22.3)
 reports three errors for this graph:
@@ -106,8 +124,8 @@ reports three errors for this graph:
 - `instant` uses BSD-3-Clause, which is compatible with GPL-3.0-or-later
   but is not on the allow list.
 
-GGRS itself uses MIT OR Apache-2.0. 0.13.0 was the newest release when the
-trial ran (June 26, 2026).
+GGRS itself uses MIT OR Apache-2.0. 0.13.0, released on June 26, 2026, was
+still the newest release when the trial ran in December 2026.
 
 ## Not covered
 

@@ -228,13 +228,14 @@ No rewind implementation is a prerequisite for rollback.
 The [GGRS trial](../tools/ggrs-trial/README.md) (Dec 2026, GGRS 0.13.0) ran
 two peers in one process through GGRS over an in-memory transport. It
 compared every field's machine state with a plain run of the confirmed
-script. All 14 layouts matched on the history guest. They covered latency,
-the prediction window, sparse saving, input delay, sync-test, and one peer
-owning several ports. When one peer was made to diverge, both peers
-reported desyncs. The GGRS schedule and the cost of each operation matched
-the rollback reference: about the same number of advances, saves and loads.
-The largest cost was the desync checksum. GGRS asks for one at every save,
-and hashing the full 6 MB snapshot took 6 to 8 ms per save.
+script. All 15 layouts matched on the history guest. They covered latency,
+stalls at the prediction limit, sparse saving, input delay, sync-test, and
+one peer owning several ports. When one peer was made to diverge, both
+peers reported desyncs. The GGRS schedule and the cost of each operation
+were close to the rollback reference, with about the same number of
+advances, saves and loads. The largest cost was the desync checksum. GGRS
+asks for one at every save, and encoding and hashing the full 6 MB snapshot
+took 6 to 11 ms per save.
 
 **Decision: defer adoption.** GGRS adds what the reference does not have:
 a peer protocol with a synchronization handshake, input exchange,

@@ -24,8 +24,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ggrs::{
-    Config, DesyncDetection, GgrsError, GgrsEvent, GgrsRequest, Message, NonBlockingSocket,
-    P2PSession, PlayerType, PredictRepeatLast, SessionBuilder, SessionState,
+    Config, DesyncDetection, GgrsEvent, GgrsRequest, Message, NonBlockingSocket, P2PSession,
+    PlayerType, PredictRepeatLast, SessionBuilder, SessionState,
 };
 use pinch64_core::ControllerState;
 use pinch64_host::script::Script;
@@ -144,26 +144,29 @@ fn parse() -> Result<Options, String> {
         sync_test: None,
     };
     let mut positional = Vec::new();
-    let number = |value: Option<String>, what: &str| -> Result<u64, String> {
-        value
-            .ok_or_else(|| format!("{what} needs a value"))?
-            .parse()
-            .map_err(|_| format!("{what}: not a number"))
-    };
+    // Options that only a two-peer run uses.
+    let mut peer_option = None;
     while let Some(arg) = args.next() {
+        if [
+            "--owner",
+            "--latency",
+            "--sparse",
+            "--desync-interval",
+            "--perturb",
+        ]
+        .contains(&arg.as_str())
+        {
+            peer_option = Some(arg.clone());
+        }
         match arg.as_str() {
-            "--fields" => options.fields = number(args.next(), "--fields")? as u32,
-            "--latency" => options.latency = number(args.next(), "--latency")?,
-            "--max-prediction" => {
-                options.max_prediction = number(args.next(), "--max-prediction")? as usize
-            }
-            "--input-delay" => options.input_delay = number(args.next(), "--input-delay")? as usize,
+            "--fields" => options.fields = number(args.next(), &arg)?,
+            "--latency" => options.latency = number(args.next(), &arg)?,
+            "--max-prediction" => options.max_prediction = number(args.next(), &arg)?,
+            "--input-delay" => options.input_delay = number(args.next(), &arg)?,
             "--sparse" => options.sparse = true,
-            "--perturb" => options.perturb = Some(number(args.next(), "--perturb")? as usize),
-            "--desync-interval" => {
-                options.desync_interval = number(args.next(), "--desync-interval")? as u32
-            }
-            "--sync-test" => options.sync_test = Some(number(args.next(), "--sync-test")? as usize),
+            "--perturb" => options.perturb = Some(number(args.next(), &arg)?),
+            "--desync-interval" => options.desync_interval = number(args.next(), &arg)?,
+            "--sync-test" => options.sync_test = Some(number(args.next(), &arg)?),
             "--owner" => {
                 let value = args.next().ok_or("--owner needs PORT=PEER")?;
                 let (port, peer) = value.split_once('=').ok_or("--owner needs PORT=PEER")?;
@@ -183,9 +186,19 @@ fn parse() -> Result<Options, String> {
     if options.fields == 0 {
         return Err("--fields must be at least 1".into());
     }
+    if let (Some(_), Some(option)) = (options.sync_test, peer_option) {
+        return Err(format!("{option} needs two peers, not --sync-test"));
+    }
     options.image = image;
     options.script = script;
     Ok(options)
+}
+
+fn number<T: std::str::FromStr>(value: Option<String>, what: &str) -> Result<T, String> {
+    value
+        .ok_or_else(|| format!("{what} needs a value"))?
+        .parse()
+        .map_err(|_| format!("{what}: not a number in range"))
 }
 
 fn digest(session: &CartridgeSession) -> [u8; 32] {
@@ -373,6 +386,13 @@ fn main() -> std::process::ExitCode {
     let connected: Vec<usize> = (0..4)
         .filter(|&port| script.ports_at(0)[port].is_some())
         .collect();
+    // A peer with no connected port has no remote endpoint to sync with.
+    if options.sync_test.is_none()
+        && !(0..2).all(|peer| connected.iter().any(|&port| options.owner[port] == peer))
+    {
+        eprintln!("each peer must own at least one connected port");
+        return std::process::ExitCode::from(2);
+    }
     for field in 0..u64::from(options.fields) {
         let now = script.ports_at(field);
         assert!(
@@ -390,13 +410,16 @@ fn main() -> std::process::ExitCode {
     };
     let trial_ns = start.elapsed().as_nanos();
     let (peers, extra) = report;
-    let mut matched = true;
+    // A sync-test checksum mismatch fails the run on its own.
+    let mut matched = extra.get("error").is_none_or(|error| error.is_null());
     let peers_json: Vec<_> = peers
         .iter()
         .map(|(digests, stats)| {
             let first_divergence = (0..options.fields as usize)
                 .find(|&field| digests.get(field).copied().flatten() != Some(expected[field]));
-            matched &= first_divergence.is_none();
+            // A desync report is a failure unless the run asked for one.
+            matched &=
+                first_divergence.is_none() && (options.perturb.is_some() || stats.desyncs == 0);
             serde_json::json!({
                 "first_divergence": first_divergence,
                 "stats": stats,
@@ -541,6 +564,14 @@ fn p2p(options: &Options, bytes: &[u8], script: &Script, connected: &[usize]) ->
             }
             match peer.ggrs.advance_frame() {
                 Ok(requests) => {
+                    // At the prediction limit GGRS returns no advance; that
+                    // turn is a stall, not an error.
+                    if !requests
+                        .iter()
+                        .any(|request| matches!(request, GgrsRequest::AdvanceFrame { .. }))
+                    {
+                        peer.machine.stats.prediction_stalls += 1;
+                    }
                     peer.machine.fulfil(requests);
                     // With input delay the confirmed frame can run ahead of
                     // the current one, so the last field must also have run.
@@ -548,7 +579,6 @@ fn p2p(options: &Options, bytes: &[u8], script: &Script, connected: &[usize]) ->
                         done[me] = true;
                     }
                 }
-                Err(GgrsError::PredictionThreshold) => peer.machine.stats.prediction_stalls += 1,
                 Err(error) => panic!("peer {me}: {error}"),
             }
         }
