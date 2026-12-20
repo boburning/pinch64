@@ -4256,11 +4256,21 @@ pub unsafe extern "C" fn retro_load_game_special(
     if kind != DISK_DRIVE_SUBSYSTEM && kind != SD_CARD_SUBSYSTEM {
         let mut names = Vec::new();
         for (_, path) in &contents[1..] {
+            // RetroArch's save name: the part after the last folder or
+            // archive separator, without its last extension.
             let Some(path) = path else { continue };
-            let path = path.to_string_lossy();
-            let name = std::path::Path::new(&*path)
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned());
+            let bytes = path.to_bytes();
+            let base = bytes
+                .rsplit(|&byte| matches!(byte, b'/' | b'\\' | b'#'))
+                .next()
+                .unwrap_or(bytes);
+            let name = match base.iter().rposition(|&byte| byte == b'.') {
+                Some(dot) if dot > 0 => &base[..dot],
+                _ => base,
+            };
+            if name.is_empty() {
+                continue;
+            }
             if names.contains(&name) {
                 warn_text(
                     "Pinch64: two Game Boy cartridges share a file name, so their saves would overwrite each other\n",

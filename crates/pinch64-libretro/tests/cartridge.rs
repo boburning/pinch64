@@ -4744,7 +4744,9 @@ fn two_game_boy_cartridges_must_not_share_a_save_name() {
             .is_some()
     };
     assert!(!load(&[c"/a/red.gb", c"/b/red.gbc"]));
+    assert!(!load(&[c"/a/games.zip#red.gb", c"/b/red.gb"]));
     assert!(load(&[c"/a/red.gb", c"/a/blue.gb"]));
+    assert!(load(&[c"", c""]));
 }
 
 #[test]
