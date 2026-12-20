@@ -212,8 +212,8 @@ const DISK_DRIVE_SUBSYSTEM: c_uint = 2;
 /// with an SD card.
 const SD_CARD_SUBSYSTEM: c_uint = 3;
 /// `retro_load_game_special`'s game types for Transfer Paks in controllers
-/// 1–2, 1–3 and 1–4: [`TRANSFER_PAKS_SUBSYSTEM`] + the number of Paks.
-const TRANSFER_PAKS_SUBSYSTEM: c_uint = 2;
+/// 1–2, 1–3 and 1–4: [`TRANSFER_PAKS_BASE`] + the number of Paks, so 4 to 6.
+const TRANSFER_PAKS_BASE: c_uint = 2;
 /// The Game Boy save of the cartridge in controller *n*'s Transfer Pak is
 /// memory type `GAME_BOY_SAVE_MEMORY + n - 1`, which the frontend persists as
 /// `<Game Boy ROM name>.sav` (see [`host::game_boy_save`]): its RAM and, for
@@ -396,21 +396,21 @@ static SUBSYSTEMS: SubsystemInfo = SubsystemInfo([
         ident: c"transferpak2".as_ptr(),
         roms: TRANSFER_PAKS_2_ROMS.0.as_ptr(),
         num_roms: TRANSFER_PAKS_2_ROMS.0.len() as c_uint,
-        id: TRANSFER_PAKS_SUBSYSTEM + 2,
+        id: TRANSFER_PAKS_BASE + 2,
     },
     sys::retro_subsystem_info {
         desc: c"N64 Transfer Paks (Controllers 1-3)".as_ptr(),
         ident: c"transferpak3".as_ptr(),
         roms: TRANSFER_PAKS_3_ROMS.0.as_ptr(),
         num_roms: TRANSFER_PAKS_3_ROMS.0.len() as c_uint,
-        id: TRANSFER_PAKS_SUBSYSTEM + 3,
+        id: TRANSFER_PAKS_BASE + 3,
     },
     sys::retro_subsystem_info {
         desc: c"N64 Transfer Paks (Controllers 1-4)".as_ptr(),
         ident: c"transferpak4".as_ptr(),
         roms: TRANSFER_PAKS_4_ROMS.0.as_ptr(),
         num_roms: TRANSFER_PAKS_4_ROMS.0.len() as c_uint,
-        id: TRANSFER_PAKS_SUBSYSTEM + 4,
+        id: TRANSFER_PAKS_BASE + 4,
     },
     sys::retro_subsystem_info {
         desc: core::ptr::null(),
@@ -421,8 +421,9 @@ static SUBSYSTEMS: SubsystemInfo = SubsystemInfo([
     },
 ]);
 
-/// A Transfer Pak subsystem's Game Boy cartridge and its save memory, which the frontend writes the loaded file into after
-/// `retro_load_game_special` and persists.
+/// A Transfer Pak subsystem's Game Boy cartridge and its save memory, which
+/// the frontend writes the loaded file into after `retro_load_game_special`
+/// and persists.
 struct GameBoyMemory {
     rom: Arc<[u8]>,
     /// The save file's bytes; empty for a cartridge that keeps no save. Its
@@ -604,8 +605,9 @@ impl StickDeadZone {
     }
 }
 
-/// What a controller's Pak slot holds, as its core option chooses, or for
-/// controller 1 under the Transfer Pak subsystem, its Transfer Pak.
+/// What a controller's Pak slot holds, as its core option chooses, or for a
+/// controller that a Transfer Pak subsystem gives a Game Boy cartridge, its
+/// Transfer Pak.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PakChoice {
     Memory,
@@ -1610,12 +1612,12 @@ impl Cartridge {
             // Transfer Paks and the Bio Sensor stay until the game is
             // loaded again or reset, so the Pak option is ignored while
             // they are in.
-            if current == next
-                || matches!(
-                    current,
-                    PakChoice::Transfer | PakChoice::EmptyTransfer | PakChoice::Bio(_)
-                )
-            {
+            if current == next || matches!(current, PakChoice::Transfer | PakChoice::Bio(_)) {
+                continue;
+            }
+            // The Pak option put this one in, so say how to take it out.
+            if current == PakChoice::EmptyTransfer {
+                notice = Some(c"Reset to remove the Transfer Pak.");
                 continue;
             }
             if let Some(slotless) = self.slotless(port) {
@@ -4221,7 +4223,7 @@ pub unsafe extern "C" fn retro_load_game_special(
 ) -> bool {
     let expected = match kind {
         TRANSFER_PAK_SUBSYSTEM | DISK_DRIVE_SUBSYSTEM | SD_CARD_SUBSYSTEM => 2,
-        _ => match kind.checked_sub(TRANSFER_PAKS_SUBSYSTEM) {
+        _ => match kind.checked_sub(TRANSFER_PAKS_BASE) {
             Some(paks @ 2..=4) => paks as usize + 1,
             _ => return false,
         },
@@ -4249,6 +4251,25 @@ pub unsafe extern "C" fn retro_load_game_special(
     let [(program, path), (bytes, second_path), ..] = contents[..] else {
         return false;
     };
+    // Frontends name each Game Boy save after its ROM's file name, so two
+    // cartridges with one name would overwrite each other's save.
+    if kind != DISK_DRIVE_SUBSYSTEM && kind != SD_CARD_SUBSYSTEM {
+        let mut names = Vec::new();
+        for (_, path) in &contents[1..] {
+            let Some(path) = path else { continue };
+            let path = path.to_string_lossy();
+            let name = std::path::Path::new(&*path)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned());
+            if names.contains(&name) {
+                warn_text(
+                    "Pinch64: two Game Boy cartridges share a file name, so their saves would overwrite each other\n",
+                );
+                return false;
+            }
+            names.push(name);
+        }
+    }
     match kind {
         DISK_DRIVE_SUBSYSTEM => load(program, path, &[], Some((bytes, second_path)), None),
         SD_CARD_SUBSYSTEM => load(program, path, &[], None, Some((bytes, second_path))),
@@ -4744,7 +4765,9 @@ mod tests {
         assert_eq!(cart.session.transfer_pak(), Some(None));
         assert_eq!(cart.session.extra_transfer_pak(1), Some(None));
         // A live option change neither removes it nor inserts another.
-        let notice = cart.change_paks(Some([Some(Empty), Some(Rumble), Some(EmptyTransfer), None]));
+        let notice = cart.change_paks(Some([Some(Empty), Some(Rumble), None, None]));
+        assert_eq!(notice, Some(c"Reset to remove the Transfer Pak."));
+        let notice = cart.change_paks(Some([None, None, Some(EmptyTransfer), None]));
         assert_eq!(notice, Some(c"Reset to insert the Transfer Pak."));
         assert_eq!(cart.pak, choices);
         assert_eq!(cart.session.extra_transfer_pak(1), Some(None));
@@ -4761,12 +4784,13 @@ mod tests {
         let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
         let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
         let game = || Some(GameBoyMemory::new(&[0; 0x8000]).unwrap());
-        let mut cart = Cartridge::new(
-            session,
-            [PakChoice::Empty; PORTS],
-            [None, game(), None, game()],
-            false,
-        );
+        let transfer = [
+            PakChoice::Empty,
+            PakChoice::Transfer,
+            PakChoice::Empty,
+            PakChoice::Transfer,
+        ];
+        let mut cart = Cartridge::new(session, transfer, [None, game(), None, game()], false);
         cart.started = true;
         cart.reset([PakChoice::Rumble; PORTS]);
         assert_eq!(
