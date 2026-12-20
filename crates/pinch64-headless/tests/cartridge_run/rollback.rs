@@ -1014,3 +1014,19 @@ fn a_rollback_session_refuses_what_it_cannot_predict() {
         assert!(stderr.contains(reason), "{reason}: {stderr}");
     }
 }
+
+/// Write the history guest and a 240-field script into the directory named
+/// by `GGRS_TRIAL_INPUTS`, as inputs for the GGRS trial in
+/// `tools/ggrs-trial`. Run it on request only:
+/// `GGRS_TRIAL_INPUTS=DIR cargo test -p pinch64-headless --test cartridge_run
+/// writes_the_ggrs_trial_inputs -- --ignored`.
+#[test]
+#[ignore = "writes trial inputs on request"]
+fn writes_the_ggrs_trial_inputs() {
+    let directory =
+        std::env::var_os("GGRS_TRIAL_INPUTS").expect("GGRS_TRIAL_INPUTS names a directory");
+    let directory = Path::new(&directory);
+    std::fs::create_dir_all(directory).unwrap();
+    std::fs::write(directory.join("history.z64"), history_image(false)).unwrap();
+    std::fs::write(directory.join("history.script"), history_script(240)).unwrap();
+}
