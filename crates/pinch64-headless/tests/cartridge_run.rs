@@ -6882,8 +6882,10 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
     let later = scratch.file("later.sav", &later);
     let later_path = format!("3={}", later.to_str().unwrap());
     let mut other_save = paks;
+    assert_eq!(other_save[3], save_path);
     other_save[3] = &blank_path;
     let mut later_footer = paks;
+    assert_eq!(later_footer[7], clock_save_path);
     later_footer[7] = &later_path;
     for extra in [&paks[..4], &other_save[..], &later_footer[..]] {
         let output = pinch64(
@@ -6921,6 +6923,9 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
         .concat(),
     );
     assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(&format!("declares `{start}`")), "{stderr}");
     // A trace checks the cartridges through the machine state: the same
     // files match every request, and another save diverges at once.
     let lines: Vec<&str> = recorded["fields"]
