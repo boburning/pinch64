@@ -998,10 +998,10 @@ reference CPU stays the default and native CPU speed stays parked.
   instruction and a fixed fill cost per D-cache miss, inlines D-cache hits,
   and has no I-cache or stall model inside traces. Invalidation comes through
   guest I-cache operations. Writes by DMA, or by the CPU without an I-cache
-  operation, are not caught. Contract R allows this. It keeps the resident entry gate and deadline,
-  and it exits precisely before refused words. Its output was deterministic
-  and reached the same scenes as reference, with a timing offset. It was not
-  proposed for merge.
+  operation, are not caught. Contract R allows this. It keeps the resident
+  entry gate and deadline, and it exits precisely before refused words. Its
+  output was deterministic and reached the same scenes as reference, with a
+  timing offset. It was not proposed for merge.
 - **Measured.** With compilation stopped and only prepared traces running,
   R cost 0.97–1.00 times reference emulation-thread CPU on Ocarina of Time
   and Banjo-Kazooie (paired rounds 0.96–1.03). Exact native cost 1.10–1.11
@@ -1034,4 +1034,4 @@ with Cranelift at `opt_level=speed`, the project's setting. The earlier
 reopen premises above (stop-word support, removal of data-guard refusals,
 inline COP1) still apply. A relaxed runtime would be a second engine, so
 adopting one needs that evidence and a product decision. Under
-[D22](DECISIONS.md), it could never be selected automatically.
+[D22](DECISIONS.md#d22-delivery-boundaries), it could never be selected automatically.
