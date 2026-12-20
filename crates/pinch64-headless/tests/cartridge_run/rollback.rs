@@ -1402,10 +1402,10 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
             .iter()
             .map(|field| field["confirmed"] == true)
             .collect();
-        assert_eq!(confirmed, [[true; 8], [false; 8]].concat()[..12]);
-        // The first layout predicts the first resumed request right, so
-        // it runs on the renderer the recovery file rebuilt; the second
-        // repairs it at once.
+        assert_eq!(confirmed, [[true; 8], [false; 4]].concat());
+        // The first layout predicts the first resumed request right, so its
+        // picture comes from the renderer the recovery file rebuilt; in the
+        // second a misprediction repairs it at once.
         for late in [&["--late", "2=1"][..], &["--late", "1=1", "--late", "2=2"]] {
             let (output, resumed) = rollback_json(
                 &rom,

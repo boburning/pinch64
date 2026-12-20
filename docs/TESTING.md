@@ -3818,9 +3818,10 @@ Another memory choice, too few `--fields` and a damaged file are refused.
 A rendered test interrupts a session whose RDP lists carry their colour to
 the next, at checkpoint spacings 1 and 3 (the latter reruns confirmed
 requests on the renderer), and its resumed pictures must continue the plain
-run's, both when the first resumed request runs on the renderer the
-recovery file rebuilt and when it is repaired at once. Resuming it without
-`--render` is refused.
+run's, both when the first resumed request is predicted right, so its
+picture comes from the renderer the recovery file rebuilt, and when a
+misprediction repairs it at once. Resuming it without `--render` is
+refused.
 
 Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply
