@@ -4380,6 +4380,37 @@ cheats, so `--cheats` conflicts with `--code-verify`. The pilot does not
 cover a
 standalone player toggle.
 
+### Exact-base patches
+
+`pinch64 cartridge run --patch FILE` applies a BPS patch to the cartridge
+image before boot (`pinch64_host::patch`, written from the public BPS
+specification). Repeat `--patch` to apply several in the given order, each
+to the exact bytes the previous one produced. A patch's source CRC-32 and
+size must match either those bytes as given or their canonical z64 order,
+so a patch made for another revision, or for a byte order other than the
+given bytes or their z64 order, is refused before boot (startup stage
+`input`, as is a patch file that cannot be read); the report's `patches.applied[].source` says which
+view matched. The decoder checks the patch's own CRC-32, bounds every
+copy, refuses a target larger than the cartridge ROM aperture, and checks
+the result against the target CRC-32, and a result that is not a
+cartridge image is refused as the patched image. The run reads the image
+and patch files and never writes them; an output path that names a patch
+is refused like any other input.
+
+The patched image is the run's content: `cartridge_sha256`, and so
+movies, traces and snapshots, bind the patched image's canonical SHA-256,
+and the report keeps the original's under `patches.original_sha256` with
+each patch file's SHA-256. A movie recorded with patches replays only on the
+same patched image, whether `--patch` builds it or the file already holds it. Headless runs take saves only from explicit `--save`
+files, so patched progress stays apart unless the user passes the same
+file; separating a player's default progress waits for the Slint player
+(#370). The unit tests in `pinch64_host::patch` and
+`a_bps_patch_changes_the_image_that_boots_and_its_identity` use authored
+images and patches built by the specification, plus one hand-assembled
+patch whose checksums came from Python's zlib; no game data is involved.
+No patch from an independent BPS producer (Flips or beat) is checked in
+yet, so this is not yet the independently qualified fixture #419 asks for.
+
 ### Image clarity comparisons
 
 Use the [appearance choices](ENHANCEMENTS.md#resolution-and-appearance) to

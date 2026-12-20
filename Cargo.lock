@@ -3755,6 +3755,7 @@ name = "pinch64-headless"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "crc32fast",
  "pinch64-core",
  "pinch64-host",
  "serde",
