@@ -284,8 +284,12 @@ cost and completion relative to a deadline separate.
 
 Pause retains the run and window. Resume, restart, a successful load, a
 halt, a request without guest progress or a frame-advance step clears them.
-A refused load preserves them. For a paced interval on a single uninterrupted timeline,
-divide the change in `guest_ticks` by 93,750,000 and by independently
+A refused load preserves them. Slint reports `worker_pacing.timeline`, a
+counter local to the open session. Restart and a successful state load
+change it. Pause, resume and a refused load leave it alone.
+
+For a paced interval on a single uninterrupted timeline, divide the
+change in `guest_ticks` by 93,750,000 and by independently
 measured active wall seconds. Include stalls inside the interval. Bound
 marker timing error. Count neither frames nor requests as guest time.
 

@@ -288,7 +288,13 @@ def measure(reports, qpc):
                 and all("buffered" not in item or item["buffered"] is True for item in (old, new)),
                 "inconsistent EEPROM mode")
         changes(counters(old, EEPROM_COUNTS), counters(new, EEPROM_COUNTS))
-    clock = [counters(r["session"]["worker_pacing"], "guest_ticks")["guest_ticks"] for r in reports]
+    pacing = [r["session"]["worker_pacing"] for r in reports]
+    if a["scope"] == SLINT:
+        # Resume clears the load/restart message even when the clock changed.
+        # Older players omit the timeline from both reports.
+        timeline = [counters(p, "timeline")["timeline"] if "timeline" in p else None for p in pacing]
+        require(timeline[0] == timeline[1], "changed or missing guest timeline")
+    clock = [counters(p, "guest_ticks")["guest_ticks"] for p in pacing]
     ticks = clock[1] - clock[0]
     require(ticks > 0, "no forward guest progress")
     run = counters(after["session"]["worker_run"], "requests late_requests late_bursts "

@@ -151,6 +151,33 @@ class PlayerComparison(unittest.TestCase):
         self.compare(before, after, qpc=QPC, error="same build")
         self.compare(before, markers()[1], qpc=QPC, error="same build")
 
+    def test_slint_interval_cannot_span_a_restart_or_load(self):
+        # Resume has already cleared the state message. Even a small rewind
+        # can leave net progress positive and turn a 1x boundary into a miss.
+        before, after = map(slint, markers())
+        start, end = (r["session"]["worker_pacing"] for r in (before, after))
+        legacy = self.compare(before, after, qpc=QPC)
+        self.assertEqual(legacy["relative_to_1x"], "unresolved")
+        for timeline in (0, 3):
+            start["timeline"] = end["timeline"] = timeline
+            self.assertEqual(self.compare(before, after, qpc=QPC), legacy)
+        end["timeline"] += 1
+        self.compare(before, after, qpc=QPC, error="timeline")
+        end["guest_ticks"] -= 1_562_500
+        self.compare(before, after, qpc=QPC, error="timeline")
+
+    def test_slint_interval_requires_consistent_timeline_evidence(self):
+        for i in (0, 1):
+            pair = list(map(slint, markers()))
+            pair[i]["session"]["worker_pacing"]["timeline"] = 0
+            self.compare(*pair, qpc=QPC, error="timeline")
+        for invalid in (False, -1, 1.0, "1", None, 2**63):
+            with self.subTest(invalid=invalid):
+                pair = list(map(slint, markers()))
+                for item in pair:
+                    item["session"]["worker_pacing"]["timeline"] = invalid
+                self.compare(*pair, qpc=QPC, error="timeline")
+
     def test_distinct_frontends_and_mismatched_slint_observations_do_not_compare(self):
         published = report()
         published["backend"]["qt_graphics"] = "unavailable"
