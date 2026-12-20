@@ -704,6 +704,8 @@ static EEPROM_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 static VOICE_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The value of `pinch64_mouse`, or none for an unset option.
 static MOUSE_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The value of `pinch64_bio_sensor`, or none for an unset option.
+static BIO_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
@@ -917,6 +919,8 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
                 *VOICE_OPTION.lock().unwrap()
             } else if key == c"pinch64_mouse" {
                 *MOUSE_OPTION.lock().unwrap()
+            } else if key == c"pinch64_bio_sensor" {
+                *BIO_OPTION.lock().unwrap()
             } else {
                 let port = [
                     c"pinch64_pak1",
@@ -1164,6 +1168,7 @@ impl Core {
         *EEPROM_OPTION.lock().unwrap() = None;
         *VOICE_OPTION.lock().unwrap() = None;
         *MOUSE_OPTION.lock().unwrap() = None;
+        *BIO_OPTION.lock().unwrap() = None;
         *MICE.lock().unwrap() = [[0; 4]; 4];
         *STATE_CONTEXT.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
@@ -2969,6 +2974,10 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
                 "pinch64_mouse".to_owned(),
                 "N64 Mouse (reload game; reads the frontend's mouse for that port); off|controller 1|controller 2|controller 3|controller 4".to_owned()
             ),
+            (
+                "pinch64_bio_sensor".to_owned(),
+                "Bio Sensor in controller 1 (reload game; replaces its Pak); off|40 bpm|50 bpm|60 bpm|70 bpm|80 bpm|90 bpm|100 bpm|110 bpm|120 bpm|130 bpm|140 bpm|150 bpm".to_owned()
+            ),
         ]
     );
 }
@@ -4423,6 +4432,18 @@ impl Core {
         game_boy: &[u8],
         protect: Option<&'static std::ffi::CStr>,
     ) -> Option<Self> {
+        Self::load_transfer_pak_with(n64, game_boy, || {
+            *PROTECT_OPTION.lock().unwrap() = protect;
+        })
+    }
+
+    /// Load the Transfer Pak subsystem after `configure` sets options on
+    /// top of the defaults.
+    fn load_transfer_pak_with(
+        n64: &[u8],
+        game_boy: &[u8],
+        configure: impl FnOnce(),
+    ) -> Option<Self> {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -4433,7 +4454,11 @@ impl Core {
         *EEPROM_OPTION.lock().unwrap() = None;
         *OPTION_UPDATE.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
-        *PROTECT_OPTION.lock().unwrap() = protect;
+        *PROTECT_OPTION.lock().unwrap() = None;
+        *VOICE_OPTION.lock().unwrap() = None;
+        *MOUSE_OPTION.lock().unwrap() = None;
+        *BIO_OPTION.lock().unwrap() = None;
+        configure();
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
         *MESSAGES.lock().unwrap() = None;
@@ -5736,6 +5761,7 @@ impl Core {
         *EEPROM_OPTION.lock().unwrap() = None;
         *VOICE_OPTION.lock().unwrap() = None;
         *MOUSE_OPTION.lock().unwrap() = None;
+        *BIO_OPTION.lock().unwrap() = None;
         *OPTION_UPDATE.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
         *PROTECT_OPTION.lock().unwrap() = None;
@@ -5943,4 +5969,180 @@ fn a_cartridge_without_a_drive_offers_no_disk_control() {
     }
     let _core = Core::load_with(&n64, || {}).unwrap();
     assert!(DISK_CONTROL.lock().unwrap().is_none());
+}
+
+/// RDRAM address of the Bio Sensor guest's PIF frames.
+const BIO_FRAMES: u32 = 0x1000;
+
+/// A guest that asks for controller 1's status, then reads Pak block
+/// 0xc000 (address checksum 0x1b) over and over and copies the first
+/// data byte to SRAM: 0x00 during a beat and 0x03 between beats on a Bio
+/// Sensor (Raphnet's measurements).
+fn bio_guest() -> Vec<u8> {
+    let status = pif_frame(0, &[1, 3, 0], 3);
+    let read = pif_frame(0, &[3, 33, 2, 0xc0, 0x1b], 33);
+    let mut code = Vec::new();
+    configure_ntsc_vi(&mut code);
+    // Ask for the status each time, as games do: the Pak reports its
+    // insertion again whenever its controller connects.
+    let top = code.len();
+    code.extend(pif_exchange(BIO_FRAMES));
+    code.extend(pif_exchange(BIO_FRAMES + 64));
+    code.extend([
+        0x3c0c_a000,                   // t4 = uncached RDRAM
+        0x918d_0000 | (PIF_REPLY + 5), // t5 = the first data byte
+        0xad8d_0000 | (PIF_REPLY + 0x80),
+        0x3c08_a460,                      // lui t0, PI
+        0x3409_0000 | (PIF_REPLY + 0x80), // t1 = the copy
+        0x3c0a_0800,                      // t2 = SRAM, PI address 0x0800_0000
+        0x340b_0003,                      // t3 = 4 bytes minus one
+        0xad09_0000,                      // PI_DRAM_ADDR
+        0xad0a_0004,                      // PI_CART_ADDR
+        0xad0b_0008,                      // PI_RD_LEN copies RDRAM to SRAM
+    ]);
+    code.extend(pi_wait());
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    assert!(0x400 + 4 * code.len() as u32 <= PIF_REPLY);
+    code.resize(((BIO_FRAMES - 0x400) / 4) as usize, 0);
+    code.extend(status);
+    code.extend(read);
+    compatibility_rom(code, true)
+}
+
+/// The Bio Sensor guest's byte, which it stores as the low byte of a
+/// 32-bit word; SRAM's file stores each word's bytes reversed.
+fn bio_byte(core: &mut Core) -> u8 {
+    core.save_ram()[SRAM][0]
+}
+
+/// Run `fields` single fields and return each beat's first field, counted
+/// from the start, and its length in fields. A beat already under way at
+/// the start is left out.
+fn beat_runs(core: &mut Core, fields: usize) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut last = bio_byte(core);
+    for field in 0..fields {
+        core.run(1);
+        let now = bio_byte(core);
+        assert!(now == 0x00 || now == 0x03, "{now:#x}");
+        match (last, now) {
+            (0x03, 0x00) => runs.push((field, 1)),
+            (0x00, 0x00) => {
+                if let Some(run) = runs.last_mut().filter(|run| run.0 + run.1 == field) {
+                    run.1 += 1;
+                }
+            }
+            _ => {}
+        }
+        last = now;
+    }
+    runs
+}
+
+#[test]
+fn the_bio_sensor_option_beats_in_controller_1() {
+    // PakCore resets the Pak options while it still holds the turn.
+    let mut core = PakCore(
+        Core::load_with(&bio_guest(), || {
+            *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
+            // Controller 1's Pak option is set, but the sensor takes the slot.
+            PAK_OPTION.lock().unwrap()[0] = Some(c"rumble");
+        })
+        .unwrap(),
+    );
+    core.0.run(RUNS);
+    // 60 beats a minute, each 200 ms: at about 60 fields a second, a beat
+    // starts every 60 fields and reads for 12.
+    let runs = beat_runs(&mut core.0, 300);
+    assert!((4..=6).contains(&runs.len()), "{runs:?}");
+    for pair in runs.windows(2) {
+        assert!(pair[1].0.abs_diff(pair[0].0).abs_diff(60) <= 1, "{runs:?}");
+    }
+    // The last run may be cut off by the end of the window.
+    for &(_, length) in &runs[..runs.len() - 1] {
+        assert!(length.abs_diff(12) <= 1, "{runs:?}");
+    }
+    // Reset keeps the sensor.
+    core.0.reset();
+    core.0.run(RUNS);
+    let mut seen = [false; 2];
+    for _ in 0..90 {
+        core.0.run(1);
+        seen[usize::from(bio_byte(&mut core.0) == 0x03)] = true;
+    }
+    assert_eq!(seen, [true; 2]);
+    drop(core);
+
+    // Without the option, the slot answers as it holds: here a Rumble Pak,
+    // whose 0xc000 block reads zero, and never 0x03.
+    let mut core = PakCore(
+        Core::load_with(&bio_guest(), || {
+            PAK_OPTION.lock().unwrap()[0] = Some(c"rumble");
+        })
+        .unwrap(),
+    );
+    core.0.run(RUNS);
+    for _ in 0..90 {
+        core.0.run(1);
+        assert_eq!(bio_byte(&mut core.0), 0x00);
+    }
+}
+
+#[test]
+fn a_state_with_the_bio_sensor_loads_only_at_the_same_rate() {
+    let state = {
+        let core = Core::load_with(&bio_guest(), || {
+            *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
+        })
+        .unwrap();
+        core.run(RUNS);
+        serialize()
+    };
+    for (rate, accepted) in [
+        (Some(c"70 bpm"), false),
+        (None, false),
+        (Some(c"60 bpm"), true),
+    ] {
+        // Allow the older save in the state, so only the sensor decides.
+        let mut core = Core::load_with(&bio_guest(), || {
+            allow_rollback();
+            *BIO_OPTION.lock().unwrap() = rate;
+        })
+        .unwrap();
+        core.run(1);
+        assert_eq!(unserialize(&state), accepted, "{rate:?}");
+        if accepted {
+            // The restored sensor still beats.
+            assert!(!beat_runs(&mut core, 120).is_empty());
+        }
+    }
+}
+
+#[test]
+fn the_mouse_option_cannot_take_the_bio_sensors_controller() {
+    // The mouse would unplug controller 1's Pak slot; the sensor stays and
+    // still beats there.
+    let mut core = Core::load_with(&bio_guest(), || {
+        *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
+        *MOUSE_OPTION.lock().unwrap() = Some(c"controller 1");
+    })
+    .unwrap();
+    core.run(RUNS);
+    assert!(!beat_runs(&mut core, 120).is_empty());
+}
+
+#[test]
+fn the_transfer_pak_subsystem_keeps_controller_1_from_the_bio_sensor() {
+    // The Transfer Pak stays in controller 1, so its block never reads
+    // the sensor's resting 0x03.
+    let mut core = Core::load_transfer_pak_with(&bio_guest(), &game_boy_rom(), || {
+        *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
+    })
+    .unwrap();
+    core.run(RUNS);
+    for _ in 0..90 {
+        core.run(1);
+        assert_ne!(bio_byte(&mut core), 0x03);
+    }
 }
