@@ -4679,3 +4679,103 @@ fn native_fills_outside_deferred_rdp_output_proceed() {
     assert_eq!(stepped.observe_cpu(), reference.observe_cpu());
     assert_eq!(stepped.state_digest(), reference.state_digest());
 }
+
+/// A fill whose dirty victim is a line the deferred draw writes stops for
+/// the output in every engine, even in a block that is already hot.
+#[test]
+fn native_fill_stops_for_deferred_output_on_a_dirty_victim() {
+    const LOOP: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1014);
+    // Index 0, like the color line at 0x10_0000.
+    const VICTIM_INDEX: u64 = 0xffff_ffff_8004_2000;
+    for status in [true, false] {
+        let mut program = [
+            0x8d89_0000u32, // lw t1, 0(t4)
+            0xad8c_0000,    // sw t4, 0(t4): dirty the color line
+            0xad0a_0000,    // sw t2, DPC_START(t0)
+            0xad0b_0004,    // sw t3, DPC_END(t0)
+            0,
+            0x8daf_0000, // loop: lw t7, 0(t5)
+            0x4019_6000, // mfc0 t9, Status (loop regions refuse it)
+            0x01f0_8021, // addu s0, t7, s0
+            0x25ce_ffff, // addiu t6, t6, -1
+            0x15c0_fffb, // bnez t6, loop
+            0x25ad_0010, // addiu t5, t5, 16
+            0,
+        ];
+        // Without the Status read and stops, the reference runs the loop
+        // in its resident path instead of a native block.
+        if !status {
+            program[6] = 0;
+        }
+        let make = || {
+            let mut machine = deferred_draw(&program);
+            machine.cpu_stall = Some(Default::default());
+            machine.cpu.gpr[12] = 0xffff_ffff_8010_0000;
+            machine
+        };
+        let (mut fast, mut stepped) = (make(), make());
+        let mut engine = NativeCpu::default();
+        let run = |fast: &mut Machine, stepped: &mut Machine, engine: &mut NativeCpu, request| {
+            let report = if status {
+                fast.run_native(request, engine)
+            } else {
+                fast.run(request)
+            };
+            assert_eq!(stepped.run_integer_ir(request).run, report);
+            assert_eq!(stepped.observe_cpu(), fast.observe_cpu());
+            assert_eq!(stepped.state_digest(), fast.state_digest());
+            report
+        };
+        // Warm the loop before the draw, so that a block is hot.
+        for machine in [&mut fast, &mut stepped] {
+            machine.cpu.pc = LOOP;
+            machine.cpu.gpr[13] = 0xffff_ffff_8006_0000;
+            machine.cpu.gpr[14] = 6_000;
+        }
+        let warm = if status {
+            RunRequest {
+                stop_at: Some(VirtualAddress(LOOP.0 + 24)),
+                ..budget(100_000)
+            }
+        } else {
+            budget(6 * 6_000)
+        };
+        let fills = (
+            engine.stats().data_fills,
+            crate::reference::resident::DATA_FILLS.with(std::cell::Cell::get),
+        );
+        run(&mut fast, &mut stepped, &mut engine, warm);
+        assert_eq!(fast.cpu.pc, VirtualAddress(LOOP.0 + 24));
+        // Dirty the color line, start the draw, then walk up to a line that
+        // evicts it.
+        for machine in [&mut fast, &mut stepped] {
+            machine.cpu.pc = VirtualAddress(0xffff_ffff_8000_1000);
+            machine.cpu.gpr[13] = VICTIM_INDEX - 0x100;
+            machine.cpu.gpr[14] = 100;
+        }
+        let rest = if status {
+            RunRequest {
+                stop_at: Some(VirtualAddress(LOOP.0 + 24)),
+                ..budget(1_000)
+            }
+        } else {
+            budget(5 + 6 * 100)
+        };
+        let before = (
+            engine.stats().data_fills,
+            crate::reference::resident::DATA_FILLS.with(std::cell::Cell::get),
+        );
+        assert!(before.0 > fills.0 || before.1 > fills.1);
+        let report = run(&mut fast, &mut stepped, &mut engine, rest);
+        assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
+        assert_eq!(fast.cpu.gpr[13], VICTIM_INDEX);
+        // Lines below it filled on the fast path while output was deferred.
+        let after = if status {
+            engine.stats().data_fills - before.0
+        } else {
+            crate::reference::resident::DATA_FILLS.with(std::cell::Cell::get) - before.1
+        };
+        assert!(after >= 10, "{after}");
+        assert_eq!(fast.ram[0x10_0000..0x10_0004], [0; 4]);
+    }
+}

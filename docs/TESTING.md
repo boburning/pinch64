@@ -2052,8 +2052,11 @@ while a draw's output is deferred. Lines outside the draw's footprint fill in
 native blocks and, without a stop, in the reference's resident run; refusing
 every fill while output is deferred fails it on either path. Run up to the
 draw's color page, native, reference and stepping stop at the same load for
-the output; skipping the footprint check fails it. A victim line in the
-footprint is untested; it uses the same check as stepping.
+the output; skipping the footprint check fails it.
+`native_fill_stops_for_deferred_output_on_a_dirty_victim` dirties the color line
+before the draw, then walks a hot block, and separately a resident run, up to a
+line that evicts it. Both stop for the output at that load, as stepping does,
+after filling the lines below it; dropping the victim's check fails it.
 `native_hot_branch_runs_either_side_to_its_own_backedge` and
 `native_alternate_keeps_cop1_waits_across_the_guard_and_at_its_exit` cover
 alternate runs, budget cuts at the guard and COP1 waits across it. The SW victim

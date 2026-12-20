@@ -419,7 +419,9 @@ impl Machine {
         let line = PhysicalAddress(physical.0 & !(crate::dcache::LINE_BYTES as u32 - 1));
         let victim = self.dcache.as_ref()?.victim(address, line);
         // Stepping would stop to publish RDP output that the line or the
-        // victim's writeback could observe or change.
+        // victim's writeback could observe or change. Check first: the
+        // ordinary fill below would make that output pending, and its
+        // error is dropped here.
         if victim.is_some_and(|victim| victim.0 as usize >= self.ram.len())
             || Self::data_fill_awaits_rdp(self.dp.as_ref(), layout, line, victim)
         {
@@ -430,8 +432,8 @@ impl Machine {
         self.cached_data_line(address, physical, access).ok()
     }
 
-    /// Apply the same preconditions as a dirty fill: no deferred RDP output
-    /// to publish first and an identity RDRAM map that answers the victim's
+    /// Apply a dirty fill's preconditions, but refuse any deferred RDP
+    /// output, and require an identity RDRAM map that answers the victim's
     /// writeback. The ordinary operation then owes its usual stall clocks.
     #[inline(never)]
     fn resident_index_write_back(&mut self, word: u32) -> bool {
