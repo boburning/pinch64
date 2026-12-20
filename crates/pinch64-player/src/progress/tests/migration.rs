@@ -333,17 +333,17 @@ fn exports_preserve_header_case_and_place_mounted_cards_by_port() {
 
     let out = game.dir.join("exports");
     fs::create_dir(&out).unwrap();
-    for format in [Profile::Mupen64Plus, Profile::Project64, Profile::Combined] {
+    // Checking only the final set would miss two swapped requests.
+    let mut folders = Vec::new();
+    for (format, folder) in [
+        (Profile::Mupen64Plus, "Pinch64-for-Mupen64Plus-1"),
+        (Profile::Project64, "Pinch64-for-Project64-1"),
+        (Profile::Combined, "Pinch64-for-RetroArch-1"),
+    ] {
         assert_eq!(progress.export_saves(&session, &out, format).unwrap(), 1);
+        folders.push(folder);
+        assert_eq!(entry_names(&out), folders);
     }
-    assert_eq!(
-        entry_names(&out),
-        [
-            "Pinch64-for-Mupen64Plus-1",
-            "Pinch64-for-Project64-1",
-            "Pinch64-for-RetroArch-1",
-        ]
-    );
 
     let mut mpk = vec![0; 0x20000];
     mpk[..0x8000].copy_from_slice(port1.as_slice());
