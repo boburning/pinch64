@@ -1169,3 +1169,159 @@ fn a_disk_run_writes_the_disk_with_the_guests_writes_to_a_new_file() {
         .unwrap();
     assert_eq!(without.status.code(), Some(2), "{without:?}");
 }
+
+#[test]
+fn disk_changes_swap_disks_between_requests() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-change");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cartridge = dir.join("cartridge.z64");
+    std::fs::write(
+        &cartridge,
+        include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64"),
+    )
+    .unwrap();
+    let mut ipl = vec![0; 4 << 20];
+    ipl[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+    let ipl_path = dir.join("ipl.n64");
+    std::fs::write(&ipl_path, &ipl).unwrap();
+    // Two retail disks of type 0 with only their system blocks, differing
+    // in their last byte.
+    const BLOCK: usize = 232 * 85;
+    let mut record = [0u8; 0xe8];
+    record[..4].copy_from_slice(&0xe848_d316u32.to_be_bytes());
+    record[4] = 0x10;
+    record[5] = 0x10;
+    record[0x18..0x1c].fill(0xff);
+    record[0x1c] = 0x80;
+    let mut first = vec![0; 0x3dec800];
+    for lba in [0, 1, 8, 9] {
+        for sector in first[lba * BLOCK..(lba + 1) * BLOCK]
+            .as_chunks_mut::<0xe8>()
+            .0
+        {
+            *sector = record;
+        }
+    }
+    let mut second = first.clone();
+    *second.last_mut().unwrap() = 1;
+    let hex = |bytes: &[u8]| {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let (first_sha, second_sha) = (hex(&first), hex(&second));
+    let first_path = dir.join("first.ndd");
+    let second_path = dir.join("second.ndd");
+    std::fs::write(&first_path, &first).unwrap();
+    std::fs::write(&second_path, &second).unwrap();
+    let run = |args: &[&std::ffi::OsStr]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "run", "--fields", "1", "--format", "json"])
+            .arg("--disk-drive-ipl")
+            .arg(&ipl_path)
+            .args(args)
+            .arg(&cartridge)
+            .output()
+            .unwrap();
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+        (output, report)
+    };
+    let change = |text: &str| -> std::ffi::OsString { format!("--disk-change={text}").into() };
+    let at = |path: &std::path::Path| change(&format!("0:{}", path.display()));
+
+    // Swap to the second disk and back; the first goes back in as the guest
+    // left it, and is in the drive at the end.
+    let out = dir.join("out.ndd");
+    let (_, report) = run(&[
+        "--disk".as_ref(),
+        first_path.as_os_str(),
+        &change("0:none"),
+        &at(&second_path),
+        &change("0:none"),
+        &at(&first_path),
+        "--disk-out".as_ref(),
+        out.as_os_str(),
+    ]);
+    let changes = report["disk_changes"].as_array().unwrap();
+    let summary: Vec<_> = changes
+        .iter()
+        .map(|change| {
+            (
+                change["request"].as_u64().unwrap(),
+                change["change"].as_str().unwrap(),
+                change["sha256"].as_str().unwrap(),
+                change["outcome"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (0, "eject", first_sha.as_str(), "done"),
+            (0, "insert", second_sha.as_str(), "done"),
+            (0, "eject", second_sha.as_str(), "done"),
+            (0, "insert", first_sha.as_str(), "done"),
+        ]
+    );
+    assert_eq!(changes[0]["written_blocks"], 0);
+    assert!(changes[1].get("written_blocks").is_none());
+    assert_eq!(report["disk"]["sha256"], first_sha.as_str());
+    assert_eq!(report["disk"]["written"], true);
+    assert_eq!(std::fs::read(&out).unwrap(), first);
+
+    // A disk inserted into an empty drive at the start.
+    let (_, report) = run(&[&at(&second_path)]);
+    assert_eq!(report["disk_changes"][0]["outcome"], "done");
+    assert_eq!(report["disk"]["sha256"], second_sha.as_str());
+
+    // A full drive refuses another disk, an empty one has nothing to eject,
+    // and an empty drive at the end writes nothing; each fails the run.
+    for (changes, outcome) in [
+        (vec![at(&second_path)], "occupied"),
+        (vec![change("0:none"), change("0:none")], "empty"),
+    ] {
+        let mut args = vec!["--disk".as_ref(), first_path.as_os_str()];
+        args.extend(changes.iter().map(|change| change.as_os_str()));
+        let (output, report) = run(&args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let changes = report["disk_changes"].as_array().unwrap();
+        assert_eq!(changes.last().unwrap()["outcome"], outcome);
+    }
+    let empty = dir.join("empty.ndd");
+    let (output, report) = run(&[
+        "--disk".as_ref(),
+        first_path.as_os_str(),
+        &change("0:none"),
+        "--disk-out".as_ref(),
+        empty.as_os_str(),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["disk"]["inserted"], false);
+    assert_eq!(report["disk"]["written"], false);
+    assert!(!empty.exists());
+
+    // A change must come before the last request, and a disk file must
+    // not be an output.
+    let late = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "run", "--fields", "1", "--disk-drive-ipl"])
+        .arg(&ipl_path)
+        .arg(change("1:none"))
+        .arg(&cartridge)
+        .output()
+        .unwrap();
+    assert_eq!(late.status.code(), Some(1), "{late:?}");
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "run", "--fields", "1", "--disk-drive-ipl"])
+        .arg(&ipl_path)
+        .arg(at(&second_path))
+        .arg("--disk-out")
+        .arg(&second_path)
+        .arg(&cartridge)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(std::fs::read(&second_path).unwrap(), second);
+}

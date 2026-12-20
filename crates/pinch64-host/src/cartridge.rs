@@ -1134,6 +1134,29 @@ impl CartridgeSession {
         self.machine.change_pak(port, change)
     }
 
+    /// Take the disk out of the attached 64DD between requests, as pressing
+    /// its eject button would, even while the guest is using it. Returns the
+    /// disk as an NDD dump with what the guest wrote to it in place, and the
+    /// number of blocks the guest wrote: an adapter that keeps the disk
+    /// keeps these bytes, since the session forgets them. Returns `None`
+    /// without a drive or a disk, or after a halt. A console booted from the
+    /// drive alone then names its IPL in [`Self::cartridge_sha256`].
+    pub fn eject_disk(&mut self) -> Option<(Vec<u8>, usize)> {
+        if self.halted.is_some() {
+            return None;
+        }
+        self.machine.eject_disk()
+    }
+
+    /// Insert `disk` into the attached 64DD's empty slot between requests.
+    /// The drive reports a disk present and changed, and the disk stays
+    /// across resets. Returns `false`, changing nothing, without a drive,
+    /// while it holds a disk, or after a halt. A console booted from the
+    /// drive alone then names this disk in [`Self::cartridge_sha256`].
+    pub fn insert_disk(&mut self, disk: DiskImage) -> bool {
+        self.halted.is_none() && self.machine.insert_disk(disk)
+    }
+
     /// Insert, replace or remove the accessory in the Pak slot of port 2, 3
     /// or 4 (`port` 1–3, as `Machine::set_extra_controller` numbers them),
     /// at the boundary between requests, as plugging a Pak into that
@@ -2519,6 +2542,11 @@ mod tests {
 
     /// A retail NDD dump with only its system blocks: disk type 0, no defects.
     fn blank_disk() -> DiskImage {
+        blank_disk_with(0)
+    }
+
+    /// A blank type 0 disk whose last byte is `last`.
+    fn blank_disk_with(last: u8) -> DiskImage {
         const BLOCK: usize = 232 * 85;
         let mut record = [0u8; 0xe8];
         record[..4].copy_from_slice(&0xe848_d316u32.to_be_bytes());
@@ -2535,6 +2563,7 @@ mod tests {
                 *sector = record;
             }
         }
+        *bytes.last_mut().unwrap() = last;
         DiskImage::new(bytes.into()).unwrap()
     }
 
@@ -2573,6 +2602,47 @@ mod tests {
             session.run_field(ControllerState::default());
             session.reset();
         }
+    }
+
+    #[test]
+    fn a_swapped_disk_stays_across_a_reset_and_a_restore_needs_it() {
+        let mut ipl = vec![0; pinch64_core::DISK_DRIVE_IPL_BYTES];
+        ipl[..4].copy_from_slice(&0x8027_0740u32.to_be_bytes());
+        let ipl = DiskDriveIpl::new(ipl.into()).unwrap();
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut session = CartridgeSession::boot_image_with_disk_drive(
+            CartridgeImage::from_bytes(raw.to_vec()).unwrap(),
+            None,
+            LaunchHardware::default(),
+            None,
+            ipl,
+            Some(blank_disk()),
+        )
+        .unwrap();
+        let first = session.snapshot().unwrap();
+        let other = blank_disk_with(1);
+        assert!(!session.insert_disk(other.clone()), "the drive is full");
+        let (ejected, written) = session.eject_disk().unwrap();
+        assert_eq!(written, 0);
+        assert_eq!(
+            DiskImage::new(ejected.into()).unwrap().sha256(),
+            blank_disk().sha256()
+        );
+        assert!(session.eject_disk().is_none());
+        assert!(session.insert_disk(other.clone()));
+        session.run_field(ControllerState::default());
+        session.reset();
+        assert_eq!(
+            session.machine.disk_image().unwrap().sha256(),
+            other.sha256()
+        );
+        assert!(matches!(
+            session.restore(&first),
+            Err(RestoreError::OtherHardware)
+        ));
+        assert!(session.eject_disk().is_some());
+        assert!(session.insert_disk(blank_disk()));
+        session.restore(&first).unwrap();
     }
 
     #[test]

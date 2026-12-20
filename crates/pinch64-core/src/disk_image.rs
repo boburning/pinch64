@@ -389,6 +389,16 @@ impl DiskImage {
 }
 
 impl DiskImage {
+    /// Whether every block in `writes` is one of this disk's blocks, whole:
+    /// a decoded snapshot's writes must fit the disk that restores them.
+    pub(crate) fn fits(&self, writes: &DiskWrites) -> bool {
+        writes.blocks.iter().all(|(&lba, block)| {
+            self.blocks.get(usize::from(lba)).is_some_and(|place| {
+                block.len() == usize::from(place.sector_bytes) * SECTORS_PER_BLOCK
+            })
+        })
+    }
+
     /// The image as an NDD dump with each block in `writes` in place.
     pub(crate) fn with_writes(&self, writes: &DiskWrites) -> Vec<u8> {
         let mut bytes = self.bytes.to_vec();
@@ -655,5 +665,13 @@ pub(crate) mod tests {
         assert_eq!(written[..sector_2], disk.bytes[..sector_2]);
         assert_eq!(written[sector_2 + 232..], disk.bytes[sector_2 + 232..]);
         assert_eq!(writes.len(), 1);
+        assert!(disk.fits(&writes));
+
+        // A decoded snapshot's blocks must be the disk's own, whole.
+        for (lba, length) in [(LBAS as u16, BLOCK), (lba, BLOCK - 1)] {
+            let mut odd = DiskWrites::default();
+            odd.blocks.insert(lba, vec![0; length].into());
+            assert!(!disk.fits(&odd), "LBA {lba}, {length} bytes");
+        }
     }
 }

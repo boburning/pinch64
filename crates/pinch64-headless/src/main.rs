@@ -54,9 +54,20 @@ struct DriveMediaArgs {
     /// only read; guest writes stay in the session, across resets.
     #[arg(long, value_name = "IMAGE", requires = "drive")]
     disk: Option<PathBuf>,
-    /// After the run, write the disk as an NDD image with the guest's
-    /// writes applied to this new file, whatever ended the run.
-    #[arg(long, value_name = "FILE", requires = "disk")]
+    /// Before request N, counted from 0 like script fields, take the disk
+    /// out (`none`), even while the guest is using it, or insert a copy of
+    /// the NDD dump FILE into the empty drive. A file whose disk was taken
+    /// out earlier in the run goes back in as the guest left it. Changes
+    /// for one N apply in the given order, so `N:none` then `N:FILE` swaps
+    /// disks. Repeatable; N must be less than --fields. Each change is
+    /// reported; a refused change, or one not made by the end, fails the
+    /// run. Write a disk named `none` as `./none`.
+    #[arg(long, value_name = "N:none|FILE", value_parser = disk::planned_change, requires = "drive")]
+    disk_change: Vec<disk::PlannedChange>,
+    /// After the run, write the disk in the drive as an NDD image with the
+    /// guest's writes applied to this new file, whatever ended the run. An
+    /// empty drive at the end fails the run.
+    #[arg(long, value_name = "FILE", requires = "drive")]
     disk_out: Option<PathBuf>,
 }
 
@@ -758,6 +769,7 @@ fn main() -> ExitCode {
                     disk_drive_ipl: drive_media.disk_drive_ipl.as_deref(),
                     disk: drive_media.disk.as_deref(),
                     disk_out: drive_media.disk_out.as_deref(),
+                    disk_changes: &drive_media.disk_change,
                     fields,
                     #[cfg(feature = "native-cpu")]
                     native_cpu: matches!(engine, FieldEngine::Native),
