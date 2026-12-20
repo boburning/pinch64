@@ -1736,13 +1736,61 @@ year, month, day, hour, minute and second, counted in guest seconds from
 2000-01-01 00:00:00 and kept across HARD_RESET and a host reset; each
 clock command brings it up to date first, as mupen64plus's
 `dd_controller.c` does. Snapshots name the IPL by SHA-256 and take
-the image from the restoring machine. Disks, seeks, sectors and the
-buffer manager, a host-set clock, and a cartridge with a disk drive are
-not modeled. Byte and halfword stores to the drive's register window stop
+the image from the restoring machine. Byte and halfword stores to the drive's register window stop
 before any effect, as libleo and the IPL store whole words; narrow loads
 use the PI halfword lanes. The retail Japanese IPL reaches its no-disk logo and clock
 screen in a private check; headless `cartridge run --disk-drive IPL`
 boots this console.
+
+`Machine::insert_disk` inserts a `DiskImage`, a validated NDD dump
+(`0x3DEC800` bytes: the 4,316 logical blocks in order, 85 user sectors
+each, no C2 parity). The drive then reports DISK_PRESENT and DISK_CHANGE,
+as ares's `connect` does. A system area block (LBA 0, 1, 8 or 9 on a
+retail disk, 2, 3, 10 or 11 on a development disk) must repeat a valid
+record in all its sectors, and one of the disk ID blocks (LBAs 14 and 15)
+must repeat its first sector. The record's disk type and defect tables
+place each LBA at a head, track and block, with the tables and steps of
+[mupen64plus `disk.c`](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/dd/disk.c)
+(`LBAToPhys`); positions with no LBA read zero. As ares's
+[importer](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64dd.cpp)
+marks them, a retail disk's LBA 12 and any invalid system or disk ID
+block read with C1 errors (BM_STATUS C1SINGLE and C1DOUBLE); the retail
+IPL treats a readable LBA 12 as an unauthorized copy and does not boot.
+With a disk, READ_SEEK and WRITE_SEEK (head bit 12, track at most `0x5D7`,
+else an invalid-parameter mechanism error), RECALIBRATION and START move
+the heads and set ASIC_CUR_TK with the lock bits `0x6000`. WRITE_SEEK
+into the disk type's read-only zones sets the write-protect and mechanism
+errors (ares `seekTrack`). A seek spins the motor up, active from its
+completion; an active motor retracts its heads to standby after the
+standby delay and stops after the sleep delay (3 and 1 seconds from
+power-on; SET_STANDBY and SET_SLEEP take seconds in ASIC_DATA's low byte,
+and bit 8 disables the delay, as in mupen64plus's `dd_controller.c`).
+STANDBY and SLEEP move the motor directly. The buffer manager follows
+ares's `bmRequest`. A BM_CTL write with START begins at the written
+sector of the current track; each step raises the BM interrupt, which
+shares Cause bit 11 with the mechanism interrupt and shows as
+ASIC_STATUS bit 10. In read mode, steps for user sectors 0–84 copy
+ASIC_HOST_SECBYTE + 1 bytes into the sector buffer and set DATA_REQ;
+three C2 steps follow, and the last sets C2_XFER and either stops the
+buffer manager or, with BLOCK, clears BLOCK and continues at the track's
+other block. In write mode each step writes the sector buffer as the
+sector the previous step requested and requests the next; the step
+after the last sector acknowledges it. Writes go to a per-disk set of
+written blocks, kept as guest state beside the read-only image, so
+snapshots carry them; `carry_disk_drive_from` keeps them, with the
+clock, across a host reset. Releasing a held BM_CTL RESET stops the
+buffer manager and clears its requests and errors. Reading ASIC_STATUS
+while the BM interrupt is raised lowers it and schedules the next step,
+as ares's `io.cpp` does; a transfer step keeps the motor active, as
+mupen64plus does. Seek, spin-up, per-track, standby, buffer-manager
+start and next-sector delays are ares's estimates, halved to Pinch64
+ticks, not measured hardware timing. Snapshots name the disk by
+SHA-256 and need the restoring machine to hold the same disk. A host-set
+clock, disk ejection and swapping, saving written blocks to a host file,
+D64 and other dump formats, and a cartridge with a disk drive are not
+modeled. With the retail Japanese IPL and a retail disk-only title, a
+private check boots the disk to the title's title screen; headless
+`cartridge run --disk-drive IPL --disk IMAGE` inserts a disk.
 
 A launch may also attach a SummerCart64 board, with a raw SD card image or
 an empty SD slot, before the first retired instruction. The model follows
@@ -4678,13 +4726,19 @@ flags (one byte each), the image's SHA-256, the number of written sectors
 (BE u64) and each written sector's number (BE u32) and 512 bytes in
 ascending order.
 An attached 64DD then appends `64DD` and a zero, the IPL's SHA-256, the
-1 KiB C2 buffer, 256-byte sector buffer and 64-byte microsequencer RAM,
-then ASIC_DATA, the kept status bits, the error flags, the kept BM_CTL
-bits and the drive ID (BE u16 each), then one byte each for the current
+disk's SHA-256 (zeros without a disk) and a disk-present byte, the number
+of written blocks (BE u64) and each written block's LBA (BE u16) and bytes
+in ascending LBA order, the 1 KiB C2 buffer, 256-byte sector buffer and
+64-byte microsequencer RAM, then ASIC_DATA, the kept status bits, the
+error flags, the kept BM_CTL bits, the kept BM_STATUS bits, ASIC_CUR_TK
+and the drive ID (BE u16 each), then one byte each for the current
 sector, microsequencer enable, host sector bytes, sector bytes, sector
-block, disk type and mechanism interrupt line, the six BCD clock bytes
-(year to second), the tick its current second began (BE u64) and the
-tick the command in progress completes (BE u64, all ones when idle).
+block, disk type, mechanism interrupt line, BM interrupt line and seek in
+progress, the standby and sleep delays (one byte each, 255 when disabled,
+each followed by an enabled byte), the six BCD clock bytes (year to
+second), the tick its current second began (BE u64), and the ticks the
+command in progress completes, the buffer manager's next step and the
+motor's next change (BE u64 each, all ones when none).
 The CPU stall model then appends `CPST`, a zero, the owed stall ticks
 (BE u32), and the prior COP1 result register (one byte, 0–31 or 255 for none).
 Only a pending Count writeback appends `CTWB`, a zero, and the destination

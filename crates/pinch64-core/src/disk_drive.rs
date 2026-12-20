@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The 64DD disk drive on the cartridge bus, with no disk inserted.
+//! The 64DD disk drive on the cartridge bus.
 //!
 //! The drive answers in PI Domain 2 at `0x05000000` and Domain 1 at
 //! `0x06000000`. Its window holds the C2 sector buffer (`0x000`, 1 KiB),
@@ -17,15 +17,23 @@
 //! interrupt, Cause bit 11, which libultra names `CAUSE_IP4` and enables
 //! with `OS_IM_CART`.
 //!
-//! Without a disk the buffer manager never starts, so no BM interrupt or
-//! sector request arises. Commands follow the pinned ares comparator
+//! Commands follow the pinned ares comparator
 //! (`ares/n64/dd/controller.cpp` at 99a40a4): a command written while the
-//! drive is busy is dropped after clearing the error flags; commands that
-//! need a disk set the self-diagnostic error, which reads as
-//! `LEO_STATUS_MECHANIC_ERROR`. Each command completes after
-//! [`RESPONSE_TICKS`], or [`SLEEP_TICKS`] for a sleep that stops a running
-//! motor, then raises the mechanism interrupt. Those delays are ares's
-//! estimates and a Pinch64 comparator choice, not measured hardware timing.
+//! drive is busy is dropped after clearing the error flags; without a disk,
+//! commands that need one set the self-diagnostic error, which reads as
+//! `LEO_STATUS_MECHANIC_ERROR`. Each command completes after a delay, then
+//! raises the mechanism interrupt. Seeks move the heads to a head and track
+//! and spin the motor up; the motor falls to standby and then stops after
+//! the standby and sleep delays. The buffer manager reads the sectors of
+//! the current track's blocks as ares's `drive.cpp` `bmRequest` does: each
+//! user sector lands in the sector buffer with a data request, the last C2
+//! sector of a block requests the C2 transfer, and each step raises the BM
+//! interrupt. Reading ASIC_STATUS acknowledges it and schedules the next
+//! step (`io.cpp`). Every delay is ares's estimate, halved from its
+//! 187.5 MHz count, and a Pinch64 comparator choice, not measured hardware
+//! timing. In write mode the buffer manager requests each user sector and
+//! writes the sector buffer to the disk at the next step, keeping the
+//! written blocks beside the read-only image as guest state.
 //!
 //! The drive's battery-backed real-time clock keeps BCD year (two digits),
 //! month, day, hour, minute and second, as ares's `rtc.cpp` does. It counts
@@ -33,7 +41,10 @@
 //! brought up to date before each clock command, as mupen64plus's
 //! `dd_controller.c` does. An invalid BCD time stops it.
 
-use crate::{GuestTime, PhysicalAddress};
+use crate::{
+    DiskImage, GuestTime, PhysicalAddress,
+    disk_image::{self, DiskWrites},
+};
 use sha2::{Digest, Sha256};
 use std::{fmt, sync::Arc};
 
@@ -75,9 +86,16 @@ const STATUS_HEAD_RETRACTED: u16 = 1 << 3;
 const STATUS_MOTOR_NOT_SPINNING: u16 = 1 << 4;
 const STATUS_RESET_STATE: u16 = 1 << 6;
 const STATUS_BUSY_STATE: u16 = 1 << 7;
+const STATUS_DISK_PRESENT: u16 = 1 << 8;
 const STATUS_MECHANIC_INTERRUPT: u16 = 1 << 9;
+const STATUS_BM_INTERRUPT: u16 = 1 << 10;
+const STATUS_BM_ERROR: u16 = 1 << 11;
+const STATUS_C2_TRANSFER: u16 = 1 << 12;
+const STATUS_DATA_REQUEST: u16 = 1 << 14;
+const MOTOR_STOPPED: u16 = STATUS_HEAD_RETRACTED | STATUS_MOTOR_NOT_SPINNING;
 
 /// `LEO_BM_CTL_*` in the high halfword.
+const BM_CTL_START: u16 = 1 << 15;
 const BM_CTL_MODE: u16 = 1 << 14;
 const BM_CTL_RESET: u16 = 1 << 12;
 const BM_CTL_DISABLE_OR: u16 = 1 << 11;
@@ -87,6 +105,22 @@ const BM_CTL_CLR_MECHANIC_INTR: u16 = 1 << 8;
 
 /// ERR_SECTOR bit 10 reports that no disk is present.
 const ERR_SECTOR_NO_DISK: u16 = 1 << 10;
+const ERR_SECTOR_MICRO: u16 = 1 << 14;
+
+const BM_STATUS_C1_SINGLE: u16 = 1 << 5;
+const BM_STATUS_C1_DOUBLE: u16 = 1 << 6;
+const BM_STATUS_MICRO: u16 = 1 << 9;
+const BM_STATUS_ERROR: u16 = 1 << 10;
+const BM_STATUS_RUNNING: u16 = 1 << 15;
+
+/// The first C2 sector, the last C2 sector, and the second block's first
+/// sector number.
+const C2_SECTOR: u8 = disk_image::SECTORS_PER_BLOCK as u8;
+const LAST_C2_SECTOR: u8 = 0x58;
+const BLOCK_SECTORS: u8 = 0x5a;
+/// CUR_TK bits 13 and 14: the drive has locked onto the track.
+const TRACK_LOCKED: u16 = 0x6000;
+const LAST_TRACK: u16 = disk_image::TRACKS - 1;
 /// SEQ_CTL bit 14 enables the microsequencer.
 const SEQ_CTL_MICRO_ENABLE: u16 = 1 << 14;
 /// The ASIC answers this fixed low byte with the current sector.
@@ -103,6 +137,20 @@ const DEVELOPMENT_ID: u16 = 4;
 /// to CPU ticks. Not hardware measurements.
 pub(crate) const RESPONSE_TICKS: u64 = 8_000 / 2;
 pub(crate) const SLEEP_TICKS: u64 = 83_000_000 / 2;
+/// A standby command that stops the heads of a spinning drive.
+const STANDBY_TICKS: u64 = 64_000_000 / 2;
+/// A seek, plus spin-up from standby or a stopped motor, plus each track
+/// crossed.
+const SEEK_TICKS: u64 = 993_000 / 2;
+const SPIN_UP_TICKS: u64 = 200_700_000 / 2;
+const TRACK_TICKS: u64 = 19_300 / 2;
+/// From a buffer manager start, or an acknowledged BM interrupt, to the
+/// next sector, plus one tick per 30 tracks from the edge.
+const BM_START_TICKS: u64 = 50_000 / 2;
+const BM_NEXT_TICKS: u64 = 38_000 / 2;
+/// The power-on standby and sleep delays, in seconds.
+const STANDBY_SECONDS: u8 = 3;
+const SLEEP_SECONDS: u8 = 1;
 
 /// The drive commands, as written to ASIC_CMD.
 mod command {
@@ -135,6 +183,7 @@ mod command {
 mod error {
     pub(super) const SELF_DIAGNOSTIC: u16 = 1 << 0;
     pub(super) const UNDEFINED_COMMAND: u16 = 1 << 4;
+    pub(super) const INVALID_PARAMETER: u16 = 1 << 5;
 }
 
 /// A user-supplied 64DD IPL ROM in canonical big-endian order.
@@ -230,13 +279,18 @@ fn register(address: u32) -> Option<u32> {
     offset.is_multiple_of(4).then_some(offset / 4)
 }
 
-/// The drive's guest-visible state. The IPL ROM is named by digest and
-/// supplied again by the restoring machine.
+/// The drive's guest-visible state. The IPL ROM and the disk are named by
+/// digest and supplied again by the restoring machine.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DiskDrive {
     #[serde(skip)]
     ipl: Option<DiskDriveIpl>,
     ipl_sha256: [u8; 32],
+    #[serde(skip)]
+    disk: Option<DiskImage>,
+    disk_sha256: Option<[u8; 32]>,
+    /// The disk's blocks as the guest wrote them.
+    writes: DiskWrites,
     #[serde(with = "crate::snapshot::bytes")]
     c2: Box<[u8; C2_BYTES]>,
     #[serde(with = "crate::snapshot::bytes")]
@@ -248,8 +302,25 @@ pub(crate) struct DiskDrive {
     status: u16,
     /// Internal error flags reported by REQUEST_STATUS.
     errors: u16,
-    /// BM_CTL bits 9–14 as last written.
+    /// BM_CTL bits 9–14 as last written. BLOCK clears when a block
+    /// transfer moves to its second block, and RESET holds the buffer
+    /// manager until a write clears it.
     bm_control: u16,
+    /// BM_STATUS bits 5, 6, 9, 10 and 15 (`BM_STATUS_*`).
+    bm_status: u16,
+    bm_interrupt: bool,
+    /// When the buffer manager next handles a sector.
+    bm_request: Option<GuestTime>,
+    /// ASIC_CUR_TK: the head (bit 12), track and lock bits.
+    current_track: u16,
+    /// A seek in progress spins the motor up when it completes.
+    seeking: bool,
+    /// When a spinning motor next falls to standby or stops.
+    motor_change: Option<GuestTime>,
+    /// Seconds from active to standby and from standby to a stopped motor,
+    /// `None` when disabled.
+    standby_seconds: Option<u8>,
+    sleep_seconds: Option<u8>,
     current_sector: u8,
     micro_enable: bool,
     host_sector_bytes: u8,
@@ -365,6 +436,9 @@ impl DiskDrive {
         let mut drive = Self {
             ipl_sha256: ipl.sha256,
             ipl: Some(ipl),
+            disk: None,
+            disk_sha256: None,
+            writes: DiskWrites::default(),
             c2: Box::new([0; C2_BYTES]),
             sector: Box::new([0; SECTOR_BYTES]),
             micro: Box::new([0; MICRO_BYTES]),
@@ -372,6 +446,14 @@ impl DiskDrive {
             status: 0,
             errors: 0,
             bm_control: 0,
+            bm_status: 0,
+            bm_interrupt: false,
+            bm_request: None,
+            current_track: 0,
+            seeking: false,
+            motor_change: None,
+            standby_seconds: None,
+            sleep_seconds: None,
             current_sector: 0,
             micro_enable: false,
             host_sector_bytes: 0,
@@ -389,19 +471,27 @@ impl DiskDrive {
 
     /// Power-on and HARD_RESET: cleared buffers and registers, the reset
     /// and disk-change flags set, the motor stopped and heads retracted.
-    /// The battery-backed clock keeps counting.
+    /// The battery-backed clock keeps counting and an inserted disk stays.
     fn power_on(&mut self) {
         let id = self.id;
         self.c2.fill(0);
         self.sector.fill(0);
         self.micro.fill(0);
         self.data = 0;
-        self.status = STATUS_RESET_STATE
-            | STATUS_DISK_CHANGE
-            | STATUS_HEAD_RETRACTED
-            | STATUS_MOTOR_NOT_SPINNING;
+        self.status = STATUS_RESET_STATE | STATUS_DISK_CHANGE | MOTOR_STOPPED;
+        if self.disk.is_some() {
+            self.status |= STATUS_DISK_PRESENT;
+        }
         self.errors = 0;
         self.bm_control = 0;
+        self.bm_status = 0;
+        self.bm_interrupt = false;
+        self.bm_request = None;
+        self.current_track = 0;
+        self.seeking = false;
+        self.motor_change = None;
+        self.standby_seconds = Some(STANDBY_SECONDS);
+        self.sleep_seconds = Some(SLEEP_SECONDS);
         self.current_sector = 0;
         self.micro_enable = false;
         self.host_sector_bytes = 0;
@@ -411,6 +501,14 @@ impl DiskDrive {
         self.mechanic_interrupt = false;
         self.response = None;
         self.id = id;
+    }
+
+    /// Keep the blocks the guest wrote to `previous`'s disk when this
+    /// drive holds the same disk, as a console reset leaves the disk.
+    pub(crate) fn carry_writes(&mut self, previous: &Self) {
+        if self.same_disk(previous) {
+            self.writes.clone_from(&previous.writes);
+        }
     }
 
     /// Keep `previous`'s battery-backed clock, as read at `previous_time`,
@@ -429,9 +527,10 @@ impl DiskDrive {
         self.ipl.as_ref().expect("a live drive holds its IPL")
     }
 
-    /// Take the IPL from the live drive after decoding a snapshot.
-    pub(crate) fn adopt_ipl(&mut self, live: &Self) {
+    /// Take the IPL and disk from the live drive after decoding a snapshot.
+    pub(crate) fn adopt_media(&mut self, live: &Self) {
         self.ipl.clone_from(&live.ipl);
+        self.disk.clone_from(&live.disk);
     }
 
     /// Whether `other` holds the same IPL image.
@@ -439,9 +538,32 @@ impl DiskDrive {
         self.ipl_sha256 == other.ipl_sha256
     }
 
+    /// Insert `disk` into an empty drive, which reports it present and
+    /// changed, as ares's `dd.cpp` `connect` does. Returns false when a disk
+    /// is already inserted.
+    pub(crate) fn insert(&mut self, disk: DiskImage) -> bool {
+        if self.disk.is_some() {
+            return false;
+        }
+        self.disk_sha256 = Some(disk.sha256());
+        self.disk = Some(disk);
+        self.writes = DiskWrites::default();
+        self.status |= STATUS_DISK_PRESENT | STATUS_DISK_CHANGE;
+        true
+    }
+
+    pub(crate) fn disk(&self) -> Option<&DiskImage> {
+        self.disk.as_ref()
+    }
+
+    /// Whether `other` holds the same disk, or neither holds one.
+    pub(crate) fn same_disk(&self, other: &Self) -> bool {
+        self.disk_sha256 == other.disk_sha256
+    }
+
     /// The cartridge interrupt line.
     pub(crate) fn interrupt(&self) -> bool {
-        self.mechanic_interrupt
+        self.mechanic_interrupt || self.bm_interrupt
     }
 
     /// Whether the drive decodes a PI word at `address` for a load or store.
@@ -521,20 +643,42 @@ impl DiskDrive {
         match index {
             DATA => self.data,
             STATUS_CMD => {
-                self.status | (u16::from(self.mechanic_interrupt) * STATUS_MECHANIC_INTERRUPT)
+                self.status
+                    | (u16::from(self.mechanic_interrupt) * STATUS_MECHANIC_INTERRUPT)
+                    | (u16::from(self.bm_interrupt) * STATUS_BM_INTERRUPT)
+                    | (u16::from(self.bm_status & BM_STATUS_ERROR != 0) * STATUS_BM_ERROR)
             }
-            // No disk: the heads have never found a track.
-            CUR_TK => 0,
-            // The buffer manager never runs or reports an error; BM_STATUS
-            // bit 8 echoes BM_CTL BLOCK, as in ares `io.cpp`.
-            BM => (self.bm_control & BM_CTL_BLOCK) >> 1,
-            ERR_SECTOR => ERR_SECTOR_NO_DISK,
+            CUR_TK => self.current_track,
+            // BM_STATUS bit 8 echoes BM_CTL BLOCK, as in ares `io.cpp`.
+            BM => self.bm_status | ((self.bm_control & BM_CTL_BLOCK) >> 1),
+            ERR_SECTOR => {
+                (u16::from(self.disk.is_none()) * ERR_SECTOR_NO_DISK)
+                    | (u16::from(self.bm_status & BM_STATUS_MICRO != 0) * ERR_SECTOR_MICRO)
+            }
             CUR_SECTOR => (u16::from(self.current_sector) << 8) | CUR_SECTOR_LOW,
             HOST_SECBYTE => u16::from(self.host_sector_bytes),
             SEC_BYTE => (u16::from(self.sector_block) << 8) | u16::from(self.sector_bytes),
             ID => self.id,
             _ => 0,
         }
+    }
+
+    /// The PI bus word at `address` for a CPU load completing at `at`.
+    /// Reading ASIC_STATUS acknowledges a BM interrupt and schedules the
+    /// buffer manager's next sector.
+    pub(crate) fn load_word(&mut self, address: PhysicalAddress, at: GuestTime) -> Option<u32> {
+        let word = self.read_word(address)?;
+        let status = ASIC_BASE + STATUS_CMD * 4;
+        if (address.0 == status || address.0 + 2 == status) && self.bm_interrupt {
+            self.bm_interrupt = false;
+            self.bm_request = Some(self.bm_delay(at, BM_NEXT_TICKS));
+        }
+        Some(word)
+    }
+
+    fn bm_delay(&self, at: GuestTime, ticks: u64) -> GuestTime {
+        let track = u64::from(self.current_track & 0xfff);
+        GuestTime::from_ticks(at.ticks() + ticks + track / 30)
     }
 
     /// Complete a store the PI finished at `at`.
@@ -562,7 +706,7 @@ impl DiskDrive {
         match index {
             DATA => self.data = value,
             STATUS_CMD => self.command(value, at),
-            BM => self.write_bm_control(value),
+            BM => self.write_bm_control(value, at),
             SEQ => self.micro_enable = value & SEQ_CTL_MICRO_ENABLE != 0,
             HARD_RESET if value == HARD_RESET_KEY => self.power_on(),
             HOST_SECBYTE => self.host_sector_bytes = value as u8,
@@ -576,15 +720,100 @@ impl DiskDrive {
         }
     }
 
-    /// BM_CTL. Without a disk the start bit (15) starts nothing, and a
-    /// buffer-manager reset has no transfer to clear.
-    fn write_bm_control(&mut self, value: u16) {
+    /// BM_CTL, as in ares's `io.cpp`. Releasing a held reset stops the
+    /// buffer manager and clears its requests and errors. Without a disk
+    /// the start bit (15) starts nothing.
+    fn write_bm_control(&mut self, value: u16, at: GuestTime) {
+        let held = self.bm_control & BM_CTL_RESET != 0;
         self.bm_control = value
             & (BM_CTL_MODE | BM_CTL_RESET | BM_CTL_DISABLE_OR | BM_CTL_DISABLE_C1 | BM_CTL_BLOCK);
         if value & BM_CTL_CLR_MECHANIC_INTR != 0 {
             self.mechanic_interrupt = false;
         }
         self.current_sector = value as u8;
+        if held && value & BM_CTL_RESET == 0 {
+            self.bm_status &= !(BM_STATUS_RUNNING | BM_STATUS_ERROR);
+            self.status &= !(STATUS_DATA_REQUEST | STATUS_C2_TRANSFER);
+            self.bm_interrupt = false;
+            self.bm_request = None;
+        }
+        if value & BM_CTL_START != 0 && self.disk.is_some() {
+            self.bm_status |= BM_STATUS_RUNNING;
+            self.bm_request = Some(self.bm_delay(at, BM_START_TICKS));
+        }
+    }
+
+    /// The buffer manager's step for the current sector (ares `bmRequest`).
+    /// A transfer keeps the motor active, as mupen64plus's `dd_update_bm`
+    /// does.
+    fn bm_step(&mut self, at: GuestTime) {
+        self.bm_request = None;
+        if self.bm_status & BM_STATUS_RUNNING == 0 {
+            self.bm_interrupt = false;
+            return;
+        }
+        self.status &= !(STATUS_DATA_REQUEST | STATUS_C2_TRANSFER);
+        self.bm_status &= BM_STATUS_RUNNING;
+        self.motor_active(at);
+        let second_block = self.current_sector >= BLOCK_SECTORS;
+        let sector = self.current_sector - u8::from(second_block) * BLOCK_SECTORS;
+        let disk = self
+            .disk
+            .as_ref()
+            .expect("a running buffer manager has a disk");
+        let lba = disk.lba(
+            u8::from(self.current_track & 0x1000 != 0),
+            self.current_track & 0xfff,
+            u8::from(second_block),
+        );
+        let length = usize::from(self.host_sector_bytes) + 1;
+        if self.bm_control & BM_CTL_MODE == 0 {
+            // Each step writes the sector the previous one requested, then
+            // requests the next; the step after the last sector only
+            // acknowledges it.
+            if sector <= C2_SECTOR {
+                if let Some(lba) = lba.filter(|_| sector > 0) {
+                    let input = &self.sector[..length];
+                    disk.write_sector(&mut self.writes, lba, usize::from(sector - 1), input);
+                }
+                self.status |= STATUS_DATA_REQUEST;
+            }
+            if sector >= C2_SECTOR {
+                if self.bm_control & BM_CTL_BLOCK != 0 {
+                    self.bm_control &= !BM_CTL_BLOCK;
+                    self.current_sector = u8::from(!second_block) * BLOCK_SECTORS;
+                } else {
+                    self.status &= !STATUS_DATA_REQUEST;
+                    self.bm_status &= !BM_STATUS_RUNNING;
+                }
+            }
+            self.current_sector = self.current_sector.wrapping_add(1);
+            self.bm_interrupt = true;
+            return;
+        }
+        if lba.is_some_and(|lba| disk.unreadable(lba)) {
+            self.bm_status |= BM_STATUS_C1_SINGLE | BM_STATUS_C1_DOUBLE;
+        }
+        if sector < C2_SECTOR {
+            let output = &mut self.sector[..length];
+            match lba {
+                Some(lba) => disk.read_sector(&self.writes, lba, usize::from(sector), output),
+                None => output.fill(0),
+            }
+            self.status |= STATUS_DATA_REQUEST;
+            self.current_sector += 1;
+        } else if sector < LAST_C2_SECTOR {
+            self.current_sector += 1;
+        } else if sector == LAST_C2_SECTOR {
+            self.status |= STATUS_C2_TRANSFER;
+            if self.bm_control & BM_CTL_BLOCK != 0 {
+                self.bm_control &= !BM_CTL_BLOCK;
+                self.current_sector = u8::from(!second_block) * BLOCK_SECTORS;
+            } else {
+                self.bm_status &= !BM_STATUS_RUNNING;
+            }
+        }
+        self.bm_interrupt = true;
     }
 
     fn command(&mut self, value: u16, at: GuestTime) {
@@ -595,8 +824,28 @@ impl DiskDrive {
         }
         self.status |= STATUS_BUSY_STATE;
         let mut ticks = RESPONSE_TICKS;
+        let disk = self.disk.is_some();
         match value {
-            command::NOP | command::SET_STANDBY | command::SET_SLEEP => {}
+            command::NOP => {}
+            command::READ_SEEK | command::WRITE_SEEK if disk => {
+                let track = self.data & 0xfff;
+                if self.data >> 12 > 1 || track > LAST_TRACK {
+                    self.errors |= error::INVALID_PARAMETER;
+                } else {
+                    ticks = self.seek(self.data);
+                    if value == command::WRITE_SEEK && self.rom_area() {
+                        self.status |= STATUS_WRITE_PROTECT_ERROR;
+                    }
+                }
+            }
+            command::RECALIBRATION | command::START if disk => ticks = self.seek(0),
+            command::STANDBY if disk => {
+                if self.status & MOTOR_STOPPED != MOTOR_STOPPED {
+                    ticks = STANDBY_TICKS;
+                }
+                self.motor_standby(at);
+            }
+            command::INDEX_LOCK_RETRY if disk => {}
             command::READ_SEEK
             | command::WRITE_SEEK
             | command::RECALIBRATION
@@ -604,12 +853,13 @@ impl DiskDrive {
             | command::STANDBY
             | command::INDEX_LOCK_RETRY => self.errors |= error::SELF_DIAGNOSTIC,
             command::SLEEP => {
-                let stopped = STATUS_HEAD_RETRACTED | STATUS_MOTOR_NOT_SPINNING;
-                if self.status & stopped != stopped {
+                if self.status & MOTOR_STOPPED != MOTOR_STOPPED {
                     ticks = SLEEP_TICKS;
                 }
-                self.status |= stopped;
+                self.motor_stop();
             }
+            command::SET_STANDBY => self.standby_seconds = self.delay_seconds(),
+            command::SET_SLEEP => self.sleep_seconds = self.delay_seconds(),
             command::CLEAR_CHANGE_FLAG => self.status &= !STATUS_DISK_CHANGE,
             command::CLEAR_RESET_FLAG => {
                 self.status &= !(STATUS_DISK_CHANGE | STATUS_RESET_STATE);
@@ -637,23 +887,119 @@ impl DiskDrive {
             command::READ_PROGRAM_VERSION => self.data = 0x0003,
             _ => self.errors |= error::UNDEFINED_COMMAND,
         }
-        if self.errors != 0 {
+        if self.errors != 0 || self.status & STATUS_WRITE_PROTECT_ERROR != 0 {
             self.status |= STATUS_MECHANIC_ERROR;
         }
         self.response = Some(GuestTime::from_ticks(at.ticks() + ticks));
     }
 
-    /// The tick at which the command in progress completes.
-    pub(crate) fn next_due(&self) -> Option<u64> {
-        self.response.map(GuestTime::ticks)
+    /// Move the heads to the head and track in `target` and lock onto it.
+    /// The motor counts as spinning from now; it spins up when the seek
+    /// completes. Returns the seek's delay.
+    fn seek(&mut self, target: u16) -> u64 {
+        let from = self.current_track & 0xfff;
+        let to = target & 0xfff;
+        let mut ticks = SEEK_TICKS + TRACK_TICKS * u64::from(from.abs_diff(to));
+        if self.status & MOTOR_STOPPED != 0 {
+            ticks += SPIN_UP_TICKS;
+        }
+        self.current_track = target | TRACK_LOCKED;
+        self.motor_change = None;
+        self.status &= !MOTOR_STOPPED;
+        self.seeking = true;
+        ticks
     }
 
-    /// Complete a command whose response is due at `time`.
+    /// Whether the current track is in the disk type's read-only area
+    /// (ares `seekTrack`): its physical zone, counting head 1 as one more,
+    /// is at most the disk type plus two.
+    fn rom_area(&self) -> bool {
+        const ZONE_STARTS: [u16; 7] = [0x09e, 0x13c, 0x1d1, 0x266, 0x2fb, 0x390, 0x425];
+        let track = self.current_track & 0xfff;
+        let zone = ZONE_STARTS.iter().filter(|&&start| track >= start).count()
+            + usize::from(self.current_track & 0x1000 != 0);
+        zone <= usize::from(self.disk_type) + 2
+    }
+
+    /// SET_STANDBY and SET_SLEEP: ASIC_DATA bit 8 disables the delay,
+    /// otherwise its low byte gives seconds, as in mupen64plus's
+    /// `dd_controller.c`.
+    fn delay_seconds(&self) -> Option<u8> {
+        (self.data & 0x100 == 0).then_some(self.data as u8)
+    }
+
+    fn after_seconds(at: GuestTime, seconds: Option<u8>) -> Option<GuestTime> {
+        seconds.map(|seconds| {
+            GuestTime::from_ticks(at.ticks() + u64::from(seconds) * crate::GUEST_TICKS_PER_SECOND)
+        })
+    }
+
+    fn motor_active(&mut self, at: GuestTime) {
+        self.status &= !MOTOR_STOPPED;
+        self.motor_change = Self::after_seconds(at, self.standby_seconds);
+    }
+
+    fn motor_standby(&mut self, at: GuestTime) {
+        self.status = (self.status & !STATUS_MOTOR_NOT_SPINNING) | STATUS_HEAD_RETRACTED;
+        self.motor_change = Self::after_seconds(at, self.sleep_seconds);
+    }
+
+    fn motor_stop(&mut self) {
+        self.status |= MOTOR_STOPPED;
+        self.motor_change = None;
+    }
+
+    /// The tick at which the drive next changes state by itself.
+    pub(crate) fn next_due(&self) -> Option<u64> {
+        [self.response, self.bm_request, self.motor_change]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(GuestTime::ticks)
+    }
+
+    /// Complete every change due by `time`, earliest first; at one tick a
+    /// command response comes before a sector and a sector before the
+    /// motor.
     pub(crate) fn advance(&mut self, time: GuestTime) {
-        if self.response.is_some_and(|due| due <= time) {
-            self.response = None;
-            self.status &= !STATUS_BUSY_STATE;
-            self.mechanic_interrupt = true;
+        loop {
+            let due = |event: Option<GuestTime>| event.filter(|&at| at <= time);
+            let events = [
+                due(self.response),
+                due(self.bm_request),
+                due(self.motor_change),
+            ];
+            let Some((index, at)) = events
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, at)| Some((index, at?)))
+                .min_by_key(|&(index, at)| (at, index))
+            else {
+                return;
+            };
+            match index {
+                0 => {
+                    self.response = None;
+                    if std::mem::take(&mut self.seeking) {
+                        if self.disk.is_some() {
+                            self.motor_active(at);
+                        } else {
+                            self.motor_stop();
+                        }
+                    }
+                    self.status &= !STATUS_BUSY_STATE;
+                    self.mechanic_interrupt = true;
+                }
+                1 => self.bm_step(at),
+                _ => {
+                    // Active falls to standby; standby stops.
+                    if self.status & STATUS_HEAD_RETRACTED != 0 {
+                        self.motor_stop();
+                    } else {
+                        self.motor_standby(at);
+                    }
+                }
+            }
         }
     }
 
@@ -661,6 +1007,9 @@ impl DiskDrive {
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
         hash.update(b"64DD\0");
         hash.update(self.ipl_sha256);
+        hash.update(self.disk_sha256.unwrap_or([0; 32]));
+        hash.update([u8::from(self.disk_sha256.is_some())]);
+        self.writes.hash_state(hash);
         hash.update(&self.c2[..]);
         hash.update(&self.sector[..]);
         hash.update(&self.micro[..]);
@@ -669,6 +1018,8 @@ impl DiskDrive {
             self.status,
             self.errors,
             self.bm_control,
+            self.bm_status,
+            self.current_track,
             self.id,
         ] {
             hash.update(value.to_be_bytes());
@@ -681,14 +1032,18 @@ impl DiskDrive {
             self.sector_block,
             self.disk_type,
             u8::from(self.mechanic_interrupt),
+            u8::from(self.bm_interrupt),
+            u8::from(self.seeking),
+            self.standby_seconds.unwrap_or(0xff),
+            u8::from(self.standby_seconds.is_some()),
+            self.sleep_seconds.unwrap_or(0xff),
+            u8::from(self.sleep_seconds.is_some()),
         ]);
         hash.update(self.clock.time);
         hash.update(self.clock.second_began.to_be_bytes());
-        hash.update(
-            self.response
-                .map_or(u64::MAX, GuestTime::ticks)
-                .to_be_bytes(),
-        );
+        for event in [self.response, self.bm_request, self.motor_change] {
+            hash.update(event.map_or(u64::MAX, GuestTime::ticks).to_be_bytes());
+        }
     }
 }
 
@@ -806,5 +1161,92 @@ mod tests {
             let stopped = after(clock(time), 5 * SECOND);
             assert_eq!(stopped.time, time, "{time:x?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use super::*;
+
+    const SECOND: u64 = crate::GUEST_TICKS_PER_SECOND;
+
+    fn drive() -> DiskDrive {
+        let mut bytes = vec![0; IPL_BYTES];
+        bytes[..4].copy_from_slice(&DiskDriveIpl::SIGNATURE);
+        let mut drive = DiskDrive::new(DiskDriveIpl::new(bytes.into()).unwrap());
+        let image = crate::disk_image::tests::image(0, &[]);
+        assert!(drive.insert(DiskImage::new(image.into()).unwrap()));
+        drive
+    }
+
+    fn at(ticks: u64) -> GuestTime {
+        GuestTime::from_ticks(ticks)
+    }
+
+    /// Issue `command` with `data` at `time` and complete it.
+    fn command(drive: &mut DiskDrive, command: u16, data: u16, time: u64) -> u64 {
+        drive.data = data;
+        drive.command(command, at(time));
+        let done = drive.response.expect("a command in progress").ticks();
+        drive.advance(at(done));
+        drive.mechanic_interrupt = false;
+        done
+    }
+
+    #[test]
+    fn a_seek_from_a_stopped_motor_spins_it_up_and_each_track_adds_time() {
+        let mut drive = drive();
+        let first = command(&mut drive, command::READ_SEEK, 12, 0);
+        assert_eq!(first, SEEK_TICKS + SPIN_UP_TICKS + 12 * TRACK_TICKS);
+        let second = command(&mut drive, command::READ_SEEK, 0x1004, first);
+        assert_eq!(second - first, SEEK_TICKS + 8 * TRACK_TICKS);
+        assert_eq!(drive.current_track, 0x7004);
+    }
+
+    #[test]
+    fn an_active_motor_falls_to_standby_then_stops_after_its_delays() {
+        let mut drive = drive();
+        let done = command(&mut drive, command::START, 0, 0);
+        assert_eq!(drive.status & MOTOR_STOPPED, 0);
+        drive.advance(at(done + u64::from(STANDBY_SECONDS) * SECOND - 1));
+        assert_eq!(drive.status & MOTOR_STOPPED, 0);
+        let standby = done + u64::from(STANDBY_SECONDS) * SECOND;
+        drive.advance(at(standby));
+        assert_eq!(drive.status & MOTOR_STOPPED, STATUS_HEAD_RETRACTED);
+        drive.advance(at(standby + u64::from(SLEEP_SECONDS) * SECOND));
+        assert_eq!(drive.status & MOTOR_STOPPED, MOTOR_STOPPED);
+        assert_eq!(drive.next_due(), None);
+        // A seek clears a pending fall; a disabled delay keeps the motor.
+        let done = command(
+            &mut drive,
+            command::SET_STANDBY,
+            0x0100,
+            standby + 2 * SECOND,
+        );
+        command(&mut drive, command::START, 0, done);
+        assert_eq!(drive.motor_change, None);
+        assert_eq!(drive.next_due(), None);
+        assert_eq!(drive.status & MOTOR_STOPPED, 0);
+    }
+
+    #[test]
+    fn an_acknowledged_bm_interrupt_schedules_the_next_sector() {
+        let mut drive = drive();
+        let done = command(&mut drive, command::READ_SEEK, 60, 0);
+        drive.write_bm_control(BM_CTL_START | BM_CTL_MODE, at(done));
+        let first = done + BM_START_TICKS + 2;
+        assert_eq!(drive.next_due(), Some(first));
+        drive.advance(at(first));
+        assert!(drive.interrupt());
+        // The transfer keeps the motor active.
+        assert_eq!(drive.next_due(), Some(first + 3 * SECOND));
+        let status = PhysicalAddress(ASIC_BASE + STATUS_CMD * 4);
+        let word = drive.load_word(status, at(first + 100)).unwrap();
+        assert_ne!(word & u32::from(STATUS_BM_INTERRUPT) << 16, 0);
+        assert!(!drive.interrupt());
+        assert_eq!(drive.bm_request, Some(at(first + 100 + BM_NEXT_TICKS + 2)));
+        // A second read before the next sector schedules nothing new.
+        drive.load_word(status, at(first + 200)).unwrap();
+        assert_eq!(drive.bm_request, Some(at(first + 100 + BM_NEXT_TICKS + 2)));
     }
 }

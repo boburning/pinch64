@@ -81,6 +81,8 @@ pub struct RunOptions<'a> {
     pub image: &'a Path,
     /// `image` is a 64DD IPL: boot a console with the drive and no cartridge.
     pub disk_drive: bool,
+    /// A 64DD disk to insert with `disk_drive`.
+    pub disk: Option<&'a Path>,
     /// The request count. `None` takes it from `movie`.
     pub fields: Option<u32>,
     #[cfg(feature = "native-cpu")]
@@ -1904,10 +1906,14 @@ fn boot_disk_drive(
     bytes: Vec<u8>,
     accessory: Option<pinch64_host::Accessory>,
 ) -> Result<Booted, String> {
+    let disk = options
+        .disk
+        .map(|path| crate::read_disk_image(path, options.format))
+        .transpose()?;
     pinch64_core::DiskDriveIpl::new(bytes.into())
         .map_err(|error| format!("{}: 64DD IPL: {error}", options.image.display()))
         .and_then(|ipl| {
-            CartridgeSession::boot_disk_drive(ipl, options.hardware, accessory)
+            CartridgeSession::boot_disk_drive(ipl, disk, options.hardware, accessory)
                 .map(|session| (session, None))
                 .map_err(|error| format!("{}: {error}", options.image.display()))
         })
