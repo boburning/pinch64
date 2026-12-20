@@ -62,8 +62,11 @@ pub struct RollbackOptions<'a> {
     pub save_out: Option<&'a Path>,
     /// Take a checkpoint only before every this many requests.
     pub checkpoint_every: u32,
+<<<<<<< HEAD
     /// Ports, counted from 0, with a Rumble Pak.
     pub rumble_paks: &'a [usize],
+=======
+>>>>>>> origin/main
     /// Delay every port by the greatest lateness instead of predicting.
     pub delay: bool,
     pub expansion_pak: bool,

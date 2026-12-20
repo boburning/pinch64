@@ -16,6 +16,11 @@ const GAME_BOY_ROM_LIMIT: u64 = 8 << 20;
 /// The largest supported cartridge RAM (128 KiB) and a 48-byte clock footer.
 const GAME_BOY_SAVE_LIMIT: u64 = (128 << 10) + 48;
 
+/// The accessory in each controller port at boot.
+pub type PortAccessories = [Option<Accessory>; 4];
+/// The SHA-256 of the save file each port's Game Boy cartridge started from.
+pub type GameBoySaves = [Option<String>; 4];
+
 #[derive(clap::Args)]
 pub struct PakOptions {
     /// Mount a copy of an existing 32 KiB Controller Pak on port 1. Guest
@@ -59,8 +64,8 @@ pub struct PakOptions {
     /// or Game Boy Color cartridge of GB_ROM (ROM-only, MBC1, MBC2, MBC3
     /// with or without its timer, or MBC5). Its RAM starts at zero and a
     /// timer at day 0 unless --game-boy-save gives a save. Repeatable.
-    /// Movies, traces and declared starts do not record it yet.
-    #[arg(long, value_name = "PORT=GB_ROM", value_parser = port_file, conflicts_with_all = ["movie", "movie_out", "verify_trace"])]
+    /// Declared starts and movies name the ROM and save by SHA-256.
+    #[arg(long, value_name = "PORT=GB_ROM", value_parser = port_file)]
     transfer_pak: Vec<(usize, PathBuf)>,
     /// Start the Game Boy cartridge in controller PORT's Transfer Pak from
     /// a copy of this save file: its RAM and, for an MBC3 timer, a clock
@@ -245,11 +250,6 @@ impl PakOptions {
             )
     }
 
-    /// Whether a Transfer Pak is mounted, which a declared start cannot name.
-    pub fn has_transfer_pak(&self) -> bool {
-        !self.transfer_pak.is_empty()
-    }
-
     /// Load the planned changes in request order, keeping the given order
     /// for one request.
     pub fn changes(&self) -> Result<Vec<Change>, String> {
@@ -314,8 +314,11 @@ impl PakOptions {
         self.pak_change.iter().map(|change| change.before).max()
     }
 
-    pub fn read(&self) -> Result<[Option<Accessory>; 4], String> {
+    /// The accessory each port starts with, and the SHA-256 of each Transfer
+    /// Pak's Game Boy save file as read, which declared starts name.
+    pub fn read(&self) -> Result<(PortAccessories, GameBoySaves), String> {
         let mut paks = [None, None, None, None];
+        let mut game_boy_saves = [None, None, None, None];
         if self.rumble_pak {
             paks[0] = Some(Accessory::RumblePak);
         }
@@ -358,7 +361,8 @@ impl PakOptions {
                     port + 1
                 ));
             }
-            let cartridge = self.game_boy(*port, rom)?;
+            let (cartridge, save) = self.game_boy(*port, rom)?;
+            game_boy_saves[*port] = save;
             let saved = self.game_boy_save_out.iter().any(|(at, _)| at == port);
             if saved && game_boy_save::file(&cartridge, Default::default(), 0).is_none() {
                 return Err(format!(
@@ -404,12 +408,16 @@ impl PakOptions {
                 ));
             }
         }
-        Ok(paks)
+        Ok((paks, game_boy_saves))
     }
 
     /// The Game Boy cartridge of `rom` for `port`, with its save if one is
-    /// given.
-    fn game_boy(&self, port: usize, rom: &Path) -> Result<GameBoyCartridge, String> {
+    /// given, and that save file's SHA-256.
+    fn game_boy(
+        &self,
+        port: usize,
+        rom: &Path,
+    ) -> Result<(GameBoyCartridge, Option<String>), String> {
         let bytes = crate::case::read_bounded(rom, GAME_BOY_ROM_LIMIT, "Game Boy ROM")
             .map_err(|e| e.to_string())?;
         let save = self
@@ -421,13 +429,14 @@ impl PakOptions {
                     .map_err(|e| e.to_string())
             })
             .transpose()?;
-        game_boy_save::mount(bytes.into(), save.as_deref()).map_err(|e| {
+        let cartridge = game_boy_save::mount(bytes.into(), save.as_deref()).map_err(|e| {
             format!(
                 "cannot insert the Game Boy cartridge {} in port {}: {e}",
                 rom.display(),
                 port + 1
             )
-        })
+        })?;
+        Ok((cartridge, save.as_deref().map(sha256_hex)))
     }
 
     pub fn export(
@@ -699,11 +708,19 @@ pub(crate) fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
     }
 }
 
-pub fn identities(session: &CartridgeSession) -> [Option<Pak>; 4] {
+/// What each port holds at boot, as a declared start names it, given each
+/// Transfer Pak's Game Boy save file digest from `PakOptions::read`.
+pub fn identities(session: &CartridgeSession, game_boy_saves: &GameBoySaves) -> [Option<Pak>; 4] {
     std::array::from_fn(|port| {
         card(session, port)
             .map(|bytes| Pak::Controller(sha256_hex(bytes)))
             .or_else(|| motor(session, port).map(|_| Pak::Rumble))
+            .or_else(|| {
+                game_boy(session, port).map(|cartridge| Pak::Transfer {
+                    rom: lower_hex(cartridge.rom_sha256()),
+                    save: game_boy_saves[port].clone(),
+                })
+            })
     })
 }
 

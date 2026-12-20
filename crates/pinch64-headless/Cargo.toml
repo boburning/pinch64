@@ -18,6 +18,10 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 
+[dev-dependencies]
+# Authored BPS patches in the `--patch` tests.
+crc32fast.workspace = true
+
 [features]
 native-cpu = ["pinch64-host/native-cpu"]
 # Compiled RSP blocks, as in the player frontends. Opt-in here so reference

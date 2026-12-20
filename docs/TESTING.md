@@ -976,14 +976,16 @@ use `--buffered-eeprom` on both runs. Its `buffered-eeprom` marker follows
 `boot` or `expansion-pak` and precedes the save identity. Without that marker a
 boot declaration requires timed writes. A hardware mismatch in either
 direction refuses replay before the first request. A declared start
-still excludes `--is-viewer`, `--sd-card`, `--disk-drive-ipl`, `--bio-sensor`, `--snap-station` and `--transfer-pak`. Scripts without a start line use the requested
+still excludes `--is-viewer`, `--sd-card`, `--disk-drive-ipl`, `--bio-sensor` and `--snap-station`. Scripts without a start line use the requested
 launch hardware.
 
 For a recording with controller accessories, supply the same starting media.
 Use `--controller-pak FILE` or `--rumble-pak` on port 1 and repeat
 `--port-controller-pak PORT=FILE` or `--port-rumble-pak PORT` for ports 2–4.
 Each port accepts one Pak. Omitted slots are empty. Mounting a Pak leaves
-the script's pad connections unchanged. Transfer Pak starts cannot replay here.
+the script's pad connections unchanged. For a Transfer Pak start, supply
+`--transfer-pak PORT=GB_ROM` with the same Game Boy ROM and, when the start
+names a `gbsave`, `--game-boy-save PORT=FILE` with the same save file.
 A Controller Pak input must already exist and contain exactly 32 KiB of raw
 card data. Keep a copy from **before** the recording. The desktop may have
 updated its working card since then. Headless runs use independent in-memory
@@ -1087,10 +1089,14 @@ JSON `paks` reports `{"kind": "transfer_pak", "rom_sha256": …,
 "initial_ram_sha256": …, "final_ram_sha256": …, "changed": …}` and, with an
 output, `"written"`. The RAM digests leave out the clock; a cartridge
 without RAM has neither digest, and `changed` is then false. A cartridge
-that keeps neither RAM nor a timer refuses `--game-boy-save-out`. Movies, traces
-and declared starts do not record the Pak, so `--transfer-pak` excludes
-`--movie`, `--movie-out` and `--verify-trace`, and a script with a start
-line refuses it. A Transfer Pak stays in its slot, so `--pak-change` cannot
+that keeps neither RAM nor a timer refuses `--game-boy-save-out`. A declared
+start, and so a movie, names the Pak in the port's place (after `port P` for
+ports 2–4) as `transfer ROM_SHA256`, followed by `gbsave SAVE_SHA256` when
+`--game-boy-save` gave a file; a replay must supply the same files. The save
+file's bytes are its identity, so keep a copy from before the recording: a
+file rewritten since, even with only a new write time in its clock footer,
+no longer matches. When the start names no `gbsave`, omit `--game-boy-save`,
+even if the desktop has since created the file. A Transfer Pak stays in its slot, so `--pak-change` cannot
 name its port.
 
 To run a game as at a Pokémon Snap Station kiosk, add `--snap-station`. It
@@ -3697,7 +3703,8 @@ effects are compared with what was published (`rechecked_requests`) and
 never published twice; a difference stops publication and fails the
 session, and `--save-out` still writes the save published before it.
 `--rumble-pak` and `--port-rumble-pak PORT` (2 to 4, repeatable) boot
-with a Rumble Pak on port 1 or that port, as for `cartridge run`. `published.rumble` gives, per port, null or the motor state and the
+with a Rumble Pak on port 1 or that port, as for `cartridge run`.
+`published.rumble` gives, per port, null or the motor state and the
 `on_requests`, `first_on` and `last_on` counts of the plain run's `paks`
 entry, from published requests only, so a motor command made on a
 prediction that a repair undoes never reaches it.
@@ -4388,6 +4395,37 @@ binds no cheats, as it binds no input: `--verify-trace` needs the same
 cheats, so `--cheats` conflicts with `--code-verify`. The pilot does not
 cover a
 standalone player toggle.
+
+### Exact-base patches
+
+`pinch64 cartridge run --patch FILE` applies a BPS patch to the cartridge
+image before boot (`pinch64_host::patch`, written from the public BPS
+specification). Repeat `--patch` to apply several in the given order, each
+to the exact bytes the previous one produced. A patch's source CRC-32 and
+size must match either those bytes as given or their canonical z64 order,
+so a patch made for another revision, or for a byte order other than the
+given bytes or their z64 order, is refused before boot (startup stage
+`input`, as is a patch file that cannot be read); the report's `patches.applied[].source` says which
+view matched. The decoder checks the patch's own CRC-32, bounds every
+copy, refuses a target larger than the cartridge ROM aperture, and checks
+the result against the target CRC-32, and a result that is not a
+cartridge image is refused as the patched image. The run reads the image
+and patch files and never writes them; an output path that names a patch
+is refused like any other input.
+
+The patched image is the run's content: `cartridge_sha256`, and so
+movies, traces and snapshots, bind the patched image's canonical SHA-256,
+and the report keeps the original's under `patches.original_sha256` with
+each patch file's SHA-256. A movie recorded with patches replays only on the
+same patched image, whether `--patch` builds it or the file already holds it. Headless runs take saves only from explicit `--save`
+files, so patched progress stays apart unless the user passes the same
+file; separating a player's default progress waits for the Slint player
+(#370). The unit tests in `pinch64_host::patch` and
+`a_bps_patch_changes_the_image_that_boots_and_its_identity` use authored
+images and patches built by the specification, plus one hand-assembled
+patch whose checksums came from Python's zlib; no game data is involved.
+No patch from an independent BPS producer (Flips or beat) is checked in
+yet, so this is not yet the independently qualified fixture #419 asks for.
 
 ### Image clarity comparisons
 
