@@ -171,7 +171,11 @@ impl Changes {
                 "empty"
             },
         };
-        let written = session.machine().written_disk_image();
+        let written = session
+            .machine()
+            .disk_image()
+            .and_then(|_| session.machine().written_disk_image())
+            .filter(|_| session.halted().is_none());
         if let Some((disk, writes)) = session.take_disk() {
             let (bytes, blocks) = written.expect("a disk in the drive has an image");
             report.sha256 = Some(sha256_hex(&bytes));
@@ -201,6 +205,7 @@ impl Changes {
             .ejected
             .iter()
             .position(|(other, _)| other.sha256() == disk.sha256());
+        let fresh = crate::result::lower_hex(&disk.sha256());
         let inserted = match returning {
             // The same disk, under its identity, with what the guest wrote.
             Some(position) => {
@@ -214,11 +219,16 @@ impl Changes {
             None => session.insert_disk(disk),
         };
         if inserted {
-            let (bytes, _) = session
-                .machine()
-                .written_disk_image()
-                .expect("the inserted disk has an image");
-            report.sha256 = Some(sha256_hex(&bytes));
+            report.sha256 = Some(match returning {
+                Some(_) => {
+                    let (bytes, _) = session
+                        .machine()
+                        .written_disk_image()
+                        .expect("the inserted disk has an image");
+                    sha256_hex(&bytes)
+                }
+                None => fresh,
+            });
         } else {
             report.outcome = if session.halted().is_some() {
                 "unavailable"
@@ -383,6 +393,8 @@ mod tests {
         let planned = ["0:none", &format!("0:{}", copy.display()), "1:none"]
             .map(|text| planned_change(text).unwrap());
         let mut changes = Changes::load(&planned, crate::Format::Text).unwrap();
+        // The copy has been read; nothing is left behind if a check fails.
+        std::fs::remove_dir_all(&dir).unwrap();
         let reports = changes.apply(&mut session, 0);
         assert!(reports.iter().all(|report| report.outcome == "done"));
         assert_eq!(reports[0].written_blocks, Some(1));
@@ -396,6 +408,5 @@ mod tests {
         // Taken out again, it still counts the write.
         let reports = changes.apply(&mut session, 1);
         assert_eq!(reports[0].written_blocks, Some(1));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
