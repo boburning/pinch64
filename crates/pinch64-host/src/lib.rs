@@ -35,6 +35,7 @@ mod render;
 pub mod save_migration;
 pub mod script;
 mod storage;
+mod voice;
 
 pub use audio::{OUTPUT_RATE, QueueSteering, Resampler};
 pub use cartridge::{
@@ -67,6 +68,7 @@ pub use storage::{
     create_owned_state, output_aliases, previous_save_name, same_path_name, write_owned_state,
     write_state,
 };
+pub use voice::voice_word_name;
 
 use pinch64_core::{
     AudioBatch, ControllerState, ExecutionExit, Machine, PhysicalAddress, RunReport, SnapshotError,

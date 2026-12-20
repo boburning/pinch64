@@ -3,7 +3,7 @@
 //! A virtual Voice Recognition Unit and scripted utterances.
 
 use pinch64_host::movie::{SayEvent, VoiceUnit};
-use pinch64_host::{CartridgeSession, Utterance, VoiceOutcomes};
+use pinch64_host::{CartridgeSession, Utterance, VoiceOutcomes, voice_word_name};
 
 #[derive(clap::Args, Default)]
 pub struct VoiceOptions {
@@ -280,18 +280,22 @@ impl VoiceRun {
         problems
     }
     /// The report: the port, the dictionary as the guest loaded it, as hex
-    /// bytes, and each utterance.
+    /// bytes, each word's readable name where it has one, and each
+    /// utterance.
     pub fn report(&self, session: &CartridgeSession) -> serde_json::Value {
-        let words: Vec<String> = session
-            .machine()
-            .voice_words()
-            .unwrap_or_default()
+        let dictionary = session.machine().voice_words().unwrap_or_default();
+        let words: Vec<String> = dictionary
             .iter()
             .map(|word| word.iter().map(|byte| format!("{byte:02x}")).collect())
+            .collect();
+        let names: Vec<Option<String>> = dictionary
+            .iter()
+            .map(|word| voice_word_name(word))
             .collect();
         serde_json::json!({
             "port": self.port + 1,
             "dictionary": words,
+            "names": names,
             "listening": session.machine().voice_listening(),
             "said": self.said,
         })

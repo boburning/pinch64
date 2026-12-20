@@ -233,8 +233,10 @@ mapping leaves free, labelled in **Port 1 Controls**:
   loaded, in the order it loaded them, then speech that matches no word,
   then back to the first word. Until you pick a word, the choice is speech
   that matches no word. An on-screen message shows the choice by number,
-  for example `Voice word 3 of 27`. The core cannot show the words
-  themselves yet.
+  for example `Voice word 3 of 27`. A word that a Japanese game loaded in
+  kana also shows its kana, for example `Voice word 4 of 20, こんにちわ`,
+  if the frontend's font has them. English games load phonetic codes, which
+  the core cannot name yet.
 - **L3** (`Voice word: say`) says the choice. The message says whether the
   unit took it. The unit takes a word only while it is listening and the
   game has read the previous one. Many games listen only while you hold
