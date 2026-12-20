@@ -392,8 +392,26 @@ fn port_list(ports: &[usize]) -> String {
 }
 
 /// The guest's setup message: one line of words, then its contract.
-fn hello(contract: &str, ports: &[usize], delay: u32) -> Vec<u8> {
-    format!("hello ports {} delay {delay}\n{contract}", port_list(ports)).into_bytes()
+fn hello(contract: &str, ports: &[usize], delay: u32, fields: u32) -> Vec<u8> {
+    format!(
+        "hello ports {} delay {delay} fields {fields}\n{contract}",
+        port_list(ports)
+    )
+    .into_bytes()
+}
+
+/// Why two peers' ports cannot run the session: together they must own
+/// each connected port once.
+fn port_problem(ours: &[usize], theirs: &[usize], connected: [bool; 4]) -> Option<String> {
+    let mut all: Vec<usize> = ours.iter().chain(theirs).copied().collect();
+    all.sort_unstable();
+    let expected: Vec<usize> = (0..4).filter(|&port| connected[port]).collect();
+    (all != expected).then(|| {
+        format!(
+            "the peers must own the connected ports {}, each once",
+            port_list(&expected)
+        )
+    })
 }
 
 /// The host's answer to a hello, as the text it sends: `welcome` with its
@@ -404,6 +422,7 @@ fn answer(
     ours: &Contract,
     ports: &[usize],
     delay: u32,
+    fields: u32,
     connected: [bool; 4],
     epoch: u64,
 ) -> (String, Option<Vec<usize>>) {
@@ -415,8 +434,16 @@ fn answer(
         return refuse(vec!["the hello has no contract".into()]);
     };
     let words: Vec<&str> = first.split(' ').collect();
-    let (remote, their_delay) = match words[..] {
-        ["hello", "ports", remote, "delay", their_delay] => (parse_ports(remote), their_delay),
+    let (remote, their_delay, their_fields) = match words[..] {
+        [
+            "hello",
+            "ports",
+            remote,
+            "delay",
+            their_delay,
+            "fields",
+            their_fields,
+        ] => (parse_ports(remote), their_delay, their_fields),
         _ => return refuse(vec!["the hello's first line is malformed".into()]),
     };
     let mut reasons = match Contract::parse(contract) {
@@ -428,19 +455,14 @@ fn answer(
             "another input delay: here {delay}, the peer {their_delay}"
         ));
     }
+    if their_fields != fields.to_string() {
+        reasons.push(format!(
+            "another session length: here {fields} requests, the peer {their_fields}"
+        ));
+    }
     match &remote {
         None => reasons.push("the peer's ports are malformed".into()),
-        Some(remote) => {
-            let mut all: Vec<usize> = ports.iter().chain(remote).copied().collect();
-            all.sort_unstable();
-            let expected: Vec<usize> = (0..4).filter(|&port| connected[port]).collect();
-            if all != expected {
-                reasons.push(format!(
-                    "the peers must own the connected ports {}, each once",
-                    port_list(&expected)
-                ));
-            }
-        }
+        Some(remote) => reasons.extend(port_problem(ports, remote, connected)),
     }
     if !reasons.is_empty() {
         return refuse(reasons);
@@ -563,6 +585,7 @@ async fn setup(
             contract,
             &options.ports,
             options.delay,
+            options.fields,
             connected,
             epoch,
         );
@@ -607,7 +630,12 @@ async fn setup(
             Err(error) => return Ok(Err(format!("the host closed the connection: {error}"))),
         };
         let sent = send
-            .write_all(&hello(contract_text, &options.ports, options.delay))
+            .write_all(&hello(
+                contract_text,
+                &options.ports,
+                options.delay,
+                options.fields,
+            ))
             .await;
         if let Err(error) = sent {
             return Ok(Err(format!("the host closed the connection: {error}")));
@@ -634,6 +662,10 @@ async fn setup(
             ),
             _ => return Err("the answer is malformed".into()),
         };
+        if let Some(problem) = port_problem(&options.ports, &remote, connected) {
+            connection.close(1u32.into(), b"refused");
+            return Ok(Err(format!("the host's ports do not fit: {problem}")));
+        }
         Ok(Ok((endpoint, connection, Setup { epoch, remote })))
     }
 }
@@ -647,6 +679,10 @@ struct Sender<'a> {
     epoch: u64,
     sequence: u64,
     held: Option<Vec<u8>>,
+    /// When a datagram was last sent, for resends.
+    last: Instant,
+    /// Send without fault injection: the closing acknowledgements.
+    exempt: bool,
 }
 
 impl Sender<'_> {
@@ -667,16 +703,19 @@ impl Sender<'_> {
         known: u32,
         holding: u32,
     ) {
+        self.last = Instant::now();
         let last = known.min(acked.saturating_add(wire::WINDOW));
         let entries: Vec<Vec<Pad>> = (acked..last).map(|entry| self.local(entry)).collect();
         let datagram = wire::encode(self.epoch, acked, holding, &entries);
         self.sequence += 1;
-        if wire::dropped(self.sequence, self.options.drop) {
+        // Each role drops its own choice of sequence numbers.
+        let role = u64::from(self.options.listen.is_some()) << 63;
+        if !self.exempt && wire::dropped(self.sequence ^ role, self.options.drop) {
             stats.dropped += 1;
             return;
         }
         let mut out = vec![datagram];
-        if self.options.reorder {
+        if self.options.reorder && !self.exempt {
             match self.held.take() {
                 Some(earlier) => out.push(earlier),
                 None => self.held = out.pop(),
@@ -708,6 +747,37 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         std::fs::read_to_string(&options.contract).map_err(|error| error.to_string())?;
     let contract = Contract::parse(&contract_text)?;
     let connected = script.ports_at(0).map(|port| port.is_some());
+    // The contract file is this peer's own: its program, ports and
+    // timeline lines must describe the session it runs. The core, host and
+    // other lines are taken from the file as written.
+    let mut session = boot(&bytes);
+    let lines: Vec<&str> = contract_text.lines().collect();
+    let expected = [
+        format!("program {}", hex(&session.cartridge_sha256())),
+        format!(
+            "ports {}",
+            (1..=4)
+                .filter(|&port| connected[port - 1])
+                .map(|port| port.to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        format!("timeline delay {}", options.delay),
+    ];
+    for line in &expected {
+        if !lines.contains(&line.as_str()) {
+            eprintln!("{}: has no line `{line}`", options.contract.display());
+            return Ok(ExitCode::from(2));
+        }
+    }
+    // Ports connect and disconnect only at agreed boundaries, which the
+    // trial does not exchange.
+    if let Some(entry) = (1..options.fields)
+        .find(|&entry| script.ports_at(u64::from(entry)).map(|port| port.is_some()) != connected)
+    {
+        eprintln!("the script changes which ports are connected at entry {entry}");
+        return Ok(ExitCode::from(2));
+    }
     let started = Instant::now();
     let (endpoint, connection, setup) =
         match setup(&options, &contract_text, &contract, connected).await? {
@@ -720,7 +790,6 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     let setup_ns = started.elapsed().as_nanos();
 
     let mut stats = Stats::default();
-    let mut session = boot(&bytes);
     let rest = at_rest(&script);
     let mut remote = Entries::new(options.fields, setup.remote.len());
     // The other peer holds every entry of ours before this.
@@ -731,6 +800,8 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         epoch: setup.epoch,
         sequence: 0,
         held: None,
+        last: Instant::now(),
+        exempt: false,
     };
     let mut digests = Vec::with_capacity(options.fields as usize);
     for request in 0..options.fields {
@@ -761,14 +832,18 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
                             receive(&datagram, &setup, &mut remote, &mut acked, &mut stats)?
                         }
                         Ok(Err(error)) => return Err(format!("the connection ended: {error}")),
-                        // Nothing arrived: send again what is unacknowledged.
-                        Err(_) => sender.send(
+                        Err(_) => {}
+                    }
+                    // Send again what is unacknowledged every 5 ms, even
+                    // while other datagrams arrive.
+                    if sender.last.elapsed() >= Duration::from_millis(5) {
+                        sender.send(
                             &connection,
                             &mut stats,
                             acked,
                             request + 1,
                             remote.contiguous(),
-                        ),
+                        );
                     }
                 }
                 if stalled {
@@ -800,27 +875,40 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         stats.run_ns += start.elapsed().as_nanos();
     }
     // Keep sending until the other peer holds every entry, and keep
-    // acknowledging until it has every entry of ours.
+    // acknowledging until it has every entry of ours. A peer closes with
+    // code 0 only once both hold every entry, so that close stands in for
+    // an acknowledgement lost on the way.
     let finishing = Instant::now();
-    while (acked < options.fields || remote.contiguous() < options.fields)
-        && finishing.elapsed() < options.timeout
-    {
-        sender.send(
-            &connection,
-            &mut stats,
-            acked,
-            options.fields,
-            remote.contiguous(),
-        );
+    let done = |acked: u32, remote: &Entries| {
+        acked >= options.fields && remote.contiguous() >= options.fields
+    };
+    while !done(acked, &remote) && finishing.elapsed() < options.timeout {
+        if sender.last.elapsed() >= Duration::from_millis(5) {
+            sender.send(
+                &connection,
+                &mut stats,
+                acked,
+                options.fields,
+                remote.contiguous(),
+            );
+        }
         let read = tokio::time::timeout(Duration::from_millis(5), connection.read_datagram()).await;
         match read {
             Ok(Ok(datagram)) => receive(&datagram, &setup, &mut remote, &mut acked, &mut stats)?,
+            Ok(Err(quinn::ConnectionError::ApplicationClosed(close)))
+                if close.error_code == 0u32.into() =>
+            {
+                acked = options.fields;
+                break;
+            }
             Ok(Err(_)) => break,
             Err(_) => {}
         }
     }
-    // Acknowledge the end a few more times: the other peer may still wait
-    // for it.
+    let complete = done(acked, &remote);
+    // Acknowledge the end a few more times, without fault injection: the
+    // other peer may still wait for it.
+    sender.exempt = true;
     for _ in 0..3 {
         sender.send(
             &connection,
@@ -833,7 +921,7 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     }
     let rtt = connection.rtt();
     let path = connection.stats().path;
-    connection.close(0u32.into(), b"done");
+    connection.close(u32::from(!complete).into(), b"done");
     let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
     let report = serde_json::json!({
         "role": if options.listen.is_some() { "host" } else { "guest" },
@@ -854,10 +942,16 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         "longest_stall_ms": stats.longest_stall_ns as f64 / 1e6,
         "run_ms": stats.run_ns as f64 / 1e6,
         "peer_holds_all": acked >= options.fields,
+        "holds_all": remote.contiguous() >= options.fields,
         "digests": digests.iter().map(|digest| hex(digest)).collect::<Vec<_>>(),
     });
     println!("{report}");
-    Ok(ExitCode::SUCCESS)
+    Ok(if complete {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("the session ended before both peers held every entry");
+        ExitCode::from(1)
+    })
 }
 
 /// Apply one datagram. Datagrams from another epoch or that fail the
@@ -955,6 +1049,12 @@ fn pair(args: &[String]) -> Result<ExitCode, String> {
     let text = std::fs::read_to_string(&contract).map_err(|error| error.to_string())?;
     let guest_text = match case.as_str() {
         "other-contract" => text.replace("\ncpu reference\n", "\ncpu native\n"),
+        // The guest's own contract agrees with its delay, so the host is
+        // the one to refuse.
+        "other-delay" => text.replace(
+            &format!("\ntimeline delay {delay}"),
+            &format!("\ntimeline delay {}", delay + 1),
+        ),
         _ => text,
     };
     std::fs::write(&guest_contract, guest_text).map_err(|error| error.to_string())?;
@@ -1073,7 +1173,7 @@ fn pair(args: &[String]) -> Result<ExitCode, String> {
             .zip(&expected)
             .position(|(ours, plain)| ours != plain);
         let same = first.is_none() && digests.len() == expected.len();
-        matched &= same && report["peer_holds_all"] == true;
+        matched &= same && report["peer_holds_all"] == true && report["holds_all"] == true;
         report["matches_plain"] = same.into();
         report["first_difference"] = first.into();
         reports.push(report);

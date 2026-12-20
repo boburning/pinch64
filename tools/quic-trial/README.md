@@ -26,12 +26,20 @@ listens and the guest connects, both on loopback.
   side pins the other's certificate by SHA-256, the way an invitation would
   carry it. TLS 1.3 checks the signatures, so a peer must also hold the
   pinned certificate's key. The host requires a client certificate.
+- **Local checks.** Before connecting, each peer checks that its own
+  contract file describes the session it runs: the `program` line must
+  match the image, the `ports` line the script's connected ports, and the
+  `timeline` line `--delay`. A script whose connected ports change during
+  the session is refused. The `core`, `host`, `renderer` and other lines
+  are taken from the file as written, so the trial trusts that the file came
+  from the same build.
 - **Setup.** On one bidirectional stream, the guest sends its ports, its
-  input delay and its [session contract](../../docs/MULTIPLAYER.md#deterministic-session-contract)
+  input delay, its session length and its [session contract](../../docs/MULTIPLAYER.md#deterministic-session-contract)
   (written by `pinch64 cartridge rollback --delay --contract-out`). The
   host compares them with its own and answers `welcome`, with its ports and
-  a session epoch, or `refused`, with one reason per line. The setup
-  message is read up to 64 KiB.
+  a session epoch, or `refused`, with one reason per line. The guest
+  checks the host's ports in the welcome the same way. The setup message is
+  read up to 64 KiB.
 - **Inputs.** Each peer sends its own ports' entries as QUIC datagrams.
   A datagram carries the epoch, up to 32 consecutive entries starting at
   the first one the other peer has not acknowledged, and the sender's own
@@ -43,8 +51,15 @@ listens and the guest connects, both on loopback.
 - **Schedule.** Request `r` runs every port's entry `r - DELAY`, and every
   connected port is at rest before the first, as with
   `pinch64 cartridge rollback --delay`. A peer that lacks the other's entry
-  waits, resending every 5 ms, for up to `--timeout-ms` (10 s by default).
-  Peers are not paced to 60 Hz: each runs as fast as it can.
+  waits for up to `--timeout-ms` (10 s by default). A peer resends whenever
+  it has sent nothing for 5 ms. Peers are not paced to 60 Hz: each runs as
+  fast as it can.
+- **Finish.** After its last field, a peer keeps sending and acknowledging
+  until both peers hold every entry, then sends its acknowledgement three
+  more times. It closes the connection with code 0 only when both hold
+  every entry, and with code 1 otherwise. A close with code 0 from the
+  other peer counts as its final acknowledgement. A peer exits 0 only after
+  a complete session.
 
 The expectation does not come from the transport. `pair` runs one plain
 session that applies the script with the same delay, records the SHA-256 of
@@ -52,7 +67,8 @@ each field's encoded `CartridgeSnapshot`, starts both peers, and compares
 each peer's field digests with it.
 
 Fault injection is in the sender: `--drop P` drops a fixed P% of input
-datagrams, chosen by sequence number; `--reorder` holds every other
+datagrams, chosen by sequence number and seeded differently for each role;
+the final acknowledgements are exempt. `--reorder` holds every other
 datagram back until after the next one; `--noise` (guest only, in `pair`)
 follows each datagram with one the host must reject, cycling through
 another epoch, an extra byte and entries past the end.
@@ -82,50 +98,62 @@ entries, stalls (requests that waited for the other peer) and their time,
 QUIC's round-trip estimate, setup time and emulation time. With
 `--case guest-key`, `host-key`, `other-contract`, `other-delay` or
 `port-overlap` the guest is wrong in that way. `refused` is then true only
-when both peers exit 1 before any field and report no session.
+when both peers exit 1 before any field and report no session. In
+`other-delay` the guest's contract also carries its own delay, so it passes
+its local checks and the host refuses it.
 
 ## Results
 
 Commit: the one that adds this README. Host: 4-vCPU cloud container, Linux,
 IPv4 loopback, release build, history guest (all four ports connected),
-one run each.
+eight runs of each row.
 
 | Run | Delay | Ports (host / guest) | Faults | Matched |
 | --- | --- | --- | --- | --- |
-| d1 | 1 | 1 / 2,3,4 | none | yes |
-| d2 | 2 | 1 / 2,3,4 | none | yes |
-| d4 | 4 | 1 / 2,3,4 | none | yes |
-| split | 2 | 1,2 / 3,4 | none | yes |
-| drop10 | 2 | 1 / 2,3,4 | 10% dropped | yes |
-| drop30 | 2 | 1 / 2,3,4 | 30% dropped | yes |
-| drop50 | 2 | 1 / 2,3,4 | 50% dropped | yes |
-| reorder | 2 | 1 / 2,3,4 | reordered | yes |
-| drop30r | 2 | 1 / 2,3,4 | 30% dropped and reordered | yes |
-| noise | 2 | 1 / 2,3,4 | 10% dropped, guest noise | yes |
+| d1 | 1 | 1 / 2,3,4 | none | 8 of 8 |
+| d2 | 2 | 1 / 2,3,4 | none | 8 of 8 |
+| d4 | 4 | 1 / 2,3,4 | none | 8 of 8 |
+| split | 2 | 1,2 / 3,4 | none | 8 of 8 |
+| drop10 | 2 | 1 / 2,3,4 | 10% dropped | 8 of 8 |
+| drop30 | 2 | 1 / 2,3,4 | 30% dropped | 8 of 8 |
+| drop50 | 2 | 1 / 2,3,4 | 50% dropped | 8 of 8 |
+| reorder | 2 | 1 / 2,3,4 | reordered | 8 of 8 |
+| drop30r | 2 | 1 / 2,3,4 | 30% dropped and reordered | 8 of 8 |
+| noise | 2 | 1 / 2,3,4 | 10% dropped, guest noise | 8 of 8 |
 
-All runs were 240 fields. Both peers matched the plain run at every field
-and finished holding all of the other's entries.
+All runs were 240 fields. A run counts as matched only when both peers
+exited 0, matched the plain run at every field and each held all of the
+other's entries. Before the finish described above, the first version lost
+its last acknowledgements under loss: 4 of 8 runs at 50% loss ended with a
+peer unsure that the other held everything, although every field matched.
 
 - Setup (QUIC and TLS handshake, then the contract exchange) took 5 to
   8 ms.
 - With 50% loss the longest wait for an entry was 104 ms, and with 30% loss
   58 to 108 ms.
-- In the noise run the host rejected all 215 noise datagrams and the
-  session still matched.
+- In the noise runs the host rejected every noise datagram that arrived
+  (215 to 236 per run) and the session still matched.
 - The stall and round-trip figures mostly measure the two unpaced peers
   running at different speeds. A peer reads the socket only between fields,
   so the round-trip estimate reached 1 to 15 ms even on loopback. They are
   not real-time latency measurements.
 
-Every refusal case ended with both peers exiting 1 before the session:
+Every refusal case ended with both peers exiting 1 before the session. The
+refusing side gives the reason; in the key cases its peer reports only that
+the handshake or connection failed.
 
 | Case | Reason given |
 | --- | --- |
 | guest-key | The host rejects the client certificate: "the peer's certificate is not the pinned one". |
 | host-key | The guest rejects the server certificate with the same reason. |
 | other-contract | "another CPU engine: here `cpu reference`, the peer `cpu native`" |
-| other-delay | "another input delay: here 2, the peer 3" |
+| other-delay | "another input timeline (prediction, or the input delay): here `timeline delay 2`, the peer `timeline delay 3`" and "another input delay: here 2, the peer 3" |
 | port-overlap | "the peers must own the connected ports 1,2,3,4, each once" |
+
+Each local check also refused its case before connecting, with exit 2: a
+contract whose `timeline`, `program` or `ports` line disagrees with
+`--delay`, the image or the script, and a script that unplugs a port in the
+middle of the session.
 
 The trial's own checks: `cargo test --release` (4 tests of the datagram
 format, the entry store and the drop choice),
@@ -151,3 +179,6 @@ on every target before it is adopted.
 - Rollback over the transport. The trial runs delay sessions only.
 - Rendering, native engines, Windows, macOS and Android.
 - Reconnection and session recovery (M6-05, #413).
+- More than one guest: the host accepts exactly one connection.
+- A contract from another build: the trial trusts the `core`, `host` and
+  `renderer` lines of its own file.
