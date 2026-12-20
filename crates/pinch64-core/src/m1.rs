@@ -14,7 +14,8 @@ pub use si::{
     GameBoyCartridgeError, GameBoyClock, GameBoyMapper, PakChange, PakChangeError,
 };
 pub use si::{
-    ControllerPolls, ControllerState, MOUSE_BUTTONS, MouseInput, Utterance, VoiceOutcomes,
+    ControllerPolls, ControllerState, MOUSE_BUTTONS, MouseInput, SnapStationStatus, Utterance,
+    VoiceOutcomes,
 };
 pub use vi::{VideoError, VideoFrame};
 
@@ -339,6 +340,12 @@ impl Machine {
     /// (`port` 0–3), or `None` without one there.
     pub fn bio_sensor(&self, port: usize) -> Option<u16> {
         self.cartridge_si.as_ref()?.bio_sensor(port)
+    }
+
+    /// The Snap Station in controller `port + 1` (`port` 0–3), or `None`
+    /// without one there.
+    pub fn snap_station(&self, port: usize) -> Option<SnapStationStatus> {
+        self.cartridge_si.as_ref()?.snap_station(port)
     }
 
     /// Whether the Rumble Pak in port 2, 3 or 4 (`port` 1–3) runs its motor,

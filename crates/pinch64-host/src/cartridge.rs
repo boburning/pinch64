@@ -42,6 +42,10 @@ pub enum Accessory {
     /// A Bio Sensor beating this many times a minute of guest time from its
     /// insertion; zero never beats.
     BioSensor { beats_per_minute: u16 },
+    /// A Pokémon Snap Station's console link at this print step with this
+    /// many photos shown; a new one is at step 0 with none. Resets keep its
+    /// step, as the kiosk keeps its own state when it resets the console.
+    SnapStation { step: u8, photos_shown: u32 },
 }
 
 impl From<Accessory> for pinch64_core::Accessory {
@@ -51,6 +55,9 @@ impl From<Accessory> for pinch64_core::Accessory {
             Accessory::RumblePak => Self::RumblePak,
             Accessory::TransferPak(game_boy) => Self::TransferPak(game_boy),
             Accessory::BioSensor { beats_per_minute } => Self::BioSensor { beats_per_minute },
+            Accessory::SnapStation { step, photos_shown } => {
+                Self::SnapStation { step, photos_shown }
+            }
         }
     }
 }
@@ -1242,6 +1249,12 @@ impl CartridgeSession {
             if let Some(beats_per_minute) = self.machine.bio_sensor(port) {
                 return Some(Accessory::BioSensor { beats_per_minute });
             }
+            if let Some(station) = self.machine.snap_station(port) {
+                return Some(Accessory::SnapStation {
+                    step: station.step,
+                    photos_shown: station.photos_shown,
+                });
+            }
             self.extra_rumble(port).map(|_| Accessory::RumblePak)
         })
     }
@@ -1287,6 +1300,12 @@ impl CartridgeSession {
         }
         if let Some(beats_per_minute) = self.machine.bio_sensor(0) {
             return Some(Accessory::BioSensor { beats_per_minute });
+        }
+        if let Some(station) = self.machine.snap_station(0) {
+            return Some(Accessory::SnapStation {
+                step: station.step,
+                photos_shown: station.photos_shown,
+            });
         }
         self.rumble().map(|_| Accessory::RumblePak)
     }
