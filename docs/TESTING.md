@@ -4216,7 +4216,9 @@ On Windows and X11, drop one local file with both Copy and Move available.
 Check that the source receives Copy and the player opens that file. Repeat
 with Move alone, two different files and the same path twice. These gestures
 must leave Home idle without starting a game or creating progress. Check
-the original files after every drop.
+the original files after every drop. Delay a selection reply while opening
+another ZIP and canceling its member chooser. Returning to Home must leave
+the older drop invalid.
 
 For the ZIP scope, record both declared and actual expanded sizes. The maximum
 cartridge is the 252 MiB physical ROM aperture. Discovery can inspect up to two

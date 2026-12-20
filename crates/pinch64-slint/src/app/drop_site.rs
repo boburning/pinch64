@@ -31,20 +31,45 @@ struct Target {
     window: slint::Weak<AppWindow>,
 }
 
+// The desktop owns the only strong reference until the next offer or
+// departure from idle Home. Neither a file manager nor a nested OLE dialog
+// can extend the validity of a pending action.
+struct Offer {
+    target: Target,
+    key: Weak<()>,
+}
+
 impl Target {
-    fn ready(&self) -> bool {
-        self.state
-            .upgrade()
-            .is_some_and(|state| state.try_borrow().is_ok_and(|app| app.idle()))
+    fn begin(&self) -> Option<Offer> {
+        let state = self.state.upgrade()?;
+        let mut app = state.try_borrow_mut().ok()?;
+        if !app.idle() {
+            return None;
+        }
+        Some(Offer {
+            target: self.clone(),
+            key: Rc::downgrade(app.drop_offer.insert(Rc::new(()))),
+        })
+    }
+}
+
+impl Offer {
+    fn current(&self) -> bool {
+        self.key.strong_count() != 0
     }
 
-    fn open(&self, path: PathBuf) -> bool {
-        let (Some(state), Some(ui)) = (self.state.upgrade(), self.window.upgrade()) else {
+    fn open(self, path: PathBuf) -> bool {
+        let (Some(state), Some(ui)) = (self.target.state.upgrade(), self.target.window.upgrade())
+        else {
             return false;
         };
-        state
-            .try_borrow_mut()
-            .is_ok_and(|mut app| app.open(&ui, path, GameOpen::Drop))
+        state.try_borrow_mut().is_ok_and(|mut app| {
+            if !self.current() {
+                return false;
+            }
+            app.drop_offer = None;
+            app.open(&ui, path, GameOpen::Drop)
+        })
     }
 }
 

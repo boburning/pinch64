@@ -70,6 +70,7 @@ pub struct Desktop {
     view: Observation,
     profile: PathBuf,
     timer: Timer,
+    drop_offer: Option<Rc<()>>,
     keys: Keys,
     menu: menu::Menu,
     modifiers: ModifiersState,
@@ -136,6 +137,7 @@ impl Desktop {
             view,
             profile: launch.profile,
             timer: Timer::default(),
+            drop_offer: None,
             keys: Keys::default(),
             menu: menu::Menu::default(),
             modifiers: ModifiersState::empty(),
@@ -717,6 +719,11 @@ impl Desktop {
     }
 
     fn project(&mut self, ui: &AppWindow) {
+        // A canceled picker or menu can return us to the same Home screen.
+        // It cannot make an earlier drag current again.
+        if self.drop_offer.is_some() && !self.idle() {
+            self.drop_offer = None;
+        }
         let view = &self.view;
         let text = ui.global::<crate::PlayerMessages>();
         let changed = view.save_blocked && feedback::progress_changed(view);

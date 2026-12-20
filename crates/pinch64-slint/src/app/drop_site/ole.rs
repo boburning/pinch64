@@ -22,7 +22,7 @@ use windows::Win32::{
 };
 use windows_core::{Ref, Result, implement};
 
-use super::Target;
+use super::{Offer, Target};
 
 pub(super) fn install(hwnd: NonZeroIsize, target: Target) -> Result<()> {
     let window = HWND(hwnd.get() as _);
@@ -45,7 +45,7 @@ pub(super) fn install(hwnd: NonZeroIsize, target: Target) -> Result<()> {
 #[implement(IDropTarget, Agile = false)]
 struct Files {
     target: Target,
-    offer: RefCell<Option<PathBuf>>,
+    offer: RefCell<Option<(Offer, PathBuf)>>,
 }
 
 fn respond(effect: *mut DROPEFFECT, accept: impl FnOnce() -> bool) -> Result<()> {
@@ -70,20 +70,26 @@ impl IDropTarget_Impl for Files_Impl {
     ) -> Result<()> {
         self.offer.take();
         respond(effect, || {
-            if !self.target.ready() {
+            let Some(offer) = self.target.begin() else {
                 return false;
-            }
+            };
             let Some(path) = single_file(data) else {
                 return false;
             };
-            self.offer.replace(Some(path));
+            if !offer.current() {
+                return false;
+            }
+            self.offer.replace(Some((offer, path)));
             true
         })
     }
 
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         respond(effect, || {
-            self.offer.borrow().is_some() && self.target.ready()
+            self.offer
+                .borrow()
+                .as_ref()
+                .is_some_and(|(offer, _)| offer.current())
         })
     }
 
@@ -101,12 +107,10 @@ impl IDropTarget_Impl for Files_Impl {
     ) -> Result<()> {
         let offered = self.offer.take();
         respond(effect, || {
-            let Some(path) = offered else {
+            let Some((offer, path)) = offered else {
                 return false;
             };
-            self.target.ready()
-                && single_file(data).as_ref() == Some(&path)
-                && self.target.open(path)
+            offer.current() && single_file(data).as_ref() == Some(&path) && offer.open(path)
         })
     }
 }

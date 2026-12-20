@@ -13,7 +13,7 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-use super::Target;
+use super::{Offer, Target};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 x11rb::atom_manager! {
@@ -118,11 +118,11 @@ async fn receive(window: Window, target: Target) -> Result<()> {
     }
 }
 
-struct Drag {
+struct Drag<'a> {
     source: Window,
-    files: bool,
+    offer: Option<Offer>,
     copy: bool,
-    dropped: Option<Timestamp>,
+    dropped: Option<(Timestamp, WindowWrapper<&'a RustConnection>)>,
 }
 
 impl Proxy {
@@ -156,7 +156,11 @@ impl Proxy {
         Ok(())
     }
 
-    fn command(&self, msg: ClientMessageEvent, current: &mut Option<Drag>) -> Result<()> {
+    fn command<'a>(
+        &'a self,
+        msg: ClientMessageEvent,
+        current: &mut Option<Drag<'a>>,
+    ) -> Result<()> {
         let a = &self.atoms;
         let data = msg.data.as_data32();
         let source = data[0];
@@ -168,7 +172,7 @@ impl Proxy {
             };
             *current = Some(Drag {
                 source,
-                files,
+                offer: if files { self.target.begin() } else { None },
                 copy: false,
                 dropped: None,
             });
@@ -180,23 +184,37 @@ impl Proxy {
         if msg.type_ == a.XdndLeave {
             *current = None;
         } else if msg.type_ == a.XdndPosition && drag.dropped.is_none() {
-            drag.copy = drag.files
-                && self.target.ready()
+            drag.copy = drag.offer.as_ref().is_some_and(Offer::current)
                 && (data[4] == a.XdndActionCopy
                     || self.offers(source, a.XdndActionList, a.XdndActionCopy));
             self.reply(source, a.XdndStatus, drag.copy)?;
         } else if msg.type_ == a.XdndDrop && drag.dropped.is_none() {
-            if drag.copy && self.target.ready() {
-                drag.dropped = Some(data[2]);
+            if drag.copy && drag.offer.as_ref().is_some_and(Offer::current) {
+                // A source can supply CurrentTime for more than one drop.
+                // Give each transfer its own destination for late replies.
+                let receiver = WindowWrapper::create_window(
+                    &self.conn,
+                    0,
+                    self.proxy,
+                    0,
+                    0,
+                    1,
+                    1,
+                    0,
+                    WindowClass::INPUT_ONLY,
+                    0,
+                    &CreateWindowAux::default(),
+                )?;
                 self.conn
                     .convert_selection(
-                        self.proxy,
+                        receiver.window(),
                         a.XdndSelection,
                         a.UriList,
                         a.XdndSelection,
                         data[2],
                     )?
                     .ignore_error();
+                drag.dropped = Some((data[2], receiver));
             } else {
                 *current = None;
                 self.reply(source, a.XdndFinished, false)?;
@@ -205,24 +223,27 @@ impl Proxy {
         Ok(())
     }
 
-    fn selection(&self, reply: SelectionNotifyEvent, current: &mut Option<Drag>) -> Result<()> {
+    fn selection(&self, reply: SelectionNotifyEvent, current: &mut Option<Drag<'_>>) -> Result<()> {
         let a = &self.atoms;
-        if reply.requestor != self.proxy
+        let Some((time, receiver)) = current.as_ref().and_then(|drag| drag.dropped.as_ref()) else {
+            return Ok(());
+        };
+        if reply.requestor != receiver.window()
             || reply.selection != a.XdndSelection
             || reply.target != a.UriList
-            || !current
-                .as_ref()
-                .is_some_and(|drag| drag.dropped == Some(reply.time))
+            || reply.time != *time
         {
             return Ok(());
         }
         let drag = current.take().unwrap();
-        let accepted = if reply.property == a.XdndSelection && self.target.ready() {
+        let accepted = if reply.property == a.XdndSelection
+            && let Some(offer) = drag.offer.filter(Offer::current)
+        {
             let data = self
                 .conn
                 .get_property(
                     true,
-                    self.proxy,
+                    reply.requestor,
                     reply.property,
                     AtomEnum::ANY,
                     0,
@@ -234,7 +255,7 @@ impl Proxy {
             data.type_ == a.UriList
                 && data.format == 8
                 && data.bytes_after == 0
-                && single_file(&data.value).is_some_and(|path| self.target.open(path))
+                && single_file(&data.value).is_some_and(|path| offer.open(path))
         } else {
             false
         };
