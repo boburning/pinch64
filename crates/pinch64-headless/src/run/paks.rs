@@ -231,6 +231,11 @@ impl PakOptions {
         Ok(changes)
     }
 
+    /// Whether a Bio Sensor is mounted, which a declared start cannot name.
+    pub fn has_bio_sensor(&self) -> bool {
+        !self.bio_sensor.is_empty()
+    }
+
     /// The latest request a change names, to check against --fields.
     pub fn last_change(&self) -> Option<u32> {
         self.pak_change.iter().map(|change| change.before).max()

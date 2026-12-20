@@ -5619,7 +5619,8 @@ The host can put a SETA Bio Sensor in any controller's Pak slot
 (`Accessory::BioSensor { beats_per_minute }`). Raphnet measured the game
 that uses it reading 32-byte blocks from `0xc000` at a constant interval,
 without writes, and every byte reading `0x00` during a pulse and `0x03`
-between pulses, with mixed bytes around an edge. The model answers Pak
+between pulses. Its sample shows only uniform blocks; what a block read
+across an edge returns is unmeasured. The model answers Pak
 reads from `0xc000` and above with 32 bytes of `0x00` or `0x03` and a
 normal data CRC, other blocks with zeros, and ignores writes. ares answers
 `0x81` from `0x8000`; no measurement shows a probe there, so this model

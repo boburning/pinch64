@@ -56,19 +56,20 @@ fn sensor(beats_per_minute: u16) -> Si {
     si
 }
 
-fn crc(bytes: &[u8]) -> u8 {
-    super::controller_pak::data_crc(bytes)
-}
-
 #[test]
 fn the_sensor_beats_at_the_chosen_rate() {
     let mut si = sensor(60);
-    let beat = ([0x00; 32], crc(&[0x00; 32]));
-    let rest = ([0x03; 32], crc(&[0x03; 32]));
+    // libultra's data CRC of 32 0x00 bytes is 0x00, of 32 0x03 bytes 0xb8.
+    let beat = ([0x00; 32], 0x00);
+    let rest = ([0x03; 32], 0xb8);
     // One beat a second, each lasting 200 ms.
     for (at, expected) in [
         (ms(100), beat),
         (ms(199), beat),
+        // The exchange runs at the frame's read, 10 ticks after `at`: the
+        // beat's last tick, then its end.
+        (ms(200) - 11, beat),
+        (ms(200) - 10, rest),
         (ms(201), rest),
         (ms(900), rest),
         (ms(1_050), beat),
@@ -138,17 +139,30 @@ fn the_sensor_counts_from_its_insertion_in_any_port() {
 }
 
 #[test]
-fn snapshots_and_fingerprints_keep_the_rate() {
-    let mut si = sensor(72);
-    let restored = si.snapshot();
-    assert_eq!(restored.bio_sensor(0), Some(72));
+fn snapshots_restores_and_fingerprints_keep_the_rate_and_phase() {
     let fingerprint = |si: &Si| {
         let mut bytes = Vec::new();
         si.encode_cartridge(&mut bytes);
         bytes
     };
-    assert!(fingerprint(&si) == fingerprint(&restored));
-    let other = sensor(73);
-    assert!(fingerprint(&si) != fingerprint(&other));
-    assert_eq!(read_block(&mut si, PULSE, ms(100)).0, [0x00; 32]);
+    let mut si = sensor(72);
+    let other_rate = sensor(73);
+    let mut rumble = Si::cartridge(None);
+    rumble.attach_rumble_pak();
+    assert!(!si.same_cartridge_paks(&other_rate));
+    assert!(!si.same_cartridge_paks(&rumble));
+    assert_ne!(fingerprint(&si), fingerprint(&other_rate));
+
+    let bytes = postcard::to_allocvec(&si).unwrap();
+    let mut restored: Si = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(fingerprint(&restored), fingerprint(&si));
+    assert!(restored.same_cartridge_paks(&si));
+    assert_eq!(restored.bio_sensor(0), Some(72));
+    // The restored sensor keeps its insertion time: 72 beats a minute is a
+    // beat every 833 ms from tick 0.
+    for (at, beating) in [(ms(100), true), (ms(500), false), (ms(900), true)] {
+        let data = [if beating { 0x00 } else { 0x03 }; 32];
+        assert_eq!(read_block(&mut restored, PULSE, at).0, data, "at {at}");
+        assert_eq!(read_block(&mut si, PULSE, at).0, data, "at {at}");
+    }
 }

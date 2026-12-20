@@ -6157,19 +6157,64 @@ fn a_bio_sensor_answers_its_pulse_block_and_is_reported() {
     // sensor yet: each is refused.
     let rom_path = rom.to_str().unwrap();
     let movie = scratch.0.join("bio.movie");
-    for extra in [
-        ["--bio-sensor", "1=60", "--rumble-pak"].as_slice(),
-        &["--bio-sensor", "5=60"],
-        &["--bio-sensor", "1=fast"],
-        &[
-            "--bio-sensor",
-            "1=60",
-            "--movie-out",
-            movie.to_str().unwrap(),
-        ],
+    for (extra, reason) in [
+        (
+            ["--bio-sensor", "1=60", "--rumble-pak"].as_slice(),
+            "more than one Pak for port 1",
+        ),
+        (&["--bio-sensor", "5=60"], "a port from 1 to 4"),
+        (
+            &["--bio-sensor", "1=fast"],
+            "a whole number of beats per minute",
+        ),
+        (
+            &[
+                "--bio-sensor",
+                "1=60",
+                "--movie-out",
+                movie.to_str().unwrap(),
+            ],
+            "cannot be used with",
+        ),
     ] {
         let output =
             pinch64(&[&["cartridge", "run", "--fields", "1"], extra, &[rom_path]].concat());
         assert!(!output.status.success(), "{extra:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{extra:?}: {stderr}");
     }
+    // A script that declares a start describes a console without it.
+    let script = format!(
+        "program {}\nstart boot\n0 0x0000 0 0\nend 1\n",
+        sha256_hex(&bio_sensor_image())
+    );
+    let input = scratch.file("bio.script", script.as_bytes());
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--bio-sensor",
+        "1=60",
+        "--input",
+        input.to_str().unwrap(),
+        rom_path,
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("omit --bio-sensor"), "{stderr}");
+    // Text output names the sensor.
+    let text = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--bio-sensor",
+        "2=80",
+        rom_path,
+    ]);
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains("Port 2 Bio Sensor at 80 beats per minute"),
+        "{text:?}"
+    );
 }

@@ -742,6 +742,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 &[
                     options.sd_card.map(|_| ("a SummerCart64", "--sd-card")),
                     options
+                        .paks
+                        .has_bio_sensor()
+                        .then_some(("a Bio Sensor", "--bio-sensor")),
+                    options
                         .disk_drive_ipl
                         .map(|_| ("a 64DD", "--disk-drive-ipl")),
                 ]

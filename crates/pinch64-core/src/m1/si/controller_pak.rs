@@ -238,8 +238,8 @@ impl ControllerPak {
             }
             // The Bio Sensor has no memory. Reads from the pulse blocks
             // report the beat and others 0; writes are ignored. A block
-            // reads at one instant, so it never mixes the two values as
-            // Raphnet saw at an edge.
+            // reads at one instant, so it never mixes the two values; what
+            // hardware returns across an edge is unmeasured.
             Some(Kind::Bio(sensor)) => {
                 if read {
                     data.fill(if offset < BIO_SENSOR_PULSE {

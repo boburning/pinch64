@@ -206,8 +206,9 @@ impl Machine {
     /// or 4, numbered as in [`Self::set_extra_controller`]. The slot keeps
     /// its accessory while the port is empty; the accessory answers only
     /// through a connected controller. An inserted accessory, a Controller
-    /// Pak with these contents, a Rumble Pak with its motor stopped or an
-    /// unpowered Transfer Pak, reports its insertion on the next status
+    /// Pak with these contents, a Rumble Pak with its motor stopped, an
+    /// unpowered Transfer Pak or a Bio Sensor whose pulse counts from this
+    /// tick, reports its insertion on the next status
     /// request that controller answers, and again after the port's
     /// controller is connected or disconnected, which also stops a Rumble
     /// Pak's motor and powers a Transfer Pak down. Returns `false`,
@@ -334,13 +335,14 @@ impl Machine {
         self.cartridge_si.as_ref()?.extra_transfer_pak(port)
     }
 
-    /// Whether the Rumble Pak in port 2, 3 or 4 (`port` 1–3) runs its motor,
-    /// or `None` without a Rumble Pak there.
     /// The beats per minute of a Bio Sensor in controller `port + 1`
     /// (`port` 0–3), or `None` without one there.
     pub fn bio_sensor(&self, port: usize) -> Option<u16> {
         self.cartridge_si.as_ref()?.bio_sensor(port)
     }
+
+    /// Whether the Rumble Pak in port 2, 3 or 4 (`port` 1–3) runs its motor,
+    /// or `None` without a Rumble Pak there.
 
     pub fn extra_rumble_motor(&self, port: usize) -> Option<bool> {
         self.cartridge_si.as_ref()?.extra_rumble_motor(port)

@@ -756,8 +756,8 @@ impl Si {
 
     /// Insert, replace or remove the accessory in port 2, 3 or 4 (`port`
     /// 1–3). An inserted accessory reports its insertion on the next status
-    /// request its controller answers. A Game Boy cartridge's timer counts
-    /// from guest `time`.
+    /// request its controller answers. A Game Boy cartridge's timer and a
+    /// Bio Sensor's pulse count from guest `time`.
     pub(crate) fn set_extra_pak(
         &mut self,
         port: usize,
