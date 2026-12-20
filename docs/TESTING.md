@@ -3595,6 +3595,32 @@ virtual device, such as the Linux uinput pads of
 [`tools/virtual-gamepad`](../tools/virtual-gamepad/README.md), covers the OS device-discovery path. Driving an
 external frontend such as RetroArch with them is not qualified yet.
 
+### Rollback reference
+
+`pinch64 cartridge rollback IMAGE --fields N --input SCRIPT --late PORT=K`
+runs a controller script the way a rollback session would. Each late port's
+entry for a request becomes known K requests later (1 to 15). Until then the
+session predicts the port's last known state, or a resting controller before
+it knows any. A late port's occupancy is agreed before the session, so a
+script that connects or disconnects it is refused. When an entry contradicts
+the state a request ran with, the session restores the latest in-memory
+checkpoint at or before that request and runs again up to the frontier. After
+the last request every entry is known, and the remaining predictions are
+repaired. Checkpoints are full `CartridgeSnapshot`s taken before each request
+in the window, with the renderer's continuation under `--render`. Each field
+reports the [replay trace](#headless-cartridge-field-runs) line of its last execution, so a
+correct session reports exactly the trace of `cartridge run --replay-trace`
+on the same script. `rollback` counts rollbacks and replayed requests and
+gives p50, p95 and maximum host times for checkpoint capture, restore, first
+executions and replays. It runs the reference CPU engine only. Transport,
+peers, save publication and rumble or audio delivery during replay are not
+part of it; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
+
+Authored tests compare four lateness layouts, including several seats for
+one participant, with the plain run on a guest that folds every poll reply
+into RDRAM and the framebuffer, with and without the renderer. A session
+that skips the restore fails them.
+
 ### Focused regression cases
 
 - Author a redistributable guest that reads all four separate digital/analog
