@@ -1090,3 +1090,82 @@ fn a_cartridge_run_attaches_a_disk_drive_beside_the_cartridge() {
         assert!(stderr.contains(reason), "{stderr}");
     }
 }
+
+#[test]
+fn a_disk_run_writes_the_disk_with_the_guests_writes_to_a_new_file() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-out");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cartridge = dir.join("cartridge.z64");
+    std::fs::write(
+        &cartridge,
+        include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64"),
+    )
+    .unwrap();
+    let mut ipl = vec![0; 4 << 20];
+    ipl[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+    let ipl_path = dir.join("ipl.n64");
+    std::fs::write(&ipl_path, &ipl).unwrap();
+    // A retail disk of type 0 with only its system blocks.
+    const BLOCK: usize = 232 * 85;
+    let mut record = [0u8; 0xe8];
+    record[..4].copy_from_slice(&0xe848_d316u32.to_be_bytes());
+    record[4] = 0x10;
+    record[5] = 0x10;
+    record[0x18..0x1c].fill(0xff);
+    record[0x1c] = 0x80;
+    let mut disk = vec![0; 0x3dec800];
+    for lba in [0, 1, 8, 9] {
+        for sector in disk[lba * BLOCK..(lba + 1) * BLOCK]
+            .as_chunks_mut::<0xe8>()
+            .0
+        {
+            *sector = record;
+        }
+    }
+    let disk_path = dir.join("disk.ndd");
+    std::fs::write(&disk_path, &disk).unwrap();
+    let out = dir.join("out.ndd");
+    let run = |args: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "run", "--fields", "1", "--format", "json"])
+            .arg("--disk-drive-ipl")
+            .arg(&ipl_path)
+            .arg("--disk")
+            .arg(&disk_path)
+            .args(args)
+            .arg(&cartridge)
+            .output()
+            .unwrap()
+    };
+
+    // The fixture never touches the drive: the new file is the disk as given.
+    let output = run(&["--disk-out".as_ref(), out.as_os_str()]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["disk"]["written_blocks"], 0, "{output:?}");
+    assert_eq!(report["disk"]["written"], true);
+    assert_eq!(
+        report["disk"]["sha256"].as_str().unwrap(),
+        Sha256::digest(&disk)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    assert_eq!(std::fs::read(&out).unwrap(), disk);
+
+    // The file must be new, and must not be the disk being read.
+    for target in [&out, &disk_path] {
+        let refused = run(&["--disk-out".as_ref(), target.as_os_str()]);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    }
+    assert_eq!(std::fs::read(&disk_path).unwrap(), disk);
+
+    // Without a disk there is nothing to write.
+    let without = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "run", "--fields", "1", "--disk-out"])
+        .arg(dir.join("other.ndd"))
+        .arg(&cartridge)
+        .output()
+        .unwrap();
+    assert_eq!(without.status.code(), Some(2), "{without:?}");
+}

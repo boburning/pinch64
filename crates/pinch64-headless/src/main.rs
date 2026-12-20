@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod case;
+mod disk;
 mod gdb;
 mod migrate;
 mod result;
@@ -40,6 +41,23 @@ enum Command {
         #[command(subcommand)]
         action: Box<CartridgeAction>,
     },
+}
+
+/// The 64DD media of `cartridge run`, beside `--disk-drive`.
+#[derive(clap::Args)]
+struct DriveMediaArgs {
+    /// Attach a 64DD holding this 4 MiB IPL ROM beside the cartridge
+    /// IMAGE, which still boots and finds the drive.
+    #[arg(long, value_name = "IPL", group = "drive", conflicts_with_all = ["movie", "movie_out"])]
+    disk_drive_ipl: Option<PathBuf>,
+    /// Insert this 64DD disk, an NDD dump, into the drive. The file is
+    /// only read; guest writes stay in the session, across resets.
+    #[arg(long, value_name = "IMAGE", requires = "drive")]
+    disk: Option<PathBuf>,
+    /// After the run, write the disk as an NDD image with the guest's
+    /// writes applied to this new file, whatever ended the run.
+    #[arg(long, value_name = "FILE", requires = "disk")]
+    disk_out: Option<PathBuf>,
 }
 
 /// Observed-code recording options of `cartridge run`.
@@ -302,13 +320,8 @@ enum CartridgeAction {
         /// with the 64DD attached, no cartridge and no disk unless --disk.
         #[arg(long, group = "drive", conflicts_with_all = ["save", "save_out", "sd_card", "movie", "movie_out"])]
         disk_drive: bool,
-        /// Attach a 64DD holding this 4 MiB IPL ROM beside the cartridge
-        /// IMAGE, which still boots and finds the drive.
-        #[arg(long, value_name = "IPL", group = "drive", conflicts_with_all = ["movie", "movie_out"])]
-        disk_drive_ipl: Option<PathBuf>,
-        /// Insert this 64DD disk, an NDD dump, into the drive.
-        #[arg(long, value_name = "IMAGE", requires = "drive")]
-        disk: Option<PathBuf>,
+        #[command(flatten)]
+        drive_media: Box<DriveMediaArgs>,
         /// Number of field requests. A request with a blank VI ends at the
         /// session's field budget and is reported as `no_field`.
         /// Required unless --movie supplies it.
@@ -694,8 +707,7 @@ fn main() -> ExitCode {
                 CartridgeAction::Run {
                     image,
                     disk_drive,
-                    disk_drive_ipl,
-                    disk,
+                    drive_media,
                     fields,
                     #[cfg(feature = "native-cpu")]
                     engine,
@@ -743,8 +755,9 @@ fn main() -> ExitCode {
                 } => run::run(&run::RunOptions {
                     image: &image,
                     disk_drive,
-                    disk_drive_ipl: disk_drive_ipl.as_deref(),
-                    disk: disk.as_deref(),
+                    disk_drive_ipl: drive_media.disk_drive_ipl.as_deref(),
+                    disk: drive_media.disk.as_deref(),
+                    disk_out: drive_media.disk_out.as_deref(),
                     fields,
                     #[cfg(feature = "native-cpu")]
                     native_cpu: matches!(engine, FieldEngine::Native),

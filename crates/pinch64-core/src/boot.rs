@@ -277,6 +277,15 @@ impl Machine {
             .and_then(crate::disk_drive::DiskDrive::disk)
     }
 
+    /// The disk in the attached 64DD as an NDD dump with what the guest
+    /// wrote to it in place, and the number of blocks the guest wrote. The
+    /// inserted image itself never changes.
+    pub fn written_disk_image(&self) -> Option<(Vec<u8>, usize)> {
+        self.disk_drive
+            .as_ref()
+            .and_then(crate::disk_drive::DiskDrive::written_disk)
+    }
+
     /// The IPL of the attached 64DD, if the machine has one.
     pub fn disk_drive_ipl(&self) -> Option<&DiskDriveIpl> {
         self.disk_drive

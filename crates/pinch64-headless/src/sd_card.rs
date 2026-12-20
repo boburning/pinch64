@@ -79,12 +79,14 @@ pub(crate) fn report(machine: &Machine, out: Option<&Path>) -> Report {
     Report {
         written_sectors,
         sha256: crate::result::lower_hex(&Sha256::digest(&bytes)),
-        export: out.map(|path| write_image(path, &bytes)),
+        export: out.map(|path| write_image(path, &bytes, "SD card output")),
     }
 }
 
-fn write_image(out: &Path, bytes: &[u8]) -> Result<(), String> {
-    let error = |detail: String| format!("SD card output {}: {detail}", out.display());
+/// Write `bytes` to `out`, which must not exist yet; errors start with
+/// `what`.
+pub(crate) fn write_image(out: &Path, bytes: &[u8], what: &str) -> Result<(), String> {
+    let error = |detail: String| format!("{what} {}: {detail}", out.display());
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

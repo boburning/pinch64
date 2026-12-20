@@ -830,8 +830,12 @@ the board, so `--sd-card` refuses it; see
 `cartridge run --disk-drive IPL` takes a 4 MiB big-endian 64DD IPL in
 place of a cartridge image and boots a console with the drive attached, no
 disk and no cartridge. It refuses `--save`, `--save-out`, `--sd-card`,
-`--movie` and `--movie-out`. `--disk IMAGE` inserts an NDD disk image;
-written blocks last for the run. Reports name the disk's SHA-256 where
+`--movie` and `--movie-out`. `--disk IMAGE` inserts an NDD disk image,
+which is only read; written blocks last for the run. Reports then add a
+`disk` section with the written block count and the SHA-256 of the image
+with the writes applied, and `--disk-out FILE` writes that image to a new
+file whatever ended the run, as `--sd-card-out` does. Passing it as the
+next run's `--disk` continues from what the guest wrote. Reports name the disk's SHA-256 where
 they name an image, or the IPL's without a disk. The core `disk_drive`
 tests (with a synthetic disk), the `disk_image` and drive unit tests and
 the 64DD handoff unit test cover the drive with authored programs; retail

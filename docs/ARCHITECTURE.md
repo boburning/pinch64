@@ -1795,11 +1795,14 @@ Expansion Kit sets zero-second standby and sleep delays, so its motor
 stops after every track, and with ares's estimate its title screen
 appears before the image has loaded from disk. ares never reaches that
 case, as its SET_STANDBY and SET_SLEEP disable the delays. The SLEEP
-and STANDBY commands keep ares's delays (about 0.44 s and 0.34 s from a
-spinning motor), where mupen64plus also divides them by 100. Snapshots name the disk by
-SHA-256 and need the restoring machine to hold the same disk. A host-set
-clock, disk ejection and swapping, saving written blocks to a host file,
-and D64 and other dump formats are not modeled. With the retail Japanese
+and STANDBY commands keep ares's delays and condition (about 0.44 s and
+0.34 s, charged only from a spinning motor); mupen64plus uses a
+hundredth of each, charged only from standby or a stopped motor.
+Snapshots name the disk by SHA-256 and need the restoring machine to
+hold the same disk. `Machine::written_disk_image` returns the inserted
+disk as an NDD dump with the written blocks in place, and how many
+there are; the inserted image never changes. A host-set clock, disk
+ejection and swapping, and D64 and other dump formats are not modeled. With the retail Japanese
 IPL and a retail disk-only title, a private check boots the disk to the
 title's title screen; headless `cartridge run --disk-drive IPL --disk
 IMAGE` inserts a disk.
