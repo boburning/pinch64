@@ -243,6 +243,24 @@ impl Machine {
         }
     }
 
+    /// Attach a 64DD holding `ipl` to a console that boots its cartridge, as
+    /// when a cartridge and the drive are both present at power-on: IPL2
+    /// still boots the cartridge, and the guest finds the drive's registers
+    /// at `0x05000500` and its IPL ROM at `0x06000000`. The IPL is not
+    /// authenticated, since nothing boots it. Returns false without a
+    /// cartridge, when a drive is already attached or once guest time has
+    /// started.
+    pub fn attach_disk_drive(&mut self, ipl: DiskDriveIpl) -> bool {
+        if self.cartridge.is_none()
+            || self.disk_drive.is_some()
+            || self.cpu.time != crate::GuestTime::default()
+        {
+            return false;
+        }
+        self.disk_drive = Some(crate::disk_drive::DiskDrive::new(ipl));
+        true
+    }
+
     /// Insert `disk` into the attached 64DD, which then reports a disk
     /// present and changed. Returns false without a drive, or when a disk is
     /// already inserted.

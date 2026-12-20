@@ -102,7 +102,8 @@ struct InputArgs {
     /// holds controller 1 at rest and ports 2–4 empty. A script that
     /// names another cartridge or start, or ends before the last
     /// request, is refused. A declared boot must match the Expansion Pak, save,
-    /// and controller accessories. It excludes --is-viewer. A cartridge clock starts
+    /// and controller accessories. It excludes --is-viewer, --sd-card and
+    /// --disk-drive-ipl. A cartridge clock starts
     /// at 2000-01-01 unless the boot names one.
     #[arg(long, value_name = "SCRIPT")]
     input: Option<PathBuf>,
@@ -299,10 +300,14 @@ enum CartridgeAction {
         image: PathBuf,
         /// IMAGE is a 4 MiB 64DD IPL ROM in big-endian order: boot a console
         /// with the 64DD attached, no cartridge and no disk unless --disk.
-        #[arg(long, conflicts_with_all = ["save", "save_out", "sd_card", "movie", "movie_out"])]
+        #[arg(long, group = "drive", conflicts_with_all = ["save", "save_out", "sd_card", "movie", "movie_out"])]
         disk_drive: bool,
+        /// Attach a 64DD holding this 4 MiB IPL ROM beside the cartridge
+        /// IMAGE, which still boots and finds the drive.
+        #[arg(long, value_name = "IPL", group = "drive", conflicts_with_all = ["movie", "movie_out"])]
+        disk_drive_ipl: Option<PathBuf>,
         /// Insert this 64DD disk, an NDD dump, into the drive.
-        #[arg(long, value_name = "IMAGE", requires = "disk_drive")]
+        #[arg(long, value_name = "IMAGE", requires = "drive")]
         disk: Option<PathBuf>,
         /// Number of field requests. A request with a blank VI ends at the
         /// session's field budget and is reported as `no_field`.
@@ -430,7 +435,7 @@ enum CartridgeAction {
         #[command(flatten)]
         paks: Box<run::PakOptions>,
         #[command(flatten)]
-        voice: run::VoiceOptions,
+        voice: Box<run::VoiceOptions>,
         /// Attach a SummerCart64 board with this raw disk image in its SD
         /// slot. The file is only read; guest writes stay in the session,
         /// across resets. A script that declares a start excludes it.
@@ -687,6 +692,7 @@ fn main() -> ExitCode {
                 CartridgeAction::Run {
                     image,
                     disk_drive,
+                    disk_drive_ipl,
                     disk,
                     fields,
                     #[cfg(feature = "native-cpu")]
@@ -734,6 +740,7 @@ fn main() -> ExitCode {
                 } => run::run(&run::RunOptions {
                     image: &image,
                     disk_drive,
+                    disk_drive_ipl: disk_drive_ipl.as_deref(),
                     disk: disk.as_deref(),
                     fields,
                     #[cfg(feature = "native-cpu")]

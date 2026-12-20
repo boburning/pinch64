@@ -265,6 +265,12 @@ fn ipl_bytes() -> Vec<u8> {
 fn machine_with(ipl: Vec<u8>, program: &Program) -> Machine {
     let ipl = DiskDriveIpl::new(Arc::from(ipl)).unwrap();
     let mut machine = Machine::load_disk_drive_test_program(ipl, ENTRY).unwrap();
+    write_program(&mut machine, program);
+    machine
+}
+
+/// Write `program` at the entry, with the exception handler and idle stub.
+fn write_program(machine: &mut Machine, program: &Program) {
     for (base, words) in [
         (ENTRY.0 as u32 & 0x1fff_ffff, &program.0[..]),
         (0x180, &HANDLER_WORDS[..]),
@@ -276,7 +282,6 @@ fn machine_with(ipl: Vec<u8>, program: &Program) -> Machine {
                 .unwrap();
         }
     }
-    machine
 }
 
 fn machine(program: &Program) -> Machine {
@@ -865,4 +870,62 @@ fn a_snapshot_needs_the_same_disk() {
     assert!(pinch64_core::Snapshot::from_bytes(&bytes, &different).is_err());
     assert!(pinch64_core::Snapshot::from_bytes(&bytes, &self::machine(&program)).is_err());
     assert!(pinch64_core::Snapshot::from_bytes(&bytes, &machine_with_disk(&program)).is_ok());
+}
+
+/// A console booting a cartridge whose code jumps to `program` in RDRAM.
+fn cartridge_machine(program: &Program) -> Machine {
+    let jump = Program::default()
+        .li(VALUE, ENTRY.0 as u32)
+        .push(0x0140_0008)
+        .push(0); // jr t2
+    let mut bytes = vec![0; 0x1000];
+    bytes[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+    bytes.extend(jump.0.iter().copied().flat_map(u32::to_be_bytes));
+    let cartridge = pinch64_core::CartridgeImage::from_bytes(bytes).unwrap();
+    let entry = VirtualAddress(0xffff_ffff_b000_1000);
+    let mut machine = Machine::load_cartridge_test_program(cartridge, entry).unwrap();
+    write_program(&mut machine, program);
+    machine
+}
+
+#[test]
+fn a_cartridge_console_finds_an_attached_drive_and_its_disk() {
+    // The cartridge, the drive's registers and its IPL decode side by side;
+    // a command still answers on Cause bit 11.
+    let program = Program::start()
+        .lw(16, STATUS_CMD, ASIC)
+        .lw(17, 0, IPL)
+        .li(18, 0xb000_0000)
+        .lw(18, 0, 18)
+        .command(0x0009, 0) // CLEAR_RESET_FLAG
+        .cause(19);
+    let ipl = || DiskDriveIpl::new(Arc::from(ipl_bytes())).unwrap();
+    let mut machine = cartridge_machine(&program);
+    assert!(machine.disk_image().is_none());
+    assert!(machine.attach_disk_drive(ipl()));
+    assert!(!machine.attach_disk_drive(ipl()), "one drive");
+    assert!(machine.insert_disk(disk()));
+    run_program(&mut machine, &program);
+    assert_eq!(register(&machine, 16), POWER_ON | DISK_PRESENT);
+    assert_eq!(register(&machine, 17), 0x8027_0740);
+    assert_eq!(register(&machine, 18), 0x8037_1240);
+    assert_ne!(cause(&machine, 19) & CAUSE_CARTRIDGE, 0);
+    assert!(machine.cartridge_image().is_some());
+    assert!(machine.disk_image().is_some());
+}
+
+#[test]
+fn a_drive_attaches_only_before_guest_time_starts() {
+    let mut machine = cartridge_machine(&Program::start());
+    assert_eq!(run(&mut machine, 2), ExecutionExit::BudgetExhausted);
+    let ipl = DiskDriveIpl::new(Arc::from(ipl_bytes())).unwrap();
+    assert!(!machine.attach_disk_drive(ipl.clone()));
+    assert!(machine.disk_drive_ipl().is_none());
+    // A drive console's IPL3 needs no second drive, and a test console with
+    // no cartridge takes none.
+    let mut drive = machine_with(ipl_bytes(), &Program::start());
+    assert!(!drive.attach_disk_drive(ipl.clone()));
+    let mut empty =
+        Machine::load_kernel_test_program(PhysicalAddress(0x1000), ENTRY, &[0; 4]).unwrap();
+    assert!(!empty.attach_disk_drive(ipl));
 }

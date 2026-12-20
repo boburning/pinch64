@@ -81,7 +81,9 @@ pub struct RunOptions<'a> {
     pub image: &'a Path,
     /// `image` is a 64DD IPL: boot a console with the drive and no cartridge.
     pub disk_drive: bool,
-    /// A 64DD disk to insert with `disk_drive`.
+    /// A 64DD IPL to attach beside the cartridge `image`.
+    pub disk_drive_ipl: Option<&'a Path>,
+    /// A 64DD disk to insert with `disk_drive` or `disk_drive_ipl`.
     pub disk: Option<&'a Path>,
     /// The request count. `None` takes it from `movie`.
     pub fields: Option<u32>,
@@ -467,6 +469,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.movie.map(|p| ("--movie", p)),
         options.cheats.map(|p| ("--cheats", p)),
         options.sd_card.map(|p| ("--sd-card", p)),
+        options.disk_drive_ipl.map(|p| ("--disk-drive-ipl", p)),
+        options.disk.map(|p| ("--disk", p)),
         options.code_verify.map(|p| ("--code-verify", p)),
         // Only an existing ELF can be overwritten, and a missing one stays
         // a nonfatal rejection.
@@ -724,7 +728,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 &mut start,
                 (!by_poll).then_some(requests),
                 options.hardware,
-                options.sd_card.is_some(),
+                &[
+                    options.sd_card.map(|_| ("a SummerCart64", "--sd-card")),
+                    options
+                        .disk_drive_ipl
+                        .map(|_| ("a 64DD", "--disk-drive-ipl")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
             )
             .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
             // A recorded clock replaces the default before any field.
@@ -1943,10 +1955,40 @@ fn boot_cartridge(
             options.movie.expect("read").display()
         ));
     }
-    CartridgeSession::boot_image(image, save, options.hardware, accessory)
-        .map(|session| (session, Some(cartridge)))
-        .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
-        .map_err(|error| format!("{}: {error}", options.image.display()))
+    let drive = options
+        .disk_drive_ipl
+        .map(|path| {
+            let ipl = crate::case::read_bounded(
+                path,
+                pinch64_core::DISK_DRIVE_IPL_BYTES as u64,
+                "64DD IPL",
+            )
+            .inspect_err(|_| options.format.startup_failure(StartupStage::ReadImage))
+            .map_err(|error| error.to_string())?;
+            let ipl = pinch64_core::DiskDriveIpl::new(ipl.into())
+                .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
+                .map_err(|error| format!("{}: 64DD IPL: {error}", path.display()))?;
+            let disk = options
+                .disk
+                .map(|path| crate::read_disk_image(path, options.format))
+                .transpose()?;
+            Ok::<_, String>((ipl, disk))
+        })
+        .transpose()?;
+    match drive {
+        Some((ipl, disk)) => CartridgeSession::boot_image_with_disk_drive(
+            image,
+            save,
+            options.hardware,
+            accessory,
+            ipl,
+            disk,
+        ),
+        None => CartridgeSession::boot_image(image, save, options.hardware, accessory),
+    }
+    .map(|session| (session, Some(cartridge)))
+    .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
+    .map_err(|error| format!("{}: {error}", options.image.display()))
 }
 
 #[cfg(feature = "rdp")]
@@ -2030,7 +2072,8 @@ fn check_script(
     start: &mut Start,
     fields: Option<u32>,
     hardware: LaunchHardware,
-    sd_card: bool,
+    // Attached media a declared start excludes: what it is and its option.
+    attached: &[(&str, &str)],
 ) -> Result<(Script, Option<pinch64_core::CartridgeClock>), String> {
     let clock = start.adopt_recorded_clock(script.start());
     script
@@ -2042,9 +2085,11 @@ fn check_script(
             "{label}: the input script declares a start without IS-Viewer; omit --is-viewer to replay it"
         ));
     }
-    if script.start().is_some() && sd_card {
+    if script.start().is_some()
+        && let Some((what, option)) = attached.first()
+    {
         return Err(format!(
-            "{label}: the input script declares a start without a SummerCart64; omit --sd-card to replay it"
+            "{label}: the input script declares a start without {what}; omit {option} to replay it"
         ));
     }
     if let (Some(fields), Some(end)) = (fields, script.end())
