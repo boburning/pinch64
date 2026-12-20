@@ -56,6 +56,9 @@ pub(crate) const SDRAM_END: u32 = 0x1400_0000;
 const SDRAM_PAGE_BYTES: usize = 0x1000;
 /// Undrained USB packet bytes kept before later packets are dropped.
 const PENDING_USB_MAX_BYTES: usize = 1 << 20;
+/// What each kept packet counts beyond its bytes, so that many tiny
+/// packets stay bounded too.
+const PACKET_OVERHEAD_BYTES: usize = 64;
 
 /// Register halfwords, in `n64_cfg.sv` order.
 const STATUS: usize = 0;
@@ -174,16 +177,26 @@ pub struct Sc64UsbOutput {
     /// Whole packets, in the order the guest sent them.
     pub packets: Vec<Sc64UsbPacket>,
     /// Packets discarded because the pending output reached its capacity.
+    /// The kept packets are then the start of what the guest sent.
     pub dropped: u64,
 }
 
-impl Sc64UsbOutput {
+/// Undrained USB output and the bytes it holds.
+#[derive(Clone, Default)]
+struct PendingUsb {
+    output: Sc64UsbOutput,
+    /// Payload bytes plus `PACKET_OVERHEAD_BYTES` for each kept packet.
+    bytes: usize,
+}
+
+impl PendingUsb {
     fn push(&mut self, packet: Sc64UsbPacket) {
-        let pending: usize = self.packets.iter().map(|packet| packet.bytes.len()).sum();
-        if pending + packet.bytes.len() > PENDING_USB_MAX_BYTES {
-            self.dropped += 1;
+        let cost = packet.bytes.len() + PACKET_OVERHEAD_BYTES;
+        if self.output.dropped != 0 || self.bytes + cost > PENDING_USB_MAX_BYTES {
+            self.output.dropped += 1;
         } else {
-            self.packets.push(packet);
+            self.bytes += cost;
+            self.output.packets.push(packet);
         }
     }
 }
@@ -363,17 +376,22 @@ impl Sdram {
         })
     }
 
-    /// The span's bytes when the guest wrote every one of them.
-    fn read(&self, address: u32, length: usize) -> Option<Vec<u8>> {
+    /// Whether the guest wrote every byte of the span.
+    fn covers(&self, address: u32, length: usize) -> bool {
+        Self::spans(address, length).all(|(page, range)| {
+            self.pages
+                .get(&page)
+                .is_some_and(|page| range.into_iter().all(|offset| page.written(offset)))
+        })
+    }
+
+    /// The span's bytes, which [`Self::covers`] accepted.
+    fn read(&self, address: u32, length: usize) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(length);
         for (page, range) in Self::spans(address, length) {
-            let page = self.pages.get(&page)?;
-            if !range.clone().all(|offset| page.written(offset)) {
-                return None;
-            }
-            bytes.extend_from_slice(&page.bytes[range]);
+            bytes.extend_from_slice(&self.pages[&page].bytes[range]);
         }
-        Some(bytes)
+        bytes
     }
 
     fn hash_state(&self, hash: &mut Sha256) {
@@ -460,7 +478,9 @@ enum Region {
     Invalid,
 }
 
-fn translate(address: u32, length: u32) -> Region {
+/// `cfg_translate_address` with SDRAM and BRAM, and with the flash windows
+/// when `flash` is set.
+fn translate(address: u32, length: u32, flash: bool) -> Region {
     if length == 0 {
         return Region::Invalid;
     }
@@ -484,15 +504,16 @@ fn translate(address: u32, length: u32) -> Region {
         Some(false) => return Region::Unmodeled,
         None => {}
     }
-    let unmodeled = [
+    let sdram_and_buffers = [
         (0x0600_0000, 0x0640_0000),
         (0x0800_0000, 0x0802_0000),
-        (0x1400_0000, 0x14e0_0000),
-        (SHADOW_BASE, BUFFER_BASE),
         (BUFFER_BASE + BUFFER_BYTES as u32, BUFFER_BASE + 0x2800),
     ];
-    if unmodeled
+    let flash_windows = [(0x1400_0000, 0x14e0_0000), (SHADOW_BASE, BUFFER_BASE)];
+    let flash_windows = if flash { &flash_windows[..] } else { &[] };
+    if sdram_and_buffers
         .iter()
+        .chain(flash_windows)
         .any(|&(start, end)| check(start, end).is_some())
     {
         Region::Unmodeled
@@ -597,7 +618,7 @@ pub(crate) struct Sc64 {
     sdram: Sdram,
     /// The host stream of sent USB packets, outside guest state.
     #[serde(skip)]
-    usb_output: Sc64UsbOutput,
+    usb_output: PendingUsb,
 }
 
 impl Sc64 {
@@ -620,7 +641,7 @@ impl Sc64 {
                 written: BTreeMap::new(),
             }),
             sdram: Sdram::default(),
-            usb_output: Sc64UsbOutput::default(),
+            usb_output: PendingUsb::default(),
         }
     }
 
@@ -812,10 +833,7 @@ impl Sc64 {
                 let length = (header & 0x00ff_ffff) as usize;
                 let bytes = match source {
                     UsbSource::DataBuffer(offset) => self.buffer[offset..offset + length].to_vec(),
-                    UsbSource::Sdram(address) => self
-                        .sdram
-                        .read(address, length)
-                        .expect("USB_WRITE was accepted with written SDRAM"),
+                    UsbSource::Sdram(address) => self.sdram.read(address, length),
                 };
                 self.usb_output.push(Sc64UsbPacket {
                     datatype: (header >> 24) as u8,
@@ -937,7 +955,7 @@ impl Sc64 {
         if count >= SECTOR_COUNT_LIMIT {
             return Some(Completion::error(CARD_ERROR, INVALID_ARGUMENT));
         }
-        let region = translate(address, count * SECTOR_BYTES as u32);
+        let region = translate(address, count * SECTOR_BYTES as u32, true);
         if matches!(region, Region::Invalid) {
             return Some(Completion::error(CARD_ERROR, INVALID_ADDRESS));
         }
@@ -975,11 +993,14 @@ impl Sc64 {
     fn usb_write(&self, arguments: [u32; 2]) -> Option<Completion> {
         let [address, header] = arguments;
         let length = header & 0x00ff_ffff;
-        let (internal, source) = match translate(address, length) {
+        let (internal, source) = match translate(address, length, false) {
             Region::Invalid => {
                 return Some(Completion::error(CONFIG_ERROR, CONFIG_INVALID_ADDRESS));
             }
+            // The FPGA's USB DMA alignment rules are not cited here, and
+            // libdragon sends from even addresses.
             Region::Unmodeled => return None,
+            _ if address % 2 != 0 => return None,
             Region::DataBuffer(offset) => (
                 BUFFER_INTERNAL_BASE + offset as u32,
                 UsbSource::DataBuffer(offset),
@@ -987,7 +1008,9 @@ impl Sc64 {
             Region::Sdram(address) => {
                 // Bytes the guest did not write are the cartridge image or
                 // unknown; neither is modeled as a packet source.
-                self.sdram.read(address, length as usize)?;
+                if !self.sdram.covers(address, length as usize) {
+                    return None;
+                }
                 (address - SDRAM_BASE, UsbSource::Sdram(address))
             }
         };
@@ -1025,7 +1048,7 @@ impl Sc64 {
 
     /// Drain the USB packets sent since the last call.
     pub(crate) fn take_usb_output(&mut self) -> Sc64UsbOutput {
-        std::mem::take(&mut self.usb_output)
+        std::mem::take(&mut self.usb_output).output
     }
 
     /// The board as guest state, without the host stream.
@@ -1041,14 +1064,14 @@ impl Sc64 {
             sector: self.sector,
             card: self.card.clone(),
             sdram: self.sdram.clone(),
-            usb_output: Sc64UsbOutput::default(),
+            usb_output: PendingUsb::default(),
         }
     }
 
     /// Restore guest state from a snapshot board, keeping this board's
     /// undrained host stream.
     pub(crate) fn restore_from(&mut self, saved: &Self) {
-        let output = self.take_usb_output();
+        let output = std::mem::take(&mut self.usb_output);
         self.clone_from(saved);
         self.usb_output = output;
     }
@@ -1229,5 +1252,41 @@ impl crate::Machine {
     /// mounted image, by ascending sector number. Empty without a card.
     pub fn sd_card_written_sectors(&self) -> impl Iterator<Item = (u32, &[u8; SECTOR_BYTES])> {
         self.sc64.iter().flat_map(Sc64::written_sectors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet(length: usize) -> Sc64UsbPacket {
+        Sc64UsbPacket {
+            datatype: 1,
+            bytes: vec![0x41; length],
+        }
+    }
+
+    #[test]
+    fn pending_usb_output_keeps_a_bounded_prefix() {
+        let mut pending = PendingUsb::default();
+        let large = PENDING_USB_MAX_BYTES / 2;
+        pending.push(packet(large));
+        // A second half no longer fits with the per-packet overhead.
+        pending.push(packet(large));
+        // A later small packet is dropped too, so the kept packets stay
+        // the start of what the guest sent.
+        pending.push(packet(1));
+        assert_eq!(pending.output.packets, [packet(large)]);
+        assert_eq!(pending.output.dropped, 2);
+
+        // Tiny packets count their overhead.
+        let mut pending = PendingUsb::default();
+        for _ in 0..PENDING_USB_MAX_BYTES {
+            pending.push(packet(0));
+        }
+        assert_eq!(
+            pending.output.packets.len(),
+            PENDING_USB_MAX_BYTES / PACKET_OVERHEAD_BYTES
+        );
     }
 }

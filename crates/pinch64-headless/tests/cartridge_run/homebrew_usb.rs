@@ -50,6 +50,8 @@ fn debug_text_reaches_the_usb_host_in_boot_and_field_runs() {
     ]);
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(output.status.success(), "{report}");
+    // The program idles after its last line instead of stopping.
+    assert_eq!(report["stop_reason"], "budget_exhausted", "{report}");
     assert_eq!(report["sd_card"]["usb"], usb_report());
 
     let (output, run) = run_json(
@@ -80,8 +82,9 @@ fn debug_text_reaches_the_usb_host_in_boot_and_field_runs() {
 }
 
 #[test]
-fn without_the_board_the_driver_finds_no_usb_port() {
+fn without_the_board_the_program_runs_and_reports_no_usb() {
     let (output, run) = run_json(&fixture("usblog.z64"), &["--fields", "10"]);
     assert!(output.status.success(), "{run}");
+    assert_eq!(run["fields"].as_array().unwrap().len(), 10, "{run}");
     assert!(run.get("sd_card").is_none(), "{run}");
 }

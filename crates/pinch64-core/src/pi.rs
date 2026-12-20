@@ -25,7 +25,6 @@ const UPPER_PI_START: u32 = 0x1fd0_0000;
 const UPPER_PI_END: u32 = 0x8000_0000;
 const SRAM_BANK_STRIDE: usize = 0x40000;
 /// The end of the SummerCart64's SDRAM ROM window.
-const SC64_ROM_END: u32 = 0x1400_0000;
 
 /// Where the SRAM bytes of a PI request at `cart` fall in committed storage:
 /// request byte `i` is `base + (start + i) % size`.
@@ -780,7 +779,7 @@ impl Pi {
                     (PioTarget::Sc64(address), Some(board)) => board.accepts_write(address, word),
                     (PioTarget::Rom, Some(board)) => {
                         !board.rom_writable()
-                            || !(CARTRIDGE_ROM_BASE..SC64_ROM_END).contains(&physical.0)
+                            || !(CARTRIDGE_ROM_BASE..crate::sc64::SDRAM_END).contains(&physical.0)
                     }
                     _ => true,
                 };
@@ -811,7 +810,7 @@ impl Pi {
                 let limit = if has_is_viewer {
                     IS_VIEWER_BASE
                 } else {
-                    SC64_ROM_END
+                    crate::sc64::SDRAM_END
                 };
                 board.sdram_dma_span(self.cart, (word & 0x00ff_ffff) + 1, image_end, limit)
             });

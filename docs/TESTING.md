@@ -809,7 +809,7 @@ and digest of the resulting in-memory image. Without `--sd-card-out`,
 the report omits `written`.
 `sd_card.usb` reports what the guest sent through the board's USB port to
 the virtual host: the packet count, the count of packets that are not text
-(datatype 1), packets dropped once 1 MiB was pending undrained, and the
+(datatype 1), packets dropped once about 1 MiB was pending undrained, and the
 text packets' bytes in order. The text report prints that text between
 `--- SC64 USB text ---` and `--- end SC64 USB text ---`.
 The board is covered by the `cartridge_sc64` core tests, the headless
@@ -817,7 +817,8 @@ The board is covered by the `cartridge_sc64` core tests, the headless
 A libdragon program using `debug_init_sdfs("sd:/", -1)` can
 read and write files on a FAT image this way, alone or after
 `debug_init_isviewer()`, and `debug_init_usblog()` sends `debugf` text
-over USB. `debug_init(DEBUG_FEATURE_ALL)` does both. ROM stores stop once
+over USB. `debug_init(DEBUG_FEATURE_ALL)` was seen to do both in a manual
+run with a FAT16 image. ROM stores stop once
 libcart has turned ROM write on;
 see [Architecture](ARCHITECTURE.md#direct-cartridge-execution-test):
 

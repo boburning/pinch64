@@ -811,6 +811,10 @@ fn usb_writes_report_firmware_address_errors() {
         .lw(13, 4, T0)
         .command(b'M', 0x1ffe_1ffc, 0x0100_0008) // past the buffer
         .lw(14, 4, T0)
+        .command(b'M', 0x1ffc_0000, 0x0100_0004) // flash: not a USB source
+        .lw(16, 4, T0)
+        .command(b'M', 0x1400_0000, 0x0100_0004)
+        .lw(17, 4, T0)
         .lw(15, 0, T0);
     let mut machine = machine(&program, None);
     run_program(&mut machine, &program);
@@ -818,6 +822,8 @@ fn usb_writes_report_firmware_address_errors() {
     assert_eq!(register(&machine, 12), 0x0100_0003);
     assert_eq!(register(&machine, 13), 0x0100_0003);
     assert_eq!(register(&machine, 14), 0x0100_0003);
+    assert_eq!(register(&machine, 16), 0x0100_0003);
+    assert_eq!(register(&machine, 17), 0x0100_0003);
     assert_eq!(register(&machine, 15) & 0x4000_0000, 0x4000_0000);
     assert!(machine.take_sc64_usb_output().packets.is_empty());
 }
@@ -837,6 +843,14 @@ fn sdram_outside_the_model_stops_before_any_effect() {
             .sw(T2, 0, T0);
         assert_stops_at_last_store(program, None, scr);
     }
+    // A packet from an odd buffer address.
+    let odd = Program::start()
+        .unlock()
+        .store(0x1ffe_0001, 4, T0)
+        .store(0x0100_0004, 8, T0)
+        .li(T2, u32::from(b'M'))
+        .sw(T2, 0, T0);
+    assert_stops_at_last_store(odd, None, scr);
     // A packet that runs past what the guest wrote.
     let partly = write_sdram(Program::start().unlock(), DEBUG_AREA, 16)
         .store(DEBUG_AREA, 4, T0)
@@ -882,6 +896,8 @@ fn sdram_outside_the_model_stops_before_any_effect() {
         .lw(12, 16, T2);
     let mut machine = machine(&beside, None);
     assert_eq!(run(&mut machine, 20_000), ExecutionExit::BudgetExhausted);
+    // The open-bus word: the low address halfword twice.
+    assert_eq!(register(&machine, 12), 0x0010_0010);
 }
 
 #[test]

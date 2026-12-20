@@ -1892,8 +1892,9 @@ cartridge image, below an attached IS-Viewer's window. The board keeps
 those bytes, marked one by one, so USB_WRITE can send them; libdragon's
 UNFLoader driver writes its debug area at `0x13800000` this way. A packet
 must lie in the data buffer or in bytes the guest wrote. Sent packets are
-host output, bounded at 1 MiB undrained with later packets counted as
-dropped, like IS-Viewer text: snapshots, restores and the state digest
+host output, bounded at 1 MiB undrained (each packet also counts 64 bytes)
+with every later packet counted as dropped until the next drain, like
+IS-Viewer text: snapshots, restores and the state digest
 leave them out.
 
 The model refuses, before any effect, a command or window it does not
@@ -1906,18 +1907,22 @@ board's EEPROM buffer, a transfer whose length passes the firmware's
 shadow and save buffers in the unlocked windows, DMA that leaves the data
 buffer, open-bus DMA that would reach a window the board decodes, and ROM
 stores while ROM write is enabled, PI DMA that would write SDRAM over
-the cartridge image or with ROM write disabled, a USB packet from SDRAM the
-guest did not write, and any CPU load or PI DMA that would read SDRAM the
-guest wrote. Unknown command IDs and the invalid
+the cartridge image or with ROM write disabled, a USB packet from an odd
+address or from SDRAM the guest did not write, and any CPU load or PI DMA
+that would read SDRAM the guest wrote. Unknown command IDs and the invalid
 arguments of the modeled commands return the firmware's error codes
 instead; CONFIG_SET of another option is refused. ROM beyond the mounted
 image keeps the retail open-bus model rather than the board's SDRAM, a
-qualified choice, except that reads of bytes the guest wrote stop. The board starts with zero results and buffer, an
-uninitialized card and a free SD lock; leftovers from the board's
-bootloader or menu are not modeled.
+qualified choice, except that reads of bytes the guest wrote stop. The
+board starts with zero results and buffer, an uninitialized card and a free
+SD lock; leftovers from the board's bootloader or menu are not modeled.
 
-libdragon's `debug_init(DEBUG_FEATURE_ALL)` runs: USB logging sends its
-heartbeat and `debugf` text, and the SD filesystem mounts. libcart's
+libdragon's UNFLoader USB log runs, as the
+[USB log fixture](../crates/pinch64-headless/tests/fixtures/libdragon-sc64-usb/README.md)
+checks. `debug_init(DEBUG_FEATURE_ALL)` with a FAT16 card image was also
+seen to send its heartbeat and `debugf` text and to write a file through
+the mounted SD filesystem, in a manual run for
+[#1691](https://github.com/boburning/pinch64/pull/1691) that no test repeats. libcart's
 `sc_init` turns ROM write on and leaves it on, so a later ROM store, such as
 libdragon's IS-Viewer probe at `0x13FF0000` without an attached IS-Viewer
 board, stops.
