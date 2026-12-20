@@ -42,10 +42,20 @@ fn flash_guest(profile: &Path, fill: u8) -> Active {
     ]);
     let mut bytes = guest::rom(code);
     bytes[0x3f] = 0x50; // libdragon's header for Matsushita FlashRAM
-    let game = profile.join("erase.z64");
+    let mut active = boot(profile, "erase.z64", bytes);
+    active
+        .session
+        .reset_with_save(vec![fill; FLASH_BYTES].into_boxed_slice())
+        .unwrap();
+    assert!(active.sync_save());
+    active
+}
+
+fn boot(profile: &Path, name: &str, bytes: Vec<u8>) -> Active {
+    let game = profile.join(name);
     fs::write(&game, &bytes).unwrap();
     let image = CartridgeImage::from_bytes(bytes).unwrap();
-    let (mut session, progress) = Progress::boot(
+    let (session, progress) = Progress::boot(
         image,
         &game,
         profile,
@@ -55,10 +65,7 @@ fn flash_guest(profile: &Path, fill: u8) -> Active {
         42,
     )
     .unwrap();
-    session
-        .reset_with_save(vec![fill; FLASH_BYTES].into_boxed_slice())
-        .unwrap();
-    let mut active = Active {
+    Active {
         #[cfg(feature = "native-cpu")]
         native: pinch64_core::NativeCpu::default(),
         presence: [Presence::Empty; gamepad::PORTS],
@@ -70,9 +77,7 @@ fn flash_guest(profile: &Path, fill: u8) -> Active {
         conflicts: 0,
         writes: WriteStatus::default(),
         mixer: Mixer::default(),
-    };
-    assert!(active.sync_save());
-    active
+    }
 }
 
 #[test]
@@ -694,4 +699,114 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     assert!(!status.toggles);
     assert_eq!(fallback.toggle_mask(1), Some(0));
     assert_eq!(fs::read(&toggles).unwrap(), b"P64TGL\x02\0\0\0\0\0\0\0\0");
+}
+
+#[test]
+fn frame_advance_holds_play_and_runs_one_request_with_held_controls_per_step() {
+    let scratch = Scratch::new("advance");
+    let profile = scratch.0.clone();
+    let timeout = Duration::from_secs(10);
+    let (start, held) = mpsc::channel();
+    // The session belongs to the worker thread.
+    let mut player = Player::spawn(move |exchange, requests| {
+        let mut code = guest::vi_ntsc(0x2000);
+        code.extend([0x1000_ffff, 0]); // wait for interrupts
+        let mut active = boot(&profile, "idle.z64", guest::rom(code));
+        active.presence[0] = Presence::Connected;
+        held.recv_timeout(timeout).unwrap();
+        run(exchange, requests, &|| {}, Some(active))
+    })
+    .unwrap();
+    let wait = |player: &mut Player, done: &dyn Fn(&Observation) -> bool| {
+        let end = Instant::now() + timeout;
+        loop {
+            let view = player.observe(false);
+            if done(&view) {
+                return view;
+            }
+            assert!(
+                Instant::now() < end,
+                "frame advance did not settle: {:?} {:?} {:?} field {}",
+                view.phase,
+                view.pending,
+                view.problem,
+                view.revision.field
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+
+    // Home and a stopped game have no timed play to hold.
+    assert!(!player.request(Action::Advance));
+    player.exchange.observation().phase = Phase::Paused;
+    assert!(!player.request(Action::Advance));
+    player.exchange.observation().phase = Phase::Playing;
+    start.send(()).unwrap();
+    wait(&mut player, &|view| view.revision.field >= 2);
+
+    // The first request only holds. Timed play stops.
+    assert!(player.request(Action::Advance));
+    let holding = wait(&mut player, &|view| view.hold.is_some());
+    assert_eq!(holding.hold, Some(Hold::default()));
+    thread::sleep(Duration::from_millis(100));
+    let still = player.observe(false);
+    assert_eq!(still.guest_ticks, holding.guest_ticks);
+    assert_eq!(still.revision.field, holding.revision.field);
+
+    // Each later request runs one guest request with the controls held now.
+    player.exchange.observation().input_digest = Some(pinch64_host::InputDigest::default());
+    let mut expected = pinch64_host::InputDigest::default();
+    let presence = [
+        Presence::Connected,
+        Presence::Empty,
+        Presence::Empty,
+        Presence::Empty,
+    ];
+    let mut ticks = holding.guest_ticks;
+    for (step, keys) in [(1, 1 << 8), (2, 1 << 8), (3, 0)] {
+        player.set_keys(keys, true, true);
+        let sample = *player.exchange.input.lock().unwrap();
+        expected.record(&sample.gameplay(presence));
+        assert!(player.request(Action::Advance));
+        let view = wait(&mut player, &|view| {
+            view.hold.is_some_and(|hold| hold.steps == step)
+        });
+        assert_eq!(
+            view.hold,
+            Some(Hold {
+                steps: step,
+                fields: step,
+                blank: false
+            })
+        );
+        assert_eq!(view.revision.field, holding.revision.field + step);
+        assert!(view.guest_ticks > ticks);
+        ticks = view.guest_ticks;
+        assert_eq!(view.input_digest, Some(expected.clone().finish()));
+        assert_eq!(view.phase, Phase::Playing);
+        assert_eq!(view.pending, Pending::None);
+    }
+    assert_ne!(
+        expected.clone().finish(),
+        {
+            let mut released = pinch64_host::InputDigest::default();
+            for _ in 0..3 {
+                released.record(&[Some(ControllerState::default()), None, None, None]);
+            }
+            released.finish()
+        },
+        "the held key reached the stepped requests"
+    );
+
+    // A pause ends the hold. Resume returns to timed play.
+    assert!(player.request(Action::Pause));
+    let paused = wait(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!((paused.phase, paused.hold), (Phase::Paused, None));
+    assert!(!player.request(Action::Advance));
+    assert!(player.request(Action::Resume));
+    let resumed = wait(&mut player, &|view| {
+        view.pending == Pending::None && view.revision.field > paused.revision.field + 2
+    });
+    assert_eq!((resumed.phase, resumed.hold), (Phase::Playing, None));
+    player.finish().unwrap();
 }

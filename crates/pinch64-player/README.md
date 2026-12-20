@@ -283,7 +283,11 @@ cost and completion relative to a deadline separate.
 | `worker_window` | Most recent complete interval of at least one guest second in that run. Omitted until then. |
 
 Pause retains the run and window. Resume, restart, a successful load, a
-halt or a request without guest progress clears them. A refused load
+halt or a request without guest progress clears them. A frame-advance hold
+(`Action::Advance`, see `Hold`) stops timed requests. Each step runs one
+request with the live input sample. Its audio is dropped, rumble stays off,
+and it adds nothing to the pacing, input-sampling or run observations.
+Saves synchronize after the step as in play. Pause and resume end the hold. A refused load
 preserves them. For a paced interval on a single uninterrupted timeline,
 divide the change in `guest_ticks` by 93,750,000 and by independently
 measured active wall seconds. Include stalls inside the interval. Bound

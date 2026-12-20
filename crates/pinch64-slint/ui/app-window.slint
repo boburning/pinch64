@@ -195,6 +195,10 @@ export component AppWindow inherits Window {
                     return accept;
                 }
             }
+            if (event.text == Key.F9 && root.screen.playing && !root.busy) {
+                root.request(Intent.advance);
+                return accept;
+            }
             if (event.text == Key.F11 && !root.screen.home && !root.busy) {
                 root.toggle-fullscreen();
                 return accept;
@@ -273,6 +277,23 @@ export component AppWindow inherits Window {
                     focus-changed-event => { root.game-focus-changed(self.has-focus); }
                     if root.screen.playing : TouchArea {
                         clicked => { game-scope.focus(); }
+                    }
+                }
+                if root.screen.playing && root.screen.holding : Rectangle {
+                    height: hold-text.preferred-height + 16px;
+                    y: 0px;
+                    background: #18151ce6;
+                    hold-text := Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        text: root.screen.held-blank
+                            ? @tr("Frame advance: {n} field advanced. The last step reached no field. F9 steps, Esc pauses." | "Frame advance: {n} fields advanced. The last step reached no field. F9 steps, Esc pauses." % root.screen.held-fields)
+                            : @tr("Frame advance: {n} field advanced. F9 steps, Esc pauses." | "Frame advance: {n} fields advanced. F9 steps, Esc pauses." % root.screen.held-fields);
+                        wrap: word-wrap;
+                        color: #f7ecdf;
+                        horizontal-alignment: center;
+                        accessible-role: text;
+                        accessible-label: self.text;
                     }
                 }
                 if root.screen.playing && root.screen.no-picture : Text {

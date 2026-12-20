@@ -62,6 +62,20 @@ pub enum Phase {
     Interrupted,
 }
 
+/// Frame advance. While a game is [`Phase::Playing`] with a hold, timed play
+/// stops and each [`Action::Advance`] runs exactly one guest request: to the
+/// next VI field start, or to the request budget while the VI is blank. A
+/// field is a guest boundary, not necessarily a newly drawn game frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Hold {
+    /// Requests run since the hold began.
+    pub steps: u64,
+    /// Steps that reached a VI field start.
+    pub fields: u64,
+    /// Whether the latest step ended without a field start.
+    pub blank: bool,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Pending {
     #[default]
@@ -359,6 +373,8 @@ pub struct Observation {
     pub guest_ticks: u64,
     pub picture: Picture,
     pub frame: FrameUpdate,
+    /// Frame advance while playing. See [`Hold`].
+    pub hold: Option<Hold>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -479,6 +495,9 @@ pub enum Action {
     ChangePak(usize, PakChoice, usize),
     CaptureState,
     LoadState,
+    /// While playing, hold timed play, or run one guest request if already
+    /// held. Game input stays live, so the step uses the controls held now.
+    Advance,
 }
 
 enum Start {
@@ -756,6 +775,8 @@ struct Output {
     frame: Option<Frame>,
     frame_changed: bool,
     archive_labels: Arc<[String]>,
+    /// Frame advance, only meaningful while [`Phase::Playing`].
+    hold: Option<Hold>,
 }
 
 /// Whether the current run has started a picture.
@@ -1552,6 +1573,13 @@ impl Player {
             }
             _ => {}
         }
+        if matches!(action, Action::Advance) {
+            // Game input stays live and keeps its held controls. No other
+            // request is reserved, so a pause still wins over a queued step.
+            return output.phase == Phase::Playing
+                && output.pending == Pending::None
+                && self.requests.as_ref().unwrap().send(action).is_ok();
+        }
         let pending = match (&action, output.phase, output.pending) {
             (Action::Open(_), Phase::Home, Pending::None) => {
                 self.exchange.cancel_open.store(false, Ordering::Relaxed);
@@ -1942,6 +1970,7 @@ impl Player {
                     guest_ticks: output.guest_ticks,
                     picture: output.picture(),
                     frame,
+                    hold: output.hold.filter(|_| output.phase == Phase::Playing),
                 },
                 output.rumble_motors,
             )
@@ -2634,9 +2663,14 @@ impl Active {
         !self.save_blocked
     }
 
-    fn step(&mut self, exchange: &Exchange, wake: &Wake) -> Instant {
+    /// Run one guest request. An untimed step is a frame-advance step: it
+    /// drops the request's audio, leaves rumble off and records no pacing,
+    /// sampling or worker-run health, since its wait was the player's.
+    fn step(&mut self, exchange: &Exchange, wake: &Wake, timed: bool) -> Instant {
         let start = Instant::now();
-        self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
+        if timed {
+            self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
+        }
         let (input, pickup) = exchange.input.lock().unwrap().pickup();
         let ports = input.gameplay(self.presence);
         let before = self.session.machine().observe_cpu().time.ticks();
@@ -2650,7 +2684,7 @@ impl Active {
         self.sync_save();
         let batches = self.session.take_audio();
         let halted = matches!(outcome, CartridgeField::Halted(_));
-        if halted {
+        if halted || !timed {
             self.mixer.clear(&exchange.audio);
         } else {
             self.mixer.deliver(&exchange.audio, &batches);
@@ -2690,8 +2724,9 @@ impl Active {
         }
         output.eeprom_activity = self.session.machine().eeprom_activity().unwrap_or_default();
         output.audio_health = self.mixer.health;
-        output.rumble_motors =
-            std::array::from_fn(|port| !halted && motor(&self.session, port) == Some(true));
+        output.rumble_motors = std::array::from_fn(|port| {
+            timed && !halted && motor(&self.session, port) == Some(true)
+        });
         output.save_blocked = self.save_blocked;
         output.conflicts = self.conflicts;
         output.writes = self.writes;
@@ -2701,6 +2736,7 @@ impl Active {
                 output.inspect_progress(&self.session, None);
                 output.phase = Phase::Interrupted;
                 output.problem = Problem::GameStopped;
+                output.hold = None;
             }
             CartridgeField::Field => {
                 output.fields += 1;
@@ -2713,6 +2749,11 @@ impl Active {
         // Publish the final step even if the guest halted. Keep the UI
         // notification outside the lock and charge it against any wait.
         let end = Instant::now();
+        if !timed {
+            // The action's completion wakes the event thread.
+            output.reset_worker_run();
+            return end;
+        }
         let period = pace_for(ticks - before);
         let decision = self.pacer.advance_at(period, end);
         let work = end.duration_since(start);
@@ -2880,8 +2921,11 @@ fn run(
     let mut recovery_choice: Option<RecoveryChoice> = None;
     let mut deadline = Instant::now();
     loop {
-        let phase = exchange.output.lock().unwrap().phase;
-        let action = if phase == Phase::Playing {
+        let (phase, held) = {
+            let output = exchange.output.lock().unwrap();
+            (output.phase, output.hold.is_some())
+        };
+        let action = if phase == Phase::Playing && !held {
             // A control already waiting always takes precedence over stepping.
             let start = Instant::now();
             let wait = deadline.saturating_duration_since(start);
@@ -2910,7 +2954,7 @@ fn run(
             action
         } else {
             let Some(game) = &mut active else { continue };
-            deadline = game.step(exchange, wake);
+            deadline = game.step(exchange, wake, true);
             if pak_wait == 0
                 || !pause_for_paks(
                     &mut exchange.output.lock().unwrap(),
@@ -2922,6 +2966,10 @@ fn run(
             }
             Action::Pause
         };
+        // A run toward a Pak change ends in its own pause. Never hold it.
+        if matches!(action, Action::Advance) && pak_wait != 0 {
+            continue;
+        }
         // Includes early exits for failed opens and partial operations.
         let _completed = Completed { exchange, wake };
         pak_wait = 0;
@@ -3117,8 +3165,34 @@ fn run(
                 if output.phase == Phase::Playing {
                     output.phase = Phase::Paused;
                 }
+                output.hold = None;
                 output.rumble_motors.fill(false);
                 output.pending = Pending::None;
+            }
+            Action::Advance => {
+                let Some(game) = &mut active else { continue };
+                let mut output = exchange.output.lock().unwrap();
+                // A pause, return or halt can win the race with a queued step.
+                if output.phase != Phase::Playing || output.pending != Pending::None {
+                    continue;
+                }
+                if output.hold.is_none() {
+                    output.hold = Some(Hold::default());
+                    output.rumble_motors.fill(false);
+                    drop(output);
+                    game.mixer.clear(&exchange.audio);
+                    continue;
+                }
+                let fields = output.fields;
+                drop(output);
+                game.step(exchange, wake, false);
+                let mut output = exchange.output.lock().unwrap();
+                let field = output.fields != fields;
+                if let Some(hold) = &mut output.hold {
+                    hold.steps += 1;
+                    hold.fields += u64::from(field);
+                    hold.blank = !field;
+                }
             }
             Action::Resume | Action::ResumeForPaks => {
                 if matches!(action, Action::ResumeForPaks) {
@@ -3135,6 +3209,7 @@ fn run(
                 output.space.fill(None);
                 output.notes = Default::default();
                 output.phase = Phase::Playing;
+                output.hold = None;
                 output.problem = Problem::None;
                 output.state_result = StateResult::Idle;
                 output.pak_result = PakResult::Idle;

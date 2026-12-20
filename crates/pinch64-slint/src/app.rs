@@ -483,6 +483,7 @@ impl Desktop {
             }
             Intent::CancelOpen => self.player.cancel_open(),
             Intent::Pause => self.player.request(Action::Pause),
+            Intent::Advance => self.player.request(Action::Advance),
             Intent::ReviewCard => self.progress.ask(Question::Card, &self.view),
             Intent::Resume if self.can_resume() => self.player.request(Action::Resume),
             Intent::EndGame if stopped => self
@@ -772,6 +773,11 @@ impl Desktop {
             can_resume: self.can_resume(),
             can_retry: view.phase == Phase::Interrupted
                 && view.state_result == StateResult::RecoverRenderer,
+            holding: view.hold.is_some(),
+            held_fields: view
+                .hold
+                .map_or(0, |hold| hold.fields.min(i32::MAX as u64) as i32),
+            held_blank: view.hold.is_some_and(|hold| hold.blank),
             status,
         };
         let recovery = self

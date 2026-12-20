@@ -87,7 +87,18 @@ Release the button before using it in the game.
 | A, B, Z | X, C, Z |
 | Start | Enter |
 | Pause | Escape |
+| Frame advance | F9 |
 | Move between menu controls | Tab or Shift+Tab |
+
+Press F9 during play to hold the game for frame advance. The picture
+stays and no menu opens. Each later F9 runs the game to its next video
+field with the controls you hold at that moment, then holds again. The
+notice at the top counts the fields. A field is one N64 video field, and
+the game may not draw a new picture in every field. When the video is
+blank, a step can end without a field, and the notice says so. Stepping
+is silent and rumble stays off. Saves are written as in play. Press
+Escape to pause, and choose **Resume** to return to normal play. F9 has
+no gamepad button and can't be assigned to a game control.
 
 Open **Keyboard…** while paused to see all current bindings. Choose a
 control and press an unmodified key. Using an assigned key swaps the two

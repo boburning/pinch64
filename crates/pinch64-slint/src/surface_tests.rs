@@ -1579,6 +1579,105 @@ fn opening_transfers_focus_to_the_game() {
     }
 }
 
+// F9 asks for frame advance only from a playing game that is not busy.
+// The hold reads as text, and the game keeps its keyboard focus.
+fn frame_advance_key_and_status() {
+    use slint::platform::{Key, WindowEvent};
+
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let ui = AppWindow::new().unwrap();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let request = seen.clone();
+    ui.on_request(move |intent| request.borrow_mut().push(intent));
+    let tap = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        seen.take()
+    };
+    let held = "Frame advance: 0 fields advanced. F9 steps, Esc pauses.";
+    let shown = |ui: &AppWindow, text: &str| {
+        ElementHandle::find_by_accessible_label(ui, text)
+            .next()
+            .is_some()
+    };
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    settle();
+    assert_eq!(tap(Key::F9), []);
+    let playing = Screen {
+        playing: true,
+        ..Default::default()
+    };
+    for screen in [
+        Screen {
+            waiting: true,
+            ..playing.clone()
+        },
+        Screen {
+            paused: true,
+            playing: false,
+            ..Default::default()
+        },
+    ] {
+        ui.set_screen(screen);
+        settle();
+        assert_eq!(tap(Key::F9), []);
+    }
+    ui.set_screen(playing.clone());
+    ui.invoke_focus_game();
+    settle();
+    assert!(!shown(&ui, held));
+    assert_eq!(tap(Key::F9), [Intent::Advance]);
+    // A held key repeats without stepping again.
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::F9.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
+        text: Key::F9.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::F9.into(),
+    });
+    assert_eq!(seen.take(), [Intent::Advance]);
+    for (fields, blank, text) in [
+        (
+            0,
+            false,
+            "Frame advance: 0 fields advanced. F9 steps, Esc pauses.",
+        ),
+        (
+            1,
+            false,
+            "Frame advance: 1 field advanced. F9 steps, Esc pauses.",
+        ),
+        (
+            3,
+            true,
+            "Frame advance: 3 fields advanced. The last step reached no field. F9 steps, Esc pauses.",
+        ),
+    ] {
+        ui.set_screen(Screen {
+            holding: true,
+            held_fields: fields,
+            held_blank: blank,
+            ..playing.clone()
+        });
+        settle();
+        assert!(shown(&ui, text), "{text}");
+        assert!(ui.get_game_focused());
+    }
+    assert_eq!(tap(Key::F9), [Intent::Advance]);
+    assert_eq!(tap(Key::Escape), [Intent::Pause]);
+    ui.hide().unwrap();
+}
+
 // Slint allows one testing platform per thread. Keep the successive
 // surfaces in one test, and reacquire every control after a transition.
 #[test]
@@ -1587,6 +1686,7 @@ fn desktop_controls_on_the_semantic_backend() {
     theme_roles();
     home_button_releases();
     opening_transfers_focus_to_the_game();
+    frame_advance_key_and_status();
     recovery_actions();
     card_confirmation();
     mounted_card_controls();
