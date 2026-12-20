@@ -2218,8 +2218,19 @@ longer side. Annulled likely slots only subtract. The test-only
 word whose interlock producer differs from the main route's, which drops the
 producer check in `rejoin_at`, fails this test and no other. A guard boundary
 shifted past 64 bits, for a guard near the end of a 64-word main path, fails
-it and other tests. Ignoring rejoined routes when a fill's clocks are owed is
-not caught by any test.
+it and other tests.
+
+The generated cases miss a wait at a rejoin. Run
+`cargo test --locked -p pinch64-core --features native-cpu --lib rejoined_fill`
+for two authored paths. A byte load in the alternate branch's slot fills a
+line. If the first word after the rejoin is an uncached LW, the block must
+leave all 41 clocks of that isolated fill pending. Ignoring rejoined routes
+in `Fill::owed` fails this case. Rejoining one word earlier lets an ADDIU pay
+the wait before the same LW refuses. Carrying the wait past the ADDIU fails
+the second case. Both paths must run generated code, change the retirement
+count at the rejoin and agree with reference and integer IR through the retry.
+The first also checks events one tick into the wait and at its end, with a
+restore from bytes between them.
 
 `a_mapped_block_follows_a_tlb_remap_and_an_asid_change` runs one mapped loop
 that crosses from an even page into an odd page, under native, reference and
