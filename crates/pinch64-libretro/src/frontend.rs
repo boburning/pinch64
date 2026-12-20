@@ -3608,9 +3608,7 @@ fn system_directory() -> Option<std::path::PathBuf> {
         {
             return None;
         }
-        Some(std::path::PathBuf::from(
-            CStr::from_ptr(directory).to_string_lossy().into_owned(),
-        ))
+        Some(disk::path_of(CStr::from_ptr(directory)))
     }
 }
 

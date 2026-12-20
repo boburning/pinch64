@@ -12,7 +12,8 @@
 //!
 //! The callbacks run between entry points, on the frontend's thread, and
 //! take the frontend lock like any entry point. They call no frontend
-//! callback.
+//! callback while holding it: `replace_image_index` logs a refused disk
+//! before taking it.
 
 use core::ffi::{CStr, c_char, c_uint};
 use std::ffi::CString;
@@ -87,6 +88,20 @@ pub(super) fn read_ipl(
         .map_err(|error| format!("64DD IPL {}: {error}", path.display()))
 }
 
+/// A frontend's path as a host path: its bytes on Unix, and UTF-8, as
+/// RetroArch passes, elsewhere.
+pub(super) fn path_of(path: &CStr) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes()))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(&*path.to_string_lossy())
+    }
+}
+
 /// Read at most one byte more than `limit`, so an oversized file is refused
 /// by the parser without reading all of it.
 fn read_bounded(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
@@ -111,7 +126,7 @@ impl Disk {
         let image = DiskImage::from_dump(bytes).map_err(|error| format!("disk image: {error}"))?;
         let label = path
             .and_then(|path| {
-                Path::new(&*path.to_string_lossy())
+                path_of(path)
                     .file_stem()
                     .map(|stem| stem.to_string_lossy().into_owned())
             })
@@ -208,10 +223,12 @@ unsafe extern "C" fn get_image_index() -> c_uint {
 
 unsafe extern "C" fn set_image_index(index: c_uint) -> bool {
     with_disks(false, |disks, _| {
-        if !disks.ejected {
+        let index = index as usize;
+        // An added index cannot be used until it has a disk.
+        if !disks.ejected || disks.disks.get(index).is_some_and(Option::is_none) {
             return false;
         }
-        disks.index = (index as usize).min(disks.disks.len());
+        disks.index = index.min(disks.disks.len());
         true
     })
 }
@@ -238,7 +255,7 @@ unsafe fn disk_from(info: &sys::retro_game_info) -> Result<Disk, String> {
         return Disk::new(bytes, path);
     }
     let path = path.ok_or("the frontend named no disk image")?;
-    let file = Path::new(&*path.to_string_lossy()).to_owned();
+    let file = path_of(path);
     let bytes = read_bounded(&file, DISK_DUMP_MAX_BYTES)
         .map_err(|error| format!("{}: {error}", file.display()))?;
     Disk::new(&bytes, Some(path))
@@ -341,3 +358,64 @@ pub(super) static DISK_CONTROL: sys::retro_disk_control_ext_callback =
         get_image_path: Some(get_image_path),
         get_image_label: Some(get_image_label),
     };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A retail NDD dump of type 0 for `region` (the system area's first
+    /// word), or a development one for `None`.
+    fn disk(region: Option<u32>) -> DiskImage {
+        const BLOCK: usize = 232 * 85;
+        let (record_bytes, lbas) = match region {
+            Some(_) => (0xe8, [0, 1, 8, 9]),
+            None => (0xc0, [2, 3, 10, 11]),
+        };
+        let mut record = vec![0u8; record_bytes];
+        record[..4].copy_from_slice(&region.unwrap_or(0).to_be_bytes());
+        record[4] = 0x10;
+        record[5] = 0x10;
+        record[0x18..0x1c].fill(0xff);
+        record[0x1c] = 0x80;
+        let mut bytes = vec![0; DISK_IMAGE_BYTES];
+        for lba in lbas {
+            for sector in bytes[lba * BLOCK..(lba + 1) * BLOCK].chunks_exact_mut(record_bytes) {
+                sector.copy_from_slice(&record);
+            }
+        }
+        DiskImage::new(bytes.into()).unwrap()
+    }
+
+    #[test]
+    fn the_disks_region_names_its_ipl_file() {
+        let mut ipl = vec![0; DISK_DRIVE_IPL_BYTES];
+        ipl[..4].copy_from_slice(&DiskDriveIpl::SIGNATURE);
+        let directory = std::env::temp_dir().join(format!("pinch64-dd-ipl-{}", std::process::id()));
+        for (region, name) in [
+            (Some(0xe848_d316), "64DD_IPL.bin"),
+            (Some(0x2263_ee56), "64DD_IPL_US.bin"),
+            (None, "64DD_IPL_DEV.bin"),
+        ] {
+            let disk = disk(region);
+            let _ = std::fs::remove_dir_all(&directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            // Only the other regions' files: refused, naming the file.
+            for other in ["64DD_IPL.bin", "64DD_IPL_US.bin", "64DD_IPL_DEV.bin"] {
+                if other != name {
+                    std::fs::write(directory.join(other), &ipl).unwrap();
+                }
+            }
+            let error = read_ipl(Some(&directory), &disk).err().unwrap();
+            assert!(error.contains(name), "{error}");
+            assert!(read_ipl(None, &disk).err().unwrap().contains(name));
+            std::fs::write(directory.join(name), &ipl).unwrap();
+            let (_, path) = read_ipl(Some(&directory), &disk).unwrap();
+            assert_eq!(path, directory.join(name));
+            // A file that is not an IPL is refused, naming it.
+            std::fs::write(directory.join(name), [0; 16]).unwrap();
+            let error = read_ipl(Some(&directory), &disk).err().unwrap();
+            assert!(error.contains(name), "{error}");
+        }
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+}

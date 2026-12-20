@@ -5802,8 +5802,9 @@ fn disk_content_needs_the_ipl_for_its_region_in_the_system_directory() {
             "{directory:?}"
         );
     }
-    // The US IPL is found for the US disk; no drive CIC authenticates it,
-    // so the boot still fails, and the core offers no disk control.
+    // The US IPL is found for the US disk (the adapter's unit tests check
+    // which file each region needs); no drive CIC authenticates it, so the
+    // boot still fails, and the core offers no disk control.
     assert!(Core::load_with(&american, || set_system_directory(Some(&wrong))).is_none());
     assert!(DISK_CONTROL.lock().unwrap().is_none());
     // A file that is not a disk image is not loaded as one.
@@ -5856,7 +5857,9 @@ fn the_disk_drive_subsystem_swaps_disks_through_disk_control() {
     let with_first = core.save_state();
 
     // RetroArch's "Load New Disc": open the tray, add an index, give it a
-    // disk read from its path, select it and close the tray.
+    // disk read from its path, select it and close the tray. An added index
+    // cannot be selected before it has a disk. This guest never writes the
+    // disk; core tests cover what an ejected disk keeps.
     let file = directory.join("Second Disk.ndd");
     std::fs::write(&file, &second).unwrap();
     let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
@@ -5878,6 +5881,7 @@ fn the_disk_drive_subsystem_swaps_disks_through_disk_control() {
         assert!((control.add_image_index)());
         assert_eq!((control.get_num_images)(), 2);
         assert_eq!(disk_text(control.get_image_label, 1), None);
+        assert!(!(control.set_image_index)(1));
         assert!((control.replace_image_index)(1, &info));
         assert!((control.set_image_index)(1));
         assert!((control.set_eject_state)(false));
