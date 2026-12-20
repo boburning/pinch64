@@ -50,13 +50,13 @@ struct DriveMediaArgs {
     /// IMAGE, which still boots and finds the drive.
     #[arg(long, value_name = "IPL", group = "drive", conflicts_with_all = ["movie", "movie_out"])]
     disk_drive_ipl: Option<PathBuf>,
-    /// Insert this 64DD disk, an NDD dump, into the drive. The file is
+    /// Insert this 64DD disk, an NDD, MAME or D64 image, into the drive. The file is
     /// only read; guest writes stay in the session, across resets.
     #[arg(long, value_name = "IMAGE", requires = "drive")]
     disk: Option<PathBuf>,
     /// Before request N, counted from 0 like script fields, take the disk
     /// out (`none`), even while the guest is using it, or insert a copy of
-    /// the NDD dump FILE into the empty drive. A file whose disk was taken
+    /// the disk image FILE into the empty drive. A file whose disk was taken
     /// out earlier in the run goes back in as the guest left it. Changes
     /// for one N apply in the given order, so `N:none` then `N:FILE` swaps
     /// disks. Repeatable; N must be less than --fields. Each change is
@@ -236,7 +236,7 @@ enum CartridgeAction {
         /// with the 64DD attached, no cartridge and no disk unless --disk.
         #[arg(long, conflicts_with = "sd_card")]
         disk_drive: bool,
-        /// Insert this 64DD disk, an NDD dump, into the drive.
+        /// Insert this 64DD disk, an NDD, MAME or D64 image, into the drive.
         #[arg(long, value_name = "IMAGE", requires = "disk_drive")]
         disk: Option<PathBuf>,
         /// Maximum retired instructions, starting at the IPL2 handoff.
@@ -862,17 +862,20 @@ pub(crate) fn read_disk_image(
 ) -> Result<pinch64_core::DiskImage, String> {
     let bytes = case::read_bounded(
         path,
-        pinch64_core::DISK_IMAGE_BYTES as u64,
+        pinch64_core::DISK_DUMP_MAX_BYTES as u64,
         "64DD disk image",
     )
     .inspect_err(|_| format.startup_failure(StartupStage::ReadImage))
     .map_err(|error| error.to_string())?;
-    pinch64_core::DiskImage::new(bytes.into())
+    pinch64_core::DiskImage::from_dump(&bytes)
         .inspect_err(|_| format.startup_failure(StartupStage::Boot))
         .map_err(|error| format!("64DD disk {}: {error}", path.display()))
 }
 
-fn read_disk_drive_ipl(path: &Path, format: Format) -> Result<pinch64_core::DiskDriveIpl, String> {
+pub(crate) fn read_disk_drive_ipl(
+    path: &Path,
+    format: Format,
+) -> Result<pinch64_core::DiskDriveIpl, String> {
     let bytes = case::read_bounded(path, pinch64_core::DISK_DRIVE_IPL_BYTES as u64, "64DD IPL")
         .inspect_err(|_| format.startup_failure(StartupStage::ReadImage))
         .map_err(|error| error.to_string())?;

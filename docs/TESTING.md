@@ -830,7 +830,9 @@ the board, so `--sd-card` refuses it; see
 `cartridge run --disk-drive IPL` takes a 4 MiB big-endian 64DD IPL in
 place of a cartridge image and boots a console with the drive attached, no
 disk and no cartridge. It refuses `--save`, `--save-out`, `--sd-card`,
-`--movie` and `--movie-out`. `--disk IMAGE` inserts an NDD disk image,
+`--movie` and `--movie-out`. `--disk IMAGE` inserts an NDD, MAME or
+D64 disk image (see [Architecture](ARCHITECTURE.md); the last two in
+their NDD form),
 which is only read; written blocks last for the run. Reports then add a
 `disk` section with the written block count and the SHA-256 of the image
 with the writes applied, and `--disk-out FILE` writes that image to a new
@@ -1679,6 +1681,7 @@ them applied, and `written` when export was requested) with `--sd-card`,
 `disk` (`inserted`, then `written_blocks` and `sha256` of the disk in the
 drive with them applied, and `written` when export was requested) with
 `--disk`, `--disk-change` or `--disk-out`, `disk_changes` after a `--disk-change`,
+`disk_drive` (`ipl_sha256`) with a 64DD attached,
 and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, and `code_verify` with `--code-verify`.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). With `--cpu-requests`, each field

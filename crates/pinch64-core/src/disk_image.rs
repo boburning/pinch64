@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A 64DD disk image in the NDD dump format.
+//! A 64DD disk image in the NDD dump format, also read from MAME dumps and
+//! SDK D64 images, which [`DiskImage::from_dump`] converts to NDD.
 //!
 //! An NDD dump (`0x3DEC800` bytes) stores the disk's 4,316 logical blocks
 //! (LBAs) in order, each as 85 user sectors of its zone's sector size,
@@ -31,6 +32,23 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 
 /// The size of an NDD dump.
 pub const DISK_IMAGE_BYTES: usize = 0x3dec800;
+/// The size of a MAME dump, which stores every physical track by zone.
+pub const MAME_DISK_IMAGE_BYTES: usize = 0x435b0c0;
+/// The largest disk image of any format [`DiskImage::from_dump`] reads.
+pub const DISK_DUMP_MAX_BYTES: usize = MAME_DISK_IMAGE_BYTES;
+/// A D64 image's header: the system record at 0, the disk ID at 0x100.
+const D64_HEADER_BYTES: usize = 0x200;
+const D64_ID: usize = 0x100;
+/// The D64 sizes ares's importer accepts.
+const D64_SIZES: std::ops::Range<usize> = 0x4f08..0x3d79140;
+/// Each physical zone's first byte in a MAME dump (ares
+/// `startOffsetTable`, mupen64plus `start_offset`).
+const MAME_ZONE_START: [u32; 16] = [
+    0x0000000, 0x05f15e0, 0x0b79d00, 0x10801a0, 0x1523720, 0x1963d80, 0x1d414c0, 0x20bbce0,
+    0x23196e0, 0x28a1e00, 0x2df5dc0, 0x3299340, 0x36d99a0, 0x3ab70e0, 0x3e31900, 0x4149200,
+];
+/// LBAs before the ROM area, which a D64 numbers from.
+const SYSTEM_AREA_LBAS: u16 = 24;
 
 /// User sectors in a block.
 pub(crate) const SECTORS_PER_BLOCK: usize = 85;
@@ -112,6 +130,8 @@ struct Block {
     head: u8,
     track: u16,
     block: u8,
+    /// Physical zone 0–15; zones 8–15 are on head 1.
+    pzone: u8,
     /// Byte offset of the block in the dump.
     offset: u32,
     sector_bytes: u16,
@@ -141,6 +161,9 @@ pub enum DiskImageError {
     SystemArea,
     /// Neither disk ID block repeats its record.
     DiskId,
+    /// A D64 image's header is not a valid record, or the image's size
+    /// does not match the areas the header lists.
+    D64,
 }
 
 impl fmt::Display for DiskImageError {
@@ -148,8 +171,9 @@ impl fmt::Display for DiskImageError {
         match self {
             Self::Size(bytes) => write!(
                 formatter,
-                "a 64DD NDD disk image is {DISK_IMAGE_BYTES} bytes, not {bytes}"
+                "{bytes} bytes is not a 64DD NDD ({DISK_IMAGE_BYTES} bytes), MAME ({MAME_DISK_IMAGE_BYTES} bytes) or D64 disk image"
             ),
+            Self::D64 => formatter.write_str("the D64 header does not describe this image"),
             Self::SystemArea => formatter.write_str("the disk image has no valid system area"),
             Self::DiskId => formatter.write_str("the disk image has no valid disk ID block"),
         }
@@ -259,6 +283,133 @@ impl DiskImage {
         })
     }
 
+    /// Read a disk image in any supported format, chosen by its size: an
+    /// NDD dump, a MAME dump or a D64 image. MAME and D64 images become
+    /// the NDD dump of the same disk, which then names and saves it.
+    pub fn from_dump(bytes: &[u8]) -> Result<Self, DiskImageError> {
+        match bytes.len() {
+            DISK_IMAGE_BYTES => Self::new(bytes.into()),
+            MAME_DISK_IMAGE_BYTES => Self::from_mame(bytes),
+            length if D64_SIZES.contains(&length) => Self::from_d64(bytes),
+            length => Err(DiskImageError::Size(length)),
+        }
+    }
+
+    /// A MAME dump stores each physical zone's tracks in order, two blocks
+    /// per track, from [`MAME_ZONE_START`]; head 1's zones count their
+    /// tracks from the zone's first track, as ares's importer lays an NDD
+    /// out. Its system area blocks sit where an NDD's do, except that the
+    /// development blocks 2 and 3, and 10 and 11, trade places, so either
+    /// layout finds the record.
+    fn from_mame(mame: &[u8]) -> Result<Self, DiskImageError> {
+        let system = RETAIL_SYSTEM_LBAS
+            .iter()
+            .find_map(|&lba| system_record(mame, lba, false))
+            .or_else(|| {
+                DEVELOPMENT_SYSTEM_LBAS
+                    .iter()
+                    .find_map(|&lba| system_record(mame, lba, true))
+            })
+            .ok_or(DiskImageError::SystemArea)?;
+        let mut ndd = vec![0; DISK_IMAGE_BYTES];
+        for block in Self::map(system, system[5] & 0xf) {
+            let pzone = usize::from(block.pzone);
+            let first_track = ZONE_TRACK[if pzone > 7 { pzone - 8 } else { pzone }];
+            let block_bytes = usize::from(block.sector_bytes) * SECTORS_PER_BLOCK;
+            let from = MAME_ZONE_START[pzone] as usize
+                + usize::from(block.track - first_track) * 2 * block_bytes
+                + usize::from(block.block) * block_bytes;
+            let to = block.offset as usize;
+            ndd[to..to + block_bytes].copy_from_slice(&mame[from..from + block_bytes]);
+        }
+        Self::new(ndd.into())
+    }
+
+    /// A D64 image, the SDK's master format, holds a 0x200-byte header (the
+    /// system record, then the disk ID at 0x100), then the ROM area's
+    /// blocks from LBA 24 through the header's last ROM LBA and the RAM
+    /// area's listed blocks, in LBA order. As ares's importer does, the
+    /// header is checked, the disk becomes a development disk whose four
+    /// development system blocks repeat the header's first 0xc0 bytes with
+    /// the format byte 0x10 and the disk type's 0x10 flag set, and both
+    /// disk ID blocks repeat the ID. Blocks the image lacks read zero.
+    fn from_d64(d64: &[u8]) -> Result<Self, DiskImageError> {
+        let header = &d64[..D64_HEADER_BYTES];
+        let half = |at: usize| u16::from_be_bytes([header[at], header[at + 1]]);
+        // ares `createErrorTable`: only these header bytes may be set.
+        let may_be_set = |at: usize| matches!(at, 0x05..=0x07 | 0x1c..=0x1f | 0xe0..=0xe5 | 0x100..0x120 | 0x1e8);
+        let disk_type = header[5];
+        let (rom_end, ram_start, ram_end) = (half(0xe0), half(0xe2), half(0xe4));
+        let valid = (0..D64_HEADER_BYTES).all(|at| may_be_set(at) || header[at] == 0)
+            && disk_type < 7
+            && header[6] < 2
+            && header[0x1c] == 0x80
+            && header[0x1d] < 0x80
+            && header[0xe0] <= 0x10
+            && !(0x11..0xff).contains(&header[0xe2])
+            && !(0x11..0xff).contains(&header[0xe4])
+            && (ram_start == 0xffff) == (ram_end == 0xffff);
+        if !valid {
+            return Err(DiskImageError::D64);
+        }
+        let mut system = [0; RETAIL_SYSTEM_BYTES];
+        system[..DEVELOPMENT_SYSTEM_BYTES].copy_from_slice(&header[..DEVELOPMENT_SYSTEM_BYTES]);
+        system[4] = 0x10;
+        system[5] = 0x10 | disk_type;
+        // An SDK header leaves the record's reserved word zero; an NDD dump's
+        // system record holds 0xffffffff there, so the converted disk is an
+        // NDD dump that loads again. ares leaves it zero.
+        system[0x18..0x1c].fill(0xff);
+        let rom = SYSTEM_AREA_LBAS..=SYSTEM_AREA_LBAS.saturating_add(rom_end);
+        let ram = (ram_start != 0xffff).then(|| {
+            SYSTEM_AREA_LBAS.saturating_add(ram_start)..=SYSTEM_AREA_LBAS.saturating_add(ram_end)
+        });
+        let stored =
+            |lba: u16| rom.contains(&lba) || ram.as_ref().is_some_and(|ram| ram.contains(&lba));
+        let blocks = Self::map(&system, disk_type);
+        let block_bytes = |block: &Block| usize::from(block.sector_bytes) * SECTORS_PER_BLOCK;
+        let size = D64_HEADER_BYTES
+            + (0..LBAS as u16)
+                .filter(|&lba| stored(lba))
+                .map(|lba| block_bytes(&blocks[usize::from(lba)]))
+                .sum::<usize>();
+        if d64.len() != size {
+            return Err(DiskImageError::D64);
+        }
+        let mut ndd = vec![0; DISK_IMAGE_BYTES];
+        let system_block = ZONE_SECTOR_BYTES[0] * SECTORS_PER_BLOCK;
+        for lba in DEVELOPMENT_SYSTEM_LBAS {
+            let start = usize::from(lba) * system_block;
+            for sector in ndd[start..start + system_block]
+                .as_chunks_mut::<DEVELOPMENT_SYSTEM_BYTES>()
+                .0
+            {
+                sector.copy_from_slice(&system[..DEVELOPMENT_SYSTEM_BYTES]);
+            }
+        }
+        for lba in DISK_ID_LBAS {
+            let start = usize::from(lba) * system_block;
+            for sector in ndd[start..start + system_block]
+                .as_chunks_mut::<RETAIL_SYSTEM_BYTES>()
+                .0
+            {
+                sector.copy_from_slice(&header[D64_ID..D64_ID + RETAIL_SYSTEM_BYTES]);
+            }
+        }
+        let mut from = D64_HEADER_BYTES;
+        for (lba, block) in (0..LBAS as u16).zip(&blocks) {
+            if stored(lba) {
+                let length = block_bytes(block);
+                let to = block.offset as usize;
+                ndd[to..to + length].copy_from_slice(&d64[from..from + length]);
+                from += length;
+            }
+        }
+        // The retail system blocks stay blank, so the drive reads them with
+        // C1 errors, and LBA 12 reads, as on a development disk.
+        Self::new(ndd.into()).map_err(|_| DiskImageError::D64)
+    }
+
     fn position(head: u8, track: u16, block: u8) -> usize {
         (usize::from(head) * usize::from(TRACKS) + usize::from(track)) * 2 + usize::from(block)
     }
@@ -301,6 +452,7 @@ impl DiskImage {
                     head,
                     track,
                     block: u8::from(matches!(lba & 3, 1 | 2)),
+                    pzone: pzone as u8,
                     offset,
                     sector_bytes: sector_bytes as u16,
                 };
@@ -479,6 +631,193 @@ pub(crate) mod tests {
 
     fn disk(bytes: Vec<u8>) -> DiskImage {
         DiskImage::new(bytes.into()).unwrap()
+    }
+
+    /// Block sizes by physical zone, head 1's zones 1–7 at 8–15, and the
+    /// first track of each head 0 zone, from ares's importer
+    /// (`blockSizeTable`, `trackPhysicalTable`), independent of the image's
+    /// own tables.
+    const ARES_BLOCK_BYTES: [usize; 9] = [
+        0x4d08, 0x47b8, 0x4510, 0x3fc0, 0x3a70, 0x3520, 0x2fd0, 0x2a80, 0x2530,
+    ];
+    const ARES_TRACKS: [u32; 16] = [
+        0x000, 0x09e, 0x13c, 0x1d1, 0x266, 0x2fb, 0x390, 0x425, 0x091, 0x12f, 0x1c4, 0x259, 0x2ee,
+        0x383, 0x418, 0x48a,
+    ];
+
+    /// The MAME dump offset and size of each LBA of a disk whose system
+    /// record is `record`, as ares's `transform` lays an NDD out.
+    fn ares_mame_layout(record: &[u8]) -> Vec<(usize, usize)> {
+        let disk_type = usize::from(record[5] & 0xf);
+        let mut vzone = 0;
+        (0..LBAS as u32)
+            .map(|lba| {
+                if lba >= u32::from(VZONE_LBA_END[disk_type][vzone]) {
+                    vzone += 1;
+                }
+                let pzone = usize::from(VZONE_PZONE[disk_type][vzone]);
+                let head = pzone > 7;
+                let mut lba_vzone = lba;
+                if vzone > 0 {
+                    lba_vzone -= u32::from(VZONE_LBA_END[disk_type][vzone - 1]);
+                }
+                let track_start = ARES_TRACKS[if head { pzone - 8 } else { pzone }];
+                let mut track = ARES_TRACKS[pzone];
+                if head {
+                    track -= lba_vzone >> 1;
+                } else {
+                    track += lba_vzone >> 1;
+                }
+                let mut defect = if pzone > 0 {
+                    usize::from(record[8 + pzone - 1])
+                } else {
+                    0
+                };
+                let mut amount = usize::from(record[8 + pzone]) - defect;
+                while amount != 0 && u32::from(record[0x20 + defect]) + track_start <= track {
+                    track += 1;
+                    defect += 1;
+                    amount -= 1;
+                }
+                let block = usize::from(!matches!(lba & 3, 0 | 3));
+                let size = ARES_BLOCK_BYTES[if head { pzone - 7 } else { pzone }];
+                let offset = MAME_ZONE_START[pzone] as usize
+                    + (track - track_start) as usize * size * 2
+                    + size * block;
+                (offset, size)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_mame_zone_starts_follow_the_zone_sizes() {
+        // Each zone holds every physical track, spares included
+        // (mupen64plus `ZoneTracks`), two blocks each.
+        const ZONE_TRACKS: [usize; 16] = [
+            158, 158, 149, 149, 149, 149, 149, 114, 158, 158, 149, 149, 149, 149, 149, 114,
+        ];
+        let mut start = 0;
+        for pzone in 0..16 {
+            assert_eq!(MAME_ZONE_START[pzone] as usize, start, "zone {pzone}");
+            let bytes = ARES_BLOCK_BYTES[if pzone > 7 { pzone - 7 } else { pzone }];
+            start += ZONE_TRACKS[pzone] * 2 * bytes;
+        }
+        assert_eq!(start, MAME_DISK_IMAGE_BYTES);
+    }
+
+    #[test]
+    fn a_mame_dump_reads_as_the_same_disk_as_its_ndd_dump() {
+        for (disk_type, defects) in [(0, &[(5, 1), (9, 2)][..]), (3, &[(12, 7)][..])] {
+            let mut ndd = image(disk_type, defects);
+            let record = ndd[..RETAIL_SYSTEM_BYTES].to_vec();
+            let layout = ares_mame_layout(&record);
+            // Mark each block past the system area with its LBA.
+            let mut at = 0;
+            for (lba, &(_, size)) in layout.iter().enumerate() {
+                if lba >= 24 {
+                    ndd[at..at + size].fill((lba % 251) as u8 + 1);
+                }
+                at += size;
+            }
+            let mut mame = vec![0; MAME_DISK_IMAGE_BYTES];
+            let mut at = 0;
+            for &(offset, size) in &layout {
+                mame[offset..offset + size].copy_from_slice(&ndd[at..at + size]);
+                at += size;
+            }
+            let from_mame = DiskImage::from_dump(&mame).unwrap();
+            assert_eq!(
+                from_mame.sha256(),
+                disk(ndd.clone()).sha256(),
+                "type {disk_type}"
+            );
+            assert_eq!(
+                DiskImage::from_dump(&ndd).unwrap().sha256(),
+                from_mame.sha256()
+            );
+        }
+    }
+
+    /// A D64 header for a type 0 disk with ROM LBAs 24–25 and RAM LBA
+    /// 0x5a2, the first of type 0's RAM area.
+    fn d64_header() -> Vec<u8> {
+        let mut header = vec![0; D64_HEADER_BYTES];
+        header[0x1c] = 0x80;
+        header[0xe0..0xe2].copy_from_slice(&1u16.to_be_bytes());
+        header[0xe2..0xe4].copy_from_slice(&(0x5a2u16 - 24).to_be_bytes());
+        header[0xe4..0xe6].copy_from_slice(&(0x5a2u16 - 24).to_be_bytes());
+        header[0x100..0x104].copy_from_slice(b"NTST");
+        header
+    }
+
+    #[test]
+    fn a_d64_image_becomes_a_development_ndd_dump() {
+        // Two zone 0 blocks, then one block of physical zone 3 (192-byte
+        // sectors), which holds LBA 0x5a2 on a type 0 disk.
+        let mut d64 = d64_header();
+        d64.extend([0x24; 0x4d08]);
+        d64.extend([0x25; 0x4d08]);
+        d64.extend([0xa2; 0x3fc0]);
+        let disk = DiskImage::from_dump(&d64).unwrap();
+        assert!(disk.development());
+        assert_eq!(disk.disk_type(), 0);
+        let writes = DiskWrites::default();
+        let sector = |lba: u16, bytes: usize| {
+            let mut output = vec![0; bytes];
+            disk.read_sector(&writes, lba, 3, &mut output);
+            output
+        };
+        assert_eq!(sector(24, 232), [0x24; 232]);
+        assert_eq!(sector(25, 232), [0x25; 232]);
+        assert_eq!(sector(26, 232), [0; 232]);
+        assert_eq!(sector(0x5a2, 192), [0xa2; 192]);
+        assert_eq!(sector(0x5a1, 208), [0; 208]);
+        assert_eq!(sector(14, 232)[..4], *b"NTST");
+        assert_eq!(sector(15, 232)[..4], *b"NTST");
+        let mut record = [0; 0xc0];
+        record[4] = 0x10;
+        record[5] = 0x10;
+        record[0x18..0x1c].fill(0xff);
+        record[0x1c] = 0x80;
+        for lba in DEVELOPMENT_SYSTEM_LBAS {
+            assert_eq!(sector(lba, 0xc0), record, "LBA {lba}");
+        }
+        let unreadable: Vec<_> = (0..24).filter(|&lba| disk.unreadable(lba)).collect();
+        assert_eq!(unreadable, RETAIL_SYSTEM_LBAS);
+        // The NDD form loads again as the same disk.
+        let ndd = disk.with_writes(&writes);
+        assert_eq!(DiskImage::from_dump(&ndd).unwrap().sha256(), disk.sha256());
+    }
+
+    #[test]
+    fn a_d64_image_must_match_its_header() {
+        let mut d64 = d64_header();
+        d64.extend(vec![0; 2 * 0x4d08 + 0x3fc0]);
+        assert!(DiskImage::from_dump(&d64).is_ok());
+        let mut short = d64.clone();
+        short.truncate(d64.len() - 1);
+        assert_eq!(
+            DiskImage::from_dump(&short).unwrap_err(),
+            DiskImageError::D64
+        );
+        // Without RAM the image ends after the ROM area.
+        let mut no_ram = d64.clone();
+        no_ram[0xe2..0xe6].fill(0xff);
+        no_ram.truncate(D64_HEADER_BYTES + 2 * 0x4d08);
+        assert!(DiskImage::from_dump(&no_ram).is_ok());
+        for (at, value) in [(0x00, 0xe8), (0x05, 7), (0x1c, 0), (0xe4, 0xff)] {
+            let mut bad = d64.clone();
+            bad[at] = value;
+            assert_eq!(
+                DiskImage::from_dump(&bad).unwrap_err(),
+                DiskImageError::D64,
+                "byte {at:#x}"
+            );
+        }
+        assert_eq!(
+            DiskImage::from_dump(&[0; 0x100]).unwrap_err(),
+            DiskImageError::Size(0x100)
+        );
     }
 
     #[test]
