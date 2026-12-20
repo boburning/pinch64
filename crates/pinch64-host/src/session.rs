@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Session contracts: what the peers of one synchronized session must agree
+//! on before any of them boots.
+//!
+//! ```text
+//! pinch64-session-contract 1
+//! core SHA256
+//! render off|1|2
+//! rsp reference|native
+//! cartridge save KIND television ntsc|pal clock no|yes
+//! program SHA256
+//! patches none|SHA256...
+//! start boot ...
+//! ports none|PORT...
+//! timeline predict|delay REQUESTS
+//! ```
+//!
+//! Every line comes once, in this order, in the spelling its writer uses,
+//! each ending in a line feed, so two contracts agree exactly when their
+//! texts are equal.
+//!
+//! - `core` is the core's [snapshot schema](pinch64_core::snapshot_schema),
+//!   which identifies its sources and features. It does not identify the
+//!   renderer's or the host's build: until other builds are shown to run
+//!   the same machine, peers also run one release of those.
+//! - `render` and `cartridge` are a [movie](crate::movie)'s lines: whether
+//!   RDP work is rendered and at which launch scale, since rendering writes
+//!   guest memory, and what the core resolved from the image's header and
+//!   tables. `rsp` is the RSP engine the session runs.
+//! - `program` is the SHA-256 of the canonical image that boots, after any
+//!   patches, and `patches` the SHA-256 of each applied patch file in order.
+//!   Two patch sets that give the same bytes still differ: initially, peers
+//!   agree on how the image was made as well as on its bytes.
+//! - `start` is a [script](crate::script) `start boot` line, which binds the
+//!   memory choices, the save, the cartridge clock and each controller's
+//!   accessory at boot by content.
+//! - `ports` lists the controllers connected at the first request, which
+//!   stay so for the session.
+//! - `timeline` is how the session runs input: every peer predicts late
+//!   ports and rolls back, or every peer applies each entry `REQUESTS`
+//!   requests late.
+//!
+//! A contract leaves out what may differ between peers: file names and
+//! host paths, the catalog or table versions that chose the hardware (only
+//! the result counts), how a host delivers rumble, presentation, and, when
+//! peers predict, how late each peer's inputs arrive.
+
+use std::fmt::Write as _;
+
+use crate::movie::{Cartridge, Render};
+use crate::script::Start;
+
+const MAGIC: &str = "pinch64-session-contract 1";
+
+/// The keys of a contract's lines after the first, in order, with what a
+/// difference in each means for the player.
+const LINES: [(&str, &str); 9] = [
+    ("core", "another Pinch64 build or feature set"),
+    ("render", "another rendering setting"),
+    ("rsp", "another RSP engine"),
+    (
+        "cartridge",
+        "the cartridge resolves to other hardware (save board, television or clock)",
+    ),
+    ("program", "another cartridge image"),
+    ("patches", "other patches"),
+    (
+        "start",
+        "other boot hardware or media (memory, EEPROM mode, save, clock or Paks)",
+    ),
+    ("ports", "other connected controllers"),
+    (
+        "timeline",
+        "another input timeline (prediction, or the input delay)",
+    ),
+];
+
+/// How a session runs its inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timeline {
+    /// Late ports are predicted, and wrong predictions rolled back.
+    Predict,
+    /// Every entry applies this many requests late.
+    Delay(u32),
+}
+
+impl std::fmt::Display for Timeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Predict => write!(f, "predict"),
+            Self::Delay(requests) => write!(f, "delay {requests}"),
+        }
+    }
+}
+
+/// What one peer would boot, as a [`Contract`] text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contract {
+    lines: [String; 9],
+}
+
+/// Everything a peer resolved before boot, from which its contract is made.
+pub struct ContractParts<'a> {
+    pub core: &'a [u8; 32],
+    pub render: Render,
+    pub native_rsp: bool,
+    pub cartridge: Cartridge,
+    /// The canonical SHA-256 of the image that boots, in lower-case hex.
+    pub program: &'a str,
+    /// Each applied patch file's SHA-256 in lower-case hex, in order.
+    pub patches: &'a [String],
+    /// A `Start::Boot`.
+    pub start: &'a Start,
+    pub connected: [bool; 4],
+    pub timeline: Timeline,
+}
+
+impl Contract {
+    pub fn new(parts: &ContractParts) -> Self {
+        assert!(
+            matches!(parts.start, Start::Boot { .. }),
+            "a session boots a cartridge"
+        );
+        let mut core = String::from("core ");
+        for byte in parts.core {
+            write!(core, "{byte:02x}").expect("writing to a String");
+        }
+        let list = |items: Vec<String>| {
+            if items.is_empty() {
+                String::from("none")
+            } else {
+                items.join(" ")
+            }
+        };
+        let ports = (1..=4)
+            .zip(parts.connected)
+            .filter(|&(_, connected)| connected)
+            .map(|(port, _)| port.to_string())
+            .collect();
+        Self {
+            lines: [
+                core,
+                format!("render {}", parts.render),
+                format!(
+                    "rsp {}",
+                    if parts.native_rsp {
+                        "native"
+                    } else {
+                        "reference"
+                    }
+                ),
+                parts.cartridge.to_string(),
+                format!("program {}", parts.program),
+                format!("patches {}", list(parts.patches.to_vec())),
+                parts.start.to_string(),
+                format!("ports {}", list(ports)),
+                format!("timeline {}", parts.timeline),
+            ],
+        }
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut text = format!("{MAGIC}\n");
+        for line in &self.lines {
+            text.push_str(line);
+            text.push('\n');
+        }
+        text
+    }
+
+    /// Read a contract another peer wrote. Only the form is checked here:
+    /// [`Contract::differences`] compares the values.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text.contains('\r') || !text.ends_with('\n') {
+            return Err(String::from(
+                "a session contract has line feeds only, after every line",
+            ));
+        }
+        let mut lines = text.lines();
+        if lines.next() != Some(MAGIC) {
+            return Err(format!(
+                "not a session contract: the first line must be `{MAGIC}`"
+            ));
+        }
+        let mut found = Vec::with_capacity(LINES.len());
+        for (number, (key, _)) in (2..).zip(LINES) {
+            let line = lines
+                .next()
+                .ok_or_else(|| format!("line {number}: expected a `{key}` line"))?;
+            match line.split_once(' ') {
+                Some((word, value))
+                    if word == key && !value.is_empty() && value.trim() == value =>
+                {
+                    found.push(line.to_owned());
+                }
+                _ => return Err(format!("line {number}: expected `{key} ...`")),
+            }
+        }
+        if lines.next().is_some() {
+            return Err(format!("line {}: the contract has ended", LINES.len() + 2));
+        }
+        Ok(Self {
+            lines: found.try_into().expect("one line per key"),
+        })
+    }
+
+    /// Why a session between this peer and `peer` must not start: one
+    /// sentence per line that differs, or nothing when they agree.
+    pub fn differences(&self, peer: &Self) -> Vec<String> {
+        LINES
+            .iter()
+            .zip(self.lines.iter().zip(&peer.lines))
+            .filter(|(_, (ours, theirs))| ours != theirs)
+            .map(|((_, what), (ours, theirs))| {
+                format!("{what}: here `{ours}`, the peer `{theirs}`")
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script::Pak;
+    use pinch64_core::EepromMode;
+
+    fn start(expansion_pak: bool, pak: Option<Pak>) -> Start {
+        Start::Boot {
+            expansion_pak,
+            eeprom_mode: EepromMode::Timed,
+            save: None,
+            clock: None,
+            pak,
+            ports: [None, Some(Pak::Rumble), None],
+        }
+    }
+
+    fn contract(start: &Start, patches: &[String], connected: [bool; 4]) -> Contract {
+        Contract::new(&ContractParts {
+            core: &[0xab; 32],
+            render: Render::Off,
+            native_rsp: false,
+            cartridge: Cartridge {
+                save: None,
+                pal: false,
+                clock: false,
+            },
+            program: &"cd".repeat(32),
+            patches,
+            start,
+            connected,
+            timeline: Timeline::Delay(3),
+        })
+    }
+
+    #[test]
+    fn a_contract_reads_back_as_written() {
+        let start = start(true, Some(Pak::Controller("ef".repeat(32))));
+        let ours = contract(&start, &["01".repeat(32)], [true, true, false, false]);
+        let text = ours.to_text();
+        assert_eq!(
+            text,
+            format!(
+                "pinch64-session-contract 1\ncore {}\nrender off\nrsp reference\n\
+                 cartridge save none television ntsc clock no\nprogram {}\n\
+                 patches {}\nstart boot expansion-pak pak {} port 3 rumble\nports 1 2\n\
+                 timeline delay 3\n",
+                "ab".repeat(32),
+                "cd".repeat(32),
+                "01".repeat(32),
+                "ef".repeat(32),
+            )
+        );
+        let read = Contract::parse(&text).unwrap();
+        assert_eq!(read, ours);
+        assert!(read.differences(&ours).is_empty());
+        let none = contract(&start, &[], [false; 4]).to_text();
+        assert!(none.contains("\npatches none\n") && none.contains("\nports none\n"));
+    }
+
+    #[test]
+    fn each_difference_is_named() {
+        let ours = contract(&start(false, None), &[], [true, true, false, false]);
+        let theirs = contract(
+            &start(true, Some(Pak::Rumble)),
+            &["01".repeat(32)],
+            [true, false, false, false],
+        );
+        let differences = ours.differences(&theirs);
+        assert_eq!(differences.len(), 3, "{differences:?}");
+        assert!(differences[0].starts_with("other patches: here `patches none`"));
+        assert!(differences[1].starts_with("other boot hardware or media"));
+        assert!(
+            differences[1].ends_with("the peer `start boot expansion-pak rumble port 3 rumble`")
+        );
+        assert!(differences[2].starts_with("other connected controllers: here `ports 1 2`"));
+    }
+
+    #[test]
+    fn a_contract_must_have_every_line_in_order_once() {
+        let text = contract(&start(false, None), &[], [true; 4]).to_text();
+        let lines: Vec<&str> = text.lines().collect();
+        let refused = |text: String| Contract::parse(&text).unwrap_err();
+        assert!(refused(text.replacen("contract 1", "contract 2", 1)).contains("first line"));
+        // A line missing, two swapped, one repeated, one extra.
+        assert!(
+            refused(lines[..9].join("\n") + "\n").contains("line 10: expected a `timeline` line")
+        );
+        let mut swapped = lines.clone();
+        swapped.swap(1, 2);
+        assert!(refused(swapped.join("\n") + "\n").contains("line 2: expected `core ...`"));
+        assert!(refused(format!("{text}ports 1\n")).contains("line 11: the contract has ended"));
+        assert!(refused(text.replace('\n', "\r\n")).contains("line feeds only"));
+        assert!(refused(text.trim_end().to_owned()).contains("line feeds only"));
+        assert!(refused(text.replace("render off", "render ")).contains("line 3"));
+        assert!(refused(text.replace("render off", "render  off")).contains("line 3"));
+    }
+}

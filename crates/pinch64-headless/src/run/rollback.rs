@@ -42,6 +42,9 @@ use pinch64_host::{
 };
 use sha2::{Digest, Sha256};
 
+use pinch64_host::movie::{Cartridge, Render};
+use pinch64_host::session::{Contract, ContractParts, Timeline};
+
 use super::paks;
 use crate::result::lower_hex;
 use crate::{Format, StartupStage};
@@ -67,6 +70,12 @@ pub struct RollbackOptions<'a> {
     /// Delay every port by the greatest lateness instead of predicting.
     pub delay: bool,
     pub expansion_pak: bool,
+    /// BPS patches applied in order to the image before boot.
+    pub patches: &'a [std::path::PathBuf],
+    /// Write this peer's session contract here before the session.
+    pub contract_out: Option<&'a Path>,
+    /// Refuse to start unless this peer's contract equals the one here.
+    pub join: Option<&'a Path>,
     pub render: bool,
     pub format: Format,
 }
@@ -434,6 +443,27 @@ impl Rollback<'_> {
     }
 }
 
+/// A contract's lines are short, but `patches` names every patch.
+const CONTRACT_READ_LIMIT: u64 = 64 * 1024;
+
+/// Refuse a session whose peer, as its contract at `path` describes it,
+/// would boot anything other than `ours`.
+fn join(path: &Path, ours: &Contract) -> Result<(), String> {
+    let label = format!("--join {}", path.display());
+    let bytes = crate::case::read_bounded(path, CONTRACT_READ_LIMIT, "--join")
+        .map_err(|error| error.to_string())?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{label}: not UTF-8 text"))?;
+    let theirs = Contract::parse(&text).map_err(|error| format!("{label}: {error}"))?;
+    let differences = ours.differences(&theirs);
+    if differences.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{label}: the peer would boot another machine, so the session does not start:\n- {}",
+        differences.join("\n- ")
+    ))
+}
+
 pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     let fail = |stage| options.format.startup_failure(stage);
     let bytes = crate::case::read_bounded(
@@ -443,6 +473,13 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     )
     .inspect_err(|_| fail(StartupStage::ReadImage))
     .map_err(|error| error.to_string())?;
+    let (bytes, patches) = if options.patches.is_empty() {
+        (bytes, Vec::new())
+    } else {
+        let (bytes, patched) = super::apply_patches(options.patches, options.format, bytes)?;
+        let patches = patched.patches.into_iter().map(|(sha256, _)| sha256);
+        (bytes, patches.collect())
+    };
     let save = options
         .save
         .map(|path| {
@@ -457,15 +494,24 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         Some(("cartridge image", options.image)),
         Some(("--input", options.input)),
         options.save.map(|path| ("--save", path)),
+        options.join.map(|path| ("--join", path)),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(
+        options
+            .patches
+            .iter()
+            .map(|path| ("--patch", path.as_path())),
+    )
+    .collect();
+    let outputs: Vec<_> = [
+        options.save_out.map(|path| ("--save-out", path)),
+        options.contract_out.map(|path| ("--contract-out", path)),
     ]
     .into_iter()
     .flatten()
     .collect();
-    let outputs: Vec<_> = options
-        .save_out
-        .map(|path| ("--save-out", path))
-        .into_iter()
-        .collect();
     pinch64_host::check_output_paths(&inputs, &outputs)
         .inspect_err(|_| fail(StartupStage::OutputPaths))?;
     let hardware = LaunchHardware {
@@ -486,6 +532,11 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             port + 1
         ));
     }
+    // What the core resolves from the image, for the contract. Boot refuses
+    // an image that is no cartridge.
+    let cartridge = pinch64_core::CartridgeImage::from_bytes(bytes.clone())
+        .ok()
+        .map(|image| Cartridge::of(&image));
     let primary = options
         .rumble_paks
         .contains(&0)
@@ -565,6 +616,33 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                 },
             ));
         }
+    }
+    let contract = Contract::new(&ContractParts {
+        core: &pinch64_core::snapshot_schema(),
+        render: if options.render {
+            Render::Scale(1)
+        } else {
+            Render::Off
+        },
+        native_rsp: session.native_rsp(),
+        cartridge: cartridge.expect("the image booted"),
+        program: &lower_hex(&session.cartridge_sha256()),
+        patches: &patches,
+        start: &start,
+        connected,
+        timeline: if options.delay {
+            Timeline::Delay(late.into_iter().max().unwrap_or(0))
+        } else {
+            Timeline::Predict
+        },
+    });
+    if let Some(path) = options.contract_out {
+        pinch64_host::write_state(path, contract.to_text().as_bytes())
+            .inspect_err(|_| fail(StartupStage::Contract))
+            .map_err(|error| format!("--contract-out {}: {error}", path.display()))?;
+    }
+    if let Some(path) = options.join {
+        join(path, &contract).inspect_err(|_| fail(StartupStage::Contract))?;
     }
     let renderer = if options.render {
         Some(

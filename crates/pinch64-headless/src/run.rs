@@ -660,7 +660,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let (bytes, patched) = if options.patches.is_empty() {
         (bytes, None)
     } else {
-        let (bytes, patched) = apply_patches(options, bytes)?;
+        let (bytes, patched) = apply_patches(options.patches, options.format, bytes)?;
         (bytes, Some(patched))
     };
     let save = match options.save {
@@ -2613,12 +2613,12 @@ fn write_movie(
 }
 
 /// The patches a run applied, for its report.
-struct Patched {
+pub(crate) struct Patched {
     /// The canonical SHA-256 of the image before the patches, if the file
     /// was a cartridge image.
     original_sha256: Option<String>,
     /// Each patch's file SHA-256 and the view of its source that matched.
-    patches: Vec<(String, pinch64_host::patch::SourceView)>,
+    pub(crate) patches: Vec<(String, pinch64_host::patch::SourceView)>,
 }
 
 impl Patched {
@@ -2658,17 +2658,21 @@ impl Patched {
 /// Read, check and apply the `--patch` files in order to the raw image,
 /// before boot, holding one patch at a time. Nothing is written, so a
 /// refusal leaves every file as it was.
-fn apply_patches(options: &RunOptions, bytes: Vec<u8>) -> Result<(Vec<u8>, Patched), String> {
+pub(crate) fn apply_patches(
+    paths: &[std::path::PathBuf],
+    format: Format,
+    bytes: Vec<u8>,
+) -> Result<(Vec<u8>, Patched), String> {
     let original_sha256 = pinch64_core::CartridgeImage::from_bytes(bytes.clone())
         .ok()
         .map(|image| lower_hex(&image.sha256()));
     let fail = |error: String| {
-        options.format.startup_failure(StartupStage::Input);
+        format.startup_failure(StartupStage::Input);
         error
     };
     let mut current = bytes;
     let mut patches = Vec::new();
-    for path in options.patches {
+    for path in paths {
         let label = format!("--patch {}", path.display());
         let patch =
             crate::case::read_bounded(path, pinch64_host::patch::PATCH_READ_LIMIT, "--patch")

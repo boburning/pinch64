@@ -35,6 +35,7 @@ mod ports;
 mod render;
 pub mod save_migration;
 pub mod script;
+pub mod session;
 mod storage;
 mod voice;
 

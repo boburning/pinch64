@@ -1740,8 +1740,9 @@ Check `format` before interpreting a report. Startup stages are
 `--sd-card-out`, `--disk-out`, `--code-record` or `--movie-out`), `read_image` (also the `--sd-card` image and 64DD IPL and disk images), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
 (including image or save rejection), `input` (script or movie loading or validation, a movie whose request
-count differs from `--fields`, or a roundtrip boundary outside the request budget)
-and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
+count differs from `--fields`, or a roundtrip boundary outside the request budget),
+`contract` (`cartridge rollback` writing its session contract or refusing
+another peer's) and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
 `error`. Details on stderr can include local paths. A halt during the first
 request still produces the ordinary run report. Usage errors exit 2 before
@@ -3724,6 +3725,23 @@ that of a plain run of the script with every entry `D` requests later. The
 late-port occupancy rule still applies, and `--checkpoint-every` is refused.
 Transport, peers and live audio and rumble delivery are not part of either
 mode; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
+
+Before the session, `--contract-out FILE` writes this peer's session
+contract (`pinch64_host::session`): the core's snapshot schema, the render
+setting, the RSP engine, what the core resolved from the image, the
+canonical SHA-256 of the image that boots, each `--patch` file's SHA-256 in
+order, the script's `start boot` line (memory, EEPROM mode, save, clock and
+each port's Pak by content), the ports connected at the first request, and
+the timeline: `predict`, or `delay D` under `--delay`. `--join FILE` reads
+another peer's contract and refuses to start (exit 1, startup stage
+`contract`) unless every line is equal, naming each difference on stderr.
+Two patch sets that give the same bytes still differ. The renderer's and
+the host's builds are not identified yet, so peers also run one release.
+Output format, paths, host rumble delivery and, when peers predict, each
+peer's lateness are its own. A test checks that equal peers join with
+different lateness and that peers with another memory choice, Pak, save,
+connected port, patched image or header, patch set or delay are refused
+with the matching reasons.
 
 Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply
