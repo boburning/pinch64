@@ -7,6 +7,7 @@
 //! pinch64-session-contract 1
 //! core SHA256
 //! render off|1|2
+//! cpu reference|native
 //! rsp reference|native
 //! cartridge save KIND television ntsc|pal clock no|yes
 //! program SHA256
@@ -27,7 +28,9 @@
 //! - `render` and `cartridge` are a [movie](crate::movie)'s lines: whether
 //!   RDP work is rendered and at which launch scale, since rendering writes
 //!   guest memory, and what the core resolved from the image's header and
-//!   tables. `rsp` is the RSP engine the session runs.
+//!   tables. `cpu` and `rsp` are the engines the session runs: they are meant
+//!   to run the same machine, but peers use the same ones until that is
+//!   qualified across peers.
 //! - `program` is the SHA-256 of the canonical image that boots, after any
 //!   patches, and `patches` the SHA-256 of each applied patch file in order.
 //!   Two patch sets that give the same bytes still differ: initially, peers
@@ -55,9 +58,10 @@ const MAGIC: &str = "pinch64-session-contract 1";
 
 /// The keys of a contract's lines after the first, in order, with what a
 /// difference in each means for the player.
-const LINES: [(&str, &str); 9] = [
+const LINES: [(&str, &str); 10] = [
     ("core", "another Pinch64 build or feature set"),
     ("render", "another rendering setting"),
+    ("cpu", "another CPU engine"),
     ("rsp", "another RSP engine"),
     (
         "cartridge",
@@ -97,13 +101,14 @@ impl std::fmt::Display for Timeline {
 /// What one peer would boot, as a [`Contract`] text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contract {
-    lines: [String; 9],
+    lines: [String; 10],
 }
 
 /// Everything a peer resolved before boot, from which its contract is made.
 pub struct ContractParts<'a> {
     pub core: &'a [u8; 32],
     pub render: Render,
+    pub native_cpu: bool,
     pub native_rsp: bool,
     pub cartridge: Cartridge,
     /// The canonical SHA-256 of the image that boots, in lower-case hex.
@@ -133,6 +138,7 @@ impl Contract {
                 items.join(" ")
             }
         };
+        let engine = |native: bool| if native { "native" } else { "reference" };
         let ports = (1..=4)
             .zip(parts.connected)
             .filter(|&(_, connected)| connected)
@@ -142,14 +148,8 @@ impl Contract {
             lines: [
                 core,
                 format!("render {}", parts.render),
-                format!(
-                    "rsp {}",
-                    if parts.native_rsp {
-                        "native"
-                    } else {
-                        "reference"
-                    }
-                ),
+                format!("cpu {}", engine(parts.native_cpu)),
+                format!("rsp {}", engine(parts.native_rsp)),
                 parts.cartridge.to_string(),
                 format!("program {}", parts.program),
                 format!("patches {}", list(parts.patches.to_vec())),
@@ -240,6 +240,7 @@ mod tests {
         Contract::new(&ContractParts {
             core: &[0xab; 32],
             render: Render::Off,
+            native_cpu: true,
             native_rsp: false,
             cartridge: Cartridge {
                 save: None,
@@ -262,7 +263,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "pinch64-session-contract 1\ncore {}\nrender off\nrsp reference\n\
+                "pinch64-session-contract 1\ncore {}\nrender off\ncpu native\nrsp reference\n\
                  cartridge save none television ntsc clock no\nprogram {}\n\
                  patches {}\nstart boot expansion-pak pak {} port 3 rumble\nports 1 2\n\
                  timeline delay 3\n",
@@ -305,12 +306,12 @@ mod tests {
         assert!(refused(text.replacen("contract 1", "contract 2", 1)).contains("first line"));
         // A line missing, two swapped, one repeated, one extra.
         assert!(
-            refused(lines[..9].join("\n") + "\n").contains("line 10: expected a `timeline` line")
+            refused(lines[..10].join("\n") + "\n").contains("line 11: expected a `timeline` line")
         );
         let mut swapped = lines.clone();
         swapped.swap(1, 2);
         assert!(refused(swapped.join("\n") + "\n").contains("line 2: expected `core ...`"));
-        assert!(refused(format!("{text}ports 1\n")).contains("line 11: the contract has ended"));
+        assert!(refused(format!("{text}ports 1\n")).contains("line 12: the contract has ended"));
         assert!(refused(text.replace('\n', "\r\n")).contains("line feeds only"));
         assert!(refused(text.trim_end().to_owned()).contains("line feeds only"));
         assert!(refused(text.replace("render off", "render ")).contains("line 3"));

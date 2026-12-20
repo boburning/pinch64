@@ -3692,7 +3692,13 @@ halt, or when the renderer cannot give its continuation), and the encoded
 size of the latest checkpoint, and gives p50, p95 and maximum host times for
 checkpoint capture, restore, first executions and replays. Each capture
 allocates a new checkpoint; retained memory, allocations and GPU waits are
-not yet measured separately. It runs the reference CPU engine only.
+not yet measured separately. It runs the reference CPU engine unless a
+build with `native-cpu` is given `--engine native`: the native engine then
+starts a new timeline after every restore (`NativeCpu::restart`, which keeps
+only guarded resident blocks), and `native_cpu` reports its generated-code
+retirements over all timelines, those by blocks kept across a restart, and
+the restarts. A test with an input-dependent loop that generated code runs
+checks that such a session reports the reference engine's plain trace.
 
 The session holds each request's audio and the save bytes after it until
 that request and every earlier one are confirmed, then publishes them once,
@@ -3728,7 +3734,7 @@ mode; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
 
 Before the session, `--contract-out FILE` writes this peer's session
 contract (`pinch64_host::session`): the core's snapshot schema, the render
-setting, the RSP engine, what the core resolved from the image, the
+setting, the CPU and RSP engines, what the core resolved from the image, the
 canonical SHA-256 of the image that boots, each `--patch` file's SHA-256 in
 order, the script's `start boot` line (memory, EEPROM mode, save, clock and
 each port's Pak by content), the ports connected at the first request, and
