@@ -5175,8 +5175,9 @@ const VOICE_FRAMES: u32 = 0x1000;
 /// A guest that uses a Voice Recognition Unit in controller 4 as ultralib's
 /// `src/voice` does, at address 0 (codeword 0): init, a dictionary of two
 /// words, each one 20-byte block then a status read that loads it, then poll
-/// the unit's status and, once it has heard something, ask for the result and
-/// read the 36 result bytes, after which the unit listens again.
+/// the unit's status and, once it has heard something, ask for the result,
+/// read the 36 result bytes, after which the unit listens again, and copy
+/// the reply to SRAM.
 fn voice_guest() -> Vec<u8> {
     let write4 = |data: [u8; 4]| pif_frame(3, &[[7, 1, 0x0c, 0, 0].as_slice(), &data].concat(), 1);
     // Leading zero halfwords, then 3, 0, the word's halfwords and 0, as
@@ -5220,12 +5221,31 @@ fn voice_guest() -> Vec<u8> {
     code.extend([0x15ae_0000 | (back as u32 & 0xffff), 0]); // poll until heard
     code.extend(pif_exchange(frame(5)));
     code.extend(pif_exchange(frame(6)));
+    code.extend([
+        0x3c08_a460,             // lui t0, PI
+        0x3409_0000 | PIF_REPLY, // t1 = the reply
+        0x3c0a_0800,             // t2 = SRAM, PI address 0x0800_0000
+        0x340b_003f,             // t3 = 64 bytes minus one
+        0xad09_0000,             // PI_DRAM_ADDR
+        0xad0a_0004,             // PI_CART_ADDR
+        0xad0b_0008,             // PI_RD_LEN copies RDRAM to SRAM
+    ]);
+    code.extend(pi_wait());
     let back = top as i32 - code.len() as i32 - 1;
     code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
     assert!(0x400 + 4 * code.len() as u32 <= PIF_REPLY);
     code.resize(((VOICE_FRAMES - 0x400) / 4) as usize, 0);
     code.extend(frames.concat());
-    compatibility_rom(code, false)
+    compatibility_rom(code, true)
+}
+
+/// The first answer of the latest result the voice guest read: a word
+/// index, or 0x7fff for no match (ultralib `osVoiceGetReadData`). It follows
+/// the three skipped channels, the packet's five bytes and 14 result bytes.
+/// SRAM's file stores each 32-bit word's bytes reversed.
+fn voice_answer(core: &mut Core) -> u16 {
+    let byte = |core: &mut Core, offset: usize| core.save_ram()[SRAM][offset ^ 3];
+    u16::from_le_bytes([byte(core, 22), byte(core, 23)])
 }
 
 /// The player-facing messages since the last call.
@@ -5250,7 +5270,7 @@ fn press(core: &Core, button: c_uint) -> Vec<String> {
 #[test]
 fn controller_1_picks_and_says_words_to_a_voice_recognition_unit() {
     // Settings go back when the core drops.
-    let pak_core = PakCore(
+    let mut pak_core = PakCore(
         Core::load_with(&voice_guest(), || {
             *VOICE_OPTION.lock().unwrap() = Some(c"controller 4");
             // Controller 4's Pak option is set, but the unit has no Pak slot.
@@ -5263,7 +5283,7 @@ fn controller_1_picks_and_says_words_to_a_voice_recognition_unit() {
         })
         .unwrap(),
     );
-    let core = &pak_core.0;
+    let core = &mut pak_core.0;
     let names = INPUT_NAMES.lock().unwrap().clone();
     assert_eq!(
         names
@@ -5288,20 +5308,37 @@ fn controller_1_picks_and_says_words_to_a_voice_recognition_unit() {
     take_notices();
     // Until the player picks a word, L3 says speech that matches none.
     // Select steps through the game's two words, then back to none.
-    for (button, notice) in [
-        (JOYPAD_L3, "Said: speech that matches no word."),
-        (JOYPAD_SELECT, "Voice word 1 of 2. L3 says it."),
-        (JOYPAD_L3, "Said: voice word 1 of 2."),
-        (JOYPAD_SELECT, "Voice word 2 of 2. L3 says it."),
-        (JOYPAD_SELECT, "Speech that matches no word. L3 says it."),
-        (JOYPAD_SELECT, "Voice word 1 of 2. L3 says it."),
-        (JOYPAD_SELECT, "Voice word 2 of 2. L3 says it."),
-        (JOYPAD_L3, "Said: voice word 2 of 2."),
+    for (button, notice, answer) in [
+        (
+            JOYPAD_L3,
+            "Said: speech that matches no word.",
+            Some(0x7fff),
+        ),
+        (JOYPAD_SELECT, "Voice word 1 of 2. L3 says it.", None),
+        (JOYPAD_L3, "Said: voice word 1 of 2.", Some(0)),
+        (JOYPAD_SELECT, "Voice word 2 of 2. L3 says it.", None),
+        (
+            JOYPAD_SELECT,
+            "Speech that matches no word. L3 says it.",
+            None,
+        ),
+        (JOYPAD_SELECT, "Voice word 1 of 2. L3 says it.", None),
+        (JOYPAD_SELECT, "Voice word 2 of 2. L3 says it.", None),
+        (JOYPAD_L3, "Said: voice word 2 of 2.", Some(1)),
     ] {
         assert_eq!(press(core, button), [notice]);
         // The game reads each utterance, and the unit listens again.
         core.run(1);
+        if let Some(answer) = answer {
+            assert_eq!(voice_answer(core), answer, "{notice}");
+        }
     }
+    // Holding Select steps once.
+    HELD.lock().unwrap()[0] = 1 << JOYPAD_SELECT;
+    core.run(3);
+    HELD.lock().unwrap()[0] = 0;
+    core.run(1);
+    assert_eq!(take_notices(), ["Speech that matches no word. L3 says it."]);
     // Live Pak changes cannot reach the unit's port.
     change_option(3, c"rumble");
     core.run(1);
@@ -5340,4 +5377,56 @@ fn controller_1_picks_and_says_words_to_a_voice_recognition_unit() {
     let notices = press(&core, JOYPAD_SELECT);
     assert!(notices.is_empty(), "{notices:?}");
     assert!(press(&core, JOYPAD_L3).is_empty());
+}
+
+/// Whether the voice test's first callback has been replaced, and the
+/// commands that reached it afterwards.
+static REPLACED: Mutex<bool> = Mutex::new(false);
+static RETIRED_COMMANDS: Mutex<Vec<c_uint>> = Mutex::new(Vec::new());
+
+#[test]
+fn the_voice_option_query_can_replace_the_environment_before_input_descriptors() {
+    // This callback replaces itself while answering the voice option, as a
+    // frontend may. Later commands must reach the replacement.
+    unsafe extern "C" fn first(command: c_uint, data: *mut c_void) -> bool {
+        if *REPLACED.lock().unwrap() {
+            RETIRED_COMMANDS.lock().unwrap().push(command);
+            return false;
+        }
+        if command == ENVIRONMENT_GET_VARIABLE {
+            // SAFETY: the core passes a writable variable with a NUL-terminated key.
+            let variable = unsafe { &mut *data.cast::<Variable>() };
+            // SAFETY: as above.
+            let key = unsafe { std::ffi::CStr::from_ptr(variable.key) };
+            if key == c"pinch64_voice_unit" {
+                *REPLACED.lock().unwrap() = true;
+                // SAFETY: the frontend may replace its callback reentrantly.
+                unsafe { retro_set_environment(Some(environment)) };
+                variable.value = c"controller 4".as_ptr();
+                return true;
+            }
+        }
+        // SAFETY: forward the core's original command and data unchanged.
+        unsafe { environment(command, data) }
+    }
+
+    let core = Core::load(&counter()).unwrap();
+    // SAFETY: still holding the initialized core's turn between loads.
+    unsafe {
+        retro_unload_game();
+        retro_set_environment(Some(first));
+    }
+    *REPLACED.lock().unwrap() = false;
+    RETIRED_COMMANDS.lock().unwrap().clear();
+    INPUT_NAMES.lock().unwrap().clear();
+    *VOICE_OPTION.lock().unwrap() = Some(c"controller 4");
+    assert!(core.load_content(None, &voice_guest()));
+    assert!(*REPLACED.lock().unwrap());
+    assert_eq!(*RETIRED_COMMANDS.lock().unwrap(), Vec::<c_uint>::new());
+    assert!(
+        INPUT_NAMES
+            .lock()
+            .unwrap()
+            .contains_key(&(0, DEVICE_JOYPAD, 0, JOYPAD_L3))
+    );
 }

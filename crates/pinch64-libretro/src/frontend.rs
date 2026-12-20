@@ -881,15 +881,20 @@ impl Cartridge {
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
         }
-        // A booted machine that has not run offers a state; without one the
-        // content offers none.
-        cartridge.state_size = cartridge
+        cartridge.measure_state();
+        cartridge
+    }
+
+    /// Fix `retro_serialize_size` from the machine as it is now, before
+    /// anything runs. A booted machine that has not run offers a state;
+    /// without one the content offers none.
+    fn measure_state(&mut self) {
+        self.state_size = self
             .session
             .encoded_snapshot_parts()
             .map_or(0, |(header, machine)| {
                 header.len() + machine.len() + STATE_MARGIN
             });
-        cartridge
     }
 
     /// Plug a Voice Recognition Unit into controller `port + 1` (2–4) before
@@ -898,6 +903,7 @@ impl Cartridge {
         let attached = self.session.attach_voice_unit(port);
         if attached {
             self.voice = Some(voice::VoicePicker::new(port));
+            self.measure_state();
         }
         attached
     }
@@ -1087,8 +1093,10 @@ impl Cartridge {
     }
 
     fn select_auto_cards(&mut self, requests: [PakRequest; PORTS], choices: [PakChoice; PORTS]) {
+        let voice = self.voice.as_ref().map(|voice| voice.port);
         self.auto_cards = std::array::from_fn(|port| {
             !(port == 0 && self.game_boy.is_some())
+                && voice != Some(port)
                 && choices[port] == PakChoice::Memory
                 && requests[port].protects_card(self.session.cartridge_sha256())
         });
@@ -1100,10 +1108,6 @@ impl Cartridge {
     // fresh placeholders published at retro_load_game.
     fn validate_auto_cards(&mut self, choices: &mut [PakChoice; PORTS]) {
         self.card_warning = None;
-        // The Voice Recognition Unit's port has no Pak slot.
-        if let Some(voice) = &self.voice {
-            choices[voice.port] = PakChoice::Empty;
-        }
         for (port, choice) in choices.iter_mut().enumerate() {
             if !self.auto_cards[port] {
                 continue;
@@ -1134,6 +1138,10 @@ impl Cartridge {
                 } else {
                     PakChoice::Memory
                 };
+        }
+        // The Voice Recognition Unit's port has no Pak slot.
+        if let Some(voice) = &self.voice {
+            choices[voice.port] = PakChoice::Empty;
         }
     }
 
@@ -3137,8 +3145,10 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     } {
         return false;
     }
+    // Read the option first: the query can replace the environment.
+    let voice_port = voice_unit_port();
     if let Some(current) = environment() {
-        describe_inputs(current);
+        describe_inputs(current, voice_port.is_some());
     }
     let mut log = sys::retro_log_callback { log: None };
     let has_log = environment().is_some_and(|current| {
@@ -3214,7 +3224,6 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             choice[0] = PakChoice::Transfer;
         }
         // The Voice Recognition Unit takes its port's controller and Pak.
-        let voice_port = voice_unit_port();
         if let Some(port) = voice_port {
             choice[port] = PakChoice::Empty;
         }
@@ -3347,7 +3356,8 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     }
 }
 
-fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) {
+/// `voice`: whether controller 1's free buttons drive the word picker.
+fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool, voice: bool) {
     let joypad = retro::BUTTON_MAP
         .into_iter()
         .map(|(id, _, name)| (sys::RETRO_DEVICE_JOYPAD, 0, id, name));
@@ -3377,7 +3387,7 @@ fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> boo
     let inputs: Vec<_> = joypad.chain(analog).collect();
     // With a Voice Recognition Unit, controller 1's free buttons drive the
     // word picker.
-    let voice = voice_unit_port().is_some().then_some([
+    let voice = voice.then_some([
         (retro::VOICE_NEXT, c"Voice word: next"),
         (retro::VOICE_SAY, c"Voice word: say"),
     ]);
