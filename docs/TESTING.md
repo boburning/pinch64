@@ -3775,12 +3775,16 @@ with the matching reasons.
 `--interrupt` ends the session as a lost connection would: the late
 ports' entries after the last request never arrive, so its predictions are
 neither repaired nor published (`interrupted` true, `complete` false). It
-exits 0 when every request ran and every output was written.
+exits 0 when every request ran, every published request that ran again
+matched and every output was written.
 `--recovery-out FILE` writes the session's recovery point: the machine as
 of the last published request and this peer's contract. When later requests
 ran on predictions, the session first restores the latest checkpoint at or
 before that request and runs the confirmed requests to it again on its
-engine. Each must give the effects it published, or nothing is written.
+engine. Each must give the effects it published, or the recovery file is
+not written. That restore and those runs count in the `restore` and
+`replay_request` timings, `rechecked_requests` and the native engine's
+`restarts`, not in `rollbacks` or `replayed`.
 `--resume FILE` boots as the original session did, refuses (startup stage
 `resume`) unless the contracts are equal, restores the state and runs the
 script from the next request to `--fields`, which counts from the
@@ -3794,7 +3798,9 @@ build. A test interrupts a session with ports two to five requests late
 after 16 requests, checks that it publishes the plain run's save after the
 11 confirmed requests, and resumes it to 32 requests with other lateness,
 at checkpoint spacings 1 and 4. The resumed trace and save must equal the
-plain run's. A native-cpu build also runs it on the native engine.
+plain run's. A native-cpu build also runs it on the native engine, but
+that guest retires no generated native code, so the run checks the engine's
+restart and choice only.
 Another memory choice, too few `--fields` and a damaged file are refused.
 Rendered sessions are not tested with it.
 
