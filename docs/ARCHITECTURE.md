@@ -6042,7 +6042,12 @@ of its own RDRAM and hidden RDRAM. To update the renderer before drawing,
 it compares only the pages the machine reports as written since
 the previous update (`Machine::take_rdram_writes_for_rdp`, described with
 hidden RDRAM above), so comparing costs about as much as the pages the guest
-wrote.
+wrote. Within each such 4 KiB page, the host uploads ordinary RDRAM from
+the first through the last difference. The page has already been read in
+full for this submission, so copying unchanged bytes between differences
+preserves the input. An unchanged page needs no data upload. Hidden values
+are compared and uploaded separately. A new or invalidated mirror still
+needs a full upload.
 
 On synchronous readback the host can repeat the preceding progressive
 scanout. It compares all VI registers except the aligned framebuffer
