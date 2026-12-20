@@ -5280,13 +5280,36 @@ fn frontend_cheats_reach_the_value_the_game_keeps_in_its_cache() {
     set_cheat(0, true, c"D0003003 0011 80003003 0044");
     core.run(2);
     assert_eq!(core.first_word(), 0x44);
-    // An earlier state, whose line still holds 3, loads with the entries
-    // still set, and they apply to the restored game.
+    // A state binds the cheats it was saved with: `before` had entry 0
+    // alone. With other entries it is refused, once, and the game goes on.
+    take_notices();
     set_cheat(0, true, c"80003003 0055");
+    assert!(!unserialize(&before));
+    core.run(2);
+    assert_eq!(core.first_word(), 0x55);
+    let notices = take_notices();
+    assert!(
+        notices.iter().any(|notice| notice.contains("No load (cheats)")),
+        "{notices:?}"
+    );
+    // With the same entry again, the state, whose line still holds 3,
+    // loads and the entry applies to the restored game.
+    set_cheat(0, true, c"80003003 0063");
     assert!(unserialize(&before));
     core.run(RUNS);
-    assert_eq!(core.first_word(), 0x55);
+    assert_eq!(core.first_word(), 0x63);
+    // A state saved without cheats loads only once every cheat is off,
+    // which is how a player returns to a clean game.
+    // SAFETY: content is loaded.
+    unsafe { retro_cheat_reset() };
+    core.run(2);
+    let clean = serialize();
+    set_cheat(0, true, c"80003003 0055");
+    assert!(!unserialize(&clean));
+    set_cheat(0, false, c"80003003 0055");
+    assert!(unserialize(&clean));
     // A console reset boots the game again, and the entries apply to it.
+    set_cheat(0, true, c"80003003 0055");
     core.reset();
     core.run(RUNS);
     assert_eq!(core.first_word(), 0x55);

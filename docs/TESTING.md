@@ -4207,13 +4207,18 @@ mapped yet is skipped and counted. The report adds
 The libretro core applies the frontend's cheat entries with the same
 parser and rule (see its [README](../crates/pinch64-libretro/README.md#cheats));
 `frontend_cheats_reach_the_value_the_game_keeps_in_its_cache` covers entry
-order, refusal, removal, state load and reset. `--movie-out` records the
+order, refusal, removal, state load and reset. A state records the
+SHA-256 of the active codes (as for a movie's `cheat` lines) and restores
+only into a session with the same cheats, or with none for a state saved
+without them; `a_snapshot_restores_only_with_the_cheats_it_was_saved_with`
+covers the refusals, which leave the machine unchanged. `--movie-out` records the
 codes as `cheat` lines, and `--movie` applies the movie's own codes and so
 refuses `--cheats` (see `--movie-out` under
-[headless cartridge field runs](#headless-cartridge-field-runs)). Trace and
-code-record files do not record cheats, so `--cheats` conflicts with
-`--verify-trace` and `--code-verify`. The pilot does not cover cheat
-identity in snapshots, boot-time or button-activated codes, or a
+[headless cartridge field runs](#headless-cartridge-field-runs)). A trace
+binds no cheats, as it binds no input: `--verify-trace` needs the same
+`--cheats` file as the run that wrote it. Code-record files do not record
+cheats, so `--cheats` conflicts with `--code-verify`. The pilot does not
+cover boot-time or button-activated codes, revision association, or a
 standalone player toggle.
 
 ### Image clarity comparisons

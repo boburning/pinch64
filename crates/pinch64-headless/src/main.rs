@@ -174,8 +174,10 @@ struct InputArgs {
     /// Any other code, or an address outside installed RDRAM, refuses the
     /// whole file before boot. `--movie-out` records the codes in the movie,
     /// and `--movie` applies the movie's own codes, so it refuses this
-    /// option. Traces do not record cheats.
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["movie", "verify_trace", "code_verify"])]
+    /// option. A --verify-trace trace, like its --input, needs the same
+    /// file again. Code-record files do not record cheats, so
+    /// --code-verify refuses this option.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["movie", "code_verify"])]
     cheats: Option<PathBuf>,
 }
 

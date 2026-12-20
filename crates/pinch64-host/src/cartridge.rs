@@ -14,6 +14,8 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
+use crate::cheats::Cheats;
+
 use pinch64_core::{
     AudioBatch, BootTelevision, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage,
     CartridgeImageError, ControllerState, DiskDriveIpl, DiskImage, EepromMode, ExceptionRegisters,
@@ -526,17 +528,20 @@ pub struct CartridgeSnapshot {
 #[derive(Clone)]
 struct SnapshotHeader {
     hardware: LaunchHardware,
+    /// [`Cheats::sha256`] of the session's active cheats, if any.
+    cheats: Option<[u8; 32]>,
     #[cfg(feature = "rdp")]
     renderer: Option<Continuation>,
 }
 
 /// Tag of [`CartridgeSnapshot::to_bytes`]: then a hardware byte (bit 0
 /// Expansion Pak, bit 1 IS-Viewer, bit 2 buffered EEPROM), a renderer byte (0 none, 1 three
-/// little-endian continuation words follow), the length of the core's
+/// little-endian continuation words follow), a cheats byte (0 none, 1 the
+/// SHA-256 of the active cheats follows), the length of the core's
 /// snapshot bytes as a little-endian u64, SHA-256 of this header and the
 /// core snapshot's 4-byte CRC-32 trailer, then the core bytes including that
 /// trailer.
-const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v4\0";
+const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v5\0";
 
 // Bind the continuation to the same checkpoint without hashing RDRAM
 // twice. The core validates the trailer against its own body on decode.
@@ -567,6 +572,8 @@ impl SnapshotHeader {
         for word in renderer.into_iter().flatten() {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
+        bytes.push(u8::from(self.cheats.is_some()));
+        bytes.extend_from_slice(self.cheats.as_ref().map_or(&[][..], |digest| &digest[..]));
         bytes.extend_from_slice(&(machine.len() as u64).to_le_bytes());
         let digest = header_digest(&bytes, machine).expect("core snapshots carry a CRC-32 trailer");
         bytes.extend_from_slice(&digest);
@@ -631,6 +638,16 @@ impl CartridgeSnapshot {
             }
             _ => return Err(RestoreError::State(SnapshotError::InvalidState)),
         };
+        let (cheats, rest) = match rest.split_first() {
+            Some((0, rest)) => (None, rest),
+            Some((1, rest)) => {
+                let (digest, rest) = rest
+                    .split_first_chunk::<32>()
+                    .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+                (Some(*digest), rest)
+            }
+            _ => return Err(RestoreError::State(SnapshotError::InvalidState)),
+        };
         let (length, rest) = rest
             .split_first_chunk::<8>()
             .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
@@ -664,10 +681,24 @@ impl CartridgeSnapshot {
             cartridge_sha256: session.cartridge_sha256(),
             header: SnapshotHeader {
                 hardware,
+                cheats,
                 #[cfg(feature = "rdp")]
                 renderer,
             },
             machine,
+        })
+    }
+
+    /// Whether the checkpoint was saved with `session`'s active cheats,
+    /// which [`CartridgeSession::restore`] also requires.
+    pub fn check_cheats(&self, session: &CartridgeSession) -> Result<(), RestoreError> {
+        let active = session.cheats.as_ref().map(Cheats::sha256);
+        if self.header.cheats == active {
+            return Ok(());
+        }
+        Err(RestoreError::OtherCheats {
+            saved_with: self.header.cheats.is_some(),
+            active: active.is_some(),
         })
     }
 
@@ -756,6 +787,15 @@ pub enum RestoreError {
     OtherAccessories,
     /// The snapshot and session differ in whether a renderer is configured.
     OtherRenderer,
+    /// The state was saved with other active cheats than the session's
+    /// ([`CartridgeSession::set_cheats`]). It holds what those cheats
+    /// wrote, and a replay or rewind from it would apply other codes.
+    OtherCheats {
+        /// Whether the state was saved with any cheats active.
+        saved_with: bool,
+        /// Whether the session has any cheats active.
+        active: bool,
+    },
     /// A renderer is configured but detached, waiting for a device: nothing
     /// was changed, and the state can be restored once a device returns.
     #[cfg(feature = "rdp")]
@@ -801,6 +841,11 @@ impl std::fmt::Display for RestoreError {
             Self::OtherRenderer => formatter.write_str(
                 "the state was saved with the RDP renderer attached in one session and not the other",
             ),
+            Self::OtherCheats { saved_with, active } => formatter.write_str(match (saved_with, active) {
+                (true, true) => "the state was saved with other cheats; apply the cheats it was saved with",
+                (true, false) => "the state was saved with cheats; apply the cheats it was saved with",
+                _ => "the state was saved without cheats; turn every cheat off to load it",
+            }),
             #[cfg(feature = "rdp")]
             Self::NoRenderDevice => formatter.write_str(
                 "no video device to rebuild the renderer on; load the state once the video context returns",
@@ -899,6 +944,8 @@ pub struct CartridgeSession {
     retired_renderer: Option<Renderer>,
     /// Host policy: whether local RSP windows run compiled blocks.
     native_rsp: bool,
+    /// The player's active cheats, never empty.
+    cheats: Option<Cheats>,
 }
 
 impl CartridgeSession {
@@ -1023,6 +1070,7 @@ impl CartridgeSession {
             #[cfg(feature = "rdp")]
             retired_renderer: None,
             native_rsp: native_rsp_default(),
+            cheats: None,
         }
     }
 
@@ -1129,15 +1177,28 @@ impl CartridgeSession {
     /// The rule reads guest state alone, so a restored snapshot or a replayed
     /// run applies codes at the same requests. A halted session, which may
     /// have stopped inside an unfinished tick, applies nothing.
-    pub fn apply_cheats(&mut self, cheats: &crate::cheats::Cheats) -> crate::cheats::Applied {
+    pub fn apply_cheats(&mut self) -> crate::cheats::Applied {
         let displaying = self
             .machine
             .video_registers()
             .is_some_and(|registers| registers[0] & 3 != 0);
-        if self.halted.is_some() || !displaying {
-            return crate::cheats::Applied::default();
+        match &self.cheats {
+            Some(cheats) if self.halted.is_none() && displaying => cheats.apply(&mut self.machine),
+            _ => crate::cheats::Applied::default(),
         }
-        cheats.apply(&mut self.machine)
+    }
+
+    /// Set the player's active cheats, which [`Self::apply_cheats`] applies
+    /// and snapshots record. Codes already written stay: turning cheats off
+    /// does not undo them. Empty cheats count as none. Check codes against
+    /// this session's installed RDRAM; a store beyond it is skipped.
+    pub fn set_cheats(&mut self, cheats: Option<Cheats>) {
+        self.cheats = cheats.filter(|cheats| !cheats.is_empty());
+    }
+
+    /// The active cheats set by [`Self::set_cheats`].
+    pub fn cheats(&self) -> Option<&Cheats> {
+        self.cheats.as_ref()
     }
 
     /// Remove or insert a standard Pak on port 0–3 between guest requests.
@@ -1942,6 +2003,7 @@ impl CartridgeSession {
         };
         Some(SnapshotHeader {
             hardware: self.hardware,
+            cheats: self.cheats.as_ref().map(Cheats::sha256),
             #[cfg(feature = "rdp")]
             renderer,
         })
@@ -2016,6 +2078,7 @@ impl CartridgeSession {
         if !snapshot.machine.matches_cartridge_paks(&self.machine) {
             return Err(RestoreError::OtherAccessories);
         }
+        snapshot.check_cheats(self)?;
         if snapshot.rendered() != self.renderer_attached() {
             return Err(RestoreError::OtherRenderer);
         }

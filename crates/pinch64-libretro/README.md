@@ -509,12 +509,22 @@ cheat list: after reloading the game, load and apply them again. With
 **Apply Cheats After Game Load** on, RetroArch applies a game-specific
 cheat file for you. Cheats stay set across reset and state loads.
 
+A save state records the cheats that were active when it was saved, and
+loads only while the same cheats are active: the same codes in the same
+order, however they are spelled or split into entries. A state saved
+without cheats loads only with every cheat off. Otherwise the load is
+refused before anything changes, with the notice **No load (cheats)**, and
+the log says whether the state was saved with cheats, without them or with
+others. Apply the state's cheats, or turn them off, and load it again.
+Rewind and run-ahead load states too, so rewind stops at the point where
+the cheats last changed.
+
 Enabled entries apply in index order before every field, but only while
 the game has the VI enabled (selects a pixel type), which can start while
 the screen is still black. Boot code runs with the VI off and never sees
 them; a game that turns the VI off pauses them. Turning a cheat off or
-removing every cheat does not undo values already written: reset, or load
-a state saved without it, for a clean game. A cheat can change saved
+removing every cheat does not undo values already written: reset, or turn
+every cheat off and load a state saved without cheats, for a clean game. A cheat can change saved
 progress; keep a backup save.
 
 A code that patches game code reaches it only when the game next loads

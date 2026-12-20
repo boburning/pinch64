@@ -1128,6 +1128,14 @@ impl Cartridge {
         let marked = input.strip_prefix(AUTO_WRITE);
         let state = host::CartridgeSnapshot::from_bytes(marked.unwrap_or(input), &self.session)
             .map_err(StateRefusal::other)?;
+        // A state binds the cheats it was saved with, so a rewind cannot
+        // cross a change of cheats either.
+        if let Err(refusal) = state.check_cheats(&self.session) {
+            return Err(StateRefusal {
+                detail: refusal.to_string(),
+                notice: c"No load (cheats)\nApply the state's cheats.",
+            });
+        }
         if self.protect_saves {
             // The frontend may copy its SRAM backup back immediately after
             // unserialize. We publish at retro_run, so refuse conflicts here.
@@ -1637,8 +1645,11 @@ struct Frontend {
     /// The frontend's cheat entries by index, applied in index order.
     cheats: std::collections::BTreeMap<c_uint, CheatEntry>,
     /// Whether `cheats` was checked against the loaded cartridge's RDRAM
-    /// since the entries or the cartridge last changed.
+    /// and installed in its session since the entries or the cartridge
+    /// last changed.
     cheats_checked: bool,
+    /// Refused cheat entries not yet reported, reported by the next run.
+    cheat_refusals: Vec<String>,
 }
 
 /// One `retro_cheat_set` entry.
@@ -1665,6 +1676,7 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     refused_since_run: false,
     cheats: std::collections::BTreeMap::new(),
     cheats_checked: false,
+    cheat_refusals: Vec::new(),
 });
 
 /// Keep region queries and every AV announcement on the same boot profile.
@@ -2096,6 +2108,7 @@ fn unload(state: &mut Frontend) -> [Option<MotorCommand>; PORTS] {
     // The frontend sets each game's cheats again after loading it.
     state.cheats.clear();
     state.cheats_checked = false;
+    state.cheat_refusals.clear();
     match state.content.take() {
         Some(Content::Cartridge(cartridge)) => {
             cartridge.motors.map(|mut motor| motor.request(false))
@@ -2370,11 +2383,13 @@ pub unsafe extern "C" fn retro_run() {
                         cartridge.session.move_mouse(input);
                     }
                 }
-                cheat_refusals = Frontend::apply_cheats(
+                cheat_refusals = std::mem::take(&mut state.cheat_refusals);
+                cheat_refusals.extend(Frontend::install_cheats(
                     &mut state.cheats,
                     &mut state.cheats_checked,
                     &mut cartridge.session,
-                );
+                ));
+                cartridge.session.apply_cheats();
                 #[cfg(not(feature = "native-cpu"))]
                 let outcome = cartridge.session.run_field_with_ports(ports);
                 #[cfg(feature = "native-cpu")]
@@ -3319,11 +3334,13 @@ pub unsafe extern "C" fn retro_cheat_reset() {
     let mut state = frontend();
     state.cheats.clear();
     state.cheats_checked = false;
+    state.install_loaded_cheats();
 }
 
 /// Set entry `index` to the GameShark codes in `code`, enabled or not. The
-/// codes are checked against the loaded cartridge before the next field;
-/// an entry with any unsupported code applies none of them.
+/// codes are checked against the loaded cartridge at once, so the next
+/// state saved or loaded binds them; an entry with any unsupported code
+/// applies none of them.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_cheat_set(index: c_uint, enabled: bool, code: *const c_char) {
     let code = if code.is_null() {
@@ -3345,19 +3362,36 @@ pub unsafe extern "C" fn retro_cheat_set(index: c_uint, enabled: bool, code: *co
         },
     );
     state.cheats_checked = false;
+    state.install_loaded_cheats();
 }
 
 impl Frontend {
-    /// Check entries changed since the last field against the cartridge's
-    /// installed RDRAM, apply every enabled entry in index order, and
-    /// return the refusals to report.
-    fn apply_cheats(
+    /// Install the entries in the loaded cartridge's session, if any, and
+    /// keep the refusals for the next run to report.
+    fn install_loaded_cheats(&mut self) {
+        if let Some(Content::Cartridge(cartridge)) = self.content.as_mut() {
+            let refusals = Self::install_cheats(
+                &mut self.cheats,
+                &mut self.cheats_checked,
+                &mut cartridge.session,
+            );
+            self.cheat_refusals.extend(refusals);
+        }
+    }
+
+    /// Check entries changed since they were last installed against the
+    /// cartridge's installed RDRAM, install every enabled entry in index
+    /// order as the session's cheats, and return the refusals to report.
+    fn install_cheats(
         cheats: &mut std::collections::BTreeMap<c_uint, CheatEntry>,
         checked: &mut bool,
         session: &mut CartridgeSession,
     ) -> Vec<String> {
         let mut refusals = Vec::new();
-        if !std::mem::replace(checked, true) {
+        if std::mem::replace(checked, true) {
+            return refusals;
+        }
+        {
             let rdram_bytes = if session.hardware().expansion_pak {
                 8 << 20
             } else {
@@ -3384,9 +3418,14 @@ impl Frontend {
                 }
             }
         }
+        let mut active: Option<host::cheats::Cheats> = None;
         for codes in cheats.values().filter_map(|entry| entry.checked.as_ref()) {
-            session.apply_cheats(codes);
+            match &mut active {
+                Some(active) => active.append(codes),
+                None => active = Some(codes.clone()),
+            }
         }
+        session.set_cheats(active);
         refusals
     }
 }
@@ -3807,6 +3846,7 @@ fn load(
                 .then_some((MAX_WIDTH as u16, CARTRIDGE_MAX_HEIGHT));
             state.content = Some(content);
             state.cheats_checked = false;
+            state.install_loaded_cheats();
             state.state_notice = None;
             state.refusal_streak = None;
             state.refused_since_run = false;

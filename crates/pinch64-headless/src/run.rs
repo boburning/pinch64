@@ -639,12 +639,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     // The SHA-256 of a movie's codes is that of their lines as a cheat file.
     let cheats = match movie_cheats {
         Some(cheats) => {
-            let file: String = cheats
-                .lines()
+            let sha256 = cheats
+                .sha256()
                 .iter()
-                .map(|line| format!("{line}\n"))
+                .map(|byte| format!("{byte:02x}"))
                 .collect();
-            Some((cheats, sha256_hex(file.as_bytes())))
+            Some((cheats, sha256))
         }
         None => options
             .cheats
@@ -700,6 +700,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if !cfg!(feature = "native-rsp") {
         session.set_native_rsp(false);
     }
+    // Snapshots, including `--roundtrip-after`, record the active cheats.
+    session.set_cheats(cheats.as_ref().map(|(cheats, _)| cheats.clone()));
     if options.sd_card.is_some() {
         session
             .attach_sd_card(sd_card)
@@ -975,11 +977,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             disk_change_reports.extend(changes.apply(&mut session, index));
         }
         // The session applies codes only while the game has the VI enabled.
-        if let Some((cheats, _)) = &cheats {
-            let applied = session.apply_cheats(cheats);
-            cheat_stores += applied.stores;
-            cheat_skips += applied.skipped;
-        }
+        let applied = session.apply_cheats();
+        cheat_stores += applied.stores;
+        cheat_skips += applied.skipped;
         #[cfg(feature = "native-cpu")]
         if let Some(interval) = options.cpu_interval.filter(|i| i.after_request == index) {
             interval_start = Some(interval.begin(native.as_mut().expect("native engine required")));
