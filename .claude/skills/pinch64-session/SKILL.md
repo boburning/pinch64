@@ -20,12 +20,13 @@ for the claim. Match evidence by session, generation, guest boundary and stage.
   when sufficient. For costly navigation, consider an [archived TAS](../../../tools/bench/README.md#test-gameplay-with-a-tas-recording).
   Verify delivered inputs, timing and the effect of a control separately.
   Establish hardware expectations independently of the recording.
-- **Player interaction.** New standalone evidence follows the [Slint UI qualification](../../../docs/SLINT_MIGRATION.md#5-work-packages-and-execution-order).
-  Use the [Qt baseline workflow](../../../frontend/qt/README.md#build-and-stage)
-  for necessary reproduction and behavior transfer; the [SDL endpoint](../../../crates/pinch64-desktop/README.md#agent-control)
-  retains its diagnostic scope. Distinguish
-  command receipt, applied state and guest sampling. Wait for readiness or
-  consumption. Guest PCM alone cannot establish host audio delivery.
+- **Player interaction.** Exercise the [Slint controls](../../../crates/pinch64-slint/README.md#controls)
+  with the [frontend checks](../../../docs/TESTING.md#frontend-integration-qualification).
+  For a package claim, [verify the installed player](../../../tools/package/README.md#verify-the-installed-player).
+  Check focus, modal state and readiness on the affected adapter. Distinguish
+  command receipt, applied state and guest sampling. A semantic test cannot
+  establish native event delivery. The [SDL endpoint](../../../crates/pinch64-desktop/README.md#agent-control)
+  covers diagnostics. Guest PCM alone cannot establish host audio delivery.
 - **Graphics.** Compare fresh RDP readback, VI scanout, composed window and
   presentation within the same generation. Start with the smallest renderer
   fixture. For [Vulkan validation](../../../docs/DEVELOPMENT.md#vulkan-validation-and-capture),

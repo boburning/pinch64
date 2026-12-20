@@ -1,5 +1,9 @@
 # Agent skill research and evaluation — December 11, 2026
 
+> **Archive note.** The QML skill has since retired from both catalogs.
+> [Source details and license](../SKILLS.md#third-party-provenance)
+> remain available for reproducing the evaluation.
+
 **Frontend tooling direction superseded — December 18, 2026.** Future Qt
 profiling, testing and build-tool adoption below is no longer a product work
 queue. The retained QML skill serves baseline inspection and retirement;
@@ -96,7 +100,7 @@ bytes, not measured model tokens. Reference-only material is not redistributed.
 ### Qt adaptation and trust review
 
 The complete selected QML entry was read before adaptation. The exact source
-and retained license fingerprints are in [provenance.json](../../tools/skills/provenance.json).
+and retained license fingerprints are in [provenance.json](../../tools/skills/evals/retired-qml/provenance.json).
 BSD-3-Clause terms are preserved, with original Pinch64 contributions under the
 repository's GPL-3.0-or-later grant. MIT/Apache candidates remain references;
 their collection licenses do not authorize unrelated linked binaries/assets.

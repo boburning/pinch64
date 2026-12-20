@@ -93,10 +93,11 @@ apply to their recorded inputs.
 
 ### Agent workflow inputs
 
-The instruction-only [repository skills](SKILLS.md) include a narrowed Qt QML
-adaptation. Its [source and license fingerprints](../tools/skills/provenance.json)
-pin the reviewed upstream revision; the complete BSD-3-Clause notice travels
-with both discovery copies. No upstream executable components are adopted.
+The instruction-only [repository skills](SKILLS.md) record active
+third-party adaptations in the [provenance file](../tools/skills/provenance.json).
+The retired QML workflow keeps its [source fingerprints](../tools/skills/evals/retired-qml/provenance.json)
+and [BSD-3-Clause notice](../tools/skills/evals/retired-qml/LICENSE.txt)
+beside its evaluation. Neither discovery catalog loads it.
 The [candidate assessment](audits/2026-12-11-agent-skills.md) records other
 dispositions. Use normal reviewed updates; skill instructions are not trusted
 merely because they come from an official or popular collection.
@@ -109,8 +110,8 @@ iterator API requires the exact version pin. The resolved path uses `flate2`
 and Rust `zlib-rs` for Deflate, with explicit stream-end and byte-count
 checks. `crc32fast` verifies each eligible cartridge's decoded CRC.
 Other compression methods and encryption
-features are disabled. The standalone Cargo targets enable this host capability
-by default. The headless diagnostic, libretro core and Android shell keep their
+features are disabled. The player service enables `pinch64-host/archive-content`.
+The headless diagnostic, libretro core and Android shell keep their
 existing delivery contracts. No native compression library or process is needed.
 See the [loading contract](ARCHITECTURE.md#local-cartridge-content-preparation).
 
@@ -180,7 +181,9 @@ directory stays external.
 Keep the original source, notices and shared-library replacement
 instructions for existing Qt/ICU releases available. This includes Qt
 Base, Declarative and SVG libraries and plugins in the 6.12.1 packages.
-Retain the license texts of the files actually distributed.
+Retain the license texts of the files actually distributed. The
+[archived SDK inventory](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/docs/DEPENDENCIES.md#L458-L459)
+identifies the Linux and Windows archives and the original workflow pins.
 See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-obligations).
 
 ### Cargo graph
@@ -394,15 +397,15 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
     them, plus `native/shim.cpp`, with the host C/C++ compiler through `cc`. It
     declares `links = "pinch64_parallel_rdp"`. See
     [paraLLEl-RDP integration](#parallel-rdp-integration).
-- **Graphics boundary.** `pinch64-rdp` is a workspace member outside
-  `default-members`. Only `pinch64-host`'s optional `rdp` feature depends on
-  it, which the optional `rdp` features of `pinch64-desktop`,
-  `pinch64-headless` and `pinch64-libretro` forward; the Qt crate's opt-in
-  `player` feature also enables the host renderer. No workspace crate enables
-  these features by default. Plain `cargo build` and `cargo test` therefore
-  need no paraLLEl-RDP submodule, C++ compiler or Vulkan for the renderer;
-  `--workspace`, `-p pinch64-rdp`, the applicable `rdp` features, and the
-  Qt `player` feature include it.
+- **Graphics boundary.** `pinch64-rdp` and `pinch64-player` are outside
+  the workspace default members. The player service enables
+  `pinch64-host/rdp`, including in service tests without Slint. The
+  `pinch64-slint` binary requires the `player` feature, which selects that
+  service. Desktop diagnostics, headless and libretro forward their
+  optional `rdp` features to the host. Plain `cargo build` and
+  `cargo test` at the workspace root omit the renderer. Building the
+  whole workspace, the service, the player with its UI, or an adapter
+  with `rdp` requires the renderer submodule and a C++ compiler.
 - **Licenses.** Use the resolved Cargo graph for package licenses and
   [deny.toml](../deny.toml) for the Cargo license policy. The workspace uses
   `GPL-3.0-or-later`. APFloat and applicable Cranelift/Wasmtime packages use
@@ -510,14 +513,14 @@ execution.
 | Rust, Cargo, rustfmt, Clippy | `rust-toolchain.toml` (1.100.1, minimal profile) | Rustup, `static.rust-lang.org` | All builds and checks |
 | C linker driver, binutils, C library headers | Host packages (`build-essential` on Debian 13) | OS distribution | Native Linux GNU linking |
 | `aarch64-unknown-linux-musl` target with `rust-lld` | Same Rust release | Rustup | Optional ARM64 cross-link check |
-| GitHub-hosted `ubuntu-24.04` and `ubuntu-24.04-arm` runners, `actions/checkout`, `actions/setup-node`, `Swatinem/rust-cache`, `actions/cache` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24, rust-cache v2.9.3, cache v6.1.0) | GitHub Actions | `Required` CI (the Arm64 runner is free for public repositories and takes Rust from Rustup like the others) and the optional Qt player workflow; caches are saved only by `main`, and the Qt archives are checked by SHA-256 on every run |
+| GitHub-hosted `ubuntu-24.04` and `ubuntu-24.04-arm` runners, `actions/checkout`, `actions/setup-node` and `Swatinem/rust-cache` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24, rust-cache v2.9.3) | GitHub Actions | `Required` CI (the Arm64 runner is free for public repositories and takes Rust from Rustup like the others). The [native CI setup](../.github/actions/native-setup/action.yml) and the [Linux player checks](../.github/workflows/player.yml) save dependency caches only on `main`. Linux player candidates skip this cache. |
 | GitHub-hosted `windows-2025`, Visual Studio x64 tools and Windows SDK | Runner label and installed toolchain | [Windows runner image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md) | Optional Windows checks with the same pinned checkout action. The libretro package job uses the developer shell for the MSVC 14.44 libraries, headers and `dumpbin` with the image’s LLVM 20.1.8. The Windows player ships that toolset's Visual C++ runtime DLLs app-locally (the newest `Microsoft.VC143.CRT` redistributable beside the developer shell's `VCToolsRedistDir`, which on the VS 2026 image holds only v145): each release copies them from the runner image's current v143 redistributable, and Windows Update does not service app-local copies. |
 | LLVM (`clang-cl`, `lld-link`) | Installed tools on Windows, compiler and linker versions recorded in the archive | Windows runner image or local LLVM installation | Map build paths in native code, link the MSVC-target DLL with a reproducible timestamp. No LLVM tools are shipped. |
-| Git, ShellCheck, 7-Zip | Runner packages | Runner image | Checkout; shell checks inside actionlint; Qt archive extraction in the Qt player workflow |
+| Git and ShellCheck | Runner packages | Runner image | Checkout and shell checks inside actionlint |
 | actionlint | 1.7.12, CI archive SHA-256 in `ci.yml` | GitHub Releases | Workflow lint in the repository checks that `Required` gates; [`actionlint.yaml`](../.github/actionlint.yaml) declares hosted runner labels it does not know yet; when updating actionlint, drop the labels it now knows |
 | Renovate config validator | npm `renovate` version in `ci.yml`, updated by Renovate's `customManagers:githubActionsVersions` monthly to a release at least three days old. Its transitive npm dependencies are not locked (the package has no shrinkwrap), so it runs with install scripts disabled and only in PR runs, which cannot save the cache | npm registry | `renovate-config-validator --strict --no-global` in the repository checks that `Required` gates, when a PR changes `renovate.json` or `ci.yml` |
-| Qt SDK for CI | Qt 6.12.1 online-repository build `6.12.1-0-202611180427` for Linux x86-64: Qt Base, Qt Declarative, Qt SVG, Qt Tools (`lrelease` for the English plural forms, build-only) and ICU archives, each SHA-256 in [`qt-player.yml`](../.github/workflows/qt-player.yml), extracted with the runner's 7-Zip. The version and archive names come from the repository's `Updates.xml`, the checksums from Qt's `<archive>.sha256` files, confirmed against a fresh download | `download.qt.io` | Standalone checks are optional. [Preview releases](DEVELOPMENT.md#preview-releases) require both Qt workflows. Linux supplies the player plus Qt and ICU sources. For a patch, manually refresh both SDK build IDs and checksums together and check the [source pins](../tools/package/qt.py). A 404 usually means Qt republished the build under a new ID. |
-| Qt SDK for Windows checks | Qt 6.12.1 build `6.12.1-0-202611180427` for MSVC 2022 x64. Qt Base, Declarative, SVG, Tools and Translations, pinned by SHA-256 in [windows-qt.yml](../.github/workflows/windows-qt.yml) | [Qt repository metadata](https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/Updates.xml) and archive mirror lists, verified against fresh downloads | Build and install check with 7-Zip, CMake and Ninja. Standalone checks upload neither SDK nor player. For a release, Windows supplies the player ZIP and Qt translations source. |
+| Linux player build and checks | Runner packages from Ubuntu, including Fontconfig, Xvfb, Xauth, Python Xlib, XKB, Mesa Vulkan drivers, SquashFS tools and FUSE 3 | [Linux player workflow](../.github/workflows/player.yml) | Build the UI and the native libraries, run the Slint controls and check guest pixels and progress under X11. Candidate builds produce the archive and AppImage. |
+| Windows player build and checks | Pinned Rust toolchain, MSVC and Windows SDK on `windows-2025` | [Windows player workflow](../.github/workflows/windows-player.yml) | Test the controls, rebuild from offline source and open and close the extracted player outside the source tree. A candidate supplies the player ZIP. |
 | AppImage runtime and its build root | AppImage type2-runtime commit `fedfad5` (MIT), built in CI by [`appimage.py`](../tools/package/appimage.py) from libfuse 3.15.0 (LGPL-2.1, with the runtime's patch), squashfuse 0.5.2 and zstd 1.5.7 release archives, in the Alpine 3.21.10 minirootfs. It links Alpine's `musl-dev` 1.2.5-r12 (musl 1.2.5 with the patches of aports `5245849`) and the GCC startup objects and libgcc of Alpine's `gcc`. The commits, the minirootfs, every archive and the `musl-dev` revision are pinned in `appimage.py`. The AppImage records the versions of the remaining Alpine packages | GitHub (runtime, libfuse, squashfuse, zstd, the aports mirror), `dl-cdn.alpinelinux.org`, `distfiles.alpinelinux.org` or `musl.libc.org`, Docker on the runner | The Linux AppImage in [Slint candidate and release runs](../.github/workflows/player.yml). Two runtime builds and two packs must match byte for byte. A release must offer every source archive. To update, change the pins together and rerun a candidate. A new `musl-dev` revision in Alpine stops the build until its pin and the aports commit move together. Other Alpine packages can change the runtime's bytes between runs, never within one. |
 | CMake, C compiler, X11/Wayland/ALSA/PulseAudio/PipeWire/JACK/sndio/D-Bus/udev headers | Host packages, per SDL's `docs/README-linux.md`; Ubuntu 24.04 list in `.github/actions/native-setup/action.yml`, also installed by [the Linux player workflow](../.github/workflows/player.yml) | OS distribution | Building SDL for `pinch64-desktop` |
 | `libretro.h` | libretro-common `ae22deb`, SHA-256 `469b0fbe…f9da`, MIT | GitHub (`libretro/libretro-common`) | Source of the committed binding in `pinch64-libretro` (see its README); not needed to build |
@@ -1206,7 +1209,7 @@ current releases, maintenance, features, and compatibility at adoption.
 | Commands and structured evidence | Clap; Serde/serde_json (adopted in M0-04; see [adopted inputs](#adopted-inputs)) | Command package and typed result/manifests. Define stable consumed schemas; do not grow a custom parser or report encoder unnecessarily. |
 | Errors, identity, observation | thiserror; BLAKE3; tracing | Add where useful. Preserve explicit guest outcomes, canonical bytes for digests, and bounded host logging separate from deterministic guest records. |
 | Compact snapshots | Postcard 1.2.0, adopted for persistent snapshots (D31; see the [Cargo graph](#cargo-graph)) | Bincode is unmaintained; Postcard's defaults selected an older heapless, so only `alloc` is enabled. The codec does not define compatibility: the core's source fingerprint refuses states from other builds, a CRC-32 trailer refuses damaged bytes, and decoding is bounded by the input. Floats are encoded as their bits. |
-| Standalone save replacement | Shared host writer (`write_state`) used by Qt and SDL. Evaluated and deferred atomic-write-file. | M4-03 qualifies ownership, durability and recovery across both callers and their filesystems. Qt holds a per-content lock and SDL requires exclusive explicit destinations. The [atomic-write-file 0.3.1](https://docs.rs/atomic-write-file/0.3.1/atomic_write_file/) trial (#36, Dec 2026) passed the desktop save, Pak and symlink tests. A failed commit left a temporary file behind, and the candidate added native/transitive inputs. Reassess a maintained facility when reproduced failure, temporary-file lifetime, or platform semantics justify changing the shared writer. |
+| Standalone save replacement | The Rust player service uses `SaveHistory::write` and the SDL diagnostic uses `write_state`. Both call the host’s `publish_state_file`. We evaluated and deferred atomic-write-file. | M4-03 qualifies ownership, durability and recovery across both callers and their filesystems. The player service locks cartridge saves, cartridge clocks and Controller Paks separately. For ordinary save writes on local Linux and Windows storage, both [lock the destination](../crates/pinch64-desktop/README.md#cartridges) from comparison through publication. The [atomic-write-file 0.3.1](https://docs.rs/atomic-write-file/0.3.1/atomic_write_file/) trial (#36, Dec 2026) passed the desktop save, Pak and symlink tests. A failed commit left a temporary file behind, and the candidate added native/transitive inputs. Reassess a maintained facility when reproduced failure, temporary-file lifetime, or platform semantics justify changing the shared writer. |
 | CPU floating-point reference | Berkeley SoftFloat/TestFloat; rustc_apfloat evaluation | Bounded M2 COP1 comparison/slow-path investigation. Check operation coverage, guest NaN/rounding/flag behavior, and instance state. These do not replace RSP vector semantics or require all runtime arithmetic in software. |
 | Focused testing and measurement | cargo test first; Proptest, cargo-fuzz, Criterion, or another tool at an actual need | Reuse generation/shrinking/benchmarks instead of custom frameworks. Preserve minimized regression inputs and independent expectations. Keep specialist toolchains separate when appropriate. |
 | Host audio queue | Existing host queue; rtrb only for a demonstrated SPSC gap | Preserve ownership and bounded full/empty/lifecycle behavior; avoid a second audio stack or a custom lock-free buffer. |
@@ -1721,8 +1724,7 @@ tracks the CI Renovate validator. A narrowly scoped regex manager uses Renovate'
 GitHub release attachments datasource to propose the actionlint tag and matching
 Linux x86-64 archive SHA-256. Update cargo-deny's version and checksum together
 by hand while Renovate cannot associate its filename-free checksum with the
-release archive. CI verifies both archives before executing them. Renovate does not
-track the Qt archives that the Qt player workflow checks; update them by hand.
+release archive. CI verifies both archives before executing them.
 Confirm coverage and artifact updates in the live dashboard and actual diffs when
 coverage changes.
 

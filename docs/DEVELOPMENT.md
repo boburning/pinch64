@@ -998,9 +998,11 @@ The [optional local hooks](../tools/hooks/README.md) can supply local orientatio
 private handoffs and advisory check results. Verify current evidence and ownership
 when resuming. All steps work without these hooks.
 
-For frontend claims, reconcile the [current Slint migration](SLINT_MIGRATION.md#immediate-runner-direction)
-and #370 before resuming: an old Qt claim or build recipe is not current product
-direction. Preserve useful work and record the handoff instead of extending Qt.
+For frontend claims, check the [Slint direction](SLINT_MIGRATION.md#immediate-runner-direction)
+and [#370](https://github.com/boburning/pinch64/issues/370) before resuming.
+Record a handoff for old Qt work and preserve the parts that still apply.
+Use the [player build instructions](../tools/package/README.md#build-the-desktop-player)
+for current checks. Keep published Qt and ICU sources available for prior releases.
 
 1. Inspect current issue/PR state, applicable instructions, repository/remote,
    branch, local changes, and `git worktree list --porcelain`. Establish task

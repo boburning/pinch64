@@ -246,7 +246,7 @@ Content SHA-256 `e964d53ff5d4c0d20d6951e402abc4520f4a9ded3da74c9d9e49f7501356784
   changed by the end of a 220-field run without input. Qt now pauses at
   tick zero for this release if the mounted card contains nonzero data
   and fails the same checks. The player can remove it or explicitly
-  accept the risk. See the [Qt card guide](../frontend/qt/README.md).
+  accept the risk. See the [Qt card guide](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/frontend/qt/README.md).
   No claim about cartridge boards, later levels, other releases or other WADs.
 - **Reproduce** the [Linux observation](https://github.com/boburning/pinch64/issues/39#issuecomment-7679100676)
   on `35edc8d`, reference CPU, libretro RDP, Mesa llvmpipe, 8 MiB, fresh
