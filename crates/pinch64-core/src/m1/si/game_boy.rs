@@ -4,9 +4,9 @@
 //! 16-bit cartridge bus, memory bank controller (MBC) and external RAM.
 //!
 //! Mapper behavior follows Pan Docs (gbdev.io/pandocs: The Cartridge Header,
-//! No MBC, MBC1, MBC2, MBC3, MBC5 and Game Boy Camera). Values that Pan Docs calls undefined
-//! or open bus are a modeling choice here and are documented where they are
-//! made.
+//! No MBC, MBC1, MBC2, MBC3, MBC5 and Game Boy Camera). Values that Pan Docs
+//! calls undefined or open bus are a modeling choice here and are documented
+//! where they are made.
 
 use std::sync::Arc;
 
@@ -822,17 +822,20 @@ mod tests {
     #[test]
     fn camera_registers_take_writes_without_ram_enable_and_count_in_the_digest() {
         let mut cartridge = camera();
+        cartridge.write(0x4000, 0x10, T);
         let mut idle = Vec::new();
         cartridge.encode(&mut idle);
-        cartridge.write(0x4000, 0x10, T);
         cartridge.write(0xa000, 1, T);
         assert!(cartridge.camera_capturing());
         assert_eq!(cartridge.read(0xa000), 1);
         let mut capturing = Vec::new();
         cartridge.encode(&mut capturing);
         assert_ne!(idle, capturing);
-        // A disable after an enable stops RAM writes again.
         cartridge.write(0xa000, 0, T);
+        let mut stopped = Vec::new();
+        cartridge.encode(&mut stopped);
+        assert_eq!(idle, stopped);
+        // A disable after an enable stops RAM writes again.
         cartridge.write(0x4000, 0, T);
         cartridge.write(0x0000, 0x0a, T);
         cartridge.write(0x0000, 0x00, T);

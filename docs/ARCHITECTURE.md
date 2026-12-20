@@ -5260,8 +5260,8 @@ set and RAM reads zero until the guest clears the bit or the cartridge resets
 only while the cartridge's PHI pin is high; whether the Transfer Pak drives it
 is unverified, and the model accepts writes after `0x0A`. Saved photos, which
 live in its battery-backed RAM, are readable (#407). The MBC3 timer counts
-guest time, one second per 93,750,000 guest ticks, so replays read the same times; its rules and Pinch64's choices
-for undocumented details are in `m1/si/game_boy_clock.rs`. `with_clock` sets
+guest time, one second per 93,750,000 guest ticks, so replays read the same
+times; its rules and Pinch64's choices for undocumented details are in `m1/si/game_boy_clock.rs`. `with_clock` sets
 its counters, `clock_at` reads them at a machine time, and the timer counts
 from the guest time at which the cartridge is inserted. The host settles it
 before a reset copies the cartridge, so a reset keeps the counted time; time
