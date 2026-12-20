@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Button, ReleaseScope } from "button.slint";
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+// Keep the model lazy. Rows may wrap to different heights, so selection
+// uses each selected row's actual laid-out position and height.
+component ArchiveRows inherits ListView {
+    in property <[StandardListViewItem]> model;
+    in property <string> request-key;
+    out property <int> current-item: root.selection-key == root.request-key
+        && root.selection < root.model.length ? root.selection : -1;
+    private property <string> selection-key;
+    private property <int> selection: -1;
+    private property <int> measured: -1;
+    private property <length> row-top;
+    out property <length> row-height;
+    // Scroll offsets and estimated content heights can repeat with
+    // different rows visible. Only a live delegate can confirm the
+    // current selection after scrolling, resizing or replacing rows.
+    private property <int> layout-revision;
+    private property <int> measured-revision;
+    private property <length> measured-y;
+    changed content-y => { root.layout-revision += 1; }
+    changed visible-height => { root.layout-revision += 1; }
+    changed visible-width => { root.layout-revision += 1; }
+    private property <length> in-view: min(root.visible-height, root.row-top + root.row-height + root.content-y)
+        - max(0px, root.row-top + root.content-y);
+    out property <bool> can-open: root.current-item >= 0 && root.measured == root.current-item
+        && root.measured-y == root.content-y && root.measured-revision == root.layout-revision
+        && root.in-view >= min(root.row-height, root.visible-height) - 0.5px;
+    private property <bool> from-end;
+    callback open(int);
+
+    callback focus-list();
+    horizontal-scrollbar-policy: always-off;
+    accessible-item-count: root.model.length;
+    accessible-delegate-focus: root.current-item;
+
+    protected function select(index: int, backwards: bool) {
+        if (index < 0 || index >= root.model.length) { return; }
+        // Home/End may target the same row. Its bounds won't change.
+        if (index == root.current-item && root.can-open && root.row-height > root.visible-height) {
+            root.content-y = -root.row-top
+                - (backwards ? root.row-height - root.visible-height : 0px);
+            return;
+        }
+        root.from-end = backwards;
+        root.selection-key = root.request-key;
+        root.selection = index;
+        root.ensure-row-visible(index, ScrollBehavior.instant);
+    }
+
+    // The ListView initially aligns an oversized item at its top. Entering
+    // from below starts at the other end, including the row's padding.
+    function measure(index: int, top: length, height: length) {
+        if (index != root.current-item) { return; }
+        root.measured = index;
+        root.measured-y = root.content-y;
+        root.measured-revision = root.layout-revision;
+        root.row-top = top;
+        root.row-height = height;
+        if (root.from-end && height > root.visible-height) {
+            root.content-y = root.visible-height - top - height;
+        }
+        root.from-end = false;
+    }
+
+    protected function step(forward: bool) {
+        if (root.current-item < 0) {
+            root.select(forward ? 0 : root.model.length - 1, !forward);
+            return;
+        }
+        if (!root.can-open) {
+            root.select(root.current-item, !forward);
+            return;
+        }
+        if (root.row-height > root.visible-height) {
+            let top = -root.row-top;
+            let end = top - root.row-height + root.visible-height;
+            // Leave half a page in view to keep consecutive lines in context.
+            if (forward && root.content-y > end + 0.5px) {
+                root.content-y = clamp(root.content-y - root.visible-height / 2, end, top);
+                return;
+            }
+            if (!forward && root.content-y < top - 0.5px) {
+                root.content-y = clamp(root.content-y + root.visible-height / 2, end, top);
+                return;
+            }
+        }
+        root.select(root.current-item + (forward ? 1 : -1), !forward);
+    }
+
+    for entry[index] in root.model : Rectangle {
+        property <bool> selected: root.current-item == index;
+        property <{ selected: bool, top: length, size: length, revision: int }> bounds: {
+            selected: self.selected, top: self.y, size: self.height,
+            revision: self.selected ? root.layout-revision : 0
+        };
+        // The initial position may be temporary, or already final (Home).
+        // Request a measurement after layout even if the bounds stay put.
+        init => { root.layout-revision += 1; }
+        changed bounds => {
+            if (self.selected) { root.measure(index, self.y, self.height); }
+        }
+
+        width: root.visible-width;
+        height: max(42px, name.preferred-height + 16px);
+        background: self.selected ? Theme.selection : touch.has-hover ? Theme.hover : Theme.surface;
+        border-color: Theme.high-contrast ? Theme.selection-text : Theme.focus-ring;
+        border-width: self.selected && (root.has-focus || Theme.high-contrast) ? 2px : 0px;
+        border-radius: 6px;
+        accessible-role: list-item;
+        accessible-item-index: index;
+        accessible-item-selectable: true;
+        accessible-item-selected: self.selected;
+        accessible-label: @tr("{} of {}. {}", index + 1, root.model.length, entry.text);
+        accessible-action-default => { touch.clicked(); }
+
+        name := Text {
+            // The list item already announces the name, position and count.
+            accessible-role: none;
+            x: 10px;
+            width: parent.width - 20px;
+            height: parent.height;
+            text: @tr("{}. {}", index + 1, entry.text);
+            color: parent.selected ? Theme.selection-text
+                : touch.has-hover ? Theme.control-text : Theme.text;
+            wrap: word-wrap;
+            horizontal-alignment: Theme.reading;
+            vertical-alignment: center;
+        }
+        touch := TouchArea {
+            clicked => {
+                root.focus-list();
+                root.select(index, false);
+            }
+            double-clicked => {
+                if (parent.selected && root.can-open) { root.open(index); }
+            }
+        }
+    }
+}
+
+component ArchiveList inherits ArchiveRows {
+    public function navigate(forward: bool) {
+        keys.focus();
+        root.step(forward);
+    }
+
+    forward-focus: keys;
+    has-focus: keys.has-focus;
+    focus-list => { keys.focus(); }
+
+    keys := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Home || event.text == Key.End) {
+                root.select(event.text == Key.Home ? 0 : root.model.length - 1, event.text == Key.End);
+            } else if (event.text == Key.PageUp || event.text == Key.PageDown) {
+                let count = max(1, floor(root.visible-height / max(root.row-height, 42px)));
+                let delta = event.text == Key.PageDown ? count : -count;
+                root.select(clamp(root.current-item + delta, 0, root.model.length - 1), delta < 0);
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+    }
+}
+
+// The action bar stays outside the scrolling area, even for large ZIPs.
+export component ArchivePicker inherits Rectangle {
+    in property <[StandardListViewItem]> members;
+    in property <string> request-key;
+    in property <bool> importing;
+    private property <string> warning: importing
+        ? @tr("Import creates a missing save immediately. Review replacements first.") : "";
+    callback choose(string, int);
+    callback cancel();
+
+    background: Theme.surface;
+    border-color: Theme.divider;
+    border-width: 1px;
+    border-radius: 12px;
+    forward-focus: list;
+    init => { list.focus(); }
+
+    scope := ReleaseScope {
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        active: list.has-focus;
+        enter-only: true;
+        // The controller sends arrow events. Reclaim the list even when
+        // Tab previously put focus on Cancel or Import.
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                list.navigate(event.text == Key.DownArrow);
+                return accept;
+            }
+            return reject;
+        }
+        revision: "\{root.request-key}/\{list.current-item}/\{list.can-open ? 1 : 0}";
+        activate => {
+            if (list.can-open) {
+                root.choose(root.request-key, list.current-item);
+            }
+        }
+
+        VerticalLayout {
+            // Leave room for the save warning and a usable list at double text size.
+            padding: root.importing ? 5px : 18px;
+            spacing: root.importing ? 4px : 12px;
+            Text {
+                horizontal-alignment: Theme.reading;
+                text: root.importing ? @tr("Choose the matching game") : @tr("Choose a game from the ZIP");
+                color: Theme.text;
+                font-size: 21px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            if root.importing : Text {
+                horizontal-alignment: Theme.reading;
+                text: root.warning;
+                color: Theme.text;
+                wrap: word-wrap;
+                min-width: 0px;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                border-color: list.has-focus ? Theme.focus-ring
+                    : Theme.high-contrast ? Theme.surface : Theme.control-line;
+                border-width: list.has-focus ? 2px : 1px;
+                border-radius: 8px;
+                VerticalLayout {
+                    padding: Theme.high-contrast ? 2px : 3px;
+                    list := ArchiveList {
+                        accessible-description: root.warning;
+                        accessible-label: @tr("Games in this ZIP");
+                        model: root.members;
+                        request-key: root.request-key;
+                        min-height: 60px;
+                        min-width: 0px;
+                        open(index) => { root.choose(root.request-key, index); }
+                    }
+                }
+            }
+            FlexboxLayout {
+                flex-direction: Theme.row;
+                flex-wrap: wrap;
+                alignment: stretch;
+                spacing: root.importing ? 4px : 12px;
+                Button {
+                    text: @tr("Cancel");
+                    revision: root.request-key;
+                    clicked => { root.cancel(); }
+                }
+                Button {
+                    text: root.importing ? @tr("Import save") : @tr("Open selected game");
+                    description: root.warning;
+                    enabled: list.can-open;
+                    revision: scope.revision;
+                    primary: true;
+                    clicked => { if (list.can-open) { root.choose(root.request-key, list.current-item); } }
+                }
+            }
+        }
+    }
+}

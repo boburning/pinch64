@@ -131,8 +131,8 @@ field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 The SDL diagnostic boots with 4 MiB by default. Add `--expansion-pak` for
 8 MiB, including on reset. Use the same option for replay in this adapter
 or in `pinch64 cartridge run` for recordings without controller accessories.
-The diagnostic memory choice is independent of the Qt and libretro Auto
-setting.
+The diagnostic memory choice is independent of the standalone player and
+libretro Auto settings.
 
 For homebrew that declares 4 or 16 Kbit EEPROM and expects consecutive
 writes to succeed, add `--buffered-eeprom` to `--cartridge`. Each block
@@ -187,8 +187,8 @@ Recovering a stopped renderer is still possible. A successful state load
 can rewind ordinary save files. Keep a separate copy before loading if
 you want to keep newer progress.
 
-For ordinary save writes on Linux, SDL desktop and Qt profile writers take a
-nonblocking advisory lock before comparing bytes and hold it through
+For ordinary save writes on Linux, the SDL diagnostic and the standalone
+player take a nonblocking advisory lock before comparing bytes and hold it through
 publication. An existing file is locked by inode and checked against its
 current name. A first write locks the containing directory and rechecks
 absence, so simultaneous first writes in that directory can briefly contend.

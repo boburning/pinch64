@@ -137,12 +137,16 @@ def tool_version(cmd, source, env):
         return "unavailable"
 
 
-def collect(source, env, module_commit, linked, notices, put):
+def collect(source, env, module_commit, linked, notices, put, *, extra_texts=None):
+    """Collect notices, including any package-specific license file selections."""
     missing = []
     for (name, version), (license_, directory, local) in linked:
         if local:
             continue
-        texts = license_texts(directory) or shared_texts(name, linked)
+        texts = license_texts(directory)
+        texts.extend((extra_texts or {}).get(name, ()))
+        if not texts:
+            texts = shared_texts(name, linked)
         for text in texts:
             put(f"licenses/{name}-{version}/{text.name}", text.read_bytes())
         if not texts:
@@ -284,11 +288,11 @@ def native_components(source, module_commit):
 
 def cyclonedx(
     name, commit, file_name, file_sha256, linked, checksums, natives, rustc, epoch,
-    kind="library",
+    kind="library", *, subject_license="GPL-3.0-or-later",
 ):
     """A CycloneDX 1.5 SBOM of one packaged binary of type `kind`: the crates
     `linked` into it, the other components in `natives` (linked into it or,
-    for the Qt player, deployed beside it) and the Rust standard library. The
+    for the player, deployed beside it) and the Rust standard library. The
     bytes depend only on the arguments."""
     components = []
     for (crate, version), (license_, _, local) in linked:
@@ -327,7 +331,7 @@ def cyclonedx(
         "bom-ref": file_name,
         "name": name,
         "version": commit,
-        "licenses": [{"expression": "GPL-3.0-or-later"}],
+        "licenses": [{"expression": subject_license}],
         "hashes": [{"alg": "SHA-256", "content": file_sha256}],
         "externalReferences": [
             {"type": "vcs", "url": f"https://github.com/boburning/pinch64/tree/{commit}"}

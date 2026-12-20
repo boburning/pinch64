@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+export enum CardStatus {
+    idle, created, copied, several, invalid, cartridge, full, storage, empty, unconfirmed
+}
+export struct CardReceipt {
+    status: CardStatus,
+    number: int,
+    game-card: bool,
+    failed: bool,
+    first: int,
+    second: int,
+    third: int,
+    fourth: int,
+}
+
+export global CardMessages {
+    pure function port(port: int, card: int) -> string {
+        return card > 0 ? @tr("Port {} copied to Card {}\n", port, card) : "";
+    }
+    pure public function result(data: CardReceipt, paused: bool) -> string {
+        let numbers = CardMessages.port(1, data.first) + CardMessages.port(2, data.second)
+            + CardMessages.port(3, data.third) + CardMessages.port(4, data.fourth);
+        let advice = @tr("To use a numbered card, choose Controller Pak on the matching port.");
+        let status = data.status;
+        let number = data.number;
+        return numbers + (status == CardStatus.created
+            ? (paused ? @tr("Created Card {}. The game’s active Paks are unchanged.", number)
+                : @tr("Created Card {}. Choose Controller Pak on port {} to use it.", number, number))
+            : status == CardStatus.copied ? (data.game-card
+                ? @tr("Restored the game card. Reopen the game with Auto on port 1.")
+                : @tr("Copied to Card {}. Choose Controller Pak on port {} or reopen the game if already assigned.", number, number))
+            : status == CardStatus.several ? advice
+            : status == CardStatus.full ? @tr("No unused card is available. Close other sessions or use another profile.")
+            : status == CardStatus.storage ? @tr("Couldn’t store the card. Check profile space, permissions and hard link support.")
+            : status == CardStatus.cartridge ? @tr("This looks like a cartridge save. Use Import cartridge save… instead.")
+            : status == CardStatus.empty ? @tr("These Controller Paks hold no saves. Nothing was copied.")
+            : status == CardStatus.invalid ? @tr("Choose a separate 32 KiB card, a Mupen64Plus .mpk or a RetroArch .srm. Keep recovery files in their original folders. Check read access.")
+            : status == CardStatus.unconfirmed ? (data.game-card
+                ? @tr("Restored the game card, but saving couldn’t be confirmed. Check the profile before trying again.")
+                : @tr("Installed Card {}, but saving couldn’t be confirmed. Check the profile before trying again.", number))
+            : "");
+    }
+}

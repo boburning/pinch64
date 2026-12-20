@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build the AppImage runtime from pinned source and pack the Linux Qt player.
+"""Build the AppImage runtime from pinned source and pack the Linux Slint player.
 
 `fetch` downloads the pinned Alpine root and runtime sources into a new
 directory and checks them. It also writes source archives of the pinned
 runtime commit and of Alpine's musl packaging, which supplies the linked C
 library. `runtime` builds the AppImage type 2 runtime twice in that Alpine
 root under Docker and requires identical bytes. `pack` turns the
-Linux player archive from qt.py into an AppImage: the same files plus the
+Linux player archive from player.py into an AppImage. It adds the
 desktop entry, the icon and the runtime's notices, behind that runtime.
 See README.md.
 
@@ -170,6 +170,17 @@ def fetch(directory):
         print(f"{sha256(directory / name)}  {name}")
 
 
+def runtime_record(directory, sources):
+    return {
+        "commit": RUNTIME_COMMIT,
+        "alpine": ALPINE[0],
+        "musl_dev": MUSL_DEV,
+        "aports": APORTS_COMMIT,
+        "sha256": sha256(directory / "runtime-x86_64"),
+        "sources": {name: sha256(sources / name) for name in PUBLISHED},
+    }
+
+
 def build_runtime(sources, out):
     if sha256(sources / ALPINE[0]) != ALPINE[2]:
         raise Failure(f"{ALPINE[0]}: unexpected SHA-256")
@@ -187,14 +198,7 @@ def build_runtime(sources, out):
             raise Failure(f"the two builds differ in {name}")
         shutil.copyfile(builds[0] / name, out / name)
     shutil.copy2(first, out / "runtime-x86_64")
-    record = {
-        "commit": RUNTIME_COMMIT,
-        "alpine": ALPINE[0],
-        "musl_dev": MUSL_DEV,
-        "aports": APORTS_COMMIT,
-        "sha256": sha256(first),
-        "sources": {name: sha256(sources / name) for name in PUBLISHED},
-    }
+    record = runtime_record(out, sources)
     (out / "runtime.json").write_text(json.dumps(record, indent=2) + "\n")
     sys.stdout.write((out / "packages.txt").read_text())
     print(f"{record['sha256']}  runtime-x86_64 (two builds identical)")
@@ -221,6 +225,8 @@ def elf_size(data):
     """Where the runtime looks for the image: the end of its section header
     table or of its last section, whichever is later, as runtime.c computes
     it. `data` must reach past the section headers."""
+    if len(data) < 64:
+        raise Failure("the runtime header is missing or truncated")
     if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1 or data[8:11] != b"AI\x02":
         raise Failure("the runtime is not a little-endian 64-bit ELF with AppImage magic")
     shoff, = struct.unpack_from("<Q", data, 0x28)
@@ -438,11 +444,20 @@ def image_listing(appimage):
     return listing
 
 
+def pack_receipt(player, image, source_hashes):
+    """Bind a verified image to the exact player and redistributable runtime inputs."""
+    digests = {"player": sha256(player), "image": sha256(image), "sources": source_hashes}
+    return (json.dumps(digests, sort_keys=True) + "\n").encode()
+
+
 def pack(player, runtime_dir, sources, out, verify):
     check_sources(sources)
     built = json.loads((runtime_dir / "runtime.json").read_text())
-    if built.get("sources") != {name: sha256(sources / name) for name in PUBLISHED}:
+    expected = runtime_record(runtime_dir, sources)
+    if not isinstance(built, dict) or built.get("sources") != expected["sources"]:
         raise Failure("the runtime was built from other sources")
+    if built != expected:
+        raise Failure("the runtime or its pins do not match the build record")
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         first = build_image(player, runtime_dir, sources, Path(temp) / "a")
         if verify:
@@ -450,6 +465,8 @@ def pack(player, runtime_dir, sources, out, verify):
             if sha256(first) != sha256(second):
                 raise Failure("a second AppImage from the same inputs differs")
         first.rename(out)
+    if verify:
+        out.with_name(out.name + ".inputs.json").write_bytes(pack_receipt(player, out, expected["sources"]))
     print(f"{sha256(out)}  {out.name}" + (" (packed twice, identical)" if verify else ""))
 
 

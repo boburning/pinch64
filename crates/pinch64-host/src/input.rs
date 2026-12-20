@@ -5,8 +5,9 @@ use pinch64_core::ControllerState;
 /// Shape signed-byte host stick samples for cartridge gameplay, then
 /// combine digital keyboard directions. Pass a neutral keyboard when
 /// the frontend already combines devices. Never rescale recorded guest
-/// samples or diagnostic inputs. See the Qt player guide for the
-/// approximate OEM range and the chosen radial dead zone.
+/// samples or diagnostic inputs. The default dead zone is 12 signed
+/// stick units. See the cartridge stick range in `pinch64-player/README.md`
+/// for the player policy and its hardware references.
 pub fn gameplay_input(pad: ControllerState, keyboard: ControllerState) -> ControllerState {
     StickTravel::default().gameplay(pad, keyboard)
 }
@@ -110,6 +111,12 @@ impl ButtonLatch {
     pub fn observe(&mut self, held: u16) {
         self.latched ^= held & !self.held & self.toggles;
         self.held = held;
+    }
+
+    /// Treat `held` as already held, as when a device starts reporting with
+    /// buttons down. Those buttons toggle only on their next press.
+    pub fn settle(&mut self, held: u16) {
+        self.held |= held;
     }
 
     /// Replace the toggle buttons of a host sample with their latched state.
@@ -217,5 +224,14 @@ mod tests {
         latch.release();
         latch.observe(A);
         assert_eq!(latch.apply(sample(A)).buttons, 0);
+
+        // A device that appears with A down doesn't toggle it.
+        latch.observe(0);
+        latch.settle(A);
+        latch.observe(A);
+        assert_eq!(latch.apply(sample(A)).buttons, 0);
+        latch.observe(0);
+        latch.observe(A);
+        assert_eq!(latch.apply(sample(A)).buttons, A);
     }
 }

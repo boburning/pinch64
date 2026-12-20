@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Palette } from "std-widgets.slint";
+
+// Windows contrast themes supply their own foreground/background pairs.
+export struct SystemColors {
+    active: bool,
+    window: color,
+    text: color,
+    button: color,
+    button-text: color,
+    disabled: color,
+    highlight: color,
+    highlighted-text: color,
+}
+
+export global Theme {
+    in property <bool> rtl;
+    out property <FlexboxLayoutDirection> row: rtl ? FlexboxLayoutDirection.row-reverse : FlexboxLayoutDirection.row;
+    out property <TextHorizontalAlignment> reading: rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+    in property <SystemColors> system-colors;
+    private property <bool> use-system: high-contrast && system-colors.active;
+    // Keep the platform binding live. On Linux the scheme can arrive
+    // after window construction. Pinch64 defaults to dark and Fluent to
+    // light while the scheme is unknown.
+    in property <bool> dark: Palette.color-scheme != ColorScheme.light;
+    out property <bool> paint-controls: high-contrast || Palette.color-scheme == ColorScheme.unknown;
+    in property <bool> high-contrast;
+
+    pure function pick(dark: color, light: color, contrast-dark: color, contrast-light: color) -> color {
+        return high-contrast ? (self.dark ? contrast-dark : contrast-light) : (self.dark ? dark : light);
+    }
+
+    out property <color> background: use-system ? system-colors.window : pick(#1c1920, #f6f0e6, #000000, #ffffff);
+    out property <color> header: use-system ? system-colors.window : pick(#18151c, #eee6dc, #000000, #ffffff);
+    out property <color> surface: use-system ? system-colors.window : pick(#26212b, #fffaf2, #000000, #ffffff);
+    out property <color> raised: use-system ? system-colors.button : pick(#302936, #fffdfa, #000000, #ffffff);
+    out property <color> hover: use-system ? system-colors.button : pick(#39313f, #efe6dd, #1f1f1f, #e6e6e6);
+    out property <color> divider: use-system ? system-colors.text : pick(#433b49, #d2c5c6, #a0a0a0, #5f5f5f);
+    out property <color> control-text: use-system ? system-colors.button-text : text;
+    out property <color> control-line: use-system ? system-colors.button-text : pick(#817386, #87748c, #ffffff, #000000);
+    out property <color> text: use-system ? system-colors.text : pick(#f7ecdf, #28172f, #ffffff, #000000);
+    out property <color> secondary: use-system ? system-colors.text : pick(#c4b9c7, #635269, #ffffff, #000000);
+    out property <color> disabled-text: use-system ? system-colors.disabled : pick(#c4b9c7, #635269, #c0c0c0, #3f3f3f);
+    out property <color> action: use-system ? system-colors.highlight : pick(#ff9179, #9e2729, #ffff00, #00007a);
+    out property <color> action-text: use-system ? system-colors.highlighted-text : pick(#24182d, #ffffff, #000000, #ffffff);
+    // Highlight is a background and can match Window or ButtonFace.
+    // Draw the focus stroke with the foreground for the surface it covers.
+    out property <color> focus-ring: use-system ? system-colors.text : pick(#ffd06a, #63246d, #00ffff, #5a0090);
+    out property <color> control-focus: use-system ? system-colors.button-text : focus-ring;
+    out property <color> selection: use-system ? system-colors.highlight : pick(#403344, #efe0ed, #00ffff, #00007a);
+    out property <color> selection-text: use-system ? system-colors.highlighted-text : pick(#f7ecdf, #28172f, #000000, #ffffff);
+    out property <color> error: use-system ? system-colors.text : pick(#ffae9a, #9e2729, #ff9999, #9e0000);
+}
+
+// Fluent's editor has a translucent background and fixed foreground.
+// Preserve native selection, scrolling and accessibility on a matching
+// opaque surface, even with an opposite Windows palette.
+export component ControlSurface inherits Rectangle {
+    in property <bool> focused;
+    background: Theme.paint-controls ? Palette.background : transparent;
+    border-color: root.focused ? Theme.focus-ring : Theme.surface;
+    border-width: Theme.high-contrast ? 2px : 0px;
+    VerticalLayout {
+        padding: Theme.high-contrast ? 2px : 0px;
+        @children
+    }
+}

@@ -292,6 +292,16 @@ class SourceArchive(unittest.TestCase):
             ],
         )
 
+    def test_offline_build_instructions_cover_both_binaries(self):
+        source = self.entries({"Cargo.lock": b"lock"})["SOURCE.md"][1].decode()
+        self.assertIn("cargo build --offline --locked --release -p pinch64-libretro", source)
+        self.assertIn(
+            "cargo build --frozen --release -p pinch64-slint --no-default-features "
+            "--features player --bin pinch64", source,
+        )
+        self.assertIn("c" * 40, source)
+        self.assertIn("d" * 40, source)
+
     def test_refuses_a_path_twice(self):
         for name in ("SOURCE.md", ".cargo/config.toml", "vendor/log-0.4.29/lib.rs"):
             with self.subTest(name), self.assertRaises(libretro.Failure):
@@ -383,7 +393,7 @@ class Sbom(unittest.TestCase):
             written, rows = {}, []
 
             def put(name, data):
-                # Like qt.py, which creates each package file exclusively.
+                # Like player.py, which creates each package file exclusively.
                 self.assertNotIn(name, written)
                 written[name] = data
 

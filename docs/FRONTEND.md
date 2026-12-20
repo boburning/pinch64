@@ -2,20 +2,18 @@
 
 ## Decision and current baseline
 
-[D13](DECISIONS.md#register) now selects the [Slint big-bang migration](SLINT_MIGRATION.md)
-approved on December 18, 2026. Windows remains the primary desktop integration
-target and Linux remains a target. Stop starting, extending or merging
-Qt/QML-specific product work; reconcile active claims under
-[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) and preserve reusable
-Rust service changes for the migration. Android follows with its own platform
-qualification. SDL3 desktop and Kotlin Android diagnostics remain runnable paths.
+[D13](DECISIONS.md#d13-frontend-delivery-boundaries) selects Slint for the
+[standalone player](../crates/pinch64-slint/README.md). Windows is the
+primary desktop integration target. Linux has its own package and host
+checks. Android follows with separate platform qualification. The SDL3
+desktop and Kotlin Android diagnostics remain runnable.
 
-The [native Qt player](../frontend/qt/README.md) is still the implemented baseline
-until the single cutover. Its build commands, working behavior and
-[qualification evidence](TESTING.md#frontend-integration-qualification) remain
-valid for that implementation; they do not authorize further Qt feature work
-or establish Slint qualification. The [target architecture](ARCHITECTURE.md#standalone-ui-and-presentation)
-and migration acceptance define the replacement.
+[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) tracks the
+[cutover](SLINT_MIGRATION.md) and its [acceptance matrix](SLINT_MIGRATION.md#6-final-acceptance-matrix).
+Use the [standalone contract](ARCHITECTURE.md#standalone-ui-and-presentation)
+for ownership and the [qualification record](TESTING.md#frontend-integration-qualification)
+for tested scope. Keep earlier Qt measurements attached to their original
+builds.
 
 ## Product design and brand sources
 
@@ -29,8 +27,8 @@ games and illustrative capability records in the historical prototype.
 
 The v0.3 prototype is the visual and interaction reference. Its effective
 interface colors are in `DESIGN.md` and the active theme in `style.css`, separate
-from the v3.1 upstream brand palette specimen. The native [theme](../frontend/qt/Theme.qml)
-owns the values used by Qt. Keep quiet charcoal-plum and cream surfaces, coral
+from the v3.1 upstream brand palette specimen. The [player theme](../crates/pinch64-slint/ui/theme.slint)
+owns the colors used by Slint. Keep quiet charcoal-plum and cream surfaces, coral
 or deep red for the primary action, a dedicated focus color, and separate
 divider and interactive boundary roles. Use Inter Display and Inter where
 available and keep the platform UI font and its sizing as the fallback. Use
@@ -110,13 +108,13 @@ The selected migration removes the application C ABI and Qt SDK/deployment
 boundary while retaining the working Rust services and player behavior.
 The [implementation contract](SLINT_MIGRATION.md#3-slint-specific-implementation-contract)
 records the audited build, input, lifecycle and presentation requirements.
-Neither documentation nor framework reputation proves latency, package size,
-deployment behavior or correct resource ownership; qualify the integrated player.
+Measure latency and package size, check deployment and verify resource
+ownership in the integrated player.
 
 | Candidate | Disposition and reason |
 | --- | --- |
-| Slint | Selected for the replacement. Use a Slint-independent player library and one integrated Slint frontend. Prove actual gameplay/input/modal behavior early, then port the remaining implemented workflows and retire Qt in the same final integration change. |
-| Qt Quick/QML | Superseded direction; current implemented baseline until cutover. Preserve its behavior/evidence and published source obligations, but stop new Qt-specific work and do not maintain a second product frontend. |
+| Slint | The integrated desktop UI uses a Rust service that builds independently of Slint. Verify gameplay, input, modal behavior and persistence in the real application. |
+| Qt Quick/QML | Superseded in December 2026. Preserve the earlier behavior, dated measurements and published source obligations. |
 | Tauri and other web shells | Useful candidates for web-heavy application requirements. An integrated native player still needs its own presentation, focus, overlay and lifecycle evidence. They are not selected for this rendering-focused product; this is not a claim that a web shell cannot host an emulator. |
 | Flutter and other cross-platform toolkits | Reconsider for a concrete unmet requirement with a working native-renderer and Rust integration. Sharing UI code alone does not establish lower total integration cost. |
 | egui, immediate-mode and other Rust-native UI toolkits | Remain possible tools for a justified diagnostic view. Do not add a second product UI or an intermediate frontend before Slint. |
@@ -125,14 +123,13 @@ deployment behavior or correct resource ownership; qualify the integrated player
 Slint's versioned native extensions have explicit stability limits. Isolate the
 required physical-key adapter, record selected versions and targets, and qualify
 updates. Direct WGPU image sharing is separate measured work; it is not a
-prerequisite for the initial RGBA presenter. Do not add CXX-Qt or expand the
-application C ABI that the migration removes.
+prerequisite for the initial RGBA presenter. Keep the UI boundary in Rust.
 
-## Architecture to build toward
+## Player architecture
 
 Use the [standalone UI and presentation contract](ARCHITECTURE.md#standalone-ui-and-presentation).
-Refactor the existing Rust player into `pinch64-player` for application commands,
-observations, lifecycle and recovery. `pinch64-slint` owns the executable, compiled
+[`pinch64-player`](../crates/pinch64-player/README.md) owns application
+commands, observations, lifecycle and recovery. `pinch64-slint` owns the executable, compiled
 UI, view models, native input/dialog integration and presentation adapter.
 Reuse shared host services and the existing worker. Keep toolkit types out of
 durable state and preserve independent libretro/headless dependency boundaries.
@@ -207,11 +204,10 @@ Its measurements remain dated evidence. The retired Slint probe remains a
 [research archive](../frontend/slint-qualification/README.md), not production
 scaffolding or a reason to repeat framework selection.
 
-Stop new Qt-specific work and reconcile existing claims/PRs with #370 before
-continuing. Preserve candidate branches, useful Rust changes and verification
-records. Implement one Slint replacement; remove the active Qt application,
-bridge and delivery wiring together at cutover. Existing build/check/release
-commands stay accurate until changed by implementation.
+Keep one desktop product UI. Preserve useful Rust changes and verification
+records under [#370](https://github.com/boburning/pinch64/issues/370).
+Retire the Qt application, bridge and delivery wiring together. Maintain
+current build and release instructions alongside implementation changes.
 
 Record actual adopted versions, host/backend, engine configuration, operations
 and results against the migration acceptance. Distinguish implemented, tested,
@@ -226,10 +222,10 @@ guest contract unless a separate measured need justifies changing them.
 
 ## Primary evidence
 
-These sources support capabilities and limitations, not a Pinch64 benchmark.
-The Qt sources describe the retained implementation and historical comparison;
-they do not authorize new Qt integration. The [migration source index](SLINT_MIGRATION.md#9-source-index)
-records the adopted direction. Recheck relevant version deltas during implementation.
+Use these sources for framework capabilities and limitations. Measure
+Pinch64 separately. The Qt references document the earlier design.
+The [migration source index](SLINT_MIGRATION.md#9-source-index) records the
+adopted direction. Check the pinned versions when updating the player.
 
 - [Qt existing graphics device](https://doc.qt.io/qt-6/qquickgraphicsdevice.html)
   and [Vulkan texture integration](https://doc.qt.io/qt-6/qnativeinterface-qsgvulkantexture.html):

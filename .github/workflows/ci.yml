@@ -16,6 +16,8 @@ env:
   # The emulator tests run for minutes unoptimized. Level 1 keeps debug
   # assertions and overflow checks and costs less to compile than it saves.
   CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+  # Keep source locations in backtraces without full test debug information.
+  CARGO_PROFILE_TEST_DEBUG: "limited"
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
@@ -163,14 +165,16 @@ jobs:
       - name: Set up the native build
         uses: ./.github/actions/native-setup
       - name: Lint the workspace
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Lint the renderer integrations and Qt player Rust adapter
-        # The Rust adapter does not need a Qt SDK. The native player workflow is
-        # qualified separately with CMake and Qt.
+        # Resolve the UI package separately. Even with its binary disabled,
+        # its dev dependencies change shared features and rebuild Cranelift.
+        run: |
+          cargo clippy --locked --workspace --exclude pinch64-slint --all-targets -- -D warnings
+          cargo clippy --locked -p pinch64-slint --all-targets -- -D warnings
+      - name: Lint the renderer integrations and standalone player service
         run: >-
           cargo clippy --locked -p pinch64-host -p pinch64-desktop -p pinch64-headless
-          -p pinch64-libretro -p pinch64-qt
-          --features pinch64-host/rdp,pinch64-desktop/rdp,pinch64-headless/rdp,pinch64-libretro/rdp,pinch64-qt/player
+          -p pinch64-libretro -p pinch64-player
+          --features pinch64-host/rdp,pinch64-desktop/rdp,pinch64-headless/rdp,pinch64-libretro/rdp
           --all-targets -- -D warnings
       - name: Lint headless with only the host renderer feature
         # Cargo unifies features: another crate can enable pinch64-host/rdp alone.
@@ -220,9 +224,12 @@ jobs:
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
       - name: Run the workspace tests
-        run: cargo test --locked --workspace --exclude pinch64-rdp
-      - name: Run the Qt player Rust adapter tests without the Qt SDK
-        run: cargo test --locked -p pinch64-qt --features player --lib
+        # Keep the same separation here. The enabled UI runs in player.yml.
+        run: |
+          cargo test --locked --workspace --exclude pinch64-rdp --exclude pinch64-slint
+          cargo test --locked -p pinch64-slint
+      - name: Run the standalone player service tests without Slint
+        run: cargo test --locked -p pinch64-player --lib
       - name: Show the effective SDL configuration
         shell: bash
         run: |

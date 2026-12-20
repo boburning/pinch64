@@ -24,6 +24,10 @@ fallback for JIT claims. Keep headless rates separate from gameplay FPS.
   JSON fingerprints, samples, ordering and output comparisons.
 - Across reference and native engines use the [native diagnostic](../../../docs/TESTING.md#opt-in-cranelift-cpu-diagnostic).
   Preserve guest comparisons and identify engine-specific counters.
+- For Slint, [compare paced sessions](../../../tools/bench/README.md#compare-paced-sessions)
+  from fresh launches. A [diagnostic preview](../../../tools/bench/README.md#slint-diagnostic-reports)
+  can affect later redraws. Label [Windows intervals between reports](../../../tools/bench/README.md#measure-a-continuous-installed-windows-interval)
+  as instrumented. Keep worker time, wall time and delivered audio separate.
 - To isolate cost, profile separately from timing. Target the suspected work
   or wait. Match instrumentation, pacing, cold/warm state and workload order.
   Repeat a same-binary control if host noise could explain the difference.
