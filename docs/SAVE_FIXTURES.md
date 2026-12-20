@@ -84,10 +84,10 @@ macOS resource-fork entries are ignored. Results are in the Transfer Pak row of
 
 | Game | Source | Save SHA-256 | Notes |
 | --- | --- | --- | --- |
-| Pokémon Red (USA, Europe) | [Twitch Plays Pokémon Red](https://archive.org/details/TwitchPlaysPokemonSaveFiles), `Twitch Plays Pokemon Red.zip`, entry `Twitch Plays Pokemon.sav` | `96f4bb6b2d53d802a99c3b4b3e353a1e7db8bb678b26f4d010af193301e14141` | 32 KiB. Natural progress. Not saved at a Pokémon Center, which Stadium's Pokémon Lab requires. |
-| Pokémon Red (USA, Europe) | [My Pokémon Red save](https://archive.org/details/my-pokemon-red-save), `My POKEMON RED SAVE.sav` | `87844bc810b63b6bfb073af4017c8ba8f1092ee8a84a38ba7d178994e86ba277` | 32 KiB. Made in a save editor, as its description says, so it is not natural progress. Full party and first box. |
+| Pokémon Red (USA, Europe) | [Twitch Plays Pokémon Red](https://archive.org/details/TwitchPlaysPokemonSaveFiles), `Twitch Plays Pokemon Red.zip`, entry `Twitch Plays Pokemon.sav` | `96f4bb6b2d53d802a99c3b4b3e353a1e7db8bb678b26f4d010af193301e14141` | 32 KiB. Natural progress. In a private run, Stadium's Pokémon Lab said it was not saved at a Pokémon Center. |
+| Pokémon Red (USA, Europe) | [My Pokémon Red save](https://archive.org/details/my-pokemon-red-save), `My POKEMON RED SAVE.sav` | `87844bc810b63b6bfb073af4017c8ba8f1092ee8a84a38ba7d178994e86ba277` | 32 KiB. Made in a save editor, as its description says, so it is not natural progress. In a private run, Stadium's Lab PC listed a full party and a full first box. |
 | Pokémon Gold (USA, Europe) | [Pokémon GBC save files](https://archive.org/details/pokemon-gbc-save-files), `Pokemon Gbc Save Files.zip`, entry `Pokemon Gold.sav` | `8e1da90894cc537a117fc6b842f969d972637d2a3fbe53cc9de34a3cc6c4dffd` | 32 KiB, no clock footer. Progress is not described. |
-| Pokémon Crystal (USA, Europe) (Rev 1) | [Twitch Plays Pokémon Crystal](https://archive.org/details/TwitchPlaysPokemonSaveFiles), `Twitch Plays Pokemon Crystal.zip`, entry `Twitch Plays Pokemon Crystal.sav` | `65b12b2560de5f8a288ea69bf067f77a281b183f2d3761b0593adce24b500b95` | 32 KiB with a 44-byte clock footer. Natural progress. The run's revision is not stated; it loads on Rev 1. |
+| Pokémon Crystal (USA, Europe) (Rev 1) | [Twitch Plays Pokémon Crystal](https://archive.org/details/TwitchPlaysPokemonSaveFiles), `Twitch Plays Pokemon Crystal.zip`, entry `Twitch Plays Pokemon Crystal.sav` | `65b12b2560de5f8a288ea69bf067f77a281b183f2d3761b0593adce24b500b95` | 32 KiB with a 44-byte clock footer. Natural progress. The source does not state the game revision; a private run continued it on Rev 1. |
 
 ## Preparation findings
 
