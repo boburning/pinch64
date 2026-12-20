@@ -96,6 +96,38 @@ fn archive_labels_survive_cancel_and_invalid_rows_never_start_work() {
 }
 
 #[test]
+fn a_home_action_reports_worker_failure_before_the_completion_wake_returns() {
+    let (notify, pending) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let mut player = Player::spawn(move |exchange, requests| {
+        assert!(matches!(requests.recv(), Ok(Action::CreateCard { .. })));
+        assert_eq!(exchange.observation().pending, Pending::InstallingCards);
+        // Hold the worker inside the wake. The UI cannot rely on an already
+        // finished thread or a second poll from the gameplay device timer.
+        let wake = move || {
+            let _ = notify.send(());
+            let _ = resume.recv_timeout(Duration::from_secs(5));
+        };
+        let _completed = Completed {
+            exchange,
+            wake: &wake,
+        };
+        panic!("failed outside the observation lock");
+    })
+    .unwrap();
+    assert!(player.request(Action::CreateCard {
+        profile: PathBuf::new(),
+    }));
+    pending.recv_timeout(Duration::from_secs(5)).unwrap();
+    let view = player.observe(false);
+    assert!(!player.worker.as_ref().unwrap().is_finished());
+    release.send(()).unwrap();
+    assert!(player.finish().is_err());
+    assert_eq!(view.problem, Problem::Worker);
+    assert_eq!(view.pending, Pending::None);
+}
+
+#[test]
 fn failed_end_survives_a_missed_wakeup_and_fails_the_join() {
     for observe in [true, false] {
         let (notify, pending) = mpsc::channel();

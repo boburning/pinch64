@@ -34,11 +34,19 @@ use sdl3::{EventPump, Sdl};
 // Called after releasing the observation lock. Never wait for the UI to
 // consume a notification, including during shutdown.
 type Wake = dyn Fn() + Send;
-struct Completed<'a>(&'a Wake);
+struct Completed<'a> {
+    exchange: &'a Exchange,
+    wake: &'a Wake,
+}
 
 impl Drop for Completed<'_> {
     fn drop(&mut self) {
-        (self.0)();
+        // The observer can run before this thread exits. In particular,
+        // Home may have no device timer to notice a failed worker later.
+        if thread::panicking() {
+            *self.exchange.observation() = Output::worker_failure();
+        }
+        (self.wake)();
     }
 }
 
@@ -2915,7 +2923,7 @@ fn run(
             Action::Pause
         };
         // Includes early exits for failed opens and partial operations.
-        let _completed = Completed(wake);
+        let _completed = Completed { exchange, wake };
         pak_wait = 0;
         match action {
             Action::CreateCard { profile } => {
