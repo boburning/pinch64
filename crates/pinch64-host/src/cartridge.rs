@@ -1198,6 +1198,8 @@ impl CartridgeSession {
         machine
             .carry_sc64_from(&self.machine)
             .expect("a fresh machine with a cartridge takes the board");
+        // So does the 64DD's battery-backed clock.
+        machine.carry_disk_drive_clock_from(&self.machine);
         self.machine = machine;
         if let Some(clock) = clock {
             let accepted = self.machine.set_cartridge_clock(clock);

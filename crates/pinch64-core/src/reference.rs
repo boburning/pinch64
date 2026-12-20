@@ -3948,7 +3948,9 @@ impl Machine {
                 },
             )
         }) {
-            // A completed 64DD store can change its interrupt line.
+            // A completed 64DD store can change its interrupt line. The
+            // device tick that follows also syncs it; doing it here keeps
+            // Cause right for anything that observes before that tick.
             self.sync_cartridge_interrupt();
             return Some(word);
         }
@@ -4093,7 +4095,7 @@ impl Machine {
         let mapped = self.data_address(address, WIDTH, Access::Store)?;
         let bus_word = PhysicalAddress(mapped.physical.0 & !1);
         let save = self.cartridge_save.as_ref();
-        let cartridge_pio = self.cartridge.is_some()
+        let cartridge_pio = self.pi.is_some()
             && (Pi::cartridge_pio_word(bus_word)
                 || Pi::sram_pio_word(bus_word, save)
                 || Pi::ignored_save_pio_word(bus_word, save));

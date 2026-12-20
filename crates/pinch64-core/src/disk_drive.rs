@@ -29,9 +29,9 @@
 //!
 //! The drive's battery-backed real-time clock keeps BCD year (two digits),
 //! month, day, hour, minute and second, as ares's `rtc.cpp` does. It counts
-//! guest seconds from 2000-01-01 00:00:00, like the cartridge clock: reading
-//! the minute and second, which libleo does first, brings it up to date and
-//! the other reads return the same instant. An invalid BCD time stops it.
+//! guest seconds from 2000-01-01 00:00:00, like the cartridge clock, and is
+//! brought up to date before each clock command, as mupen64plus's
+//! `dd_controller.c` does. An invalid BCD time stops it.
 
 use crate::{GuestTime, PhysicalAddress};
 use sha2::{Digest, Sha256};
@@ -413,6 +413,18 @@ impl DiskDrive {
         self.id = id;
     }
 
+    /// Keep `previous`'s battery-backed clock, as read at `previous_time`,
+    /// in this freshly powered drive. The part of a second already counted
+    /// starts again.
+    pub(crate) fn carry_clock(&mut self, previous: &Self, previous_time: GuestTime) {
+        let mut clock = previous.clock;
+        clock.update(previous_time);
+        self.clock = DriveClock {
+            time: clock.time,
+            second_began: 0,
+        };
+    }
+
     pub(crate) fn ipl(&self) -> &DiskDriveIpl {
         self.ipl.as_ref().expect("a live drive holds its IPL")
     }
@@ -513,8 +525,9 @@ impl DiskDrive {
             }
             // No disk: the heads have never found a track.
             CUR_TK => 0,
-            // The buffer manager never runs or reports an error.
-            BM => 0,
+            // The buffer manager never runs or reports an error; BM_STATUS
+            // bit 8 echoes BM_CTL BLOCK, as in ares `io.cpp`.
+            BM => (self.bm_control & BM_CTL_BLOCK) >> 1,
             ERR_SECTOR => ERR_SECTOR_NO_DISK,
             CUR_SECTOR => (u16::from(self.current_sector) << 8) | CUR_SECTOR_LOW,
             HOST_SECBYTE => u16::from(self.host_sector_bytes),
@@ -613,11 +626,10 @@ impl DiskDrive {
                 let pair = usize::from(value - command::SET_RTC_YEAR_MONTH) * 2;
                 self.clock.write(pair, self.data);
             }
-            command::GET_RTC_MINUTE_SECOND => {
+            command::GET_RTC_YEAR_MONTH
+            | command::GET_RTC_DAY_HOUR
+            | command::GET_RTC_MINUTE_SECOND => {
                 self.clock.update(at);
-                self.data = self.clock.read(4);
-            }
-            command::GET_RTC_YEAR_MONTH | command::GET_RTC_DAY_HOUR => {
                 let pair = usize::from(value - command::GET_RTC_YEAR_MONTH) * 2;
                 self.data = self.clock.read(pair);
             }

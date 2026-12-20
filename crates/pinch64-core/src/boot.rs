@@ -228,6 +228,20 @@ impl Machine {
         self.cartridge.as_ref()
     }
 
+    /// Carry the 64DD's battery-backed clock from `previous` into this
+    /// machine's drive, as a console reset keeps it. The fraction of a second
+    /// already counted starts again. Returns whether both machines have a
+    /// drive.
+    pub fn carry_disk_drive_clock_from(&mut self, previous: &Self) -> bool {
+        match (self.disk_drive.as_mut(), previous.disk_drive.as_ref()) {
+            (Some(drive), Some(old)) => {
+                drive.carry_clock(old, previous.cpu.time);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The IPL of the attached 64DD, if the machine has one.
     pub fn disk_drive_ipl(&self) -> Option<&DiskDriveIpl> {
         self.disk_drive

@@ -1727,8 +1727,9 @@ follow the pinned
 [ares comparator](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/dd);
 the delays are its estimates, not measurements. The drive clock is BCD
 year, month, day, hour, minute and second, counted in guest seconds from
-2000-01-01 00:00:00 and kept across HARD_RESET; reading the minute and
-second brings it up to date. Snapshots name the IPL by SHA-256 and take
+2000-01-01 00:00:00 and kept across HARD_RESET and a host reset; each
+clock command brings it up to date first, as mupen64plus's
+`dd_controller.c` does. Snapshots name the IPL by SHA-256 and take
 the image from the restoring machine. Disks, seeks, sectors and the
 buffer manager, a host-set clock, and a cartridge with a disk drive are
 not modeled. The retail Japanese IPL reaches its no-disk logo and clock
@@ -4522,7 +4523,8 @@ A cold cartridge Count write sets it to the written value and the origin
 to the issue tick plus two, saturating at the end of guest time. Until
 the origin, the value stays fixed. Snapshots carry both fields. The
 build schema rejects earlier serialized states. The fingerprint appends
-the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
+the canonical ROM SHA-256 after the kernel CPU fields (absent on a 64DD
+console with no cartridge), followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
 one-byte pending-slot flag and, if pending, the BE u16 slot resume PC.
@@ -4556,7 +4558,8 @@ RDRAM to SRAM = 2, linear FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4,
 unpopulated PI window to RDRAM = 5, RDRAM to unpopulated PI window = 6,
 large-page byte-indexed FlashRAM array read crossing a 32 KiB boundary = 7,
 halfword-indexed FlashRAM array read = 8, SummerCart64 data buffer to
-RDRAM = 9, RDRAM to the SummerCart64 data buffer = 10),
+RDRAM = 9, RDRAM to the SummerCart64 data buffer = 10, 64DD to RDRAM = 11,
+RDRAM to a 64DD buffer = 12),
 remaining requested bytes and
 current buffer's fetched and published byte counts (BE u32 each), the start
 guest tick and the cumulative deadline in half CPU ticks
@@ -4569,7 +4572,8 @@ write (empty window, beyond linear SRAM or beyond the Matsushita array)
 appends `PIEW` and a zero. A pending SRAM write appends
 `PISW`, a zero and the store's starting physical address (BE u32). A pending
 IS-Viewer write appends `PIIW`, a zero and the same address, and a
-pending SummerCart64 write `PI6W`, a zero and the same address. Each
+pending SummerCart64 write `PI6W`, a zero and the same address, and a
+pending 64DD write `PIDW`, a zero and the same address. Each
 appends the latched word (BE u32), its start retirement and its duration
 in half CPU ticks (BE u64 each).
 The MI mask
@@ -4665,6 +4669,14 @@ byte. With a card it appends a one, its initialized, locked and byte-swap
 flags (one byte each), the image's SHA-256, the number of written sectors
 (BE u64) and each written sector's number (BE u32) and 512 bytes in
 ascending order.
+An attached 64DD then appends `64DD` and a zero, the IPL's SHA-256, the
+1 KiB C2 buffer, 256-byte sector buffer and 64-byte microsequencer RAM,
+then ASIC_DATA, the kept status bits, the error flags, the kept BM_CTL
+bits and the drive ID (BE u16 each), then one byte each for the current
+sector, microsequencer enable, host sector bytes, sector bytes, sector
+block, disk type and mechanism interrupt line, the six BCD clock bytes
+(year to second), the tick its current second began (BE u64) and the
+tick the command in progress completes (BE u64, all ones when idle).
 The CPU stall model then appends `CPST`, a zero, the owed stall ticks
 (BE u32), and the prior COP1 result register (one byte, 0–31 or 255 for none).
 Only a pending Count writeback appends `CTWB`, a zero, and the destination

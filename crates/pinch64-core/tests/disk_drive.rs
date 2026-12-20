@@ -30,6 +30,8 @@ const BUFFER: u32 = 13; // t5 = 0xA5000000, the C2 buffer
 const DATA: u16 = 0x00;
 const STATUS_CMD: u16 = 0x08;
 const BM_CTL: u16 = 0x10;
+/// BM_CTL on writes, BM_STATUS on reads.
+const BM_STATUS: u16 = BM_CTL;
 const HARD_RESET: u16 = 0x20;
 const ID: u16 = 0x40;
 
@@ -43,6 +45,9 @@ const BUSY_STATE: u32 = 1 << 23;
 const DISK_PRESENT: u32 = 1 << 24;
 const MECHANIC_INTERRUPT: u32 = 1 << 25;
 const POWER_ON: u32 = RESET_STATE | DISK_CHANGE | HEAD_RETRACTED | MOTOR_NOT_SPINNING;
+/// LEO_BM_CTL_BLOCK and the LEO_BM_STATUS_BLOCK bit it shows as.
+const BM_CTL_BLOCK: u32 = 1 << 25;
+const BM_STATUS_BLOCK: u32 = 1 << 24;
 /// LEO_BM_CTL_CLR_MECHANIC_INTR.
 const CLEAR_MECHANIC_INTERRUPT: u32 = 1 << 24;
 /// Cause bit 11, libultra's `CAUSE_IP4`, where the drive's line arrives.
@@ -85,6 +90,11 @@ impl Program {
 
     fn lw(self, rt: u32, offset: u16, base: u32) -> Self {
         self.push((0x23 << 26) | (base << 21) | (rt << 16) | u32::from(offset))
+    }
+
+    /// `mtc0 rt, rd`.
+    fn mtc0(self, rt: u32, rd: u32) -> Self {
+        self.push(0x4080_0000 | (rt << 16) | (rd << 11))
     }
 
     /// `mfc0 rt, Cause`.
@@ -403,4 +413,83 @@ fn a_snapshot_keeps_a_command_in_progress_and_needs_the_same_ipl() {
     other[8] ^= 1;
     let other = machine_with(other, &program);
     assert!(pinch64_core::Snapshot::from_bytes(&bytes, &other).is_err());
+}
+
+#[test]
+fn hard_reset_drops_a_raised_interrupt() {
+    let program = Program::start()
+        .command(0x000a, 0)
+        .cause(15)
+        .store(0xaaaa_0000, HARD_RESET, ASIC)
+        .lw(16, STATUS_CMD, ASIC)
+        .cause(17);
+    let mut machine = machine(&program);
+    run_program(&mut machine, &program);
+    assert_eq!(cause(&machine, 15) & CAUSE_CARTRIDGE, CAUSE_CARTRIDGE);
+    assert_eq!(register(&machine, 16), POWER_ON);
+    assert_eq!(cause(&machine, 17) & CAUSE_CARTRIDGE, 0);
+}
+
+#[test]
+fn a_cause_write_keeps_the_line_and_an_enabled_line_interrupts_the_cpu() {
+    // MIPS R4300i Cause: only IP0 and IP1 are writable.
+    let program = Program::start()
+        .command(0x000a, 0)
+        .mtc0(0, 13)
+        .cause(15)
+        .li(VALUE, 0x0000_0801) // Status: IE and IM3 (Cause bit 11)
+        .mtc0(VALUE, 12)
+        .push(0)
+        .push(0)
+        .push(0);
+    let mut machine = machine(&program);
+    let end = VirtualAddress(ENTRY.0 + 4 * program.0.len() as u64);
+    let exit = machine
+        .run(RunRequest {
+            stop_at: Some(end),
+            instruction_budget: 1_000_000,
+            event_at: None,
+        })
+        .exit;
+    assert_eq!(exit, ExecutionExit::InterruptDelivered);
+    assert_eq!(cause(&machine, 15) & CAUSE_CARTRIDGE, CAUSE_CARTRIDGE);
+    assert_eq!(
+        machine.observe_cpu().pc,
+        VirtualAddress(0xffff_ffff_8000_0180)
+    );
+    let cause = machine.debug_registers().cause.unwrap();
+    assert_eq!(cause & 0x7c, 0, "interrupt exception code");
+    assert_eq!(u64::from(cause) & CAUSE_CARTRIDGE, CAUSE_CARTRIDGE);
+}
+
+#[test]
+fn bm_status_shows_the_block_bit_written_to_bm_ctl() {
+    let program = Program::start()
+        .lw(16, BM_STATUS, ASIC)
+        .store(BM_CTL_BLOCK, BM_CTL, ASIC)
+        .lw(17, BM_STATUS, ASIC);
+    let mut machine = machine(&program);
+    run_program(&mut machine, &program);
+    assert_eq!(register(&machine, 16), 0);
+    assert_eq!(register(&machine, 17), BM_STATUS_BLOCK);
+}
+
+#[test]
+fn a_reset_console_keeps_the_time_the_guest_set() {
+    let set = Program::start()
+        .command(0x000f, 0x2512)
+        .command(0x0010, 0x3123)
+        .command(0x0011, 0x5958);
+    let mut before = machine(&set);
+    run_program(&mut before, &set);
+    let read = Program::start()
+        .command(0x0012, 0)
+        .lw(16, DATA, ASIC)
+        .command(0x0013, 0)
+        .lw(17, DATA, ASIC);
+    let mut after = machine(&read);
+    assert!(after.carry_disk_drive_clock_from(&before));
+    run_program(&mut after, &read);
+    assert_eq!(register(&after, 16), 0x2512_0000);
+    assert_eq!(register(&after, 17), 0x3123_0000);
 }

@@ -165,7 +165,8 @@ impl Snapshot {
 
     /// Decode bytes from [`Snapshot::to_bytes`] for `machine`, which must hold
     /// the same cartridge image, PIF ROM, Transfer Pak Game Boy ROMs, RDRAM
-    /// size, EEPROM mode and SummerCart64 board, with the same SD card image.
+    /// size, EEPROM mode and SummerCart64 board, with the same SD card image,
+    /// and the same 64DD IPL.
     /// Bytes from another build of the core's sources are
     /// [`SnapshotError::Incompatible`]. Restore the result with
     /// [`Machine::restore`]; a failed decode changes nothing.
