@@ -6507,6 +6507,373 @@ fn a_bio_sensor_answers_its_pulse_block_and_is_reported() {
     );
 }
 
+// libdragon `joybus_accessory_calculate_addr_checksum`.
+fn pak_address(address: u16) -> [u8; 2] {
+    const XOR: [u16; 16] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x1f, 0x0b, 0x16, 0x19, 0x07, 0x0e, 0x1c, 0x0d, 0x1a,
+        0x01,
+    ];
+    let checksum = (5..16)
+        .filter(|bit| address >> bit & 1 != 0)
+        .fold(0, |checksum, bit| checksum ^ XOR[bit]);
+    (address & !0x1f | checksum & 0x1f).to_be_bytes()
+}
+
+/// A ROM-only Game Boy cartridge (type 0x09, ROM+RAM+BATTERY) with 32 KiB
+/// of ROM and 8 KiB of RAM, which needs no MBC enable.
+fn game_boy_rom() -> Vec<u8> {
+    let mut rom = vec![0; 0x8000];
+    rom[0x134..0x13f].copy_from_slice(b"PINCH64TEST");
+    rom[0x147] = 0x09;
+    rom[0x149] = 0x02;
+    rom
+}
+
+/// Query port 1's status, which reports the insertion and readies the Pak.
+/// Then, following libdragon's `tpak.h`, power the Transfer Pak on (0x84 at
+/// 0x8000), turn access mode on (1 at 0xB000), select bank 2 (0xA000),
+/// which maps Game Boy A000 (cartridge RAM) at 0xE000, and write 32 bytes
+/// of 0x5A there.
+fn transfer_pak_image() -> Vec<u8> {
+    let frames: Vec<[u8; 64]> = [(0x8000, 0x84), (0xb000, 1), (0xa000, 2), (0xe000, 0x5a)]
+        .into_iter()
+        .map(|(address, value)| {
+            let mut command = vec![0x03];
+            command.extend(pak_address(address));
+            command.extend([value; 32]);
+            pak_frame(1, &command, 1)
+        })
+        .collect();
+    let mut code = vec![0x3c08_a000]; // t0 = uncached RDRAM
+    for (offset, word) in [(0, 0x0103_0000), (4, 0x0000_fe00), (60, 1)] {
+        code.extend(store(PAK_STATUS_FRAME + offset, word));
+    }
+    code.extend(joybus_exchange(PAK_STATUS_FRAME, PAK_REPLIES));
+    for frame in 0..frames.len() as u32 {
+        code.extend(joybus_exchange(RDP_LIST + 64 * frame, PAK_REPLIES));
+    }
+    code.extend(video());
+    code.extend(IDLE);
+    let words: Vec<u32> = frames
+        .as_flattened()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect();
+    image(&code, &words)
+}
+
+#[test]
+fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
+    let scratch = Scratch::new("transfer-pak");
+    let rom = scratch.file("tpak.z64", &transfer_pak_image());
+    let game_boy = scratch.file("game.gb", &game_boy_rom());
+    let game_boy_path = format!("1={}", game_boy.to_str().unwrap());
+    let mut ram = vec![0; 0x2000];
+    // Without a save, RAM starts at zero.
+    let out = scratch.0.join("blank.sav");
+    let out_path = format!("1={}", out.to_str().unwrap());
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--transfer-pak",
+            &game_boy_path,
+            "--game-boy-save-out",
+            &out_path,
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    let initial = sha256_hex(&ram);
+    ram[..32].fill(0x5a);
+    assert!(std::fs::read(&out).unwrap() == ram, "{report}");
+    assert_eq!(
+        report["paks"],
+        serde_json::json!([
+            {
+                "kind": "transfer_pak",
+                "rom_sha256": sha256_hex(&game_boy_rom()),
+                "initial_ram_sha256": initial,
+                "final_ram_sha256": sha256_hex(&ram),
+                "changed": true,
+                "written": true,
+            },
+            null,
+            null,
+            null,
+        ])
+    );
+    // A save seeds RAM, is never written, and the guest's bytes replace
+    // only the block it wrote.
+    let mut seeded = vec![0xa5; 0x2000];
+    let save = scratch.file("seeded.sav", &seeded);
+    let save_path = format!("1={}", save.to_str().unwrap());
+    let out = scratch.0.join("seeded-out.sav");
+    let out_path = format!("1={}", out.to_str().unwrap());
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--transfer-pak",
+            &game_boy_path,
+            "--game-boy-save",
+            &save_path,
+            "--game-boy-save-out",
+            &out_path,
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    assert!(std::fs::read(&save).unwrap() == seeded);
+    assert_eq!(
+        report["paks"][0]["initial_ram_sha256"],
+        sha256_hex(&seeded).as_str()
+    );
+    seeded[..32].fill(0x5a);
+    assert!(std::fs::read(&out).unwrap() == seeded);
+    assert_eq!(
+        report["paks"][0]["final_ram_sha256"],
+        sha256_hex(&seeded).as_str()
+    );
+    // The output is never replaced: a second run with the same file fails
+    // and leaves it as it was.
+    let (output, _) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--transfer-pak",
+            &game_boy_path,
+            "--game-boy-save-out",
+            &out_path,
+        ],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--game-boy-save-out") && stderr.contains("seeded-out.sav"),
+        "{stderr}"
+    );
+    assert!(std::fs::read(&out).unwrap() == seeded);
+    // Port 3 holds its own Pak, which this guest never touches, and an MBC3
+    // timer's save keeps its 48-byte footer: five running registers, five
+    // latched copies (32-bit little-endian each), then the 64-bit Unix time
+    // of writing.
+    let mut clock_rom = game_boy_rom();
+    clock_rom[0x147] = 0x10; // MBC3+TIMER+RAM+BATTERY
+    let clock_game = scratch.file("clock.gbc", &clock_rom);
+    let mut clock_save = vec![0x3c; 0x2000];
+    for _copy in 0..2 {
+        for register in [12_u32, 34, 5, 0x67, 0] {
+            clock_save.extend(register.to_le_bytes());
+        }
+    }
+    clock_save.extend(1_000_000_000_u64.to_le_bytes());
+    let clock_in = scratch.file("clock.sav", &clock_save);
+    let clock_out = scratch.0.join("clock-out.sav");
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--transfer-pak",
+            &format!("3={}", clock_game.to_str().unwrap()),
+            "--game-boy-save",
+            &format!("3={}", clock_in.to_str().unwrap()),
+            "--game-boy-save-out",
+            &format!("3={}", clock_out.to_str().unwrap()),
+        ],
+    );
+    let after = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(output.status.success(), "{report}");
+    let ram = sha256_hex(&clock_save[..0x2000]);
+    assert_eq!(
+        report["paks"],
+        serde_json::json!([
+            null,
+            null,
+            {
+                "kind": "transfer_pak",
+                "rom_sha256": sha256_hex(&clock_rom),
+                "initial_ram_sha256": ram,
+                "final_ram_sha256": ram,
+                "changed": false,
+                "written": true,
+            },
+            null,
+        ])
+    );
+    let written = std::fs::read(&clock_out).unwrap();
+    assert_eq!(written.len(), 0x2000 + 48);
+    // One field is far less than a second, so the registers are unchanged.
+    assert!(written[..0x2000 + 40] == clock_save[..0x2000 + 40]);
+    let time = u64::from_le_bytes(written[0x2000 + 40..].try_into().unwrap());
+    assert!((before..=after).contains(&time), "{time}");
+    // Text output names the cartridge.
+    let rom_path = rom.to_str().unwrap();
+    let text = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--transfer-pak",
+        &game_boy_path,
+        rom_path,
+    ]);
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        stdout.contains(&format!(
+            "Port 1 Transfer Pak Game Boy ROM {}",
+            sha256_hex(&game_boy_rom())
+        )),
+        "{text:?}"
+    );
+    // A save needs its Transfer Pak, one each per port, and one Pak a port;
+    // a file that is not a cartridge, a save of the wrong length and movies
+    // are refused.
+    let junk = scratch.file("junk.gb", &[0; 16]);
+    let junk_path = format!("1={}", junk.to_str().unwrap());
+    let short = scratch.file("short.sav", &[0; 100]);
+    let short_path = format!("1={}", short.to_str().unwrap());
+    let movie = scratch.0.join("tpak.movie");
+    let movie_path = movie.to_str().unwrap();
+    let mut no_save_rom = game_boy_rom();
+    no_save_rom[0x147] = 0x00; // ROM only
+    no_save_rom[0x149] = 0x00;
+    let no_save = scratch.file("plain.gb", &no_save_rom);
+    let no_save_path = format!("1={}", no_save.to_str().unwrap());
+    let pak_out = format!("1={}", scratch.0.join("card.pak").to_str().unwrap());
+    let no_save_out = format!("1={}", scratch.0.join("plain.sav").to_str().unwrap());
+    for (extra, reason) in [
+        (
+            ["--game-boy-save", save_path.as_str()].as_slice(),
+            "--game-boy-save 1 needs --transfer-pak 1=GB_ROM",
+        ),
+        (
+            &[
+                "--transfer-pak",
+                &game_boy_path,
+                "--game-boy-save",
+                &save_path,
+                "--game-boy-save",
+                &save_path,
+            ],
+            "more than one --game-boy-save for port 1",
+        ),
+        (
+            &["--transfer-pak", &game_boy_path, "--rumble-pak"],
+            "more than one Pak for port 1",
+        ),
+        (
+            &[
+                "--transfer-pak",
+                &game_boy_path,
+                "--transfer-pak",
+                &game_boy_path,
+            ],
+            "more than one Pak for port 1",
+        ),
+        (
+            &["--transfer-pak", &junk_path],
+            "cannot insert the Game Boy cartridge",
+        ),
+        (
+            &[
+                "--transfer-pak",
+                &game_boy_path,
+                "--game-boy-save",
+                &short_path,
+            ],
+            "cannot insert the Game Boy cartridge",
+        ),
+        (
+            &["--transfer-pak", &game_boy_path, "--movie-out", movie_path],
+            "cannot be used with",
+        ),
+        (
+            &["--transfer-pak", &game_boy_path, "--movie", movie_path],
+            "cannot be used with",
+        ),
+        (
+            &[
+                "--transfer-pak",
+                &game_boy_path,
+                "--verify-trace",
+                movie_path,
+            ],
+            "cannot be used with",
+        ),
+        (
+            &["--transfer-pak", &game_boy_path, "--pak-out", &pak_out],
+            "requires a Controller Pak",
+        ),
+        (
+            &[
+                "--transfer-pak",
+                &no_save_path,
+                "--game-boy-save-out",
+                &no_save_out,
+            ],
+            "--game-boy-save-out 1: the Game Boy cartridge keeps no save",
+        ),
+    ] {
+        let output =
+            pinch64(&[&["cartridge", "run", "--fields", "1"], extra, &[rom_path]].concat());
+        assert!(!output.status.success(), "{extra:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{extra:?}: {stderr}");
+    }
+    assert!(!movie.exists());
+    // A Transfer Pak stays in its slot: --pak-change is refused before boot.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "2",
+        "--transfer-pak",
+        &game_boy_path,
+        "--pak-change",
+        "1:1=rumble",
+        rom_path,
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--pak-change cannot change port 1, which holds a Transfer Pak"),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty());
+    // A script that declares a start describes a console without it.
+    let script = format!(
+        "program {}\nstart boot\n0 0x0000 0 0\nend 1\n",
+        sha256_hex(&transfer_pak_image())
+    );
+    let input = scratch.file("tpak.script", script.as_bytes());
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--transfer-pak",
+        &game_boy_path,
+        "--input",
+        input.to_str().unwrap(),
+        rom_path,
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("omit --transfer-pak"), "{stderr}");
+}
+
 /// Port 4 frames for the Snap Station guests, at `RDP_LIST`: the status
 /// query, a read of block 0xc000 (address CRC 0x1b) and a write of 32
 /// bytes of `step` there.
