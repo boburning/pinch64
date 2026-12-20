@@ -15,7 +15,8 @@
 //! trace of a plain run of the same script.
 //!
 //! The guest's effects are held as a rollback session must hold them: a
-//! request's audio and the save bytes after it are published once, in
+//! request's audio, the save bytes and Rumble Pak motor states after it are
+//! published once, in
 //! request order, when it and every request before it are confirmed, so a
 //! prediction never reaches what is published. A published request can
 //! only run again when a repair has to start from an older checkpoint;
@@ -29,9 +30,12 @@ use std::time::{Duration, Instant};
 
 use pinch64_core::ControllerState;
 use pinch64_host::script::{Script, Start};
-use pinch64_host::{CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware};
+use pinch64_host::{
+    Accessory, CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware,
+};
 use sha2::{Digest, Sha256};
 
+use super::paks;
 use crate::result::lower_hex;
 use crate::{Format, StartupStage};
 
@@ -51,6 +55,8 @@ pub struct RollbackOptions<'a> {
     pub save_out: Option<&'a Path>,
     /// Take a checkpoint only before every this many requests.
     pub checkpoint_every: u32,
+    /// Ports, counted from 0, with a Rumble Pak.
+    pub rumble_paks: &'a [usize],
     pub expansion_pak: bool,
     pub render: bool,
     pub format: Format,
@@ -91,6 +97,8 @@ struct Effects {
     incomplete: bool,
     /// The save board's bytes after the request.
     save: Option<Box<[u8]>>,
+    /// Each port's Rumble Pak motor after the request, if it has one.
+    rumble: [Option<bool>; 4],
 }
 
 /// What the session has published from the confirmed timeline.
@@ -105,6 +113,9 @@ struct Published {
     /// Published requests after which the save differed from the one
     /// published before them.
     save_changes: u32,
+    /// Each port's Rumble Pak motor as of the last published request, and
+    /// the published requests that ended with it on.
+    rumble: [Option<(bool, paks::MotorRequests)>; 4],
     /// Each published request's effects, to check a later execution
     /// against.
     digests: Vec<[u8; 32]>,
@@ -125,6 +136,7 @@ impl Effects {
         digest.update(&self.pcm);
         digest.update([u8::from(self.incomplete), u8::from(self.save.is_some())]);
         digest.update(self.save.as_deref().unwrap_or_default());
+        digest.update(self.rumble.map(|motor| motor.map_or(2, u8::from)));
         digest.finalize().into()
     }
 }
@@ -254,6 +266,7 @@ impl Rollback<'_> {
             pcm,
             incomplete,
             save: self.session.save().map(Box::from),
+            rumble: std::array::from_fn(|port| paks::motor(&self.session, port)),
         };
         let ticks = self.session.machine().observe_cpu().time.ticks();
         // A repair from an older checkpoint runs published requests again.
@@ -362,6 +375,17 @@ impl Rollback<'_> {
             published.pcm.update(&effects.pcm);
             published.audio_frames += effects.pcm.len() / 4;
             published.audio_incomplete |= effects.incomplete;
+            let request = published.requests as u32 + 1;
+            for (published, motor) in published.rumble.iter_mut().zip(effects.rumble) {
+                if let (Some((on, requests)), Some(motor)) = (published, motor) {
+                    *on = motor;
+                    if motor {
+                        requests.on_requests += 1;
+                        requests.first_on.get_or_insert(request);
+                        requests.last_on = Some(request);
+                    }
+                }
+            }
             if effects.save != published.save {
                 published.save = effects.save;
                 published.save_changes += 1;
@@ -419,14 +443,36 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         expansion_pak: options.expansion_pak,
         ..LaunchHardware::default()
     };
-    let mut session = CartridgeSession::boot_with_hardware(bytes, save, hardware)
+    if let Some(port) = (0..4).find(|port| {
+        options
+            .rumble_paks
+            .iter()
+            .filter(|&given| given == port)
+            .count()
+            > 1
+    }) {
+        fail(StartupStage::Input);
+        return Err(format!("--rumble-pak: port {} is given twice", port + 1));
+    }
+    let primary = options
+        .rumble_paks
+        .contains(&0)
+        .then_some(Accessory::RumblePak);
+    let mut session = CartridgeSession::boot_with_accessory(bytes, save, hardware, primary)
         .inspect_err(|_| fail(StartupStage::Boot))
         .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    for &port in options.rumble_paks.iter().filter(|&&port| port > 0) {
+        assert!(
+            session.set_extra_accessory(port, Some(Accessory::RumblePak)),
+            "a session that just booted takes a Pak in ports 2 to 4"
+        );
+    }
     if !cfg!(feature = "native-rsp") {
         session.set_native_rsp(false);
     }
     let (script, _) =
         super::load_script(options.input, false).inspect_err(|_| fail(StartupStage::Input))?;
+    let [pak, second, third, fourth] = paks::identities(&session);
     let mut start = Start::Boot {
         expansion_pak: hardware.expansion_pak,
         eeprom_mode: hardware.eeprom_mode,
@@ -434,8 +480,8 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         clock: session
             .cartridge_clock()
             .map(|clock| Start::clock_blocks(&clock)),
-        pak: None,
-        ports: [None, None, None],
+        pak,
+        ports: [second, third, fourth],
     };
     let label = options.input.display().to_string();
     let (script, clock) = super::check_script(
@@ -498,6 +544,9 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     };
     let window = late.into_iter().max().unwrap_or(0);
     let boot_save = session.save().map(Box::from);
+    let boot_rumble: [Option<(bool, paks::MotorRequests)>; 4] = std::array::from_fn(|port| {
+        paks::motor(&session, port).map(|on| (on, paks::MotorRequests::default()))
+    });
     let mut rollback = Rollback {
         session,
         script: &script,
@@ -523,6 +572,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             audio_frames: 0,
             audio_incomplete: false,
             save: boot_save,
+            rumble: boot_rumble,
             save_changes: 0,
             digests: Vec::new(),
             rechecked: 0,
@@ -628,6 +678,17 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                 "changes": published.save_changes,
             })),
             "rechecked_requests": published.rechecked,
+            "rumble": published.rumble.map(|motor| motor.map(|(motor_on, requests)| {
+                let mut report = serde_json::json!({"motor_on": motor_on});
+                report.as_object_mut().expect("an object").extend(
+                    serde_json::to_value(requests)
+                        .expect("serializable")
+                        .as_object()
+                        .expect("an object")
+                        .clone(),
+                );
+                report
+            })),
         },
         "save_written": save_written,
         "rollback": {

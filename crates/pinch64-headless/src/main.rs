@@ -359,6 +359,10 @@ enum CartridgeAction {
         /// requests whose effects were already published; it checks them.
         #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
         checkpoint_every: u32,
+        /// Mount a Rumble Pak on controller PORT (1–4). Repeatable. Its motor
+        /// states are published only from confirmed requests.
+        #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(1..=4))]
+        rumble_pak: Vec<u8>,
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
@@ -765,6 +769,7 @@ fn main() -> ExitCode {
                     save,
                     save_out,
                     checkpoint_every,
+                    rumble_pak,
                     expansion_pak,
                     render,
                     format,
@@ -776,6 +781,10 @@ fn main() -> ExitCode {
                     save: save.as_deref(),
                     save_out: save_out.as_deref(),
                     checkpoint_every,
+                    rumble_paks: &rumble_pak
+                        .iter()
+                        .map(|&port| usize::from(port - 1))
+                        .collect::<Vec<_>>(),
                     expansion_pak,
                     render,
                     format,

@@ -3695,8 +3695,13 @@ keeps a checkpoint before every Nth request only, so a repair may start
 before published requests and run them again. Their outcome, end time and
 effects are compared with what was published (`rechecked_requests`) and
 never published twice; a difference stops publication and fails the
-session, and `--save-out` still writes the save published before it. Transport, peers, rumble and live audio delivery are not part of
-it; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
+session, and `--save-out` still writes the save published before it.
+`--rumble-pak PORT` (1 to 4, repeatable) boots with a Rumble Pak on that
+port. `published.rumble` gives, per port, null or the motor state and the
+`on_requests`, `first_on` and `last_on` counts of the plain run's `paks`
+entry, from published requests only, so a motor command made on a
+prediction that a repair undoes never reaches it.
+Transport, peers and live audio and rumble delivery are not part of it; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
 
 Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply
