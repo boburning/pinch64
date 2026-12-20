@@ -1402,7 +1402,7 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
             .iter()
             .map(|field| field["confirmed"] == true)
             .collect();
-        assert_eq!(confirmed, [[true; 8], [false; 4]].concat());
+        assert_eq!(confirmed, [&[true; 8][..], &[false; 4]].concat());
         // The first layout predicts the first resumed request right, so its
         // picture comes from the renderer the recovery file rebuilt; in the
         // second a misprediction repairs it at once.
