@@ -1345,9 +1345,10 @@ fn a_native_cpu_rollback_session_reports_the_reference_runs_trace() {
     assert_eq!(report["native_cpu"], Value::Null);
 }
 
-/// A rendered session's recovery point carries the renderer's state: the
-/// resumed session's pictures continue the plain run's, though each list
-/// fills its row in the colour the previous one left in the RDP.
+/// A rendered session's recovery point carries the RDP state its lists
+/// leave: each list fills its row in the colour the previous one left, so
+/// the resumed session's pictures continue the plain run's only if the
+/// recovery file's machine rebuilds the renderer with it.
 #[cfg(feature = "rdp")]
 #[test]
 fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
@@ -1368,7 +1369,9 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
     );
     assert!(output.status.success(), "{plain}");
     let plain_traces = traces(&plain);
-    for checkpoints in ["1", "4"] {
+    // Spacing 3 keeps no checkpoint at the recovery point, so recovery
+    // reruns confirmed requests on the renderer.
+    for checkpoints in ["1", "3"] {
         let recovery = scratch.0.join(format!("{checkpoints}.recovery"));
         let common = [
             "--render",
@@ -1387,24 +1390,57 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
             .concat(),
         );
         assert!(output.status.success(), "{early}");
+        assert_eq!(early["complete"], false);
+        assert_eq!(early["interrupted"], true);
         assert_eq!(early["recovery_written"], true);
         // Port 2 is four requests late, so its last four are unconfirmed.
         assert_eq!(early["published"]["requests"], 8, "{early}");
-        let (output, late) = rollback_json(
-            &rom,
-            &[
-                &common[..],
-                &["--late", "1=1", "--late", "2=2", "--fields", "24"],
-                &["--resume", recovery.to_str().unwrap()],
-            ]
-            .concat(),
-        );
-        assert!(output.status.success(), "{late}");
-        assert_eq!(late["complete"], true);
-        assert_eq!(late["resumed_after"], 8);
-        assert!(late["rollback"]["rollbacks"].as_u64().unwrap() > 0);
-        assert_eq!(traces(&late), plain_traces[8..], "{checkpoints}");
+        assert_eq!(traces(&early)[..8], plain_traces[..8]);
+        let confirmed: Vec<_> = early["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field["confirmed"] == true)
+            .collect();
+        assert_eq!(confirmed, [[true; 8], [false; 8]].concat()[..12]);
+        // The first layout predicts the first resumed request right, so
+        // it runs on the renderer the recovery file rebuilt; the second
+        // repairs it at once.
+        for late in [&["--late", "2=1"][..], &["--late", "1=1", "--late", "2=2"]] {
+            let (output, resumed) = rollback_json(
+                &rom,
+                &[
+                    &common[..],
+                    late,
+                    &["--fields", "24", "--resume", recovery.to_str().unwrap()],
+                ]
+                .concat(),
+            );
+            assert!(output.status.success(), "{late:?}: {resumed}");
+            assert_eq!(resumed["complete"], true);
+            assert_eq!(resumed["resumed_after"], 8);
+            assert_eq!(resumed["fields"][0]["index"], 9);
+            assert_eq!(resumed["published"]["requests"], 24);
+            assert!(resumed["rollback"]["rollbacks"].as_u64().unwrap() > 0);
+            assert_eq!(
+                traces(&resumed),
+                plain_traces[8..],
+                "{checkpoints} {late:?}"
+            );
+        }
     }
+    // The rendering setting is part of the contract a resume checks.
+    let recovery = scratch.0.join("1.recovery");
+    let (output, report) = rollback_json(
+        &rom,
+        &["--input", input, "--late", "2=1", "--fields", "24"]
+            .into_iter()
+            .chain(["--resume", recovery.to_str().unwrap()])
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert_eq!(report["stage"], "resume");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("another rendering setting"));
 }
 
 /// Generated code computes the RDP's input, so a restore must take back
