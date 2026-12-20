@@ -82,6 +82,15 @@ pub struct RollbackOptions<'a> {
     pub contract_out: Option<&'a Path>,
     /// Refuse to start unless this peer's contract equals the one here.
     pub join: Option<&'a Path>,
+    /// End after the last request as a lost connection would: entries after
+    /// the frontier never arrive, so predictions stay unrepaired and
+    /// unpublished.
+    pub interrupt: bool,
+    /// After the session, write the machine state as of the last published
+    /// request, with the contract, here.
+    pub recovery_out: Option<&'a Path>,
+    /// Continue the session that wrote this --recovery-out file.
+    pub resume: Option<&'a Path>,
     pub render: bool,
     pub format: Format,
 }
@@ -225,7 +234,9 @@ struct Rollback<'a> {
     window: u32,
     /// Each port's occupancy, fixed for the session.
     connected: [bool; 4],
-    /// The ports each executed request ran with.
+    /// The first request this session runs: 0, or where it resumed.
+    first: u32,
+    /// The ports each executed request from `first` ran with.
     ran: Vec<[Option<ControllerState>; 4]>,
     records: Vec<Record>,
     /// Checkpoints before requests, oldest first. A boundary where the
@@ -311,13 +322,45 @@ impl Rollback<'_> {
         })
     }
 
+    /// Run one request with these port states on the session's engine.
+    fn field(&mut self, ports: [Option<ControllerState>; 4], replay: bool) -> CartridgeField {
+        let times = if replay {
+            &mut self.replay
+        } else {
+            &mut self.request
+        };
+        let session = &mut self.session;
+        #[cfg(feature = "native-cpu")]
+        if let Some(native) = &mut self.native {
+            return times.time(|| session.run_native_field_with_ports(ports, &mut native.cpu));
+        }
+        times.time(|| session.run_field_with_ports(ports))
+    }
+
+    /// The effects of the request that just ran, whose audio is `batches`.
+    fn effects(&self, batches: &[pinch64_core::AudioBatch]) -> Effects {
+        Effects {
+            pcm: batches
+                .iter()
+                .flat_map(|batch| super::pcm_be(&batch.samples))
+                .collect(),
+            incomplete: batches.iter().any(|batch| batch.incomplete),
+            save: self.session.save().map(Box::from),
+            rumble: std::array::from_fn(|port| paks::motor(&self.session, port)),
+            cards: std::array::from_fn(|port| {
+                paks::card(&self.session, port).map(|card| Box::new(*card))
+            }),
+        }
+    }
+
     /// Run request `request` with entries known at `frontier`, keeping a
     /// checkpoint before it, and record its result. Returns false on a halt.
     fn run(&mut self, request: u32, frontier: u32, replay: bool) -> bool {
-        let index = request as usize;
-        // A delay-based session never rolls back.
+        let index = (request - self.first) as usize;
+        // A delay-based session never rolls back. The first request always
+        // has a checkpoint, so that every repair has one to start from.
         if self.delay == 0
-            && request.is_multiple_of(self.checkpoint_every)
+            && (request == self.first || request.is_multiple_of(self.checkpoint_every))
             && !self.checkpoints.iter().any(|(at, _)| *at == request)
         {
             match self.capture.time(|| self.session.snapshot()) {
@@ -327,21 +370,7 @@ impl Rollback<'_> {
         }
         let ports = self.ports(request, frontier);
         self.known = frontier;
-        let times = if replay {
-            &mut self.replay
-        } else {
-            &mut self.request
-        };
-        let session = &mut self.session;
-        #[cfg(feature = "native-cpu")]
-        let outcome = match &mut self.native {
-            Some(native) => {
-                times.time(|| session.run_native_field_with_ports(ports, &mut native.cpu))
-            }
-            None => times.time(|| session.run_field_with_ports(ports)),
-        };
-        #[cfg(not(feature = "native-cpu"))]
-        let outcome = times.time(|| session.run_field_with_ports(ports));
+        let outcome = self.field(ports, replay);
         let (outcome, image) = match outcome {
             CartridgeField::Field => ("field", super::scanout(&self.session)),
             CartridgeField::NoField => ("no_field", None),
@@ -352,20 +381,7 @@ impl Rollback<'_> {
             }
         };
         let batches = self.session.take_audio();
-        let pcm = batches
-            .iter()
-            .flat_map(|batch| super::pcm_be(&batch.samples))
-            .collect();
-        let incomplete = batches.iter().any(|batch| batch.incomplete);
-        let effects = Effects {
-            pcm,
-            incomplete,
-            save: self.session.save().map(Box::from),
-            rumble: std::array::from_fn(|port| paks::motor(&self.session, port)),
-            cards: std::array::from_fn(|port| {
-                paks::card(&self.session, port).map(|card| Box::new(*card))
-            }),
-        };
+        let effects = self.effects(&batches);
         let ticks = self.session.machine().observe_cpu().time.ticks();
         // A repair from an older checkpoint runs published requests again.
         let held = if let Some(digest) = self.published.digests.get(index) {
@@ -402,7 +418,7 @@ impl Rollback<'_> {
     /// `frontier` confirm on every port, rather than with a prediction.
     fn confirmed(&self, request: u32, frontier: u32) -> bool {
         let agreed = self.agreed(request);
-        let ran = &self.ran[request as usize];
+        let ran = &self.ran[(request - self.first) as usize];
         (0..4).all(|port| {
             let late = self.late[port];
             // An empty port's state is agreed for the whole session, and a
@@ -428,7 +444,7 @@ impl Rollback<'_> {
     /// an entry known at `frontier`.
     fn mispredicted(&self, request: u32, frontier: u32) -> bool {
         let agreed = self.agreed(request);
-        let ran = &self.ran[request as usize];
+        let ran = &self.ran[(request - self.first) as usize];
         (0..4).any(|port| {
             let late = self.late[port];
             (self.delay > 0 || late == 0 || request + late <= frontier) && ran[port] != agreed[port]
@@ -442,7 +458,7 @@ impl Rollback<'_> {
     fn repair(&mut self, frontier: u32, end: u32) -> Result<bool, String> {
         self.known = frontier;
         // Earlier requests were repaired when their last entries arrived.
-        let first = (end.saturating_sub(self.window)..end)
+        let first = (end.saturating_sub(self.window).max(self.first)..end)
             .find(|&request| self.mispredicted(request, frontier));
         let Some(first) = first else {
             return Ok(true);
@@ -478,11 +494,11 @@ impl Rollback<'_> {
     /// with every request before them.
     fn publish(&mut self) {
         while self.published.mismatch.is_none()
-            && self.published.requests < self.records.len()
+            && self.published.requests < self.first as usize + self.records.len()
             && self.confirmed(self.published.requests as u32, self.known)
         {
             let published = &mut self.published;
-            let record = &mut self.records[published.requests];
+            let record = &mut self.records[published.requests - self.first as usize];
             let effects = record.held.take().expect("held until published");
             published
                 .digests
@@ -527,6 +543,51 @@ impl Rollback<'_> {
             self.checkpoints.pop_front();
         }
     }
+
+    /// The machine state after the last published request. When later
+    /// requests ran on predictions, restore the latest checkpoint at or
+    /// before it and run the confirmed requests up to it again on the
+    /// session's engine, checking each against what it published. The
+    /// machine then no longer holds the session's speculative state.
+    fn confirmed_state(&mut self) -> Result<CartridgeSnapshot, String> {
+        let target = self.published.requests as u32;
+        if target < self.first + self.records.len() as u32 {
+            let Some((from, snapshot)) =
+                self.checkpoints.iter().rev().find(|(at, _)| *at <= target)
+            else {
+                return Err(format!(
+                    "no checkpoint at or before request {target} remains"
+                ));
+            };
+            let from = *from;
+            self.restore
+                .time(|| self.session.restore(snapshot))
+                .map_err(|error| format!("restoring before request {from}: {error}"))?;
+            #[cfg(feature = "native-cpu")]
+            if let Some(native) = &mut self.native {
+                native.restart();
+            }
+            for request in from..target {
+                let outcome = match self.field(self.agreed(request), true) {
+                    CartridgeField::Field => "field",
+                    CartridgeField::NoField => "no_field",
+                    CartridgeField::Halted(_) => "halted",
+                };
+                let batches = self.session.take_audio();
+                let ticks = self.session.machine().observe_cpu().time.ticks();
+                let digest = self.effects(&batches).digest(outcome, ticks);
+                if self.published.digests[(request - self.first) as usize] != digest {
+                    return Err(format!(
+                        "request {request} ran again with other effects than it published"
+                    ));
+                }
+                self.published.rechecked += 1;
+            }
+        }
+        self.session
+            .snapshot()
+            .ok_or_else(|| String::from("the machine stopped between requests"))
+    }
 }
 
 fn native_json(rollback: &Rollback) -> serde_json::Value {
@@ -536,6 +597,87 @@ fn native_json(rollback: &Rollback) -> serde_json::Value {
     }
     let _ = rollback;
     serde_json::Value::Null
+}
+
+/// The first line of a --recovery-out file. Change it with the layout.
+const RECOVERY_TAG: &str = "pinch64-session-recovery 1\n";
+
+/// A recovery file holds the machine state, all of RDRAM included.
+const RECOVERY_READ_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// A --recovery-out file: the tag, the number of requests the state
+/// follows, the contract's length and text, then the encoded snapshot.
+fn recovery_file(contract: &Contract, requests: u32, snapshot: &CartridgeSnapshot) -> Vec<u8> {
+    let contract = contract.to_text();
+    let mut bytes = format!(
+        "{RECOVERY_TAG}requests {requests}\ncontract {}\n",
+        contract.len()
+    )
+    .into_bytes();
+    bytes.extend_from_slice(contract.as_bytes());
+    bytes.extend(snapshot.to_bytes());
+    bytes
+}
+
+/// Restore the state of the --recovery-out file at `path` into `session`
+/// if it was written for the machine `ours` describes, and return how many
+/// requests it follows.
+fn resume(
+    path: &Path,
+    ours: &Contract,
+    session: &mut CartridgeSession,
+    fields: u32,
+) -> Result<u32, String> {
+    let label = format!("--resume {}", path.display());
+    let bytes = crate::case::read_bounded(path, RECOVERY_READ_LIMIT, "--resume")
+        .map_err(|error| error.to_string())?;
+    let invalid = || format!("{label}: not a Pinch64 session recovery file");
+    let rest = bytes
+        .strip_prefix(RECOVERY_TAG.as_bytes())
+        .ok_or_else(invalid)?;
+    let line = |rest: &[u8], name: &str| -> Result<(u64, usize), String> {
+        let end = rest
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .ok_or_else(invalid)?;
+        let value = std::str::from_utf8(&rest[..end])
+            .ok()
+            .and_then(|line| line.strip_prefix(name))
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(invalid)?;
+        Ok((value, end + 1))
+    };
+    let (requests, used) = line(rest, "requests ")?;
+    let rest = &rest[used..];
+    let (length, used) = line(rest, "contract ")?;
+    let rest = &rest[used..];
+    let length = usize::try_from(length).map_err(|_| invalid())?;
+    if rest.len() < length {
+        return Err(invalid());
+    }
+    let (text, snapshot) = rest.split_at(length);
+    let theirs = std::str::from_utf8(text)
+        .map_err(|_| invalid())
+        .and_then(|text| Contract::parse(text).map_err(|error| format!("{label}: {error}")))?;
+    let differences = ours.differences(&theirs);
+    if !differences.is_empty() {
+        return Err(format!(
+            "{label}: the recovery file is for another machine:\n- {}",
+            differences.join("\n- ")
+        ));
+    }
+    let requests = u32::try_from(requests).map_err(|_| invalid())?;
+    if requests >= fields {
+        return Err(format!(
+            "{label}: the session already ran {requests} requests, so --fields must be greater"
+        ));
+    }
+    let snapshot = CartridgeSnapshot::from_bytes(snapshot, session)
+        .map_err(|error| format!("{label}: {error}"))?;
+    session
+        .restore(&snapshot)
+        .map_err(|error| format!("{label}: {error}"))?;
+    Ok(requests)
 }
 
 /// A contract's lines are short, but `patches` names every patch.
@@ -590,6 +732,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         Some(("--input", options.input)),
         options.save.map(|path| ("--save", path)),
         options.join.map(|path| ("--join", path)),
+        options.resume.map(|path| ("--resume", path)),
     ]
     .into_iter()
     .flatten()
@@ -611,6 +754,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     let outputs: Vec<_> = [
         options.save_out.map(|path| ("--save-out", path)),
         options.contract_out.map(|path| ("--contract-out", path)),
+        options.recovery_out.map(|path| ("--recovery-out", path)),
     ]
     .into_iter()
     .flatten()
@@ -767,7 +911,13 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     } else {
         None
     };
+    let first = match options.resume {
+        Some(path) => resume(path, &contract, &mut session, options.fields)
+            .inspect_err(|_| fail(StartupStage::Resume))?,
+        None => 0,
+    };
     let window = late.into_iter().max().unwrap_or(0);
+    // What is published starts from the boot or the resumed state.
     let boot_save = session.save().map(Box::from);
     let boot_rumble: [Option<(bool, paks::MotorRequests)>; 4] = std::array::from_fn(|port| {
         paks::motor(&session, port).map(|on| (on, paks::MotorRequests::default()))
@@ -785,6 +935,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         late,
         window,
         connected,
+        first,
         ran: Vec::new(),
         records: Vec::new(),
         checkpoints: VecDeque::new(),
@@ -799,7 +950,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         request: Times::default(),
         replay: Times::default(),
         published: Published {
-            requests: 0,
+            requests: first as usize,
             pcm: Sha256::new(),
             audio_frames: 0,
             audio_incomplete: false,
@@ -819,7 +970,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     };
     let mut problem = None;
     let mut ran = true;
-    for frontier in 0..options.fields {
+    for frontier in first..options.fields {
         ran = match rollback.repair(frontier, frontier) {
             Ok(ran) => ran,
             Err(error) => {
@@ -837,8 +988,10 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             break;
         }
     }
-    // Every entry is known once the inputs stop arriving.
+    // Every entry is known once the inputs stop arriving, unless they never
+    // arrive.
     let complete = ran
+        && !options.interrupt
         && match rollback.repair(options.fields + window, options.fields) {
             Ok(ran) => ran,
             Err(error) => {
@@ -854,6 +1007,31 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     let complete = complete && rollback.published.mismatch.is_none();
     if let Some(mismatch) = &rollback.published.mismatch {
         add_problem(&mut problem, mismatch.clone());
+    }
+    // An interrupted session finishes when every request ran and what it
+    // published holds; its predictions stay unrepaired.
+    let finished = if options.interrupt {
+        ran && rollback.published.mismatch.is_none()
+    } else {
+        complete
+    };
+    let last_executed = rollback.first + rollback.records.len() as u32;
+    let speculative =
+        rollback.halt.is_some() && !rollback.confirmed(last_executed - 1, rollback.known);
+    let mut recovery_written = None;
+    if let Some(path) = options.recovery_out {
+        let written = rollback
+            .confirmed_state()
+            .and_then(|snapshot| {
+                let requests = rollback.published.requests as u32;
+                pinch64_host::write_state(path, &recovery_file(&contract, requests, &snapshot))
+                    .map_err(|error| error.to_string())
+            })
+            .map_err(|error| format!("--recovery-out {}: {error}", path.display()));
+        recovery_written = Some(written.is_ok());
+        if let Err(error) = written {
+            add_problem(&mut problem, error);
+        }
     }
     let published = &rollback.published;
     let mut save_written = false;
@@ -887,9 +1065,6 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             );
         }
     }
-    // A halt on a prediction may not be in the confirmed timeline.
-    let speculative = rollback.halt.is_some()
-        && !rollback.confirmed(rollback.records.len() as u32 - 1, rollback.known);
     let checkpoint_bytes = rollback
         .checkpoints
         .back()
@@ -915,12 +1090,14 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             "speculative": speculative,
         })),
         "problem": problem,
-        "fields": rollback.records.iter().enumerate().map(|(index, record)| serde_json::json!({
-            "index": index + 1,
+        "resumed_after": options.resume.is_some().then_some(rollback.first),
+        "interrupted": options.interrupt,
+        "fields": rollback.records.iter().zip(rollback.first..).map(|(record, request)| serde_json::json!({
+            "index": request + 1,
             "outcome": record.outcome,
             "ticks": record.ticks,
             "replay_trace": record.trace,
-            "confirmed": rollback.confirmed(index as u32, rollback.known),
+            "confirmed": rollback.confirmed(request, rollback.known),
         })).collect::<Vec<_>>(),
         "published": {
             "requests": published.requests,
@@ -953,6 +1130,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         },
         "save_written": save_written,
         "paks_written": paks_written,
+        "recovery_written": recovery_written,
         "rollback": {
             "rollbacks": rollback.rollbacks,
             "replayed_requests": rollback.replayed,
@@ -974,6 +1152,9 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         Format::Text => {
             for record in &rollback.records {
                 println!("{}", record.trace);
+            }
+            if options.resume.is_some() {
+                println!("Resumed after {} requests", rollback.first);
             }
             if rollback.delay > 0 {
                 println!("Input delay {} requests", rollback.delay);
@@ -1015,6 +1196,12 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                     }
                 }
             }
+            if options.interrupt {
+                println!("Interrupted: the last predictions were not repaired");
+            }
+            if recovery_written == Some(true) {
+                println!("Recovery point after {} requests", published.requests);
+            }
             if let Some((reason, _)) = &rollback.halt {
                 println!(
                     "Halted: {reason}{}",
@@ -1023,7 +1210,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             }
         }
     }
-    Ok(if complete && problem.is_none() {
+    Ok(if finished && problem.is_none() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
