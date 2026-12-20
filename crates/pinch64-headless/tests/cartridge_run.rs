@@ -6083,3 +6083,93 @@ fn a_mouse_reports_scripted_motion_once_per_read() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// Read block 0xc000 (address CRC 0x1b) on port 1 once, after a status
+/// query on every port reports the insertion.
+fn bio_sensor_image() -> Vec<u8> {
+    let frames = [pak_frame(1, &[0x02, 0xc0, 0x1b], 33)];
+    let mut code = vec![0x3c08_a000]; // t0 = uncached RDRAM
+    for (offset, word) in [
+        (0, 0x0103_0000),
+        (4, 0x0000_0103),
+        (8, 0x0000_0000),
+        (12, 0x0103_0000),
+        (16, 0x0000_0103),
+        (20, 0x0000_0000),
+        (24, 0xfe00_0000),
+        (60, 1),
+    ] {
+        code.extend(store(PAK_STATUS_FRAME + offset, word));
+    }
+    code.extend(joybus_exchange(PAK_STATUS_FRAME, PAK_REPLIES));
+    code.extend(joybus_exchange(RDP_LIST, PAK_REPLIES));
+    code.extend(video());
+    code.extend(IDLE);
+    let words: Vec<u32> = frames
+        .as_flattened()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect();
+    image(&code, &words)
+}
+
+#[test]
+fn a_bio_sensor_answers_its_pulse_block_and_is_reported() {
+    let scratch = Scratch::new("bio-sensor");
+    let rom = scratch.file("bio.z64", &bio_sensor_image());
+    // The data follows the packet's TX, RX, command and two address bytes.
+    let data = format!("{:#x}:33", PAK_REPLIES + 5);
+    // Zero beats per minute rests: every byte 0x03, then their CRC.
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--bio-sensor",
+            "1=0",
+            "--bio-sensor",
+            "3=72",
+            "--memory",
+            &data,
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    let mut expected = vec![0x03; 32];
+    // The Joybus data CRC (polynomial 0x85) of 32 0x03 bytes.
+    expected.push(0xb8);
+    assert_eq!(
+        report["memory"][0]["sha256"],
+        sha256_hex(&expected).as_str()
+    );
+    assert_eq!(
+        report["paks"],
+        serde_json::json!([
+            {"kind": "bio_sensor", "beats_per_minute": 0},
+            null,
+            {"kind": "bio_sensor", "beats_per_minute": 72},
+            null,
+        ])
+    );
+    // One Pak a port, ports 1–4, whole rates, and movies do not record the
+    // sensor yet: each is refused.
+    let rom_path = rom.to_str().unwrap();
+    let movie = scratch.0.join("bio.movie");
+    for extra in [
+        ["--bio-sensor", "1=60", "--rumble-pak"].as_slice(),
+        &["--bio-sensor", "5=60"],
+        &["--bio-sensor", "1=fast"],
+        &[
+            "--bio-sensor",
+            "1=60",
+            "--movie-out",
+            movie.to_str().unwrap(),
+        ],
+    ] {
+        let output =
+            pinch64(&[&["cartridge", "run", "--fields", "1"], extra, &[rom_path]].concat());
+        assert!(!output.status.success(), "{extra:?}");
+    }
+}

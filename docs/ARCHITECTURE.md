@@ -5613,6 +5613,28 @@ snapshot and the cartridge fingerprint (`JMOU`, its port, its buttons and
 unread motion), and a restore requires it in the same port. Movies and
 traces do not record it yet.
 
+### Bio Sensor
+
+The host can put a SETA Bio Sensor in any controller's Pak slot
+(`Accessory::BioSensor { beats_per_minute }`). Raphnet measured the game
+that uses it reading 32-byte blocks from `0xc000` at a constant interval,
+without writes, and every byte reading `0x00` during a pulse and `0x03`
+between pulses, with mixed bytes around an edge. The model answers Pak
+reads from `0xc000` and above with 32 bytes of `0x00` or `0x03` and a
+normal data CRC, other blocks with zeros, and ignores writes. ares answers
+`0x81` from `0x8000`; no measurement shows a probe there, so this model
+does not. The pulse is synthetic and runs on guest time, so runs are
+deterministic: a beat starts every `60 / beats_per_minute` seconds from
+the sensor's insertion (power-on, or a later insertion) and lasts 200 ms,
+as ares chooses, or half the period when that is shorter. Zero beats per
+minute never beats. A block reads at one instant, so it never mixes the two
+values. The width, the phase and the edge are model choices until a
+capture measures a real unit. The sensor is part of the snapshot and the
+cartridge fingerprint (`JBIO`, insertion report, rate and insertion time),
+a restore requires the same rate in the same slot, and a console reset
+inserts it again at the new power-on. Movies and traces do not record it
+yet.
+
 ### Cartridge audio DMA
 
 Uncached AI words use the `0x04500000–0x045fffff` register region with

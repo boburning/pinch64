@@ -25,6 +25,11 @@ pub struct PakOptions {
     /// Mount a Rumble Pak on port 2, 3 or 4. Repeatable.
     #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(2..=4))]
     port_rumble_pak: Vec<u8>,
+    /// Mount a Bio Sensor on port PORT (1–4) whose synthetic pulse beats
+    /// BPM times a minute of guest time from power-on; 0 never beats.
+    /// Repeatable. Movies and traces do not record it yet.
+    #[arg(long, value_name = "PORT=BPM", value_parser = bio_sensor, conflicts_with_all = ["movie", "movie_out", "verify_trace"])]
+    bio_sensor: Vec<(usize, u16)>,
     /// Export the final raw Controller Pak on port 1–4 to a new file.
     /// Repeat once per mounted card. Existing files are never replaced.
     #[arg(long, value_name = "PORT=FILE", value_parser = port_file)]
@@ -123,6 +128,15 @@ pub(crate) fn port_file(text: &str) -> Result<(usize, PathBuf), String> {
         _ => return Err("expected a controller port from 1 to 4".into()),
     };
     Ok((index, file.into()))
+}
+
+fn bio_sensor(text: &str) -> Result<(usize, u16), String> {
+    let (port, rate) = port_file(text).map_err(|_| "expected PORT=BPM with a port from 1 to 4")?;
+    let rate = rate
+        .to_str()
+        .and_then(|rate| rate.parse().ok())
+        .ok_or("expected a whole number of beats per minute")?;
+    Ok((port, rate))
 }
 
 fn extra_port_file(text: &str) -> Result<(usize, PathBuf), String> {
@@ -231,6 +245,15 @@ impl PakOptions {
             let slot = &mut paks[usize::from(port - 1)];
             if slot.replace(Accessory::RumblePak).is_some() {
                 return Err(format!("more than one Pak for port {port}"));
+            }
+        }
+        for &(port, beats_per_minute) in &self.bio_sensor {
+            let slot = &mut paks[port];
+            if slot
+                .replace(Accessory::BioSensor { beats_per_minute })
+                .is_some()
+            {
+                return Err(format!("more than one Pak for port {}", port + 1));
             }
         }
         for (port, path) in self.cards() {
@@ -550,6 +573,9 @@ pub enum Report {
         #[serde(flatten)]
         requests: MotorRequests,
     },
+    BioSensor {
+        beats_per_minute: u16,
+    },
 }
 
 pub fn reports(
@@ -573,6 +599,9 @@ pub fn reports(
                 initial_sha256,
                 final_sha256,
             });
+        }
+        if let Some(beats_per_minute) = session.machine().bio_sensor(port) {
+            return Some(Report::BioSensor { beats_per_minute });
         }
         motor(session, port).map(|motor_on| Report::Rumble {
             motor_on,

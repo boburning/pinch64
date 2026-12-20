@@ -4344,3 +4344,23 @@ fn a_mouse_stays_through_resets_unless_port_1_gets_a_pak() {
     session.reset_with_accessory(Some(Accessory::RumblePak));
     assert_eq!(session.machine().mouse_port(), Some(2));
 }
+
+#[test]
+fn bio_sensors_stay_through_resets() {
+    let guest = Guest::default().video().idle();
+    let mut session = guest.boot();
+    let sensor = |beats_per_minute| Some(Accessory::BioSensor { beats_per_minute });
+    session.reset_with_accessory(sensor(64));
+    assert!(session.set_extra_accessory(2, sensor(90)));
+    assert_eq!(session.machine().bio_sensor(0), Some(64));
+    assert_eq!(session.machine().bio_sensor(2), Some(90));
+    assert_eq!(session.machine().bio_sensor(1), None);
+    assert!(session.rumble().is_none());
+    // A plain reset keeps both; another port-1 accessory replaces only it.
+    session.reset();
+    assert_eq!(session.machine().bio_sensor(0), Some(64));
+    assert_eq!(session.machine().bio_sensor(2), Some(90));
+    session.reset_with_accessory(Some(Accessory::RumblePak));
+    assert_eq!(session.machine().bio_sensor(0), None);
+    assert_eq!(session.machine().bio_sensor(2), Some(90));
+}

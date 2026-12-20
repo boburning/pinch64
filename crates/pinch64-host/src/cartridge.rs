@@ -39,6 +39,9 @@ pub enum Accessory {
     /// session's time first, or its clock loses the time since its last
     /// update; resets do this themselves.
     TransferPak(Option<GameBoyCartridge>),
+    /// A Bio Sensor beating this many times a minute of guest time from its
+    /// insertion; zero never beats.
+    BioSensor { beats_per_minute: u16 },
 }
 
 impl From<Accessory> for pinch64_core::Accessory {
@@ -47,6 +50,7 @@ impl From<Accessory> for pinch64_core::Accessory {
             Accessory::ControllerPak(pak) => Self::ControllerPak(pak),
             Accessory::RumblePak => Self::RumblePak,
             Accessory::TransferPak(game_boy) => Self::TransferPak(game_boy),
+            Accessory::BioSensor { beats_per_minute } => Self::BioSensor { beats_per_minute },
         }
     }
 }
@@ -1212,6 +1216,9 @@ impl CartridgeSession {
             if let Some(game_boy) = self.extra_transfer_pak(port) {
                 return Some(Accessory::TransferPak(self.settled(game_boy)));
             }
+            if let Some(beats_per_minute) = self.machine.bio_sensor(port) {
+                return Some(Accessory::BioSensor { beats_per_minute });
+            }
             self.extra_rumble(port).map(|_| Accessory::RumblePak)
         })
     }
@@ -1254,6 +1261,9 @@ impl CartridgeSession {
         }
         if let Some(game_boy) = self.transfer_pak() {
             return Some(Accessory::TransferPak(self.settled(game_boy)));
+        }
+        if let Some(beats_per_minute) = self.machine.bio_sensor(0) {
+            return Some(Accessory::BioSensor { beats_per_minute });
         }
         self.rumble().map(|_| Accessory::RumblePak)
     }

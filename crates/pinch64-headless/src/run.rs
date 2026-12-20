@@ -1632,6 +1632,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                             );
                         }
                     }
+                    Some(paks::Report::BioSensor { beats_per_minute }) => {
+                        println!("Port {port} Bio Sensor at {beats_per_minute} beats per minute");
+                    }
                     None => {}
                 }
             }

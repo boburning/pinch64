@@ -1037,6 +1037,14 @@ do not record the mouse, and poll input expects controllers only, so
 `--mouse` excludes `--movie`, `--movie-out`, `--verify-trace` and
 `--poll-input`.
 
+To put a Bio Sensor in a Pak slot, add `--bio-sensor PORT=BPM` (port 1–4,
+repeatable). Its synthetic pulse beats BPM times a minute of guest time
+from power-on (0 never beats); see
+[Bio Sensor](ARCHITECTURE.md#bio-sensor). JSON `paks` reports
+`{"kind": "bio_sensor", "beats_per_minute": BPM}` for the port. A port takes
+one Pak, and movies and traces do not record the sensor, so
+`--bio-sensor` excludes `--movie`, `--movie-out` and `--verify-trace`.
+
 To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
 once per card you want to keep. For example, write on port 1 and reopen
 that card on port 3 with a matching second script.

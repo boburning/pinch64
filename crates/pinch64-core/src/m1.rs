@@ -336,6 +336,12 @@ impl Machine {
 
     /// Whether the Rumble Pak in port 2, 3 or 4 (`port` 1–3) runs its motor,
     /// or `None` without a Rumble Pak there.
+    /// The beats per minute of a Bio Sensor in controller `port + 1`
+    /// (`port` 0–3), or `None` without one there.
+    pub fn bio_sensor(&self, port: usize) -> Option<u16> {
+        self.cartridge_si.as_ref()?.bio_sensor(port)
+    }
+
     pub fn extra_rumble_motor(&self, port: usize) -> Option<bool> {
         self.cartridge_si.as_ref()?.extra_rumble_motor(port)
     }
