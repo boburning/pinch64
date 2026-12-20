@@ -458,15 +458,41 @@ heavy loss; the trial now closes cleanly only when both peers hold every
 entry.
 
 Decision: continue with Quinn for the standalone transport. Do not adopt it
-into the product workspace yet. The next slice compares host-routed and
-direct links for three and four peers. Adoption still needs these checks:
+into the product workspace yet. Adoption still needs these checks:
 
 - the TLS provider choice: rustls deprecates `ring`, and `aws-lc-rs` needs
   a build measured on every target;
 - allow-list entries for the ISC and BSD-3-Clause crates;
 - paced 60 Hz latency on real networks;
-- IPv6;
+- IPv6, which the cloud container cannot run;
 - Android.
+
+### Host-routed and direct rooms
+
+The second slice of the [QUIC trial](../tools/quic-trial/README.md#three-and-four-peers)
+runs rooms of three and four processes, each with its own machine, paced
+at 60 Hz. In a host-routed room each guest links only to the host, and the
+host relays every other port's entries on arrival. In a direct room every
+pair of peers is linked. A host-routed host hears every hello before it
+answers, so a wrong key, contract, delay or seat in any peer stops the
+whole room before any peer boots. The direct room refused the same cases.
+
+On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
+run at every field: 3 and 4 peers, both topologies, with no faults, 10% and
+30% loss, 30% loss with reordering, and malformed datagrams. A relayed
+entry between two guests took 0.2 ms at the median with three peers and
+4 ms with four, against 0.1 to 2.5 ms over one link. Under 30% loss its
+median rose to 7 to 12 ms, because it can be lost on either link. A guest
+sent about 13 KB over 240 fields whatever the room's size, and the
+four-peer host sent 78 KB. In a direct room every peer sent up to 41 KB,
+and the room sent 30% more in total. Four machines on four vCPUs made some
+peers start requests late, so the four-peer latencies include CPU load.
+
+Decision: build standalone rooms host-routed first. Only the host must be
+reachable, guests need one link and a fixed upload, and admission happens
+in one place before boot. Keep direct links as a later option for rooms
+where the extra hop matters. Measure that hop on real networks, together
+with the paced latency above, before choosing it.
 
 ### Pacing, interruption and later features
 

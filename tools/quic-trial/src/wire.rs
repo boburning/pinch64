@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The input datagram and the store of the other peer's entries.
+//! The input datagram and the store of every port's entries.
 //!
 //! ```text
 //! 0      version, 1
 //! 1..9   session epoch, little-endian
 //! 9..13  index of the first entry carried
-//! 13..17 holding: the sender holds every entry of the receiver's before it
+//! 13..17 holding: the sender holds every entry before it of the ports the
+//!        receiver sends on this link
 //! 17     count of entries carried, 0 to WINDOW
-//! 18..   count entries, each one pad per sender port in port order:
+//! 18..   count entries, each one pad per port the sender sends on this
+//!        link, in port order:
 //!        buttons (u16, little-endian), stick x (i8), stick y (i8)
 //! ```
 
@@ -73,8 +75,8 @@ pub struct Received {
     pub entries: Vec<Vec<Pad>>,
 }
 
-/// Read a datagram from the other peer, which owns `ports` ports, in a
-/// session of `fields` requests.
+/// Read a datagram from a link on which the other peer sends `ports`
+/// ports, in a session of `fields` requests.
 pub fn decode(
     datagram: &[u8],
     epoch: u64,
@@ -123,52 +125,59 @@ pub fn decode(
     })
 }
 
-/// The other peer's entries, each held once it arrives.
-pub struct Entries {
-    held: Vec<Option<Vec<Pad>>>,
-    ports: usize,
-    /// Every entry before this is held.
-    contiguous: u32,
+/// Every port's entries this peer holds, its own and those that arrived,
+/// each held once.
+pub struct Store {
+    held: [Vec<Option<Pad>>; 4],
+    /// Per port, every entry before this is held.
+    contiguous: [u32; 4],
 }
 
-impl Entries {
-    pub fn new(fields: u32, ports: usize) -> Self {
+impl Store {
+    pub fn new(fields: u32) -> Self {
         Self {
-            held: vec![None; fields as usize],
-            ports,
-            contiguous: 0,
+            held: std::array::from_fn(|_| vec![None; fields as usize]),
+            contiguous: [0; 4],
         }
     }
 
     pub fn len(&self) -> u32 {
-        self.held.len() as u32
+        self.held[0].len() as u32
     }
 
-    pub fn contiguous(&self) -> u32 {
-        self.contiguous
+    /// Every entry of these ports before this is held: the session's
+    /// length for no ports.
+    pub fn contiguous(&self, ports: &[usize]) -> u32 {
+        ports
+            .iter()
+            .map(|&port| self.contiguous[port])
+            .min()
+            .unwrap_or(self.len())
     }
 
-    pub fn get(&self, entry: u32) -> Option<&[Pad]> {
-        self.held.get(entry as usize)?.as_deref()
+    pub fn get(&self, port: usize, entry: u32) -> Option<Pad> {
+        *self.held[port].get(entry as usize)?
     }
 
     /// Hold an entry: `true` when new, `false` when the same entry is
-    /// already held. A different entry for the same request means the
-    /// peer's history changed, which ends the session.
-    pub fn insert(&mut self, entry: u32, pads: Vec<Pad>) -> Result<bool, String> {
-        assert_eq!(pads.len(), self.ports, "decoded for this peer's ports");
-        let slot = &mut self.held[entry as usize];
+    /// already held. A different entry for the same port and request means
+    /// a peer's history changed, which ends the session.
+    pub fn insert(&mut self, port: usize, entry: u32, pad: Pad) -> Result<bool, String> {
+        let slot = &mut self.held[port][entry as usize];
         match slot {
-            Some(held) if *held == pads => return Ok(false),
-            Some(_) => return Err(format!("the peer sent two different entries {entry}")),
-            None => *slot = Some(pads),
+            Some(held) if *held == pad => return Ok(false),
+            Some(_) => {
+                return Err(format!(
+                    "two different entries {entry} for port {}",
+                    port + 1
+                ));
+            }
+            None => *slot = Some(pad),
         }
-        while self
-            .held
-            .get(self.contiguous as usize)
-            .is_some_and(Option::is_some)
-        {
-            self.contiguous += 1;
+        let held = &self.held[port];
+        let contiguous = &mut self.contiguous[port];
+        while held.get(*contiguous as usize).is_some_and(Option::is_some) {
+            *contiguous += 1;
         }
         Ok(true)
     }
@@ -249,20 +258,25 @@ mod tests {
 
     #[test]
     fn entries_are_held_once_and_never_changed() {
-        let mut entries = Entries::new(4, 1);
-        assert_eq!(entries.insert(1, pads(1, 1)), Ok(true));
-        assert_eq!(entries.contiguous(), 0);
-        assert_eq!(entries.insert(0, pads(0, 1)), Ok(true));
-        assert_eq!(entries.contiguous(), 2);
-        assert_eq!(entries.insert(1, pads(1, 1)), Ok(false));
+        let pad = |seed| pads(seed, 1)[0];
+        let mut store = Store::new(4);
+        assert_eq!(store.insert(2, 1, pad(1)), Ok(true));
+        assert_eq!(store.contiguous(&[2]), 0);
+        assert_eq!(store.insert(2, 0, pad(0)), Ok(true));
+        assert_eq!(store.contiguous(&[2]), 2);
+        // The slowest of several ports, and the session's end for none.
+        assert_eq!(store.contiguous(&[0, 2]), 0);
+        assert_eq!(store.contiguous(&[]), 4);
+        assert_eq!(store.insert(2, 1, pad(1)), Ok(false));
         assert!(
-            entries
-                .insert(1, pads(2, 1))
+            store
+                .insert(2, 1, pad(2))
                 .unwrap_err()
-                .contains("two different")
+                .contains("two different entries 1 for port 3")
         );
-        assert_eq!(entries.get(1), Some(&pads(1, 1)[..]));
-        assert_eq!(entries.get(2), None);
+        assert_eq!(store.get(2, 1), Some(pad(1)));
+        assert_eq!(store.get(2, 2), None);
+        assert_eq!(store.get(0, 1), None);
     }
 
     #[test]

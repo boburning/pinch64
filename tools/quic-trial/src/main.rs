@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Carry a Pinch64 delay session between two processes over QUIC and
-//! compare every field's machine state with a plain run of the same
+//! Carry a Pinch64 delay session between two to four processes over QUIC
+//! and compare every field's machine state with a plain run of the same
 //! confirmed script.
 //!
 //! - `keygen DIR` writes a self-signed certificate and key for one peer and
 //!   prints its pin, the SHA-256 of the certificate.
-//! - `peer` runs one side. The host listens, the guest connects; each pins
-//!   the other's certificate, so a peer with another key cannot join in
-//!   either direction. Over one reliable stream the guest sends its session
-//!   contract and ports and the host answers with its own ports and a
-//!   session epoch, or refuses with the contract's differences. Then each
-//!   peer sends its own ports' entries as QUIC datagrams, resending every
-//!   entry the other has not acknowledged, and runs request `r` with every
-//!   port's entry `r - DELAY`.
-//! - `pair` runs the plain session itself, starts both peers as child
-//!   processes on loopback and compares their field digests with it.
+//! - `peer` runs one peer. It accepts links from some peers and connects to
+//!   others; each side of a link pins the room's other certificates, so a
+//!   peer with another key cannot join in either direction. Over one
+//!   reliable stream per link the connecting peer sends its session
+//!   contract and ports, and the accepting peer answers, once every link it
+//!   accepts has said hello, with the ports it will send and a link epoch,
+//!   or refuses. Then each peer sends entries as QUIC datagrams on each
+//!   link, resending every entry the other has not acknowledged, and runs
+//!   request `r` with every port's entry `r - DELAY`. A relaying peer sends
+//!   each link every port but the other peer's own, so guests need only
+//!   their link to it.
+//! - `room` runs the plain session itself, starts the peers as child
+//!   processes on loopback, host-routed or directly linked, and compares
+//!   their field digests with it.
 //!
 //! See README.md for the options and results.
 
@@ -38,7 +42,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, Serve
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
 use sha2::{Digest, Sha256};
-use wire::{Entries, Pad, Received};
+use wire::{Pad, Received, Store};
 
 const ALPN: &[u8] = b"pinch64-quic-trial/1";
 /// The largest setup message either peer reads.
@@ -49,9 +53,9 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("keygen") => keygen(&args[1..]),
         Some("peer") => peer(&args[1..]),
-        Some("pair") => pair(&args[1..]),
+        Some("room") => room(&args[1..]),
         _ => Err(String::from(
-            "usage: pinch64-quic-trial keygen DIR | peer ... | pair ... (see README.md)",
+            "usage: pinch64-quic-trial keygen DIR | peer ... | room ... (see README.md)",
         )),
     };
     match result {
@@ -102,21 +106,22 @@ fn keygen(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Accepts exactly one certificate: the pinned one. Signatures are still
-/// checked, so a peer must hold the pinned certificate's key.
+/// Accepts only the pinned certificates: the room's other peers.
+/// Signatures are still checked, so a peer must hold a pinned
+/// certificate's key.
 #[derive(Debug)]
 struct Pinned {
-    pin: [u8; 32],
+    pins: Vec<[u8; 32]>,
     provider: Arc<CryptoProvider>,
 }
 
 impl Pinned {
     fn check(&self, certificate: &CertificateDer<'_>) -> Result<(), rustls::Error> {
-        if pin_of(certificate) == self.pin {
+        if self.pins.contains(&pin_of(certificate)) {
             Ok(())
         } else {
             Err(rustls::Error::General(String::from(
-                "the peer's certificate is not the pinned one",
+                "the peer's certificate is not a pinned one",
             )))
         }
     }
@@ -231,10 +236,18 @@ impl ClientCertVerifier for Pinned {
 }
 
 struct PeerOptions {
+    /// Where this peer accepts links, if it accepts any.
     listen: Option<SocketAddr>,
-    connect: Option<SocketAddr>,
+    /// How many links this peer accepts.
+    accept: usize,
+    /// The peers this peer links to, in order.
+    connect: Vec<SocketAddr>,
+    /// On each accepted link, send every connected port but the other
+    /// peer's own: the host of a host-routed room.
+    relay: bool,
     keys: PathBuf,
-    peer_pin: [u8; 32],
+    /// The certificates of the room's other peers.
+    pins: Vec<[u8; 32]>,
     contract: PathBuf,
     /// This peer's ports, counted from 0.
     ports: Vec<usize>,
@@ -247,7 +260,12 @@ struct PeerOptions {
     /// After each input datagram, send one the other peer must reject:
     /// another epoch, a wrong length or entries past the session's end.
     noise: bool,
-    /// Longest wait for the other peer's entry or setup.
+    /// Requests per second, counted from the end of setup; 0 runs as fast
+    /// as the entries arrive.
+    pace: u32,
+    /// Seeds this peer's choice of dropped datagrams.
+    seed: u64,
+    /// Longest wait for an entry, a link or setup.
     timeout: Duration,
     image: PathBuf,
     script: PathBuf,
@@ -267,9 +285,11 @@ fn number<T: std::str::FromStr>(text: &str, name: &str) -> Result<T, String> {
 fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
     let mut options = PeerOptions {
         listen: None,
-        connect: None,
+        accept: 0,
+        connect: Vec::new(),
+        relay: false,
         keys: PathBuf::new(),
-        peer_pin: [0; 32],
+        pins: Vec::new(),
         contract: PathBuf::new(),
         ports: Vec::new(),
         delay: 2,
@@ -277,23 +297,23 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
         drop: 0,
         reorder: false,
         noise: false,
+        pace: 0,
+        seed: 0,
         timeout: Duration::from_secs(10),
         image: PathBuf::new(),
         script: PathBuf::new(),
     };
     let mut positional = Vec::new();
-    let mut pinned = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let name = arg.as_str();
         match name {
             "--listen" => options.listen = Some(number(value(&mut args, name)?, name)?),
-            "--connect" => options.connect = Some(number(value(&mut args, name)?, name)?),
+            "--accept" => options.accept = number(value(&mut args, name)?, name)?,
+            "--connect" => options.connect.push(number(value(&mut args, name)?, name)?),
+            "--relay" => options.relay = true,
             "--keys" => options.keys = value(&mut args, name)?.into(),
-            "--peer-pin" => {
-                options.peer_pin = parse_pin(value(&mut args, name)?)?;
-                pinned = true;
-            }
+            "--peer-pin" => options.pins.push(parse_pin(value(&mut args, name)?)?),
             "--contract" => options.contract = value(&mut args, name)?.into(),
             "--ports" => {
                 options.ports =
@@ -304,6 +324,8 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             "--drop" => options.drop = number(value(&mut args, name)?, name)?,
             "--reorder" => options.reorder = true,
             "--noise" => options.noise = true,
+            "--pace-hz" => options.pace = number(value(&mut args, name)?, name)?,
+            "--seed" => options.seed = number(value(&mut args, name)?, name)?,
             "--timeout-ms" => {
                 options.timeout = Duration::from_millis(number(value(&mut args, name)?, name)?)
             }
@@ -313,12 +335,26 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
     }
     let [image, script] =
         <[String; 2]>::try_from(positional).map_err(|_| "peer: IMAGE SCRIPT after the options")?;
-    if options.listen.is_some() == options.connect.is_some() {
-        return Err("peer: give exactly one of --listen and --connect".into());
-    }
-    if !pinned || options.ports.is_empty() || options.fields == 0 || options.drop > 90 {
+    if options.listen.is_some() != (options.accept > 0)
+        || options.accept + options.connect.len() == 0
+        || options.accept + options.connect.len() > 3
+    {
         return Err(
-            "peer: --peer-pin, --ports and --fields are required; --drop is 0 to 90".into(),
+            "peer: --listen with --accept N, --connect for each other link; 1 to 3 links".into(),
+        );
+    }
+    if options.relay && !options.connect.is_empty() {
+        return Err("peer: a relaying peer only accepts links".into());
+    }
+    if options.pins.is_empty()
+        || options.ports.is_empty()
+        || options.fields == 0
+        || options.drop > 90
+        || options.pace > 1000
+    {
+        return Err(
+            "peer: --peer-pin, --ports and --fields are required; --drop is 0 to 90, --pace-hz 0 to 1000"
+                .into(),
         );
     }
     options.image = image.into();
@@ -391,7 +427,8 @@ fn port_list(ports: &[usize]) -> String {
     ports.join(",")
 }
 
-/// The guest's setup message: one line of words, then its contract.
+/// The connecting peer's setup message: one line of words, then its
+/// contract.
 fn hello(contract: &str, ports: &[usize], delay: u32, fields: u32) -> Vec<u8> {
     format!(
         "hello ports {} delay {delay} fields {fields}\n{contract}",
@@ -400,38 +437,19 @@ fn hello(contract: &str, ports: &[usize], delay: u32, fields: u32) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Why two peers' ports cannot run the session: together they must own
-/// each connected port once.
-fn port_problem(ours: &[usize], theirs: &[usize], connected: [bool; 4]) -> Option<String> {
-    let mut all: Vec<usize> = ours.iter().chain(theirs).copied().collect();
-    all.sort_unstable();
-    let expected: Vec<usize> = (0..4).filter(|&port| connected[port]).collect();
-    (all != expected).then(|| {
-        format!(
-            "the peers must own the connected ports {}, each once",
-            port_list(&expected)
-        )
-    })
-}
-
-/// The host's answer to a hello, as the text it sends: `welcome` with its
-/// ports and the epoch, or `refused` with one reason per line. With the
-/// welcome comes the guest's ports.
-fn answer(
+/// Why a hello cannot join the session, ports aside: one reason per line.
+/// With none comes the connecting peer's ports.
+fn check_hello(
     message: &[u8],
     ours: &Contract,
-    ports: &[usize],
     delay: u32,
     fields: u32,
-    connected: [bool; 4],
-    epoch: u64,
-) -> (String, Option<Vec<usize>>) {
-    let refuse = |reasons: Vec<String>| (format!("refused\n{}\n", reasons.join("\n")), None);
+) -> Result<Vec<usize>, Vec<String>> {
     let Ok(text) = std::str::from_utf8(message) else {
-        return refuse(vec!["the hello is not text".into()]);
+        return Err(vec!["the hello is not text".into()]);
     };
     let Some((first, contract)) = text.split_once('\n') else {
-        return refuse(vec!["the hello has no contract".into()]);
+        return Err(vec!["the hello has no contract".into()]);
     };
     let words: Vec<&str> = first.split(' ').collect();
     let (remote, their_delay, their_fields) = match words[..] {
@@ -444,7 +462,7 @@ fn answer(
             "fields",
             their_fields,
         ] => (parse_ports(remote), their_delay, their_fields),
-        _ => return refuse(vec!["the hello's first line is malformed".into()]),
+        _ => return Err(vec!["the hello's first line is malformed".into()]),
     };
     let mut reasons = match Contract::parse(contract) {
         Ok(theirs) => ours.differences(&theirs),
@@ -460,17 +478,35 @@ fn answer(
             "another session length: here {fields} requests, the peer {their_fields}"
         ));
     }
-    match &remote {
+    match remote {
         None => reasons.push("the peer's ports are malformed".into()),
-        Some(remote) => reasons.extend(port_problem(ports, remote, connected)),
+        Some(remote) if reasons.is_empty() => return Ok(remote),
+        Some(_) => {}
     }
-    if !reasons.is_empty() {
-        return refuse(reasons);
-    }
-    (
-        format!("welcome ports {} epoch {epoch}\n", port_list(ports)),
-        remote,
-    )
+    Err(reasons)
+}
+
+/// Why a room's ports cannot run the session: the peers must own each
+/// connected port once.
+fn coverage_problem(owners: &[&[usize]], connected: [bool; 4]) -> Option<String> {
+    let mut all: Vec<usize> = owners
+        .iter()
+        .flat_map(|ports| ports.iter())
+        .copied()
+        .collect();
+    all.sort_unstable();
+    let expected: Vec<usize> = (0..4).filter(|&port| connected[port]).collect();
+    (all != expected).then(|| {
+        format!(
+            "the peers must own the connected ports {}, each once",
+            port_list(&expected)
+        )
+    })
+}
+
+/// Ports two sets share.
+fn overlap(ours: &[usize], theirs: &[usize]) -> bool {
+    ours.iter().any(|port| theirs.contains(port))
 }
 
 fn keys(directory: &Path) -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>), String> {
@@ -495,16 +531,64 @@ fn transport(timeout: Duration) -> Arc<quinn::TransportConfig> {
     Arc::new(transport)
 }
 
-/// What a peer learns at setup, beyond its own options.
-struct Setup {
+/// A new epoch for each link, so a datagram from another session between
+/// the same keys is rejected.
+fn new_epoch(salt: &str) -> u64 {
+    u64::from_le_bytes(
+        Sha256::digest(format!("{:?} {salt}", std::time::SystemTime::now()))[..8]
+            .try_into()
+            .expect("8 bytes"),
+    )
+}
+
+/// Microseconds on the host's clock, which every peer on one host shares.
+fn now_us() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_micros() as u64
+}
+
+/// One link to another peer of the room.
+struct Link {
+    connection: quinn::Connection,
     epoch: u64,
-    /// The other peer's ports, counted from 0.
-    remote: Vec<usize>,
+    /// The ports this peer sends on the link, and those the other sends.
+    send: Vec<usize>,
+    recv: Vec<usize>,
+    /// The other peer holds every entry of `send` before this.
+    acked: u32,
+    /// The other peer closed the link: `DONE` after a complete session,
+    /// otherwise it failed.
+    closed: Option<bool>,
+    sequence: u64,
+    seed: u64,
+    held: Option<Vec<u8>>,
+    /// When a datagram was last sent, for resends.
+    last: Instant,
+}
+
+impl Link {
+    fn new(connection: quinn::Connection, epoch: u64, send: Vec<usize>, recv: Vec<usize>) -> Self {
+        Self {
+            connection,
+            epoch,
+            send,
+            recv,
+            acked: 0,
+            closed: None,
+            sequence: 0,
+            seed: 0,
+            held: None,
+            last: Instant::now(),
+        }
+    }
 }
 
 #[derive(Default)]
 struct Stats {
     sent: u64,
+    sent_bytes: u64,
     dropped: u64,
     received: u64,
     rejected: u64,
@@ -513,6 +597,8 @@ struct Stats {
     stalls: u64,
     longest_stall_ns: u128,
     run_ns: u128,
+    /// Requests that started later than their pace allowed.
+    late: u64,
 }
 
 fn peer(args: &[String]) -> Result<ExitCode, String> {
@@ -524,135 +610,141 @@ fn peer(args: &[String]) -> Result<ExitCode, String> {
     runtime.block_on(peer_session(options))
 }
 
-/// Connect, agree on the session, or say why not.
+/// A refusal: every link is closed with code 1 and the reason returned.
+fn refuse(
+    links: &[quinn::Connection],
+    reason: String,
+) -> Result<Result<Vec<Link>, String>, String> {
+    for connection in links {
+        connection.close(1u32.into(), b"refused");
+    }
+    Ok(Err(reason))
+}
+
+struct Room {
+    endpoint: quinn::Endpoint,
+    links: Vec<Link>,
+}
+
+/// Link to every peer, agree on the session, or say why not.
 async fn setup(
     options: &PeerOptions,
     contract_text: &str,
     contract: &Contract,
     connected: [bool; 4],
-) -> Result<Result<(quinn::Endpoint, quinn::Connection, Setup), String>, String> {
+) -> Result<Result<Room, String>, String> {
     let (certificate, key) = keys(&options.keys)?;
     // rustls 0.23.49 deprecates its ring provider (no post-quantum key
     // exchange); see README.md on the provider choice.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let pinned = Arc::new(Pinned {
-        pin: options.peer_pin,
+        pins: options.pins.clone(),
         provider: provider.clone(),
     });
-    if let Some(listen) = options.listen {
-        let mut tls = rustls::ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|error| error.to_string())?
-            .with_client_cert_verifier(pinned)
-            .with_single_cert(vec![certificate], key)
-            .map_err(|error| error.to_string())?;
-        tls.alpn_protocols = vec![ALPN.to_vec()];
-        let mut server = quinn::ServerConfig::with_crypto(Arc::new(
-            QuicServerConfig::try_from(tls).map_err(|error| error.to_string())?,
-        ));
-        server.transport_config(transport(options.timeout));
-        let endpoint =
-            quinn::Endpoint::server(server, listen).map_err(|error| error.to_string())?;
-        // The pair driver reads the bound address from the first line.
-        let bound = endpoint.local_addr().map_err(|error| error.to_string())?;
-        println!("listening {bound}");
-        let incoming = tokio::time::timeout(options.timeout, endpoint.accept())
-            .await
-            .map_err(|_| "no peer connected in time")?
-            .ok_or("the endpoint closed")?;
-        let connection = match incoming.await {
-            Ok(connection) => connection,
-            Err(error) => return Ok(Err(format!("the handshake failed: {error}"))),
-        };
-        let (mut send, mut recv) = tokio::time::timeout(options.timeout, connection.accept_bi())
-            .await
-            .map_err(|_| "no hello in time")?
-            .map_err(|error| error.to_string())?;
-        let message = tokio::time::timeout(options.timeout, recv.read_to_end(SETUP_LIMIT))
-            .await
-            .map_err(|_| "the hello did not end in time")?
-            .map_err(|error| format!("reading the hello: {error}"))?;
-        // A new epoch for each session, so a datagram from another session
-        // between the same keys is rejected.
-        let epoch = u64::from_le_bytes(
-            Sha256::digest(format!("{:?} {bound}", std::time::SystemTime::now()))[..8]
-                .try_into()
-                .expect("8 bytes"),
-        );
-        let (text, remote) = answer(
-            &message,
-            contract,
-            &options.ports,
-            options.delay,
-            options.fields,
-            connected,
-            epoch,
-        );
-        send.write_all(text.as_bytes())
-            .await
-            .map_err(|error| error.to_string())?;
-        send.finish().map_err(|error| error.to_string())?;
-        let Some(remote) = remote else {
-            // Let the answer reach the peer before closing.
-            let _ = tokio::time::timeout(Duration::from_secs(2), send.stopped()).await;
-            connection.close(1u32.into(), b"refused");
-            return Ok(Err(format!("refused the peer:\n{}", text.trim_end())));
-        };
-        Ok(Ok((endpoint, connection, Setup { epoch, remote })))
-    } else {
-        let mut tls = rustls::ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|error| error.to_string())?
-            .dangerous()
-            .with_custom_certificate_verifier(pinned)
-            .with_client_auth_cert(vec![certificate], key)
-            .map_err(|error| error.to_string())?;
-        tls.alpn_protocols = vec![ALPN.to_vec()];
-        let mut client = quinn::ClientConfig::new(Arc::new(
-            QuicClientConfig::try_from(tls).map_err(|error| error.to_string())?,
-        ));
-        client.transport_config(transport(options.timeout));
-        let local: SocketAddr = (Ipv4Addr::LOCALHOST, 0).into();
-        let mut endpoint = quinn::Endpoint::client(local).map_err(|error| error.to_string())?;
-        endpoint.set_default_client_config(client);
-        let target = options.connect.expect("checked");
+    let mut client_tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|error| error.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(pinned.clone())
+        .with_client_auth_cert(vec![certificate.clone()], key.clone_key())
+        .map_err(|error| error.to_string())?;
+    client_tls.alpn_protocols = vec![ALPN.to_vec()];
+    let mut client = quinn::ClientConfig::new(Arc::new(
+        QuicClientConfig::try_from(client_tls).map_err(|error| error.to_string())?,
+    ));
+    client.transport_config(transport(options.timeout));
+    let mut endpoint = match options.listen {
+        Some(listen) => {
+            let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .map_err(|error| error.to_string())?
+                .with_client_cert_verifier(pinned)
+                .with_single_cert(vec![certificate], key)
+                .map_err(|error| error.to_string())?;
+            tls.alpn_protocols = vec![ALPN.to_vec()];
+            let mut server = quinn::ServerConfig::with_crypto(Arc::new(
+                QuicServerConfig::try_from(tls).map_err(|error| error.to_string())?,
+            ));
+            server.transport_config(transport(options.timeout));
+            let endpoint =
+                quinn::Endpoint::server(server, listen).map_err(|error| error.to_string())?;
+            // The room driver reads the bound address from the first line.
+            let bound = endpoint.local_addr().map_err(|error| error.to_string())?;
+            println!("listening {bound}");
+            endpoint
+        }
+        None => quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into())
+            .map_err(|error| error.to_string())?,
+    };
+    endpoint.set_default_client_config(client);
+    match admit(&endpoint, options, contract_text, contract, connected).await? {
+        Ok(links) => Ok(Ok(Room { endpoint, links })),
+        Err(refusal) => {
+            // Let the closes reach the other peers before this one exits.
+            let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+            Ok(Err(refusal))
+        }
+    }
+}
+
+/// Link to every peer and agree on the session, or say why not, with every
+/// link closed.
+async fn admit(
+    endpoint: &quinn::Endpoint,
+    options: &PeerOptions,
+    contract_text: &str,
+    contract: &Contract,
+    connected: [bool; 4],
+) -> Result<Result<Vec<Link>, String>, String> {
+    let mut links: Vec<Link> = Vec::new();
+    let opened = |links: &[Link]| -> Vec<quinn::Connection> {
+        links.iter().map(|link| link.connection.clone()).collect()
+    };
+
+    // Link to the peers that accept, one after another.
+    for &target in &options.connect {
         let connecting = endpoint
             .connect(target, "pinch64-peer")
             .map_err(|error| error.to_string())?;
         let connection = match tokio::time::timeout(options.timeout, connecting).await {
-            Err(_) => return Ok(Err("the handshake timed out".into())),
-            Ok(Err(error)) => return Ok(Err(format!("the handshake failed: {error}"))),
+            Err(_) => {
+                return refuse(
+                    &opened(&links),
+                    format!("the handshake with {target} timed out"),
+                );
+            }
+            Ok(Err(error)) => {
+                return refuse(&opened(&links), format!("the handshake failed: {error}"));
+            }
             Ok(Ok(connection)) => connection,
         };
+        let mut all = opened(&links);
+        all.push(connection.clone());
         let (mut send, mut recv) = match connection.open_bi().await {
             Ok(streams) => streams,
-            Err(error) => return Ok(Err(format!("the host closed the connection: {error}"))),
+            Err(error) => return refuse(&all, format!("the peer closed the link: {error}")),
         };
-        let sent = send
-            .write_all(&hello(
-                contract_text,
-                &options.ports,
-                options.delay,
-                options.fields,
-            ))
-            .await;
-        if let Err(error) = sent {
-            return Ok(Err(format!("the host closed the connection: {error}")));
+        let message = hello(contract_text, &options.ports, options.delay, options.fields);
+        if let Err(error) = send.write_all(&message).await {
+            return refuse(&all, format!("the peer closed the link: {error}"));
         }
         send.finish().map_err(|error| error.to_string())?;
         let message =
             match tokio::time::timeout(options.timeout, recv.read_to_end(SETUP_LIMIT)).await {
-                Err(_) => return Ok(Err("no answer in time".into())),
-                Ok(Err(error)) => return Ok(Err(format!("reading the answer: {error}"))),
+                Err(_) => return refuse(&all, "no answer in time".into()),
+                Ok(Err(error)) => return refuse(&all, format!("reading the answer: {error}")),
                 Ok(Ok(message)) => message,
             };
         let text = String::from_utf8(message).map_err(|_| "the answer is not text")?;
         if let Some(reasons) = text.strip_prefix("refused\n") {
-            return Ok(Err(format!(
-                "the host refused this peer:\n{}",
-                reasons.trim_end()
-            )));
+            return refuse(
+                &all,
+                format!(
+                    "the peer at {target} refused this peer:\n{}",
+                    reasons.trim_end()
+                ),
+            );
         }
         let words: Vec<&str> = text.trim_end().split(' ').collect();
         let (remote, epoch) = match words[..] {
@@ -660,70 +752,218 @@ async fn setup(
                 parse_ports(remote).ok_or("the answer's ports are malformed")?,
                 number::<u64>(epoch, "epoch")?,
             ),
-            _ => return Err("the answer is malformed".into()),
+            _ => return refuse(&all, "the answer is malformed".into()),
         };
-        if let Some(problem) = port_problem(&options.ports, &remote, connected) {
-            connection.close(1u32.into(), b"refused");
-            return Ok(Err(format!("the host's ports do not fit: {problem}")));
+        // What a peer sends on a link it must not own here or hear on
+        // another link.
+        if overlap(&options.ports, &remote) || links.iter().any(|link| overlap(&link.recv, &remote))
+        {
+            return refuse(
+                &all,
+                format!(
+                    "the peer at {target} sends ports {} twice",
+                    port_list(&remote)
+                ),
+            );
         }
-        Ok(Ok((endpoint, connection, Setup { epoch, remote })))
+        links.push(Link::new(connection, epoch, options.ports.clone(), remote));
+    }
+
+    // Accept the other peers, then answer them all at once, so that none
+    // boots in a room that another peer cannot join.
+    let mut hellos: Vec<(quinn::Connection, quinn::SendStream, _)> = Vec::new();
+    // On a failure, the peers already accepted learn of it at once.
+    let pending = |links: &[Link], hellos: &[(quinn::Connection, quinn::SendStream, _)]| {
+        let mut all = opened(links);
+        all.extend(hellos.iter().map(|(connection, _, _)| connection.clone()));
+        all
+    };
+    for _ in 0..options.accept {
+        let incoming = match tokio::time::timeout(options.timeout, endpoint.accept()).await {
+            Ok(Some(incoming)) => incoming,
+            _ => {
+                return refuse(
+                    &pending(&links, &hellos),
+                    "a peer did not link in time".into(),
+                );
+            }
+        };
+        let connection = match incoming.await {
+            Ok(connection) => connection,
+            Err(error) => {
+                return refuse(
+                    &pending(&links, &hellos),
+                    format!("the handshake failed: {error}"),
+                );
+            }
+        };
+        let streams = tokio::time::timeout(options.timeout, connection.accept_bi()).await;
+        let Ok(Ok((send, mut recv))) = streams else {
+            connection.close(1u32.into(), b"refused");
+            return refuse(&pending(&links, &hellos), "no hello in time".into());
+        };
+        let message =
+            match tokio::time::timeout(options.timeout, recv.read_to_end(SETUP_LIMIT)).await {
+                Ok(Ok(message)) => message,
+                _ => {
+                    connection.close(1u32.into(), b"refused");
+                    return refuse(
+                        &pending(&links, &hellos),
+                        "the hello did not end in time".into(),
+                    );
+                }
+            };
+        let verdict = check_hello(&message, contract, options.delay, options.fields);
+        hellos.push((connection, send, verdict));
+    }
+    let mut owners: Vec<&[usize]> = vec![&options.ports];
+    let mut refusals: Vec<Option<Vec<String>>> = Vec::new();
+    for (_, _, verdict) in &hellos {
+        refusals.push(match verdict {
+            Err(reasons) => Some(reasons.clone()),
+            Ok(theirs) if owners.iter().any(|ports| overlap(ports, theirs)) => Some(vec![format!(
+                "the peers must own the connected ports {}, each once",
+                port_list(&(0..4).filter(|&port| connected[port]).collect::<Vec<_>>())
+            )]),
+            Ok(theirs) => {
+                owners.push(theirs);
+                None
+            }
+        });
+    }
+    // A relaying host knows the whole room now; the others check it once
+    // they are linked to every peer.
+    let room_problem = if options.relay && refusals.iter().all(Option::is_none) {
+        coverage_problem(&owners, connected)
+    } else {
+        None
+    };
+    let refused = refusals.iter().any(Option::is_some) || room_problem.is_some();
+    let mut answered = Vec::new();
+    for ((connection, mut send, verdict), refusal) in hellos.into_iter().zip(&refusals) {
+        let text = match (refusal, &room_problem, verdict) {
+            (Some(reasons), _, _) => format!("refused\n{}\n", reasons.join("\n")),
+            (None, Some(problem), _) => format!("refused\n{problem}\n"),
+            (None, None, _) if refused => "refused\nanother peer was refused\n".to_owned(),
+            (None, None, Ok(theirs)) => {
+                let epoch = new_epoch(&format!("{:?}", connection.remote_address()));
+                let sends: Vec<usize> = if options.relay {
+                    (0..4)
+                        .filter(|&port| connected[port] && !theirs.contains(&port))
+                        .collect()
+                } else {
+                    options.ports.clone()
+                };
+                let text = format!("welcome ports {} epoch {epoch}\n", port_list(&sends));
+                links.push(Link::new(connection.clone(), epoch, sends, theirs));
+                text
+            }
+            (None, None, Err(_)) => unreachable!("a refused hello has reasons"),
+        };
+        if send.write_all(text.as_bytes()).await.is_ok() {
+            let _ = send.finish();
+        }
+        answered.push((connection, send, text));
+    }
+    if refused {
+        let mut reasons = Vec::new();
+        for (connection, send, text) in answered {
+            // Let the answer reach the peer before closing.
+            let _ = tokio::time::timeout(Duration::from_secs(2), send.stopped()).await;
+            connection.close(1u32.into(), b"refused");
+            reasons.push(text.trim_end().to_owned());
+        }
+        return refuse(
+            &opened(&links),
+            format!("refused the room:\n{}", reasons.join("\n")),
+        );
+    }
+    for (_, send, _) in answered {
+        let _ = tokio::time::timeout(Duration::from_secs(2), send.stopped()).await;
+    }
+
+    // Every connected port must reach this peer once: its own, or on one
+    // link.
+    let mut heard: Vec<&[usize]> = vec![&options.ports];
+    heard.extend(links.iter().map(|link| &link.recv[..]));
+    if let Some(problem) = coverage_problem(&heard, connected) {
+        return refuse(&opened(&links), format!("the room does not fit: {problem}"));
+    }
+    for (index, link) in links.iter_mut().enumerate() {
+        link.seed = (options.seed << 40) ^ ((index as u64) << 32);
+    }
+    Ok(Ok(links))
+}
+
+/// The close code of a link once both of its peers hold every entry it
+/// carries. It is not 0, which Quinn uses when a connection is dropped
+/// without a close.
+const DONE: u32 = 2;
+
+/// Closes every link with code 1 unless they were taken.
+struct Closing(Vec<quinn::Connection>);
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        for connection in &self.0 {
+            connection.close(1u32.into(), b"failed");
+        }
     }
 }
 
-/// Sends input datagrams: entries from the other peer's acknowledgement up
-/// to `known`, at most a window of them, with this peer's own
-/// acknowledgement. Fault injection drops or reorders them here.
-struct Sender<'a> {
+type Event = (usize, Result<Vec<u8>, quinn::ConnectionError>);
+
+/// One peer's session state across its links.
+struct Peer<'a> {
     options: &'a PeerOptions,
-    script: &'a Script,
-    epoch: u64,
-    sequence: u64,
-    held: Option<Vec<u8>>,
-    /// When a datagram was last sent, for resends.
-    last: Instant,
-    /// Send without fault injection: the closing acknowledgements.
-    exempt: bool,
+    links: Vec<Link>,
+    store: Store,
+    stats: Stats,
+    /// When each entry of each port arrived on a link, on the host's
+    /// clock; 0 for none.
+    arrived: [Vec<u64>; 4],
+    events: tokio::sync::mpsc::UnboundedReceiver<Event>,
 }
 
-impl Sender<'_> {
-    fn local(&self, entry: u32) -> Vec<Pad> {
-        let ports = self.script.ports_at(u64::from(entry));
-        self.options
-            .ports
-            .iter()
-            .map(|&port| Pad::from(ports[port].unwrap_or_default()))
-            .collect()
-    }
-
-    fn send(
-        &mut self,
-        connection: &quinn::Connection,
-        stats: &mut Stats,
-        acked: u32,
-        known: u32,
-        holding: u32,
-    ) {
-        self.last = Instant::now();
-        let last = known.min(acked.saturating_add(wire::WINDOW));
-        let entries: Vec<Vec<Pad>> = (acked..last).map(|entry| self.local(entry)).collect();
-        let datagram = wire::encode(self.epoch, acked, holding, &entries);
-        self.sequence += 1;
-        // Each role drops its own choice of sequence numbers.
-        let role = u64::from(self.options.listen.is_some()) << 63;
-        if !self.exempt && wire::dropped(self.sequence ^ role, self.options.drop) {
-            stats.dropped += 1;
+impl Peer<'_> {
+    /// Send a link the entries the other peer lacks, up to a window, with
+    /// this peer's acknowledgement. Fault injection drops or reorders them
+    /// here, except for the closing acknowledgements.
+    fn send(&mut self, index: usize, exempt: bool) {
+        let options = self.options;
+        let link = &mut self.links[index];
+        if link.closed.is_some() {
+            return;
+        }
+        link.last = Instant::now();
+        let known = self.store.contiguous(&link.send);
+        let first = link.acked;
+        let last = known.min(first.saturating_add(wire::WINDOW));
+        let entries: Vec<Vec<Pad>> = (first..last)
+            .map(|entry| {
+                link.send
+                    .iter()
+                    .map(|&port| self.store.get(port, entry).expect("contiguous"))
+                    .collect()
+            })
+            .collect();
+        let holding = self.store.contiguous(&link.recv);
+        let datagram = wire::encode(link.epoch, first, holding, &entries);
+        link.sequence += 1;
+        if !exempt && wire::dropped(link.sequence ^ link.seed, options.drop) {
+            self.stats.dropped += 1;
             return;
         }
         let mut out = vec![datagram];
-        if self.options.reorder && !self.exempt {
-            match self.held.take() {
+        if options.reorder && !exempt {
+            match link.held.take() {
                 Some(earlier) => out.push(earlier),
-                None => self.held = out.pop(),
+                None => link.held = out.pop(),
             }
         }
-        if self.options.noise {
-            let mut noise = wire::encode(self.epoch, acked, holding, &entries);
-            match self.sequence % 3 {
+        if options.noise {
+            let mut noise = wire::encode(link.epoch, first, holding, &entries);
+            match link.sequence % 3 {
                 0 => noise[1] ^= 1,
                 1 => noise.push(0),
                 _ => noise[9..13].copy_from_slice(&u32::MAX.to_le_bytes()),
@@ -731,25 +971,125 @@ impl Sender<'_> {
             out.push(noise);
         }
         for datagram in out {
-            if connection.send_datagram(datagram.into()).is_ok() {
-                stats.sent += 1;
+            let bytes = datagram.len() as u64;
+            if link.connection.send_datagram(datagram.into()).is_ok() {
+                self.stats.sent += 1;
+                self.stats.sent_bytes += bytes;
             }
         }
     }
-}
 
-/// The close code of a session in which both peers hold every entry. It is
-/// not 0, which Quinn uses when a connection is dropped without a close.
-const DONE: u32 = 2;
-
-/// Closes the connection with code 1 unless it was taken.
-struct Closing(Option<quinn::Connection>);
-
-impl Drop for Closing {
-    fn drop(&mut self) {
-        if let Some(connection) = &self.0 {
-            connection.close(1u32.into(), b"failed");
+    /// Send again on every link that has sent nothing for 5 ms.
+    fn resend(&mut self) {
+        for index in 0..self.links.len() {
+            if self.links[index].last.elapsed() >= Duration::from_millis(5) {
+                self.send(index, false);
+            }
         }
+    }
+
+    /// Wait up to `wait` for an event, then take every event already
+    /// queued. A link that fails ends the session.
+    async fn pump(&mut self, wait: Duration) -> Result<(), String> {
+        let mut next = match tokio::time::timeout(wait, self.events.recv()).await {
+            Ok(Some(event)) => Some(event),
+            _ => None,
+        };
+        while let Some(event) = next {
+            self.take(event)?;
+            next = self.events.try_recv().ok();
+        }
+        Ok(())
+    }
+
+    /// Handle an event; a relaying peer passes new entries on at once.
+    fn take(&mut self, event: Event) -> Result<(), String> {
+        let from = event.0;
+        if self.handle(event)? && self.options.relay {
+            for index in (0..self.links.len()).filter(|&index| index != from) {
+                self.send(index, false);
+            }
+        }
+        Ok(())
+    }
+
+    /// Wait for the emulation thread's field while serving every link.
+    async fn field(
+        &mut self,
+        fields: &mut tokio::sync::mpsc::UnboundedReceiver<([u8; 32], u128)>,
+    ) -> Result<([u8; 32], u128), String> {
+        loop {
+            tokio::select! {
+                done = fields.recv() => return done.ok_or_else(|| "the emulation thread stopped".into()),
+                event = self.events.recv() => {
+                    if let Some(event) = event {
+                        self.take(event)?;
+                    }
+                }
+                () = tokio::time::sleep(Duration::from_millis(5)) => self.resend(),
+            }
+        }
+    }
+
+    /// Apply one datagram or a link's end. Datagrams from another epoch or
+    /// that fail the format's checks are counted and dropped; an entry
+    /// that contradicts one already held ends the session.
+    fn handle(&mut self, (index, read): Event) -> Result<bool, String> {
+        let fields = self.options.fields;
+        let link = &mut self.links[index];
+        let datagram = match read {
+            Ok(datagram) => datagram,
+            Err(quinn::ConnectionError::ApplicationClosed(close))
+                if close.error_code == DONE.into() =>
+            {
+                // The other peer held every entry of this link.
+                link.acked = fields;
+                link.closed = Some(true);
+                return Ok(false);
+            }
+            Err(error) => {
+                link.closed = Some(false);
+                return Err(format!(
+                    "the link to ports {} ended: {error}",
+                    port_list(&link.recv)
+                ));
+            }
+        };
+        let mut arrived = false;
+        match wire::decode(&datagram, link.epoch, link.recv.len(), fields) {
+            Err(_) => self.stats.rejected += 1,
+            Ok(Received {
+                first,
+                holding,
+                entries,
+            }) => {
+                self.stats.received += 1;
+                link.acked = link.acked.max(holding);
+                let now = now_us();
+                for (entry, pads) in (first..).zip(entries) {
+                    let mut new = false;
+                    for (&port, pad) in link.recv.iter().zip(pads) {
+                        if self.store.insert(port, entry, pad)? {
+                            self.arrived[port][entry as usize] = now;
+                            new = true;
+                        }
+                    }
+                    if new {
+                        arrived = true;
+                    } else {
+                        self.stats.stale += 1;
+                    }
+                }
+            }
+        }
+        Ok(arrived)
+    }
+
+    /// Both peers of the link hold every entry it carries.
+    fn complete(&self, index: usize) -> bool {
+        let link = &self.links[index];
+        link.acked >= self.options.fields
+            && self.store.contiguous(&link.recv) >= self.options.fields
     }
 }
 
@@ -796,165 +1136,186 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(2));
     }
     let started = Instant::now();
-    let (endpoint, connection, setup) =
+    let Room { endpoint, links } =
         match setup(&options, &contract_text, &contract, connected).await? {
-            Ok(done) => done,
+            Ok(room) => room,
             Err(refusal) => {
                 eprintln!("{refusal}");
                 return Ok(ExitCode::from(1));
             }
         };
     let setup_ns = started.elapsed().as_nanos();
-    // Any early return from here on closes with code 1, so that the other
-    // peer never mistakes it for a completed session.
-    let mut closing = Closing(Some(connection.clone()));
-    let mut session = boot(&bytes);
-
-    let mut stats = Stats::default();
-    let rest = at_rest(&script);
-    let mut remote = Entries::new(options.fields, setup.remote.len());
-    // The other peer holds every entry of ours before this.
-    let mut acked = 0u32;
-    let mut sender = Sender {
+    // Any early return from here on closes every link with code 1, so
+    // that no peer mistakes it for a completed session.
+    let mut closing = Closing(links.iter().map(|link| link.connection.clone()).collect());
+    let (tell, events) = tokio::sync::mpsc::unbounded_channel();
+    for (index, link) in links.iter().enumerate() {
+        let connection = link.connection.clone();
+        let tell = tell.clone();
+        tokio::spawn(async move {
+            loop {
+                let read = connection.read_datagram().await;
+                let end = read.is_err();
+                if tell
+                    .send((index, read.map(|datagram| datagram.to_vec())))
+                    .is_err()
+                    || end
+                {
+                    break;
+                }
+            }
+        });
+    }
+    let fields = options.fields;
+    let mut peer = Peer {
         options: &options,
-        script: &script,
-        epoch: setup.epoch,
-        sequence: 0,
-        held: None,
-        last: Instant::now(),
-        exempt: false,
+        links,
+        store: Store::new(fields),
+        stats: Stats::default(),
+        arrived: std::array::from_fn(|_| vec![0; fields as usize]),
+        events,
     };
-    let mut digests = Vec::with_capacity(options.fields as usize);
-    for request in 0..options.fields {
-        // This request's local entries exist once the request starts.
-        sender.send(
-            &connection,
-            &mut stats,
-            acked,
-            request + 1,
-            remote.contiguous(),
-        );
+    // The machine runs on its own thread, so that this one keeps serving
+    // the links during a field.
+    let (to_machine, requests) = std::sync::mpsc::channel::<[Option<ControllerState>; 4]>();
+    let (machine_done, mut done_fields) = tokio::sync::mpsc::unbounded_channel();
+    let machine = std::thread::spawn(move || {
+        let mut session = boot(&bytes);
+        for ports in requests {
+            let start = Instant::now();
+            run(&mut session, ports);
+            let field = (digest(&session), start.elapsed().as_nanos());
+            if machine_done.send(field).is_err() {
+                break;
+            }
+        }
+    });
+    let rest = at_rest(&script);
+    let all: Vec<usize> = (0..4).filter(|&port| connected[port]).collect();
+    let mut produced = Vec::with_capacity(fields as usize);
+    let mut digests = Vec::with_capacity(fields as usize);
+    let clock = Instant::now();
+    for request in 0..fields {
+        if options.pace > 0 {
+            let due = clock
+                + Duration::from_nanos(
+                    u64::from(request) * 1_000_000_000 / u64::from(options.pace),
+                );
+            if Instant::now() > due + Duration::from_millis(1) {
+                peer.stats.late += 1;
+            }
+            while let Some(left) = due.checked_duration_since(Instant::now()) {
+                peer.pump(left.min(Duration::from_millis(5))).await?;
+                peer.resend();
+            }
+        }
+        // This request's own entries exist once the request starts.
+        let own = script.ports_at(u64::from(request));
+        for &port in &options.ports {
+            peer.store
+                .insert(port, request, Pad::from(own[port].unwrap_or_default()))?;
+        }
+        produced.push(now_us());
+        for index in 0..peer.links.len() {
+            peer.send(index, false);
+        }
         let ports = match request.checked_sub(options.delay) {
             None => rest,
             Some(entry) => {
                 let waited = Instant::now();
                 let mut stalled = false;
-                while remote.get(entry).is_none() {
+                while all
+                    .iter()
+                    .any(|&port| peer.store.get(port, entry).is_none())
+                {
                     stalled = true;
                     if waited.elapsed() > options.timeout {
-                        eprintln!("the peer sent no entry {entry} in time");
+                        eprintln!("no entry {entry} of every port arrived in time");
                         return Ok(ExitCode::from(1));
                     }
-                    let read =
-                        tokio::time::timeout(Duration::from_millis(5), connection.read_datagram())
-                            .await;
-                    match read {
-                        Ok(Ok(datagram)) => {
-                            receive(&datagram, &setup, &mut remote, &mut acked, &mut stats)?
-                        }
-                        Ok(Err(error)) => return Err(format!("the connection ended: {error}")),
-                        Err(_) => {}
-                    }
-                    // Send again what is unacknowledged every 5 ms, even
-                    // while other datagrams arrive.
-                    if sender.last.elapsed() >= Duration::from_millis(5) {
-                        sender.send(
-                            &connection,
-                            &mut stats,
-                            acked,
-                            request + 1,
-                            remote.contiguous(),
-                        );
-                    }
+                    peer.pump(Duration::from_millis(5)).await?;
+                    peer.resend();
                 }
                 if stalled {
                     let ns = waited.elapsed().as_nanos();
-                    stats.stalls += 1;
-                    stats.stall_ns += ns;
-                    stats.longest_stall_ns = stats.longest_stall_ns.max(ns);
+                    peer.stats.stalls += 1;
+                    peer.stats.stall_ns += ns;
+                    peer.stats.longest_stall_ns = peer.stats.longest_stall_ns.max(ns);
                 }
                 let mut ports = rest;
-                for (&port, pad) in options.ports.iter().zip(sender.local(entry)) {
-                    ports[port] = Some(pad.into());
-                }
-                let theirs = remote.get(entry).expect("arrived");
-                for (&port, &pad) in setup.remote.iter().zip(theirs) {
-                    ports[port] = Some(pad.into());
+                for &port in &all {
+                    ports[port] = peer.store.get(port, entry).map(ControllerState::from);
                 }
                 ports
             }
         };
-        // Take what has arrived without waiting.
-        while let Ok(Ok(datagram)) =
-            tokio::time::timeout(Duration::ZERO, connection.read_datagram()).await
-        {
-            receive(&datagram, &setup, &mut remote, &mut acked, &mut stats)?;
-        }
-        let start = Instant::now();
-        run(&mut session, ports);
-        digests.push(digest(&session));
-        stats.run_ns += start.elapsed().as_nanos();
+        to_machine
+            .send(ports)
+            .map_err(|_| "the emulation thread stopped")?;
+        let (digest, ns) = peer.field(&mut done_fields).await?;
+        digests.push(digest);
+        peer.stats.run_ns += ns;
     }
-    // Keep sending until the other peer holds every entry, and keep
-    // acknowledging until it has every entry of ours. A peer closes with
-    // code DONE only once both hold every entry, so that close stands in for
-    // an acknowledgement lost on the way.
+    drop(to_machine);
+    machine.join().map_err(|_| "the emulation thread failed")?;
+    // Keep sending until every link's other peer holds every entry, and
+    // keep acknowledging until this peer has every entry of every link. A
+    // link closes with code DONE only once both of its peers hold every
+    // entry it carries, so that close stands in for an acknowledgement
+    // lost on the way.
     let finishing = Instant::now();
-    let done = |acked: u32, remote: &Entries| {
-        acked >= options.fields && remote.contiguous() >= options.fields
-    };
-    while !done(acked, &remote) && finishing.elapsed() < options.timeout {
-        if sender.last.elapsed() >= Duration::from_millis(5) {
-            sender.send(
-                &connection,
-                &mut stats,
-                acked,
-                options.fields,
-                remote.contiguous(),
-            );
-        }
-        let read = tokio::time::timeout(Duration::from_millis(5), connection.read_datagram()).await;
-        match read {
-            Ok(Ok(datagram)) => receive(&datagram, &setup, &mut remote, &mut acked, &mut stats)?,
-            Ok(Err(quinn::ConnectionError::ApplicationClosed(close)))
-                if close.error_code == DONE.into() =>
-            {
-                acked = options.fields;
-                break;
-            }
-            Ok(Err(_)) => break,
-            Err(_) => {}
+    let links = peer.links.len();
+    let finished = |peer: &Peer| (0..links).all(|index| peer.complete(index));
+    while !finished(&peer) && finishing.elapsed() < options.timeout {
+        peer.resend();
+        if peer.pump(Duration::from_millis(5)).await.is_err() {
+            break;
         }
     }
-    let complete = done(acked, &remote);
+    let complete = finished(&peer);
     // Acknowledge the end a few more times, without fault injection: the
-    // other peer may still wait for it.
-    sender.exempt = true;
+    // other peers may still wait for it.
     for _ in 0..3 {
-        sender.send(
-            &connection,
-            &mut stats,
-            acked,
-            options.fields,
-            remote.contiguous(),
-        );
+        for index in 0..links {
+            peer.send(index, true);
+        }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let rtt = connection.rtt();
-    let path = connection.stats().path;
-    closing.0 = None;
-    connection.close(if complete { DONE } else { 1 }.into(), b"done");
+    let reports: Vec<serde_json::Value> = peer
+        .links
+        .iter()
+        .map(|link| {
+            serde_json::json!({
+                "sends": link.send.iter().map(|port| port + 1).collect::<Vec<_>>(),
+                "hears": link.recv.iter().map(|port| port + 1).collect::<Vec<_>>(),
+                "rtt_us": link.connection.rtt().as_micros() as u64,
+                "lost_packets": link.connection.stats().path.lost_packets,
+            })
+        })
+        .collect();
+    closing.0.clear();
+    for link in &peer.links {
+        if link.closed.is_none() {
+            link.connection
+                .close(if complete { DONE } else { 1 }.into(), b"done");
+        }
+    }
     let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+    let stats = &peer.stats;
+    let arrived: serde_json::Map<String, serde_json::Value> = (0..4)
+        .filter(|&port| connected[port] && !options.ports.contains(&port))
+        .map(|port| ((port + 1).to_string(), peer.arrived[port].clone().into()))
+        .collect();
     let report = serde_json::json!({
-        "role": if options.listen.is_some() { "host" } else { "guest" },
+        "relay": options.relay,
         "ports": options.ports.iter().map(|port| port + 1).collect::<Vec<_>>(),
-        "remote_ports": setup.remote.iter().map(|port| port + 1).collect::<Vec<_>>(),
+        "links": reports,
         "delay": options.delay,
         "fields": options.fields,
+        "pace_hz": options.pace,
         "setup_ms": setup_ns as f64 / 1e6,
-        "rtt_us": rtt.as_micros() as u64,
-        "lost_packets": path.lost_packets,
         "sent_datagrams": stats.sent,
+        "sent_bytes": stats.sent_bytes,
         "dropped_datagrams": stats.dropped,
         "received_datagrams": stats.received,
         "rejected_datagrams": stats.rejected,
@@ -962,56 +1323,75 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         "stalls": stats.stalls,
         "stall_ms": stats.stall_ns as f64 / 1e6,
         "longest_stall_ms": stats.longest_stall_ns as f64 / 1e6,
+        "late_requests": stats.late,
         "run_ms": stats.run_ns as f64 / 1e6,
-        "peer_holds_all": acked >= options.fields,
-        "holds_all": remote.contiguous() >= options.fields,
+        "complete": complete,
+        "produced_us": produced,
+        "arrived_us": arrived,
         "digests": digests.iter().map(|digest| hex(digest)).collect::<Vec<_>>(),
     });
     println!("{report}");
     Ok(if complete {
         ExitCode::SUCCESS
     } else {
-        eprintln!("the session ended before both peers held every entry");
+        eprintln!("the session ended before every link's peers held all of its entries");
         ExitCode::from(1)
     })
 }
 
-/// Apply one datagram. Datagrams from another epoch or that fail the
-/// format's checks are counted and dropped; an entry that contradicts one
-/// already held ends the session.
-fn receive(
-    datagram: &[u8],
-    setup: &Setup,
-    remote: &mut Entries,
-    acked: &mut u32,
-    stats: &mut Stats,
-) -> Result<(), String> {
-    match wire::decode(datagram, setup.epoch, setup.remote.len(), remote.len()) {
-        Err(_) => stats.rejected += 1,
-        Ok(Received {
-            first,
-            holding,
-            entries,
-        }) => {
-            stats.received += 1;
-            *acked = (*acked).max(holding);
-            for (entry, pads) in (first..).zip(entries) {
-                if !remote.insert(entry, pads)? {
-                    stats.stale += 1;
-                }
-            }
-        }
+/// Percentiles of a latency sample, in milliseconds.
+fn summary(mut sample: Vec<f64>) -> serde_json::Value {
+    if sample.is_empty() {
+        return serde_json::Value::Null;
     }
-    Ok(())
+    sample.sort_by(f64::total_cmp);
+    let at = |share: f64| sample[((sample.len() - 1) as f64 * share).round() as usize];
+    serde_json::json!({
+        "entries": sample.len(),
+        "p50_ms": at(0.5),
+        "p95_ms": at(0.95),
+        "max_ms": at(1.0),
+    })
 }
 
-/// Run both peers on loopback and compare them with the plain run.
-fn pair(args: &[String]) -> Result<ExitCode, String> {
+/// A peer process the room driver started, with its output read on its
+/// own thread so that no pipe fills.
+struct Child {
+    process: std::process::Child,
+    output: std::thread::JoinHandle<(String, String)>,
+}
+
+/// Start one peer; for a listening peer, read the address it bound.
+fn start(command: &mut Command, listens: bool) -> Result<(Child, Option<String>), String> {
+    let mut process = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let mut stdout = std::io::BufReader::new(process.stdout.take().expect("piped"));
+    let mut stderr = process.stderr.take().expect("piped");
+    let mut address = None;
+    if listens {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut stdout, &mut line).map_err(|e| e.to_string())?;
+        address = line.trim().strip_prefix("listening ").map(str::to_owned);
+    }
+    let output = std::thread::spawn(move || {
+        let (mut out, mut error) = (String::new(), String::new());
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut out);
+        let _ = std::io::Read::read_to_string(&mut stderr, &mut error);
+        (out, error)
+    });
+    Ok((Child { process, output }, address))
+}
+
+/// Run a room of peers on loopback and compare them with the plain run.
+fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut args = args.iter();
     let mut directory = None;
     let mut extra: Vec<String> = Vec::new();
-    let mut host_ports = String::from("1");
-    let mut guest_ports = String::from("2,3,4");
+    let mut seats = String::from("1/2,3,4");
+    let mut topology = String::from("routed");
     let mut case = String::from("ok");
     let mut noise = false;
     let mut fields = 0u32;
@@ -1021,12 +1401,12 @@ fn pair(args: &[String]) -> Result<ExitCode, String> {
         let name = arg.as_str();
         match name {
             "--work" => directory = Some(PathBuf::from(value(&mut args, name)?)),
-            "--host-ports" => host_ports = value(&mut args, name)?.into(),
-            "--guest-ports" => guest_ports = value(&mut args, name)?.into(),
+            "--seats" => seats = value(&mut args, name)?.into(),
+            "--topology" => topology = value(&mut args, name)?.into(),
             "--case" => case = value(&mut args, name)?.into(),
             "--fields" => fields = number(value(&mut args, name)?, name)?,
             "--delay" => delay = number(value(&mut args, name)?, name)?,
-            "--drop" | "--timeout-ms" => {
+            "--drop" | "--timeout-ms" | "--pace-hz" => {
                 extra.push(arg.clone());
                 extra.push(value(&mut args, name)?.into());
             }
@@ -1037,11 +1417,21 @@ fn pair(args: &[String]) -> Result<ExitCode, String> {
         }
     }
     let [image, script_path, contract] = <[String; 3]>::try_from(positional)
-        .map_err(|_| "usage: pair IMAGE SCRIPT CONTRACT --work DIR --fields N [options]")?;
-    let directory = directory.ok_or("pair: --work DIR is required")?;
+        .map_err(|_| "usage: room IMAGE SCRIPT CONTRACT --work DIR --fields N [options]")?;
+    let directory = directory.ok_or("room: --work DIR is required")?;
     if fields == 0 {
-        return Err("pair: --fields is required".into());
+        return Err("room: --fields is required".into());
     }
+    let mut seats: Vec<String> = seats.split('/').map(str::to_owned).collect();
+    let peers = seats.len();
+    if !(2..=4).contains(&peers) {
+        return Err("room: --seats gives 2 to 4 peers' ports, as 1/2,3/4".into());
+    }
+    let routed = match topology.as_str() {
+        "routed" => true,
+        "direct" => false,
+        _ => return Err("room: --topology is routed or direct".into()),
+    };
     let cases = [
         "ok",
         "guest-key",
@@ -1051,11 +1441,15 @@ fn pair(args: &[String]) -> Result<ExitCode, String> {
         "port-overlap",
     ];
     if !cases.contains(&case.as_str()) {
-        return Err(format!("pair: --case is one of {cases:?}"));
+        return Err(format!("room: --case is one of {cases:?}"));
     }
     let me = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut pins = Vec::new();
-    for name in ["host", "guest", "stranger"] {
+    let names: Vec<String> = (0..peers)
+        .map(|index| format!("peer{index}"))
+        .chain([String::from("stranger")])
+        .collect();
+    for name in &names {
         let output = Command::new(&me)
             .arg("keygen")
             .arg(directory.join(name))
@@ -1066,102 +1460,121 @@ fn pair(args: &[String]) -> Result<ExitCode, String> {
         }
         pins.push(String::from_utf8_lossy(&output.stdout).trim().to_owned());
     }
-    // The faulty side of each refusal case is the guest.
-    let guest_contract = directory.join("guest.contract");
+    // The faulty peer of each refusal case is the last one.
+    let faulty = peers - 1;
+    let faulty_contract = directory.join("faulty.contract");
     let text = std::fs::read_to_string(&contract).map_err(|error| error.to_string())?;
-    let guest_text = match case.as_str() {
+    let faulty_text = match case.as_str() {
         "other-contract" => text.replace("\ncpu reference\n", "\ncpu native\n"),
-        // The guest's own contract agrees with its delay, so the host is
-        // the one to refuse.
+        // The faulty peer's own contract agrees with its delay, so another
+        // peer is the one to refuse.
         "other-delay" => text.replace(
             &format!("\ntimeline delay {delay}"),
             &format!("\ntimeline delay {}", delay + 1),
         ),
         _ => text,
     };
-    std::fs::write(&guest_contract, guest_text).map_err(|error| error.to_string())?;
-    let guest_keys = if case == "guest-key" {
-        "stranger"
-    } else {
-        "guest"
-    };
-    // The guest pins a stranger as the host.
-    let host_pin = if case == "host-key" {
-        &pins[2]
-    } else {
-        &pins[0]
-    };
-    let guest_delay = if case == "other-delay" {
-        delay + 1
-    } else {
-        delay
-    };
+    std::fs::write(&faulty_contract, faulty_text).map_err(|error| error.to_string())?;
     if case == "port-overlap" {
-        guest_ports = host_ports.clone();
+        seats[faulty] = seats[0].clone();
     }
-    let common = |ports: &str, delay: u32| -> Vec<String> {
-        let mut args = vec![
-            String::from("--ports"),
-            ports.into(),
-            "--fields".into(),
-            fields.to_string(),
-            "--delay".into(),
-            delay.to_string(),
-        ];
-        args.extend(extra.iter().cloned());
-        args
-    };
-    let mut host = Command::new(&me)
-        .arg("peer")
-        .args(["--listen", "127.0.0.1:0", "--keys"])
-        .arg(directory.join("host"))
-        .args(["--peer-pin", &pins[1], "--contract", &contract])
-        .args(common(&host_ports, delay))
-        .args([&image, &script_path])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let mut host_out = std::io::BufReader::new(host.stdout.take().expect("piped"));
-    let mut line = String::new();
-    std::io::BufRead::read_line(&mut host_out, &mut line).map_err(|e| e.to_string())?;
-    let address = line
-        .trim()
-        .strip_prefix("listening ")
-        .ok_or_else(|| format!("the host did not listen: {line:?}"))?
-        .to_owned();
-    let guest = Command::new(&me)
-        .arg("peer")
-        .args(["--connect", &address, "--keys"])
-        .arg(directory.join(guest_keys))
-        .args(["--peer-pin", host_pin, "--contract"])
-        .arg(&guest_contract)
-        .args(common(&guest_ports, guest_delay))
-        .args(noise.then_some("--noise"))
-        .args([&image, &script_path])
-        .output()
-        .map_err(|error| error.to_string())?;
-    let mut host_rest = String::new();
-    std::io::Read::read_to_string(&mut host_out, &mut host_rest).map_err(|e| e.to_string())?;
-    let host_output = host.wait_with_output().map_err(|error| error.to_string())?;
-    let host_error = String::from_utf8_lossy(&host_output.stderr)
-        .trim()
-        .to_owned();
-    let guest_text = String::from_utf8_lossy(&guest.stdout).into_owned();
-    let guest_error = String::from_utf8_lossy(&guest.stderr).trim().to_owned();
+    let mut children: Vec<Child> = Vec::new();
+    let mut addresses: Vec<String> = Vec::new();
+    for (index, ports) in seats.iter().enumerate() {
+        let is_faulty = index == faulty && case != "ok";
+        let mut command = Command::new(&me);
+        command.arg("peer");
+        let keys = if is_faulty && case == "guest-key" {
+            peers
+        } else {
+            index
+        };
+        command.arg("--keys").arg(directory.join(&names[keys]));
+        for other in (0..peers).filter(|&other| other != index) {
+            // The faulty peer pins a stranger in place of the first peer.
+            let pin = if is_faulty && case == "host-key" && other == 0 {
+                &pins[peers]
+            } else {
+                &pins[other]
+            };
+            command.args(["--peer-pin", pin]);
+        }
+        command.arg("--contract");
+        if is_faulty {
+            command.arg(&faulty_contract);
+        } else {
+            command.arg(&contract);
+        }
+        let peer_delay = if is_faulty && case == "other-delay" {
+            delay + 1
+        } else {
+            delay
+        };
+        command.args([
+            "--ports",
+            ports,
+            "--fields",
+            &fields.to_string(),
+            "--delay",
+            &peer_delay.to_string(),
+            "--seed",
+            &index.to_string(),
+        ]);
+        command.args(&extra);
+        if noise && index == peers - 1 {
+            command.arg("--noise");
+        }
+        // Host-routed: the first peer relays and every other links to it.
+        // Direct: each peer links to every earlier one and accepts the
+        // later ones.
+        let (accept, connect) = if routed {
+            if index == 0 { (peers - 1, 0) } else { (0, 1) }
+        } else {
+            (peers - 1 - index, index)
+        };
+        if accept > 0 {
+            command.args(["--listen", "127.0.0.1:0", "--accept", &accept.to_string()]);
+        }
+        if routed && index == 0 {
+            command.arg("--relay");
+        }
+        for address in &addresses[..connect] {
+            command.args(["--connect", address]);
+        }
+        command.args([&image, &script_path]);
+        let (child, address) = start(&mut command, accept > 0)?;
+        children.push(child);
+        if accept > 0 {
+            match address {
+                Some(address) => addresses.push(address),
+                None => {
+                    // A peer that stops before listening ends the room.
+                    for mut child in children {
+                        let _ = child.process.kill();
+                        let _ = child.process.wait();
+                    }
+                    return Err(format!("peer {index} did not listen"));
+                }
+            }
+        }
+    }
+    let mut outputs = Vec::new();
+    for mut child in children {
+        let status = child.process.wait().map_err(|error| error.to_string())?;
+        let (out, error) = child.output.join().map_err(|_| "a reader thread failed")?;
+        outputs.push((status.code(), out, error.trim().to_owned()));
+    }
     if case != "ok" {
-        // Both sides must stop before the session: neither reports one.
-        let refused = host_output.status.code() == Some(1)
-            && guest.status.code() == Some(1)
-            && host_rest.trim().is_empty()
-            && guest_text.trim().is_empty();
+        // Every peer must stop before the session: none reports one.
+        let refused = outputs.iter().all(|(code, out, _)| {
+            *code == Some(1) && out.lines().all(|line| line.starts_with("listening "))
+        });
         let report = serde_json::json!({
             "case": case,
+            "topology": topology,
             "refused": refused,
-            "host_exit": host_output.status.code(),
-            "guest_exit": guest.status.code(),
-            "host_stderr": host_error,
-            "guest_stderr": guest_error,
+            "exits": outputs.iter().map(|(code, _, _)| *code).collect::<Vec<_>>(),
+            "stderr": outputs.iter().map(|(_, _, error)| error.clone()).collect::<Vec<_>>(),
         });
         println!("{report}");
         return Ok(if refused {
@@ -1170,11 +1583,12 @@ fn pair(args: &[String]) -> Result<ExitCode, String> {
             ExitCode::FAILURE
         });
     }
-    if !host_output.status.success() || !guest.status.success() {
-        return Err(format!(
-            "a peer failed: host {} ({host_error}), guest {} ({guest_error})",
-            host_output.status, guest.status
-        ));
+    if let Some((index, (code, _, error))) = outputs
+        .iter()
+        .enumerate()
+        .find(|(_, (code, _, _))| *code != Some(0))
+    {
+        return Err(format!("peer {index} failed with {code:?}: {error}"));
     }
     let bytes = std::fs::read(&image).map_err(|error| error.to_string())?;
     let script_text = std::fs::read_to_string(&script_path).map_err(|e| e.to_string())?;
@@ -1184,10 +1598,56 @@ fn pair(args: &[String]) -> Result<ExitCode, String> {
         .map(|digest| hex(digest))
         .collect();
     let mut reports = Vec::new();
+    for (_, out, _) in &outputs {
+        let line = out
+            .lines()
+            .find(|line| line.starts_with('{'))
+            .ok_or("a peer printed no report")?;
+        let report: serde_json::Value =
+            serde_json::from_str(line).map_err(|error| format!("a peer's report: {error}"))?;
+        reports.push(report);
+    }
+    // One-way latency of each entry from its owner to each other peer, on
+    // the host's shared clock. In a host-routed room an entry between two
+    // guests crosses two links.
+    let owner = |port: usize| {
+        reports.iter().position(|report| {
+            report["ports"]
+                .as_array()
+                .is_some_and(|ports| ports.contains(&port.into()))
+        })
+    };
+    let (mut one_link, mut two_links) = (Vec::new(), Vec::new());
+    for (receiver, report) in reports.iter().enumerate() {
+        let Some(arrived) = report["arrived_us"].as_object() else {
+            continue;
+        };
+        for (port, times) in arrived {
+            let port: usize = port.parse().map_err(|_| "a port in a report")?;
+            let from = owner(port).ok_or("a port without an owner")?;
+            let produced = reports[from]["produced_us"]
+                .as_array()
+                .ok_or("a report without production times")?;
+            let relayed = routed && from != 0 && receiver != 0;
+            for (made, came) in produced.iter().zip(times.as_array().into_iter().flatten()) {
+                let (Some(made), Some(came)) = (made.as_u64(), came.as_u64()) else {
+                    continue;
+                };
+                if came == 0 {
+                    continue;
+                }
+                let ms = came.saturating_sub(made) as f64 / 1e3;
+                if relayed {
+                    two_links.push(ms);
+                } else {
+                    one_link.push(ms);
+                }
+            }
+        }
+    }
     let mut matched = true;
-    for text in [host_rest, guest_text] {
-        let mut report: serde_json::Value = serde_json::from_str(text.trim())
-            .map_err(|error| format!("a peer's report: {error}"))?;
+    let mut peers_out = Vec::new();
+    for mut report in reports {
         let digests: Vec<String> =
             serde_json::from_value(report["digests"].take()).map_err(|e| e.to_string())?;
         let first = digests
@@ -1195,14 +1655,25 @@ fn pair(args: &[String]) -> Result<ExitCode, String> {
             .zip(&expected)
             .position(|(ours, plain)| ours != plain);
         let same = first.is_none() && digests.len() == expected.len();
-        matched &= same && report["peer_holds_all"] == true && report["holds_all"] == true;
+        matched &= same && report["complete"] == true;
         report["matches_plain"] = same.into();
         report["first_difference"] = first.into();
-        reports.push(report);
+        if let Some(fields) = report.as_object_mut() {
+            fields.remove("produced_us");
+            fields.remove("arrived_us");
+        }
+        peers_out.push(report);
     }
     println!(
         "{}",
-        serde_json::json!({ "case": case, "matched": matched, "peers": reports })
+        serde_json::json!({
+            "case": case,
+            "topology": topology,
+            "matched": matched,
+            "latency_one_link": summary(one_link),
+            "latency_two_links": summary(two_links),
+            "peers": peers_out,
+        })
     );
     Ok(if matched {
         ExitCode::SUCCESS
