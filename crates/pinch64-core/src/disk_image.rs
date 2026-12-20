@@ -616,15 +616,108 @@ impl fmt::Debug for DiskImage {
 }
 
 /// Blocks the guest wrote to a disk, by LBA, each whole as last written.
+/// The disk image itself never changes; a host keeps these beside it.
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct DiskWrites {
+pub struct DiskWrites {
     blocks: BTreeMap<u16, Box<[u8]>>,
 }
 
+/// The first bytes of a [`DiskWrites`] file, with its format version.
+const WRITES_MAGIC: [u8; 8] = *b"P64DDW\x00\x01";
+
+/// Rejection of a [`DiskWrites`] file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiskWritesError {
+    /// The bytes are not a disk writes file of this version, or are cut
+    /// short or hold blocks the disk does not have.
+    Format,
+    /// The file holds writes to another disk.
+    OtherDisk,
+}
+
+impl fmt::Display for DiskWritesError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Format => "not a Pinch64 64DD disk writes file",
+            Self::OtherDisk => "the file holds writes to another disk",
+        })
+    }
+}
+
+impl std::error::Error for DiskWritesError {}
+
 impl DiskWrites {
     /// How many blocks the guest has written.
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.blocks.len()
+    }
+
+    /// Whether the guest has written nothing.
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
+    /// A file holding these writes to `disk`: [`WRITES_MAGIC`], the
+    /// disk's SHA-256, the block count as a big-endian `u32`, then each
+    /// block as its big-endian `u16` LBA and its bytes, in LBA order.
+    pub fn to_file(&self, disk: &DiskImage) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(
+            44 + self
+                .blocks
+                .values()
+                .map(|block| 2 + block.len())
+                .sum::<usize>(),
+        );
+        bytes.extend(WRITES_MAGIC);
+        bytes.extend(disk.sha256());
+        bytes.extend(
+            u32::try_from(self.blocks.len())
+                .expect("4,316 LBAs")
+                .to_be_bytes(),
+        );
+        for (lba, block) in &self.blocks {
+            bytes.extend(lba.to_be_bytes());
+            bytes.extend(&block[..]);
+        }
+        bytes
+    }
+
+    /// Read a file [`to_file`](Self::to_file) wrote for `disk`.
+    pub fn from_file(disk: &DiskImage, bytes: &[u8]) -> Result<Self, DiskWritesError> {
+        let rest = bytes
+            .strip_prefix(&WRITES_MAGIC)
+            .ok_or(DiskWritesError::Format)?;
+        let (sha256, rest) = rest
+            .split_first_chunk::<32>()
+            .ok_or(DiskWritesError::Format)?;
+        if *sha256 != disk.sha256() {
+            return Err(DiskWritesError::OtherDisk);
+        }
+        let (count, mut rest) = rest
+            .split_first_chunk::<4>()
+            .ok_or(DiskWritesError::Format)?;
+        let mut blocks = BTreeMap::new();
+        for _ in 0..u32::from_be_bytes(*count) {
+            let (lba, after) = rest
+                .split_first_chunk::<2>()
+                .ok_or(DiskWritesError::Format)?;
+            let lba = u16::from_be_bytes(*lba);
+            let length = disk
+                .blocks
+                .get(usize::from(lba))
+                .map(|place| usize::from(place.sector_bytes) * SECTORS_PER_BLOCK)
+                .ok_or(DiskWritesError::Format)?;
+            if after.len() < length || blocks.contains_key(&lba) {
+                return Err(DiskWritesError::Format);
+            }
+            let (block, after) = after.split_at(length);
+            blocks.insert(lba, block.into());
+            rest = after;
+        }
+        if !rest.is_empty() {
+            return Err(DiskWritesError::Format);
+        }
+        Ok(Self { blocks })
     }
 
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
@@ -1005,6 +1098,58 @@ pub(crate) mod tests {
             .filter(|&lba| disk.unreadable(lba))
             .collect();
         assert_eq!(unreadable, [8, 12]);
+    }
+
+    #[test]
+    fn a_writes_file_round_trips_for_its_own_disk_only() {
+        let disk = disk(image(0, &[]));
+        let mut writes = DiskWrites::default();
+        disk.write_sector(&mut writes, 0x5a2, 3, &[0xab; 192]);
+        disk.write_sector(&mut writes, 30, 0, &[0xcd; 232]);
+        let file = writes.to_file(&disk);
+        assert_eq!(file[..8], WRITES_MAGIC);
+        assert_eq!(DiskWrites::from_file(&disk, &file), Ok(writes.clone()));
+        let empty = DiskWrites::default().to_file(&disk);
+        assert_eq!(empty.len(), 44);
+        assert_eq!(
+            DiskWrites::from_file(&disk, &empty),
+            Ok(DiskWrites::default())
+        );
+
+        let other = super::DiskImage::new(image(1, &[]).into()).unwrap();
+        assert_eq!(
+            DiskWrites::from_file(&other, &file),
+            Err(DiskWritesError::OtherDisk)
+        );
+        let format = |change: &dyn Fn(&mut Vec<u8>)| {
+            let mut bytes = file.clone();
+            change(&mut bytes);
+            DiskWrites::from_file(&disk, &bytes)
+        };
+        assert_eq!(
+            format(&|b| b[7] = 2),
+            Err(DiskWritesError::Format),
+            "version"
+        );
+        assert_eq!(
+            format(&|b| b.truncate(b.len() - 1)),
+            Err(DiskWritesError::Format)
+        );
+        assert_eq!(format(&|b| b.push(0)), Err(DiskWritesError::Format));
+        // An LBA past the disk's 4,292.
+        assert_eq!(
+            format(&|b| b[44..46].copy_from_slice(&[0xff, 0xff])),
+            Err(DiskWritesError::Format)
+        );
+        // The same block twice.
+        let mut twice = file.clone();
+        twice[40..44].copy_from_slice(&3u32.to_be_bytes());
+        let first = 44..44 + 2 + 232 * 85;
+        twice.extend_from_within(first);
+        assert_eq!(
+            DiskWrites::from_file(&disk, &twice),
+            Err(DiskWritesError::Format)
+        );
     }
 
     #[test]

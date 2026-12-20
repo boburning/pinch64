@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    Accessory, CartridgeImage, DiskDriveIpl, DiskImage, EepromMode, Machine, PhysicalAddress,
-    VirtualAddress, m1::CONTROLLER_PAK_BYTES,
+    Accessory, CartridgeImage, DiskDriveIpl, DiskImage, DiskWrites, EepromMode, Machine,
+    PhysicalAddress, VirtualAddress, m1::CONTROLLER_PAK_BYTES,
 };
 use std::{fmt, sync::Arc};
 
@@ -279,6 +279,43 @@ impl Machine {
         self.disk_drive
             .as_mut()
             .and_then(crate::disk_drive::DiskDrive::eject)
+    }
+
+    /// Take the disk out of the attached 64DD as [`eject_disk`](Self::eject_disk)
+    /// does, returning the inserted image unchanged and what the guest wrote
+    /// to it, which [`insert_disk_with_writes`](Self::insert_disk_with_writes)
+    /// can put back under the same disk identity.
+    pub fn take_disk(&mut self) -> Option<(DiskImage, DiskWrites)> {
+        self.disk_drive
+            .as_mut()
+            .and_then(crate::disk_drive::DiskDrive::take)
+    }
+
+    /// Insert `disk` as [`insert_disk`](Self::insert_disk) does, with
+    /// `writes` as what the guest wrote to it before. Returns false without
+    /// a drive, when a disk is already inserted, or when `writes` does not
+    /// fit `disk`.
+    pub fn insert_disk_with_writes(&mut self, disk: DiskImage, writes: DiskWrites) -> bool {
+        self.disk_drive
+            .as_mut()
+            .is_some_and(|drive| drive.insert_with_writes(disk, writes))
+    }
+
+    /// What the guest wrote to the disk in the attached 64DD, if any.
+    pub fn disk_writes(&self) -> Option<&DiskWrites> {
+        self.disk_drive
+            .as_ref()
+            .and_then(crate::disk_drive::DiskDrive::writes)
+    }
+
+    /// Replace what the guest wrote to the inserted disk with `writes`, as
+    /// a host does before the console runs to resume a disk written in an
+    /// earlier session. The drive's status does not change. Returns false
+    /// without a disk or when `writes` does not fit it.
+    pub fn set_disk_writes(&mut self, writes: DiskWrites) -> bool {
+        self.disk_drive
+            .as_mut()
+            .is_some_and(|drive| drive.set_writes(writes))
     }
 
     /// The disk in the attached 64DD, if any.
