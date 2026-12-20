@@ -62,7 +62,8 @@ pub struct PakOptions {
     snap_station_out: Option<PathBuf>,
     /// Insert a Transfer Pak in controller PORT (1–4) holding the Game Boy
     /// or Game Boy Color cartridge of GB_ROM (ROM-only, MBC1, MBC2, MBC3
-    /// with or without its timer, or MBC5). Its RAM starts at zero and a
+    /// with or without its timer, MBC5, or the Game Boy Camera with its
+    /// saved photos but no live capture). Its RAM starts at zero and a
     /// timer at day 0 unless --game-boy-save gives a save. Repeatable.
     /// Declared starts and movies name the ROM and save by SHA-256.
     #[arg(long, value_name = "PORT=GB_ROM", value_parser = port_file)]
@@ -700,7 +701,7 @@ fn card(session: &CartridgeSession, port: usize) -> Option<&[u8; CONTROLLER_PAK_
     }
 }
 
-fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
+pub(crate) fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
     if port == 0 {
         session.rumble()
     } else {

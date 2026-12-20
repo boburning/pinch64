@@ -194,7 +194,8 @@ zero-filling about 56 MiB of new renderer scratch buffers. Reusing the retired
 processor's buffers cut the restore p50 on one private retail run on lavapipe
 from 36 ms to 9 ms, with identical traces.
 The reference also publishes audio and the save only once a request and
-every earlier one are confirmed. Rumble is not yet covered.
+every earlier one are confirmed, and the same holds for Rumble Pak motor
+changes.
 
 With `--delay` the same reference runs as a delay-only session instead. On
 the same private retail run (1,200 rendered fields, port 1 four requests

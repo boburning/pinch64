@@ -3702,6 +3702,12 @@ before published requests and run them again. Their outcome, end time and
 effects are compared with what was published (`rechecked_requests`) and
 never published twice; a difference stops publication and fails the
 session, and `--save-out` still writes the save published before it.
+`--rumble-pak` and `--port-rumble-pak PORT` (2 to 4, repeatable) boot
+with a Rumble Pak on port 1 or that port, as for `cartridge run`.
+`published.rumble` gives, per port, null or the motor state and the
+`on_requests`, `first_on` and `last_on` counts of the plain run's `paks`
+entry, from published requests only, so a motor command made on a
+prediction that a repair undoes never reaches it.
 
 `--delay` runs the same script as a delay-only session: every port's entry
 for request `j` applies at request `j + D`, with `D` the greatest `--late`
@@ -3709,7 +3715,7 @@ for request `j` applies at request `j + D`, with `D` the greatest `--late`
 first. Nothing is predicted, checkpointed or rolled back, so its trace is
 that of a plain run of the script with every entry `D` requests later. The
 late-port occupancy rule still applies, and `--checkpoint-every` is refused.
-Transport, peers, rumble and live audio delivery are not part of either
+Transport, peers and live audio and rumble delivery are not part of either
 mode; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
 
 Authored tests compare four lateness layouts, including several seats for

@@ -102,7 +102,8 @@ struct Options {
     port_rumble_pak: Vec<u8>,
     /// Insert a Transfer Pak in controller 1 holding the Game Boy or Game Boy
     /// Color cartridge of this ROM image (ROM-only, MBC1, MBC2, MBC3 with or
-    /// without its timer, or MBC5).
+    /// without its timer, MBC5, or the Game Boy Camera with its saved photos
+    /// but no live capture).
     #[arg(
         long,
         value_name = "GB_ROM",
