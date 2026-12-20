@@ -24,13 +24,17 @@
 //! | `D2AAAAAA 00VV` | ... only if the byte differs from `VV` |
 //! | `D3AAAAAA VVVV` | ... only if the halfword differs from `VVVV` |
 //! | `5000NNSS IIII` | Apply the next store `NN` times, adding `SS` to its address and `IIII` to its value each time |
+//! | `88AAAAAA 00VV` | Store byte `VV` cached while the GameShark button is held |
+//! | `89AAAAAA VVVV` | Store halfword `VVVV` cached while the button is held |
+//! | `A8AAAAAA 00VV` | Store byte `VV` uncached while the button is held |
+//! | `A9AAAAAA VVVV` | Store halfword `VVVV` uncached while the button is held |
 //! | `F0AAAAAA 00VV` | Store byte `VV` cached, once per boot ([`Cheats::apply_boot`]) |
 //! | `F1AAAAAA VVVV` | Store halfword `VVVV` cached, once per boot |
 //!
-//! A conditional or repeater must be followed by an `80`/`81`/`A0`/`A1`
-//! store. Comparisons read what the program would load (see
+//! A conditional or repeater must be followed by a store that is not a
+//! boot-time code. Comparisons read what the program would load (see
 //! [`Machine::load_for_host`]). Other code types, such as boot-time
-//! `2A`/`2C`, button-activated `88`/`89` and
+//! `2A`/`2C`, `D8`–`DB` and
 //! `DE`/`EE`/`FF` device settings, are refused with a reason, as is any
 //! address outside installed RDRAM, so a file applies whole or not at all.
 //! Disabling a code does not undo earlier stores.
@@ -49,6 +53,8 @@ struct Store {
     value: u16,
     halfword: bool,
     cached: bool,
+    /// Made only while the GameShark button is held (`88`/`89`/`A8`/`A9`).
+    button: bool,
 }
 
 impl Store {
@@ -142,11 +148,12 @@ fn parse_line(code: &str, rdram_bytes: usize) -> Result<Line, String> {
         }
     };
     match kind {
-        0x80 | 0x81 | 0xa0 | 0xa1 => Ok(Line::Store(Store {
+        0x80 | 0x81 | 0xa0 | 0xa1 | 0x88 | 0x89 | 0xa8 | 0xa9 => Ok(Line::Store(Store {
             address: checked(address)?,
             value: byte_value()?,
             halfword,
             cached: kind < 0xa0,
+            button: kind & 0x08 != 0,
         })),
         0xd0..=0xd3 => Ok(Line::If {
             address: checked(address)?,
@@ -165,9 +172,9 @@ fn parse_line(code: &str, rdram_bytes: usize) -> Result<Line, String> {
             value: byte_value()?,
             halfword,
             cached: true,
+            button: false,
         })),
         0x2a | 0x2c => Err("boot-time codes other than F0/F1 are not supported".to_owned()),
-        0x88 | 0x89 => Err("button-activated codes are not supported".to_owned()),
         0xde | 0xee | 0xff => Err("device settings codes are not supported".to_owned()),
         _ => Err(format!("code type {kind:02X} is not supported")),
     }
@@ -230,7 +237,7 @@ impl Cheats {
                 (None, Line::Boot(store)) => Code::Boot(store),
                 (Some(_), Line::Boot(_)) => {
                     return Err(format!(
-                        "{label} {number}: a conditional or repeater must be followed by an 80, 81, A0 or A1 store, not a boot-time code"
+                        "{label} {number}: a conditional or repeater must be followed by an 80, 81, 88, 89, A0, A1, A8 or A9 store, not a boot-time code"
                     ));
                 }
                 (None, line) => {
@@ -344,29 +351,34 @@ impl Cheats {
     }
 
     /// Apply every code but the boot-time stores in order between field
-    /// requests.
+    /// requests. Button stores (`88`/`89`/`A8`/`A9`) are made only when
+    /// `button` says the GameShark button is held; their conditionals are
+    /// still read.
     ///
     /// A store or comparison at an address that no RDRAM backs at this
     /// moment, as before the boot code configures the RDRAM interface, is
     /// skipped and counted; a skipped comparison skips its store.
-    pub fn apply(&self, machine: &mut Machine) -> Applied {
-        self.run(machine, false)
+    pub fn apply(&self, machine: &mut Machine, button: bool) -> Applied {
+        self.run(machine, false, button)
     }
 
     /// Make the boot-time `F0`/`F1` stores once, in order, as a boot
     /// starts; [`Self::apply`] skips them. Unmapped RDRAM skips a store as
     /// it does there.
     pub fn apply_boot(&self, machine: &mut Machine) -> Applied {
-        self.run(machine, true)
+        self.run(machine, true, false)
     }
 
-    fn run(&self, machine: &mut Machine, boot: bool) -> Applied {
+    fn run(&self, machine: &mut Machine, boot: bool, button: bool) -> Applied {
         let mut applied = Applied::default();
         let store = |machine: &mut Machine,
                      applied: &mut Applied,
                      store: &Store,
                      address: u32,
                      value: u16| {
+            if store.button && !button {
+                return;
+            }
             let (bytes, len) = store.bytes(value);
             match machine.store_for_host(PhysicalAddress(address), &bytes[..len], store.cached) {
                 Ok(()) => applied.stores += 1,
@@ -483,7 +495,7 @@ A0001008 0042
         assert_eq!(cheats.len(), 6);
         let mut machine = machine();
         assert_eq!(
-            cheats.apply(&mut machine),
+            cheats.apply(&mut machine, false),
             Applied {
                 stores: 7,
                 skipped: 0
@@ -498,7 +510,7 @@ A0001008 0042
         );
         // A byte repeat keeps the low byte of each value.
         let wrap = Cheats::parse("50000201 00F0\n80002000 0020\n", MIB4).unwrap();
-        assert_eq!(wrap.apply(&mut machine).stores, 2);
+        assert_eq!(wrap.apply(&mut machine, false).stores, 2);
         assert_eq!(bytes(&mut machine, 0x2000, 2), [0x20, 0x10]);
     }
 
@@ -512,7 +524,7 @@ A0001008 0042
         .unwrap();
         let mut machine = machine();
         assert_eq!(
-            cheats.apply(&mut machine),
+            cheats.apply(&mut machine, false),
             Applied {
                 stores: 1,
                 skipped: 2
@@ -533,17 +545,49 @@ A0001008 0042
         assert_eq!(cheats.lines()[0], "F1001000 1234");
         let mut machine = machine();
         // The others skip them.
-        assert_eq!(cheats.apply(&mut machine).stores, 1);
+        assert_eq!(cheats.apply(&mut machine, false).stores, 1);
         assert_eq!(bytes(&mut machine, 0x1000, 5), [0, 0, 0, 0x11, 0]);
         // The boot pass makes only them, in order.
         assert_eq!(cheats.apply_boot(&mut machine).stores, 2);
         assert_eq!(bytes(&mut machine, 0x1000, 5), [0x12, 0x34, 0x56, 0x11, 0]);
         // Then a conditional sees what they stored.
-        assert_eq!(cheats.apply(&mut machine).stores, 2);
+        assert_eq!(cheats.apply(&mut machine, false).stores, 2);
         assert_eq!(
             bytes(&mut machine, 0x1000, 5),
             [0x12, 0x34, 0x56, 0x11, 0x77]
         );
+    }
+
+    #[test]
+    fn button_codes_store_only_while_the_button_is_held() {
+        let cheats = Cheats::parse(
+            "88001000 0011\nA9001002 2233\nD0001000 0011\n89001004 4455\n80001006 0066",
+            MIB4,
+        )
+        .unwrap();
+        assert_eq!(cheats.len(), 4);
+        let mut machine = machine();
+        // Released: only the plain store; the conditional is still read.
+        assert_eq!(cheats.apply(&mut machine, false).stores, 1);
+        assert_eq!(bytes(&mut machine, 0x1000, 7), [0, 0, 0, 0, 0, 0, 0x66]);
+        // Held: every store, and the conditional sees the first one.
+        assert_eq!(cheats.apply(&mut machine, true).stores, 4);
+        assert_eq!(
+            bytes(&mut machine, 0x1000, 7),
+            [0x11, 0, 0x22, 0x33, 0x44, 0x55, 0x66]
+        );
+        // Their lines keep their own code types.
+        assert_eq!(cheats.lines()[1], "A9001002 2233");
+
+        // A repeater of a button store, and an uncached byte store, wait
+        // for the button too.
+        let cheats = Cheats::parse("50000202 0001\n89001010 1000\nA8001020 0077", MIB4).unwrap();
+        let mut fresh = super::tests::machine();
+        assert_eq!(cheats.apply(&mut fresh, false).stores, 0);
+        assert_eq!(bytes(&mut fresh, 0x1010, 4), [0; 4]);
+        assert_eq!(cheats.apply(&mut fresh, true).stores, 3);
+        assert_eq!(bytes(&mut fresh, 0x1010, 4), [0x10, 0x00, 0x10, 0x01]);
+        assert_eq!(bytes(&mut fresh, 0x1020, 1), [0x77]);
     }
 
     #[test]
@@ -562,13 +606,14 @@ A0001008 0042
             ("F1400000 0001", "outside the 4 MiB"),
             (
                 "D0001000 0001\nF1001000 0001",
-                "line 2: a conditional or repeater must be followed by an 80, 81, A0 or A1 store",
+                "line 2: a conditional or repeater must be followed by an 80, 81, 88, 89, A0, A1, A8 or A9 store",
             ),
             (
                 "50000201 0001\nF0001000 0001",
                 "line 2: a conditional or repeater must be followed by an 80",
             ),
-            ("89001000 0001", "button-activated"),
+            ("D8001000 0001", "code type D8 is not supported"),
+            ("89001001 0001", "is odd"),
             ("EE000000 0000", "device settings"),
             ("12001000 0001", "code type 12"),
             (
@@ -610,7 +655,7 @@ A0001008 0042
             let cheats = Cheats::parse_entry(text, MIB4).unwrap();
             assert_eq!(cheats.len(), 1, "{text:?}");
             let mut machine = machine();
-            assert_eq!(cheats.apply(&mut machine).stores, 1);
+            assert_eq!(cheats.apply(&mut machine, false).stores, 1);
             assert_eq!(bytes(&mut machine, 0x1000, 2), [0, 0x63]);
         }
         assert!(Cheats::parse_entry("", MIB4).unwrap().is_empty());

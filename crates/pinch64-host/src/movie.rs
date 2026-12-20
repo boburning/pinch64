@@ -24,6 +24,7 @@
 //! pak REQUEST PORT none|rumble|controller SHA256
 //! ...
 //! cheat XXXXXXXX YYYY
+//! gameshark REQUEST
 //! ...
 //! halt KIND
 //! trace
@@ -85,6 +86,9 @@
 //!   checked against the RDRAM size on the start line. The run applied
 //!   them before every request while the game had the VI enabled (boot-time
 //!   codes once per boot), and a replay applies the same codes.
+//! - Optional `gameshark REQUEST` lines, in increasing request order and
+//!   only with `cheat` lines, name the requests before which the GameShark
+//!   button was held, so the button codes applied there.
 //! - An optional `halt` line says that the run halted during its last
 //!   request, `N - 1`, and names the halt's kind in lowercase letters,
 //!   digits and underscores. That request's row is still in the trace.
@@ -427,7 +431,7 @@ fn decimal<T: std::str::FromStr + ToString>(word: &str) -> Option<T> {
 
 /// The kinds of line between the controller script and `trace`, in the
 /// order they come.
-const SECTIONS: [&str; 9] = [
+const SECTIONS: [&str; 10] = [
     "disk-drive",
     "disk",
     "mouse",
@@ -436,6 +440,7 @@ const SECTIONS: [&str; 9] = [
     "say",
     "pak",
     "cheat",
+    "gameshark",
     "halt",
 ];
 
@@ -453,8 +458,17 @@ pub struct Movie {
     voice: Option<VoiceUnit>,
     paks: Vec<PakEvent>,
     cheats: Option<Cheats>,
+    presses: Vec<u32>,
     halt: Option<String>,
     trace: Vec<String>,
+}
+
+/// The cheat lines of a movie: the codes and the requests before which
+/// the GameShark button was held.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CheatParts<'a> {
+    pub cheats: Option<&'a Cheats>,
+    pub presses: &'a [u32],
 }
 
 /// The 64DD lines of a movie: the drive at boot and its disk changes.
@@ -478,7 +492,7 @@ impl Movie {
         devices: &Devices,
         voice: Option<&VoiceUnit>,
         paks: &[PakEvent],
-        cheats: Option<&Cheats>,
+        cheats: CheatParts<'_>,
         halt: Option<&str>,
         trace: &[String],
     ) -> Result<Self, String> {
@@ -526,12 +540,13 @@ impl Movie {
         let mut voice: Option<VoiceUnit> = None;
         let mut paks = Vec::new();
         let mut cheat_lines: Vec<String> = Vec::new();
+        let mut presses: Vec<u32> = Vec::new();
         // The file line of the first `cheat` line; the lines are contiguous.
         let mut first_cheat = 0;
         let mut halt = None;
         let mut found_trace = false;
         // After the script come `disk-drive`, `disk`, `mouse`, `bio-sensor`,
-        // `voice-unit`, `say`, `pak`, `cheat` and `halt` lines, in that order, then `trace`. Once one of them has come, every
+        // `voice-unit`, `say`, `pak`, `cheat`, `gameshark` and `halt` lines, in that order, then `trace`. Once one of them has come, every
         // later line until `trace` is one of them.
         let mut section = None;
         for (index, line) in lines.by_ref().enumerate() {
@@ -550,7 +565,7 @@ impl Movie {
             let Some(kind) = kind else {
                 if section.is_some() {
                     return Err(format!(
-                        "line {number}: expected a `disk-drive`, `disk`, `mouse`, `bio-sensor`, `voice-unit`, `say`, `pak`, `cheat` or `halt` line, or `{TRACE}`"
+                        "line {number}: expected a `disk-drive`, `disk`, `mouse`, `bio-sensor`, `voice-unit`, `say`, `pak`, `cheat`, `gameshark` or `halt` line, or `{TRACE}`"
                     ));
                 }
                 script_text.push_str(line);
@@ -563,7 +578,7 @@ impl Movie {
                 || (kind == 4 && voice.is_some())
             {
                 return Err(format!(
-                    "line {number}: `{}` lines come after the controller script in the order `disk-drive`, `disk`, `mouse`, `bio-sensor`, `voice-unit`, `say`, `pak`, `cheat`, `halt`, and there is at most one `disk-drive`, `mouse` and `voice-unit` line",
+                    "line {number}: `{}` lines come after the controller script in the order `disk-drive`, `disk`, `mouse`, `bio-sensor`, `voice-unit`, `say`, `pak`, `cheat`, `gameshark`, `halt`, and there is at most one `disk-drive`, `mouse` and `voice-unit` line",
                     SECTIONS[kind]
                 ));
             }
@@ -650,6 +665,18 @@ impl Movie {
                     }
                     cheat_lines.push(code.to_owned());
                 }
+                8 => {
+                    let request = line
+                        .strip_prefix("gameshark ")
+                        .and_then(decimal::<u32>)
+                        .ok_or_else(|| expected("gameshark REQUEST"))?;
+                    if presses.last().is_some_and(|&last| last >= request) {
+                        return Err(format!(
+                            "line {number}: `gameshark` lines name each request once, in increasing order"
+                        ));
+                    }
+                    presses.push(request);
+                }
                 _ => {
                     let kind = line.strip_prefix("halt ").unwrap_or_default();
                     if kind.is_empty()
@@ -676,6 +703,16 @@ impl Movie {
         check_voice(voice.as_ref(), &script, &paks, trace.len())?;
         check_paks(&paks, trace.len())?;
         let cheats = check_cheats(&cheat_lines, first_cheat, &script)?;
+        if let Some(&last) = presses.last()
+            && last as usize >= trace.len()
+        {
+            return Err(format!(
+                "`gameshark {last}` names a request the movie does not cover"
+            ));
+        }
+        if !presses.is_empty() && cheats.is_none() {
+            return Err("`gameshark` lines need `cheat` lines".to_owned());
+        }
         check_rows(&trace)?;
         Ok(Self {
             core,
@@ -689,6 +726,7 @@ impl Movie {
             voice,
             paks,
             cheats,
+            presses,
             halt,
             trace,
         })
@@ -709,7 +747,10 @@ impl Movie {
             &self.devices,
             self.voice.as_ref(),
             &self.paks,
-            self.cheats.as_ref(),
+            CheatParts {
+                cheats: self.cheats.as_ref(),
+                presses: &self.presses,
+            },
             self.halt.as_deref(),
             &self.trace,
         );
@@ -770,6 +811,11 @@ impl Movie {
         self.cheats.as_ref()
     }
 
+    /// The requests before which the GameShark button was held, in order.
+    pub fn presses(&self) -> &[u32] {
+        &self.presses
+    }
+
     /// The parsed controller script, the Voice Recognition Unit, the Pak
     /// changes and the recorded trace row of each request, in order.
     pub fn into_parts(self) -> (Script, Option<VoiceUnit>, Vec<PakEvent>, Vec<String>) {
@@ -785,7 +831,7 @@ fn push_tail(
     devices: &Devices,
     voice: Option<&VoiceUnit>,
     paks: &[PakEvent],
-    cheats: Option<&Cheats>,
+    cheats: CheatParts<'_>,
     halt: Option<&str>,
     trace: &[String],
 ) {
@@ -810,8 +856,11 @@ fn push_tail(
     for event in paks {
         text.push_str(&format!("{event}\n"));
     }
-    for line in cheats.map(Cheats::lines).unwrap_or_default() {
+    for line in cheats.cheats.map(Cheats::lines).unwrap_or_default() {
         text.push_str(&format!("cheat {line}\n"));
+    }
+    for request in cheats.presses {
+        text.push_str(&format!("gameshark {request}\n"));
     }
     if let Some(kind) = halt {
         text.push_str(&format!("halt {kind}\n"));
@@ -1059,7 +1108,7 @@ mod tests {
             &Devices::default(),
             None,
             &[],
-            None,
+            CheatParts::default(),
             None,
             &rows(2),
         )
@@ -1104,7 +1153,7 @@ mod tests {
             &Devices::default(),
             None,
             &[],
-            None,
+            CheatParts::default(),
             None,
             &rows(2),
         )
@@ -1124,7 +1173,7 @@ mod tests {
             &Devices::default(),
             None,
             &[],
-            None,
+            CheatParts::default(),
             None,
             &rows(2),
         )
@@ -1185,7 +1234,7 @@ mod tests {
                 &Devices::default(),
                 None,
                 &[],
-                None,
+                CheatParts::default(),
                 None,
                 &rows(2)
             )
@@ -1201,7 +1250,7 @@ mod tests {
                 &Devices::default(),
                 None,
                 &[],
-                None,
+                CheatParts::default(),
                 None,
                 &rows(2)
             )
@@ -1237,7 +1286,7 @@ mod tests {
             &Devices::default(),
             None,
             &paks,
-            None,
+            CheatParts::default(),
             None,
             &rows(2),
         )
@@ -1317,7 +1366,7 @@ mod tests {
             &Devices::default(),
             None,
             &paks,
-            None,
+            CheatParts::default(),
             None,
             &rows(2),
         )
@@ -1409,7 +1458,7 @@ mod tests {
             &devices,
             None,
             &paks,
-            None,
+            CheatParts::default(),
             None,
             &rows(2),
         )
@@ -1504,7 +1553,7 @@ mod tests {
             &Devices::default(),
             Some(&voice),
             &paks,
-            None,
+            CheatParts::default(),
             Some("unsupported_address"),
             &rows(3),
         )
@@ -1533,7 +1582,7 @@ mod tests {
             &Devices::default(),
             Some(&quiet),
             &[],
-            None,
+            CheatParts::default(),
             None,
             &rows(3),
         )
@@ -1671,7 +1720,7 @@ mod tests {
             &Devices::default(),
             None,
             &[],
-            None,
+            CheatParts::default(),
             None,
             &rows(2),
         )
@@ -1712,7 +1761,7 @@ mod tests {
             &Devices::default(),
             None,
             &paks,
-            None,
+            CheatParts::default(),
             Some("stalled_address_error_delivered"),
             &rows(2),
         )
@@ -1734,7 +1783,7 @@ mod tests {
             &Devices::default(),
             None,
             &[],
-            None,
+            CheatParts::default(),
             None,
             &rows(2),
         )
@@ -1766,6 +1815,69 @@ mod tests {
             assert!(error.contains(reason), "{error} for:\n{bad}");
         }
     }
+
+    #[test]
+    fn gameshark_lines_name_the_requests_that_hold_the_button() {
+        let cheats = Cheats::parse("8933B220 0102", 8 << 20).unwrap();
+        let movie = Movie::new(
+            &[4; 32],
+            Render::Off,
+            CART,
+            &script(3),
+            DriveParts::default(),
+            &Devices::default(),
+            None,
+            &[],
+            CheatParts {
+                cheats: Some(&cheats),
+                presses: &[0, 2],
+            },
+            None,
+            &rows(3),
+        )
+        .unwrap();
+        let text = movie.to_text();
+        assert!(
+            text.contains("\nend 3\ncheat 8933B220 0102\ngameshark 0\ngameshark 2\ntrace\n"),
+            "{text}"
+        );
+        let read = Movie::parse(&text).unwrap();
+        assert_eq!(read.to_text(), text);
+        assert_eq!(read.presses(), [0, 2]);
+        for (bad, reason) in [
+            (
+                text.replace("gameshark 0\ngameshark 2", "gameshark 2\ngameshark 0"),
+                "`gameshark` lines name each request once, in increasing order",
+            ),
+            (
+                text.replace("gameshark 0\n", "gameshark 2\n"),
+                "`gameshark` lines name each request once, in increasing order",
+            ),
+            (
+                text.replace("gameshark 2", "gameshark 3"),
+                "`gameshark 3` names a request the movie does not cover",
+            ),
+            (
+                text.replace("gameshark 2", "gameshark +2"),
+                "expected `gameshark REQUEST`",
+            ),
+            (
+                text.replace("cheat 8933B220 0102\n", ""),
+                "`gameshark` lines need `cheat` lines",
+            ),
+            (
+                text.replace(
+                    "gameshark 0\ngameshark 2\n",
+                    "gameshark 0\ncheat 8933B220 0102\n",
+                ),
+                "lines come after the controller script in the order",
+            ),
+        ] {
+            let error = Movie::parse(&bad).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
     #[test]
     fn cheat_lines_come_after_the_pak_lines_and_bind_their_codes() {
         let cheats = Cheats::parse(
@@ -1791,7 +1903,10 @@ mod tests {
             &Devices::default(),
             None,
             &paks,
-            Some(&cheats),
+            CheatParts {
+                cheats: Some(&cheats),
+                presses: &[],
+            },
             Some("unsupported_address"),
             &rows(2),
         )
@@ -1817,7 +1932,7 @@ mod tests {
             &Devices::default(),
             None,
             &[],
-            None,
+            CheatParts::default(),
             None,
             &rows(2),
         )

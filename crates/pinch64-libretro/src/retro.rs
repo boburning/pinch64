@@ -63,6 +63,9 @@ pub const BUTTON_MAP: [(u32, u16, &CStr); 14] = [
 /// Recognition Unit plugged in, controller 1's pick the next word and say it.
 pub const VOICE_NEXT: u32 = sys::RETRO_DEVICE_ID_JOYPAD_SELECT;
 pub const VOICE_SAY: u32 = sys::RETRO_DEVICE_ID_JOYPAD_L3;
+/// Without the unit, controller 1's Select can be the GameShark button, which
+/// button cheat codes (88, 89, A8, A9) wait for.
+pub const GAMESHARK: u32 = sys::RETRO_DEVICE_ID_JOYPAD_SELECT;
 
 /// Right-stick deflection beyond which a C button is pressed.
 const C_THRESHOLD: i16 = 0x4000;

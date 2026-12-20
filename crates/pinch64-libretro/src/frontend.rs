@@ -99,10 +99,12 @@ const BIO_SENSOR: &CStr = c"pinch64_bio_sensor";
 
 const DEBUG_BOARDS: &CStr = c"pinch64_debug_boards";
 
+const GAMESHARK_BUTTON: &CStr = c"pinch64_gameshark_button";
+
 /// The core options for controller Paks, console memory, saves and input, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
-const OPTIONS: [(&CStr, &CStr); PORTS + 8] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 9] = [
     (
         c"pinch64_pak1",
         c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none",
@@ -148,11 +150,20 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 8] = [
         DEBUG_BOARDS,
         c"Homebrew debug boards (reload game, IS-Viewer 64 and SummerCart64 USB text go to the log); off|on",
     ),
+    (
+        GAMESHARK_BUTTON,
+        c"GameShark button for 88, 89, A8 and A9 cheats (reload game, controller 1 Select, not with a Voice Recognition Unit); off|on",
+    ),
 ];
 
 /// Whether the debug boards option is on, read at load.
 fn debug_boards() -> bool {
     option(DEBUG_BOARDS, |value| value == b"on").unwrap_or(false)
+}
+
+/// Whether the GameShark button option is on, read at load.
+fn gameshark_button() -> bool {
+    option(GAMESHARK_BUTTON, |value| value == b"on").unwrap_or(false)
 }
 
 /// The port, counted from 0, that the voice unit option names, read at load.
@@ -894,6 +905,9 @@ pub(crate) struct Cartridge {
     voice: Option<voice::VoicePicker>,
     /// The port of an N64 Mouse plugged in at load.
     mouse: Option<usize>,
+    /// Whether controller 1's [`retro::GAMESHARK`] button is the GameShark
+    /// button, set at load.
+    gameshark: bool,
     /// The rate of the Bio Sensor the option put in controller 1 at load.
     bio_sensor: Option<u16>,
     /// With a 64DD attached, the frontend's disk list and the tray.
@@ -1010,6 +1024,7 @@ impl Cartridge {
             state_size: 0,
             voice: None,
             mouse: None,
+            gameshark: false,
             bio_sensor: None,
             disks: None,
             debug_log: None,
@@ -2389,6 +2404,11 @@ pub unsafe extern "C" fn retro_run() {
                     &mut state.cheats_checked,
                     &mut cartridge.session,
                 ));
+                // Button codes store only while the GameShark button is held.
+                let held = pads[0].is_some_and(|pad| pad.buttons & (1 << retro::GAMESHARK) != 0);
+                cartridge
+                    .session
+                    .set_gameshark_button(cartridge.gameshark && held);
                 cartridge.session.apply_cheats();
                 #[cfg(not(feature = "native-cpu"))]
                 let outcome = cartridge.session.run_field_with_ports(ports);
@@ -3488,8 +3508,11 @@ fn load(
     let mouse_port = mouse_port();
     let bio_sensor = bio_sensor_rate();
     let debug_boards = debug_boards();
+    // The unit's word picker already uses controller 1's free buttons.
+    let gameshark_option = gameshark_button();
+    let gameshark = gameshark_option && voice_port.is_none();
     if let Some(current) = environment() {
-        describe_inputs(current, voice_port.is_some());
+        describe_inputs(current, voice_port.is_some(), gameshark);
     }
     let mut log = sys::retro_log_callback { log: None };
     let has_log = environment().is_some_and(|current| {
@@ -3503,6 +3526,11 @@ fn load(
     });
     let logger = log.log.filter(|_| has_log);
     callbacks().log = logger;
+    if gameshark_option && !gameshark {
+        warn_text(
+            "Pinch64: the Voice Recognition Unit uses controller 1 Select, so it is not the GameShark button\n",
+        );
+    }
     // The frontend still owns both buffers. Check their layouts before
     // copying either ROM, even when a dump extension selected this path.
     let cartridge = is_cartridge(path, program);
@@ -3807,6 +3835,7 @@ fn load(
                     );
                     info_text(&format!("Pinch64: N64 Mouse in controller {}\n", port + 1));
                 }
+                cartridge.gameshark = gameshark;
                 cartridge.stick_deadzone = StickDeadZone::current();
                 cartridge.select_auto_cards(requests, choice);
                 // With the frontend's Vulkan context, the renderer arrives
@@ -3943,7 +3972,11 @@ fn offer_disk_control(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> 
 }
 
 /// `voice`: whether controller 1's free buttons drive the word picker.
-fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool, voice: bool) {
+fn describe_inputs(
+    environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+    voice: bool,
+    gameshark: bool,
+) {
     let joypad = retro::BUTTON_MAP
         .into_iter()
         .map(|(id, _, name)| (sys::RETRO_DEVICE_JOYPAD, 0, id, name));
@@ -3977,6 +4010,7 @@ fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> boo
         (retro::VOICE_NEXT, c"Voice word: next"),
         (retro::VOICE_SAY, c"Voice word: say"),
     ]);
+    let gameshark = gameshark.then_some((retro::GAMESHARK, c"GameShark button"));
     let mut descriptors: Vec<sys::retro_input_descriptor> = (0..PORTS as c_uint)
         .flat_map(|port| {
             inputs.iter().map(
@@ -3993,6 +4027,7 @@ fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> boo
             voice
                 .into_iter()
                 .flatten()
+                .chain(gameshark)
                 .map(|(id, name)| sys::retro_input_descriptor {
                     port: 0,
                     device: sys::RETRO_DEVICE_JOYPAD,

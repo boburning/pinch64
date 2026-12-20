@@ -708,6 +708,8 @@ static MOUSE_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 static BIO_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The value of `pinch64_debug_boards`, or none for an unset option.
 static DEBUG_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The GameShark button option, or `None` for its default.
+static GAMESHARK_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
@@ -927,6 +929,8 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
                 *BIO_OPTION.lock().unwrap()
             } else if key == c"pinch64_debug_boards" {
                 *DEBUG_OPTION.lock().unwrap()
+            } else if key == c"pinch64_gameshark_button" {
+                *GAMESHARK_OPTION.lock().unwrap()
             } else {
                 let port = [
                     c"pinch64_pak1",
@@ -1180,6 +1184,7 @@ impl Core {
         *MOUSE_OPTION.lock().unwrap() = None;
         *BIO_OPTION.lock().unwrap() = None;
         *DEBUG_OPTION.lock().unwrap() = None;
+        *GAMESHARK_OPTION.lock().unwrap() = None;
         *MICE.lock().unwrap() = [[0; 4]; 4];
         *STATE_CONTEXT.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
@@ -2993,6 +2998,10 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
                 "pinch64_debug_boards".to_owned(),
                 "Homebrew debug boards (reload game, IS-Viewer 64 and SummerCart64 USB text go to the log); off|on".to_owned()
             ),
+            (
+                "pinch64_gameshark_button".to_owned(),
+                "GameShark button for 88, 89, A8 and A9 cheats (reload game, controller 1 Select, not with a Voice Recognition Unit); off|on".to_owned()
+            ),
         ]
     );
     // RetroArch splits a value at its first "; ": a second one would put
@@ -4479,6 +4488,7 @@ impl Core {
         *MOUSE_OPTION.lock().unwrap() = None;
         *BIO_OPTION.lock().unwrap() = None;
         *DEBUG_OPTION.lock().unwrap() = None;
+        *GAMESHARK_OPTION.lock().unwrap() = None;
         configure();
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
@@ -5253,7 +5263,7 @@ fn frontend_cheats_reach_the_value_the_game_keeps_in_its_cache() {
     // entry and an entry with an unsupported code apply nothing, and the
     // refusal is reported once.
     set_cheat(1, false, c"80003002 0011");
-    set_cheat(2, true, c"80003001 0022+88003000 0001");
+    set_cheat(2, true, c"80003001 0022+D8003000 0001");
     core.run(RUNS);
     assert_eq!(core.first_word(), 0x63);
     {
@@ -5315,6 +5325,59 @@ fn frontend_cheats_reach_the_value_the_game_keeps_in_its_cache() {
     core.reset();
     core.run(RUNS);
     assert_eq!(core.first_word(), 0x55);
+}
+
+#[test]
+fn frontend_button_cheats_wait_for_the_bound_gameshark_button() {
+    let held = |core: &mut Core, select: bool| {
+        HELD.lock().unwrap()[0] = u16::from(select) << JOYPAD_SELECT;
+        core.run(2);
+        HELD.lock().unwrap()[0] = 0;
+        core.first_word()
+    };
+    // Unbound by default: holding Select stores nothing.
+    let mut core = Core::load(&cheat_target()).unwrap();
+    set_cheat(0, true, c"88003003 0063");
+    core.run(RUNS);
+    assert_eq!(held(&mut core, true), 3);
+    drop(core);
+    // With the option on, controller 1 Select is the button: the code
+    // stores only while it is held, and the game keeps the value.
+    let mut core = Core::load_with(&cheat_target(), || {
+        *GAMESHARK_OPTION.lock().unwrap() = Some(c"on");
+    })
+    .unwrap();
+    let names = INPUT_NAMES.lock().unwrap().clone();
+    assert_eq!(
+        names
+            .get(&(0, DEVICE_JOYPAD, 0, JOYPAD_SELECT))
+            .map(|n| n.to_str().unwrap()),
+        Some("GameShark button")
+    );
+    set_cheat(0, true, c"88003003 0063");
+    core.run(RUNS);
+    assert_eq!(held(&mut core, false), 3);
+    assert_eq!(held(&mut core, true), 0x63);
+    set_cheat(0, true, c"88003003 0044");
+    assert_eq!(held(&mut core, false), 0x63);
+    drop(core);
+    // A Voice Recognition Unit keeps Select for its word picker, so the
+    // option does nothing with the unit plugged in.
+    let mut core = Core::load_with(&cheat_target(), || {
+        *GAMESHARK_OPTION.lock().unwrap() = Some(c"on");
+        *VOICE_OPTION.lock().unwrap() = Some(c"controller 4");
+    })
+    .unwrap();
+    let names = INPUT_NAMES.lock().unwrap().clone();
+    assert_eq!(
+        names
+            .get(&(0, DEVICE_JOYPAD, 0, JOYPAD_SELECT))
+            .map(|n| n.to_str().unwrap()),
+        Some("Voice word: next")
+    );
+    set_cheat(0, true, c"88003003 0063");
+    core.run(RUNS);
+    assert_eq!(held(&mut core, true), 3);
 }
 
 #[test]
@@ -5892,6 +5955,7 @@ impl Core {
         *MOUSE_OPTION.lock().unwrap() = None;
         *BIO_OPTION.lock().unwrap() = None;
         *DEBUG_OPTION.lock().unwrap() = None;
+        *GAMESHARK_OPTION.lock().unwrap() = None;
         *OPTION_UPDATE.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
         *PROTECT_OPTION.lock().unwrap() = None;

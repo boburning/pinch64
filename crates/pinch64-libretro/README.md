@@ -492,12 +492,16 @@ The frontend's cheat list (in RetroArch, **Quick Menu > Cheats**) accepts
 GameShark codes of the form `XXXXXXXX YYYY`, as N64 cheat files and the
 libretro cheat database write them; codes in one entry can be joined with
 `+`. The core supports 80/81 and A0/A1 stores, D0–D3 conditionals, the
-50 repeater and F0/F1 boot-time stores, the same subset as
+50 repeater, F0/F1 boot-time stores and 88/89/A8/A9 button stores, the same subset as
 `pinch64 cartridge run --cheats` (see
 [Cheat pilot](../../docs/TESTING.md#cheat-pilot)). Boot-time codes apply
 once, when codes first apply after the game starts or resets: one turned
-on later takes effect after a reset. An entry with any other code, such
-as a button 88/89 code, or an address beyond
+on later takes effect after a reset. Button codes store only while the
+GameShark button is held. The button is unbound by default: the
+**GameShark button** core option (`pinch64_gameshark_button`) makes controller 1's Select the button
+(remap it like any other RetroPad button). A Voice Recognition Unit
+already uses Select, so with the unit plugged in the option does nothing.
+An entry with any other code, such as a D8 code, or an address beyond
 installed RDRAM, applies none of its codes. Each time the frontend sends
 its cheats, the log names every refused entry, with its code and the
 reason, and the frontend shows one notice.
