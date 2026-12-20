@@ -410,6 +410,90 @@ fn a_rollback_session_publishes_the_confirmed_save() {
     assert!(!missing.exists());
 }
 
+/// `script` (from [`history_script`]) with every entry `by` requests
+/// later and all four ports connected at rest before, cut at `fields`.
+fn delayed_script(script: &str, by: u32, fields: u32) -> String {
+    let mut delayed = String::from("0 0x0000 0 0\n");
+    for port in 2..=4 {
+        delayed.push_str(&format!("0 port {port} 0x0000 0 0\n"));
+    }
+    for line in script.lines() {
+        let (field, rest) = line.split_once(' ').unwrap();
+        if field == "end" {
+            continue;
+        }
+        let field = field.parse::<u32>().unwrap() + by;
+        if field < fields {
+            delayed.push_str(&format!("{field} {rest}\n"));
+        }
+    }
+    delayed.push_str(&format!("end {fields}\n"));
+    delayed
+}
+
+#[test]
+fn a_delay_session_runs_the_script_late_without_predicting() {
+    let scratch = Scratch::new("rollback-delay");
+    let rom = scratch.file("history.z64", &history_image(true));
+    let script = history_script(16);
+    let input = scratch.file("history.script", script.as_bytes());
+    let common = ["--fields", "16", "--input", input.to_str().unwrap()];
+    for (late, delay) in [(LAYOUTS[0], 5), (LAYOUTS[3], 6)] {
+        // The independent expectation: a plain run of the delayed script.
+        let delayed = scratch.file(
+            &format!("delayed-{delay}.script"),
+            delayed_script(&script, delay, 16).as_bytes(),
+        );
+        let plain_save = scratch.0.join(format!("plain-{delay}.sav"));
+        let (output, plain) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "16",
+                "--input",
+                delayed.to_str().unwrap(),
+                "--replay-trace",
+                "--save-out",
+                plain_save.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{plain}");
+        let out = scratch.0.join(format!("delay-{delay}.sav"));
+        let (output, report) = rollback_json(
+            &rom,
+            &[
+                &common[..],
+                late,
+                &["--delay", "--save-out", out.to_str().unwrap()],
+            ]
+            .concat(),
+        );
+        assert!(output.status.success(), "{late:?}: {report}");
+        assert_eq!(report["mode"], "delay");
+        assert_eq!(report["input_delay"], delay);
+        assert_eq!(traces(&report), traces(&plain), "{late:?}");
+        let rollback = &report["rollback"];
+        assert_eq!(rollback["rollbacks"], 0);
+        assert_eq!(rollback["capture"]["count"], 0);
+        assert_eq!(rollback["checkpoint_bytes"], Value::Null);
+        assert!(
+            report["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|field| field["confirmed"] == true)
+        );
+        assert_eq!(report["published"]["requests"], 16);
+        assert_eq!(report["published"]["audio"], plain["audio"]);
+        assert!(std::fs::read(&out).unwrap() == std::fs::read(&plain_save).unwrap());
+        // Rollback reports the undelayed script instead.
+        let (_, rolled) = rollback_json(&rom, &[&common[..], late].concat());
+        assert_eq!(rolled["mode"], "rollback");
+        assert_eq!(rolled["input_delay"], 0);
+        assert_ne!(traces(&rolled), traces(&report));
+    }
+}
+
 /// Query every port's status once, so each Pak reports its insertion, then
 /// poll continuously and, after each poll, start port 2's Rumble Pak motor
 /// while port 1 holds A and stop it otherwise (writes to 0xc000, as in
@@ -521,6 +605,30 @@ fn a_rollback_session_publishes_only_confirmed_rumble() {
         assert_eq!(rumble[0], Value::Null);
         assert_eq!(rumble[1], expected, "{report}");
     }
+    // A delay session applies the script three requests late.
+    let shifted = scratch.file(
+        "shifted.script",
+        b"0 0x0000 0 0\n0 port 2 0x0000 0 0\n6 0x8000 0 0\n9 0x0000 0 0\n\
+          12 0x8000 0 0\n14 0x0000 0 0\nend 16\n",
+    );
+    let (output, plain) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "16",
+            "--input",
+            shifted.to_str().unwrap(),
+            "--port-rumble-pak",
+            "2",
+        ],
+    );
+    assert!(output.status.success(), "{plain}");
+    let mut expected = plain["paks"][1].clone();
+    expected.as_object_mut().unwrap().remove("kind");
+    let (output, report) =
+        rollback_json(&rom, &[&common[..], &["--late", "1=3", "--delay"]].concat());
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["published"]["rumble"][1], expected, "{report}");
 }
 
 #[test]
@@ -570,6 +678,19 @@ fn a_rollback_session_refuses_what_it_cannot_predict() {
             "expected 1 to 15",
         ),
         (vec!["--input", input.to_str().unwrap()], 2, "--late"),
+        (
+            vec![
+                "--input",
+                input.to_str().unwrap(),
+                "--late",
+                "1=1",
+                "--delay",
+                "--checkpoint-every",
+                "2",
+            ],
+            2,
+            "--checkpoint-every",
+        ),
         (
             vec![
                 "--input",

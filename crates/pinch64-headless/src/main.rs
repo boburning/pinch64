@@ -363,6 +363,12 @@ enum CartridgeAction {
         /// states are published only from confirmed requests.
         #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(1..=4))]
         rumble_pak: Vec<u8>,
+        /// Run as a delay-based session instead: apply every port's entries
+        /// the greatest --late requests late, so nothing is predicted,
+        /// checkpointed or rolled back, at the cost of that much input lag
+        /// on every port.
+        #[arg(long, conflicts_with = "checkpoint_every")]
+        delay: bool,
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
@@ -770,6 +776,7 @@ fn main() -> ExitCode {
                     save_out,
                     checkpoint_every,
                     rumble_pak,
+                    delay,
                     expansion_pak,
                     render,
                     format,
@@ -785,6 +792,7 @@ fn main() -> ExitCode {
                         .iter()
                         .map(|&port| usize::from(port - 1))
                         .collect::<Vec<_>>(),
+                    delay,
                     expansion_pak,
                     render,
                     format,
