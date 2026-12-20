@@ -975,7 +975,7 @@ use `--buffered-eeprom` on both runs. Its `buffered-eeprom` marker follows
 `boot` or `expansion-pak` and precedes the save identity. Without that marker a
 boot declaration requires timed writes. A hardware mismatch in either
 direction refuses replay before the first request. A declared start
-still excludes `--is-viewer`, `--sd-card`, `--disk-drive-ipl`, `--bio-sensor` and `--snap-station`. Scripts without a start line use the requested
+still excludes `--is-viewer`, `--sd-card`, `--disk-drive-ipl`, `--bio-sensor`, `--snap-station` and `--transfer-pak`. Scripts without a start line use the requested
 launch hardware.
 
 For a recording with controller accessories, supply the same starting media.
@@ -1069,6 +1069,20 @@ one Pak, and movies and traces do not record the sensor, so
 `--bio-sensor` excludes `--movie`, `--movie-out` and `--verify-trace`. A
 declared start describes a console without the sensor, so a script with
 one refuses `--bio-sensor`.
+
+To put a Transfer Pak in a Pak slot, add `--transfer-pak PORT=GB_ROM` (port
+1–4, repeatable) with a Game Boy or Game Boy Color ROM. Its cartridge RAM
+starts at zero and an MBC3 timer at day 0. `--game-boy-save PORT=FILE` starts
+it from a copy of a save instead: the RAM, then for a timer the 48-byte clock
+footer that BGB and SameBoy write. The input is never written.
+`--game-boy-save-out PORT=FILE` writes the final save in the same layout to a
+new file, with the clock as guest time left it and the time of writing.
+JSON `paks` reports `{"kind": "transfer_pak", "rom_sha256": …,
+"initial_ram_sha256": …, "final_ram_sha256": …, "changed": …}` and, with an
+output, `"written"`. The RAM digests leave out the clock. Movies, traces
+and declared starts do not record the Pak, so `--transfer-pak` excludes
+`--movie`, `--movie-out` and `--verify-trace`, and a script with a start
+line refuses it.
 
 To run a game as at a Pokémon Snap Station kiosk, add `--snap-station`. It
 plugs the station's link into port 4, so the input script cannot name that

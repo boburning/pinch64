@@ -767,6 +767,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .then(|| snap_station::Kiosk::new(cfg!(feature = "rdp") && options.render));
     let mut kiosk_error = None;
     let mut initial_paks = paks::identities(&session);
+    let initial_game_boy_rams = paks::game_boy_rams(&session);
     let [pak, second, third, fourth] = initial_paks.clone();
     // A cartridge clock starts at the core's default time, in guest time only.
     let mut start = Start::Boot {
@@ -811,6 +812,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         .paks
                         .has_snap_station()
                         .then_some(("a Snap Station", "--snap-station")),
+                    options
+                        .paks
+                        .has_transfer_pak()
+                        .then_some(("a Transfer Pak", "--transfer-pak")),
                     options
                         .disk_drive_ipl
                         .map(|_| ("a 64DD", "--disk-drive-ipl")),
@@ -1567,7 +1572,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         problems.extend(paks::moved(&pak_changes));
     }
     let exported = options.paks.export(&session, &mut problems);
-    let paks = paks::reports(&session, initial_paks, exported, &motors);
+    let paks = paks::reports(
+        &session,
+        initial_paks,
+        initial_game_boy_rams,
+        exported,
+        &motors,
+    );
     match options.format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -1765,6 +1776,20 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     }
                     Some(paks::Report::BioSensor { beats_per_minute }) => {
                         println!("Port {port} Bio Sensor at {beats_per_minute} beats per minute");
+                    }
+                    Some(paks::Report::TransferPak {
+                        rom_sha256,
+                        final_ram_sha256,
+                        written,
+                        ..
+                    }) => {
+                        println!("Port {port} Transfer Pak Game Boy ROM {rom_sha256}");
+                        if let Some(ram) = final_ram_sha256 {
+                            println!("Port {port} Transfer Pak Game Boy RAM final {ram}");
+                        }
+                        if let Some(written) = written {
+                            println!("Port {port} Game Boy save written: {written}");
+                        }
                     }
                     Some(paks::Report::SnapStation { step, photos_shown }) => {
                         println!(

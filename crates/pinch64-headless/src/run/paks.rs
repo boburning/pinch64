@@ -3,10 +3,18 @@
 //! Cold-boot accessories, scripted Pak changes between requests and explicit final card exports.
 //! Each port gets an independent copy. Nothing is written back to an input file.
 
+use crate::result::lower_hex;
 use pinch64_host::movie::{PakEvent, PakSlot};
 use pinch64_host::script::Pak;
-use pinch64_host::{Accessory, CONTROLLER_PAK_BYTES, CartridgeSession, sha256_hex};
+use pinch64_host::{
+    Accessory, CONTROLLER_PAK_BYTES, CartridgeSession, GameBoyCartridge, game_boy_save, sha256_hex,
+};
 use std::path::{Path, PathBuf};
+
+/// The largest Game Boy ROM a supported mapper addresses (MBC5, 8 MiB).
+const GAME_BOY_ROM_LIMIT: u64 = 8 << 20;
+/// The largest supported cartridge RAM (128 KiB) and a 48-byte clock footer.
+const GAME_BOY_SAVE_LIMIT: u64 = (128 << 10) + 48;
 
 #[derive(clap::Args)]
 pub struct PakOptions {
@@ -46,6 +54,24 @@ pub struct PakOptions {
     /// replaced.
     #[arg(long, value_name = "DIR", requires_all = ["snap_station", "render"])]
     snap_station_out: Option<PathBuf>,
+    /// Insert a Transfer Pak in controller PORT (1–4) holding the Game Boy
+    /// or Game Boy Color cartridge of GB_ROM (ROM-only, MBC1, MBC2, MBC3
+    /// with or without its timer, or MBC5). Its RAM starts at zero and a
+    /// timer at day 0 unless --game-boy-save gives a save. Repeatable.
+    /// Movies, traces and declared starts do not record it yet.
+    #[arg(long, value_name = "PORT=GB_ROM", value_parser = port_file, conflicts_with_all = ["movie", "movie_out", "verify_trace"])]
+    transfer_pak: Vec<(usize, PathBuf)>,
+    /// Start the Game Boy cartridge in controller PORT's Transfer Pak from
+    /// a copy of this save file: its RAM and, for an MBC3 timer, a clock
+    /// footer in the layout BGB and SameBoy use. A file of RAM alone starts
+    /// the timer at day 0. The file is never written. Repeatable.
+    #[arg(long, value_name = "PORT=FILE", value_parser = port_file)]
+    game_boy_save: Vec<(usize, PathBuf)>,
+    /// Write the final save of the Game Boy cartridge in controller PORT's
+    /// Transfer Pak to a new file, in the --game-boy-save layout, with the
+    /// clock as guest time left it. Existing files are never replaced.
+    #[arg(long, value_name = "PORT=FILE", value_parser = port_file)]
+    game_boy_save_out: Vec<(usize, PathBuf)>,
     /// Export the final raw Controller Pak on port 1–4 to a new file.
     /// Repeat once per mounted card. Existing files are never replaced.
     #[arg(long, value_name = "PORT=FILE", value_parser = port_file)]
@@ -167,6 +193,11 @@ impl PakOptions {
         self.pak_out
             .iter()
             .map(|(_, path)| ("--pak-out", path.as_path()))
+            .chain(
+                self.game_boy_save_out
+                    .iter()
+                    .map(|(_, path)| ("--game-boy-save-out", path.as_path())),
+            )
     }
 
     // Include every card we can load in the output alias check.
@@ -201,6 +232,21 @@ impl PakOptions {
                 (name, path)
             })
             .chain(self.change_cards().map(|path| ("--pak-change", path)))
+            .chain(
+                self.transfer_pak
+                    .iter()
+                    .map(|(_, path)| ("--transfer-pak", path.as_path())),
+            )
+            .chain(
+                self.game_boy_save
+                    .iter()
+                    .map(|(_, path)| ("--game-boy-save", path.as_path())),
+            )
+    }
+
+    /// Whether a Transfer Pak is mounted, which a declared start cannot name.
+    pub fn has_transfer_pak(&self) -> bool {
+        !self.transfer_pak.is_empty()
     }
 
     /// Load the planned changes in request order, keeping the given order
@@ -301,6 +347,30 @@ impl PakOptions {
                 photos_shown: 0,
             });
         }
+        for (port, rom) in &self.transfer_pak {
+            if paks[*port].is_some() {
+                return Err(format!("more than one Pak for port {}", port + 1));
+            }
+            paks[*port] = Some(Accessory::TransferPak(Some(self.game_boy(*port, rom)?)));
+        }
+        for (option, list) in [
+            ("--game-boy-save", &self.game_boy_save),
+            ("--game-boy-save-out", &self.game_boy_save_out),
+        ] {
+            let mut seen = [false; 4];
+            for (port, _) in list {
+                if !self.transfer_pak.iter().any(|(mounted, _)| mounted == port) {
+                    return Err(format!(
+                        "{option} {} needs --transfer-pak {}=GB_ROM",
+                        port + 1,
+                        port + 1
+                    ));
+                }
+                if std::mem::replace(&mut seen[*port], true) {
+                    return Err(format!("more than one {option} for port {}", port + 1));
+                }
+            }
+        }
         for (port, path) in self.cards() {
             if paks[port].is_some() {
                 return Err(format!("more than one Pak for port {}", port + 1));
@@ -322,12 +392,56 @@ impl PakOptions {
         Ok(paks)
     }
 
+    /// The Game Boy cartridge of `rom` for `port`, with its save if one is
+    /// given.
+    fn game_boy(&self, port: usize, rom: &Path) -> Result<GameBoyCartridge, String> {
+        let bytes = crate::case::read_bounded(rom, GAME_BOY_ROM_LIMIT, "Game Boy ROM")
+            .map_err(|e| e.to_string())?;
+        let save = self
+            .game_boy_save
+            .iter()
+            .find(|(at, _)| *at == port)
+            .map(|(_, path)| {
+                crate::case::read_bounded(path, GAME_BOY_SAVE_LIMIT, "Game Boy save")
+                    .map_err(|e| e.to_string())
+            })
+            .transpose()?;
+        game_boy_save::mount(bytes.into(), save.as_deref()).map_err(|e| {
+            format!(
+                "cannot insert the Game Boy cartridge {} in port {}: {e}",
+                rom.display(),
+                port + 1
+            )
+        })
+    }
+
     pub fn export(
         &self,
         session: &CartridgeSession,
         problems: &mut Vec<String>,
     ) -> [Option<bool>; 4] {
         let mut written = [None; 4];
+        // Other emulators advance a timer by the wall time since the file
+        // was written, so give the time of writing.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        for (port, path) in &self.game_boy_save_out {
+            let result = session
+                .game_boy_save_file(*port, now)
+                .ok_or_else(|| "the Game Boy cartridge keeps no save".to_owned())
+                .and_then(|bytes| {
+                    pinch64_host::create_owned_state(path, &bytes).map_err(|e| e.to_string())
+                });
+            written[*port] = Some(result.is_ok());
+            if let Err(error) = result {
+                problems.push(format!(
+                    "--game-boy-save-out {}={}: {error}",
+                    port + 1,
+                    path.display()
+                ));
+            }
+        }
         for (port, path) in &self.pak_out {
             // `changes` refuses --pak-out for a port with a --pak-change, so
             // this card was mounted at boot and is still in the slot.
@@ -621,21 +735,56 @@ pub enum Report {
     BioSensor {
         beats_per_minute: u16,
     },
+    /// RAM digests leave out the clock, whose footer changes with time.
+    TransferPak {
+        rom_sha256: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        initial_ram_sha256: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        final_ram_sha256: Option<String>,
+        changed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        written: Option<bool>,
+    },
     SnapStation {
         step: u8,
         photos_shown: u32,
     },
 }
 
+fn game_boy(session: &CartridgeSession, port: usize) -> Option<&GameBoyCartridge> {
+    if port == 0 {
+        session.transfer_pak()?
+    } else {
+        session.extra_transfer_pak(port)?
+    }
+}
+
+/// The RAM digest of each port's Game Boy cartridge at boot.
+pub fn game_boy_rams(session: &CartridgeSession) -> [Option<String>; 4] {
+    std::array::from_fn(|port| game_boy(session, port)?.save().map(sha256_hex))
+}
+
 pub fn reports(
     session: &CartridgeSession,
     mut initial: [Option<Pak>; 4],
+    initial_rams: [Option<String>; 4],
     written: [Option<bool>; 4],
     motors: &MotorLog,
 ) -> [Option<Report>; 4] {
     // Report what each slot holds at the end. Without changes that is
     // the accessory mounted at boot.
     std::array::from_fn(|port| {
+        if let Some(cartridge) = game_boy(session, port) {
+            let final_ram_sha256 = cartridge.save().map(sha256_hex);
+            return Some(Report::TransferPak {
+                rom_sha256: lower_hex(cartridge.rom_sha256()),
+                changed: initial_rams[port] != final_ram_sha256,
+                initial_ram_sha256: initial_rams[port].clone(),
+                final_ram_sha256,
+                written: written[port],
+            });
+        }
         if let Some(bytes) = card(session, port) {
             let final_sha256 = sha256_hex(bytes);
             let initial_sha256 = match initial[port].take() {
