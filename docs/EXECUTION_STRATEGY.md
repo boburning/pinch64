@@ -320,6 +320,8 @@ memory accesses saves more than validation and state reconstruction cost.
 A changed instruction view, unknown target, exception or deadline must
 return the exact completed prefix. Include first-use compilation, code
 size and invalidation in the [transfer trial](#decisions-unresolved-questions-and-next-result).
+CPU region speed work is [parked](#native-cpu-speed-parked) until one of its
+reopen premises changes.
 
 **RSP regions.** [Ready blocks already chain](../crates/pinch64-core/src/rsp/blocks.rs).
 If returning to the host between them is expensive, test compiling a hot
@@ -903,8 +905,8 @@ Decision of December 20, 2026, recorded on
 with its independent evaluation. A bounded native execution experiment
 rejected its window and linking design as a route to the speed target
 (native at or below 0.85 × reference emulation-thread CPU, about 15% lower),
-and native CPU speed work is parked as this section's
-[deferral rule](#decisions-unresolved-questions-and-next-result) describes.
+and native CPU speed work is parked as the
+[deferral rule above](#decisions-unresolved-questions-and-next-result) describes.
 The reference CPU stays the default. The native CPU path, its correctness
 tooling and its regression coverage remain.
 
@@ -921,14 +923,15 @@ tooling and its regression coverage remain.
   reach another compiled block. The experiment stopped there, before inline
   memory, preparation and the planned paired gate, because the bound below
   could not reach the target.
-- **Coverage ceiling.** With capacity 16,384 blocks, 65,536 slots and a
+- **Coverage ceiling.** With capacity 16,384 blocks, 65,536 site slots and a
   threshold of 16 visits, the native share of Ocarina of Time's non-idle
-  work rose from about 53% to 75%. Still, only 36–45% of block exits land on
-  compiled code. Most of the rest end at stop words (instructions discovery
-  cannot compile) or at exits that are not at a branch slot, such as
-  refusals and data guards. The remainder are cold, paused or aliased sites
+  work rose from about 53% to 75%. Still, only 36% of block exits land on
+  compiled code (45% on Banjo-Kazooie). Most of the rest end at stop words
+  (instructions discovery cannot compile) or at exits that are not at a
+  branch slot, such as refusals and data guards. The remainder are cold, paused or aliased sites
   and backedges handed to loop regions.
-- **Bound (projected).** From the 1.10 warm ratio, removing all entry glue on
+- **Bound (projected).** The ratio is the warm ratio × (1 − share of
+  native time removed). From the 1.10 warm ratio, removing all entry glue on
   every entry, inlining cached D-cache hits and adding the ceiling's coverage
   gives about 0.97–1.01. Even at an unrealistic floor, with every
   native-specific cost except compilation at zero and all moved resident
@@ -954,5 +957,5 @@ linked record. Reopen when those inputs project a warm native/reference
 ratio at or below 0.90 on Ocarina of Time, with Banjo-Kazooie not slower
 than reference. Paper Mario (USA) stays withheld for that evaluation.
 Increased capacity, short blocks, compiler settings and lookup changes are
-completed negative results. The long-term objective under
+measured or bounded negative results. The long-term objective under
 [D29](DECISIONS.md#d29-delivery-boundaries) is unchanged.
