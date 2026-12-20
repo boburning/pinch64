@@ -4255,7 +4255,10 @@ Codes are written for one game revision, where another revision can keep
 other data at the same address. Before its codes, a file can name the
 cartridges it is for: `cartridge NSME 00` names a header game code
 (`0x3B`-`0x3E`) and version byte (`0x3F`), and `cartridge sha256 HEX` the
-whole image in canonical byte order. With any such line, the run refuses
+whole image in canonical byte order. A header line also accepts hacks
+and other dumps that keep the header; the digest is the strict choice, and
+the only one for a game code that is not four ASCII letters or digits.
+With any such line, the run refuses
 another cartridge, or a 64DD with no cartridge, before the first request,
 naming both. The lines are not codes: `--movie-out` does not record them,
 and snapshots and movies bind the cartridge already.

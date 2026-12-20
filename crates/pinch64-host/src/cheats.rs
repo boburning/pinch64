@@ -137,7 +137,7 @@ impl Revision {
                     .as_bytes()
                     .try_into()
                     .ok()
-                    .filter(|code: &[u8; 4]| code.iter().all(u8::is_ascii_graphic))?,
+                    .filter(|code: &[u8; 4]| code.iter().all(u8::is_ascii_alphanumeric))?,
                 version: hex(version)?,
             }),
             _ => None,
@@ -160,7 +160,7 @@ impl std::fmt::Display for Revision {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Header { game_code, version } => {
-                write!(f, "{} {version:02X}", game_code.escape_ascii())
+                write!(f, "{} {version:02X}", String::from_utf8_lossy(game_code))
             }
             Self::Image(digest) => {
                 f.write_str("sha256 ")?;
@@ -263,14 +263,16 @@ impl Cheats {
         for (index, raw) in text.lines().enumerate() {
             let number = index + 1;
             let line = raw.split('#').next().unwrap_or_default().trim();
-            if let Some(revision) = line.strip_prefix("cartridge ") {
+            let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+            if word.eq_ignore_ascii_case("cartridge") {
+                let revision = rest;
                 if !codes.is_empty() {
                     return Err(format!(
                         "line {number}: `cartridge` lines come before the codes"
                     ));
                 }
-                cartridges.push(Revision::parse(revision).ok_or_else(|| {
-                    format!("line {number}: expected `cartridge GAME VV` (a 4-character game code and a hexadecimal version) or `cartridge sha256 HEX`")
+                cartridges.push(Revision::parse(revision.trim()).ok_or_else(|| {
+                    format!("line {number}: expected `cartridge GAME VV` (a game code of four ASCII letters or digits and a hexadecimal version) or `cartridge sha256 HEX`")
                 })?);
             } else if !line.is_empty() {
                 codes.push((number, line.to_owned()));
@@ -298,9 +300,20 @@ impl Cheats {
         let wanted = rest.iter().fold(first.to_string(), |list, revision| {
             format!("{list}, {revision}")
         });
-        let actual = found.map_or("no cartridge is inserted".to_owned(), |[header, image]| {
-            format!("this cartridge is {header} ({image})")
-        });
+        // A game code that a `cartridge` line cannot spell shows as the
+        // digest alone.
+        let actual =
+            found.map_or(
+                "no cartridge is inserted".to_owned(),
+                |[header, image]| match header {
+                    Revision::Header { game_code, .. }
+                        if game_code.iter().all(u8::is_ascii_alphanumeric) =>
+                    {
+                        format!("this cartridge is {header} ({image})")
+                    }
+                    _ => format!("this cartridge is {image}"),
+                },
+            );
         Err(format!(
             "the codes are for cartridge {wanted}, but {actual}"
         ))
@@ -450,8 +463,10 @@ impl Cheats {
     }
 
     /// These cheats followed by `other`'s, as when a frontend applies its
-    /// enabled entries in order.
+    /// enabled entries in order. Only the codes are appended: frontend
+    /// entries name no cartridges.
     pub fn append(&mut self, other: &Self) {
+        debug_assert!(other.cartridges.is_empty(), "entries name no cartridges");
         self.codes.extend_from_slice(&other.codes);
         self.lines.extend_from_slice(&other.lines);
     }
@@ -616,6 +631,42 @@ mod tests {
             header.check_cartridge(None).unwrap_err(),
             "the codes are for cartridge NTSE 00, but no cartridge is inserted"
         );
+        // A byte-swapped dump matches by its canonical digest; a lowercase
+        // version, another keyword case and a trailing comment are fine.
+        let swapped = {
+            let mut bytes = vec![0; pinch64_core::CARTRIDGE_ROM_MIN_BYTES];
+            bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+            bytes[0x3b..0x3f].copy_from_slice(b"NTSE");
+            bytes[0x3f] = 1;
+            for pair in bytes.as_chunks_mut::<2>().0 {
+                pair.swap(0, 1);
+            }
+            CartridgeImage::from_bytes(bytes).unwrap()
+        };
+        let digest_only = Cheats::parse(&format!("cartridge sha256 {digest}"), MIB4).unwrap();
+        assert_eq!(digest_only.check_cartridge(Some(&swapped)), Ok(()));
+        let spelled = Cheats::parse("Cartridge  NTSE 01 # v1\n80001000 0001", MIB4).unwrap();
+        assert_eq!(spelled.check_cartridge(Some(&second)), Ok(()));
+        let lower = Cheats::parse("cartridge NTSE 0a", MIB4).unwrap();
+        assert!(
+            lower
+                .check_cartridge(Some(&second))
+                .unwrap_err()
+                .contains("NTSE 0A")
+        );
+        // A game code a line cannot spell shows as the digest alone.
+        let odd = {
+            let mut bytes = vec![0; pinch64_core::CARTRIDGE_ROM_MIN_BYTES];
+            bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+            CartridgeImage::from_bytes(bytes).unwrap()
+        };
+        let odd_digest: String = odd.sha256().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            header.check_cartridge(Some(&odd)).unwrap_err(),
+            format!(
+                "the codes are for cartridge NTSE 00, but this cartridge is sha256 {odd_digest}"
+            )
+        );
         // A file that names cartridges but has no codes still checks them.
         let empty = Cheats::parse("cartridge NTSE 01", MIB4).unwrap();
         assert!(empty.is_empty());
@@ -636,6 +687,9 @@ mod tests {
                 "cartridge NTSE 00 01",
                 "line 1: expected `cartridge GAME VV`",
             ),
+            ("cartridge N\"SE 00", "line 1: expected `cartridge GAME VV`"),
+            ("cartridge", "line 1: expected `cartridge GAME VV`"),
+            ("cartridge\tNTSE", "line 1: expected `cartridge GAME VV`"),
         ] {
             let error = Cheats::parse(text, MIB4).unwrap_err();
             assert!(error.starts_with(reason), "{text}: {error}");
