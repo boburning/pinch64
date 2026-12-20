@@ -5580,8 +5580,11 @@ X and Y motion as signed bytes, positive to the right and upward, and Pak
 commands get no response. READ takes the four-port poll's controller
 service time. No capture shows how the mouse sums motion between reads, so
 these are model choices: the host's `Machine::move_mouse` adds motion
-between requests, each axis saturating at a signed byte, and READ and reset
-clear it. The mouse is part of the snapshot and the cartridge fingerprint
+between requests, each axis saturating at a signed byte, and READ (even one
+that receives only the buttons) and reset clear it. Pak commands to the
+mouse take the timing of an empty port's. Attaching the mouse unplugs the
+port's controller; a reset that puts an accessory in port 1 brings that
+controller back in place of a mouse there. The mouse is part of the snapshot and the cartridge fingerprint
 (`JMOU`, its port, its buttons and unread motion), and a restore requires
 it in the same port. Movies and traces do not record it yet.
 

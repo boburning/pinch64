@@ -1114,7 +1114,9 @@ impl CartridgeSession {
 
     /// Plug an N64 Mouse into `port` (0–3) at the boundary between
     /// requests, in place of its controller and with no Pak. It stays
-    /// plugged in across resets, with no motion. Every later request must
+    /// plugged in across resets, with no motion, except a reset that puts
+    /// an accessory in port 1 takes a mouse there out, since only a
+    /// controller holds a Pak. Every later request must
     /// leave that port's controller input `None`; [`Self::move_mouse`]
     /// drives the mouse instead. Returns `false`, changing nothing, under
     /// the conditions `Machine::attach_mouse` names or after a halt.
@@ -1123,9 +1125,7 @@ impl CartridgeSession {
     ///
     /// A later request panics if it gives that port controller input.
     pub fn attach_mouse(&mut self, port: usize) -> bool {
-        self.halted.is_none()
-            && self.machine.set_cartridge_controller(port, None)
-            && self.machine.attach_mouse(port)
+        self.halted.is_none() && self.machine.attach_mouse(port)
     }
 
     /// Hold the mouse's buttons and add its motion, between requests. See
@@ -1210,7 +1210,9 @@ impl CartridgeSession {
 
     /// Cold-boot once with controller 1's selected accessory and an optional
     /// replacement cartridge save. Omitting the save keeps committed bytes.
-    /// Ports 2–4 keep their accessories as in [`Self::reset`]. A rejected save
+    /// Ports 2–4 keep their accessories as in [`Self::reset`]. A mouse stays
+    /// plugged in, except that an accessory for port 1 replaces a mouse
+    /// there with a controller. A rejected save
     /// leaves all media and the running session unchanged. Renderer failure
     /// after a successful boot halts the new session as in [`Self::reset`].
     pub fn reset_with_media(
@@ -1221,7 +1223,11 @@ impl CartridgeSession {
         let save = save.or_else(|| self.save().map(Box::from));
         let extras = self.extra_copies();
         let voice = self.machine.voice_unit_port();
-        let mouse = self.machine.mouse_port();
+        // Only a controller holds port 1's accessory, so it replaces a mouse.
+        let mouse = self
+            .machine
+            .mouse_port()
+            .filter(|&port| port != 0 || accessory.is_none());
         // The battery-backed clock keeps counting across a reset.
         let clock = self.machine.cartridge_clock();
         let mut machine = Self::start(self.media(), save, self.hardware, accessory)?;
@@ -1251,7 +1257,6 @@ impl CartridgeSession {
         }
         // So does a mouse, with no motion.
         if let Some(port) = mouse {
-            assert!(self.machine.set_cartridge_controller(port, None));
             assert!(self.machine.attach_mouse(port));
         }
         self.halted = None;

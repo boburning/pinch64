@@ -132,22 +132,32 @@ fn the_mouse_answers_beside_controllers_in_one_poll() {
 
 #[test]
 fn the_mouse_takes_a_free_port_without_a_pak() {
+    let fingerprint = |si: &Si| {
+        let mut bytes = Vec::new();
+        si.encode_cartridge(&mut bytes);
+        bytes
+    };
     let mut si = Si::cartridge(None);
     let time = super::GuestTime::from_ticks(0);
-    // Port 1's controller is plugged in at first.
-    assert!(!si.attach_mouse(0));
-    assert!(si.set_cartridge_controller(0, None));
+    // Port 1's controller is plugged in, with a Pak: a refusal leaves both.
+    assert!(si.set_cartridge_controller(0, Some(ControllerState::default())));
+    assert!(si.change_pak(0, super::PakChange::InsertRumble).is_ok());
+    let before = fingerprint(&si);
+    assert!(!si.attach_mouse(0), "a Pak in port 1");
+    assert_eq!(fingerprint(&si), before);
+    assert!(si.change_pak(0, super::PakChange::Remove).is_ok());
     assert!(!si.attach_mouse(4));
     assert!(si.set_extra_pak(2, Some(super::Accessory::RumblePak), time));
     assert!(!si.attach_mouse(2), "a Pak in the slot");
     assert!(si.attach_voice(3));
     assert!(!si.attach_mouse(3), "the voice unit's port");
     assert!(!si.move_mouse(input(A, 1, 1)), "no mouse yet");
+    // The mouse unplugs the controller it replaces.
     assert!(si.attach_mouse(0));
     assert!(!si.attach_mouse(1), "one mouse");
     assert_eq!(si.mouse_port(), Some(0));
-    assert!(!si.attach_voice(0));
     assert!(!si.set_cartridge_controller(0, Some(ControllerState::default())));
+    assert!(!si.set_controller(ControllerState::default()));
     assert!(si.set_cartridge_controller(0, None));
     assert_eq!(
         si.change_pak(0, super::PakChange::InsertRumble),
@@ -182,4 +192,30 @@ fn the_mouse_follows_snapshots_and_fingerprints() {
     assert_eq!(fingerprint(&restored), moved);
     assert!(restored.same_cartridge_paks(&si));
     assert_eq!(read(&mut restored), [0x80, 0, 3, (-2i8) as u8]);
+}
+
+#[test]
+fn the_voice_unit_cannot_take_the_mouse_port() {
+    let mut si = Si::cartridge(None);
+    assert!(si.attach_mouse(2));
+    assert!(!si.attach_voice(2));
+    assert!(si.attach_voice(3));
+}
+
+#[test]
+fn a_timed_poll_counts_the_mouse_as_a_responding_port() {
+    // Port 2 holds a mouse, an empty port or a controller; port 1 a pad.
+    let due = |setup: &dyn Fn(&mut Si)| {
+        let mut si = Si::cartridge(None);
+        assert!(si.set_cartridge_controller(0, Some(ControllerState::default())));
+        setup(&mut si);
+        let _ = issue_reply(&mut si, &frame(&[&READ, &READ, &READ, &READ]), 0, 10, true);
+        si.next_due().expect("a timed read")
+    };
+    let mouse = due(&|si| assert!(si.attach_mouse(1)));
+    let empty = due(&|_| {});
+    let controller =
+        due(&|si| assert!(si.set_cartridge_controller(1, Some(ControllerState::default()))));
+    assert_eq!(mouse, controller);
+    assert!(mouse > empty);
 }

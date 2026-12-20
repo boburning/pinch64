@@ -206,6 +206,16 @@ impl CartridgeJoybus {
         connected
     }
 
+    /// Which ports answer Pak commands: connected controllers. The mouse
+    /// answers polls but gives Pak commands no response.
+    fn pak_ports(&self) -> [bool; joybus::PORTS] {
+        let mut ports = self.connected();
+        if let Some((port, _)) = &self.mouse {
+            ports[*port] = false;
+        }
+        ports
+    }
+
     /// Whether `port` holds the Voice Recognition Unit or the mouse, which
     /// take no controller and have no Pak slot.
     fn holds_other_device(&self, port: usize) -> bool {
@@ -596,27 +606,26 @@ impl Si {
     }
 
     /// Plug an N64 Mouse, with no motion and no buttons held, into `port`
-    /// (0–3) in place of its controller. Returns `false`, changing nothing,
-    /// for another port, with a mouse already plugged in, or while that
-    /// port has a controller, a Pak or the Voice Recognition Unit.
+    /// (0–3), unplugging the controller there. Returns `false`, changing
+    /// nothing, for another port, with a mouse already plugged in, or while
+    /// that port has a Pak or the Voice Recognition Unit.
     pub(crate) fn attach_mouse(&mut self, port: usize) -> bool {
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             return false;
         };
         // The mouse has no Pak slot, so the port's slot must be empty too.
-        let free = match port {
-            0 => cartridge.controller_unplugged && cartridge.controller_pak.is_none(),
-            _ => port.checked_sub(1).is_some_and(|index| {
-                cartridge
-                    .controllers
-                    .get(index)
-                    .is_some_and(Option::is_none)
-                    && cartridge.paks[index].is_none()
-            }),
+        let slot_empty = match port {
+            0 => cartridge.controller_pak.is_none(),
+            1..joybus::PORTS => cartridge.paks[port - 1].is_none(),
+            _ => false,
         };
-        if !free || cartridge.mouse.is_some() || cartridge.holds_other_device(port) {
+        if !slot_empty || cartridge.mouse.is_some() || cartridge.holds_other_device(port) {
             return false;
         }
+        assert!(self.set_cartridge_controller(port, None));
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("checked above");
+        };
         cartridge.mouse = Some((port, mouse::Mouse::default()));
         true
     }
@@ -1438,9 +1447,16 @@ impl Si {
         }
     }
 
-    pub(super) fn set_controller(&mut self, state: ControllerState) {
-        if !self.set_cartridge_controller(0, Some(state)) {
-            self.controller = state;
+    /// Set port 1's input: connect its controller on a cartridge, or set
+    /// the diagnostic's. Returns `false`, changing nothing, while the
+    /// mouse holds port 1.
+    pub(super) fn set_controller(&mut self, state: ControllerState) -> bool {
+        match self.joybus {
+            Joybus::Cartridge(_) => self.set_cartridge_controller(0, Some(state)),
+            Joybus::Diagnostic => {
+                self.controller = state;
+                true
+            }
         }
     }
 
@@ -1557,7 +1573,7 @@ impl Si {
             transfer.due = GuestTime::from_ticks(end - LAST_BEAT as u64 * POLL_BEAT_TICKS);
             transfer.poll_beat = Some(0);
         } else if timed
-            && let Some(ticks) = joybus::pak_ticks(frame, &layout, cartridge.connected())
+            && let Some(ticks) = joybus::pak_ticks(frame, &layout, cartridge.pak_ports())
                 .or_else(|| joybus::voice_ticks(frame, &layout, cartridge.ports()))
         {
             transfer.due = GuestTime::from_ticks(start.checked_add(ticks)?);

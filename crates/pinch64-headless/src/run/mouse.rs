@@ -10,11 +10,11 @@ pub struct MouseOptions {
     /// Plug an N64 Mouse into controller port 1–4 at boot, in place of its
     /// controller and with no Pak. The input script's entry for that port
     /// drives it: A and B are the left and right buttons, and the stick
-    /// values are the motion added before that request, positive to the
-    /// right and upward. A game's read returns the motion since its
-    /// previous read, each axis saturating at a signed byte. Movies and
-    /// traces do not record the mouse.
-    #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(1..=4), conflicts_with_all = ["movie", "movie_out", "verify_trace"])]
+    /// values are the motion added before each request while the entry
+    /// holds, positive to the right and upward. A game's read returns the
+    /// motion since its previous read, each axis saturating at a signed
+    /// byte. Movies, traces and poll input do not cover the mouse.
+    #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(1..=4), conflicts_with_all = ["movie", "movie_out", "verify_trace", "poll_input"])]
     mouse: Option<u8>,
 }
 

@@ -1025,8 +1025,9 @@ are the motion added before each request while the entry holds, positive to
 the right and upward. A game's read returns the motion since its previous
 read, so with `--controller-polls` a request's first read shows its motion
 and later reads show none. JSON `mouse` gives the `port`. Movies and traces
-do not record the mouse, so `--mouse` excludes `--movie`, `--movie-out` and
-`--verify-trace`.
+do not record the mouse, and poll input expects controllers only, so
+`--mouse` excludes `--movie`, `--movie-out`, `--verify-trace` and
+`--poll-input`.
 
 To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
 once per card you want to keep. For example, write on port 1 and reopen

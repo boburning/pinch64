@@ -133,9 +133,10 @@ impl Machine {
 
     /// Connect a controller at port 1 if absent and set its held input. The
     /// input is sampled at a Joybus read request.
-    /// Returns `false`, changing nothing, without a controller port or inside a
-    /// tick whose host-rendered RDP submission has not finished: host input is
-    /// accepted only at finished tick boundaries.
+    /// Returns `false`, changing nothing, without a controller port, while
+    /// the mouse holds port 1, or inside a tick whose host-rendered RDP
+    /// submission has not finished: host input is accepted only at finished
+    /// tick boundaries.
     pub fn set_controller(&mut self, state: ControllerState) -> bool {
         if self.input_closed() {
             return false;
@@ -145,9 +146,7 @@ impl Machine {
             .as_mut()
             .map(|devices| &mut devices.si)
             .or(self.cartridge_si.as_mut());
-        let Some(si) = si else { return false };
-        si.set_controller(state);
-        true
+        si.is_some_and(|si| si.set_controller(state))
     }
 
     /// Connect, update or disconnect a standard controller in port 2, 3 or 4.
@@ -281,11 +280,12 @@ impl Machine {
     }
 
     /// Plug an N64 Mouse, with no motion and no buttons held, into `port`
-    /// (0–3, port 1 first). The port then answers as the mouse and refuses
-    /// a controller. Returns `false`, changing nothing, for another port,
-    /// without cartridge SI, inside an unfinished tick, with a mouse already
-    /// plugged in, or while that port has a controller, a Pak or the Voice
-    /// Recognition Unit. The port's Pak slot then refuses accessories.
+    /// (0–3, port 1 first), unplugging the controller there. The port then
+    /// answers as the mouse and refuses a controller. Returns `false`,
+    /// changing nothing, for another port, without cartridge SI, inside an
+    /// unfinished tick, with a mouse already plugged in, or while that port
+    /// has a Pak or the Voice Recognition Unit. The port's Pak slot then
+    /// refuses accessories.
     pub fn attach_mouse(&mut self, port: usize) -> bool {
         if self.input_closed() {
             return false;
