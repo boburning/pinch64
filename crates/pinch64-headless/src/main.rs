@@ -188,6 +188,14 @@ struct InputArgs {
     /// --code-verify refuses this option.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["movie", "code_verify"])]
     cheats: Option<PathBuf>,
+    /// Apply this BPS patch to the cartridge image before boot. Repeat to
+    /// apply several in the given order, each to the previous result. A
+    /// patch's source checksum must match the bytes as given or their
+    /// canonical z64 order, so a patch for another revision is refused; the
+    /// image file is not changed. The run's cartridge SHA-256, which movies,
+    /// traces and snapshots bind, is the patched image's.
+    #[arg(long = "patch", value_name = "FILE", conflicts_with = "disk_drive")]
+    patches: Vec<PathBuf>,
     /// Hold the GameShark button before this field request, so the cheat
     /// file's button codes apply there. Repeat for more requests.
     /// `--movie-out` records the presses and `--movie` replays its own.
@@ -928,6 +936,7 @@ fn main() -> ExitCode {
                     movie: inputs.movie.as_deref(),
                     movie_out: inputs.movie_out.as_deref(),
                     cheats: inputs.cheats.as_deref(),
+                    patches: &inputs.patches,
                     gameshark_presses: &inputs.gameshark_presses,
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),

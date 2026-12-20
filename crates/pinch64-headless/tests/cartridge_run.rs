@@ -6213,6 +6213,165 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     assert_eq!(conflict.status.code(), Some(2));
 }
 
+/// A BPS patch, built by the public format specification, that copies
+/// `source` but replaces the byte at `at` with `value`.
+fn bps_replacing(source: &[u8], at: usize, value: u8) -> Vec<u8> {
+    fn number(mut value: u64, out: &mut Vec<u8>) {
+        loop {
+            let low = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                out.push(0x80 | low);
+                return;
+            }
+            out.push(low);
+            value -= 1;
+        }
+    }
+    let mut target = source.to_vec();
+    target[at] = value;
+    let mut bytes = b"BPS1".to_vec();
+    number(source.len() as u64, &mut bytes);
+    number(target.len() as u64, &mut bytes);
+    number(0, &mut bytes);
+    // SourceRead (action 0) up to the byte, TargetRead it, SourceCopy the
+    // rest.
+    number((at as u64 - 1) << 2, &mut bytes);
+    number(1, &mut bytes);
+    bytes.push(value);
+    number(((source.len() - at - 1) as u64 - 1) << 2 | 2, &mut bytes);
+    number((at as u64 + 1) << 1, &mut bytes);
+    bytes.extend_from_slice(&crc32fast::hash(source).to_le_bytes());
+    bytes.extend_from_slice(&crc32fast::hash(&target).to_le_bytes());
+    let crc = crc32fast::hash(&bytes);
+    bytes.extend_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn a_bps_patch_changes_the_image_that_boots_and_its_identity() {
+    let scratch = Scratch::new("patch");
+    // The program stores 3 to uncached RDRAM at 0x3100 and stops.
+    let code = [
+        video(),
+        vec![
+            0x3c0a_a000, // lui t2, 0xa000
+            0x354a_3100, // ori t2, t2, 0x3100
+            0x2409_0003, // addiu t1, zero, 3
+            0xad49_0000, // loop: sw t1, 0(t2)
+            0x1000_fffe, // beq zero, zero, loop
+            0,
+        ],
+    ]
+    .concat();
+    let original = image(&code, &[]);
+    let rom = scratch.file("plain.z64", &original);
+    let at = original
+        .windows(4)
+        .position(|word| word == [0x24, 0x09, 0x00, 0x03])
+        .unwrap()
+        + 3;
+    let patch = bps_replacing(&original, at, 0x63);
+    let patch_file = scratch.file("lives.bps", &patch);
+    let mut patched = original.clone();
+    patched[at] = 0x63;
+    let word = |value: u8| sha256_hex(&[0, 0, 0, value]);
+    let run = |rom: &Path, patches: &[&Path]| {
+        let mut args = vec!["--fields", "2", "--memory", "0x3100:4"];
+        for patch in patches {
+            args.extend(["--patch", patch.to_str().unwrap()]);
+        }
+        run_json(rom, &args)
+    };
+    let (output, json) = run(&rom, &[]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(3), "{json}");
+    assert!(json["patches"].is_null());
+    // Patched, the program stores 0x63, and the run's identity is the
+    // patched image's; the report names the original and the patch.
+    let (output, json) = run(&rom, &[&patch_file]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
+    assert_eq!(json["cartridge_sha256"], sha256_hex(&patched));
+    assert_eq!(json["patches"]["original_sha256"], sha256_hex(&original));
+    assert_eq!(json["patches"]["applied"][0]["sha256"], sha256_hex(&patch));
+    assert_eq!(json["patches"]["applied"][0]["source"], "as_given");
+    // A byte-swapped dump of the same image takes the same patch through
+    // its canonical order and boots the same patched image.
+    let mut swapped = original.clone();
+    for pair in swapped.as_chunks_mut::<2>().0 {
+        pair.swap(0, 1);
+    }
+    let v64 = scratch.file("plain.v64", &swapped);
+    let (output, json) = run(&v64, &[&patch_file]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["cartridge_sha256"], sha256_hex(&patched));
+    assert_eq!(json["patches"]["applied"][0]["source"], "canonical");
+    // Patches apply in order: a second patch made for the first's result
+    // applies after it, and in the other order the first one is refused.
+    let second = scratch.file("more.bps", &bps_replacing(&patched, at, 0x44));
+    let (output, json) = run(&rom, &[&patch_file, &second]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(0x44), "{json}");
+    let output = assert_startup_error(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--patch",
+            second.to_str().unwrap(),
+            "--patch",
+            patch_file.to_str().unwrap(),
+        ],
+        "input",
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("patch 1 was made for another image"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // A damaged patch is refused, and neither file changes.
+    let mut damaged = patch.clone();
+    damaged[8] ^= 1;
+    let damaged = scratch.file("damaged.bps", &damaged);
+    let output = assert_startup_error(
+        &rom,
+        &["--fields", "1", "--patch", damaged.to_str().unwrap()],
+        "input",
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("damaged"));
+    assert_eq!(std::fs::read(&rom).unwrap(), original);
+    assert_eq!(std::fs::read(&patch_file).unwrap(), patch);
+    // A movie of the patched run binds the patched image: its replay needs
+    // the patch again.
+    let movie = scratch.0.join("patched.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--patch",
+            patch_file.to_str().unwrap(),
+            "--movie-out",
+            movie.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--movie",
+            movie.to_str().unwrap(),
+            "--patch",
+            patch_file.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "complete", "{json}");
+    let (output, json) = run_json(&rom, &["--movie", movie.to_str().unwrap()]);
+    assert!(!output.status.success(), "{json}");
+}
+
 #[test]
 fn a_mouse_reports_scripted_motion_once_per_read() {
     let scratch = Scratch::new("mouse");

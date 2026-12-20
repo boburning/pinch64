@@ -159,6 +159,8 @@ pub struct RunOptions<'a> {
     pub sd_card_out: Option<&'a Path>,
     /// A GameShark cheat file applied before every field request.
     pub cheats: Option<&'a Path>,
+    /// BPS patches applied in order to the cartridge image before boot.
+    pub patches: &'a [std::path::PathBuf],
     /// Requests before which the GameShark button is held.
     pub gameshark_presses: &'a [u32],
     /// A new file for the fetched code lines and cartridge loads, as JSON lines.
@@ -638,6 +640,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let bytes = crate::case::read_bounded(options.image, limit as u64, what)
         .inspect_err(|_| options.format.startup_failure(StartupStage::ReadImage))
         .map_err(|error| error.to_string())?;
+    let (bytes, patched) = if options.patches.is_empty() {
+        (bytes, None)
+    } else {
+        let (bytes, patched) = apply_patches(options, &bytes)?;
+        (bytes, Some(patched))
+    };
     let save = match options.save {
         Some(path) => Some(
             crate::case::read_bounded(path, SAVE_READ_LIMIT, "save file")
@@ -1758,6 +1766,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(sha256) = input_sha256 {
                 println!("Input SHA-256 {sha256}");
             }
+            if let Some(patched) = &patched {
+                println!("{}", patched.text());
+            }
             if let Some((cheats, sha256)) = &cheats {
                 println!(
                     "Cheats {} codes SHA-256 {sha256} stores {cheat_stores} skipped {cheat_skips}",
@@ -2187,6 +2198,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     None => json["verify_trace"] = verifier.json(),
                 }
             }
+            if let Some(patched) = &patched {
+                json["patches"] = patched.json();
+            }
             if let Some((cheats, sha256)) = &cheats {
                 json["cheats"] = serde_json::json!({
                     "sha256": sha256,
@@ -2576,6 +2590,81 @@ fn write_movie(
             None
         }
     }
+}
+
+/// The patches a run applied, for its report.
+struct Patched {
+    /// The canonical SHA-256 of the image before the patches, if the file
+    /// was a cartridge image.
+    original_sha256: Option<String>,
+    /// Each patch's file SHA-256 and the view of its source that matched.
+    patches: Vec<(String, pinch64_host::patch::SourceView)>,
+}
+
+impl Patched {
+    fn view(view: pinch64_host::patch::SourceView) -> &'static str {
+        match view {
+            pinch64_host::patch::SourceView::AsGiven => "as_given",
+            pinch64_host::patch::SourceView::Canonical => "canonical",
+        }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "original_sha256": self.original_sha256,
+            "applied": self.patches.iter().map(|(sha256, view)| serde_json::json!({
+                "sha256": sha256,
+                "source": Self::view(*view),
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    fn text(&self) -> String {
+        let list: Vec<String> = self
+            .patches
+            .iter()
+            .map(|(sha256, view)| format!("{sha256} ({})", Self::view(*view)))
+            .collect();
+        format!(
+            "Patched from {} with {}",
+            self.original_sha256
+                .as_deref()
+                .unwrap_or("an image that is not a cartridge"),
+            list.join(", ")
+        )
+    }
+}
+
+/// Read, check and apply the `--patch` files in order to the raw image,
+/// before boot. A refusal leaves every file as it was.
+fn apply_patches(options: &RunOptions, bytes: &[u8]) -> Result<(Vec<u8>, Patched), String> {
+    let mut patches = Vec::new();
+    let mut digests = Vec::new();
+    for path in options.patches {
+        let patch =
+            crate::case::read_bounded(path, pinch64_host::patch::PATCH_READ_LIMIT, "--patch")
+                .inspect_err(|_| options.format.startup_failure(StartupStage::ReadImage))
+                .map_err(|error| error.to_string())?;
+        digests.push(sha256_hex(&patch));
+        patches.push(
+            pinch64_host::patch::Bps::parse(patch)
+                .inspect_err(|_| options.format.startup_failure(StartupStage::Input))
+                .map_err(|error| format!("--patch {}: {error}", path.display()))?,
+        );
+    }
+    let (result, views) = pinch64_host::patch::apply_all(bytes, &patches)
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Input))
+        .map_err(|error| format!("--patch: {error}"))?;
+    let original_sha256 = pinch64_core::CartridgeImage::from_bytes(bytes.to_vec())
+        .ok()
+        .map(|image| lower_hex(&image.sha256()));
+    Ok((
+        result,
+        Patched {
+            original_sha256,
+            patches: digests.into_iter().zip(views).collect(),
+        },
+    ))
 }
 
 /// A cheat file is a list of short codes; 64 KiB holds thousands.
