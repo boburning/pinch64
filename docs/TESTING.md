@@ -809,7 +809,8 @@ and digest of the resulting in-memory image. Without `--sd-card-out`,
 the report omits `written`.
 `sd_card.usb` reports what the guest sent through the board's USB port to
 the virtual host: the packet count, the count of packets that are not text
-(datatype 1), packets dropped once about 1 MiB was pending undrained, and the
+(datatype 1), packets dropped once about 1 MiB was pending undrained (every
+later packet until the next drain), and the
 text packets' bytes in order. The text report prints that text between
 `--- SC64 USB text ---` and `--- end SC64 USB text ---`.
 The board is covered by the `cartridge_sc64` core tests, the headless

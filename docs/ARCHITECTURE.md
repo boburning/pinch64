@@ -1908,7 +1908,9 @@ shadow and save buffers in the unlocked windows, DMA that leaves the data
 buffer, open-bus DMA that would reach a window the board decodes, and ROM
 stores while ROM write is enabled, PI DMA that would write SDRAM over
 the cartridge image or with ROM write disabled, a USB packet from an odd
-address or from SDRAM the guest did not write, and any CPU load or PI DMA
+address (odd lengths are accepted: libdragon sends them, and the firmware
+passes the length to the USB DMA unchanged) or from SDRAM the guest did
+not write, and any CPU load or PI DMA
 that would read SDRAM the guest wrote. Unknown command IDs and the invalid
 arguments of the modeled commands return the firmware's error codes
 instead; CONFIG_SET of another option is refused. ROM beyond the mounted
@@ -1922,10 +1924,10 @@ libdragon's UNFLoader USB log runs, as the
 checks. `debug_init(DEBUG_FEATURE_ALL)` with a FAT16 card image was also
 seen to send its heartbeat and `debugf` text and to write a file through
 the mounted SD filesystem, in a manual run for
-[#1691](https://github.com/boburning/pinch64/pull/1691) that no test repeats. libcart's
-`sc_init` turns ROM write on and leaves it on, so a later ROM store, such as
-libdragon's IS-Viewer probe at `0x13FF0000` without an attached IS-Viewer
-board, stops.
+[#1691](https://github.com/boburning/pinch64/pull/1691) that no test repeats.
+libcart's `sc_init` turns ROM write on and leaves it on, so a later ROM
+store, such as libdragon's IS-Viewer probe at `0x13FF0000` without an
+attached IS-Viewer board, stops.
 
 The card image is read-only media. The machine keeps each sector the guest
 writes that differs from the image, and snapshots carry those sectors and
