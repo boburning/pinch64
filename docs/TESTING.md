@@ -3616,7 +3616,8 @@ script. A halt stops the session; `halt.speculative` says the halting
 request ran on a prediction, so the confirmed timeline may not reach that
 halt, and later fields are missing. `rollback` counts rollbacks and
 replayed requests, the capture attempts at boundaries without a checkpoint
-(`checkpoints_unavailable`, while RDP output is pending), and the encoded
+(`checkpoints_unavailable`: while RDP output is pending, after a render
+halt, or when the renderer cannot give its continuation), and the encoded
 size of the latest checkpoint, and gives p50, p95 and maximum host times for
 checkpoint capture, restore, first executions and replays. Each capture
 allocates a new checkpoint; retained memory, allocations and GPU waits are
@@ -3628,8 +3629,9 @@ Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply
 into RDRAM, the framebuffer and queued audio, with and without the
 renderer, and one layout on a guest whose picture comes from the RDP. A
-session that skips the restore fails them. They do not cover RDP work that
-depends on input, unavailable checkpoints or a halt.
+session that skips the restore fails them. Another guest halts on one
+input combination, to check speculative and confirmed halts. The tests do
+not cover RDP work that depends on input or unavailable checkpoints.
 
 ### Focused regression cases
 

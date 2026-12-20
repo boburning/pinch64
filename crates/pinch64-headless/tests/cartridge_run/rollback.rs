@@ -48,8 +48,8 @@ fn history_image() -> Vec<u8> {
         0x0520_0007,          // bltz t1 (full), past the queue
         0,
     ]);
-    code.extend(store(0x00, REPLY)); // AI_DRAM_ADDR: replies and sum
-    code.extend(store(0x04, 0x40)); // AI_LEN queues 16 frames
+    code.extend(store(0x00, REPLY)); // AI_DRAM_ADDR: replies, then the sum
+    code.extend(store(0x04, 0x48)); // AI_LEN queues 18 frames
     let back = top as i32 - code.len() as i32 - 1;
     code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
     image(&code, &poll_frame())
@@ -191,6 +191,79 @@ fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
         12,
         &["--render"],
         &[LAYOUTS[0]],
+    );
+}
+
+/// Poll continuously, and halt on an unsupported load when port 1's low
+/// button byte is 0x01 while port 2 holds 0x1000.
+fn halt_image() -> Vec<u8> {
+    let mut code = poll_four_ports();
+    code.extend(video());
+    let top = code.len();
+    code.extend(poll_four_ports());
+    code.extend([
+        0x3c0c_a000,                // t4 = uncached RDRAM
+        0x918e_0000 | (REPLY + 4),  // t6 = port 1's low button byte
+        0x958f_0000 | (REPLY + 10), // t7 = port 2's buttons
+        0x000e_7400,                // t6 <<= 16
+        0x01cf_7025,                // t6 |= t7
+        0x3c0f_0001,                // t7 = 0x0001_1000
+        0x35ef_1000,
+        0x15cf_0003, // bne t6, t7, past the load
+        0,
+        0x3c18_a490, // t8 = an unmapped device address
+        0x8f19_0000, // lw t9, 0(t8)
+    ]);
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    image(&code, &poll_frame())
+}
+
+#[test]
+fn a_halt_on_a_prediction_is_marked_speculative() {
+    let scratch = Scratch::new("rollback-halt");
+    let rom = scratch.file("halt.z64", &halt_image());
+    // Port 1 holds 0x0001 from request 5; port 2 holds 0x1000 only at
+    // requests 2 and 3, so the confirmed run never halts. Port 2 two
+    // requests late repeats 0x1000 at request 5 and halts there.
+    let script = "0 0x0000 0 0\n0 port 2 0x0000 0 0\n2 port 2 0x1000 0 0\n\
+                  4 port 2 0x0000 0 0\n5 0x0001 0 0\nend 8\n";
+    let input = scratch.file("halt.script", script.as_bytes());
+    let common = ["--fields", "8", "--input", input.to_str().unwrap()];
+    let (output, plain) = run_json(&rom, &[&common[..], &["--replay-trace"]].concat());
+    assert!(output.status.success(), "{plain}");
+    let (output, report) = rollback_json(&rom, &[&common[..], &["--late", "2=2"]].concat());
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert_eq!(report["complete"], false);
+    assert_eq!(report["halt"]["kind"], "unsupported_address", "{report}");
+    assert_eq!(report["halt"]["speculative"], true);
+    let fields = report["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 6);
+    assert_eq!(fields[5]["outcome"], "halted");
+    let confirmed: Vec<_> = fields
+        .iter()
+        .map(|field| field["confirmed"] == true)
+        .collect();
+    assert_eq!(confirmed, [true, true, true, true, false, false]);
+    assert_eq!(traces(&report)[..4], traces(&plain)[..4]);
+
+    // With port 2 local and an empty port 4 late, nothing is predicted:
+    // the session halts where the plain run does, and not speculatively.
+    let script = "0 0x0000 0 0\n0 port 2 0x0000 0 0\n5 0x0001 0 0\n5 port 2 0x1000 0 0\nend 8\n";
+    let input = scratch.file("halt-known.script", script.as_bytes());
+    let common = ["--fields", "8", "--input", input.to_str().unwrap()];
+    let (output, plain) = run_json(&rom, &[&common[..], &["--replay-trace"]].concat());
+    assert_eq!(output.status.code(), Some(1), "{plain}");
+    let (output, report) = rollback_json(&rom, &[&common[..], &["--late", "4=2"]].concat());
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert_eq!(report["halt"]["speculative"], false, "{report}");
+    assert_eq!(traces(&report), traces(&plain));
+    assert!(
+        report["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|field| field["confirmed"] == true)
     );
 }
 

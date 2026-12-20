@@ -198,7 +198,9 @@ impl Rollback<'_> {
         let ran = &self.ran[request as usize];
         (0..4).all(|port| {
             let late = self.late[port];
-            (late == 0 || request + late <= frontier) && ran[port] == script[port]
+            // An empty port's state is agreed for the whole session.
+            (late == 0 || !self.connected[port] || request + late <= frontier)
+                && ran[port] == script[port]
         })
     }
 
