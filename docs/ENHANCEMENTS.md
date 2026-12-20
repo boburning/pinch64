@@ -37,6 +37,8 @@ work can proceed without closing every parent or qualifying every future host.
 
 M6-19 owns the [verified patch workflow](https://github.com/boburning/pinch64/issues/419)
 used by M6-25. Its patch slice can ship independently of the optional library.
+Headless runs apply exact-base BPS patches in order
+([exact-base patches](TESTING.md#exact-base-patches)).
 M4-06 owns the [libretro integration](https://github.com/boburning/pinch64/issues/13):
 frontend shaders, output scaling, speed controls and save ownership stay with
 the frontend. Core-owned enhancements still require explicit capability and
@@ -206,8 +208,9 @@ GameShark subset for `pinch64 cartridge run` and the libretro core. A code
 patch in RDRAM takes effect when the program next fills the patched I-cache
 line; tests cover KSEG0 code under native, reference and stepped execution.
 Headless movies record and replay the codes, and save states restore only
-with the cheats they were saved with. The pilot does not yet cover a
-standalone player toggle.
+with the cheats they were saved with. A headless cheat file can name the
+cartridge revisions it is for and is refused on any other. The pilot does
+not yet cover a standalone player toggle.
 
 Keep original content identity, ordered patch recipe/effective content,
 guest-affecting runtime configuration and visual-asset/preset identity separate.

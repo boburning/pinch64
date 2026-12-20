@@ -14,6 +14,13 @@
 //! result is that of its last execution, so a correct session reports the
 //! trace of a plain run of the same script.
 //!
+//! With `--delay`, the session runs as a delay-based one instead: every
+//! port's entry for request `j` is applied at request `j + D`, where `D`
+//! is the greatest lateness, so every entry is known before it is used.
+//! Nothing is predicted, checkpointed or rolled back, and every port has
+//! `D` requests of input lag. Its trace is that of a plain run of the
+//! script with every entry `D` requests later.
+//!
 //! The guest's effects are held as a rollback session must hold them: a
 //! request's audio and the save bytes after it are published once, in
 //! request order, when it and every request before it are confirmed, so a
@@ -51,6 +58,8 @@ pub struct RollbackOptions<'a> {
     pub save_out: Option<&'a Path>,
     /// Take a checkpoint only before every this many requests.
     pub checkpoint_every: u32,
+    /// Delay every port by the greatest lateness instead of predicting.
+    pub delay: bool,
     pub expansion_pak: bool,
     pub render: bool,
     pub format: Format,
@@ -190,6 +199,8 @@ struct Rollback<'a> {
     replay: Times,
     published: Published,
     checkpoint_every: u32,
+    /// Input delay of every port in a delay-based session; 0 for rollback.
+    delay: u32,
 }
 
 impl Rollback<'_> {
@@ -197,6 +208,9 @@ impl Rollback<'_> {
     /// Known entries come from the script; others repeat the port's last
     /// known state, or rest before any is known.
     fn ports(&self, request: u32, frontier: u32) -> [Option<ControllerState>; 4] {
+        if self.delay > 0 {
+            return self.agreed(request);
+        }
         let script = self.script.ports_at(u64::from(request));
         std::array::from_fn(|port| {
             let late = self.late[port];
@@ -219,7 +233,9 @@ impl Rollback<'_> {
     /// checkpoint before it, and record its result. Returns false on a halt.
     fn run(&mut self, request: u32, frontier: u32, replay: bool) -> bool {
         let index = request as usize;
-        if request.is_multiple_of(self.checkpoint_every)
+        // A delay-based session never rolls back.
+        if self.delay == 0
+            && request.is_multiple_of(self.checkpoint_every)
             && !self.checkpoints.iter().any(|(at, _)| *at == request)
         {
             match self.capture.time(|| self.session.snapshot()) {
@@ -290,24 +306,37 @@ impl Rollback<'_> {
     /// Whether request `request` ran with states that entries known at
     /// `frontier` confirm on every port, rather than with a prediction.
     fn confirmed(&self, request: u32, frontier: u32) -> bool {
-        let script = self.script.ports_at(u64::from(request));
+        let agreed = self.agreed(request);
         let ran = &self.ran[request as usize];
         (0..4).all(|port| {
             let late = self.late[port];
-            // An empty port's state is agreed for the whole session.
-            (late == 0 || !self.connected[port] || request + late <= frontier)
-                && ran[port] == script[port]
+            // An empty port's state is agreed for the whole session, and a
+            // delay-based session uses only entries it already has.
+            (self.delay > 0 || late == 0 || !self.connected[port] || request + late <= frontier)
+                && ran[port] == agreed[port]
         })
+    }
+
+    /// The port states request `request` should run with: the script's
+    /// entries, or in a delay-based session those `delay` requests
+    /// earlier, with connected ports at rest before the first.
+    fn agreed(&self, request: u32) -> [Option<ControllerState>; 4] {
+        match request.checked_sub(self.delay) {
+            Some(entry) => self.script.ports_at(u64::from(entry)),
+            None => self
+                .connected
+                .map(|connected| connected.then(ControllerState::default)),
+        }
     }
 
     /// Whether request `request` ran with a port state that differs from
     /// an entry known at `frontier`.
     fn mispredicted(&self, request: u32, frontier: u32) -> bool {
-        let script = self.script.ports_at(u64::from(request));
+        let agreed = self.agreed(request);
         let ran = &self.ran[request as usize];
         (0..4).any(|port| {
             let late = self.late[port];
-            (late == 0 || request + late <= frontier) && ran[port] != script[port]
+            (self.delay > 0 || late == 0 || request + late <= frontier) && ran[port] != agreed[port]
         })
     }
 
@@ -529,6 +558,8 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             mismatch: None,
         },
         checkpoint_every: options.checkpoint_every,
+        // `--late` is required, so a delay-based session has a delay.
+        delay: if options.delay { window } else { 0 },
     };
     let mut problem = None;
     let mut ran = true;
@@ -598,6 +629,8 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         "cartridge_sha256": lower_hex(&rollback.session.cartridge_sha256()),
         "renderer": renderer,
         "requested_fields": options.fields,
+        "mode": if options.delay { "delay" } else { "rollback" },
+        "input_delay": rollback.delay,
         "late": options.late.iter().map(|&(port, requests)| serde_json::json!({
             "port": port + 1,
             "requests": requests,
@@ -634,7 +667,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             "rollbacks": rollback.rollbacks,
             "replayed_requests": rollback.replayed,
             "longest_replay": rollback.longest,
-            "checkpoint_every": rollback.checkpoint_every,
+            "checkpoint_every": (rollback.delay == 0).then_some(rollback.checkpoint_every),
             "checkpoints_unavailable": rollback.unavailable,
             "checkpoint_bytes": checkpoint_bytes,
             "capture": rollback.capture.json(),
@@ -651,6 +684,9 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         Format::Text => {
             for record in &rollback.records {
                 println!("{}", record.trace);
+            }
+            if rollback.delay > 0 {
+                println!("Input delay {} requests", rollback.delay);
             }
             println!(
                 "Rollbacks {}, requests replayed {}, longest replay {}, checkpoints unavailable {}",

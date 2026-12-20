@@ -29,6 +29,7 @@ mod input;
 pub mod movie;
 mod pacing;
 mod pak_space;
+pub mod patch;
 mod ports;
 #[cfg(feature = "rdp")]
 mod render;
