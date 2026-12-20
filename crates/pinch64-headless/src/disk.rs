@@ -44,7 +44,7 @@ pub(crate) fn last_change(planned: &[PlannedChange]) -> Option<u32> {
 /// One change with its disk read, ready to apply.
 struct Change {
     before: u32,
-    disk: Option<(PathBuf, DiskImage)>,
+    disk: Option<DiskImage>,
 }
 
 /// What one change did, for the report.
@@ -87,14 +87,16 @@ impl ChangeReport {
     }
 }
 
-/// The planned changes and the disks taken out so far. A disk inserted
-/// again from the same file is the disk as the guest left it.
+/// The planned changes and the disks taken out so far. A disk of an image
+/// taken out earlier in the run, from whichever file, goes back in as the
+/// guest left it, so a movie's `disk` lines, which name images, decide it.
 pub(crate) struct Changes {
     pending: Vec<Change>,
-    /// The file of the disk in the drive.
-    inserted: Option<PathBuf>,
-    /// Ejected disks, with the guest's writes, by file.
-    ejected: Vec<(PathBuf, Vec<u8>)>,
+    /// The image SHA-256 of the disk in the drive, as it was loaded; `None`
+    /// until the first `apply` reads the boot disk.
+    inserted: Option<Option<[u8; 32]>>,
+    /// Ejected disks, with the guest's writes, by image SHA-256.
+    ejected: Vec<([u8; 32], Vec<u8>)>,
 }
 
 /// A file's key: its canonical path when it has one, so that two spellings
@@ -105,13 +107,8 @@ fn key(path: &Path) -> PathBuf {
 
 impl Changes {
     /// Read every disk the changes insert, in request order with the given
-    /// order kept within a request. `initial` is the file of the disk
-    /// inserted at boot.
-    pub(crate) fn load(
-        planned: &[PlannedChange],
-        initial: Option<&Path>,
-        format: crate::Format,
-    ) -> Result<Self, String> {
+    /// order kept within a request.
+    pub(crate) fn load(planned: &[PlannedChange], format: crate::Format) -> Result<Self, String> {
         // Each file is read once; its changes share the image.
         let mut read: Vec<(PathBuf, DiskImage)> = Vec::new();
         let mut pending = Vec::with_capacity(planned.len());
@@ -128,7 +125,7 @@ impl Changes {
                             disk
                         }
                     };
-                    Some((file, disk))
+                    Some(disk)
                 }
             };
             pending.push(Change {
@@ -140,7 +137,7 @@ impl Changes {
         pending.reverse();
         Ok(Self {
             pending,
-            inserted: initial.map(key),
+            inserted: None,
             ejected: Vec::new(),
         })
     }
@@ -151,6 +148,8 @@ impl Changes {
         session: &mut CartridgeSession,
         index: u32,
     ) -> Vec<ChangeReport> {
+        let boot = || session.machine().disk_image().map(DiskImage::sha256);
+        self.inserted.get_or_insert_with(boot);
         let mut reports = Vec::new();
         while self
             .pending
@@ -160,7 +159,7 @@ impl Changes {
             let change = self.pending.pop().expect("a due change");
             reports.push(match change.disk {
                 None => self.eject(session, index),
-                Some((file, disk)) => self.insert(session, index, file, disk),
+                Some(disk) => self.insert(session, index, disk),
             });
         }
         reports
@@ -182,12 +181,13 @@ impl Changes {
             report.sha256 = Some(sha256_hex(&bytes));
             report.written_blocks = Some(blocks);
             report.outcome = "done";
-            let file = self
+            let image = self
                 .inserted
-                .take()
-                .expect("a disk in the drive has a file");
-            self.ejected.retain(|(other, _)| *other != file);
-            self.ejected.push((file, bytes));
+                .replace(None)
+                .flatten()
+                .expect("the image of the disk in the drive is known");
+            self.ejected.retain(|(other, _)| *other != image);
+            self.ejected.push((image, bytes));
         }
         report
     }
@@ -196,7 +196,6 @@ impl Changes {
         &mut self,
         session: &mut CartridgeSession,
         index: u32,
-        file: PathBuf,
         disk: DiskImage,
     ) -> ChangeReport {
         let mut report = ChangeReport {
@@ -206,7 +205,8 @@ impl Changes {
             written_blocks: None,
             outcome: "done",
         };
-        let disk = match self.ejected.iter().find(|(other, _)| *other == file) {
+        let image = disk.sha256();
+        let disk = match self.ejected.iter().find(|(other, _)| *other == image) {
             // The guest's writes leave the disk readable as an NDD dump,
             // but a rewritten system area can make it unreadable.
             Some((_, bytes)) => match DiskImage::new(bytes.as_slice().into()) {
@@ -220,7 +220,7 @@ impl Changes {
         };
         report.sha256 = Some(crate::result::lower_hex(&disk.sha256()));
         if session.insert_disk(disk) {
-            self.inserted = Some(file);
+            self.inserted = Some(Some(image));
         } else {
             report.outcome = if session.halted().is_some() {
                 "unavailable"
@@ -242,7 +242,7 @@ impl Changes {
                 disk: change
                     .disk
                     .as_ref()
-                    .map(|(_, disk)| crate::result::lower_hex(&disk.sha256())),
+                    .map(|disk| crate::result::lower_hex(&disk.sha256())),
             })
             .collect()
     }

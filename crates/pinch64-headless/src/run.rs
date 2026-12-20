@@ -651,7 +651,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .changes()
         .inspect_err(|_| options.format.startup_failure(StartupStage::ReadPak))?;
     let mut disk_changes = (!options.disk_changes.is_empty())
-        .then(|| crate::disk::Changes::load(options.disk_changes, options.disk, options.format))
+        .then(|| crate::disk::Changes::load(options.disk_changes, options.format))
         .transpose()?;
     if let Some(expected) = &movie_paks {
         let planned = paks::planned_events(&planned_changes);

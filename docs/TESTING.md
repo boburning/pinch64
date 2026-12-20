@@ -849,8 +849,9 @@ next run's `--disk` continues from what the guest wrote, unless the guest
 rewrote the system area or disk ID blocks so that the image no longer
 loads. `--disk-change N:none|FILE` takes the disk out before request
 `N`, even mid-transfer, or inserts the NDD image FILE into the empty
-drive; `N:none` then `N:FILE` swaps disks, and a file taken out earlier
-in the run goes back in as the guest left it. Each change is reported
+drive; `N:none` then `N:FILE` swaps disks, and a disk of an image taken
+out earlier in the run, from any file of that image, goes back in as the
+guest left it. Each change is reported
 (`disk_changes` in JSON: `request`, `change` (`eject` or `insert`),
 `sha256` of the disk inserted or taken out with its writes,
 `written_blocks` for an ejected disk, and `outcome`); a refused change
@@ -1388,7 +1389,7 @@ the boot television and the Joybus clock. A run with `--disk-drive` alone has no
 cartridge, so its line is `cartridge save none television … clock no` with
 the television the IPL chose. Then come the
 controller script that the run used in the recording format, from `program`
-(the IPL's SHA-256 without a cartridge)
+(without a cartridge, the boot disk's SHA-256, or the IPL's without a disk)
 and `start boot` (memory choices, save, clock and Pak identities at boot)
 to `end N`, `disk-drive IPL_SHA256 [disk DISK_SHA256]` if a 64DD was
 attached (with the disk inserted at boot) and one `disk REQUEST
@@ -1428,8 +1429,11 @@ A movie with a `disk-drive` line needs the same `--disk-drive` or
 `--disk-drive-ipl` IPL and boot `--disk`, and one `--disk-change` per `disk`
 line at its request and in its order, with a disk file whose NDD form
 has the named SHA-256 for an insertion (the image's identity, as loaded,
-not the guest's later writes to it); a run with another drive, disk or change list, or a 64DD for a movie
-without one, is refused before boot with both lists in the message.
+not the guest's later writes to it). A run with another drive, boot disk or
+change list, or a 64DD for a movie without one, is refused before the first
+request, with the movie's and the run's drive or change list in the message.
+A `disk` line's insertion of an image taken out earlier in the run puts that
+disk back as the guest left it, whichever file supplies the image.
 A movie with a `voice-unit` line (whose port has no Pak in the start line
 or a `pak` line) plugs the unit into that port at boot and
 says each `say` line's utterance before its request. The unit must take it

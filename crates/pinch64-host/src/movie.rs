@@ -42,16 +42,18 @@
 //!   `start boot` and end at the run's request count `N`, which is at
 //!   least 1. The start line binds the memory choices, the save, the
 //!   cartridge clock and the controller accessories at boot by content.
-//!   A console booted with a 64DD and no cartridge names its IPL as the
-//!   program, and its `cartridge` line has no save board and no clock.
+//!   A console booted with a 64DD and no cartridge names its boot disk as
+//!   the program, or its IPL without a disk, and its `cartridge` line has no
+//!   save board and no clock.
 //! - An optional `disk-drive` line says that a 64DD was attached at boot,
 //!   with the IPL of that SHA-256 and, if named, the disk of that SHA-256
 //!   (its [`DiskImage`](pinch64_core::DiskImage) digest) inserted. Each
 //!   `disk` line that follows is a disk change before request `REQUEST`
 //!   (below `N`): an eject (`none`) or the insertion of the disk of that
-//!   SHA-256, as the guest left it if it was taken out earlier in the run.
-//!   Requests never decrease from line to line, and changes in one request
-//!   happen in file order.
+//!   SHA-256, as the guest left it if a disk of that SHA-256 was taken out
+//!   earlier in the run. Requests never decrease from line to line, changes
+//!   in one request happen in file order, and each eject finds a disk in
+//!   the drive and each insertion an empty drive.
 //! - An optional `voice-unit` line says that a Voice Recognition Unit was
 //!   plugged into controller `PORT` (2 to 4) at boot, where the start line
 //!   puts no Pak. Each `say` line that
@@ -564,7 +566,7 @@ impl Movie {
         }
         let trace: Vec<String> = lines.map(str::to_owned).collect();
         let script = check_script(&script_text, trace.len())?;
-        check_disks(&disks, trace.len())?;
+        check_disks(drive.as_ref(), &disks, trace.len())?;
         check_voice(voice.as_ref(), &script, &paks, trace.len())?;
         check_paks(&paks, trace.len())?;
         check_rows(&trace)?;
@@ -761,7 +763,7 @@ fn check_voice(
     Ok(())
 }
 
-fn check_disks(disks: &[DiskEvent], rows: usize) -> Result<(), String> {
+fn check_disks(drive: Option<&DiskDrive>, disks: &[DiskEvent], rows: usize) -> Result<(), String> {
     if let Some(event) = disks.iter().find(|event| event.request as usize >= rows) {
         return Err(format!(
             "`{event}` names a request at or after the end, {rows}"
@@ -775,6 +777,14 @@ fn check_disks(disks: &[DiskEvent], rows: usize) -> Result<(), String> {
             "`{}` does not follow `{}` in request order",
             pair[1], pair[0]
         ));
+    }
+    let mut full = drive.is_some_and(|drive| drive.disk.is_some());
+    for event in disks {
+        if full == event.disk.is_some() {
+            let drive = if full { "full" } else { "empty" };
+            return Err(format!("`{event}` finds the drive {drive}"));
+        }
+        full = !full;
     }
     Ok(())
 }
@@ -1101,7 +1111,9 @@ mod tests {
         assert_eq!(read.disks(), disks);
         assert_eq!(read.to_text(), text);
 
-        let alone = text.replace(&format!(" disk {DIGEST}\n"), "\n");
+        let alone = text
+            .replace(&format!(" disk {DIGEST}\n"), "\n")
+            .replace("disk 0 none\n", "");
         assert_eq!(Movie::parse(&alone).unwrap().drive().unwrap().disk, None);
 
         let first = format!("disk-drive {OTHER} disk {DIGEST}\n");
@@ -1125,6 +1137,11 @@ mod tests {
                 "in the order",
             ),
             (text.replace("disk 1 none", "disk 1 nothing"), "line 13"),
+            (
+                text.replace(&format!(" disk {DIGEST}\n"), "\n"),
+                "`disk 0 none` finds the drive empty",
+            ),
+            (text.replace("disk 0 none\n", ""), "finds the drive full"),
             (text.replace("disk 1 none", "disk -1 none"), "line 13"),
             (
                 text.replace(&first, &format!("disk-drive {OTHER} {DIGEST}\n")),

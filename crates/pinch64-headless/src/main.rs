@@ -152,8 +152,10 @@ struct InputArgs {
     verify_trace: Option<PathBuf>,
     /// Replay and verify a --movie-out movie: its request count, controller
     /// script and trace rows. Supply the same image, save, controller
-    /// accessories, memory choices and rendering, and a --pak-change for
-    /// each of the movie's `pak` lines at its request. Stop at the first request that
+    /// accessories, memory choices and rendering, a --pak-change for each
+    /// of the movie's `pak` lines at its request, the same 64DD IPL and
+    /// boot --disk, and a --disk-change for each `disk` line at its request.
+    /// Stop at the first request that
     /// differs. Succeed only when every request matches, and when the movie
     /// records a halt, the run halts the same way at its end. A movie from
     /// another core build is reported, not refused, unless this build
