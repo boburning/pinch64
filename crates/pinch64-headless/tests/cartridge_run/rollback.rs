@@ -743,13 +743,13 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
     let (_, plain) = run_json(&rom, &["--fields", "1", "--input", input.to_str().unwrap()]);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "pinch64-session-contract 1");
-    assert_eq!(lines[3], "rsp reference");
+    assert_eq!(lines[3..5], ["cpu reference", "rsp reference"]);
     assert_eq!(
-        lines[5],
+        lines[6],
         format!("program {}", plain["cartridge_sha256"].as_str().unwrap())
     );
     assert_eq!(
-        &lines[6..],
+        &lines[7..],
         [
             "patches none",
             "start boot",
@@ -833,6 +833,80 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
     let (output, _) = session(&[], true);
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("expected a `timeline` line"));
+}
+
+/// Poll continuously and, after each poll, add port 2's high button byte
+/// to a sum in a loop that runs 1024 times plus port 1's high button byte,
+/// so generated code runs input-dependent work; then store the sum to
+/// RDRAM and the framebuffer.
+#[cfg(feature = "native-cpu")]
+fn input_loop_image() -> Vec<u8> {
+    let mut code = poll_four_ports();
+    code.extend(video());
+    let top = code.len();
+    code.extend(poll_four_ports());
+    code.extend([
+        0x3c0c_a000,                // t4 = uncached RDRAM
+        0x918e_0000 | (REPLY + 3),  // t6 = port 1's high button byte
+        0x918f_0000 | (REPLY + 10), // t7 = port 2's high button byte
+        0x25c9_0400,                // t1 = t6 + 1024
+        0x014f_5021,                // loop: t2 += t7
+        0x2529_ffff,                //       t1 -= 1
+        0x1520_fffd,                //       bne t1, zero, loop
+        0,
+        0xad8a_0000 | DIGEST, // store the sum
+        0x314e_0ffc,          // t6 = sum & 0xffc
+        0x3c0f_a010,          // t7 = uncached FB
+        0x01ee_7821,          // t7 += t6
+        0xadea_0000,          // sw t2, 0(t7)
+    ]);
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    image(&code, &poll_frame())
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
+fn a_native_cpu_rollback_session_reports_the_reference_runs_trace() {
+    let scratch = Scratch::new("rollback-native");
+    let rom = scratch.file("loop.z64", &input_loop_image());
+    let input = scratch.file("history.script", history_script(16).as_bytes());
+    let common = ["--fields", "16", "--input", input.to_str().unwrap()];
+    // The independent expectation: the reference engine without rollback.
+    let (output, plain) = run_json(&rom, &[&common[..], &["--replay-trace"]].concat());
+    assert!(output.status.success(), "{plain}");
+    for late in [LAYOUTS[2], LAYOUTS[3]] {
+        let (output, report) =
+            rollback_json(&rom, &[&common[..], late, &["--engine", "native"]].concat());
+        assert!(output.status.success(), "{late:?}: {report}");
+        assert_eq!(report["engine"], "native");
+        assert_eq!(traces(&report), traces(&plain), "{late:?}");
+        assert_eq!(report["published"]["audio"], plain["audio"], "{late:?}");
+        let native = &report["native_cpu"];
+        assert_eq!(
+            native["restarts"], report["rollback"]["rollbacks"],
+            "{report}"
+        );
+        assert!(native["restarts"].as_u64().unwrap() > 0, "{report}");
+        assert!(native["reused_retired"].is_u64(), "{report}");
+        // Generated code also runs the replays: a delay session of the
+        // same layout runs each request once and never restores.
+        let (output, delayed) = rollback_json(
+            &rom,
+            &[&common[..], late, &["--engine", "native", "--delay"]].concat(),
+        );
+        assert!(output.status.success(), "{delayed}");
+        let once = delayed["native_cpu"]["retired"].as_u64().unwrap();
+        assert!(once > 0, "{delayed}");
+        assert!(
+            native["retired"].as_u64().unwrap() > once * 3 / 2,
+            "{report}\n{delayed}"
+        );
+    }
+    let (output, report) = rollback_json(&rom, &[&common[..], LAYOUTS[2]].concat());
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["engine"], "reference");
+    assert_eq!(report["native_cpu"], Value::Null);
 }
 
 #[test]

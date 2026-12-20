@@ -326,8 +326,8 @@ enum CartridgeAction {
     /// Run a controller script as a rollback session would, where some
     /// ports' entries arrive late, and report the confirmed timeline.
     ///
-    /// Boots the image with the reference CPU engine as `cartridge run`
-    /// does. Each --late port's entry for a request becomes known that many
+    /// Boots the image as `cartridge run` does, with the reference CPU
+    /// engine unless a native-cpu build is given --engine native. Each --late port's entry for a request becomes known that many
     /// requests later; until then the session repeats the port's last known
     /// state. When an entry contradicts the state a request ran with, the
     /// session restores the latest in-memory checkpoint at or before that
@@ -383,6 +383,11 @@ enum CartridgeAction {
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
+        /// Select the CPU engine. The native engine starts a new timeline
+        /// after each restore and keeps only its guarded blocks.
+        #[cfg(feature = "native-cpu")]
+        #[arg(long, value_enum, default_value_t = FieldEngine::Reference)]
+        engine: FieldEngine,
         /// Apply this BPS patch to the cartridge image before boot, as for
         /// `cartridge run`. Repeat to apply several in order.
         #[arg(long = "patch", value_name = "FILE")]
@@ -803,6 +808,8 @@ fn main() -> ExitCode {
                     port_rumble_pak,
                     delay,
                     expansion_pak,
+                    #[cfg(feature = "native-cpu")]
+                    engine,
                     patches,
                     contract_out,
                     join,
@@ -823,6 +830,10 @@ fn main() -> ExitCode {
                         .collect::<Vec<_>>(),
                     delay,
                     expansion_pak,
+                    #[cfg(feature = "native-cpu")]
+                    native_cpu: matches!(engine, FieldEngine::Native),
+                    #[cfg(not(feature = "native-cpu"))]
+                    native_cpu: false,
                     patches: &patches,
                     contract_out: contract_out.as_deref(),
                     join: join.as_deref(),
