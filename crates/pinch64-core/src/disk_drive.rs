@@ -29,9 +29,10 @@
 //! user sector lands in the sector buffer with a data request, the last C2
 //! sector of a block requests the C2 transfer, and each step raises the BM
 //! interrupt. Reading ASIC_STATUS acknowledges it and schedules the next
-//! step (`io.cpp`). Every delay is ares's estimate, halved from its
-//! 187.5 MHz count, and a Pinch64 comparator choice, not measured hardware
-//! timing. In write mode the buffer manager requests each user sector and
+//! step (`io.cpp`). Every delay but spin-up is ares's estimate, halved
+//! from its 187.5 MHz count; spin-up is mupen64plus's (see
+//! `SPIN_UP_TICKS`). They are Pinch64 comparator choices, not measured
+//! hardware timing. In write mode the buffer manager requests each user sector and
 //! writes the sector buffer to the disk at the next step, keeping the
 //! written blocks beside the read-only image as guest state.
 //!
@@ -134,18 +135,19 @@ const RETAIL_ID: u16 = 3;
 const DEVELOPMENT_ID: u16 = 4;
 
 /// Command completion delays, as ares's 187.5 MHz queue counts halved
-/// to CPU ticks. Not hardware measurements.
+/// to CPU ticks, except spin-up. Not hardware measurements.
 pub(crate) const RESPONSE_TICKS: u64 = 8_000 / 2;
 pub(crate) const SLEEP_TICKS: u64 = 83_000_000 / 2;
 /// A standby command that stops the heads of a spinning drive.
 const STANDBY_TICKS: u64 = 64_000_000 / 2;
 /// A seek, plus spin-up from standby or a stopped motor, plus each track
-/// crossed. Spin-up is mupen64plus's `dd_controller.c` estimate, ares's
-/// divided by 100: the F-Zero X Expansion Kit sets zero-second standby and
-/// sleep delays, so the motor stops after every track, and with ares's
-/// full estimate (which its SET_STANDBY never meets: it reads bit 24 of a
-/// 16-bit register and disables the delays) the title screen appears before
-/// its image has loaded.
+/// crossed. Spin-up is mupen64plus's `dd_controller.c` estimate (501,750
+/// CP0 counts, ares's divided by 100, about 11 ms): the F-Zero X Expansion
+/// Kit sets zero-second standby and sleep delays, so the motor stops after
+/// every track, and with ares's full estimate its title screen appears
+/// before the image has loaded. ares never reaches this case: its
+/// SET_STANDBY and SET_SLEEP read bit 24 of a 16-bit register and so always
+/// disable the delays.
 const SEEK_TICKS: u64 = 993_000 / 2;
 const SPIN_UP_TICKS: u64 = 200_700_000 / 2 / 100;
 const TRACK_TICKS: u64 = 19_300 / 2;
@@ -1200,6 +1202,13 @@ mod disk_tests {
 
     #[test]
     fn a_seek_from_a_stopped_motor_spins_it_up_and_each_track_adds_time() {
+        // mupen64plus eb403312 `dd_controller.c`: a seek is 248,250 CP0
+        // counts, spin-up 501,750 and each track 4,825; a count is two
+        // CPU ticks.
+        assert_eq!(
+            (SEEK_TICKS, SPIN_UP_TICKS, TRACK_TICKS),
+            (248_250 * 2, 501_750 * 2, 4_825 * 2)
+        );
         let mut drive = drive();
         let first = command(&mut drive, command::READ_SEEK, 12, 0);
         assert_eq!(first, SEEK_TICKS + SPIN_UP_TICKS + 12 * TRACK_TICKS);

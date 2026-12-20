@@ -1794,7 +1794,9 @@ mupen64plus's estimate, a hundredth of ares's (about 11 ms): the F-Zero X
 Expansion Kit sets zero-second standby and sleep delays, so its motor
 stops after every track, and with ares's estimate its title screen
 appears before the image has loaded from disk. ares never reaches that
-case, as its SET_STANDBY and SET_SLEEP disable the delays. Snapshots name the disk by
+case, as its SET_STANDBY and SET_SLEEP disable the delays. The SLEEP
+and STANDBY commands keep ares's delays (about 0.44 s and 0.34 s from a
+spinning motor), where mupen64plus also divides them by 100. Snapshots name the disk by
 SHA-256 and need the restoring machine to hold the same disk. A host-set
 clock, disk ejection and swapping, saving written blocks to a host file,
 and D64 and other dump formats are not modeled. With the retail Japanese

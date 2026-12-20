@@ -11,8 +11,9 @@
 //! clock commands and HARD_RESET's key follow ares's `n64/dd` comparator.
 //! Open-bus values follow N64brew PI rev. 5761, as in `cartridge_bus.rs`.
 //! With a disk, seeks, the motor and the buffer manager follow ares's
-//! `drive.cpp`, `controller.cpp` and `io.cpp` at 99a40a4; the disk's block
-//! layout follows mupen64plus's `disk.c` at eb403312.
+//! `drive.cpp`, `controller.cpp` and `io.cpp` at 99a40a4, except
+//! mupen64plus's spin-up time; the disk's block layout follows
+//! mupen64plus's `disk.c` at eb403312.
 
 use pinch64_core::{
     DISK_IMAGE_BYTES, DiskDriveIpl, DiskDriveIplError, DiskImage, ExecutionExit, Ipl3BootError,
@@ -173,8 +174,8 @@ impl Program {
     }
 
     /// Call the idle stub with the cartridge interrupt enabled; the
-    /// handler returns here. A seek takes up to a second of guest time,
-    /// which the idle loop skips.
+    /// handler returns here. A seek takes up to a fifth of a second of
+    /// guest time, which the idle loop skips.
     fn wait_for_interrupt(self) -> Self {
         self.li(VALUE, IDLE_STUB)
             .li(MASK, STATUS_IE_IM4)
