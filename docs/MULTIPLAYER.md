@@ -431,6 +431,43 @@ protocol overhead and snapshot transfers. Measure actual byte rates/relay
 ratios and who pays. Initial release planning authorizes no paid capacity,
 default third-party endpoints or mandatory internet services.
 
+### QUIC trial
+
+The [QUIC trial](../tools/quic-trial/README.md) carries a delay session
+between two Pinch64 processes with Quinn 0.11.12. It is the first M6-04
+transport slice. Each peer pins the other's self-signed certificate, and
+TLS 1.3 authenticates both sides. Each peer first checks that its own
+contract file matches its image, ports and delay. Before either peer boots,
+the guest sends its ports, its delay, its session length and its session
+contract on a reliable stream. The host welcomes it with a session epoch or
+refuses it with the differences. Inputs then travel as datagrams. Each
+datagram carries up to 32 unacknowledged entries and the sender's
+acknowledgement, so a lost datagram is covered by the next one.
+
+On IPv4 loopback in a 4-vCPU cloud container, with the history guest over
+240 fields, both peers matched a plain run of the same delayed script at
+every field and finished holding each other's entries, in 8 of 8 runs of
+each case. That held at delays 1, 2 and 4, with ports split one to three
+and two to two, with 10, 30 and 50% of datagrams dropped, with reordering,
+and with malformed datagrams that the receiver rejected. Setup took 5 to 11
+ms. With 50% loss the longest wait for an entry was 48 to 166 ms per run. A
+wrong key on either side, another contract, another delay, and overlapping
+ports were each refused before either peer booted, and the refusing peer
+gave the reason. The first version lost its final acknowledgements under
+heavy loss; the trial now closes cleanly only when both peers hold every
+entry.
+
+Decision: continue with Quinn for the standalone transport. Do not adopt it
+into the product workspace yet. The next slice compares host-routed and
+direct links for three and four peers. Adoption still needs these checks:
+
+- the TLS provider choice: rustls deprecates `ring`, and `aws-lc-rs` needs
+  a build measured on every target;
+- allow-list entries for the ISC and BSD-3-Clause crates;
+- paced 60 Hz latency on real networks;
+- IPv6;
+- Android.
+
 ### Pacing, interruption and later features
 
 Use an externally owned, measured policy over RTT/jitter/loss/reordering,

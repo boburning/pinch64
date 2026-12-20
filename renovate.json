@@ -49,8 +49,8 @@
   ],
   "packageRules": [
     {
-      "description": "The GGRS trial is outside the product workspace and not adopted; rerun it by hand instead.",
-      "matchFileNames": ["tools/ggrs-trial/**"],
+      "description": "The GGRS and QUIC trials are outside the product workspace and not adopted; rerun them by hand instead.",
+      "matchFileNames": ["tools/ggrs-trial/**", "tools/quic-trial/**"],
       "enabled": false
     },
     {
