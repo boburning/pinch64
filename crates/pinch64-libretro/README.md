@@ -211,6 +211,33 @@ and **frontend** to suppress the inner quarter of travel once. Use analog
 dead zone 0.0 with **frontend** for no drift correction in either layer.
 Small movements can still round to zero during axis conversion.
 
+### Voice Recognition Unit
+
+For games that use the Voice Recognition Unit, choose **Voice Recognition
+Unit** under **Quick Menu → Core Options** (`pinch64_voice_unit`):
+`controller 4` (where those games expect it), `controller 3` or
+`controller 2`. Close and reload the game to apply a change. The default,
+`off`, also applies to missing or unknown values.
+
+The unit takes that controller port: the port gets no controller input and
+no Pak, whatever its Pak option says, and a live Pak change there shows a
+notice instead. Reset keeps the unit, which powers up with an empty
+dictionary and starts listening when the game initializes it.
+
+Controller 1 picks and says words with two RetroPad buttons that the N64
+mapping leaves free, labelled in **Port 1 Controls**:
+
+- **Select** (`Voice word: next`) steps through the words the game has
+  loaded, in the order it loaded them, then speech that matches no word,
+  then back to the first word. Until you pick a word, the choice is speech
+  that matches no word. An on-screen message shows the choice by number,
+  for example `Voice word 3 of 27`. The core cannot show the words
+  themselves yet.
+- **L3** (`Voice word: say`) says the choice. The message says whether the
+  unit took it. The unit takes a word only while it is listening and has
+  no unread word. Many games listen only while you hold their talk button,
+  so hold it, press L3, and keep holding it until the game reacts.
+
 ### When a state fails to load
 
 A frontend can announce a successful file read before Pinch64 checks the

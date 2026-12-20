@@ -59,6 +59,11 @@ pub const BUTTON_MAP: [(u32, u16, &CStr); 14] = [
     (sys::RETRO_DEVICE_ID_JOYPAD_R3, 0x0008, c"C-Up"),
 ];
 
+/// RetroPad buttons that the N64 mapping leaves free. With a Voice
+/// Recognition Unit plugged in, controller 1's pick the next word and say it.
+pub const VOICE_NEXT: u32 = sys::RETRO_DEVICE_ID_JOYPAD_SELECT;
+pub const VOICE_SAY: u32 = sys::RETRO_DEVICE_ID_JOYPAD_L3;
+
 /// Right-stick deflection beyond which a C button is pressed.
 const C_THRESHOLD: i16 = 0x4000;
 
