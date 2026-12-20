@@ -13,6 +13,12 @@
 //! repairs the remaining predictions the same way. Each request's reported
 //! result is that of its last execution, so a correct session reports the
 //! trace of a plain run of the same script.
+//!
+//! The guest's effects are held as a rollback session must hold them: a
+//! request's audio and the save bytes after it are published once, in
+//! request order, when it and every request before it are confirmed. A
+//! request published this way can never run again, so a replay never
+//! publishes twice and a prediction never reaches the published save.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -22,6 +28,7 @@ use std::time::{Duration, Instant};
 use pinch64_core::ControllerState;
 use pinch64_host::script::{Script, Start};
 use pinch64_host::{CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware};
+use sha2::{Digest, Sha256};
 
 use crate::result::lower_hex;
 use crate::{Format, StartupStage};
@@ -37,6 +44,8 @@ pub struct RollbackOptions<'a> {
     /// Ports, counted from 0, and how many requests late their entries arrive.
     pub late: &'a [(usize, u32)],
     pub save: Option<&'a Path>,
+    /// Write the published save here after the session.
+    pub save_out: Option<&'a Path>,
     pub expansion_pak: bool,
     pub render: bool,
     pub format: Format,
@@ -65,6 +74,32 @@ struct Record {
     outcome: &'static str,
     ticks: u64,
     trace: String,
+    /// Effects not yet published.
+    held: Option<Effects>,
+}
+
+/// A request's effects that a session publishes only once confirmed.
+struct Effects {
+    /// Big-endian PCM, as `cartridge run` digests it.
+    pcm: Vec<u8>,
+    /// Whether any audio batch was incomplete.
+    incomplete: bool,
+    /// The save board's bytes after the request.
+    save: Option<Box<[u8]>>,
+}
+
+/// What the session has published from the confirmed timeline.
+struct Published {
+    /// Requests published, a prefix of the session's.
+    requests: usize,
+    pcm: Sha256,
+    audio_frames: usize,
+    audio_incomplete: bool,
+    /// The save board's bytes as of the last published request, or at boot.
+    save: Option<Box<[u8]>>,
+    /// Published requests after which the save differed from the one
+    /// published before them.
+    save_changes: u32,
 }
 
 /// Elapsed host times of one kind of step.
@@ -126,6 +161,7 @@ struct Rollback<'a> {
     restore: Times,
     request: Times,
     replay: Times,
+    published: Published,
 }
 
 impl Rollback<'_> {
@@ -179,11 +215,25 @@ impl Rollback<'_> {
             }
         };
         let batches = self.session.take_audio();
+        let pcm = batches
+            .iter()
+            .flat_map(|batch| super::pcm_be(&batch.samples))
+            .collect();
+        let incomplete = batches.iter().any(|batch| batch.incomplete);
         let record = Record {
             outcome,
             ticks: self.session.machine().observe_cpu().time.ticks(),
             trace: super::replay_trace(request, &self.session, image.as_ref(), &batches),
+            held: Some(Effects {
+                pcm,
+                incomplete,
+                save: self.session.save().map(Box::from),
+            }),
         };
+        debug_assert!(
+            index >= self.published.requests,
+            "a published request ran again"
+        );
         self.ran.truncate(index);
         self.ran.push(ports);
         self.records.truncate(index);
@@ -250,6 +300,26 @@ impl Rollback<'_> {
         Ok(true)
     }
 
+    /// Publish the effects of the requests that are now confirmed together
+    /// with every request before them.
+    fn publish(&mut self) {
+        while self.published.requests < self.records.len()
+            && self.confirmed(self.published.requests as u32, self.known)
+        {
+            let published = &mut self.published;
+            let record = &mut self.records[published.requests];
+            let effects = record.held.take().expect("held until published");
+            published.pcm.update(&effects.pcm);
+            published.audio_frames += effects.pcm.len() / 4;
+            published.audio_incomplete |= effects.incomplete;
+            if effects.save != published.save {
+                published.save = effects.save;
+                published.save_changes += 1;
+            }
+            published.requests += 1;
+        }
+    }
+
     /// After repairing at `frontier`, forget checkpoints no later repair
     /// can need: the latest one at or before the oldest request whose
     /// entries may still change is kept.
@@ -280,6 +350,21 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         .inspect_err(|_| fail(StartupStage::ReadSave))
         .map_err(|error| error.to_string())?;
     let save_id = save.as_deref().map(pinch64_host::sha256_hex);
+    let inputs: Vec<_> = [
+        Some(("image", options.image)),
+        Some(("--input", options.input)),
+        options.save.map(|path| ("--save", path)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let outputs: Vec<_> = options
+        .save_out
+        .map(|path| ("--save-out", path))
+        .into_iter()
+        .collect();
+    pinch64_host::check_output_paths(&inputs, &outputs)
+        .inspect_err(|_| fail(StartupStage::OutputPaths))?;
     let hardware = LaunchHardware {
         expansion_pak: options.expansion_pak,
         ..LaunchHardware::default()
@@ -362,6 +447,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         None
     };
     let window = late.into_iter().max().unwrap_or(0);
+    let boot_save = session.save().map(Box::from);
     let mut rollback = Rollback {
         session,
         script: &script,
@@ -381,6 +467,14 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         restore: Times::default(),
         request: Times::default(),
         replay: Times::default(),
+        published: Published {
+            requests: 0,
+            pcm: Sha256::new(),
+            audio_frames: 0,
+            audio_incomplete: false,
+            save: boot_save,
+            save_changes: 0,
+        },
     };
     let mut problem = None;
     let mut ran = true;
@@ -396,6 +490,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             break;
         }
         rollback.forget(frontier);
+        rollback.publish();
         if !rollback.run(frontier, frontier, false) {
             ran = false;
             break;
@@ -410,6 +505,29 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                 false
             }
         };
+    // A failed repair leaves a divergence unresolved: nothing after it is
+    // published.
+    if problem.is_none() {
+        rollback.publish();
+    }
+    let published = &rollback.published;
+    let mut save_written = false;
+    if let Some(path) = options.save_out {
+        match &published.save {
+            Some(bytes) => match super::write_save(path, bytes) {
+                Ok(()) => save_written = true,
+                Err(error) => {
+                    problem.get_or_insert(error);
+                }
+            },
+            None => {
+                problem.get_or_insert(format!(
+                    "--save-out: the image has no recognized save board, so {} was not written",
+                    path.display()
+                ));
+            }
+        }
+    }
     // A halt on a prediction may not be in the confirmed timeline.
     let speculative = rollback.halt.is_some()
         && !rollback.confirmed(rollback.records.len() as u32 - 1, rollback.known);
@@ -441,6 +559,19 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             "replay_trace": record.trace,
             "confirmed": rollback.confirmed(index as u32, rollback.known),
         })).collect::<Vec<_>>(),
+        "published": {
+            "requests": published.requests,
+            "audio": {
+                "frames": published.audio_frames,
+                "pcm_sha256": lower_hex(&published.pcm.clone().finalize()),
+                "incomplete": published.audio_incomplete,
+            },
+            "save": published.save.as_ref().map(|save| serde_json::json!({
+                "sha256": pinch64_host::sha256_hex(save),
+                "changes": published.save_changes,
+            })),
+        },
+        "save_written": save_written,
         "rollback": {
             "rollbacks": rollback.rollbacks,
             "replayed_requests": rollback.replayed,
@@ -466,6 +597,10 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                 "Rollbacks {}, requests replayed {}, longest replay {}, checkpoints unavailable {}",
                 rollback.rollbacks, rollback.replayed, rollback.longest, rollback.unavailable
             );
+            println!(
+                "Published {} requests, audio {} frames, save changes {}",
+                published.requests, published.audio_frames, published.save_changes
+            );
             if let Some((reason, _)) = &rollback.halt {
                 println!(
                     "Halted: {reason}{}",
@@ -474,7 +609,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             }
         }
     }
-    Ok(if complete {
+    Ok(if complete && problem.is_none() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

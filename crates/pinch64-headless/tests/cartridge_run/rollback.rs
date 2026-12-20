@@ -10,12 +10,35 @@ use super::*;
 /// Where the guest keeps its running digest of every poll reply.
 const DIGEST: u32 = 0xb80;
 
+/// Copy `bytes` bytes of RDRAM at `from` to the start of SRAM through PI
+/// DMA, as `count_sram` does. Uses t0 to t4.
+fn sram_write(from: u32, bytes: u32) -> Vec<u32> {
+    let mut code = vec![
+        0x3c08_a460,               // t0 = PI
+        0x3c09_0800,               // t1 = SRAM, PI address 0x0800_0000
+        0x340a_0000 | from,        // t2 = RDRAM source
+        0x340b_0000 | (bytes - 1), // t3 = length minus one
+        0xad0a_0000,               // PI_DRAM_ADDR
+        0xad09_0004,               // PI_CART_ADDR
+        0xad0b_0008,               // PI_RD_LEN copies RDRAM to SRAM
+    ];
+    code.extend(pi_wait());
+    code
+}
+
+/// Declare 32 KiB SRAM through libdragon's header extension.
+fn with_sram(mut rom: Vec<u8>) -> Vec<u8> {
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x30");
+    rom
+}
+
 /// Poll all four ports continuously. After each poll, fold the 28 reply
 /// bytes into a rotating sum at `DIGEST`, store the sum into the
 /// framebuffer at an offset it picks, and queue the replies and the sum as
 /// audio whenever AI has room, so that RDRAM, the picture and the sound
-/// all depend on the whole input history.
-fn history_image() -> Vec<u8> {
+/// all depend on the whole input history. With `save`, also write the sum
+/// to SRAM after each poll.
+fn history_image(save: bool) -> Vec<u8> {
     let mut code = poll_four_ports();
     code.push(0x3c08_a450); // t0 = AI
     for (offset, value) in [(0x10, DACRATE), (0x14, 15), (0x08, 1)] {
@@ -43,16 +66,22 @@ fn history_image() -> Vec<u8> {
         0x3c0f_a010,          // t7 = uncached FB
         0x01ee_7821,          // t7 += t6
         0xaded_0000,          // sw t5, 0(t7)
-        0x3c08_a450,          // t0 = AI
-        0x8d09_000c,          // t1 = AI_STATUS
-        0x0520_0007,          // bltz t1 (full), past the queue
+    ]);
+    if save {
+        code.extend(sram_write(DIGEST, 4));
+    }
+    code.extend([
+        0x3c08_a450, // t0 = AI
+        0x8d09_000c, // t1 = AI_STATUS
+        0x0520_0007, // bltz t1 (full), past the queue
         0,
     ]);
     code.extend(store(0x00, REPLY)); // AI_DRAM_ADDR: replies, then the sum
     code.extend(store(0x04, 0x48)); // AI_LEN queues 18 frames
     let back = top as i32 - code.len() as i32 - 1;
     code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
-    image(&code, &poll_frame())
+    let rom = image(&code, &poll_frame());
+    if save { with_sram(rom) } else { rom }
 }
 
 /// Four connected ports whose states change at different rates, so that
@@ -118,6 +147,10 @@ fn check_layouts(name: &str, rom: &[u8], fields: u32, extra: &[&str], layouts: &
     for &late in layouts {
         let (output, report) = rollback_json(&rom, &[&common[..], late].concat());
         assert!(output.status.success(), "{late:?}: {report}");
+        // Replays publish no sound twice and predictions none at all.
+        let published = &report["published"];
+        assert_eq!(published["requests"], fields, "{late:?}");
+        assert_eq!(published["audio"], plain["audio"], "{late:?}");
         assert_eq!(report["complete"], true, "{late:?}");
         assert_eq!(report["halt"], Value::Null, "{late:?}");
         assert_eq!(traces(&report), expected, "{late:?}");
@@ -154,7 +187,7 @@ const LAYOUTS: [&[&str]; 4] = [
 fn a_rollback_session_reports_the_plain_runs_trace() {
     // The trace covers the guest's sound too.
     let scratch = Scratch::new("rollback-sound");
-    let rom = scratch.file("history.z64", &history_image());
+    let rom = scratch.file("history.z64", &history_image(false));
     let input = scratch.file("history.script", history_script(8).as_bytes());
     let (output, plain) = run_json(
         &rom,
@@ -171,7 +204,7 @@ fn a_rollback_session_reports_the_plain_runs_trace() {
         traces(&plain).iter().any(|line| !line.ends_with(" -")),
         "{plain}"
     );
-    check_layouts("rollback", &history_image(), 16, &[], &LAYOUTS);
+    check_layouts("rollback", &history_image(false), 16, &[], &LAYOUTS);
 }
 
 #[cfg(feature = "rdp")]
@@ -179,7 +212,7 @@ fn a_rollback_session_reports_the_plain_runs_trace() {
 fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
     check_layouts(
         "rollback-rendered",
-        &history_image(),
+        &history_image(false),
         12,
         &["--render"],
         &LAYOUTS,
@@ -194,13 +227,15 @@ fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
     );
 }
 
-/// Poll continuously, and halt on an unsupported load when port 1's low
-/// button byte is 0x01 while port 2 holds 0x1000.
+/// Poll continuously, write the first 16 reply bytes to SRAM, and halt on
+/// an unsupported load when port 1's low button byte is 0x01 while port 2
+/// holds 0x1000.
 fn halt_image() -> Vec<u8> {
     let mut code = poll_four_ports();
     code.extend(video());
     let top = code.len();
     code.extend(poll_four_ports());
+    code.extend(sram_write(REPLY, 16));
     code.extend([
         0x3c0c_a000,                // t4 = uncached RDRAM
         0x918e_0000 | (REPLY + 4),  // t6 = port 1's low button byte
@@ -216,7 +251,7 @@ fn halt_image() -> Vec<u8> {
     ]);
     let back = top as i32 - code.len() as i32 - 1;
     code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
-    image(&code, &poll_frame())
+    with_sram(image(&code, &poll_frame()))
 }
 
 #[test]
@@ -246,6 +281,38 @@ fn a_halt_on_a_prediction_is_marked_speculative() {
         .collect();
     assert_eq!(confirmed, [true, true, true, true, false, false]);
     assert_eq!(traces(&report)[..4], traces(&plain)[..4]);
+    // Only the confirmed prefix is published: its save is the plain run's
+    // after four requests, not what the predicted requests wrote.
+    assert_eq!(report["published"]["requests"], 4);
+    let short = scratch.0.join("four.sav");
+    let (output, four) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "4",
+            "--input",
+            input.to_str().unwrap(),
+            "--save-out",
+            short.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{four}");
+    let published = scratch.0.join("published.sav");
+    let (output, report) = rollback_json(
+        &rom,
+        &[
+            &common[..],
+            &["--late", "2=2", "--save-out", published.to_str().unwrap()],
+        ]
+        .concat(),
+    );
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert_eq!(report["save_written"], true);
+    assert_eq!(
+        report["published"]["save"]["sha256"],
+        four["save"]["final_sha256"]
+    );
+    assert!(std::fs::read(&published).unwrap() == std::fs::read(&short).unwrap());
 
     // With port 2 local and an empty port 4 late, nothing is predicted:
     // the session halts where the plain run does, and not speculatively.
@@ -268,9 +335,52 @@ fn a_halt_on_a_prediction_is_marked_speculative() {
 }
 
 #[test]
+fn a_rollback_session_publishes_the_confirmed_save() {
+    let scratch = Scratch::new("rollback-save");
+    let rom = scratch.file("history.z64", &history_image(true));
+    let input = scratch.file("history.script", history_script(16).as_bytes());
+    let common = ["--fields", "16", "--input", input.to_str().unwrap()];
+    let plain_save = scratch.0.join("plain.sav");
+    let (output, plain) = run_json(
+        &rom,
+        &[&common[..], &["--save-out", plain_save.to_str().unwrap()]].concat(),
+    );
+    assert!(output.status.success(), "{plain}");
+    assert_eq!(plain["save"]["changed"], true, "{plain}");
+    for (index, late) in [LAYOUTS[0], LAYOUTS[3]].into_iter().enumerate() {
+        let out = scratch.0.join(format!("{index}.sav"));
+        let (output, report) = rollback_json(
+            &rom,
+            &[&common[..], late, &["--save-out", out.to_str().unwrap()]].concat(),
+        );
+        assert!(output.status.success(), "{late:?}: {report}");
+        assert!(report["rollback"]["rollbacks"].as_u64().unwrap() > 0);
+        let save = &report["published"]["save"];
+        assert_eq!(save["sha256"], plain["save"]["final_sha256"], "{late:?}");
+        assert!(save["changes"].as_u64().unwrap() > 1, "{late:?}: {report}");
+        assert!(std::fs::read(&out).unwrap() == std::fs::read(&plain_save).unwrap());
+    }
+    // Without a save board there is nothing to write.
+    let other = scratch.file("plain.z64", &history_image(false));
+    let missing = scratch.0.join("missing.sav");
+    let (output, report) = rollback_json(
+        &other,
+        &[
+            &common[..],
+            &["--late", "1=1", "--save-out", missing.to_str().unwrap()],
+        ]
+        .concat(),
+    );
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert_eq!(report["save_written"], false);
+    assert_eq!(report["published"]["save"], Value::Null);
+    assert!(!missing.exists());
+}
+
+#[test]
 fn the_trace_shows_where_another_confirmed_input_diverges() {
     let scratch = Scratch::new("rollback-divergence");
-    let rom = scratch.file("history.z64", &history_image());
+    let rom = scratch.file("history.z64", &history_image(false));
     let script = history_script(20);
     let input = scratch.file("history.script", script.as_bytes());
     // Another confirmed entry for port 3 at request 10 only.
@@ -296,7 +406,7 @@ fn the_trace_shows_where_another_confirmed_input_diverges() {
 #[test]
 fn a_rollback_session_refuses_what_it_cannot_predict() {
     let scratch = Scratch::new("rollback-refusals");
-    let rom = scratch.file("history.z64", &history_image());
+    let rom = scratch.file("history.z64", &history_image(false));
     let input = scratch.file("history.script", history_script(10).as_bytes());
     // Port 2 unplugs at request 7, after its other entries for that request.
     let unplugged = history_script(10).replace("8 0x0000", "7 port 2 none\n8 0x0000");

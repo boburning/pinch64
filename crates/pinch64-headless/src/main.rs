@@ -333,6 +333,11 @@ enum CartridgeAction {
         /// Boot with this file as the cartridge save board's committed bytes.
         #[arg(long, value_name = "FILE")]
         save: Option<PathBuf>,
+        /// After the session, write the save board's bytes as of the last
+        /// published request: the last one confirmed together with every
+        /// request before it. Fails for an image without a save board.
+        #[arg(long, value_name = "FILE")]
+        save_out: Option<PathBuf>,
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
@@ -737,6 +742,7 @@ fn main() -> ExitCode {
                     input,
                     late,
                     save,
+                    save_out,
                     expansion_pak,
                     render,
                     format,
@@ -746,6 +752,7 @@ fn main() -> ExitCode {
                     input: &input,
                     late: &late,
                     save: save.as_deref(),
+                    save_out: save_out.as_deref(),
                     expansion_pak,
                     render,
                     format,

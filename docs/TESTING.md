@@ -3656,17 +3656,30 @@ halt, or when the renderer cannot give its continuation), and the encoded
 size of the latest checkpoint, and gives p50, p95 and maximum host times for
 checkpoint capture, restore, first executions and replays. Each capture
 allocates a new checkpoint; retained memory, allocations and GPU waits are
-not yet measured separately. It runs the reference CPU engine only. Transport,
-peers, save publication and rumble or audio delivery during replay are not
-part of it; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
+not yet measured separately. It runs the reference CPU engine only.
+
+The session holds each request's audio and the save bytes after it until
+that request and every earlier one are confirmed, then publishes them once,
+in request order. `published` gives the number of published requests, the
+frames and digest of the published PCM (the plain run's `audio` for a
+complete session), and the digest of the published save with the number of
+published requests that changed it. `--save-out` writes that save, so a
+halt on a prediction writes the save as of the last confirmed request. A
+failed repair publishes nothing after it. Transport, peers, rumble and live
+audio delivery are not part of it; see
+[Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
 
 Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply
 into RDRAM, the framebuffer and queued audio, with and without the
 renderer, and one layout on a guest whose picture comes from the RDP. A
 session that skips the restore fails them. Another guest halts on one
-input combination, to check speculative and confirmed halts. The tests do
-not cover RDP work that depends on input or unavailable checkpoints.
+input combination, to check speculative and confirmed halts. Each layout's
+published audio must equal the plain run's. A guest that writes its digest
+to SRAM after every poll must publish the plain run's save, and the halting
+guest, which writes its poll replies to SRAM, must publish the save of the
+plain run up to its last confirmed request. The tests do not cover RDP work
+that depends on input, unavailable checkpoints or rumble.
 
 ### Focused regression cases
 
