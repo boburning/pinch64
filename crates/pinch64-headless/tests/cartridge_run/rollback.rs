@@ -494,6 +494,145 @@ fn a_delay_session_runs_the_script_late_without_predicting() {
     }
 }
 
+/// Query every port's status once, so each Pak reports its insertion, then
+/// poll continuously and, after each poll, start port 2's Rumble Pak motor
+/// while port 1 holds A and stop it otherwise (writes to 0xc000, as in
+/// `mixed_pak_image`).
+fn rumble_image() -> Vec<u8> {
+    const MOTOR_ON: u32 = RDP_LIST + 128;
+    const MOTOR_OFF: u32 = RDP_LIST + 192;
+    let mut code = vec![0x3c08_a000]; // t0 = uncached RDRAM
+    for (offset, word) in [
+        (0, 0x0103_0000),
+        (4, 0x0000_0103),
+        (8, 0x0000_0000),
+        (12, 0x0103_0000),
+        (16, 0x0000_0103),
+        (20, 0x0000_0000),
+        (24, 0xfe00_0000),
+        (60, 1),
+    ] {
+        code.extend(store(PAK_STATUS_FRAME + offset, word));
+    }
+    code.extend(joybus_exchange(PAK_STATUS_FRAME, PAK_REPLIES));
+    code.extend(poll_four_ports());
+    code.extend(video());
+    let top = code.len();
+    code.extend(poll_four_ports());
+    let on = joybus_exchange(MOTOR_ON, PAK_REPLIES);
+    let off = joybus_exchange(MOTOR_OFF, PAK_REPLIES);
+    let length = on.len() as u32;
+    code.extend([
+        0x3c0c_a000,                // t4 = uncached RDRAM
+        0x918e_0000 | (REPLY + 3),  // t6 = port 1's high button byte
+        0x31ce_0080,                // t6 &= A
+        0x11c0_0000 | (3 + length), // beq t6, zero, to the stop
+        0,
+    ]);
+    code.extend(on);
+    code.extend([0x1000_0000 | (1 + length), 0]); // b past the stop
+    code.extend(off);
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    let motor = |value| {
+        let mut command = [value; 35];
+        command[..3].copy_from_slice(&[0x03, 0xc0, 0x1b]);
+        pak_frame(2, &command, 1)
+    };
+    let frames = [motor(1), motor(0)];
+    let list: Vec<u32> = poll_frame()
+        .into_iter()
+        .chain([0; 16])
+        .chain(
+            frames
+                .as_flattened()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_be_bytes),
+        )
+        .collect();
+    image(&code, &list)
+}
+
+#[test]
+fn a_rollback_session_publishes_only_confirmed_rumble() {
+    let scratch = Scratch::new("rollback-rumble");
+    let rom = scratch.file("rumble.z64", &rumble_image());
+    // Port 1 holds A for requests 3 to 5, 9 to 10 and 14. The last is
+    // inside the final window, where the live motor (predicted from
+    // request 11) differs from the confirmed one.
+    let script = "0 0x0000 0 0\n0 port 2 0x0000 0 0\n3 0x8000 0 0\n6 0x0000 0 0\n\
+                  9 0x8000 0 0\n11 0x0000 0 0\n14 0x8000 0 0\n15 0x0000 0 0\nend 16\n";
+    let input = scratch.file("rumble.script", script.as_bytes());
+    let common = [
+        "--fields",
+        "16",
+        "--input",
+        input.to_str().unwrap(),
+        "--port-rumble-pak",
+        "2",
+    ];
+    let (output, plain) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "16",
+            "--input",
+            input.to_str().unwrap(),
+            "--port-rumble-pak",
+            "2",
+            "--replay-trace",
+        ],
+    );
+    assert!(output.status.success(), "{plain}");
+    let mut expected = plain["paks"][1].clone();
+    assert_eq!(expected["kind"], "rumble", "{plain}");
+    assert!(expected["on_requests"].as_u64().unwrap() >= 5, "{plain}");
+    expected.as_object_mut().unwrap().remove("kind");
+    for checkpoints in ["1", "4"] {
+        let (output, report) = rollback_json(
+            &rom,
+            &[
+                &common[..],
+                &["--late", "1=3", "--checkpoint-every", checkpoints],
+            ]
+            .concat(),
+        );
+        assert!(output.status.success(), "{report}");
+        assert!(report["rollback"]["rollbacks"].as_u64().unwrap() > 0);
+        assert_eq!(traces(&report), traces(&plain));
+        let rumble = &report["published"]["rumble"];
+        assert_eq!(rumble[0], Value::Null);
+        assert_eq!(rumble[1], expected, "{report}");
+    }
+    // A delay session applies the script three requests late.
+    let shifted = scratch.file(
+        "shifted.script",
+        b"0 0x0000 0 0\n0 port 2 0x0000 0 0\n6 0x8000 0 0\n9 0x0000 0 0\n\
+          12 0x8000 0 0\n14 0x0000 0 0\nend 16\n",
+    );
+    let (output, plain) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "16",
+            "--input",
+            shifted.to_str().unwrap(),
+            "--port-rumble-pak",
+            "2",
+        ],
+    );
+    assert!(output.status.success(), "{plain}");
+    let mut expected = plain["paks"][1].clone();
+    expected.as_object_mut().unwrap().remove("kind");
+    let (output, report) =
+        rollback_json(&rom, &[&common[..], &["--late", "1=3", "--delay"]].concat());
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["published"]["rumble"][1], expected, "{report}");
+}
+
 #[test]
 fn the_trace_shows_where_another_confirmed_input_diverges() {
     let scratch = Scratch::new("rollback-divergence");
@@ -565,6 +704,20 @@ fn a_rollback_session_refuses_what_it_cannot_predict() {
             ],
             1,
             "port 2 is given twice",
+        ),
+        (
+            vec![
+                "--input",
+                input.to_str().unwrap(),
+                "--late",
+                "1=1",
+                "--port-rumble-pak",
+                "2",
+                "--port-rumble-pak",
+                "2",
+            ],
+            1,
+            "--port-rumble-pak: port 2 is given twice",
         ),
         (
             vec!["--input", unplugged.to_str().unwrap(), "--late", "2=1"],

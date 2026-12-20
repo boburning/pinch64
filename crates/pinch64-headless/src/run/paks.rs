@@ -701,7 +701,7 @@ fn card(session: &CartridgeSession, port: usize) -> Option<&[u8; CONTROLLER_PAK_
     }
 }
 
-fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
+pub(crate) fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
     if port == 0 {
         session.rumble()
     } else {
