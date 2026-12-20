@@ -22,13 +22,12 @@
 //! script with every entry `D` requests later.
 //!
 //! The guest's effects are held as a rollback session must hold them: a
-//! request's audio, the save bytes and Rumble Pak motor states after it are
-//! published once, in
-//! request order, when it and every request before it are confirmed, so a
-//! prediction never reaches what is published. A published request can
-//! only run again when a repair has to start from an older checkpoint;
-//! its effects are then checked against what was published, never
-//! published again.
+//! request's audio, and the save bytes, Rumble Pak motor states and
+//! Controller Pak bytes after it, are published once, in request order,
+//! when it and every request before it are confirmed, so a prediction never
+//! reaches what is published. A published request can only run again when
+//! a repair has to start from an older checkpoint; its effects are then
+//! checked against what was published, never published again.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -38,7 +37,8 @@ use std::time::{Duration, Instant};
 use pinch64_core::ControllerState;
 use pinch64_host::script::{Script, Start};
 use pinch64_host::{
-    Accessory, CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware,
+    Accessory, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession, CartridgeSnapshot,
+    LaunchHardware,
 };
 use sha2::{Digest, Sha256};
 
@@ -67,6 +67,10 @@ pub struct RollbackOptions<'a> {
     pub checkpoint_every: u32,
     /// Ports, counted from 0, with a Rumble Pak.
     pub rumble_paks: &'a [usize],
+    /// Ports, counted from 0, with a copy of this Controller Pak.
+    pub controller_paks: &'a [(usize, std::path::PathBuf)],
+    /// Write each port's published Controller Pak to its new file.
+    pub pak_out: &'a [(usize, std::path::PathBuf)],
     /// Delay every port by the greatest lateness instead of predicting.
     pub delay: bool,
     pub expansion_pak: bool,
@@ -119,6 +123,20 @@ struct Effects {
     save: Option<Box<[u8]>>,
     /// Each port's Rumble Pak motor after the request, if it has one.
     rumble: [Option<bool>; 4],
+    /// Each port's Controller Pak bytes after the request, if it has one.
+    cards: [Option<Card>; 4],
+}
+
+type Card = Box<[u8; CONTROLLER_PAK_BYTES]>;
+
+/// A port's Controller Pak as the session has published it.
+struct PublishedCard {
+    /// Its bytes as of the last published request, or at boot.
+    bytes: Card,
+    /// Published requests after which it differed from the bytes published
+    /// before them, and the last of them, counted from 1.
+    changes: u32,
+    last_change: Option<u32>,
 }
 
 /// What the session has published from the confirmed timeline.
@@ -136,6 +154,7 @@ struct Published {
     /// Each port's Rumble Pak motor as of the last published request, and
     /// the published requests that ended with it on.
     rumble: [Option<(bool, paks::MotorRequests)>; 4],
+    cards: [Option<PublishedCard>; 4],
     /// Each published request's effects, to check a later execution
     /// against.
     digests: Vec<[u8; 32]>,
@@ -157,6 +176,10 @@ impl Effects {
         digest.update([u8::from(self.incomplete), u8::from(self.save.is_some())]);
         digest.update(self.save.as_deref().unwrap_or_default());
         digest.update(self.rumble.map(|motor| motor.map_or(2, u8::from)));
+        for card in &self.cards {
+            digest.update([u8::from(card.is_some())]);
+            digest.update(card.as_deref().map_or(&[][..], |card| &card[..]));
+        }
         digest.finalize().into()
     }
 }
@@ -339,6 +362,9 @@ impl Rollback<'_> {
             incomplete,
             save: self.session.save().map(Box::from),
             rumble: std::array::from_fn(|port| paks::motor(&self.session, port)),
+            cards: std::array::from_fn(|port| {
+                paks::card(&self.session, port).map(|card| Box::new(*card))
+            }),
         };
         let ticks = self.session.machine().observe_cpu().time.ticks();
         // A repair from an older checkpoint runs published requests again.
@@ -348,7 +374,7 @@ impl Rollback<'_> {
             } else {
                 self.published.mismatch.get_or_insert_with(|| {
                     format!(
-                        "request {request} ran again with another outcome, end time, audio, save or Rumble Pak motor than it published"
+                        "request {request} ran again with another outcome, end time, audio, save, Rumble Pak motor or Controller Pak than it published"
                     )
                 });
             }
@@ -475,6 +501,15 @@ impl Rollback<'_> {
                     }
                 }
             }
+            for (published, card) in published.cards.iter_mut().zip(effects.cards) {
+                if let (Some(published), Some(card)) = (published, card)
+                    && card != published.bytes
+                {
+                    published.bytes = card;
+                    published.changes += 1;
+                    published.last_change = Some(request);
+                }
+            }
             if effects.save != published.save {
                 published.save = effects.save;
                 published.save_changes += 1;
@@ -564,6 +599,14 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             .iter()
             .map(|path| ("--patch", path.as_path())),
     )
+    .chain(options.controller_paks.iter().map(|(port, path)| {
+        let name = if *port == 0 {
+            "--controller-pak"
+        } else {
+            "--port-controller-pak"
+        };
+        (name, path.as_path())
+    }))
     .collect();
     let outputs: Vec<_> = [
         options.save_out.map(|path| ("--save-out", path)),
@@ -571,6 +614,12 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     ]
     .into_iter()
     .flatten()
+    .chain(
+        options
+            .pak_out
+            .iter()
+            .map(|(_, path)| ("--pak-out", path.as_path())),
+    )
     .collect();
     pinch64_host::check_output_paths(&inputs, &outputs)
         .inspect_err(|_| fail(StartupStage::OutputPaths))?;
@@ -592,23 +641,28 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             port + 1
         ));
     }
+    let cards = controller_paks(options).inspect_err(|_| fail(StartupStage::Input))?;
     // What the core resolves from the image, for the contract. Boot refuses
     // an image that is no cartridge.
     let cartridge = pinch64_core::CartridgeImage::from_bytes(bytes.clone())
         .ok()
         .map(|image| Cartridge::of(&image));
-    let primary = options
-        .rumble_paks
-        .contains(&0)
-        .then_some(Accessory::RumblePak);
+    let mut accessories: [Option<Accessory>; 4] =
+        cards.map(|card| card.map(Accessory::ControllerPak));
+    for &port in options.rumble_paks {
+        accessories[port] = Some(Accessory::RumblePak);
+    }
+    let [primary, others @ ..] = accessories;
     let mut session = CartridgeSession::boot_with_accessory(bytes, save, hardware, primary)
         .inspect_err(|_| fail(StartupStage::Boot))
         .map_err(|error| format!("{}: {error}", options.image.display()))?;
-    for &port in options.rumble_paks.iter().filter(|&&port| port > 0) {
-        assert!(
-            session.set_extra_accessory(port, Some(Accessory::RumblePak)),
-            "a session that just booted takes a Pak in ports 2 to 4"
-        );
+    for (port, accessory) in (1..).zip(others) {
+        if accessory.is_some() {
+            assert!(
+                session.set_extra_accessory(port, accessory),
+                "a session that just booted takes a Pak in ports 2 to 4"
+            );
+        }
     }
     if !cfg!(feature = "native-rsp") {
         session.set_native_rsp(false);
@@ -718,6 +772,13 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     let boot_rumble: [Option<(bool, paks::MotorRequests)>; 4] = std::array::from_fn(|port| {
         paks::motor(&session, port).map(|on| (on, paks::MotorRequests::default()))
     });
+    let boot_cards: [Option<PublishedCard>; 4] = std::array::from_fn(|port| {
+        paks::card(&session, port).map(|card| PublishedCard {
+            bytes: Box::new(*card),
+            changes: 0,
+            last_change: None,
+        })
+    });
     let mut rollback = Rollback {
         session,
         script: &script,
@@ -744,6 +805,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             audio_incomplete: false,
             save: boot_save,
             rumble: boot_rumble,
+            cards: boot_cards,
             save_changes: 0,
             digests: Vec::new(),
             rechecked: 0,
@@ -810,6 +872,21 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             ),
         }
     }
+    // Each port's published card goes to its own file only.
+    let mut paks_written = [None; 4];
+    for (port, path) in options.pak_out {
+        let card = published.cards[*port]
+            .as_ref()
+            .expect("--pak-out was checked against the mounted cards");
+        let result = pinch64_host::create_owned_state(path, &card.bytes[..]);
+        paks_written[*port] = Some(result.is_ok());
+        if let Err(error) = result {
+            add_problem(
+                &mut problem,
+                format!("--pak-out {}={}: {error}", port + 1, path.display()),
+            );
+        }
+    }
     // A halt on a prediction may not be in the confirmed timeline.
     let speculative = rollback.halt.is_some()
         && !rollback.confirmed(rollback.records.len() as u32 - 1, rollback.known);
@@ -857,6 +934,11 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                 "changes": published.save_changes,
             })),
             "rechecked_requests": published.rechecked,
+            "controller_paks": published.cards.each_ref().map(|card| card.as_ref().map(|card| serde_json::json!({
+                "sha256": pinch64_host::sha256_hex(&card.bytes[..]),
+                "changes": card.changes,
+                "last_change": card.last_change,
+            }))),
             "rumble": published.rumble.map(|motor| motor.map(|(motor_on, requests)| {
                 let mut report = serde_json::json!({"motor_on": motor_on});
                 report.as_object_mut().expect("an object").extend(
@@ -870,6 +952,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             })),
         },
         "save_written": save_written,
+        "paks_written": paks_written,
         "rollback": {
             "rollbacks": rollback.rollbacks,
             "replayed_requests": rollback.replayed,
@@ -918,6 +1001,20 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                     }
                 }
             }
+            for (port, card) in published.cards.iter().enumerate() {
+                if let Some(card) = card {
+                    print!(
+                        "Port {} Controller Pak {}, changed by {} published requests",
+                        port + 1,
+                        pinch64_host::sha256_hex(&card.bytes[..]),
+                        card.changes
+                    );
+                    match card.last_change {
+                        Some(last) => println!(" (last {last})"),
+                        None => println!(),
+                    }
+                }
+            }
             if let Some((reason, _)) = &rollback.halt {
                 println!(
                     "Halted: {reason}{}",
@@ -931,6 +1028,31 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// Read the Controller Pak of each port, refusing a port with two Paks and
+/// a --pak-out for a port without a card or given twice.
+fn controller_paks(options: &RollbackOptions) -> Result<[Option<Card>; 4], String> {
+    let mut cards: [Option<Card>; 4] = Default::default();
+    for (port, path) in options.controller_paks {
+        if cards[*port].is_some() || options.rumble_paks.contains(port) {
+            return Err(format!("more than one Pak for port {}", port + 1));
+        }
+        cards[*port] = Some(paks::read_card(path)?);
+    }
+    let mut requested = [false; 4];
+    for (port, _) in options.pak_out {
+        if std::mem::replace(&mut requested[*port], true) {
+            return Err(format!("more than one --pak-out for port {}", port + 1));
+        }
+        if cards[*port].is_none() {
+            return Err(format!(
+                "--pak-out requires a Controller Pak on port {}",
+                port + 1
+            ));
+        }
+    }
+    Ok(cards)
 }
 
 /// Keep every problem, as `cartridge run` does.

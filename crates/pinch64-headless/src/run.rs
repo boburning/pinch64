@@ -24,7 +24,7 @@ mod verify;
 mod voice;
 pub use mouse::MouseOptions;
 pub use paks::PakOptions;
-pub(crate) use paks::port_file;
+pub(crate) use paks::{extra_port_file, port_file};
 pub use voice::VoiceOptions;
 mod objective;
 pub use objective::{MemoryObjective, parse_memory_objective};

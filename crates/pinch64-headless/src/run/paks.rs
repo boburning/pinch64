@@ -196,7 +196,7 @@ fn bio_sensor(text: &str) -> Result<(usize, u16), String> {
     Ok((port, rate))
 }
 
-fn extra_port_file(text: &str) -> Result<(usize, PathBuf), String> {
+pub(crate) fn extra_port_file(text: &str) -> Result<(usize, PathBuf), String> {
     match port_file(text)? {
         (0, _) => Err("use --controller-pak FILE for port 1".into()),
         other => Ok(other),
@@ -510,7 +510,7 @@ impl PakOptions {
     }
 }
 
-fn read_card(path: &Path) -> Result<Box<[u8; CONTROLLER_PAK_BYTES]>, String> {
+pub(crate) fn read_card(path: &Path) -> Result<Box<[u8; CONTROLLER_PAK_BYTES]>, String> {
     let data = crate::case::read_bounded(path, CONTROLLER_PAK_BYTES as u64, "Controller Pak")
         .map_err(|e| e.to_string())?;
     data.into_boxed_slice()
@@ -718,7 +718,7 @@ pub fn pending(changes: &[Change], ran: u32) -> impl Iterator<Item = String> + '
         })
 }
 
-fn card(session: &CartridgeSession, port: usize) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+pub(crate) fn card(session: &CartridgeSession, port: usize) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
     if port == 0 {
         session.controller_pak()
     } else {

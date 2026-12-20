@@ -3735,6 +3735,16 @@ with a Rumble Pak on port 1 or that port, as for `cartridge run`.
 `on_requests`, `first_on` and `last_on` counts of the plain run's `paks`
 entry, from published requests only, so a motor command made on a
 prediction that a repair undoes never reaches it.
+`--controller-pak FILE` and `--port-controller-pak PORT=FILE` (2 to 4)
+mount a copy of a 32 KiB card, as for `cartridge run`; one Pak per port.
+`published.controller_paks` gives, per port, null or the card's `sha256`,
+how many published requests changed it (`changes`) and the last of them
+(`last_change`), counted from 1. Each `--pak-out PORT=FILE` writes that
+port's published card to a new file, which is never replaced. A card goes
+only to its own port's file, so each port's owner keeps their own progress,
+and `paks_written` reports each port's write. After a halt on a prediction
+or a failed repair, `--pak-out` writes the card as of the last published
+request, as `--save-out` does.
 
 `--delay` runs the same script as a delay-only session: every port's entry
 for request `j` applies at request `j + D`, with `D` the greatest `--late`
@@ -3779,9 +3789,16 @@ plain run up to its last confirmed request, and a confirmed halt must
 publish the plain run's effects including its own. With a checkpoint before
 every fourth request, published requests run again and must match. A delay
 session must report the plain run of the delayed script, with its audio and
-save, and no checkpoint or rollback. The
-tests do not cover RDP work that depends on input, a repair that fails, a
-published request that runs again differently, or rumble.
+save, and no checkpoint or rollback. A guest that writes a late port's
+button byte to port 2's Controller Pak after every poll must publish the
+plain run's card with the expected number of changes, and write it to port
+2's file only, while port 1's unwritten card goes unchanged to port 1's
+file. The halting guest also writes port 1's buttons to port 2's card, so
+the card it writes after a halt on a prediction must be the plain run's up
+to its last confirmed request. The Rumble Pak guest checks motor
+publication the same way. The tests do not cover a repair that fails, a
+published request that runs again differently, a card whose bytes depend
+on its earlier contents, or Controller Paks in a delay session.
 
 ### Focused regression cases
 
