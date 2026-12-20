@@ -367,7 +367,6 @@ enum CartridgeAction {
         /// requests whose effects were already published; it checks them.
         #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
         checkpoint_every: u32,
-<<<<<<< HEAD
         /// Mount a Rumble Pak on port 1, as for `cartridge run`. Its motor
         /// states are published only from confirmed requests.
         #[arg(long)]
@@ -375,8 +374,6 @@ enum CartridgeAction {
         /// Mount a Rumble Pak on port 2, 3 or 4. Repeatable.
         #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(2..=4))]
         port_rumble_pak: Vec<u8>,
-=======
->>>>>>> origin/main
         /// Run as a delay-based session instead: apply every port's entries
         /// the greatest --late requests late, so nothing is predicted,
         /// checkpointed or rolled back, at the cost of that much input lag
@@ -789,11 +786,8 @@ fn main() -> ExitCode {
                     save,
                     save_out,
                     checkpoint_every,
-<<<<<<< HEAD
                     rumble_pak,
                     port_rumble_pak,
-=======
->>>>>>> origin/main
                     delay,
                     expansion_pak,
                     render,
@@ -806,14 +800,11 @@ fn main() -> ExitCode {
                     save: save.as_deref(),
                     save_out: save_out.as_deref(),
                     checkpoint_every,
-<<<<<<< HEAD
                     rumble_paks: &rumble_pak
                         .then_some(0)
                         .into_iter()
                         .chain(port_rumble_pak.iter().map(|&port| usize::from(port - 1)))
                         .collect::<Vec<_>>(),
-=======
->>>>>>> origin/main
                     delay,
                     expansion_pak,
                     render,

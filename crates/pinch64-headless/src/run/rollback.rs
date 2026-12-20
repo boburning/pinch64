@@ -62,11 +62,8 @@ pub struct RollbackOptions<'a> {
     pub save_out: Option<&'a Path>,
     /// Take a checkpoint only before every this many requests.
     pub checkpoint_every: u32,
-<<<<<<< HEAD
     /// Ports, counted from 0, with a Rumble Pak.
     pub rumble_paks: &'a [usize],
-=======
->>>>>>> origin/main
     /// Delay every port by the greatest lateness instead of predicting.
     pub delay: bool,
     pub expansion_pak: bool,
@@ -507,7 +504,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     }
     let (script, _) =
         super::load_script(options.input, false).inspect_err(|_| fail(StartupStage::Input))?;
-    let [pak, second, third, fourth] = paks::identities(&session);
+    let [pak, second, third, fourth] = paks::identities(&session, &Default::default());
     let mut start = Start::Boot {
         expansion_pak: hardware.expansion_pak,
         eeprom_mode: hardware.eeprom_mode,

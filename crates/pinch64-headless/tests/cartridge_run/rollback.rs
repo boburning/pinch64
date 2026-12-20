@@ -494,7 +494,6 @@ fn a_delay_session_runs_the_script_late_without_predicting() {
     }
 }
 
-<<<<<<< HEAD
 /// Query every port's status once, so each Pak reports its insertion, then
 /// poll continuously and, after each poll, start port 2's Rumble Pak motor
 /// while port 1 holds A and stop it otherwise (writes to 0xc000, as in
@@ -634,8 +633,6 @@ fn a_rollback_session_publishes_only_confirmed_rumble() {
     assert_eq!(report["published"]["rumble"][1], expected, "{report}");
 }
 
-=======
->>>>>>> origin/main
 #[test]
 fn the_trace_shows_where_another_confirmed_input_diverges() {
     let scratch = Scratch::new("rollback-divergence");
