@@ -897,7 +897,7 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     }
     // Keep sending until the other peer holds every entry, and keep
     // acknowledging until it has every entry of ours. A peer closes with
-    // code 0 only once both hold every entry, so that close stands in for
+    // code DONE only once both hold every entry, so that close stands in for
     // an acknowledgement lost on the way.
     let finishing = Instant::now();
     let done = |acked: u32, remote: &Entries| {

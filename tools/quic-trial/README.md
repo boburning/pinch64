@@ -57,10 +57,11 @@ listens and the guest connects, both on loopback.
 - **Finish.** After its last field, a peer keeps sending and acknowledging
   until both peers hold every entry, then sends its acknowledgement three
   more times. It closes the connection with code 2 only when both hold
-  every entry, and with code 1 otherwise, also on any error after setup.
-  Code 0 is left out because Quinn sends it when a connection is dropped
-  without a close. A close with code 2 from the
-  other peer counts as its final acknowledgement. A peer exits 0 only after
+  every entry, and with code 1 otherwise. On an error after setup a peer
+  asks for a close with code 1, but it may exit before the close is sent;
+  the other peer then times out. Code 0 is not used, because Quinn sends it
+  when a connection is dropped without a close. A close with code 2 from
+  the other peer counts as its final acknowledgement. A peer exits 0 only after
   a complete session.
 
 The expectation does not come from the transport. `pair` runs one plain
