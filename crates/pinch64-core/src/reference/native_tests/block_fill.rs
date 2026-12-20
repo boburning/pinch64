@@ -301,3 +301,149 @@ fn a_block_runs_a_likely_loop_with_a_load_in_its_slot() {
         "{stats:?}"
     );
 }
+
+/// The taken side rejoins just before an uncached LW. Its branch
+/// slot filled a line, but nothing has issued since the fill.
+#[test]
+fn rejoined_fill_waits_when_the_target_refuses() {
+    check_rejoined_fill(0x1000_fffb, 6, 19, 41); // b load
+}
+
+/// Rejoin one word earlier. The ADDIU already paid the same wait.
+#[test]
+fn rejoined_fill_is_paid_by_the_first_target_word() {
+    check_rejoined_fill(0x1000_fffa, 7, 27, 0); // b add
+}
+
+fn check_rejoined_fill(jump: u32, retired: u64, t3: u64, pending: u32) {
+    use super::{ExecutionExit, GuestTime, Machine, RunReport, RunRequest, VirtualAddress};
+    use crate::reference::native::COUNTED_REJOINS;
+    use std::cell::Cell;
+
+    let mut payload = SETUP.to_vec();
+    payload.extend([
+        0x240b_0001, // loop: addiu t3, zero, 1
+        0x5540_0006, // bnel t2, zero, other
+        0x256b_0002, // addiu t3, t3, 2
+        0x256b_0004, // addiu t3, t3, 4
+        0x256b_0008, // add: addiu t3, t3, 8
+        0x8e29_0000, // load: lw t1, 0(s1)
+        0x03e0_0008, // jr ra
+        0,
+        0x256b_0010, // other: addiu t3, t3, 16
+        jump,
+        0x9208_0000, // lbu t0, 0(s0)
+    ]);
+    let mut native = boot_payload_at(&payload, LOOP_PC);
+    // Warm both instruction lines without touching LOADS. Then compile
+    // the loop on its seven-word path with the likely slot annulled.
+    let cold = native.cpu.gpr[16];
+    native.cpu.gpr[16] = native.cpu.gpr[17];
+    native.cpu.gpr[10] = 1;
+    assert_eq!(native.run(budget(retired + 3)).retired, retired + 3);
+    native.cpu.gpr[10] = 0;
+    let mut engine = NativeCpu::default();
+    let warm = 7 * 8192;
+    assert_eq!(native.run_native(budget(warm), &mut engine).retired, warm);
+    assert_eq!(native.cpu.pc, LOOP_PC);
+    assert_eq!(native.cpu_stall.unwrap().pending, 0);
+
+    // With no known row or active picture, the isolated LBU miss
+    // owes 41 clocks. Write behind the warm line at s1 so only the
+    // uncached retry sees the new word.
+    native
+        .store_for_host(PhysicalAddress(LOADS), &[0xa5], false)
+        .unwrap();
+    native
+        .store_for_host(PhysicalAddress(0x3000), &[1, 2, 3, 4], false)
+        .unwrap();
+    native.ri.as_mut().unwrap().forget_read_rows();
+    native.cpu.gpr[16] = cold;
+    native.cpu.gpr[17] |= 0x2000_0000;
+    native.cpu.gpr[10] = 1;
+    native.cpu.gpr[9] = 99;
+
+    let mut reference = copy(&native);
+    let mut stepped = copy(&native);
+    let mut compare = |machine: &Machine, request, expected| {
+        assert_eq!(reference.run(request), expected);
+        let ir = stepped.run_integer_ir(request);
+        assert_eq!(ir.run, expected);
+        let digest = reference.state_digest();
+        assert_eq!(machine.state_digest(), digest);
+        assert_eq!(stepped.state_digest(), digest);
+        ir.ir_retired
+    };
+
+    let start = native.cpu.time.ticks();
+    let before = engine.stats();
+    let rejoins = COUNTED_REJOINS.with(Cell::get);
+    assert_eq!(
+        native.run_native_block(&budget(100), 0, &mut engine),
+        Some((retired, None))
+    );
+    let after = engine.stats();
+    assert_eq!(COUNTED_REJOINS.with(Cell::get), rejoins + 1);
+    assert_eq!(after.retired - before.retired, retired);
+    assert_eq!(after.data_fills - before.data_fills, 1);
+    assert_eq!(after.byte_reads - before.byte_reads, 1);
+    assert_eq!(after.reads, before.reads);
+    assert_eq!(after.data_guard - before.data_guard, 1);
+    assert_eq!(native.cpu.pc, VirtualAddress(LOOP_PC.0 + 20));
+    assert_eq!(native.cpu.delay_slot, None);
+    assert_eq!(&native.cpu.gpr[8..12], &[0xa5, 99, 1, t3]);
+    assert_eq!(native.cpu_stall.unwrap().pending, pending);
+    let ready = start + retired + 41;
+    assert_eq!(native.cpu.time.ticks(), ready - u64::from(pending));
+    let expected = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired,
+    };
+    assert!(compare(&native, budget(retired), expected) > 0);
+
+    if pending != 0 {
+        // Stop one tick into the wait, restore from bytes and stop again
+        // exactly when LW can issue. Both controls continue uninterrupted.
+        for remaining in [40, 0] {
+            let at = GuestTime::from_ticks(ready - u64::from(remaining));
+            let request = RunRequest {
+                event_at: Some(at),
+                ..budget(1)
+            };
+            let event = native.run_native(request, &mut engine);
+            assert_eq!(
+                event,
+                RunReport {
+                    exit: ExecutionExit::EventDue { at },
+                    retired: 0
+                }
+            );
+            assert_eq!(native.cpu.time, at);
+            assert_eq!(native.cpu_stall.unwrap().pending, remaining);
+            compare(&native, request, event);
+            if remaining != 0 {
+                let state = crate::Snapshot::from_bytes(&native.snapshot_bytes(), &native).unwrap();
+                let mut restored = Machine::new(VirtualAddress(0));
+                restored.restore_owned(state);
+                assert_eq!(restored.state_digest(), native.state_digest());
+                native = restored;
+            }
+        }
+    }
+
+    // The refused LW alone retires. Its idle uncached word read in
+    // a different bank leaves another 31 clocks before the JR.
+    let retry = native.run_native(budget(1), &mut engine);
+    assert_eq!(
+        retry,
+        RunReport {
+            retired: 1,
+            ..expected
+        }
+    );
+    assert_eq!(native.cpu.pc, VirtualAddress(LOOP_PC.0 + 24));
+    assert_eq!(native.cpu.gpr[9], 0x0102_0304);
+    assert_eq!(native.cpu.time.ticks(), ready + 1);
+    assert_eq!(native.cpu_stall.unwrap().pending, 31);
+    compare(&native, budget(1), retry);
+}
