@@ -24,7 +24,6 @@ const SAVE_WINDOW_END: u32 = 0x1000_0000;
 const UPPER_PI_START: u32 = 0x1fd0_0000;
 const UPPER_PI_END: u32 = 0x8000_0000;
 const SRAM_BANK_STRIDE: usize = 0x40000;
-/// The end of the SummerCart64's SDRAM ROM window.
 
 /// Where the SRAM bytes of a PI request at `cart` fall in committed storage:
 /// request byte `i` is `base + (start + i) % size`.
