@@ -889,6 +889,45 @@ to pursue [G3](#capability-levels) alongside PC qualification.
    run. Check actual replacement, remaining capacity, useful native work and
    stalls before considering any change to eviction or compilation limits.
 
+### Native CPU speed: parked (December 20, 2026)
+
+The [bounded native execution experiment](https://github.com/boburning/pinch64/issues/3#issuecomment-7879290129)
+rejected the window and linking design as a route to the speed target. It
+parked native CPU speed work, and the reference CPU stays the default. The
+native CPU path, its correctness tooling and its regression coverage remain.
+
+- **Baseline.** On frozen `0f6ec6a0`, native ran 1.09 times reference
+  emulation-thread CPU on OoT both cold and warm, and 1.09 on Banjo.
+  Compilation does not explain the gap.
+- **Where the time goes.** Generated code is about 4% of the native thread.
+  Entry glue is about 7% and memory and COP1 callbacks about 4%. An entry
+  costs about as much as the resident instructions it replaces, so more
+  coverage alone does not help.
+- **Coverage ceiling.** With no capacity limit, no aliasing and a threshold
+  of 16 visits, the native share of non-idle work rose from about 53% to
+  75%. Still, only 36–45% of block exits land on compiled code. The rest end
+  at stop words (instructions that discovery cannot compile), data-guard
+  refusals or exits that are not at a branch slot.
+- **Bound.** Removing all entry glue on every entry, inlining cached D-cache
+  hits and adding the ceiling's coverage gives native/reference of about
+  0.97–1.01. Even with every native-specific cost set to zero, the ratio is
+  about 0.92, short of the 0.85 target.
+- **Preparation before play.** Compiling the same code earlier does not
+  change sustained cost: the warm ratio is no better than the cold one. Its
+  effect on first-use stalls stays with E19 and
+  [#7](https://github.com/boburning/pinch64/issues/7). Profile-chosen units
+  are bounded by the ceiling. Profile-specialized data guards remain
+  untested. Persistent reuse ([#6](https://github.com/boburning/pinch64/issues/6))
+  has no benefit to carry until one of those earns its cost.
+
+**Reopen** after a premise changes: stop-word support, removal of data-guard
+refusals, or COP1 arithmetic compiled inline. Then rerun the landing
+classifier and a CPU profile on OoT and Banjo. Reopen when the measured
+inputs project warm native/reference at or below 0.90 on OoT, with Banjo
+not slower. Increased capacity, short blocks, compiler settings and lookup
+changes are completed negative results. The long-term objective under
+[D29](DECISIONS.md#d29-delivery-boundaries) is unchanged.
+
 If only diagnosis transfers, keep that result at its demonstrated level.
 Use the [existing owners](IMPLEMENTATION_PLAN.md#generalized-whole-game-progression)
 for a later complete playthrough and a separate late-game or unfamiliar-engine
