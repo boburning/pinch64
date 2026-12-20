@@ -83,6 +83,7 @@ def run(args, folder):
     build = bench["executable_sha256"](args.build)
     cartridge = bench["executable_sha256"](args.rom)
     result = {"executable_sha256": build}
+    fill_reports = {}
     first = folder / "earned.sav"
     for phase, (script, fields, expected) in (("earn", args.earn), ("resume", args.resume)):
         output = first if phase == "earn" else folder / "resumed.sav"
@@ -96,6 +97,7 @@ def run(args, folder):
             if args.native:
                 cpu = bench["execution_evidence"](report, "native", None)["stats"]
                 require(cpu and cpu["native_retired"], "no generated CPU work")
+                bench["check_fill_schema"](fill_reports, build, cpu)
             result[phase] = check(report, output, cartridge=cartridge, expansion=args.expansion_pak,
                                   render=args.render, fields=int(fields), expected=expected,
                                   previous=args.earn[2] if phase == "resume" else None)
