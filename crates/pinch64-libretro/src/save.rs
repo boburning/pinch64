@@ -54,8 +54,10 @@ pub fn layout_of(machine: &Machine) -> Layout {
 ///
 /// The frontend keeps the address from `retro_get_memory_data` and reads and
 /// writes the bytes itself (RetroArch's autosave thread reads them between
-/// runs). Rust code therefore never borrows them as a slice: it reads and
-/// writes only through the raw pointer, while holding the frontend lock.
+/// runs). Rust code therefore reads and writes them through the raw pointer,
+/// while holding the frontend lock, and borrows them as a slice only inside
+/// [`Self::fill`], which the module contract of `frontend` keeps the frontend
+/// out of.
 pub struct FrontendMemory {
     data: *mut u8,
     len: usize,
@@ -102,6 +104,16 @@ impl FrontendMemory {
             );
         }
         bytes
+    }
+
+    /// Let `fill` rewrite all of the memory in place. Only for memory the
+    /// frontend reads strictly between entry points: save memory, which
+    /// RetroArch's autosave thread reads during `retro_reset`, must not.
+    pub fn fill(&mut self, fill: impl FnOnce(&mut [u8])) {
+        // SAFETY: this owns `len` bytes at `data`. Callers fill only memory
+        // that the frontend leaves alone during the entry point running now
+        // (`frontend` module contract), and the slice ends before it returns.
+        fill(unsafe { core::slice::from_raw_parts_mut(self.data, self.len) });
     }
 
     /// Store `bytes` at `offset`.

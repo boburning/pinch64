@@ -133,6 +133,40 @@ impl DataCache {
             .find(|line| line.matches(physical))
     }
 
+    /// Put every valid line's bytes over `output`, which holds RDRAM from
+    /// physical address 0, as [`Self::held`] would choose between a line
+    /// and its alias: lines at an alias index first, then lines at the
+    /// index their own physical address selects. Only lines whose
+    /// addresses `answered` accepts are copied, so a line filled where no
+    /// RDRAM device answers stays out, as [`Self::held`]'s callers refuse
+    /// such addresses. Clean lines count too, even when a DMA has since
+    /// written RDRAM behind them, as for a cached load.
+    pub(crate) fn overlay_for_host(
+        &self,
+        output: &mut [u8],
+        answered: impl Fn(PhysicalAddress) -> bool,
+    ) {
+        for own in [false, true] {
+            for (index, line) in self.lines.iter().enumerate() {
+                if !line.valid {
+                    continue;
+                }
+                let physical = backing_address(index, line.tag);
+                if (Self::index(VirtualAddress(u64::from(physical.0))) == index) != own
+                    || !answered(physical)
+                {
+                    continue;
+                }
+                // A short buffer can end inside a line.
+                let start = physical.0 as usize;
+                let end = output.len().min(start + LINE_BYTES);
+                if let Some(bytes) = output.get_mut(start..end) {
+                    bytes.copy_from_slice(&line.data[..bytes.len()]);
+                }
+            }
+        }
+    }
+
     /// The valid lines that hold `physical`. The cache is indexed by
     /// virtual address bits 4 to 12 and a mapped page keeps only bits 0 to
     /// 11, so a physical address can sit at two indices, through different
