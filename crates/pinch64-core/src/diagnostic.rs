@@ -361,7 +361,8 @@ impl Snapshot {
     }
 
     /// Whether both cartridge machines have matching Pak hardware and
-    /// Game Boy ROMs on every port. Storage bindings belong to the adapter.
+    /// Game Boy ROMs on every port, and a Voice Recognition Unit in the same
+    /// port or none. Storage bindings belong to the adapter.
     pub fn matches_cartridge_paks(&self, machine: &Machine) -> bool {
         matches!((&self.state.cartridge_si, &machine.cartridge_si),
             (Some(saved), Some(live)) if saved.same_cartridge_paks(live))

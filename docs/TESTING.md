@@ -990,6 +990,28 @@ after a swap to another card `changed` compares two cards; the per-change
 digests are exact. A `rumble` entry's request log covers every Rumble Pak
 that port held. A changed port cannot also use `--pak-out`.
 
+To use a Voice Recognition Unit, add `--voice-unit PORT` (2–4; games that
+need one expect 4). That port then takes no controller: a script that gives
+it input fails the run at that request. Add `--say N=WORD` or `--say N=none`
+once per utterance, in request order. It applies before request `N`, or
+before the first later request at which the unit is listening and the
+dictionary holds that word, and after the game has read the previous
+utterance. It says the dictionary word with that index, counted from 0 in
+the order the game loaded it, or speech that matches no word. The unit
+listens from its init, which can come before the game loads its words, and a
+game may read voice input only while the player holds a talk button, so
+script that input around the utterance. JSON `voice_unit` gives the `port`,
+the `dictionary` the game loaded (each word as hex bytes, which can identify
+the game, so keep reports from retail runs private), whether the unit is
+still `listening`, and each utterance with its `planned` and actual
+`request`, `word` and `outcome`: `answered` once the game read it,
+`discarded` when the game restarted, stopped or reset recognition first, or
+`said` while unread. Any outcome but `answered`, or an utterance not said by
+the end, fails the run. `--movie-out` records the unit and each utterance
+at the request it was said before, and `--movie` says them again, so the unit
+options exclude `--movie`. Traces do not record the unit, so they also
+exclude `--verify-trace`.
+
 To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
 once per card you want to keep. For example, write on port 1 and reopen
 that card on port 3 with a matching second script.
@@ -1286,7 +1308,9 @@ resolved from the image's header and its tables: the save board (`none`,
 the boot television and the Joybus clock. Then come the
 controller script that the run used in the recording format, from `program`
 and `start boot` (memory choices, save, clock and Pak identities at boot)
-to `end N`, one `pak REQUEST PORT none|rumble|controller SHA256` line per
+to `end N`, `voice-unit PORT` and one `say REQUEST WORD|none` line per
+utterance at the request it was said before if the run used `--voice-unit`,
+one `pak REQUEST PORT none|rumble|controller SHA256` line per
 `--pak-change` at the request where it took effect (after any wait for the
 guest's serial work), `halt KIND` if the run halted during its last
 request (KIND as JSON `halt.kind`), a `trace` line and the N trace rows,
@@ -1296,7 +1320,8 @@ performed), `written` and the file's `sha256`, or `null`; text prints
 `Movie written N requests SHA-256 …` or `Movie not written`. A halted run
 still fails after writing its movie. A renderer halt depends on the host,
 so that run writes nothing, and neither does a run with a refused, skipped
-or unfinished Pak change, including a change planned after a halt. Recording excludes
+or unfinished Pak change, including a change planned after a halt, or a
+`--say` that was not said or not answered. Recording excludes
 `--poll-input`, `--roundtrip-after`, `--sd-card`,
 `--is-viewer`, `--verify-trace`, `--movie` and the `--until-*` objectives.
 
@@ -1314,6 +1339,13 @@ and one `--pak-change REQUEST:PORT=…` per `pak` line at the request it names,
 with a card file of the named SHA-256 for `controller`. Other Pak changes are
 refused before boot, with the movie's list in the message. `pak` lines name
 ports 1–4, come in request then port order, at most one per port and request.
+A movie with a `voice-unit` line (whose port has no Pak in the start line
+or a `pak` line) plugs the unit into that port at boot and
+says each `say` line's utterance before its request. The unit must take it
+there, after the game read the previous one, or the run fails with a
+``--movie `say REQUEST WORD`: the unit refused it`` problem; the outcomes
+must be `answered`, as for `--say`. JSON `voice_unit` reports them with
+`planned` equal to the line's request.
 A replayed change that takes effect at another request than its line names
 fails the run with a problem on stderr; JSON shows it as a `pak_changes`
 entry whose `request` differs from `planned`, even when every trace row matches.

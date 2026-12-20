@@ -50,7 +50,7 @@ pub use pak_space::{PakNote, PakSpace, new_controller_pak, pak_directory};
 pub use pinch64_core::{
     CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };
-pub use pinch64_core::{CartridgeClock, PakChange, PakChangeError};
+pub use pinch64_core::{CartridgeClock, PakChange, PakChangeError, Utterance, VoiceOutcomes};
 pub use pinch64_core::{Sc64AttachError, SdCardImage, SdCardImageError};
 #[cfg(feature = "rdp")]
 pub use pinch64_rdp::{

@@ -12,6 +12,9 @@
 //! start boot ...
 //! ...controller changes...
 //! end N
+//! voice-unit PORT
+//! say REQUEST WORD|none
+//! ...
 //! pak REQUEST PORT none|rumble|controller SHA256
 //! ...
 //! halt KIND
@@ -36,8 +39,16 @@
 //!   `start boot` and end at the run's request count `N`, which is at
 //!   least 1. The start line binds the memory choices, the save, the
 //!   cartridge clock and the controller accessories at boot by content.
+//! - An optional `voice-unit` line says that a Voice Recognition Unit was
+//!   plugged into controller `PORT` (2 to 4) at boot, where the start line
+//!   puts no Pak. Each `say` line that
+//!   follows is an utterance said to the unit before request `REQUEST`
+//!   (below `N`): dictionary word `WORD`, counted from 0 in the order the
+//!   game loaded them, or `none` for speech that matches no word. Requests
+//!   increase from line to line. A replay says each one at its request.
 //! - Each optional `pak` line is a Pak change that took effect before
-//!   request `REQUEST` (below `N`) on controller `PORT` (1 to 4): a removal,
+//!   request `REQUEST` (below `N`) on controller `PORT` (1 to 4, not the
+//!   unit's): a removal,
 //!   a Rumble Pak insertion or the insertion of a Controller Pak with
 //!   contents of that SHA-256. Lines are ordered by request, then port, with
 //!   at most one per port and request.
@@ -51,7 +62,7 @@
 //! them, and the start line refuses others.
 
 use crate::script::{Script, Start};
-use pinch64_core::{BootTelevision, CartridgeImage, FlashModel, SaveDevice};
+use pinch64_core::{BootTelevision, CartridgeImage, FlashModel, SaveDevice, Utterance};
 
 /// The first line of a version 2 movie.
 pub const HEADER: &str = "pinch64-movie 2";
@@ -225,6 +236,58 @@ impl PakEvent {
     }
 }
 
+/// An utterance said to the Voice Recognition Unit before `request`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SayEvent {
+    pub request: u32,
+    pub utterance: Utterance,
+}
+
+impl std::fmt::Display for SayEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "say {} ", self.request)?;
+        match self.utterance {
+            Utterance::Word(word) => write!(f, "{word}"),
+            Utterance::Unmatched => write!(f, "none"),
+        }
+    }
+}
+
+impl SayEvent {
+    fn parse(line: &str) -> Option<Self> {
+        let (request, word) = line.strip_prefix("say ")?.split_once(' ')?;
+        let request = decimal(request)?;
+        let utterance = match word {
+            "none" => Utterance::Unmatched,
+            word => Utterance::Word(decimal(word)?),
+        };
+        Some(Self { request, utterance })
+    }
+}
+
+/// A Voice Recognition Unit plugged in at boot and what was said to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoiceUnit {
+    /// The controller port, counted from 1: 2, 3 or 4.
+    pub port: u8,
+    /// The utterances, in request order.
+    pub said: Vec<SayEvent>,
+}
+
+/// A decimal number in its one spelling: digits without a sign or
+/// leading zeros.
+fn decimal<T: std::str::FromStr + ToString>(word: &str) -> Option<T> {
+    let value: T = word
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| word.parse().ok())??;
+    (value.to_string() == word).then_some(value)
+}
+
+/// The kinds of line between the controller script and `trace`, in the
+/// order they come.
+const SECTIONS: [&str; 4] = ["voice-unit", "say", "pak", "halt"];
+
 /// A parsed movie. The script and every row have been checked.
 #[derive(Debug)]
 pub struct Movie {
@@ -233,6 +296,7 @@ pub struct Movie {
     cartridge: Cartridge,
     script_text: String,
     script: Script,
+    voice: Option<VoiceUnit>,
     paks: Vec<PakEvent>,
     halt: Option<String>,
     trace: Vec<String>,
@@ -241,11 +305,14 @@ pub struct Movie {
 impl Movie {
     /// Assemble a movie from a recorded script and its trace rows. The
     /// result is checked by [`Movie::parse`], so it always reads back.
+    /// Each argument is a part of the file, in file order.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         core: &[u8; 32],
         render: Render,
         cartridge: Cartridge,
         script_text: &str,
+        voice: Option<&VoiceUnit>,
         paks: &[PakEvent],
         halt: Option<&str>,
         trace: &[String],
@@ -256,18 +323,7 @@ impl Movie {
         if !text.ends_with('\n') {
             text.push('\n');
         }
-        for event in paks {
-            text.push_str(&format!("{event}\n"));
-        }
-        if let Some(kind) = halt {
-            text.push_str(&format!("halt {kind}\n"));
-        }
-        text.push_str(TRACE);
-        text.push('\n');
-        for row in trace {
-            text.push_str(row);
-            text.push('\n');
-        }
+        push_tail(&mut text, voice, paks, halt, trace);
         Self::parse(&text)
     }
 
@@ -299,51 +355,97 @@ impl Movie {
             "line 4 is not `cartridge save none|eeprom-BYTES|sram-BYTES|flashram-MODEL-BYTES television ntsc|pal clock no|yes`",
         )?;
         let mut script_text = String::new();
+        let mut voice: Option<VoiceUnit> = None;
         let mut paks = Vec::new();
         let mut halt = None;
         let mut found_trace = false;
-        // Pak lines follow the script, from the first one to `trace` or a
-        // `halt` line, which only `trace` follows.
+        // After the script come `voice-unit`, `say`, `pak` and `halt` lines,
+        // in that order, then `trace`. Once one of them has come, every
+        // later line until `trace` is one of them.
+        let mut section = None;
         for (index, line) in lines.by_ref().enumerate() {
+            let number = index + 5;
             if line == TRACE {
                 found_trace = true;
                 break;
             }
             if halt.is_some() {
-                return Err(format!("line {}: only `{TRACE}` follows `halt`", index + 5));
+                return Err(format!("line {number}: only `{TRACE}` follows `halt`"));
             }
-            if let Some(kind) = line.strip_prefix("halt ") {
-                if kind.is_empty()
-                    || !kind
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                {
+            let kind = SECTIONS.iter().position(|name| {
+                line.strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with(' '))
+            });
+            let Some(kind) = kind else {
+                if section.is_some() {
                     return Err(format!(
-                        "line {}: expected `halt KIND` in lowercase letters, digits and underscores",
-                        index + 5
+                        "line {number}: expected a `voice-unit`, `say`, `pak` or `halt` line, or `{TRACE}`"
                     ));
                 }
-                halt = Some(kind.to_owned());
+                script_text.push_str(line);
+                script_text.push('\n');
                 continue;
+            };
+            if section.is_some_and(|section| kind < section) || (kind == 0 && voice.is_some()) {
+                return Err(format!(
+                    "line {number}: `{}` lines come after the controller script in the order `voice-unit`, `say`, `pak`, `halt`, and there is at most one `voice-unit` line",
+                    SECTIONS[kind]
+                ));
             }
-            if line.starts_with("pak ") || !paks.is_empty() {
-                let event = PakEvent::parse(line).ok_or_else(|| {
-                    format!(
-                        "line {}: expected `pak REQUEST PORT none|rumble|controller SHA256`",
-                        index + 5
-                    )
-                })?;
-                paks.push(event);
-                continue;
+            section = Some(kind);
+            let expected = |what: &str| format!("line {number}: expected `{what}`");
+            match kind {
+                0 => {
+                    let port = line
+                        .strip_prefix("voice-unit ")
+                        .and_then(decimal::<u8>)
+                        .filter(|port| (2..=4).contains(port))
+                        .ok_or_else(|| expected("voice-unit 2|3|4"))?;
+                    voice = Some(VoiceUnit {
+                        port,
+                        said: Vec::new(),
+                    });
+                }
+                1 => {
+                    let event =
+                        SayEvent::parse(line).ok_or_else(|| expected("say REQUEST WORD|none"))?;
+                    voice
+                        .as_mut()
+                        .ok_or_else(|| {
+                            format!(
+                                "line {number}: a `say` line needs a `voice-unit` line before it"
+                            )
+                        })?
+                        .said
+                        .push(event);
+                }
+                2 => {
+                    paks.push(PakEvent::parse(line).ok_or_else(|| {
+                        expected("pak REQUEST PORT none|rumble|controller SHA256")
+                    })?)
+                }
+                _ => {
+                    let kind = line.strip_prefix("halt ").unwrap_or_default();
+                    if kind.is_empty()
+                        || !kind
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    {
+                        return Err(format!(
+                            "{} in lowercase letters, digits and underscores",
+                            expected("halt KIND")
+                        ));
+                    }
+                    halt = Some(kind.to_owned());
+                }
             }
-            script_text.push_str(line);
-            script_text.push('\n');
         }
         if !found_trace {
             return Err(format!("no `{TRACE}` line follows the controller script"));
         }
         let trace: Vec<String> = lines.map(str::to_owned).collect();
         let script = check_script(&script_text, trace.len())?;
+        check_voice(voice.as_ref(), &script, &paks, trace.len())?;
         check_paks(&paks, trace.len())?;
         check_rows(&trace)?;
         Ok(Self {
@@ -352,6 +454,7 @@ impl Movie {
             cartridge,
             script_text,
             script,
+            voice,
             paks,
             halt,
             trace,
@@ -364,18 +467,13 @@ impl Movie {
             "{HEADER}\ncore {}\nrender {}\n{}\n{}",
             self.core, self.render, self.cartridge, self.script_text
         );
-        for event in &self.paks {
-            text.push_str(&format!("{event}\n"));
-        }
-        if let Some(kind) = &self.halt {
-            text.push_str(&format!("halt {kind}\n"));
-        }
-        text.push_str(TRACE);
-        text.push('\n');
-        for row in &self.trace {
-            text.push_str(row);
-            text.push('\n');
-        }
+        push_tail(
+            &mut text,
+            self.voice.as_ref(),
+            &self.paks,
+            self.halt.as_deref(),
+            &self.trace,
+        );
         text
     }
 
@@ -403,15 +501,48 @@ impl Movie {
         self.halt.as_deref()
     }
 
+    /// The Voice Recognition Unit and its utterances, if one was plugged in.
+    pub fn voice(&self) -> Option<&VoiceUnit> {
+        self.voice.as_ref()
+    }
+
     /// The Pak changes, in order.
     pub fn paks(&self) -> &[PakEvent] {
         &self.paks
     }
 
-    /// The parsed controller script, the Pak changes and the recorded trace
-    /// row of each request, in order.
-    pub fn into_parts(self) -> (Script, Vec<PakEvent>, Vec<String>) {
-        (self.script, self.paks, self.trace)
+    /// The parsed controller script, the Voice Recognition Unit, the Pak
+    /// changes and the recorded trace row of each request, in order.
+    pub fn into_parts(self) -> (Script, Option<VoiceUnit>, Vec<PakEvent>, Vec<String>) {
+        (self.script, self.voice, self.paks, self.trace)
+    }
+}
+
+/// Write the lines that follow the controller script.
+fn push_tail(
+    text: &mut String,
+    voice: Option<&VoiceUnit>,
+    paks: &[PakEvent],
+    halt: Option<&str>,
+    trace: &[String],
+) {
+    if let Some(voice) = voice {
+        text.push_str(&format!("voice-unit {}\n", voice.port));
+        for event in &voice.said {
+            text.push_str(&format!("{event}\n"));
+        }
+    }
+    for event in paks {
+        text.push_str(&format!("{event}\n"));
+    }
+    if let Some(kind) = halt {
+        text.push_str(&format!("halt {kind}\n"));
+    }
+    text.push_str(TRACE);
+    text.push('\n');
+    for row in trace {
+        text.push_str(row);
+        text.push('\n');
     }
 }
 
@@ -440,6 +571,51 @@ fn check_script(text: &str, rows: usize) -> Result<Script, String> {
         ));
     }
     Ok(script)
+}
+
+fn check_voice(
+    voice: Option<&VoiceUnit>,
+    script: &Script,
+    paks: &[PakEvent],
+    rows: usize,
+) -> Result<(), String> {
+    let Some(voice) = voice else {
+        return Ok(());
+    };
+    if let Some(Start::Boot { ports, .. }) = script.start()
+        && ports[usize::from(voice.port) - 2].is_some()
+    {
+        return Err(format!(
+            "the start line puts a Pak in port {}, which holds the Voice Recognition Unit",
+            voice.port
+        ));
+    }
+    if let Some(event) = paks.iter().find(|event| event.port == voice.port) {
+        return Err(format!(
+            "`{event}` names port {}, which holds the Voice Recognition Unit",
+            voice.port
+        ));
+    }
+    if let Some(event) = voice
+        .said
+        .iter()
+        .find(|event| event.request as usize >= rows)
+    {
+        return Err(format!(
+            "`{event}` names a request at or after the end, {rows}"
+        ));
+    }
+    if let Some(pair) = voice
+        .said
+        .windows(2)
+        .find(|pair| pair[0].request >= pair[1].request)
+    {
+        return Err(format!(
+            "`{}` does not follow `{}` in request order",
+            pair[1], pair[0]
+        ));
+    }
+    Ok(())
 }
 
 fn check_paks(paks: &[PakEvent], rows: usize) -> Result<(), String> {
@@ -499,6 +675,7 @@ mod tests {
             Render::Scale(1),
             CART,
             &script(2),
+            None,
             &[],
             None,
             &rows(2),
@@ -519,7 +696,8 @@ mod tests {
         assert_eq!(read.render(), Render::Scale(1));
         assert_eq!(read.cartridge(), CART);
         assert_eq!(read.requests(), 2);
-        let (parsed, paks, trace) = read.into_parts();
+        let (parsed, voice, paks, trace) = read.into_parts();
+        assert_eq!(voice, None);
         assert!(paks.is_empty());
         assert_eq!(trace, rows(2));
         assert_eq!(parsed, Script::parse(&script(2)).unwrap());
@@ -539,6 +717,7 @@ mod tests {
             Render::Off,
             CART,
             script(2).trim_end(),
+            None,
             &[],
             None,
             &rows(2),
@@ -550,9 +729,18 @@ mod tests {
 
     #[test]
     fn incomplete_or_inconsistent_movies_are_refused() {
-        let good = Movie::new(&[1; 32], Render::Off, CART, &script(2), &[], None, &rows(2))
-            .unwrap()
-            .to_text();
+        let good = Movie::new(
+            &[1; 32],
+            Render::Off,
+            CART,
+            &script(2),
+            None,
+            &[],
+            None,
+            &rows(2),
+        )
+        .unwrap()
+        .to_text();
         let row_1 = &rows(2)[1];
         for (bad, reason) in [
             (
@@ -598,13 +786,26 @@ mod tests {
             "{HEADER}\ncore {DIGEST}\nrender off\n{CART}\nprogram {DIGEST}\nstart boot\nend 0\ntrace\n"
         );
         assert!(Movie::parse(&empty).unwrap_err().contains("1 to"));
-        assert!(Movie::new(&[0; 32], Render::Off, CART, &script(3), &[], None, &rows(2)).is_err());
+        assert!(
+            Movie::new(
+                &[0; 32],
+                Render::Off,
+                CART,
+                &script(3),
+                None,
+                &[],
+                None,
+                &rows(2)
+            )
+            .is_err()
+        );
         assert!(
             Movie::new(
                 &[0; 32],
                 Render::Scale(3),
                 CART,
                 &script(2),
+                None,
                 &[],
                 None,
                 &rows(2)
@@ -637,6 +838,7 @@ mod tests {
             Render::Off,
             CART,
             &script(2),
+            None,
             &paks,
             None,
             &rows(2),
@@ -672,6 +874,147 @@ mod tests {
             (
                 text.replace("pak 1 4 rumble\n", "pak 1 4 rumble\n0 0x0000 0 0\n"),
                 "line 13",
+            ),
+        ] {
+            let error = Movie::parse(&bad).unwrap_err();
+            assert!(error.contains(reason), "{error} for:\n{bad}");
+        }
+    }
+
+    #[test]
+    fn voice_lines_come_between_the_script_and_the_pak_lines() {
+        let voice = VoiceUnit {
+            port: 4,
+            said: vec![
+                SayEvent {
+                    request: 0,
+                    utterance: Utterance::Word(12),
+                },
+                SayEvent {
+                    request: 2,
+                    utterance: Utterance::Unmatched,
+                },
+            ],
+        };
+        let paks = [PakEvent {
+            request: 1,
+            port: 1,
+            slot: PakSlot::Rumble,
+        }];
+        let movie = Movie::new(
+            &[4; 32],
+            Render::Off,
+            CART,
+            &script(3),
+            Some(&voice),
+            &paks,
+            Some("unsupported_address"),
+            &rows(3),
+        )
+        .unwrap();
+        let text = movie.to_text();
+        assert!(
+            text.contains(
+                "\nend 3\nvoice-unit 4\nsay 0 12\nsay 2 none\npak 1 1 rumble\nhalt unsupported_address\ntrace\n"
+            ),
+            "{text}"
+        );
+        let read = Movie::parse(&text).unwrap();
+        assert_eq!(read.voice(), Some(&voice));
+        assert_eq!(read.to_text(), text);
+        // A unit with nothing said is a line of its own.
+        let quiet = VoiceUnit {
+            port: 2,
+            said: Vec::new(),
+        };
+        let quiet = Movie::new(
+            &[4; 32],
+            Render::Off,
+            CART,
+            &script(3),
+            Some(&quiet),
+            &[],
+            None,
+            &rows(3),
+        )
+        .unwrap();
+        assert!(quiet.to_text().contains("\nend 3\nvoice-unit 2\ntrace\n"));
+        assert!(quiet.voice().unwrap().said.is_empty());
+        // Line 10 is `voice-unit 4`, 11 and 12 the `say` lines.
+        for (bad, reason) in [
+            (
+                text.replace("voice-unit 4", "voice-unit 1"),
+                "line 10: expected `voice-unit",
+            ),
+            (
+                text.replace("voice-unit 4", "voice-unit 5"),
+                "line 10: expected `voice-unit",
+            ),
+            (
+                text.replace("voice-unit 4", "voice-unit 04"),
+                "line 10: expected `voice-unit",
+            ),
+            (
+                text.replace("voice-unit 4", "voice-unit 4 x"),
+                "line 10: expected `voice-unit",
+            ),
+            (
+                text.replace("voice-unit 4\n", ""),
+                "line 10: a `say` line needs a `voice-unit`",
+            ),
+            (
+                text.replace("say 0 12\n", "say 0 12\nvoice-unit 3\n"),
+                "line 12: `voice-unit` lines come",
+            ),
+            (
+                text.replace("voice-unit 4\n", "voice-unit 4\nvoice-unit 3\n"),
+                "line 11: `voice-unit` lines come",
+            ),
+            (
+                text.replacen(
+                    &format!("save {DIGEST}\n"),
+                    &format!("save {DIGEST} port 4 rumble\n"),
+                    1,
+                ),
+                "the start line puts a Pak in port 4",
+            ),
+            (
+                text.replace("say 0 12", "say 0 012"),
+                "line 11: expected `say",
+            ),
+            (
+                text.replace("say 0 12", "say 0 65536"),
+                "line 11: expected `say",
+            ),
+            (
+                text.replace("say 0 12", "say -1 12"),
+                "line 11: expected `say",
+            ),
+            (text.replace("say 0 12", "say 0"), "line 11: expected `say"),
+            (
+                text.replace("say 0 12", "say 0 12 1"),
+                "line 11: expected `say",
+            ),
+            (text.replace("say 2 none", "say 0 none"), "in request order"),
+            (
+                text.replace("say 2 none", "say 3 none"),
+                "at or after the end",
+            ),
+            (
+                text.replace("pak 1 1 rumble", "pak 1 4 rumble"),
+                "holds the Voice Recognition Unit",
+            ),
+            (
+                text.replace("say 2 none\npak 1 1 rumble", "pak 1 1 rumble\nsay 2 none"),
+                "line 13: `say` lines come",
+            ),
+            (
+                text.replace("voice-unit 4\n", "voice-unit 4\n0 0x0000 0 0\n"),
+                "line 11: expected a `voice-unit`",
+            ),
+            (
+                text.replace("\nend 3\n", "\nvoice-unit 4\nend 3\n"),
+                "line 10: expected a `voice-unit`",
             ),
         ] {
             let error = Movie::parse(&bad).unwrap_err();
@@ -719,9 +1062,18 @@ mod tests {
             assert_eq!(cartridge.to_string(), line);
             assert_eq!(Cartridge::parse(line), Some(cartridge));
         }
-        let good = Movie::new(&[1; 32], Render::Off, CART, &script(2), &[], None, &rows(2))
-            .unwrap()
-            .to_text();
+        let good = Movie::new(
+            &[1; 32],
+            Render::Off,
+            CART,
+            &script(2),
+            None,
+            &[],
+            None,
+            &rows(2),
+        )
+        .unwrap()
+        .to_text();
         for bad in [
             "cartridge save eeprom-0512 television ntsc clock no",
             "cartridge save eeprom-0 television ntsc clock no",
@@ -753,6 +1105,7 @@ mod tests {
             Render::Off,
             CART,
             &script(2),
+            None,
             &paks,
             Some("stalled_address_error_delivered"),
             &rows(2),
@@ -766,8 +1119,17 @@ mod tests {
         let read = Movie::parse(&text).unwrap();
         assert_eq!(read.halt(), Some("stalled_address_error_delivered"));
         assert_eq!(read.to_text(), text);
-        let plain =
-            Movie::new(&[3; 32], Render::Off, CART, &script(2), &[], None, &rows(2)).unwrap();
+        let plain = Movie::new(
+            &[3; 32],
+            Render::Off,
+            CART,
+            &script(2),
+            None,
+            &[],
+            None,
+            &rows(2),
+        )
+        .unwrap();
         assert_eq!(plain.halt(), None);
         for (bad, reason) in [
             (
