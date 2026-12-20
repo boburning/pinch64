@@ -3756,21 +3756,28 @@ Transport, peers and live audio and rumble delivery are not part of either
 mode; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
 
 Before the session, `--contract-out FILE` writes this peer's session
-contract (`pinch64_host::session`): the core's snapshot schema, the render
-setting, the CPU and RSP engines, what the core resolved from the image, the
-canonical SHA-256 of the image that boots, each `--patch` file's SHA-256 in
-order, the script's `start boot` line (memory, EEPROM mode, save, clock and
-each port's Pak by content), the ports connected at the first request, and
-the timeline: `predict`, or `delay D` under `--delay`. `--join FILE` reads
-another peer's contract and refuses to start (exit 1, startup stage
-`contract`) unless every line is equal, naming each difference on stderr.
-Two patch sets that give the same bytes still differ. The renderer's and
-the host's builds are not identified yet, so peers also run one release.
+contract (`pinch64_host::session`): the core's snapshot schema, the host
+build (`pinch64-host`'s sources and features, with the renderer boundary's
+Rust sources in `rdp` builds), the render setting, the renderer build
+(`none`, or the SHA-256 of the native sources the renderer was compiled
+from after the pinned patches), the CPU and RSP engines, what the core
+resolved from the image, the canonical SHA-256 of the image that boots,
+each `--patch` file's SHA-256 in order, the script's `start boot` line
+(memory, EEPROM mode, save, clock and each port's Pak by content), the
+ports connected at the first request, and the timeline: `predict`, or
+`delay D` under `--delay`. `--join FILE` reads another peer's contract
+and refuses to start (exit 1, startup stage `contract`) unless every line
+is equal, naming each difference on stderr.
+Two patch sets that give the same bytes still differ. The compiler, the
+adapter that supplies inputs, and the Vulkan device and driver are not
+identified.
 Output format, paths, host rumble delivery and, when peers predict, each
 peer's lateness are its own. A test checks that equal peers join with
 different lateness and that peers with another memory choice, Pak, save,
 connected port, patched image or header, patch set or delay are refused
-with the matching reasons.
+with the matching reasons, as is a contract from another host or renderer
+build; an `rdp` build also checks that a rendered session names its
+renderer and is refused by a peer that does not render.
 
 `--interrupt` ends the session as a lost connection would: the late
 ports' entries after the last request never arrive, so its predictions are
