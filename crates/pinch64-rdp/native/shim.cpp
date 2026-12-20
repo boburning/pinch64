@@ -988,7 +988,7 @@ extern "C" int p64_rdp_host_tile_stats(const p64_rdp *rdp, unsigned *capable, ui
 
 extern "C" int p64_rdp_reused_scratch_buffers(const p64_rdp *rdp, unsigned *reused)
 {
-	if (!rdp || !reused)
+	if (!rdp || !rdp->processor || !reused)
 		return P64_RDP_INVALID_ARGUMENT;
 	*reused = rdp->processor->reused_scratch_buffers();
 	return P64_RDP_OK;

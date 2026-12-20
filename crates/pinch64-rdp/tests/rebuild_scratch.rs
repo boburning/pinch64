@@ -5,19 +5,20 @@
 //! span setups). The renderer writes them in each pass before it reads them,
 //! so what an earlier, different scene left in them must not change a later
 //! scene. The scenes texture from a TMEM load and depth-test, which uses the
-//! shaded color, depth, coverage and alpha tiles. Command encodings follow
-//! the sources cited in `common`.
+//! shaded color, depth, coverage and alpha tiles. At 2x the framebuffer is
+//! wide enough for upstream's upscaled pass, whose result only the scanout
+//! shows. Command encodings follow the sources cited in `common`.
 
 mod common;
 
 use common::*;
-use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp, RdpDevice, RenderScale};
+use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp, RdpDevice, RenderScale, ViRegister};
 
 const FB: u32 = 0x0010_0000;
 const ZB: u32 = 0x0012_0000;
 const TEX: u32 = 0x0020_0000;
-const WIDTH: u32 = 64;
-const HEIGHT: u32 = 64;
+const WIDTH: u32 = 320;
+const HEIGHT: u32 = 240;
 const TEXELS: u32 = 32;
 
 struct Scene {
@@ -28,8 +29,8 @@ struct Scene {
 }
 
 /// Draws a textured, depth-tested rectangle and a primitive-color rectangle
-/// over part of it, and returns the color and Z buffers.
-fn draw(rdp: &mut Rdp, scene: &Scene) -> (Vec<u8>, Vec<u8>) {
+/// over part of it, and returns the color and Z buffers and the scanout.
+fn draw(rdp: &mut Rdp, scene: &Scene) -> (Vec<u8>, Vec<u8>, Vec<[u8; 4]>) {
     let texels: Vec<u8> = (0..TEXELS * TEXELS)
         .flat_map(|i| ((i.wrapping_mul(0x9e37) ^ scene.seed) as u16 | 1).to_be_bytes())
         .collect();
@@ -77,12 +78,29 @@ fn draw(rdp: &mut Rdp, scene: &Scene) -> (Vec<u8>, Vec<u8>) {
             sync_full(),
         ],
     );
+    // As in the renderer's own rebuild test: 16-bit, 320 wide, NTSC timing.
+    for (register, value) in [
+        (ViRegister::Control, 2 | 3 << 8),
+        (ViRegister::Origin, FB),
+        (ViRegister::Width, WIDTH),
+        (ViRegister::Burst, 0x03e5_2239),
+        (ViRegister::VTotal, 525),
+        (ViRegister::HTotal, 3093),
+        (ViRegister::HVideo, 108 << 16 | 748),
+        (ViRegister::VVideo, 37 << 16 | 511),
+        (ViRegister::VBurst, 0x000e << 16 | 0x0204),
+        (ViRegister::XScale, 0x200),
+        (ViRegister::YScale, 0x400),
+    ] {
+        rdp.set_vi_register(register, value).unwrap();
+    }
+    let scanout = rdp.scanout().unwrap().rgba;
     let mut color = vec![0; pixels * 2];
     let mut depth = vec![0; pixels * 2];
     let ram = rdp.rdram().unwrap();
     ram.read(FB as usize, &mut color).unwrap();
     ram.read(ZB as usize, &mut depth).unwrap();
-    (color, depth)
+    (color, depth, scanout)
 }
 
 #[test]
@@ -109,7 +127,8 @@ fn a_rebuilt_processor_draws_what_a_fresh_one_draws_with_the_retired_buffers() {
         let earlier = draw(&mut rdp, &before);
         assert!(earlier.0 != fresh.0, "the scenes must differ");
         let mut rdp = rdp.rebuild().unwrap();
-        // All ten, since the default renderer is not the ubershader.
+        // All ten: init_buffers runs before init_caps reads the ubershader
+        // override.
         assert_eq!(rdp.reused_scratch_buffers().unwrap(), 10, "{scale:?}");
         assert!(draw(&mut rdp, &after) == fresh, "{scale:?}");
     }

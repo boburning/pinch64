@@ -866,7 +866,8 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   RDRAM and the upscaling buffers carry state between passes and stay
   excluded. The [rebuild fixture](../crates/pinch64-rdp/tests/rebuild_scratch.rs)
   checks that all ten buffers are reused at 1x and 2x and that a textured,
-  depth-tested scene after a different one matches a fresh processor.
+  depth-tested scene after a different one matches a fresh processor in
+  RDRAM and in the scanout, which at 2x includes the upscaled pass.
   Recheck these shader rules on each renderer pin update. Remove the patch
   when upstream reuses or stops zero-filling these buffers.
 - **Empty render-pass attachments.** The build stages Granite's Vulkan sources
