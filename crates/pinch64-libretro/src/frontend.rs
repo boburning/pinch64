@@ -36,6 +36,7 @@
 //! are therefore process-fatal here; this adapter does not catch them. The
 //! poison recovery in [`frontend`] and [`callbacks`] only matters to tests.
 
+mod debug_log;
 mod disk;
 mod pacing;
 mod voice;
@@ -95,10 +96,12 @@ const MOUSE: &CStr = c"pinch64_mouse";
 
 const BIO_SENSOR: &CStr = c"pinch64_bio_sensor";
 
+const DEBUG_BOARDS: &CStr = c"pinch64_debug_boards";
+
 /// The core options for controller Paks, console memory, saves and input, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
-const OPTIONS: [(&CStr, &CStr); PORTS + 7] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 8] = [
     (
         c"pinch64_pak1",
         c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none",
@@ -140,7 +143,16 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 7] = [
         BIO_SENSOR,
         c"Bio Sensor in controller 1 (reload game, replaces its Pak); off|40 bpm|50 bpm|60 bpm|70 bpm|80 bpm|90 bpm|100 bpm|110 bpm|120 bpm|130 bpm|140 bpm|150 bpm",
     ),
+    (
+        DEBUG_BOARDS,
+        c"Homebrew debug boards (reload game, IS-Viewer 64 and SummerCart64 USB text go to the log); off|on",
+    ),
 ];
+
+/// Whether the debug boards option is on, read at load.
+fn debug_boards() -> bool {
+    option(DEBUG_BOARDS, |value| value == b"on").unwrap_or(false)
+}
 
 /// The port, counted from 0, that the voice unit option names, read at load.
 fn voice_unit_port() -> Option<usize> {
@@ -852,6 +864,8 @@ pub(crate) struct Cartridge {
     bio_sensor: Option<u16>,
     /// With a 64DD attached, the frontend's disk list and the tray.
     disks: Option<disk::Disks>,
+    /// With the debug boards attached at load, their text in progress.
+    debug_log: Option<debug_log::DebugLog>,
 }
 
 /// Room above the state measured at load for what can grow later in the
@@ -962,6 +976,7 @@ impl Cartridge {
             mouse: None,
             bio_sensor: None,
             disks: None,
+            debug_log: None,
         };
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
@@ -2201,6 +2216,7 @@ pub unsafe extern "C" fn retro_run() {
     let mouse = read_mouse();
     let ports = pads.map(|pad| pad.map(retro::controller));
     let mut voice_message = None;
+    let mut debug_lines = Vec::new();
     // These interfaces are acquired at load and have no per-run setters.
     let Callbacks {
         log,
@@ -2335,6 +2351,9 @@ pub unsafe extern "C" fn retro_run() {
                     None
                 });
                 cartridge.publish_save();
+                if let Some(log) = cartridge.debug_log.as_mut() {
+                    debug_lines = log.drain(&mut cartridge.session);
+                }
                 rumble = cartridge.rumble_change(matches!(outcome, CartridgeField::Halted(_)));
                 let halt = match outcome {
                     CartridgeField::Halted(halt) if !state.reported_halt => {
@@ -2389,6 +2408,9 @@ pub unsafe extern "C" fn retro_run() {
     };
 
     set_rumbles(set_rumble, rumble);
+    for line in &debug_lines {
+        info_text(line);
+    }
     #[cfg(feature = "native-cpu")]
     if let Some((generated, reference)) = native_report {
         info_text(&format!(
@@ -3351,6 +3373,7 @@ fn load(
     let voice_port = voice_unit_port();
     let mouse_port = mouse_port();
     let bio_sensor = bio_sensor_rate();
+    let debug_boards = debug_boards();
     if let Some(current) = environment() {
         describe_inputs(current, voice_port.is_some());
     }
@@ -3544,7 +3567,7 @@ fn load(
             }
         }
         // Retail 64DD consoles shipped with the Expansion Pak.
-        let hardware = plan.map_or(
+        let mut hardware = plan.map_or(
             LaunchHardware {
                 expansion_pak: requested.unwrap_or(true),
                 is_viewer: false,
@@ -3552,6 +3575,12 @@ fn load(
             },
             |plan| plan.hardware,
         );
+        // The debug boards need a cartridge, and the IS-Viewer a free window.
+        let debug_boards = debug_boards && image.is_some();
+        hardware.is_viewer = debug_boards
+            && image
+                .as_ref()
+                .is_some_and(CartridgeImage::leaves_is_viewer_window);
         let (drive_ipl, media) = drive.map(|(ipl, _, media)| (ipl, media)).unzip();
         let inserted = media.as_ref().map(|media| media.first().image().clone());
         let booted = match (image, drive_ipl) {
@@ -3567,6 +3596,16 @@ fn load(
         let what = if cartridge { "cartridge" } else { "disk" };
         booted
             .map(|mut session| {
+                if debug_boards {
+                    session
+                        .attach_sd_card(None)
+                        .expect("a cartridge session that has not run takes one board");
+                    info_text(if hardware.is_viewer {
+                        "Pinch64: IS-Viewer 64 and SummerCart64 (empty SD slot) attached; their text goes to the log\n"
+                    } else {
+                        "Pinch64: SummerCart64 (empty SD slot) attached; its USB text goes to the log. The ROM covers the IS-Viewer 64 window\n"
+                    });
+                }
                 // The disk goes in as the guest left it in an earlier session.
                 if let Some(media) = &media {
                     assert!(
@@ -3581,6 +3620,9 @@ fn load(
                     option(PROTECT_SAVES, |v| v != b"allow rollback").unwrap_or(true);
                 let mut cartridge =
                     Box::new(Cartridge::new(session, choice, game_boy, protect_saves));
+                if debug_boards {
+                    cartridge.debug_log = Some(debug_log::DebugLog::new());
+                }
                 if let Some(rate) = bio_sensor {
                     cartridge.bio_sensor = Some(rate);
                     info_text(&format!(

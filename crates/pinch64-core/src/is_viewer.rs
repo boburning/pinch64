@@ -140,6 +140,14 @@ impl IsViewer {
     }
 }
 
+impl crate::CartridgeImage {
+    /// Whether the image leaves the IS-Viewer 64 window free, so that a
+    /// launch can attach the board.
+    pub fn leaves_is_viewer_window(&self) -> bool {
+        IsViewer::fits_after_rom(self.bytes().len())
+    }
+}
+
 impl Machine {
     /// Attach an IS-Viewer 64 board to a cold cartridge launch.
     ///

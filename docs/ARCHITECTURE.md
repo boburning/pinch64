@@ -1939,8 +1939,9 @@ the board starts locked with its card uninitialized and no SDRAM written,
 while the card keeps its contents. USB packets nobody drained stay
 host output across the reset. A restored state needs the same board and card image and
 brings back the card contents it was taken with. Headless
-`cartridge boot` and `cartridge run` attach it so far; the players do not
-yet.
+`cartridge boot` and `cartridge run` attach it, and so does the libretro
+core's debug boards option, with an empty SD slot, which logs the board's
+USB text; the desktop players do not yet.
 
 PI_WR_LEN can read one unpopulated window into RDRAM. The initial
 physical address supplies the low halfword for the open bus. The PI
