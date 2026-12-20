@@ -283,13 +283,13 @@ cost and completion relative to a deadline separate.
 | `worker_window` | Most recent complete interval of at least one guest second in that run. Omitted until then. |
 
 Pause retains the run and window. Resume, restart, a successful load, a
-halt or a request without guest progress clears them. A refused load
-preserves them. For a paced interval on a single uninterrupted timeline,
+halt, a request without guest progress or a frame-advance step clears them.
+A refused load preserves them. For a paced interval on a single uninterrupted timeline,
 divide the change in `guest_ticks` by 93,750,000 and by independently
 measured active wall seconds. Include stalls inside the interval. Bound
 marker timing error. Count neither frames nor requests as guest time.
 
-- `worker_pacing.requests` counts execution steps. `work_ns` includes
+- `worker_pacing.requests` counts timed execution steps. `work_ns` includes
   emulation, rendering, save synchronization, output handoff and stalls
   inside the step. `requested_wait_ns` and `elapsed_wait_ns` cover
   requested positive delays and actual time waiting. A command can
@@ -314,6 +314,14 @@ marker timing error. Count neither frames nor requests as guest time.
   Five consecutive windows at or below 100% clear it. One long step
   counts toward one window. The flag alone cannot identify a bottleneck,
   establish display timing or confirm uninterrupted audio.
+
+A frame-advance hold (`Action::Advance`, see `Hold`) stops timed requests.
+Each step runs one request with the live input sample. Held steps are left
+out of `worker_pacing` and the input sampling totals, but `guest_ticks`,
+field counts and the input digest include them. Their audio is dropped and
+rumble stays off. Saves synchronize after each step as in play, so a held
+step's effects are not isolated. Pause, resume, return and a halt end the
+hold. A run toward a Pak change refuses a hold.
 
 ### Picture and input
 

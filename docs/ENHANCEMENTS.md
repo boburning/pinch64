@@ -293,6 +293,11 @@ turn an incompatible snapshot into loss of ordinary progress. Rewind/run-ahead
 stay conditional under M4-07, with confirmed save/rumble/audio effects and
 external-read constraints. Frame advance and movies remain M6-21; define the
 guest observation boundary rather than treating a UI redraw as a game frame.
+The Slint player's first frame-advance control holds timed play on F9 and
+steps one cartridge request per press: to the next VI field start, or to the
+request budget while the VI is blank. It reports fields, not drawn frames,
+and uses the live input sample. Stepped audio is dropped. Saves are written
+through, so it does not isolate effects, and it records no movie.
 
 ## Qualification and completion
 
