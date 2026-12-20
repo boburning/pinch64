@@ -4410,6 +4410,18 @@ impl Core {
         game_boy: &[u8],
         protect: Option<&'static std::ffi::CStr>,
     ) -> Option<Self> {
+        Self::load_transfer_pak_with(n64, game_boy, || {
+            *PROTECT_OPTION.lock().unwrap() = protect;
+        })
+    }
+
+    /// Load the Transfer Pak subsystem after `configure` sets options on
+    /// top of the defaults.
+    fn load_transfer_pak_with(
+        n64: &[u8],
+        game_boy: &[u8],
+        configure: impl FnOnce(),
+    ) -> Option<Self> {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -4420,7 +4432,11 @@ impl Core {
         *EEPROM_OPTION.lock().unwrap() = None;
         *OPTION_UPDATE.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
-        *PROTECT_OPTION.lock().unwrap() = protect;
+        *PROTECT_OPTION.lock().unwrap() = None;
+        *VOICE_OPTION.lock().unwrap() = None;
+        *MOUSE_OPTION.lock().unwrap() = None;
+        *BIO_OPTION.lock().unwrap() = None;
+        configure();
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
         *MESSAGES.lock().unwrap() = None;
@@ -5625,11 +5641,39 @@ fn bio_guest() -> Vec<u8> {
     compatibility_rom(code, true)
 }
 
+/// The Bio Sensor guest's byte, which it stores as the low byte of a
+/// 32-bit word; SRAM's file stores each word's bytes reversed.
+fn bio_byte(core: &mut Core) -> u8 {
+    core.save_ram()[SRAM][0]
+}
+
+/// Run `fields` single fields and return each beat's first field, counted
+/// from the start, and its length in fields. A beat already under way at
+/// the start is left out.
+fn beat_runs(core: &mut Core, fields: usize) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut last = bio_byte(core);
+    for field in 0..fields {
+        core.run(1);
+        let now = bio_byte(core);
+        assert!(now == 0x00 || now == 0x03, "{now:#x}");
+        match (last, now) {
+            (0x03, 0x00) => runs.push((field, 1)),
+            (0x00, 0x00) => {
+                if let Some(run) = runs.last_mut().filter(|run| run.0 + run.1 == field) {
+                    run.1 += 1;
+                }
+            }
+            _ => {}
+        }
+        last = now;
+    }
+    runs
+}
+
 #[test]
 fn the_bio_sensor_option_beats_in_controller_1() {
-    // The guest stores the byte as the low byte of a 32-bit word, and
-    // SRAM's file stores each word's bytes reversed.
-    let byte = |core: &mut Core| core.save_ram()[SRAM][0];
+    let byte = bio_byte;
     let mut core = Core::load_with(&bio_guest(), || {
         *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
         // Controller 1's Pak option is set, but the sensor takes the slot.
@@ -5637,25 +5681,17 @@ fn the_bio_sensor_option_beats_in_controller_1() {
     })
     .unwrap();
     core.run(RUNS);
-    // 60 beats a minute, each 200 ms: about a fifth of 300 fields (five
-    // seconds) read a beat, in five runs of consecutive fields.
-    let mut beats = 0;
-    let mut starts = 0;
-    let mut last = 0x03;
-    for _ in 0..300 {
-        core.run(1);
-        let now = byte(&mut core);
-        assert!(now == 0x00 || now == 0x03, "{now:#x}");
-        if now == 0x00 {
-            beats += 1;
-            if last == 0x03 {
-                starts += 1;
-            }
-        }
-        last = now;
+    // 60 beats a minute, each 200 ms: at about 60 fields a second, a beat
+    // starts every 60 fields and reads for 12.
+    let runs = beat_runs(&mut core, 300);
+    assert!((4..=6).contains(&runs.len()), "{runs:?}");
+    for pair in runs.windows(2) {
+        assert!(pair[1].0.abs_diff(pair[0].0).abs_diff(60) <= 1, "{runs:?}");
     }
-    assert!((50..=70).contains(&beats), "{beats}");
-    assert!((4..=6).contains(&starts), "{starts}");
+    // The last run may be cut off by the end of the window.
+    for &(_, length) in &runs[..runs.len() - 1] {
+        assert!(length.abs_diff(12) <= 1, "{runs:?}");
+    }
     // Reset keeps the sensor.
     core.reset();
     core.run(RUNS);
@@ -5681,4 +5717,62 @@ fn the_bio_sensor_option_beats_in_controller_1() {
     }
     drop(core);
     *PAK_OPTION.lock().unwrap() = [None; 4];
+}
+
+#[test]
+fn a_state_with_the_bio_sensor_loads_only_at_the_same_rate() {
+    let state = {
+        let core = Core::load_with(&bio_guest(), || {
+            *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
+        })
+        .unwrap();
+        core.run(RUNS);
+        serialize()
+    };
+    for (rate, accepted) in [
+        (Some(c"70 bpm"), false),
+        (None, false),
+        (Some(c"60 bpm"), true),
+    ] {
+        // Allow the older save in the state, so only the sensor decides.
+        let mut core = Core::load_with(&bio_guest(), || {
+            allow_rollback();
+            *BIO_OPTION.lock().unwrap() = rate;
+        })
+        .unwrap();
+        core.run(1);
+        assert_eq!(unserialize(&state), accepted, "{rate:?}");
+        if accepted {
+            // The restored sensor still beats.
+            assert!(!beat_runs(&mut core, 120).is_empty());
+        }
+    }
+}
+
+#[test]
+fn the_mouse_option_cannot_take_the_bio_sensors_controller() {
+    // The mouse would unplug controller 1's Pak slot; the sensor stays and
+    // still beats there.
+    let mut core = Core::load_with(&bio_guest(), || {
+        *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
+        *MOUSE_OPTION.lock().unwrap() = Some(c"controller 1");
+    })
+    .unwrap();
+    core.run(RUNS);
+    assert!(!beat_runs(&mut core, 120).is_empty());
+}
+
+#[test]
+fn the_transfer_pak_subsystem_keeps_controller_1_from_the_bio_sensor() {
+    // The Transfer Pak stays in controller 1, so its block never reads
+    // the sensor's resting 0x03.
+    let mut core = Core::load_transfer_pak_with(&bio_guest(), &game_boy_rom(), || {
+        *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
+    })
+    .unwrap();
+    core.run(RUNS);
+    for _ in 0..90 {
+        core.run(1);
+        assert_ne!(bio_byte(&mut core), 0x03);
+    }
 }

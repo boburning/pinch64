@@ -165,11 +165,14 @@ fn mouse_port() -> Option<usize> {
 }
 
 /// The beats per minute of the Bio Sensor option, read at load, or `None`
-/// when it is off, missing or unknown.
+/// when it is off, missing or not one of the offered rates.
 fn bio_sensor_rate() -> Option<u16> {
     option(BIO_SENSOR, |value| {
-        let rate = value.strip_suffix(b" bpm")?;
-        std::str::from_utf8(rate).ok()?.parse().ok()
+        let rate: u16 = std::str::from_utf8(value.strip_suffix(b" bpm")?)
+            .ok()?
+            .parse()
+            .ok()?;
+        ((40..=150).contains(&rate) && rate.is_multiple_of(10)).then_some(rate)
     })
     .flatten()
 }
@@ -1348,13 +1351,9 @@ impl Cartridge {
                 continue;
             };
             let current = self.pak[port];
-            if current == next || current == PakChoice::Transfer {
-                continue;
-            }
-            if matches!(current, PakChoice::Bio(_)) {
-                notice = Some(
-                    c"Controller 1's Pak slot holds the Bio Sensor. Turn off its core option and reload the game to use a Pak.",
-                );
+            // The Transfer Pak and the Bio Sensor stay until the game is
+            // loaded again, so the Pak option is ignored while they are in.
+            if current == next || matches!(current, PakChoice::Transfer | PakChoice::Bio(_)) {
                 continue;
             }
             if let Some(slotless) = self.slotless(port) {
@@ -3986,9 +3985,10 @@ mod tests {
             assert_eq!(cart.pak, [Bio(60), Empty, Memory, Empty]);
             assert_eq!(cart.session.machine().bio_sensor(0), Some(60));
         }
-        // A live Pak change cannot replace it.
+        // A live Pak change cannot replace it, and is ignored without a
+        // notice, as for the Transfer Pak.
         cart.pending_paks[0] = Some(Empty);
-        assert!(cart.change_paks(None).is_some());
+        assert_eq!(cart.change_paks(None), None);
         assert_eq!(cart.pak[0], Bio(60));
         assert_eq!(cart.session.machine().bio_sensor(0), Some(60));
     }
