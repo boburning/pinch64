@@ -18,7 +18,7 @@ still apply, including accessible controls, local multiplayer and recovery.
 
 | When work competes | What should change the next decision |
 | --- | --- |
-| Replace the desktop frontend | Follow the approved [Slint cutover](SLINT_MIGRATION.md) under #370. Stop new Qt UI, bridge, tooling and Qt-only qualification work; checkpoint active claims and preserve reusable work. Shared services and libretro continue independently. |
+| Verify the desktop player | Follow the [Slint acceptance checks](SLINT_MIGRATION.md#6-final-acceptance-matrix) under #370. Resolve failures in ordinary play on the integrated candidate. Shared services and libretro continue independently. |
 | Protect progress first | Resolve ambiguous media ownership, older states that can undo newer saves and unsafe upgrades before widening defaults. Players must be able to recover their cartridge and Pak progress. |
 | Prove ordinary play | Start package, compatibility and sustained trials together. Follow the first failure from Open to the next session. A guest timing error that changes input, sound or rendering can outrank another speed improvement. |
 | Improve execution in parallel | Follow [the time lost during play](IMPLEMENTATION_PLAN.md#gameplay-efficiency). Favor changes that help several games or make a larger improvement possible. Test the unchanged candidate on an unfamiliar engine and retain ordinary execution. |
@@ -114,40 +114,32 @@ owners remain the applicable routes for the other lessons.
 
 ## Frontend direction — December 18, 2026
 
-D13 now selects one integrated Slint desktop product. The approved
-[big-bang plan](SLINT_MIGRATION.md) replaces the application C ABI and C++/QML
-shell with a Slint-independent Rust player library and a Slint frontend crate.
-[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) owns the cutover;
-M5-05 owns delivered packages and M4-05 later Android integration. Stop new
-Qt-specific features, tooling, bridge expansion and qualification. Active claims
-should checkpoint and hand off their reusable work instead of extending Qt.
+[D13](DECISIONS.md#d13-frontend-delivery-boundaries) selects a single Slint
+desktop player for Windows and Linux. The
+[frontend](../crates/pinch64-slint/README.md) opens local games, presents
+renderer output and provides the controls for play, pause, progress and per-port
+controller and Pak choices. The [Rust service](../crates/pinch64-player/README.md)
+owns the session, command results and recovery.
 
-The [future-work mapping](SLINT_MIGRATION.md#future-roadmap-work) applies this
-direction to later player features and supporting plans as well. Generic
-standalone UI tasks use Slint even when an older recommendation names Qt/QML.
-Keep each feature's existing owner, priority and acceptance; later enhancements
-remain later work. Shared services and other adapters continue independently.
-Retire Qt-only engineering chores whose purpose disappears with the old frontend.
-
-The [implemented Qt player](../frontend/qt/README.md) remains the frozen baseline
-until replacement. It opens local cartridges, presents real renderer output,
-and supports play, pause, progress and per-port controller/Pak choices. Preserve
-its behavior, fixtures, published source and scoped evidence. Slint is planned,
-not yet delivered. Current builds and CI remain available until their consumers
-are replaced in the migration. SDL desktop and Kotlin Android diagnostics remain
-available. See the [frontend stages](FRONTEND.md#delivery-through-existing-work-packages)
+[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) owns the
+[cutover and acceptance checks](SLINT_MIGRATION.md#6-final-acceptance-matrix).
+M5-05 verifies delivered packages. M4-05 owns later Android integration.
+Keep the SDL desktop and Kotlin Android diagnostics available. Follow the
+[frontend stages](FRONTEND.md#delivery-through-existing-work-packages)
 and [qualification record](TESTING.md#frontend-integration-qualification).
-Optional library,
+
+Apply the [future-work mapping](SLINT_MIGRATION.md#future-roadmap-work) when
+an older recommendation names Qt or QML. Keep each feature's owner, priority
+and acceptance criteria. Optional library features,
 [RetroAchievements (M6-26)](https://github.com/boburning/pinch64/issues/973)
 and online play remain M6 work.
 
-The current Qt baseline uses the reference CPU, with
-[native CPU comparison builds](../frontend/qt/README.md#build-and-stage)
-available. On x86-64 the desktop, libretro and Qt builds default to
-[compiled RSP blocks](EXECUTION_STRATEGY.md#rsp-block-compilation) for covered
-work. Preserve the intended engine defaults through migration and record both
-engines actually used when comparing builds. Existing Qt evidence does not
-qualify Slint's native input, rendering, dialog or accessibility paths.
+Use the reference CPU for the standalone player by default. Native CPU builds
+are opt-in comparisons. On x86-64 the SDL desktop diagnostic, libretro and
+Slint player default to [compiled RSP blocks](EXECUTION_STRATEGY.md#rsp-block-compilation)
+for covered work. Record both engines actually used when comparing builds.
+Keep historical Qt evidence scoped to the tested builds. Verify native input,
+rendering, dialogs and accessibility on the Slint player.
 
 ## Compressed cartridge loading
 
@@ -406,8 +398,8 @@ own the remaining workflow, authenticity and recovery work; existing preview
 announcement and beta criteria remain in force.
 
 Keep delivery within the [**$0 upfront and recurring budget**](../CONTRIBUTING.md#files-privacy-costs-and-license).
-After the Slint package exists, prove a maintained updater on that Windows
-portable bundle; do not expand the frozen Qt delivery path.
+Prove a maintained updater on the
+[Windows portable player](../tools/package/README.md#standalone-player-candidate).
 AppImage is the preferred single Linux format for the Slint player in both
 channels; retain the tarball until AppImage qualifies and reuse the updater
 where it fits. Installers,
@@ -487,5 +479,5 @@ declared PC desktop/libretro path and the existing milestone scope.
 | Evaluate later | HDR, VRR certification, encoder/streaming suite and interpolation | M6-20 qualifies native cadence, display recovery and capture first; prefer existing capture tools. Evaluate advanced presentation by visual, latency and guest-behavior evidence. Scoped game-specific widescreen/FPS pilots are planned in M6-25, separate from interpolation. |
 | Defer | Universal movies, cross-version deterministic guarantees, arbitrary remote scripting, TAS editor and hardware playback | Confirm deterministic observation and restore, establish a small movie scope and validate input-poll correspondence on actual hardware. Revisit after verified community use and agreed integrity rules. |
 | Defer | Standalone RetroAchievements, managed online services, all package channels or platforms | [M6-26](https://github.com/boburning/pinch64/issues/973) qualifies supported libretro paths first for achievements, with standalone as a later optional stage. Respect the multiplayer decision for online delivery. Use official package channels only with a qualified build, support owner and sustainable obligations. |
-| Defer | Additional complete product frontends beyond the approved Slint replacement | Complete the [single Slint cutover](SLINT_MIGRATION.md) and retire the active Qt product. Further platform-specific interfaces need a demonstrated limitation and their own qualification; do not maintain parallel complete desktop shells. [Decision checkpoint](FRONTEND.md#decision-checkpoint). |
+| Defer | Additional complete product frontends | Keep one Slint desktop player. Require a demonstrated limitation and separate qualification before adding a platform-specific interface. See the [decision checkpoint](FRONTEND.md#decision-checkpoint). |
 | Unsupported | Per-title default fidelity workarounds, automatic native code imports or external executable plugins | Diagnose hardware behavior and use qualified fallback. Local D21 compilation can use verified descriptive hints within the existing pipeline. Behavior-changing enhancements require a separate decision and reproducible scope. |

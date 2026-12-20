@@ -5,8 +5,9 @@ use pinch64_core::ControllerState;
 /// Shape signed-byte host stick samples for cartridge gameplay, then
 /// combine digital keyboard directions. Pass a neutral keyboard when
 /// the frontend already combines devices. Never rescale recorded guest
-/// samples or diagnostic inputs. See the Qt player guide for the
-/// approximate OEM range and the chosen radial dead zone.
+/// samples or diagnostic inputs. The default dead zone is 12 signed
+/// stick units. See the cartridge stick range in `pinch64-player/README.md`
+/// for the player policy and its hardware references.
 pub fn gameplay_input(pad: ControllerState, keyboard: ControllerState) -> ControllerState {
     StickTravel::default().gameplay(pad, keyboard)
 }

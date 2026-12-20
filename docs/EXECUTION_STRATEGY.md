@@ -152,8 +152,8 @@ justified by the desire for AOT alone.
 [#32](https://github.com/boburning/pinch64/issues/32) evaluates RSP
 compilation on the same Cranelift crate as the CPU loops (`pinch64-native`,
 module `rsp`). The `native-rsp` feature is on by default in the desktop,
-libretro and Qt player builds. Headless enables it only through its own
-feature, even when a workspace build unifies it into the host, so reference
+libretro and standalone player builds. Headless enables it only through
+its own feature, even when a workspace build unifies it into the host, so reference
 runs interpret unless asked. Blocks run by default only on x86-64:
 retail runs measured them on Windows x86-64, and other x86-64 hosts rely on
 the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
@@ -453,8 +453,8 @@ block holds a link to released code, and compilation counters include
 code that has since left the cache.
 
 On reset or a successful state load in the same cartridge session, the
-experimental Qt and libretro native CPU paths keep only resident blocks
-that retired work on the previous timeline.
+experimental native CPU paths in the standalone player and libretro keep
+only resident blocks that retired work on the previous timeline.
 Each keeps its PC and owned code and costs one slot. It must retire work
 again to earn a second chance or survive another restart. Warmup counts,
 failed attempts, loop plans and execution counters start over. The ordinary

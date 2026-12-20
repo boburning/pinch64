@@ -4262,7 +4262,7 @@ fn a_restored_state_continues_alike_without_the_compiled_code() {
     assert!(cold.stats().retired > 0, "{:?}", cold.stats());
 
     // The same bytes in the original session, keeping productive code
-    // across a restart, as libretro and Qt do.
+    // across a restart, as libretro and the standalone player do.
     let state = CartridgeSnapshot::from_bytes(&bytes, &session).unwrap();
     session.restore_owned(state).unwrap();
     warm.restart();
