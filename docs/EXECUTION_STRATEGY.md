@@ -982,3 +982,47 @@ withheld for that evaluation.
 Increased capacity, short blocks, compiler settings and lookup changes are
 measured or bounded negative results. The long-term objective under
 [D29](DECISIONS.md#d29-delivery-boundaries) is unchanged.
+
+#### Relaxed timing contract (reopened and measured)
+
+The owner reopened these questions on December 20, 2026, after the parking
+above. He asked whether the surrounding machinery and the exact timing
+contract limit native execution, and he authorized isolated, declared
+alternative contracts. The
+[outcome](https://github.com/boburning/pinch64/issues/3#issuecomment-7884361989)
+was reviewed independently (supported with changes, all applied). The
+reference CPU stays the default and native CPU speed stays parked.
+
+- **Experiment.** A research-only runtime ("contract R") runs relaxed
+  traces that Cranelift compiles from RDRAM words. It charges 1 tick per
+  instruction and a fixed fill cost per D-cache miss, inlines D-cache hits,
+  and has no I-cache or stall model inside traces. Invalidation comes through
+  guest I-cache operations. It keeps the resident entry gate and deadline,
+  and it exits precisely before refused words. Its output was deterministic
+  and reached the same scenes as reference, with a timing offset. It was not
+  proposed for merge.
+- **Measured.** With compilation stopped and only prepared traces running,
+  R cost 0.97–1.00 times reference emulation-thread CPU on Ocarina of Time
+  and Banjo-Kazooie. Exact native cost 1.10–1.11. With compilation on demand,
+  R cost 1.46–1.69 on the development set and 3.3 on the Paper Mario
+  holdout.
+- **Interpretation.** At today's unit formation and code quality, relaxing
+  timing gains about 10% over the exact native engine. That is real but
+  second order. Units averaged about 10 instructions per entry. They ended
+  at calls and returns and at COP1, CACHE and COP0 words, not at deadlines.
+  Entry glue, poor code density (about 150 bytes of host code per guest
+  instruction) and compile cost dominate. Whether the exact contract would
+  limit a well-built compiler is still undecided.
+- **Preparation.** Compiling the same code earlier removes compile time but
+  creates no sustained win. Better code (coverage inside units, linked
+  calls and returns, dense code, cheap dispatch) is the lever, and it does
+  not depend on the contract. Reuse across launches
+  ([#6](https://github.com/boburning/pinch64/issues/6)) waits for that.
+- **Ceiling.** The RSP takes about a quarter of the emulation thread. Even
+  with CPU-attributed time near zero, the CPU-side ceiling is roughly 1.6–2
+  times faster. That figure is arithmetic, not a measurement.
+
+**Reopen** either contract when a prototype's compiled path costs at most
+5 ns per guest instruction including entry, on Ocarina of Time warm play,
+at Cranelift's default speed optimization. A relaxed runtime would be a
+second engine, so adopting one needs that evidence and a product decision.
