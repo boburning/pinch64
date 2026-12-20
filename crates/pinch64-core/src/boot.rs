@@ -415,6 +415,9 @@ impl Machine {
             Some(Accessory::ControllerPak(contents)) => si.attach_controller_pak(contents),
             Some(Accessory::RumblePak) => si.attach_rumble_pak(),
             Some(Accessory::TransferPak(game_boy)) => si.attach_transfer_pak(game_boy, time),
+            Some(Accessory::BioSensor { beats_per_minute }) => {
+                si.attach_bio_sensor(beats_per_minute, time)
+            }
             None => {}
         }
     }

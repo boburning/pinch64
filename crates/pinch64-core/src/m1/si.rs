@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#[cfg(test)]
+mod bio_sensor_tests;
 mod cartridge_clock;
 mod cic;
 mod controller_pak;
@@ -113,6 +115,9 @@ pub enum Accessory {
     /// MBC3 clock counts on from the insertion; settle a copy taken out of a
     /// machine with [`GameBoyCartridge::settle_clock`] first.
     TransferPak(Option<GameBoyCartridge>),
+    /// A SETA Bio Sensor whose synthetic pulse beats this many times a
+    /// minute of guest time, from its insertion; zero never beats.
+    BioSensor { beats_per_minute: u16 },
 }
 
 /// A standard controller in port 2, 3 or 4.
@@ -496,6 +501,13 @@ impl Si {
         cartridge.controller_pak = Some(ControllerPak::rumble());
     }
 
+    pub(crate) fn attach_bio_sensor(&mut self, beats_per_minute: u16, time: GuestTime) {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("Bio Sensor is attached only to cartridge SI")
+        };
+        cartridge.controller_pak = Some(ControllerPak::bio_sensor(beats_per_minute, time));
+    }
+
     pub(crate) fn attach_transfer_pak(
         &mut self,
         game_boy: Option<GameBoyCartridge>,
@@ -744,8 +756,8 @@ impl Si {
 
     /// Insert, replace or remove the accessory in port 2, 3 or 4 (`port`
     /// 1–3). An inserted accessory reports its insertion on the next status
-    /// request its controller answers. A Game Boy cartridge's timer counts
-    /// from guest `time`.
+    /// request its controller answers. A Game Boy cartridge's timer and a
+    /// Bio Sensor's pulse count from guest `time`.
     pub(crate) fn set_extra_pak(
         &mut self,
         port: usize,
@@ -769,6 +781,9 @@ impl Si {
             Accessory::ControllerPak(contents) => ControllerPak::new(contents),
             Accessory::RumblePak => ControllerPak::rumble(),
             Accessory::TransferPak(cartridge) => ControllerPak::transfer(cartridge, time),
+            Accessory::BioSensor { beats_per_minute } => {
+                ControllerPak::bio_sensor(beats_per_minute, time)
+            }
         });
         true
     }
@@ -836,6 +851,19 @@ impl Si {
     pub(crate) fn extra_transfer_pak(&self, port: usize) -> Option<Option<&GameBoyCartridge>> {
         let pak = self.extra_pak(port)?;
         pak.is_transfer_pak().then(|| pak.game_boy_cartridge())
+    }
+
+    /// The beats per minute of a Bio Sensor in controller `port + 1`
+    /// (`port` 0–3), or `None` without one there.
+    pub(crate) fn bio_sensor(&self, port: usize) -> Option<u16> {
+        let pak = match port {
+            0 => match &self.joybus {
+                Joybus::Cartridge(cartridge) => cartridge.controller_pak.as_ref()?,
+                Joybus::Diagnostic => return None,
+            },
+            _ => self.extra_pak(port)?,
+        };
+        pak.beats_per_minute()
     }
 
     pub(crate) fn extra_rumble_motor(&self, port: usize) -> Option<bool> {

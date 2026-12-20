@@ -14,6 +14,16 @@ const RUMBLE_PROBE: std::ops::Range<usize> = 0x8000..0x9000;
 const RUMBLE_IDENTIFIER: u8 = 0x80;
 /// The first Rumble Pak block that drives the motor.
 const RUMBLE_MOTOR: usize = 0xc000;
+/// The first Bio Sensor block that reports the pulse. Raphnet measured
+/// Tetris 64 reading only 0xc000; ares answers every block from it up.
+const BIO_SENSOR_PULSE: usize = 0xc000;
+/// Raphnet's measured Bio Sensor bytes: every byte 0x00 during a pulse and
+/// 0x03 between pulses.
+const BIO_SENSOR_BEAT: u8 = 0x00;
+const BIO_SENSOR_REST: u8 = 0x03;
+/// How long each synthetic pulse lasts, in guest ticks: 200 ms, as ares
+/// chooses. No measurement gives the real width.
+const BIO_SENSOR_PULSE_TICKS: u64 = crate::GUEST_TICKS_PER_SECOND / 5;
 
 use super::{game_boy::GameBoyCartridge, transfer_pak::TransferPak};
 use crate::GuestTime;
@@ -24,10 +34,33 @@ enum Kind {
     Memory(#[serde(with = "crate::snapshot::bytes")] Box<[u8; CONTROLLER_PAK_BYTES]>),
     Rumble { motor: bool },
     Transfer(Box<TransferPak>),
+    Bio(BioSensor),
 }
 
-/// An accessory in the controller's Pak slot: a Controller Pak, a Rumble Pak
-/// or a Transfer Pak. (The name predates the other two.)
+/// A Bio Sensor's synthetic pulse train: a beat every `60 /
+/// beats_per_minute` seconds of guest time from `anchor`, its insertion.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct BioSensor {
+    beats_per_minute: u16,
+    anchor: GuestTime,
+}
+
+impl BioSensor {
+    /// Whether a beat is under way at guest `time`. Each beat starts a
+    /// period and lasts 200 ms or half the period, whichever is shorter.
+    /// Zero beats per minute never beats.
+    fn beating(self, time: GuestTime) -> bool {
+        if self.beats_per_minute == 0 {
+            return false;
+        }
+        let period = 60 * crate::GUEST_TICKS_PER_SECOND / u64::from(self.beats_per_minute);
+        let phase = time.ticks().saturating_sub(self.anchor.ticks()) % period;
+        phase < BIO_SENSOR_PULSE_TICKS.min(period / 2)
+    }
+}
+
+/// An accessory in the controller's Pak slot: a Controller Pak, a Rumble
+/// Pak, a Transfer Pak or a Bio Sensor. (The name predates the other two.)
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ControllerPak {
     kind: Kind,
@@ -59,6 +92,17 @@ impl ControllerPak {
         }
     }
 
+    /// A Bio Sensor inserted at guest `time`, its first beat starting then.
+    pub(super) fn bio_sensor(beats_per_minute: u16, time: GuestTime) -> Self {
+        Self {
+            kind: Kind::Bio(BioSensor {
+                beats_per_minute,
+                anchor: time,
+            }),
+            inserted: true,
+        }
+    }
+
     /// Supply decoded state's Game Boy ROM from `live`, the restoring
     /// machine's accessory in the same slot.
     pub(super) fn adopt_game_boy_rom(&mut self, live: Option<&Self>) -> bool {
@@ -77,6 +121,7 @@ impl ControllerPak {
     pub(super) fn same_hardware(&self, other: &Self) -> bool {
         match (&self.kind, &other.kind) {
             (Kind::Memory(_), Kind::Memory(_)) | (Kind::Rumble { .. }, Kind::Rumble { .. }) => true,
+            (Kind::Bio(a), Kind::Bio(b)) => a.beats_per_minute == b.beats_per_minute,
             (Kind::Transfer(a), Kind::Transfer(b)) => {
                 a.cartridge().map(GameBoyCartridge::rom_sha256)
                     == b.cartridge().map(GameBoyCartridge::rom_sha256)
@@ -91,7 +136,7 @@ impl ControllerPak {
     pub(super) fn power_cycle(&mut self) {
         self.inserted = true;
         match &mut self.kind {
-            Kind::Memory(_) => {}
+            Kind::Memory(_) | Kind::Bio(_) => {}
             Kind::Rumble { motor } => *motor = false,
             Kind::Transfer(pak) => pak.power_cycle(),
         }
@@ -100,7 +145,7 @@ impl ControllerPak {
     pub(super) fn into_contents(self) -> Option<Box<[u8; CONTROLLER_PAK_BYTES]>> {
         match self.kind {
             Kind::Memory(bytes) => Some(bytes),
-            Kind::Rumble { .. } => None,
+            Kind::Rumble { .. } | Kind::Bio(_) => None,
             Kind::Transfer(_) => unreachable!("Transfer Paks require separate media handling"),
         }
     }
@@ -108,7 +153,7 @@ impl ControllerPak {
     pub(super) fn contents(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         match &self.kind {
             Kind::Memory(bytes) => Some(bytes),
-            Kind::Rumble { .. } | Kind::Transfer(_) => None,
+            Kind::Rumble { .. } | Kind::Transfer(_) | Kind::Bio(_) => None,
         }
     }
 
@@ -116,7 +161,15 @@ impl ControllerPak {
     pub(super) fn motor(&self) -> Option<bool> {
         match self.kind {
             Kind::Rumble { motor } => Some(motor),
-            Kind::Memory(_) | Kind::Transfer(_) => None,
+            Kind::Memory(_) | Kind::Transfer(_) | Kind::Bio(_) => None,
+        }
+    }
+
+    /// A Bio Sensor's beats per minute, or `None` for another accessory.
+    pub(super) fn beats_per_minute(&self) -> Option<u16> {
+        match self.kind {
+            Kind::Bio(sensor) => Some(sensor.beats_per_minute),
+            _ => None,
         }
     }
 
@@ -125,7 +178,7 @@ impl ControllerPak {
     pub(super) fn game_boy_cartridge(&self) -> Option<&GameBoyCartridge> {
         match &self.kind {
             Kind::Transfer(pak) => pak.cartridge(),
-            Kind::Memory(_) | Kind::Rumble { .. } => None,
+            Kind::Memory(_) | Kind::Rumble { .. } | Kind::Bio(_) => None,
         }
     }
 
@@ -183,6 +236,21 @@ impl ControllerPak {
                     *motor = first & 1 != 0;
                 }
             }
+            // The Bio Sensor has no memory. Reads from the pulse blocks
+            // report the beat and others 0; writes are ignored. A block
+            // reads at one instant, so it never mixes the two values; what
+            // hardware returns across an edge is unmeasured.
+            Some(Kind::Bio(sensor)) => {
+                if read {
+                    data.fill(if offset < BIO_SENSOR_PULSE {
+                        0
+                    } else if sensor.beating(time) {
+                        BIO_SENSOR_BEAT
+                    } else {
+                        BIO_SENSOR_REST
+                    });
+                }
+            }
             Some(Kind::Transfer(pak)) => {
                 let address = offset as u16;
                 if read {
@@ -209,8 +277,8 @@ impl ControllerPak {
         bad_address_crc
     }
 
-    /// Encode a Controller Pak as before Rumble Paks existed, and a Rumble
-    /// or Transfer Pak as a tagged extension, so states without one keep their encoding.
+    /// Encode a Controller Pak as before Rumble Paks existed, and a Rumble,
+    /// Transfer Pak or Bio Sensor as a tagged extension, so states without one keep their encoding.
     pub(super) fn encode(&self, output: &mut Vec<u8>) {
         match &self.kind {
             Kind::Memory(bytes) => {
@@ -220,6 +288,12 @@ impl ControllerPak {
             Kind::Rumble { motor } => {
                 output.extend(b"JRMB\0");
                 output.extend([u8::from(self.inserted), u8::from(*motor)]);
+            }
+            Kind::Bio(sensor) => {
+                output.extend(b"JBIO\0");
+                output.push(u8::from(self.inserted));
+                output.extend(sensor.beats_per_minute.to_le_bytes());
+                output.extend(sensor.anchor.ticks().to_le_bytes());
             }
             Kind::Transfer(pak) => {
                 output.extend(b"JTPK\0");
