@@ -3721,8 +3721,8 @@ fn voice_frames() -> Vec<u32> {
         .collect()
 }
 
-/// Initialize the unit, then ask it for a result, read it and start
-/// recognition again, over and over.
+/// Initialize the unit, then ask it for a result, read it, start
+/// recognition again and wait, over and over.
 fn voice_image() -> Vec<u8> {
     const REPLY: u32 = PAYLOAD_END;
     let frame = |index: u32| RDP_LIST + 64 * index;
@@ -3732,6 +3732,14 @@ fn voice_image() -> Vec<u8> {
     for index in 1..4 {
         code.extend(joybus_exchange(frame(index), REPLY));
     }
+    // Listen for most of each lap, so that utterances find the unit
+    // listening at most request boundaries.
+    code.extend([
+        0x340b_8000, // t3 = 0x8000
+        0x256b_ffff, // t3 -= 1
+        0x1560_fffe, // until zero
+        0,
+    ]);
     let back = top as i32 - code.len() as i32 - 1;
     code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
     image(&code, &voice_frames())
@@ -3748,9 +3756,11 @@ fn a_movie_records_utterances_and_says_them_again() {
         &rom,
         &[
             "--fields",
-            "6",
+            "8",
             "--voice-unit",
             "4",
+            "--say",
+            "2=none",
             "--say",
             "2=none",
             "--movie-out",
@@ -3761,24 +3771,34 @@ fn a_movie_records_utterances_and_says_them_again() {
     let said = &json["voice_unit"]["said"];
     assert_eq!(said[0]["outcome"], "answered", "{json}");
     let request = said[0]["request"].as_u64().unwrap();
-    assert!((2..6).contains(&request), "{json}");
+    assert!((2..8).contains(&request), "{json}");
+    // The second waits until the game has read the first.
+    assert_eq!(said[1]["outcome"], "answered", "{json}");
+    let second = said[1]["request"].as_u64().unwrap();
+    assert!((request + 1..8).contains(&second), "{json}");
     let text = std::fs::read_to_string(&movie).unwrap();
     assert!(
         text.contains(&format!(
-            "\nend 6\nvoice-unit 4\nsay {request} none\ntrace\n"
+            "\nend 8\nvoice-unit 4\nsay {request} none\nsay {second} none\ntrace\n"
         )),
         "{text}"
     );
 
-    // The movie plugs in the unit and says the word at its request.
+    // The movie plugs in the unit and says each word at its request.
     let (output, json) = run_json(&rom, &["--movie", &movie]);
     assert!(output.status.success(), "{json} {}", stderr(&output));
     assert_eq!(json["movie"]["result"], "complete", "{json}");
-    assert_eq!(json["voice_unit"]["said"][0]["request"], request, "{json}");
-    assert_eq!(
-        json["voice_unit"]["said"][0]["outcome"], "answered",
-        "{json}"
-    );
+    for (said, at) in json["voice_unit"]["said"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([request, second])
+    {
+        assert_eq!(said["request"], at, "{json}");
+        assert_eq!(said["planned"], at, "{json}");
+        assert_eq!(said["outcome"], "answered", "{json}");
+    }
+    assert_eq!(json["voice_unit"]["said"].as_array().unwrap().len(), 2);
 
     // Without the utterance, or without the unit, the run differs.
     let edit = |name: &str, from: &str, to: &str| {
@@ -3797,7 +3817,7 @@ fn a_movie_records_utterances_and_says_them_again() {
         (
             edit(
                 "no-unit.movie",
-                &format!("voice-unit 4\nsay {request} none\n"),
+                &format!("voice-unit 4\nsay {request} none\nsay {second} none\n"),
                 "",
             ),
             0,

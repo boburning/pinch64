@@ -80,7 +80,8 @@ impl VoiceOptions {
         let Some(port) = self.voice_unit else {
             return Ok(None);
         };
-        let port = attach(session, port).map_err(|error| format!("--voice-unit {error}"))?;
+        let port =
+            attach(session, port).map_err(|error| format!("--voice-unit {port}: {error}"))?;
         if self
             .say
             .windows(2)
@@ -110,7 +111,7 @@ fn attach(session: &mut CartridgeSession, port: u8) -> Result<usize, String> {
     if session.attach_voice_unit(index) {
         Ok(index)
     } else {
-        Err(format!("{port}: the port has a controller or a Pak"))
+        Err("the port has a controller or a Pak".to_owned())
     }
 }
 
@@ -118,7 +119,7 @@ impl VoiceRun {
     /// Plug in a movie's unit and say its utterances at their requests.
     pub fn replay(session: &mut CartridgeSession, unit: &VoiceUnit) -> Result<Self, String> {
         let port = attach(session, unit.port)
-            .map_err(|error| format!("the movie's `voice-unit {error}"))?;
+            .map_err(|error| format!("the movie's `voice-unit {}`: {error}", unit.port))?;
         Ok(Self {
             port,
             planned: unit
@@ -242,7 +243,8 @@ impl VoiceRun {
 
     /// Settle the latest utterance at the end of the run, and list the
     /// problems that fail it.
-    pub fn finish(&mut self, session: &CartridgeSession) -> Vec<String> {
+    /// `ran` is the number of requests the run performed.
+    pub fn finish(&mut self, session: &CartridgeSession, ran: u32) -> Vec<String> {
         self.settle(session);
         let mut problems: Vec<String> = self
             .said
@@ -261,15 +263,19 @@ impl VoiceRun {
         let unsaid = &self.planned[self.said.len()..];
         if let (Some(request), Some(planned)) = (self.refused, unsaid.first()) {
             problems.push(format!(
-                "{}: the unit refused it before request {request}: it was not listening for that word, or still held an unread utterance",
+                "{}: the unit refused it before request {request}: it was not listening for that word, still held an unread utterance, or the game had not read the previous one",
                 self.label(planned)
             ));
         }
         problems.extend(unsaid.iter().skip(usize::from(self.refused.is_some())).map(|planned| {
-            format!(
-                "{}: not said by the end of the run: the unit was not listening for that word, or an earlier utterance was unread, discarded or refused",
-                self.label(planned)
-            )
+            if planned.before >= ran {
+                format!("{}: not reached before the run ended", self.label(planned))
+            } else {
+                format!(
+                    "{}: not said by the end of the run: the unit was not listening for that word, or an earlier utterance was unread, discarded or refused",
+                    self.label(planned)
+                )
+            }
         }));
         problems
     }

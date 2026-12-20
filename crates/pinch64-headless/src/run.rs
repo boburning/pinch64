@@ -1241,7 +1241,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     // A movie records only utterances that the game read.
     let voice_problems = voice
         .as_mut()
-        .map(|voice| voice.finish(&session))
+        .map(|voice| voice.finish(&session, fields.len() as u32))
         .unwrap_or_default();
     let movie_out = options.movie_out.zip(recorder).map(|(path, recorder)| {
         // A movie needs the whole run, or one that a guest-side halt ended,
@@ -1410,9 +1410,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
     problems.extend(paks::pending(&planned_changes, fields.len() as u32));
-    if voice.is_some() {
-        problems.extend(voice_problems);
-    }
+    problems.extend(voice_problems);
     if movie_core.is_some() {
         problems.extend(paks::moved(&pak_changes));
     }

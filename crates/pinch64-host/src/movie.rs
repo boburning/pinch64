@@ -444,7 +444,7 @@ impl Movie {
         }
         let trace: Vec<String> = lines.map(str::to_owned).collect();
         let script = check_script(&script_text, trace.len())?;
-        check_voice(voice.as_ref(), &paks, trace.len())?;
+        check_voice(voice.as_ref(), &script, &paks, trace.len())?;
         check_paks(&paks, trace.len())?;
         check_rows(&trace)?;
         Ok(Self {
@@ -572,10 +572,23 @@ fn check_script(text: &str, rows: usize) -> Result<Script, String> {
     Ok(script)
 }
 
-fn check_voice(voice: Option<&VoiceUnit>, paks: &[PakEvent], rows: usize) -> Result<(), String> {
+fn check_voice(
+    voice: Option<&VoiceUnit>,
+    script: &Script,
+    paks: &[PakEvent],
+    rows: usize,
+) -> Result<(), String> {
     let Some(voice) = voice else {
         return Ok(());
     };
+    if let Some(Start::Boot { ports, .. }) = script.start()
+        && ports[usize::from(voice.port) - 2].is_some()
+    {
+        return Err(format!(
+            "the start line puts a Pak in port {}, which holds the Voice Recognition Unit",
+            voice.port
+        ));
+    }
     if let Some(event) = paks.iter().find(|event| event.port == voice.port) {
         return Err(format!(
             "`{event}` names port {}, which holds the Voice Recognition Unit",
@@ -951,6 +964,18 @@ mod tests {
             (
                 text.replace("say 0 12\n", "say 0 12\nvoice-unit 3\n"),
                 "line 12: `voice-unit` lines come",
+            ),
+            (
+                text.replace("voice-unit 4\n", "voice-unit 4\nvoice-unit 3\n"),
+                "line 11: `voice-unit` lines come",
+            ),
+            (
+                text.replacen(
+                    &format!("save {DIGEST}\n"),
+                    &format!("save {DIGEST} port 4 rumble\n"),
+                    1,
+                ),
+                "the start line puts a Pak in port 4",
             ),
             (
                 text.replace("say 0 12", "say 0 012"),
