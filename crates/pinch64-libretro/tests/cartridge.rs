@@ -710,6 +710,10 @@ static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 static DISCONNECT_DURING_START: Mutex<Option<bool>> = Mutex::new(None);
 static REPLUG_SECOND: Mutex<bool> = Mutex::new(false);
 static OFFER_RUMBLE: Mutex<bool> = Mutex::new(false);
+/// The frontend's system directory, where the core looks for the 64DD IPL.
+static SYSTEM_DIRECTORY: Mutex<Option<std::ffi::CString>> = Mutex::new(None);
+/// The disk control interface the core offered last; `None` once withdrawn.
+static DISK_CONTROL: Mutex<Option<DiskControl>> = Mutex::new(None);
 static REFUSE_RUMBLE: Mutex<Option<(c_uint, c_uint, u16)>> = Mutex::new(None);
 static RUMBLE: Mutex<Vec<(c_uint, c_uint, u16)>> = Mutex::new(Vec::new());
 
@@ -994,15 +998,18 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             let mut declared = Vec::new();
             // SAFETY: the core passes an array of `retro_subsystem_info`
             // ending in a null `desc`, with `num_roms` ROMs each holding
-            // `num_memory` memories, all static.
+            // `num_memory` memories (null when none), all static.
             unsafe {
                 while !(*info).desc.is_null() {
                     let roms = std::slice::from_raw_parts((*info).roms, (*info).num_roms as usize);
                     let roms = roms
                         .iter()
                         .map(|rom| {
-                            let memory =
-                                std::slice::from_raw_parts(rom.memory, rom.num_memory as usize);
+                            let memory = if rom.num_memory == 0 {
+                                &[]
+                            } else {
+                                std::slice::from_raw_parts(rom.memory, rom.num_memory as usize)
+                            };
                             (
                                 text(rom.desc),
                                 text(rom.valid_extensions),
@@ -1044,6 +1051,21 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             };
             // SAFETY: libretro requires writable `int` storage for this query.
             unsafe { *data.cast::<c_int>() = enabled };
+            true
+        }
+        ENVIRONMENT_GET_SYSTEM_DIRECTORY => {
+            let directory = SYSTEM_DIRECTORY.lock().unwrap();
+            let Some(directory) = directory.as_ref() else {
+                return false;
+            };
+            // SAFETY: the core passes writable `const char *` storage; the
+            // string lives until the test replaces it.
+            unsafe { *data.cast::<*const c_char>() = directory.as_ptr() };
+            true
+        }
+        ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE => {
+            // SAFETY: the core passes null or a static, readable interface.
+            *DISK_CONTROL.lock().unwrap() = unsafe { data.cast::<DiskControl>().as_ref() }.copied();
             true
         }
         _ => command == ENVIRONMENT_SET_PIXEL_FORMAT,
@@ -4458,28 +4480,47 @@ fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
     let mut core = Core::load_transfer_pak(&game_boy_counter(), &game_boy_rom()).unwrap();
     assert_eq!(
         *SUBSYSTEMS.lock().unwrap(),
-        [(
-            "N64 Transfer Pak".to_owned(),
-            "transferpak".to_owned(),
-            SUBSYSTEM_TRANSFER_PAK,
-            vec![
-                (
-                    "N64 Cartridge".to_owned(),
-                    "n64|v64|z64".to_owned(),
-                    true,
-                    vec![
-                        ("srm".to_owned(), MEMORY_SAVE_RAM),
-                        ("rtc".to_owned(), MEMORY_RTC),
-                    ],
-                ),
-                (
-                    "Game Boy Cartridge".to_owned(),
-                    "gb|gbc".to_owned(),
-                    true,
-                    vec![("sav".to_owned(), MEMORY_GAME_BOY_SAVE)],
-                ),
-            ],
-        )]
+        [
+            (
+                "N64 Transfer Pak".to_owned(),
+                "transferpak".to_owned(),
+                SUBSYSTEM_TRANSFER_PAK,
+                vec![
+                    (
+                        "N64 Cartridge".to_owned(),
+                        "n64|v64|z64".to_owned(),
+                        true,
+                        vec![
+                            ("srm".to_owned(), MEMORY_SAVE_RAM),
+                            ("rtc".to_owned(), MEMORY_RTC),
+                        ],
+                    ),
+                    (
+                        "Game Boy Cartridge".to_owned(),
+                        "gb|gbc".to_owned(),
+                        true,
+                        vec![("sav".to_owned(), MEMORY_GAME_BOY_SAVE)],
+                    ),
+                ],
+            ),
+            (
+                "N64 Cartridge and 64DD Disk".to_owned(),
+                "ndd".to_owned(),
+                SUBSYSTEM_DISK_DRIVE,
+                vec![
+                    (
+                        "N64 Cartridge".to_owned(),
+                        "n64|v64|z64".to_owned(),
+                        true,
+                        vec![
+                            ("srm".to_owned(), MEMORY_SAVE_RAM),
+                            ("rtc".to_owned(), MEMORY_RTC),
+                        ],
+                    ),
+                    ("64DD Disk".to_owned(), "ndd|d64".to_owned(), true, vec![]),
+                ],
+            )
+        ]
     );
     // The N64 cartridge keeps its usual save memory.
     assert_eq!(core.save_ram().len(), SAVE_MEMORY_BYTES);
@@ -5575,4 +5616,327 @@ fn the_voice_unit_keeps_its_port_when_the_mouse_option_names_it() {
         press(&core, JOYPAD_SELECT),
         ["Voice word 1 of 2. L3 says it."]
     );
+}
+
+// The 64DD. Disk-only content needs a drive IPL that a drive CIC
+// authenticates, which no public fixture is, so these tests boot the drive
+// beside a cartridge, where its IPL does not run, and check only that
+// disk-only content looks for its IPL by the disk's region.
+
+const SUBSYSTEM_DISK_DRIVE: c_uint = 2;
+const ENVIRONMENT_GET_SYSTEM_DIRECTORY: c_uint = 9;
+const ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: c_uint = 58;
+/// An NDD dump's size.
+const NDD_BYTES: usize = 0x3dec800;
+/// A zone 0 block: 85 sectors of 232 bytes.
+const DISK_BLOCK: usize = 232 * 85;
+const JAPAN: u32 = 0xe848_d316;
+const USA: u32 = 0x2263_ee56;
+
+/// `struct retro_disk_control_ext_callback` from libretro.h.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DiskControl {
+    set_eject_state: unsafe extern "C" fn(bool) -> bool,
+    get_eject_state: unsafe extern "C" fn() -> bool,
+    get_image_index: unsafe extern "C" fn() -> c_uint,
+    set_image_index: unsafe extern "C" fn(c_uint) -> bool,
+    get_num_images: unsafe extern "C" fn() -> c_uint,
+    replace_image_index: unsafe extern "C" fn(c_uint, *const GameInfo) -> bool,
+    add_image_index: unsafe extern "C" fn() -> bool,
+    set_initial_image: Option<unsafe extern "C" fn(c_uint, *const c_char) -> bool>,
+    get_image_path: Option<unsafe extern "C" fn(c_uint, *mut c_char, usize) -> bool>,
+    get_image_label: Option<unsafe extern "C" fn(c_uint, *mut c_char, usize) -> bool>,
+}
+
+/// A retail NDD dump of type 0 with no defects for `region` (the system
+/// area's first word), whose LBA 24 starts with `mark`.
+fn disk_image(region: u32, mark: u8) -> Vec<u8> {
+    let mut record = [0u8; 0xe8];
+    record[..4].copy_from_slice(&region.to_be_bytes());
+    record[4] = 0x10;
+    record[5] = 0x10;
+    record[0x18..0x1c].fill(0xff);
+    record[0x1c] = 0x80;
+    let mut bytes = vec![0; NDD_BYTES];
+    for lba in [0, 1, 8, 9] {
+        for sector in bytes[lba * DISK_BLOCK..(lba + 1) * DISK_BLOCK]
+            .as_chunks_mut::<0xe8>()
+            .0
+        {
+            *sector = record;
+        }
+    }
+    bytes[24 * DISK_BLOCK] = mark;
+    bytes
+}
+
+/// An IPL with the drive IPL's signature that no drive CIC authenticates.
+fn unsigned_ipl() -> Vec<u8> {
+    let mut ipl = vec![0; 4 << 20];
+    ipl[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+    ipl
+}
+
+/// A fresh system directory named `name` holding `files`.
+fn system_directory(name: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    for (file, bytes) in files {
+        std::fs::write(directory.join(file), bytes).unwrap();
+    }
+    directory
+}
+
+fn set_system_directory(directory: Option<&std::path::Path>) {
+    *SYSTEM_DIRECTORY.lock().unwrap() =
+        directory.map(|directory| std::ffi::CString::new(directory.to_str().unwrap()).unwrap());
+    *DISK_CONTROL.lock().unwrap() = None;
+}
+
+fn disk_control() -> DiskControl {
+    DISK_CONTROL
+        .lock()
+        .unwrap()
+        .expect("the core offers disk control with a drive")
+}
+
+/// The disk control text query `query` answers for `index`.
+fn disk_text(
+    query: Option<unsafe extern "C" fn(c_uint, *mut c_char, usize) -> bool>,
+    index: c_uint,
+) -> Option<String> {
+    let mut text = [0 as c_char; 256];
+    // SAFETY: `text` is writable for its length.
+    unsafe { query.unwrap()(index, text.as_mut_ptr(), text.len()) }.then(|| {
+        // SAFETY: the core wrote a NUL-terminated string.
+        unsafe { std::ffi::CStr::from_ptr(text.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+impl Core {
+    /// Load the 64DD subsystem: `n64` with a drive holding `disk`, read
+    /// from `disk_path`, and the IPL from `directory`.
+    fn load_disk_drive(
+        n64: &[u8],
+        disk: &[u8],
+        disk_path: Option<&std::ffi::CStr>,
+        directory: Option<&std::path::Path>,
+    ) -> Option<Self> {
+        let turn = INSTANCE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *HELD.lock().unwrap() = [0; 4];
+        *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
+        *EXPANSION_OPTION.lock().unwrap() = None;
+        *STICK_OPTION.lock().unwrap() = None;
+        *EEPROM_OPTION.lock().unwrap() = None;
+        *VOICE_OPTION.lock().unwrap() = None;
+        *MOUSE_OPTION.lock().unwrap() = None;
+        *OPTION_UPDATE.lock().unwrap() = None;
+        *PAK_OPTION.lock().unwrap() = [None; 4];
+        *PROTECT_OPTION.lock().unwrap() = None;
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
+        *ACCEPT_AV_INFO.lock().unwrap() = true;
+        *MESSAGES.lock().unwrap() = None;
+        set_system_directory(directory);
+        // SAFETY: the callbacks keep libretro's signatures.
+        unsafe {
+            retro_set_environment(Some(environment));
+            retro_set_video_refresh(Some(video));
+            retro_set_audio_sample_batch(Some(audio));
+            retro_set_input_poll(Some(poll));
+            retro_set_input_state(Some(input));
+            retro_init();
+        }
+        let info = [(n64, None), (disk, disk_path)].map(|(content, path)| GameInfo {
+            path: path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr),
+            data: content.as_ptr().cast(),
+            size: content.len(),
+            meta: std::ptr::null(),
+        });
+        // SAFETY: the core is initialized; `info` and its data outlive the call.
+        let loaded = unsafe { retro_load_game_special(SUBSYSTEM_DISK_DRIVE, info.as_ptr(), 2) };
+        if !loaded {
+            // SAFETY: as above.
+            unsafe { retro_deinit() };
+            return None;
+        }
+        Some(Self { _turn: turn })
+    }
+
+    fn save_state(&self) -> Vec<u8> {
+        // SAFETY: content is loaded and the buffer is writable for its size.
+        unsafe {
+            let mut state = vec![0; retro_serialize_size()];
+            assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+            state
+        }
+    }
+
+    fn load_state(&self, state: &[u8]) -> bool {
+        // SAFETY: content is loaded and the buffer is readable for its size.
+        unsafe { retro_unserialize(state.as_ptr().cast(), state.len()) }
+    }
+}
+
+#[test]
+fn disk_content_needs_the_ipl_for_its_region_in_the_system_directory() {
+    let japanese = disk_image(JAPAN, 0);
+    let american = disk_image(USA, 0);
+    // No system directory, or none with the IPL the disk's region needs.
+    let wrong = system_directory("dd-wrong-ipl", &[("64DD_IPL_US.bin", &unsigned_ipl())]);
+    for (disk, directory) in [
+        (&japanese, None),
+        (&japanese, Some(wrong.as_path())),
+        (
+            &american,
+            Some(system_directory("dd-no-ipl", &[]).as_path()),
+        ),
+    ] {
+        assert!(
+            Core::load_with(disk, || set_system_directory(directory)).is_none(),
+            "{directory:?}"
+        );
+    }
+    // The US IPL is found for the US disk; no drive CIC authenticates it,
+    // so the boot still fails, and the core offers no disk control.
+    assert!(Core::load_with(&american, || set_system_directory(Some(&wrong))).is_none());
+    assert!(DISK_CONTROL.lock().unwrap().is_none());
+    // A file that is not a disk image is not loaded as one.
+    let mut short = japanese.clone();
+    short.truncate(NDD_BYTES - 1);
+    assert!(
+        Core::load_configured(Some(c"short.ndd"), &short, || set_system_directory(Some(
+            &wrong
+        )))
+        .is_none()
+    );
+}
+
+#[test]
+fn the_disk_drive_subsystem_swaps_disks_through_disk_control() {
+    let n64 = compatibility_rom(vec![0x1000_ffff, 0], false);
+    let first = disk_image(JAPAN, 1);
+    let second = disk_image(JAPAN, 2);
+    // Beside a cartridge, no drive CIC needs to authenticate the IPL.
+    let directory = system_directory("dd-subsystem", &[("64DD_IPL.bin", &unsigned_ipl())]);
+    // The subsystem needs the IPL too.
+    assert!(Core::load_disk_drive(&n64, &first, None, None).is_none());
+    let core = Core::load_disk_drive(
+        &n64,
+        &first,
+        Some(c"/games/First Disk.ndd"),
+        Some(&directory),
+    )
+    .unwrap();
+    let control = disk_control();
+    assert!(control.set_initial_image.is_none());
+    // SAFETY: these calls happen between runs, as a frontend makes them.
+    unsafe {
+        assert_eq!((control.get_num_images)(), 1);
+        assert_eq!((control.get_image_index)(), 0);
+        assert!(!(control.get_eject_state)());
+        // The tray must be open to select another disk.
+        assert!(!(control.set_image_index)(0));
+    }
+    assert_eq!(
+        disk_text(control.get_image_label, 0).as_deref(),
+        Some("First Disk")
+    );
+    assert_eq!(
+        disk_text(control.get_image_path, 0).as_deref(),
+        Some("/games/First Disk.ndd")
+    );
+    assert_eq!(disk_text(control.get_image_label, 1), None);
+    core.run(RUNS);
+    let with_first = core.save_state();
+
+    // RetroArch's "Load New Disc": open the tray, add an index, give it a
+    // disk read from its path, select it and close the tray.
+    let file = directory.join("Second Disk.ndd");
+    std::fs::write(&file, &second).unwrap();
+    let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+    let info = GameInfo {
+        path: path.as_ptr(),
+        data: std::ptr::null(),
+        size: 0,
+        meta: std::ptr::null(),
+    };
+    // SAFETY: as above; `info` and its path outlive the call.
+    unsafe {
+        assert!(
+            !(control.replace_image_index)(0, &info),
+            "the tray is closed"
+        );
+        assert!((control.set_eject_state)(true));
+        assert!((control.get_eject_state)());
+        assert!((control.set_eject_state)(true), "already open");
+        assert!((control.add_image_index)());
+        assert_eq!((control.get_num_images)(), 2);
+        assert_eq!(disk_text(control.get_image_label, 1), None);
+        assert!((control.replace_image_index)(1, &info));
+        assert!((control.set_image_index)(1));
+        assert!((control.set_eject_state)(false));
+        assert_eq!((control.get_image_index)(), 1);
+    }
+    assert_eq!(
+        disk_text(control.get_image_label, 1).as_deref(),
+        Some("Second Disk")
+    );
+    core.run(RUNS);
+    // A state names its disk, so one saved with the first disk is refused
+    // while the second is in the drive.
+    let with_second = core.save_state();
+    assert!(!core.load_state(&with_first));
+    assert!(core.load_state(&with_second));
+
+    // A disk that is not an image is refused and changes nothing.
+    let bad = GameInfo {
+        path: std::ptr::null(),
+        data: [0u8; 64].as_ptr().cast(),
+        size: 64,
+        meta: std::ptr::null(),
+    };
+    // SAFETY: as above.
+    unsafe {
+        assert!((control.set_eject_state)(true));
+        assert!(!(control.replace_image_index)(1, &bad));
+        assert_eq!((control.get_num_images)(), 2);
+        // Back to the first disk, as the guest left it: unwritten, so the
+        // first state loads again.
+        assert!((control.set_image_index)(0));
+        assert!((control.set_eject_state)(false));
+    }
+    assert!(core.load_state(&with_first));
+
+    // Removing the selected disk leaves the tray empty; closing it leaves
+    // the drive without a disk, which a state with one cannot restore.
+    // SAFETY: as above.
+    unsafe {
+        assert!((control.set_eject_state)(true));
+        assert!((control.replace_image_index)(0, std::ptr::null()));
+        assert_eq!((control.get_num_images)(), 1);
+        assert_eq!((control.get_image_index)(), 1, "no disk selected");
+        assert!((control.set_eject_state)(false));
+    }
+    core.run(RUNS);
+    assert!(!core.load_state(&with_second));
+    drop(core);
+}
+
+#[test]
+fn a_cartridge_without_a_drive_offers_no_disk_control() {
+    let directory = system_directory("dd-none", &[("64DD_IPL.bin", &unsigned_ipl())]);
+    let n64 = compatibility_rom(vec![0x1000_ffff, 0], false);
+    {
+        let _core =
+            Core::load_disk_drive(&n64, &disk_image(JAPAN, 0), None, Some(&directory)).unwrap();
+        assert!(DISK_CONTROL.lock().unwrap().is_some());
+    }
+    let _core = Core::load_with(&n64, || {}).unwrap();
+    assert!(DISK_CONTROL.lock().unwrap().is_none());
 }

@@ -264,6 +264,35 @@ it captures the pointer, are frontend settings. As with controllers, the fronten
 that port (in RetroArch, Max Users at least the port's number). Reset keeps the mouse, and
 a state loads only with the mouse in the same port.
 
+### 64DD
+
+Load a 64DD disk image (`.ndd` or `.d64`: an NDD, MAME or SDK D64 image) as
+content to boot the drive alone, as for Mario Artist. For a cartridge that
+uses a disk, such as F-Zero X with its Expansion Kit, load the subsystem
+**N64 Cartridge and 64DD Disk** (`ndd`) with the cartridge, then the disk.
+
+The drive needs its IPL, which you dump from your own drive, in the
+frontend's system directory. The disk's system area selects the file:
+`64DD_IPL.bin` for Japanese retail disks (the name ParaLLEl-N64 uses),
+`64DD_IPL_US.bin` for US retail disks and `64DD_IPL_DEV.bin` for development
+disks. Without it the disk is not loaded, and the log names the file.
+Disk-only content runs with the Expansion Pak unless its option says
+`disabled`, as retail drives shipped with one; beside a cartridge the
+option works as it does for the cartridge alone.
+
+Swap disks with RetroArch's **Disk Control** (the core offers it only while
+a drive is attached): eject the disk, choose another or **Load New Disc**, and
+close the tray again. Ejecting takes the disk out even while the game reads
+it, as the drive's eject button would. The list keeps an ejected disk with
+what the game wrote to it, so inserting it again puts it back as the game
+left it. Without playlists, the core sets no initial disk.
+
+What a game writes to a disk lasts for the session and its states only:
+nothing saves it to a file yet, so closing the content loses it. States hold
+the writes, with room for about 400 written blocks; a state that outgrows
+that is refused. A state loads only with the same disk in the drive, and
+a disk that was ejected after a write is a different disk from then on.
+
 ### When a state fails to load
 
 A frontend can announce a successful file read before Pinch64 checks the
@@ -735,7 +764,7 @@ echo "469b0fbe2919ca9f5372b48a94ff8af51f70ee00c364798ec70670ecf6b7f9da  ${TMPDIR
 ```
 
 ```bash
-bindgen "${TMPDIR:-/tmp}/libretro.h" --use-core --ctypes-prefix core::ffi --no-doc-comments --allowlist-var 'RETRO_API_VERSION|RETRO_ENVIRONMENT_(SET_MESSAGE|GET_MESSAGE_INTERFACE_VERSION|SET_MESSAGE_EXT)|RETRO_ENVIRONMENT_SET_PIXEL_FORMAT|RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS|RETRO_ENVIRONMENT_GET_LOG_INTERFACE|RETRO_DEVICE_JOYPAD|RETRO_DEVICE_ANALOG|RETRO_DEVICE_ID_JOYPAD_.*|RETRO_DEVICE_INDEX_ANALOG_LEFT|RETRO_DEVICE_ID_ANALOG_[XY]|RETRO_REGION_NTSC|RETRO_REGION_PAL|RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO|RETRO_DEVICE_INDEX_ANALOG_RIGHT|RETRO_MEMORY_SAVE_RAM|RETRO_MEMORY_RTC|RETRO_ENVIRONMENT_(GET_VARIABLE|GET_VARIABLE_UPDATE|SET_VARIABLES|GET_RUMBLE_INTERFACE|SET_CONTROLLER_INFO|SET_SUBSYSTEM_INFO)|RETRO_DEVICE_NONE|RETRO_DEVICE_MOUSE|RETRO_DEVICE_ID_MOUSE_(X|Y|LEFT|RIGHT)|RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE|RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT|RETRO_ENVIRONMENT_GET_THROTTLE_STATE|RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK|RETRO_ENVIRONMENT_(SET_HW_RENDER|GET_HW_RENDER_INTERFACE|SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE|GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT)' --allowlist-type 'retro_message|retro_message_ext|retro_av_enable_flags|retro_savestate_context|retro_pixel_format|retro_input_descriptor|retro_log_callback|retro_log_level|retro_variable|retro_rumble_interface|retro_rumble_effect|retro_controller_info|retro_controller_description|retro_throttle_state|retro_audio_buffer_status_callback|retro_subsystem_info|retro_subsystem_rom_info|retro_subsystem_memory_info|retro_hw_render_callback|retro_hw_context_type|retro_hw_render_interface_type|retro_hw_render_context_negotiation_interface_type|retro_hw_render_context_negotiation_interface' --allowlist-function 'retro_(set_environment|set_video_refresh|set_audio_sample|set_audio_sample_batch|set_input_poll|set_input_state|init|deinit|api_version|get_system_info|get_system_av_info|set_controller_port_device|reset|run|serialize_size|serialize|unserialize|cheat_reset|cheat_set|load_game|load_game_special|unload_game|get_region|get_memory_data|get_memory_size)' --rustified-enum retro_message_target --rustified-enum retro_message_type --rustified-enum retro_pixel_format --rustified-enum retro_log_level --rustified-enum retro_rumble_effect -o "${TMPDIR:-/tmp}/sys.rs"
+bindgen "${TMPDIR:-/tmp}/libretro.h" --use-core --ctypes-prefix core::ffi --no-doc-comments --allowlist-var 'RETRO_API_VERSION|RETRO_ENVIRONMENT_(SET_MESSAGE|GET_MESSAGE_INTERFACE_VERSION|SET_MESSAGE_EXT)|RETRO_ENVIRONMENT_SET_PIXEL_FORMAT|RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS|RETRO_ENVIRONMENT_GET_LOG_INTERFACE|RETRO_DEVICE_JOYPAD|RETRO_DEVICE_ANALOG|RETRO_DEVICE_ID_JOYPAD_.*|RETRO_DEVICE_INDEX_ANALOG_LEFT|RETRO_DEVICE_ID_ANALOG_[XY]|RETRO_REGION_NTSC|RETRO_REGION_PAL|RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO|RETRO_DEVICE_INDEX_ANALOG_RIGHT|RETRO_MEMORY_SAVE_RAM|RETRO_MEMORY_RTC|RETRO_ENVIRONMENT_(GET_VARIABLE|GET_VARIABLE_UPDATE|SET_VARIABLES|GET_RUMBLE_INTERFACE|SET_CONTROLLER_INFO|SET_SUBSYSTEM_INFO)|RETRO_DEVICE_NONE|RETRO_DEVICE_MOUSE|RETRO_DEVICE_ID_MOUSE_(X|Y|LEFT|RIGHT)|RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE|RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT|RETRO_ENVIRONMENT_GET_THROTTLE_STATE|RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK|RETRO_ENVIRONMENT_(SET_HW_RENDER|GET_HW_RENDER_INTERFACE|SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE|GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT)|RETRO_ENVIRONMENT_(GET_SYSTEM_DIRECTORY|SET_DISK_CONTROL_EXT_INTERFACE)' --allowlist-type 'retro_message|retro_message_ext|retro_av_enable_flags|retro_savestate_context|retro_pixel_format|retro_input_descriptor|retro_log_callback|retro_log_level|retro_variable|retro_rumble_interface|retro_rumble_effect|retro_controller_info|retro_controller_description|retro_throttle_state|retro_audio_buffer_status_callback|retro_subsystem_info|retro_subsystem_rom_info|retro_subsystem_memory_info|retro_hw_render_callback|retro_hw_context_type|retro_hw_render_interface_type|retro_hw_render_context_negotiation_interface_type|retro_hw_render_context_negotiation_interface|retro_disk_control_ext_callback' --allowlist-function 'retro_(set_environment|set_video_refresh|set_audio_sample|set_audio_sample_batch|set_input_poll|set_input_state|init|deinit|api_version|get_system_info|get_system_av_info|set_controller_port_device|reset|run|serialize_size|serialize|unserialize|cheat_reset|cheat_set|load_game|load_game_special|unload_game|get_region|get_memory_data|get_memory_size)' --rustified-enum retro_message_target --rustified-enum retro_message_type --rustified-enum retro_pixel_format --rustified-enum retro_log_level --rustified-enum retro_rumble_effect -o "${TMPDIR:-/tmp}/sys.rs"
 ```
 
 ```bash
