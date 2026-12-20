@@ -84,7 +84,7 @@ fn interactive() -> Vec<u8> {
     code.extend(store(LIST + 4, EXPANDED_FRAMEBUFFER)); // SET_COLOR_IMAGE address
     code.extend(store(LIST + 28, 0x003f_003f)); // two blue RGBA5551 pixels
     let start = code.len();
-    code.extend([0x1000_0000, 0]); // b start
+    code.extend([0x1000_0000, 0]); // b kick_target
     let standard_target = code.len();
     code.extend(vi_ntsc(FRAMEBUFFER));
     let kick_target = code.len();
@@ -123,14 +123,14 @@ fn interactive() -> Vec<u8> {
     code.push(0x918d_0000 | (REPLY + 3)); // lbu t5, PIF controller reply
     code.push(0x31ae_0040); // andi t6, t5, B button bit
     let same_b = code.len();
-    code.extend([0x11d1_0000, 0]); // beq t6, s1, test_a
+    code.extend([0x11d1_0000, 0]); // beq t6, s1, test_z
     code.push(0x01c0_8825); // or s1, t6, zero
     let released_b = code.len();
-    code.extend([0x11c0_0000, 0]); // beqz t6, test_a
+    code.extend([0x11c0_0000, 0]); // beqz t6, test_z
     code.extend(count_sram(0xc10));
-    let test_a = code.len();
-    branch(&mut code, same_b, test_a);
-    branch(&mut code, released_b, test_a);
+    let test_z = code.len();
+    branch(&mut code, same_b, test_z);
+    branch(&mut code, released_b, test_z);
     code.push(0x3c0c_a000); // restore t4 after the PI wait loop
     code.push(0x918d_0000 | (REPLY + 3)); // reload after SRAM DMA
     code.push(0x31ae_0020); // andi t6, t5, Z button bit
@@ -147,7 +147,7 @@ fn interactive() -> Vec<u8> {
     code.push(0x918d_0000 | (REPLY + 3)); // the controller reply has its own buffer
     code.push(0x31ad_0080); // andi t5, t5, A button bit
     let same = code.len();
-    code.extend([0x11b0_0000, 0]); // beq t5, s0, read
+    code.extend([0x11b0_0000, 0]); // beq t5, s0, audio
     code.push(0x01a0_8025); // or s0, t5, zero
     let held = code.len();
     code.extend([0x15a0_0000, 0]); // bnez t5, green
