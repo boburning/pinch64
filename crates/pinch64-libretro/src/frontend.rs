@@ -37,6 +37,7 @@
 //! poison recovery in [`frontend`] and [`callbacks`] only matters to tests.
 
 mod pacing;
+mod voice;
 
 use core::ffi::{CStr, c_char, c_uint, c_void};
 use core::mem::MaybeUninit;
@@ -87,10 +88,12 @@ const HOMEBREW_EEPROM: &CStr = c"pinch64_homebrew_eeprom";
 
 const STICK_DEADZONE: &CStr = c"pinch64_stick_deadzone";
 
+const VOICE_UNIT: &CStr = c"pinch64_voice_unit";
+
 /// The core options for controller Paks, console memory, saves and input, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
-const OPTIONS: [(&CStr, &CStr); PORTS + 4] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 5] = [
     (
         c"pinch64_pak1",
         c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none",
@@ -120,7 +123,22 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 4] = [
         c"Homebrew EEPROM writes (reload game); timed|buffered",
     ),
     (STICK_DEADZONE, c"Left stick dead zone; standard|frontend"),
+    (
+        VOICE_UNIT,
+        c"Voice Recognition Unit (reload game; controller 1 Select picks a word, L3 says it); off|controller 4|controller 3|controller 2",
+    ),
 ];
+
+/// The port, counted from 0, that the voice unit option names, read at load.
+fn voice_unit_port() -> Option<usize> {
+    option(VOICE_UNIT, |value| match value {
+        b"controller 2" => Some(1),
+        b"controller 3" => Some(2),
+        b"controller 4" => Some(3),
+        _ => None,
+    })
+    .flatten()
+}
 
 /// `retro_load_game_special`'s game type for the Transfer Pak subsystem.
 const TRANSFER_PAK_SUBSYSTEM: c_uint = 1;
@@ -754,6 +772,8 @@ pub(crate) struct Cartridge {
     clock: Option<ClockMemory>,
     /// `retro_serialize_size`, fixed from load to unload (see [`STATE_MARGIN`]).
     state_size: usize,
+    /// A Voice Recognition Unit plugged in at load, and its word picker.
+    voice: Option<voice::VoicePicker>,
 }
 
 /// Room above the state measured at load for what can grow later in the
@@ -856,19 +876,36 @@ impl Cartridge {
             clock,
             game_boy,
             state_size: 0,
+            voice: None,
         };
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
         }
-        // A booted machine that has not run offers a state; without one the
-        // content offers none.
-        cartridge.state_size = cartridge
+        cartridge.measure_state();
+        cartridge
+    }
+
+    /// Fix `retro_serialize_size` from the machine as it is now, before
+    /// anything runs. A booted machine that has not run offers a state;
+    /// without one the content offers none.
+    fn measure_state(&mut self) {
+        self.state_size = self
             .session
             .encoded_snapshot_parts()
             .map_or(0, |(header, machine)| {
                 header.len() + machine.len() + STATE_MARGIN
             });
-        cartridge
+    }
+
+    /// Plug a Voice Recognition Unit into controller `port + 1` (2–4) before
+    /// anything runs. The load left that port's Pak slot empty.
+    fn attach_voice(&mut self, port: usize) -> bool {
+        let attached = self.session.attach_voice_unit(port);
+        if attached {
+            self.voice = Some(voice::VoicePicker::new(port));
+            self.measure_state();
+        }
+        attached
     }
 
     fn update_stick_deadzone(&mut self, choice: StickDeadZone) -> Option<StickDeadZone> {
@@ -1056,8 +1093,10 @@ impl Cartridge {
     }
 
     fn select_auto_cards(&mut self, requests: [PakRequest; PORTS], choices: [PakChoice; PORTS]) {
+        let voice = self.voice.as_ref().map(|voice| voice.port);
         self.auto_cards = std::array::from_fn(|port| {
             !(port == 0 && self.game_boy.is_some())
+                && voice != Some(port)
                 && choices[port] == PakChoice::Memory
                 && requests[port].protects_card(self.session.cartridge_sha256())
         });
@@ -1099,6 +1138,10 @@ impl Cartridge {
                 } else {
                     PakChoice::Memory
                 };
+        }
+        // The Voice Recognition Unit's port has no Pak slot.
+        if let Some(voice) = &self.voice {
+            choices[voice.port] = PakChoice::Empty;
         }
     }
 
@@ -1234,6 +1277,12 @@ impl Cartridge {
             };
             let current = self.pak[port];
             if current == next || current == PakChoice::Transfer {
+                continue;
+            }
+            if self.voice.as_ref().is_some_and(|voice| voice.port == port) {
+                notice = Some(
+                    c"That controller holds the Voice Recognition Unit, which has no Pak slot.",
+                );
                 continue;
             }
             if current != PakChoice::Empty && next != PakChoice::Empty {
@@ -1989,7 +2038,9 @@ pub unsafe extern "C" fn retro_run() {
     let mut native_report = None;
     let mut pak_report = None;
     let mut stick_report = None;
-    let ports = read_pads().map(|pad| pad.map(retro::controller));
+    let pads = read_pads();
+    let ports = pads.map(|pad| pad.map(retro::controller));
+    let mut voice_message = None;
     // These interfaces are acquired at load and have no per-run setters.
     let Callbacks {
         log,
@@ -2068,8 +2119,15 @@ pub unsafe extern "C" fn retro_run() {
                 // RetroPad already combines the frontend's input devices.
                 // Direct-load diagnostic programs retain raw signed bytes.
                 let travel = cartridge.stick_deadzone.travel();
-                let ports =
+                let mut ports =
                     ports.map(|port| port.map(|pad| travel.gameplay(pad, Default::default())));
+                // The unit's port has no controller. Controller 1's free
+                // buttons pick and say its words, between runs.
+                if let Some(picker) = cartridge.voice.as_mut() {
+                    ports[picker.port] = None;
+                    let buttons = pads[0].map_or(0, |pad| pad.buttons);
+                    voice_message = picker.update(&mut cartridge.session, buttons);
+                }
                 cheat_refusals = Frontend::apply_cheats(
                     &mut state.cheats,
                     &mut state.cheats_checked,
@@ -2189,6 +2247,18 @@ pub unsafe extern "C" fn retro_run() {
         && let Some(environment) = environment()
     {
         notify_warning(environment, message);
+    }
+    if let Some(message) = voice_message
+        && let Ok(text) = std::ffi::CString::new(message)
+        && let Some(environment) = environment()
+    {
+        display(
+            environment,
+            &text,
+            sys::retro_message_target::RETRO_MESSAGE_TARGET_OSD,
+            sys::retro_log_level::RETRO_LOG_INFO,
+            3,
+        );
     }
     for refusal in &cheat_refusals {
         warn_text(refusal);
@@ -2664,6 +2734,18 @@ fn display_warning(
     text: &'static CStr,
     target: sys::retro_message_target,
 ) {
+    display(query, text, target, sys::retro_log_level::RETRO_LOG_WARN, 8);
+}
+
+/// Show `text` for `seconds`. libretro.h has the frontend copy the message
+/// and its string during the call.
+fn display(
+    query: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+    text: &CStr,
+    target: sys::retro_message_target,
+    level: sys::retro_log_level,
+    seconds: c_uint,
+) {
     let mut version: c_uint = 0;
     // SAFETY: the frontend writes an unsigned interface version during the call.
     if unsafe {
@@ -2677,14 +2759,14 @@ fn display_warning(
         let Some(send) = environment() else { return };
         let mut message = sys::retro_message_ext {
             msg: text.as_ptr(),
-            duration: 8000,
+            duration: seconds * 1000,
             priority: 1,
-            level: sys::retro_log_level::RETRO_LOG_WARN,
+            level,
             target,
             type_: sys::retro_message_type::RETRO_MESSAGE_TYPE_NOTIFICATION,
             progress: -1,
         };
-        // SAFETY: the v1 message lives through the callback and its text is static.
+        // SAFETY: the v1 message and its text live through the callback.
         if unsafe {
             send(
                 sys::RETRO_ENVIRONMENT_SET_MESSAGE_EXT,
@@ -2697,9 +2779,9 @@ fn display_warning(
     let Some(send) = environment() else { return };
     let mut message = sys::retro_message {
         msg: text.as_ptr(),
-        frames: 480,
+        frames: seconds * 60,
     };
-    // SAFETY: the legacy message lives through the callback and its text is static.
+    // SAFETY: the legacy message and its text live through the callback.
     unsafe {
         send(
             sys::RETRO_ENVIRONMENT_SET_MESSAGE,
@@ -2747,10 +2829,13 @@ fn read_pad(port: usize) -> RetroPad {
         // SAFETY: frontend callback (module contract), after this run's poll.
         unsafe { input(port, device, index, id) }
     };
+    // The voice buttons map to no N64 button; the word picker reads them.
     let buttons = retro::BUTTON_MAP
         .iter()
-        .filter(|(id, _, _)| read(sys::RETRO_DEVICE_JOYPAD, 0, *id) != 0)
-        .fold(0_u16, |bits, (id, _, _)| bits | (1 << id));
+        .map(|&(id, _, _)| id)
+        .chain([retro::VOICE_NEXT, retro::VOICE_SAY])
+        .filter(|&id| read(sys::RETRO_DEVICE_JOYPAD, 0, id) != 0)
+        .fold(0_u16, |bits, id| bits | (1 << id));
     let analog = |index, id| read(sys::RETRO_DEVICE_ANALOG, index, id);
     RetroPad {
         buttons,
@@ -3060,8 +3145,10 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     } {
         return false;
     }
+    // Read the option first: the query can replace the environment.
+    let voice_port = voice_unit_port();
     if let Some(current) = environment() {
-        describe_inputs(current);
+        describe_inputs(current, voice_port.is_some());
     }
     let mut log = sys::retro_log_callback { log: None };
     let has_log = environment().is_some_and(|current| {
@@ -3136,6 +3223,10 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         if game_boy.is_some() {
             choice[0] = PakChoice::Transfer;
         }
+        // The Voice Recognition Unit takes its port's controller and Pak.
+        if let Some(port) = voice_port {
+            choice[port] = PakChoice::Empty;
+        }
         resolved_paks = Some((requests, choice));
         // Match the initial save RAM so a new card needs no second boot.
         let accessory = match choice[0] {
@@ -3169,6 +3260,16 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                     option(PROTECT_SAVES, |v| v != b"allow rollback").unwrap_or(true);
                 let mut cartridge =
                     Box::new(Cartridge::new(session, choice, game_boy, protect_saves));
+                if let Some(port) = voice_port {
+                    assert!(
+                        cartridge.attach_voice(port),
+                        "a booted cartridge that has not run takes the unit in an empty port"
+                    );
+                    info_text(&format!(
+                        "Pinch64: Voice Recognition Unit in controller {}\n",
+                        port + 1
+                    ));
+                }
                 cartridge.stick_deadzone = StickDeadZone::current();
                 cartridge.select_auto_cards(requests, choice);
                 // With the frontend's Vulkan context, the renderer arrives
@@ -3255,7 +3356,8 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     }
 }
 
-fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) {
+/// `voice`: whether controller 1's free buttons drive the word picker.
+fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool, voice: bool) {
     let joypad = retro::BUTTON_MAP
         .into_iter()
         .map(|(id, _, name)| (sys::RETRO_DEVICE_JOYPAD, 0, id, name));
@@ -3283,6 +3385,12 @@ fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> boo
     ]
     .map(|(index, id, name)| (sys::RETRO_DEVICE_ANALOG, index, id, name));
     let inputs: Vec<_> = joypad.chain(analog).collect();
+    // With a Voice Recognition Unit, controller 1's free buttons drive the
+    // word picker.
+    let voice = voice.then_some([
+        (retro::VOICE_NEXT, c"Voice word: next"),
+        (retro::VOICE_SAY, c"Voice word: say"),
+    ]);
     let mut descriptors: Vec<sys::retro_input_descriptor> = (0..PORTS as c_uint)
         .flat_map(|port| {
             inputs.iter().map(
@@ -3295,6 +3403,18 @@ fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> boo
                 },
             )
         })
+        .chain(
+            voice
+                .into_iter()
+                .flatten()
+                .map(|(id, name)| sys::retro_input_descriptor {
+                    port: 0,
+                    device: sys::RETRO_DEVICE_JOYPAD,
+                    index: 0,
+                    id,
+                    description: name.as_ptr(),
+                }),
+        )
         .collect();
     descriptors.push(sys::retro_input_descriptor {
         port: 0,
@@ -3616,6 +3736,32 @@ mod tests {
                 assert_eq!(notice, None);
             }
             assert_eq!(cart.change_paks(None), None);
+        }
+    }
+
+    #[test]
+    fn the_voice_units_port_never_takes_a_card() {
+        use PakChoice::{Empty, Memory};
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+        let mut cart = Cartridge::new(session, [Empty; PORTS], None, false);
+        assert!(cart.attach_voice(3));
+        // Even an automatic card recommendation for its port is dropped, at
+        // the first run and at a later reset.
+        let choices = [Memory, Empty, Empty, Memory];
+        for started in [false, true] {
+            cart.started = started;
+            cart.select_auto_cards([PakRequest::Auto; PORTS], choices);
+            assert!(!cart.auto_cards[3]);
+            cart.auto_cards[3] = true;
+            if started {
+                cart.reset(choices);
+            } else {
+                cart.adopt_memory(Some(choices));
+            }
+            assert_eq!(cart.pak, [Memory, Empty, Empty, Empty]);
+            assert!(cart.session.extra_controller_pak(3).is_none());
+            assert_eq!(cart.session.machine().voice_unit_port(), Some(3));
         }
     }
 
