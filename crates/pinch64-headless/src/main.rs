@@ -415,6 +415,8 @@ enum CartridgeAction {
         save_out: Option<PathBuf>,
         #[command(flatten)]
         paks: Box<run::PakOptions>,
+        #[command(flatten)]
+        voice: run::VoiceOptions,
         /// Attach a SummerCart64 board with this raw disk image in its SD
         /// slot. The file is only read; guest writes stay in the session,
         /// across resets. A script that declares a start excludes it.
@@ -698,6 +700,7 @@ fn main() -> ExitCode {
                     save,
                     save_out,
                     paks,
+                    voice,
                     expansion_pak,
                     buffered_eeprom,
                     is_viewer,
@@ -744,6 +747,7 @@ fn main() -> ExitCode {
                     save: save.as_deref(),
                     save_out: save_out.as_deref(),
                     paks: &paks,
+                    voice: &voice,
                     hardware: pinch64_host::LaunchHardware {
                         expansion_pak,
                         is_viewer,

@@ -10,6 +10,9 @@ mod joybus;
 #[cfg(test)]
 mod poll_tests;
 mod transfer_pak;
+mod voice;
+#[cfg(test)]
+mod voice_tests;
 
 use crate::{GuestTime, PhysicalAddress, dp::DmaSpan, rdp_footprint::Access, ri::RdramMap};
 pub use cartridge_clock::CartridgeClock;
@@ -19,6 +22,7 @@ use controller_pak::ControllerPak;
 use eeprom::Eeprom;
 pub use game_boy::{GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper};
 pub use game_boy_clock::{GUEST_TICKS_PER_SECOND, GameBoyClock};
+pub use voice::{Utterance, VoiceOutcomes};
 
 const PIF_ROM_ADDRESS: u32 = 0x1fc0_0000;
 const PIF_RAM_ADDRESS: u32 = PIF_ROM_ADDRESS + crate::machine::PIF_ROM_BYTES as u32;
@@ -178,6 +182,9 @@ struct CartridgeJoybus {
     awaiting_boot_termination: bool,
     // A CIC-NUS-6105/7105 answers the PIF challenge command.
     x105_challenge: bool,
+    // A Voice Recognition Unit and its port, 1–3 for ports 2–4. That port
+    // has no controller while the unit is there.
+    voice: Option<(usize, Box<voice::Voice>)>,
 }
 
 impl CartridgeJoybus {
@@ -185,6 +192,21 @@ impl CartridgeJoybus {
     fn connected(&self) -> [bool; joybus::PORTS] {
         let [second, third, fourth] = self.controllers.each_ref().map(Option::is_some);
         [!self.controller_unplugged, second, third, fourth]
+    }
+
+    /// The device in each controller port.
+    fn ports(&self) -> [joybus::PortDevice; joybus::PORTS] {
+        let mut ports = self.connected().map(|connected| {
+            if connected {
+                joybus::PortDevice::Controller
+            } else {
+                joybus::PortDevice::Empty
+            }
+        });
+        if let Some((port, _)) = &self.voice {
+            ports[*port] = joybus::PortDevice::Voice;
+        }
+        ports
     }
 
     fn cartridge_devices(&self) -> joybus::CartridgeDevices {
@@ -195,7 +217,7 @@ impl CartridgeJoybus {
     }
 
     fn packet_layout(&self, frame: &[u8; PIF_BYTES]) -> Option<joybus::PacketLayout> {
-        joybus::packets(frame, self.connected(), self.cartridge_devices())
+        joybus::packets(frame, self.ports(), self.cartridge_devices())
     }
 
     fn supports_control(&self, command: u8) -> bool {
@@ -228,7 +250,7 @@ impl CartridgeJoybus {
                 && let Some(active) = joybus::prepared_packets(
                     frame,
                     &packets,
-                    self.connected(),
+                    self.ports(),
                     self.cartridge_devices(),
                 )
             {
@@ -486,6 +508,14 @@ impl Si {
             self.controller = input.unwrap_or_default();
             return true;
         }
+        if cartridge
+            .voice
+            .as_ref()
+            .is_some_and(|(voice, _)| *voice == port)
+        {
+            // The unit holds the port: it stays empty of controllers.
+            return input.is_none();
+        }
         let Some(slot) = port
             .checked_sub(1)
             .and_then(|index| cartridge.controllers.get_mut(index))
@@ -512,6 +542,76 @@ impl Si {
         true
     }
 
+    /// Plug a Voice Recognition Unit, reset and with an empty dictionary,
+    /// into port 2, 3 or 4 (`port` 1–3) in place of its controller. Returns
+    /// `false`, changing nothing, for another port, with a unit already
+    /// plugged in, or while that port has a controller.
+    pub(crate) fn attach_voice(&mut self, port: usize) -> bool {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            return false;
+        };
+        // The unit has no Pak slot, so the port's slot must be empty too.
+        let free = port.checked_sub(1).is_some_and(|index| {
+            cartridge
+                .controllers
+                .get(index)
+                .is_some_and(Option::is_none)
+                && cartridge.paks[index].is_none()
+        });
+        if !free || cartridge.voice.is_some() {
+            return false;
+        }
+        cartridge.voice = Some((port, Box::default()));
+        true
+    }
+
+    fn voice_unit(&mut self) -> Option<&mut voice::Voice> {
+        match &mut self.joybus {
+            Joybus::Cartridge(cartridge) => cartridge.voice.as_mut().map(|(_, voice)| &mut **voice),
+            Joybus::Diagnostic => None,
+        }
+    }
+
+    /// Give the listening unit what the player said. See
+    /// [`voice::Voice::hear`].
+    pub(crate) fn hear(&mut self, utterance: Utterance) -> bool {
+        self.voice_unit().is_some_and(|voice| voice.hear(utterance))
+    }
+
+    /// The unit's dictionary words in loading order, or `None` without one.
+    pub(crate) fn voice_words(&self) -> Option<&[Box<[u8]>]> {
+        match &self.joybus {
+            Joybus::Cartridge(cartridge) => {
+                cartridge.voice.as_ref().map(|(_, voice)| voice.words())
+            }
+            Joybus::Diagnostic => None,
+        }
+    }
+
+    /// What became of the utterances the unit heard, or `None` without one.
+    pub(crate) fn voice_outcomes(&self) -> Option<VoiceOutcomes> {
+        match &self.joybus {
+            Joybus::Cartridge(cartridge) => {
+                cartridge.voice.as_ref().map(|(_, voice)| voice.outcomes())
+            }
+            Joybus::Diagnostic => None,
+        }
+    }
+
+    /// The port of the unit, 1–3 for ports 2–4, or `None` without one.
+    pub(crate) fn voice_port(&self) -> Option<usize> {
+        match &self.joybus {
+            Joybus::Cartridge(cartridge) => cartridge.voice.as_ref().map(|(port, _)| *port),
+            Joybus::Diagnostic => None,
+        }
+    }
+
+    /// Whether the unit is listening and has heard nothing yet.
+    pub(crate) fn voice_listening(&self) -> bool {
+        matches!(&self.joybus, Joybus::Cartridge(cartridge)
+            if cartridge.voice.as_ref().is_some_and(|(_, voice)| voice.listening()))
+    }
+
     pub(crate) fn pak_bus_idle(&self) -> bool {
         matches!(&self.joybus, Joybus::Cartridge(_)) && !self.bus_busy()
     }
@@ -527,6 +627,14 @@ impl Si {
         };
         if busy {
             return Err(PakChangeError::Busy);
+        }
+        if cartridge
+            .voice
+            .as_ref()
+            .is_some_and(|(voice, _)| *voice == port)
+        {
+            // The Voice Recognition Unit has no Pak slot.
+            return Err(PakChangeError::InvalidPort);
         }
         let slot = match port {
             0 => &mut cartridge.controller_pak,
@@ -565,6 +673,14 @@ impl Si {
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             return false;
         };
+        if cartridge
+            .voice
+            .as_ref()
+            .is_some_and(|(voice, _)| *voice == port)
+        {
+            // The Voice Recognition Unit has no Pak slot.
+            return false;
+        }
         let Some(slot) = port
             .checked_sub(1)
             .and_then(|index| cartridge.paks.get_mut(index))
@@ -585,6 +701,8 @@ impl Si {
             (Joybus::Cartridge(a), Joybus::Cartridge(b)) if a.eeprom == b.eeprom)
     }
 
+    /// Whether both have the same Pak hardware on every port and a Voice
+    /// Recognition Unit in the same port or none.
     pub(crate) fn same_cartridge_paks(&self, other: &Self) -> bool {
         let (Joybus::Cartridge(a), Joybus::Cartridge(b)) = (&self.joybus, &other.joybus) else {
             return false;
@@ -593,11 +711,13 @@ impl Si {
         fn slots(bus: &CartridgeJoybus) -> impl Iterator<Item = &Option<ControllerPak>> {
             std::iter::once(&bus.controller_pak).chain(&bus.paks)
         }
-        slots(a).zip(slots(b)).all(|pair| match pair {
-            (None, None) => true,
-            (Some(left), Some(right)) => left.same_hardware(right),
-            _ => false,
-        })
+        let port = |bus: &CartridgeJoybus| bus.voice.as_ref().map(|(port, _)| *port);
+        port(a) == port(b)
+            && slots(a).zip(slots(b)).all(|pair| match pair {
+                (None, None) => true,
+                (Some(left), Some(right)) => left.same_hardware(right),
+                _ => false,
+            })
     }
 
     /// Supply every Game Boy ROM that decoded state names from `live`, the
@@ -810,6 +930,11 @@ impl Si {
             output.extend(b"JPAK\0");
             output.push(port as u8 + 1);
             pak.encode(output);
+        }
+        if let Some((port, voice)) = &cartridge.voice {
+            output.extend(b"JVRU\0");
+            output.push(*port as u8);
+            voice.encode(output);
         }
     }
 
@@ -1336,7 +1461,7 @@ impl Si {
         let layout = joybus::prepared_packets(
             frame,
             layout,
-            cartridge.connected(),
+            cartridge.ports(),
             cartridge.cartridge_devices(),
         )?;
         let start = time.ticks().max(cartridge.joybus_ready.unwrap_or_default());
@@ -1354,6 +1479,7 @@ impl Si {
             transfer.poll_beat = Some(0);
         } else if timed
             && let Some(ticks) = joybus::pak_ticks(frame, &layout, cartridge.connected())
+                .or_else(|| joybus::voice_ticks(frame, &layout, cartridge.ports()))
         {
             transfer.due = GuestTime::from_ticks(start.checked_add(ticks)?);
         }
@@ -1414,6 +1540,15 @@ impl Si {
                         pak: cartridge.controller_pak.as_mut(),
                     };
                     port.exchange(packet, &replies[0])
+                }
+                1..joybus::PORTS
+                    if let Some((_, voice)) = cartridge
+                        .voice
+                        .as_mut()
+                        .filter(|(port, _)| *port == channel) =>
+                {
+                    voice.exchange(packet);
+                    None
                 }
                 1..joybus::PORTS => {
                     let Some(controller) = &mut cartridge.controllers[channel - 1] else {

@@ -18,8 +18,10 @@ mod poll_input;
 #[cfg(feature = "native-rsp")]
 mod rsp_spans;
 mod verify;
+mod voice;
 pub use paks::PakOptions;
 pub(crate) use paks::port_file;
+pub use voice::VoiceOptions;
 mod objective;
 pub use objective::{MemoryObjective, parse_memory_objective};
 
@@ -118,6 +120,7 @@ pub struct RunOptions<'a> {
     /// Where to write the save board's committed bytes after the run.
     pub save_out: Option<&'a Path>,
     pub paks: &'a PakOptions,
+    pub voice: &'a VoiceOptions,
     pub hardware: LaunchHardware,
     /// With an IS-Viewer: stop after the request in which this text appears.
     pub until_output: Option<&'a str>,
@@ -550,6 +553,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.format.startup_failure(StartupStage::Input);
         return Err("--cpu-interval request count must be less than the request count".into());
     }
+    if options.voice.last_say().is_some_and(|n| n >= requests) {
+        options.format.startup_failure(StartupStage::Input);
+        return Err("--say request numbers must be less than the request count".into());
+    }
     if options.paks.last_change().is_some_and(|n| n >= requests) {
         options.format.startup_failure(StartupStage::Input);
         return Err("--pak-change request numbers must be less than the request count".into());
@@ -675,6 +682,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             );
         }
     }
+    let mut voice = options
+        .voice
+        .start(&mut session)
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
     let mut initial_paks = paks::identities(&session);
     let [pak, second, third, fourth] = initial_paks.clone();
     // A cartridge clock starts at the core's default time, in guest time only.
@@ -848,6 +859,16 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             || [Some(ControllerState::default()), None, None, None],
             |script| script.ports_at(if by_poll { cursor } else { u64::from(index) }),
         );
+        if let Some(voice) = &mut voice {
+            if ports[voice.port].is_some() {
+                poll_error = Some(format!(
+                    "request {index}: the input gives a controller for port {}, which holds the Voice Recognition Unit",
+                    voice.port + 1
+                ));
+                break;
+            }
+            voice.apply(&mut session, index);
+        }
         if let Some(digest) = &mut input_digest {
             digest.record(&ports);
         }
@@ -1367,6 +1388,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
     problems.extend(paks::pending(&planned_changes, fields.len() as u32));
+    if let Some(voice) = &mut voice {
+        problems.extend(voice.finish(&session));
+    }
     if movie_core.is_some() {
         problems.extend(paks::moved(&pak_changes));
     }
@@ -1735,6 +1759,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if !pak_changes.is_empty() {
                 json["pak_changes"] = serde_json::json!(pak_changes);
+            }
+            if let Some(voice) = &voice {
+                json["voice_unit"] = voice.report(&session);
             }
             if let Some(objective) = memory_objective {
                 json["memory_objective"] = objective;

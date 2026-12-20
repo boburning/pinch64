@@ -978,6 +978,26 @@ after a swap to another card `changed` compares two cards; the per-change
 digests are exact. A `rumble` entry's request log covers every Rumble Pak
 that port held. A changed port cannot also use `--pak-out`.
 
+To use a Voice Recognition Unit, add `--voice-unit PORT` (2–4; games that
+need one expect 4). That port then takes no controller: a script that gives
+it input fails the run at that request. Add `--say N=WORD` or `--say N=none`
+once per utterance, in request order. It applies before request `N`, or
+before the first later request at which the unit is listening and the
+dictionary holds that word, and after the game has read the previous
+utterance. It says the dictionary word with that index, counted from 0 in
+the order the game loaded it, or speech that matches no word. The unit
+listens from its init, which can come before the game loads its words, and a
+game may read voice input only while the player holds a talk button, so
+script that input around the utterance. JSON `voice_unit` gives the `port`,
+the `dictionary` the game loaded (each word as hex bytes, which can identify
+the game, so keep reports from retail runs private), whether the unit is
+still `listening`, and each utterance with its `planned` and actual
+`request`, `word` and `outcome`: `answered` once the game read it,
+`discarded` when the game restarted, stopped or reset recognition first, or
+`said` while unread. Any outcome but `answered`, or an utterance not said by
+the end, fails the run. Movies and traces do not record the unit yet, so it
+excludes `--movie`, `--movie-out` and `--verify-trace`.
+
 To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
 once per card you want to keep. For example, write on port 1 and reopen
 that card on port 3 with a matching second script.

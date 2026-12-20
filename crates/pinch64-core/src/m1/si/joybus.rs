@@ -27,6 +27,15 @@ pub(super) enum Channel {
 
 pub(super) type PacketLayout = [Channel; CHANNELS];
 
+/// The device in one controller port.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum PortDevice {
+    #[default]
+    Empty,
+    Controller,
+    Voice,
+}
+
 /// The devices on the cartridge's Joybus channel.
 #[derive(Clone, Copy, Default)]
 pub(super) struct CartridgeDevices {
@@ -36,10 +45,10 @@ pub(super) struct CartridgeDevices {
 
 /// Parse PIF handshakes using the low six bits of both packet lengths.
 ///
-/// `controllers` says which ports have a standard controller.
+/// `ports` says which device each controller port has.
 pub(super) fn packets(
     frame: &[u8; PIF_BYTES],
-    controllers: [bool; PORTS],
+    ports: [PortDevice; PORTS],
     cartridge: CartridgeDevices,
 ) -> Option<PacketLayout> {
     let bytes = &frame[..PIF_BYTES - 1];
@@ -84,7 +93,8 @@ pub(super) fn packets(
                 return None;
             }
             let command = *bytes.get(start + 2)?;
-            if !supported(channel, tx, rx, command, controllers, cartridge) {
+            let data = &bytes[start + 3..start + 2 + usize::from(tx)];
+            if !supported(channel, tx, rx, command, data, ports, cartridge) {
                 return None;
             }
         }
@@ -100,14 +110,18 @@ fn supported(
     tx: u8,
     rx: u8,
     command: u8,
-    controllers: [bool; PORTS],
+    data: &[u8],
+    ports: [PortDevice; PORTS],
     cartridge: CartridgeDevices,
 ) -> bool {
     match channel {
-        port if port < PORTS && controllers[port] => matches!(
+        port if port < PORTS && ports[port] == PortDevice::Controller => matches!(
             (tx, rx, command),
             (1, 1.., 0 | 1 | RESET_INFO) | (3, 1.., 2) | (35, 1.., 3)
         ),
+        port if port < PORTS && ports[port] == PortDevice::Voice => {
+            super::voice::supported(tx, rx, command, data)
+        }
         EEPROM_CHANNEL if cartridge.eeprom => {
             clock_command(tx, rx, command)
                 || matches!(
@@ -161,7 +175,7 @@ pub(super) fn receive(packet: &mut [u8], reply: &[u8]) -> usize {
 pub(super) fn prepared_packets(
     frame: &[u8; PIF_BYTES],
     prepared: &PacketLayout,
-    controllers: [bool; PORTS],
+    ports: [PortDevice; PORTS],
     cartridge: CartridgeDevices,
 ) -> Option<PacketLayout> {
     let bytes = &frame[..PIF_BYTES - 1];
@@ -189,8 +203,11 @@ pub(super) fn prepared_packets(
         if end > bytes.len() || tx == 0 && rx != 0 {
             return None;
         }
-        if tx != 0 && !supported(channel, tx, rx, bytes[start + 2], controllers, cartridge) {
-            return None;
+        if tx != 0 {
+            let data = &bytes[start + 3..start + 2 + usize::from(tx)];
+            if !supported(channel, tx, rx, bytes[start + 2], data, ports, cartridge) {
+                return None;
+            }
         }
         let span = &mut claimed[start..end];
         if span.iter().any(|&taken| taken) {
@@ -330,6 +347,29 @@ pub(super) fn poll_ticks(poll: PollRequest, connected: [bool; PORTS]) -> Option<
 /// back) each move 36 bytes, 31 more than a one-port READ poll.
 const PAK_BLOCK: [(u8, u8, u8); 2] = [(2, 3, 33), (3, 35, 1)];
 
+/// Count for a lone transfer of `bytes` bytes on the wire: the settled
+/// one-port READ service, which moves five, plus 1,500 Count, eight bits at
+/// the nominal four microseconds per bit, for each further byte.
+fn lone_transfer_count(bytes: u8) -> u64 {
+    12_000 + 1_500 * u64::from(bytes)
+}
+
+/// The one active channel, its port and its live packet, when every other
+/// channel is skipped.
+fn lone_packet<'a>(frame: &'a [u8; PIF_BYTES], layout: &PacketLayout) -> Option<(usize, &'a [u8])> {
+    let mut active = layout
+        .iter()
+        .enumerate()
+        .filter(|(_, channel)| !matches!(channel, Channel::Skip));
+    let (port, Channel::Packet(window)) = active.next()? else {
+        return None;
+    };
+    if active.next().is_some() || port >= PORTS || window.len() < 3 {
+        return None;
+    }
+    Some((port, &frame[window.clone()]))
+}
+
 /// Nominal service for one Controller, Rumble or Transfer Pak block read or
 /// write to a connected controller, with every other channel skipped. The
 /// settled one-port READ service plus 31 bytes at the nominal four
@@ -339,17 +379,20 @@ pub(super) fn pak_ticks(
     layout: &PacketLayout,
     connected: [bool; PORTS],
 ) -> Option<u64> {
-    let mut active = layout
-        .iter()
-        .enumerate()
-        .filter(|(_, channel)| !matches!(channel, Channel::Skip));
-    let (port, Channel::Packet(window)) = active.next()? else {
-        return None;
-    };
-    if active.next().is_some() || port >= PORTS || !connected[port] {
-        return None;
-    }
-    let packet = &frame[window.clone()];
-    let shape = (*packet.get(2)?, packet[0] & LENGTH, packet[1] & LENGTH);
-    PAK_BLOCK.contains(&shape).then_some(2 * (19_500 + 46_500))
+    let (port, packet) = lone_packet(frame, layout)?;
+    let shape = (packet[2], packet[0] & LENGTH, packet[1] & LENGTH);
+    (connected[port] && PAK_BLOCK.contains(&shape)).then_some(2 * lone_transfer_count(36))
+}
+
+/// Nominal service for one Voice Recognition Unit transfer, with every
+/// other channel skipped, priced as [`pak_ticks`] prices a Pak block.
+pub(super) fn voice_ticks(
+    frame: &[u8; PIF_BYTES],
+    layout: &PacketLayout,
+    ports: [PortDevice; PORTS],
+) -> Option<u64> {
+    let (port, packet) = lone_packet(frame, layout)?;
+    let bytes = (packet[0] & LENGTH) + (packet[1] & LENGTH);
+    (ports[port] == PortDevice::Voice && super::voice::is_voice_transfer(packet[2]))
+        .then_some(2 * lone_transfer_count(bytes))
 }
