@@ -5,7 +5,8 @@
 //!
 //! A cheat file holds one code per line, `XXXXXXXX YYYY` in hexadecimal
 //! (either case), and `#` starts a comment. Codes apply in file order each
-//! time [`Cheats::apply`] runs. Players call it through
+//! time [`Cheats::apply`] runs, except boot-time `F0`/`F1` stores, which
+//! [`Cheats::apply_boot`] makes once per boot before the others. Players call it through
 //! `CartridgeSession::apply_cheats` before every request, which applies
 //! codes only while the game has the VI enabled. That rule is a deterministic
 //! host choice that reads guest state alone; the device runs its list from
@@ -342,7 +343,8 @@ impl Cheats {
         self.codes.is_empty()
     }
 
-    /// Apply every code in order between field requests.
+    /// Apply every code but the boot-time stores in order between field
+    /// requests.
     ///
     /// A store or comparison at an address that no RDRAM backs at this
     /// moment, as before the boot code configures the RDRAM interface, is
@@ -356,11 +358,6 @@ impl Cheats {
     /// it does there.
     pub fn apply_boot(&self, machine: &mut Machine) -> Applied {
         self.run(machine, true)
-    }
-
-    /// Whether any code is a boot-time `F0`/`F1` store.
-    pub fn has_boot_codes(&self) -> bool {
-        self.codes.iter().any(|code| matches!(code, Code::Boot(_)))
     }
 
     fn run(&self, machine: &mut Machine, boot: bool) -> Applied {
@@ -531,12 +528,6 @@ A0001008 0042
             MIB4,
         )
         .unwrap();
-        assert!(cheats.has_boot_codes());
-        assert!(
-            !Cheats::parse("80001000 0001", MIB4)
-                .unwrap()
-                .has_boot_codes()
-        );
         // Boot codes count as codes and keep their lines.
         assert_eq!(cheats.len(), 4);
         assert_eq!(cheats.lines()[0], "F1001000 1234");

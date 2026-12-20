@@ -4354,10 +4354,23 @@ fn boot_time_cheats_apply_once_per_boot_when_codes_start() {
     let started = session.snapshot().unwrap().to_bytes();
     assert_eq!(started[32], 0b11);
     // A state saved after the start keeps it started; one from boot
-    // makes the boot store again when codes start.
+    // makes the boot store again when codes start. Both restore paths
+    // carry it.
     session
         .restore(&CartridgeSnapshot::from_bytes(&started, &session).unwrap())
         .unwrap();
+    assert_eq!(session.apply_cheats().stores, 1);
+    session
+        .restore_owned(CartridgeSnapshot::from_bytes(&at_boot, &session).unwrap())
+        .unwrap();
+    session.run_field(ControllerState::default());
+    assert_eq!(session.apply_cheats().stores, 2);
+    // A refused restore of a boot state leaves codes started.
+    let refused = CartridgeSnapshot::from_bytes(&at_boot, &session).unwrap();
+    session.set_cheats(Some(parse("F1003000 1234")));
+    assert!(session.restore(&refused).is_err());
+    session.set_cheats(Some(parse("F1003000 1234\n80003002 0001")));
+    session.run_field(ControllerState::default());
     assert_eq!(session.apply_cheats().stores, 1);
     session
         .restore(&CartridgeSnapshot::from_bytes(&at_boot, &session).unwrap())

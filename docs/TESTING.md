@@ -4238,17 +4238,21 @@ halfword address or repeat step, a conditional or repeater not followed by an
 Boot-time F0/F1 codes are cached stores made once per boot: at the first
 request boundary after a cold boot or reset that finds the VI enabled,
 before the other codes, where mupen64plus-core makes them at its first VI.
-Codes set after that wait for the next reset. Snapshots record whether a
+Boot-time codes set after that wait for the next reset. A game that
+enables the VI for a logo before it loads its main code, or a 64DD boot
+whose IPL enables it first, overwrites a boot-time patch to code loaded
+later, as under mupen64plus-core. Snapshots record whether a
 boot's codes have started, so a restore neither repeats nor skips them;
 `boot_time_cheats_apply_once_per_boot_when_codes_start` covers this.
 
-Codes apply in file order before every field request, but only while the
+The other codes apply in file order before every field request, but only while the
 game has the VI enabled (`VI_CTRL` selects a pixel type), which can start
 while the screen is still black; a game that turns the VI off pauses them.
 `cheats_apply_only_while_the_game_has_the_vi_enabled` in the host's
 cartridge tests covers the start, the pause and a state restored from boot.
-This rule is a deterministic host choice that reads guest state alone, so a
-restored snapshot or a replay applies codes at the same requests; the
+This rule is a deterministic host choice that reads guest state and the
+snapshot-recorded start of this boot's codes, so a restored snapshot or a
+replay applies codes at the same requests; the
 device runs its list from the game's interrupt handling. Applying codes from boot let
 boot code and early setup see the writes, and one retail game never
 produced a picture. A cached store writes the D-cache line that holds
