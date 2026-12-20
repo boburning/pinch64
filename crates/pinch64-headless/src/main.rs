@@ -48,7 +48,7 @@ enum Command {
 struct DriveMediaArgs {
     /// Attach a 64DD holding this 4 MiB IPL ROM beside the cartridge
     /// IMAGE, which still boots and finds the drive.
-    #[arg(long, value_name = "IPL", group = "drive", conflicts_with_all = ["movie", "movie_out"])]
+    #[arg(long, value_name = "IPL", group = "drive")]
     disk_drive_ipl: Option<PathBuf>,
     /// Insert this 64DD disk, an NDD, MAME or D64 image, into the drive. The file is
     /// only read; guest writes stay in the session, across resets.
@@ -56,8 +56,9 @@ struct DriveMediaArgs {
     disk: Option<PathBuf>,
     /// Before request N, counted from 0 like script fields, take the disk
     /// out (`none`), even while the guest is using it, or insert a copy of
-    /// the disk image FILE into the empty drive. A file whose disk was taken
-    /// out earlier in the run goes back in as the guest left it. Changes
+    /// the disk image FILE into the empty drive. A disk of an image taken
+    /// out earlier in the run, from any file of that image, goes back in as
+    /// the guest left it. Changes
     /// for one N apply in the given order, so `N:none` then `N:FILE` swaps
     /// disks. Repeatable; N must be less than --fields. Each change is
     /// reported; a refused change, or one not made by the end, fails the
@@ -152,9 +153,10 @@ struct InputArgs {
     verify_trace: Option<PathBuf>,
     /// Replay and verify a --movie-out movie: its request count, controller
     /// script and trace rows. Supply the same image, save, controller
-    /// accessories, memory choices and rendering, and a --pak-change for
-    /// each of the movie's `pak` lines at its request. Stop at the first request that
-    /// differs. Succeed only when every request matches, and when the movie
+    /// accessories, memory choices and rendering, a --pak-change for each
+    /// of the movie's `pak` lines at its request, the same 64DD IPL and
+    /// boot --disk, and a --disk-change for each `disk` line at its request.
+    /// Stop at the first request that differs. Succeed only when every request matches, and when the movie
     /// records a halt, the run halts the same way at its end. A movie from
     /// another core build is reported, not refused, unless this build
     /// resolves the image's save board, television or clock differently.
@@ -332,7 +334,7 @@ enum CartridgeAction {
         image: PathBuf,
         /// IMAGE is a 4 MiB 64DD IPL ROM in big-endian order: boot a console
         /// with the 64DD attached, no cartridge and no disk unless --disk.
-        #[arg(long, group = "drive", conflicts_with_all = ["save", "save_out", "sd_card", "movie", "movie_out"])]
+        #[arg(long, group = "drive", conflicts_with_all = ["save", "save_out", "sd_card"])]
         disk_drive: bool,
         #[command(flatten)]
         drive_media: Box<DriveMediaArgs>,

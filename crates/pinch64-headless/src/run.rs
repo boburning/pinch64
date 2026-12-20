@@ -550,22 +550,24 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     };
     // Keep the core identity for the report, the resolved cartridge for
     // the check before boot and the halt for the end; the run takes the rest.
-    let (movie_core, movie_cartridge, movie_halt, movie_cheats, movie) = match movie {
+    let (movie_core, movie_cartridge, movie_halt, movie_drive, movie_cheats, movie) = match movie {
         Some((movie, sha256)) => {
             let core = movie.core().to_owned();
             let cartridge = movie.cartridge();
             let halt = movie.halt().map(str::to_owned);
+            let drive = (movie.drive().cloned(), movie.disks().to_vec());
             let cheats = movie.cheats().cloned();
             let (script, voice, paks, trace) = movie.into_parts();
             (
                 Some(core),
                 Some(cartridge),
                 Some(halt),
+                Some(drive),
                 cheats,
                 Some((script, voice, paks, trace, sha256)),
             )
         }
-        None => (None, None, None, None, None),
+        None => (None, None, None, None, None, None),
     };
     #[cfg(feature = "native-cpu")]
     if options
@@ -663,7 +665,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .changes()
         .inspect_err(|_| options.format.startup_failure(StartupStage::ReadPak))?;
     let mut disk_changes = (!options.disk_changes.is_empty())
-        .then(|| crate::disk::Changes::load(options.disk_changes, options.disk, options.format))
+        .then(|| crate::disk::Changes::load(options.disk_changes, options.format))
         .transpose()?;
     if let Some(expected) = &movie_paks {
         let planned = paks::planned_events(&planned_changes);
@@ -690,11 +692,66 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     }
     // The resolved cartridge goes into a recorded movie.
     let (mut session, cartridge) = if options.disk_drive {
-        // Clap refuses a movie, a save and an SD card with --disk-drive.
+        // Clap refuses a save and an SD card with --disk-drive.
         boot_disk_drive(options, bytes, accessories[0].take())
     } else {
         boot_cartridge(options, bytes, save, movie_cartridge, accessories[0].take())
     }?;
+    // A drive alone has no cartridge to resolve; its line names the
+    // television the console booted with.
+    let cartridge = cartridge.unwrap_or_else(|| {
+        pinch64_host::movie::Cartridge::disk_drive_alone(session.machine().uses_pal_video_clock())
+    });
+    // The drive and the disk changes go into a recorded movie, and a
+    // replay's must match before the first request.
+    let drive = drive_line(&session);
+    let planned_disks = disk_changes
+        .as_ref()
+        .map(crate::disk::Changes::events)
+        .unwrap_or_default();
+    if let Some((recorded, recorded_disks)) = &movie_drive {
+        let label = format!("--movie {}", options.movie.expect("read").display());
+        let fail = |error: String| {
+            options.format.startup_failure(StartupStage::Input);
+            Err(format!("{label}: {error}"))
+        };
+        if movie_cartridge != Some(cartridge) {
+            return fail(format!(
+                "the movie was recorded on a console resolved as `{}`, but this run boots `{cartridge}`",
+                movie_cartridge.expect("read")
+            ));
+        }
+        if *recorded != drive {
+            let describe = |drive: &Option<pinch64_host::movie::DiskDrive>| {
+                drive
+                    .as_ref()
+                    .map_or("no 64DD".to_owned(), |drive| format!("`{drive}`"))
+            };
+            return fail(format!(
+                "the movie was recorded with {}, but this run has {}; pass the same --disk-drive or --disk-drive-ipl IPL and --disk",
+                describe(recorded),
+                describe(&drive)
+            ));
+        }
+        if *recorded_disks != planned_disks {
+            let list = |events: &[pinch64_host::movie::DiskEvent]| {
+                if events.is_empty() {
+                    "none".to_owned()
+                } else {
+                    events
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            };
+            return fail(format!(
+                "the movie's disk changes are {}, but the --disk-change options give {}; pass one --disk-change per `disk` line at its request, in its order",
+                list(recorded_disks),
+                list(&planned_disks)
+            ));
+        }
+    }
     // Workspace builds unify `native-rsp` into the host through the player
     // frontends; this reference tool runs blocks only with its own feature.
     if !cfg!(feature = "native-rsp") {
@@ -825,8 +882,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         .paks
                         .has_snap_station()
                         .then_some(("a Snap Station", "--snap-station")),
+                    // A movie names its drive, checked before boot.
                     options
                         .disk_drive_ipl
+                        .filter(|_| movie_drive.is_none())
                         .map(|_| ("a 64DD", "--disk-drive-ipl")),
                 ]
                 .into_iter()
@@ -1414,6 +1473,19 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
         .and_then(|halt| paks::made_events(&planned_changes, &pak_changes).map(|paks| (paks, halt)))
         .and_then(|recorded| {
+            let made = disk_change_reports
+                .iter()
+                .all(|report| report.problem().is_none());
+            let pending = disk_changes
+                .as_ref()
+                .is_some_and(|changes| changes.pending().next().is_some());
+            if made && !pending {
+                Ok(recorded)
+            } else {
+                Err("a disk change planned by --disk-change was not made".to_owned())
+            }
+        })
+        .and_then(|recorded| {
             if voice_problems.is_empty() {
                 Ok(recorded)
             } else {
@@ -1424,6 +1496,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             path,
             recorder,
             complete.map(|(paks, halt)| Recorded {
+                drive: drive.clone(),
+                disks: planned_disks.clone(),
                 voice: voice.as_ref().map(voice::VoiceRun::recorded),
                 paks,
                 cheats: cheats.as_ref().map(|(cheats, _)| cheats.clone()),
@@ -1431,7 +1505,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 rows: movie_rows,
             }),
             options.render.then_some(options.render_scale),
-            cartridge.expect("clap refuses --movie-out with --disk-drive"),
+            cartridge,
             &mut problems,
         )
         .unwrap_or(MovieOut {
@@ -2116,6 +2190,18 @@ fn describe_halt(halt: &Halt) -> (String, Option<String>) {
 
 type Booted = (CartridgeSession, Option<pinch64_host::movie::Cartridge>);
 
+/// The 64DD a session booted with, as a movie line: its IPL and the disk
+/// in the drive, by SHA-256.
+fn drive_line(session: &CartridgeSession) -> Option<pinch64_host::movie::DiskDrive> {
+    let machine = session.machine();
+    machine
+        .disk_drive_ipl()
+        .map(|ipl| pinch64_host::movie::DiskDrive {
+            ipl: lower_hex(&ipl.sha256()),
+            disk: machine.disk_image().map(|disk| lower_hex(&disk.sha256())),
+        })
+}
+
 fn boot_disk_drive(
     options: &RunOptions,
     bytes: Vec<u8>,
@@ -2307,6 +2393,8 @@ struct MovieOut {
 /// what was said to it, the Pak changes it made, the cheat codes it
 /// applied, the kind of a halt that ended it, and each request's trace row.
 struct Recorded {
+    drive: Option<pinch64_host::movie::DiskDrive>,
+    disks: Vec<pinch64_host::movie::DiskEvent>,
     voice: Option<pinch64_host::movie::VoiceUnit>,
     paks: Vec<pinch64_host::movie::PakEvent>,
     cheats: Option<pinch64_host::cheats::Cheats>,
@@ -2325,8 +2413,10 @@ fn write_movie(
     cartridge: pinch64_host::movie::Cartridge,
     problems: &mut Vec<String>,
 ) -> Option<MovieOut> {
-    use pinch64_host::movie::{Movie, Render};
+    use pinch64_host::movie::{DriveParts, Movie, Render};
     let Recorded {
+        drive,
+        disks,
         voice,
         paks,
         cheats,
@@ -2346,6 +2436,10 @@ fn write_movie(
         render.map_or(Render::Off, Render::Scale),
         cartridge,
         &script,
+        DriveParts {
+            drive: drive.as_ref(),
+            disks: &disks,
+        },
         voice.as_ref(),
         &paks,
         cheats.as_ref(),
