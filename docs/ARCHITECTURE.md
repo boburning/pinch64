@@ -3209,6 +3209,13 @@ command buffer. Only a DPC write changes what CURRENT reports at a tick,
 and a lead ends before any, so a lead reads CURRENT from a copy of the
 DPC intakes taken when it began. A replay reads the same copy: device
 ticks during the lead may retire intakes that earlier ticks still report.
+A lead clocks the common poll loops (the read, an optional LW of the
+value to compare with, then BEQ back to the read with a NOP slot) by
+whole laps. After a read whose lap is certain to branch back, it keeps the
+RSP state. Once the state after a read and its issue phase match those
+one or two laps earlier, every later lap repeats them exactly while
+CURRENT holds. The lead then advances through the laps that end before
+CURRENT can change or the window ends, and issues the next read as usual.
 
 A CPU read of SP_STATUS, including through a mirror, sees the same bits
 throughout a lead. No local issue can change HALT, BROKE, DMA state,

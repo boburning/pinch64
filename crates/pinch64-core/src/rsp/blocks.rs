@@ -160,7 +160,8 @@ pub struct RspIssueStats {
     pub helpers: u64,
     /// Direct jumps resolved by a block's exit without generated operations.
     pub jumps: u64,
-    /// Successful issues outside blocks, including local vector batches.
+    /// Successful issues outside blocks, including local vector batches
+    /// and skipped DPC_CURRENT poll laps.
     pub outside: u64,
     /// Pairs among the four categories above, counted once per shared clock.
     pub pairs: u64,

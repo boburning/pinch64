@@ -2924,7 +2924,7 @@ the running totals. Manual RSP stepping lies outside this interval.
 | `generated` | Words lowered into a generated segment. JALR contributes one for its target and link together. |
 | `helpers` | Vector compute, vector transfers and COP2 moves that called core handlers inside blocks. |
 | `jumps` | Direct J resolved by the block exit alone. Its slot counts separately. |
-| `outside` | All other issues, including ordinary local vector batches and external moves. |
+| `outside` | All other issues, including ordinary local vector batches, external moves and DPC_CURRENT poll laps a lead skips. |
 
 The separate `rsp_blocks.issue_pairs` counts completed dual issues across
 all four categories. Both words enter `issued` on success, including when
@@ -3691,6 +3691,13 @@ semaphore before a projected test and set. A CPU DMA start must see
 only addresses programmed by that tick.
 Keep DMA starts, status writes, DPC traffic, malformed moves and BREAK
 outside the local prefix.
+The [current poll tests](../crates/pinch64-core/src/rsp/current_poll_tests.rs)
+run DPC_CURRENT poll loops through local windows of several sizes against
+the RSP clocked one tick at a time, while CURRENT steps, jumps and holds.
+Compare the state at every window boundary and the issued words. Cover
+both poll shapes, either compare order and a load-use wait before the
+first lap. Check that loops that leave every lap, through the compare or
+the loaded word, skip nothing even when the registers after each read repeat.
 For PI and SI busy polls, compare against stepped integer IR across
 DMA completion in an uncached load stall. Check the sampled register,
 remaining stall, interrupt EPC and the first subsequent status read.
