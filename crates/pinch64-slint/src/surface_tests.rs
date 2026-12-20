@@ -1579,6 +1579,78 @@ fn opening_transfers_focus_to_the_game() {
     }
 }
 
+#[test]
+fn resuming_retires_the_preferred_pause_action() {
+    use slint::platform::{Key, WindowEvent};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    for draw_wait in [false, true] {
+        let ui = AppWindow::new().unwrap();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let request = seen.clone();
+        ui.on_request(move |intent| request.borrow_mut().push(intent));
+        let tap = |key: Key| {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+            seen.take()
+        };
+        let paused = Screen {
+            paused: true,
+            can_resume: true,
+            ..Default::default()
+        };
+        let waiting = Screen {
+            waiting: true,
+            ..paused.clone()
+        };
+        // Back from Game progress leaves this row preferred. Tabbing
+        // to Resume changes keyboard focus but not that preference.
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_progress(ProgressView {
+            focus: Intent::Progress,
+            ..Default::default()
+        });
+        ui.set_screen(paused.clone());
+        ui.show().unwrap();
+        settle();
+        // Finishing an operation while still paused restores the row.
+        ui.set_screen(waiting.clone());
+        settle();
+        ui.set_screen(paused);
+        settle();
+        assert_eq!(tap(Key::Return), [Intent::Progress]);
+        for _ in 0..3 {
+            assert_eq!(tap(Key::Backtab), []);
+        }
+        assert_eq!(tap(Key::Return), [Intent::Resume]);
+        if draw_wait {
+            ui.set_screen(waiting);
+            assert_eq!(
+                button(&ui, "Game progress…").accessible_enabled(),
+                Some(false)
+            );
+            settle();
+        }
+        // Desktop stops projecting ProgressView on entry to play.
+        ui.set_screen(Screen {
+            playing: true,
+            ..Default::default()
+        });
+        ui.invoke_focus_game();
+        assert!(ui.get_game_focused());
+        settle();
+        inside(&ui, "Pause");
+        settle();
+        assert!(ui.get_game_focused(), "lost focus (draw_wait={draw_wait})");
+        assert_eq!(tap(Key::Escape), [Intent::Pause]);
+        ui.hide().unwrap();
+    }
+}
+
 // F9 asks for frame advance only from a playing game that is not busy.
 // The hold reads as text, and the game keeps its keyboard focus.
 fn frame_advance_key_and_status() {
