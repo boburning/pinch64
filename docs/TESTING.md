@@ -3701,8 +3701,16 @@ keeps a checkpoint before every Nth request only, so a repair may start
 before published requests and run them again. Their outcome, end time and
 effects are compared with what was published (`rechecked_requests`) and
 never published twice; a difference stops publication and fails the
-session, and `--save-out` still writes the save published before it. Transport, peers, rumble and live audio delivery are not part of
-it; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
+session, and `--save-out` still writes the save published before it.
+
+`--delay` runs the same script as a delay-only session: every port's entry
+for request `j` applies at request `j + D`, with `D` the greatest `--late`
+(`mode` `delay`, `input_delay` `D`), and connected ports rest before the
+first. Nothing is predicted, checkpointed or rolled back, so its trace is
+that of a plain run of the script with every entry `D` requests later. The
+late-port occupancy rule still applies, and `--checkpoint-every` is refused.
+Transport, peers, rumble and live audio delivery are not part of either
+mode; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
 
 Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply
@@ -3715,7 +3723,9 @@ to SRAM after every poll must publish the plain run's save, and the halting
 guest, which writes its poll replies to SRAM, must publish the save of the
 plain run up to its last confirmed request, and a confirmed halt must
 publish the plain run's effects including its own. With a checkpoint before
-every fourth request, published requests run again and must match. The
+every fourth request, published requests run again and must match. A delay
+session must report the plain run of the delayed script, with its audio and
+save, and no checkpoint or rollback. The
 tests do not cover RDP work that depends on input, a repair that fails, a
 published request that runs again differently, or rumble.
 
