@@ -3772,6 +3772,31 @@ different lateness and that peers with another memory choice, Pak, save,
 connected port, patched image or header, patch set or delay are refused
 with the matching reasons.
 
+`--interrupt` ends the session as a lost connection would: the late
+ports' entries after the last request never arrive, so its predictions are
+neither repaired nor published (`interrupted` true, `complete` false). It
+exits 0 when every request ran and every output was written.
+`--recovery-out FILE` writes the session's recovery point: the machine as
+of the last published request and this peer's contract. When later requests
+ran on predictions, the session first restores the latest checkpoint at or
+before that request and runs the confirmed requests to it again.
+`--resume FILE` boots as the original session did, refuses (startup stage
+`resume`) unless the contracts are equal, restores the state and runs the
+script from the next request to `--fields`, which counts from the
+session's first request. Lateness and checkpoint spacing may differ.
+`resumed_after` gives the requests before it, field `index` values and
+`published.requests` continue from there, and what is published starts
+from the restored save and Paks. The file starts with the line
+`pinch64-session-recovery 1`, then `requests N`, `contract LENGTH` and the
+contract text, then the snapshot bytes, which restore only in the same
+build. A test interrupts a session with ports two to five requests late
+after 16 requests, checks that it publishes the plain run's save after the
+11 confirmed requests, and resumes it to 32 requests with other lateness,
+at checkpoint spacings 1 and 4. The resumed trace and save must equal the
+plain run's. Another memory choice, too few `--fields` and a damaged file
+are refused. Rendered sessions and the native engine are not tested with
+it.
+
 Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply
 into RDRAM, the framebuffer and queued audio, with and without the

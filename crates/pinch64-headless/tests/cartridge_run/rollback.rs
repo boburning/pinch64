@@ -925,6 +925,155 @@ fn a_rollback_session_publishes_each_confirmed_controller_pak_to_its_owner() {
 }
 
 #[test]
+fn an_interrupted_session_resumes_from_its_confirmed_state() {
+    let scratch = Scratch::new("rollback-resume");
+    let rom = scratch.file("history.z64", &history_image(true));
+    let input = scratch.file("history.script", history_script(32).as_bytes());
+    let plain_save = scratch.0.join("plain.sav");
+    let (output, plain) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "32",
+            "--input",
+            input.to_str().unwrap(),
+            "--replay-trace",
+            "--save-out",
+            plain_save.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{plain}");
+    let plain_traces = traces(&plain);
+    for checkpoints in ["1", "4"] {
+        let common = [
+            "--input",
+            input.to_str().unwrap(),
+            "--checkpoint-every",
+            checkpoints,
+        ];
+        let recovery = scratch.0.join(format!("{checkpoints}.recovery"));
+        let early_save = scratch.0.join(format!("{checkpoints}-early.sav"));
+        // The connection drops after 16 requests: the late ports' last
+        // entries never arrive.
+        let (output, early) = rollback_json(
+            &rom,
+            &[
+                &common[..],
+                LAYOUTS[0],
+                &[
+                    "--fields",
+                    "16",
+                    "--interrupt",
+                    "--recovery-out",
+                    recovery.to_str().unwrap(),
+                    "--save-out",
+                    early_save.to_str().unwrap(),
+                ],
+            ]
+            .concat(),
+        );
+        assert!(output.status.success(), "{early}");
+        assert_eq!(early["complete"], false);
+        assert_eq!(early["interrupted"], true);
+        assert_eq!(early["recovery_written"], true);
+        let resumed_after = early["published"]["requests"].as_u64().unwrap() as usize;
+        // Port 4 is five requests late, so its last five are unconfirmed.
+        assert_eq!(resumed_after, 11, "{early}");
+        let confirmed: Vec<_> = early["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field["confirmed"] == true)
+            .collect();
+        assert_eq!(confirmed, [[true; 11], [false; 11]].concat()[..16]);
+        // The save published is the plain run's after those requests.
+        let short_save = scratch.0.join("short.sav");
+        let (output, short) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "11",
+                "--input",
+                input.to_str().unwrap(),
+                "--save-out",
+                short_save.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{short}");
+        assert!(std::fs::read(&early_save).unwrap() == std::fs::read(&short_save).unwrap());
+        std::fs::remove_file(&short_save).unwrap();
+
+        // The session continues from there with another lateness and ends
+        // where the plain run does.
+        let late_save = scratch.0.join(format!("{checkpoints}-late.sav"));
+        let (output, late) = rollback_json(
+            &rom,
+            &[
+                &common[..],
+                LAYOUTS[1],
+                &[
+                    "--fields",
+                    "32",
+                    "--resume",
+                    recovery.to_str().unwrap(),
+                    "--save-out",
+                    late_save.to_str().unwrap(),
+                ],
+            ]
+            .concat(),
+        );
+        assert!(output.status.success(), "{late}");
+        assert_eq!(late["complete"], true);
+        assert_eq!(late["resumed_after"], 11);
+        assert_eq!(late["fields"][0]["index"], 12);
+        assert!(late["rollback"]["rollbacks"].as_u64().unwrap() > 0);
+        assert_eq!(traces(&late), plain_traces[11..]);
+        assert_eq!(late["published"]["requests"], 32);
+        assert!(std::fs::read(&late_save).unwrap() == std::fs::read(&plain_save).unwrap());
+    }
+
+    // A recovery file restores only the machine it was written for, and
+    // only before the requests that remain.
+    let recovery = scratch.0.join("1.recovery");
+    let resume = [
+        "--input",
+        input.to_str().unwrap(),
+        "--late",
+        "2=1",
+        "--resume",
+    ];
+    let garbage = scratch.file(
+        "garbage.recovery",
+        b"pinch64-session-recovery 1\nrequests x\n",
+    );
+    for (extra, reason) in [
+        (
+            vec![
+                recovery.to_str().unwrap(),
+                "--fields",
+                "32",
+                "--expansion-pak",
+            ],
+            "another machine",
+        ),
+        (
+            vec![recovery.to_str().unwrap(), "--fields", "11"],
+            "--fields must be greater",
+        ),
+        (
+            vec![garbage.to_str().unwrap(), "--fields", "32"],
+            "not a Pinch64 session recovery file",
+        ),
+    ] {
+        let (output, report) = rollback_json(&rom, &[&resume[..], &extra[..]].concat());
+        assert_eq!(output.status.code(), Some(1), "{extra:?}: {report}");
+        assert_eq!(report["stage"], "resume", "{extra:?}: {report}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{extra:?}: {stderr}");
+    }
+}
+
+#[test]
 fn peers_join_only_when_they_would_boot_the_same_machine() {
     let scratch = Scratch::new("rollback-join");
     let original = with_sram(history_image(true));
