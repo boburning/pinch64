@@ -6012,6 +6012,43 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     assert_eq!(json["cheats"]["stores"], 2, "{json}");
     assert_eq!(json["cheats"]["sha256"], sha256_hex(b"80003003 0063\n"));
     assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
+    // A trace binds no cheats, as it binds no input: verifying the movie's
+    // rows needs the same cheat file again.
+    let trace = scratch.file(
+        "cheat.trace",
+        text.split("\ntrace\n").nth(1).unwrap().as_bytes(),
+    );
+    let verify = |cheats: Option<&std::path::Path>| {
+        let mut args = vec!["--fields", "3", "--verify-trace", trace.to_str().unwrap()];
+        if let Some(cheats) = cheats {
+            args.extend(["--cheats", cheats.to_str().unwrap()]);
+        }
+        run_json(&rom, &args)
+    };
+    let (output, json) = verify(Some(&cached));
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["verify_trace"]["result"], "complete", "{json}");
+    let (output, json) = verify(None);
+    assert!(!output.status.success(), "{json}");
+    assert_eq!(json["verify_trace"]["divergence"]["request"], 1, "{json}");
+    // A snapshot keeps the active cheats, so a run restores its own
+    // checkpoint and goes on applying them.
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--cheats",
+            cached.to_str().unwrap(),
+            "--roundtrip-after",
+            "1",
+            "--memory",
+            "0x3100:4",
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["cheats"]["stores"], 2, "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
     // Without its cheat line the replay runs another game from request 1,
     // where the codes first applied.
     let bare = scratch.file(
@@ -6046,20 +6083,19 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
         rom.to_str().unwrap(),
     ]);
     assert_eq!(conflict.status.code(), Some(2));
-    for option in ["--verify-trace", "--code-verify"] {
-        let conflict = pinch64(&[
-            "cartridge",
-            "run",
-            "--fields",
-            "1",
-            "--cheats",
-            high.to_str().unwrap(),
-            option,
-            high.to_str().unwrap(),
-            rom.to_str().unwrap(),
-        ]);
-        assert_eq!(conflict.status.code(), Some(2), "{option}");
-    }
+    // Code-record files do not record cheats.
+    let conflict = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--cheats",
+        high.to_str().unwrap(),
+        "--code-verify",
+        high.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
 }
 
 #[test]

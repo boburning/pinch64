@@ -36,6 +36,7 @@
 //! (ISC) were read as references; this interpreter is written separately.
 
 use pinch64_core::{HostAccessError, Machine, PhysicalAddress};
+use sha2::{Digest, Sha256};
 
 /// One store a code makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,6 +291,25 @@ impl Cheats {
     /// [`Cheats::parse`] of these lines, one per line, gives these cheats.
     pub fn lines(&self) -> &[String] {
         &self.lines
+    }
+
+    /// SHA-256 of [`Self::lines`], each followed by a new line: the
+    /// identity of these cheats in save states and of a movie's codes. A
+    /// cheat file's own SHA-256 also covers its comments and spelling.
+    pub fn sha256(&self) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        for line in &self.lines {
+            hasher.update(line.as_bytes());
+            hasher.update(b"\n");
+        }
+        hasher.finalize().into()
+    }
+
+    /// These cheats followed by `other`'s, as when a frontend applies its
+    /// enabled entries in order.
+    pub fn append(&mut self, other: &Self) {
+        self.codes.extend_from_slice(&other.codes);
+        self.lines.extend_from_slice(&other.lines);
     }
 
     /// The number of codes, counting a conditional or repeater with its

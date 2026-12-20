@@ -4631,9 +4631,10 @@ trusted to come from this build's encoder: the trailer detects damage, not
 crafted bytes. The RI chip decode is derived again after decoding and the TLB's
 recent lookups start empty, so a state cannot carry a cache that disagrees with
 its source; an RI chain of another size than the restoring machine's is
-refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own v4 tag,
+refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own v5 tag,
 launch hardware (bit 0 Expansion Pak, bit 1 IS-Viewer, bit 2 buffered EEPROM),
-optional renderer continuation and core byte length. A
+optional renderer continuation, the optional SHA-256 of the session's active
+cheats and core byte length. Restore requires the same active cheats. A
 separate SHA-256 covers that header through the length followed by the core
 snapshot's 4-byte CRC-32 trailer. This binds the renderer continuation to the
 same machine checkpoint without hashing RAM twice. A change to the core
