@@ -2,9 +2,10 @@
 
 //! Readable names for Voice Recognition Unit dictionary words.
 
-/// The kana a dictionary word spells, when the game loaded it in the form
-/// that `osVoiceCheckWord` accepts: Shift JIS hiragana, katakana and the
-/// long-vowel mark, two bytes each. Other words, such as the phonetic codes
+/// The kana a dictionary word spells, when the game loaded it in the
+/// characters that `osVoiceCheckWord` accepts: Shift JIS hiragana, katakana
+/// and the long-vowel mark, two bytes each. The order of the characters is
+/// not checked. Other words, such as the phonetic codes
 /// of the English unit, have no readable name here and give `None`.
 #[must_use]
 pub fn voice_word_name(word: &[u8]) -> Option<String> {
@@ -44,8 +45,8 @@ mod tests {
         let cases: [(&[u8], &str); 5] = [
             (&[0x82, 0x9f, 0x82, 0xf1], "ぁん"),
             (
-                &[0x82, 0xd2, 0x82, 0xa9, 0x82, 0xbf, 0x82, 0xe3, 0x82, 0xa4],
-                "ぴかちゅう",
+                &[0x82, 0xa0, 0x82, 0xb3, 0x82, 0xaa, 0x82, 0xa8],
+                "あさがお",
             ),
             (
                 &[0x83, 0x40, 0x83, 0x7e, 0x83, 0x80, 0x83, 0x96],

@@ -3697,11 +3697,11 @@ fn voice_frames() -> Vec<u32> {
     let write4 = |data: [u8; 4]| [vec![0xff, 7, 1, 0x0c, 0, 0], data.to_vec(), vec![0xff]].concat();
     let read36 = [vec![0xff, 3, 37, 0x09, 0, 0], vec![0xff; 37]].concat();
     // One dictionary word as osVoiceSetWord writes it: leading zeros, the
-    // marker 3, a zero halfword, the word's Shift JIS characters ぴ and か
+    // marker 3, a zero halfword, the word's Shift JIS characters あ and い
     // as little-endian halfwords, and a closing zero halfword.
     let mut word = vec![0xff, 23, 1, 0x0a, 0, 0];
     word.extend([0; 10]);
-    word.extend([3, 0, 0, 0, 0xd2, 0x82, 0xa9, 0x82, 0, 0]);
+    word.extend([3, 0, 0, 0, 0xa0, 0x82, 0xa2, 0x82, 0, 0]);
     word.push(0xff);
     let read2 = [vec![0xff, 3, 3, 0x0b, 0, 0], vec![0xff; 3]].concat();
     // Init, room for one word, the word, the status read that loads it,
@@ -3792,9 +3792,9 @@ fn a_movie_records_utterances_and_says_them_again() {
     assert!(output.status.success(), "{json} {}", stderr(&output));
     assert_eq!(
         json["voice_unit"]["dictionary"],
-        serde_json::json!(["82d282a9"])
+        serde_json::json!(["82a082a2"])
     );
-    assert_eq!(json["voice_unit"]["names"], serde_json::json!(["ぴか"]));
+    assert_eq!(json["voice_unit"]["names"], serde_json::json!(["あい"]));
     let said = &json["voice_unit"]["said"];
     assert_eq!(said[0]["outcome"], "answered", "{json}");
     let request = said[0]["request"].as_u64().unwrap();

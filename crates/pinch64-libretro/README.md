@@ -234,7 +234,7 @@ mapping leaves free, labelled in **Port 1 Controls**:
   then back to the first word. Until you pick a word, the choice is speech
   that matches no word. An on-screen message shows the choice by number,
   for example `Voice word 3 of 27`. A word that a Japanese game loaded in
-  kana also shows its kana, for example `Voice word 4 of 20, こんにちわ`,
+  kana also shows its kana, for example `Voice word 4 of 20, あさがお`,
   if the frontend's font has them. English games load phonetic codes, which
   the core cannot name yet.
 - **L3** (`Voice word: say`) says the choice. The message says whether the

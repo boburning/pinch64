@@ -5196,8 +5196,8 @@ fn voice_guest() -> Vec<u8> {
         write4([2, 0, 2, 0]),
         word([0x0123, 0x0456, 0x0789]),
         read2.clone(),
-        // Shift JIS ぴ, か and ア: this word has a readable name.
-        word([0x82d2, 0x82a9, 0x8341]),
+        // Shift JIS あ, い and ア: this word has a readable name.
+        word([0x82a0, 0x82a2, 0x8341]),
         write4([0, 0, 6, 0]),
         pif_frame(3, &[3, 37, 0x09, 0, 0], 37),
     ];
@@ -5319,7 +5319,7 @@ fn controller_1_picks_and_says_words_to_a_voice_recognition_unit() {
         (JOYPAD_L3, "Said: voice word 1 of 2.", Some(0)),
         (
             JOYPAD_SELECT,
-            "Voice word 2 of 2, ぴかア. L3 says it.",
+            "Voice word 2 of 2, あいア. L3 says it.",
             None,
         ),
         (
@@ -5330,10 +5330,10 @@ fn controller_1_picks_and_says_words_to_a_voice_recognition_unit() {
         (JOYPAD_SELECT, "Voice word 1 of 2. L3 says it.", None),
         (
             JOYPAD_SELECT,
-            "Voice word 2 of 2, ぴかア. L3 says it.",
+            "Voice word 2 of 2, あいア. L3 says it.",
             None,
         ),
-        (JOYPAD_L3, "Said: voice word 2 of 2, ぴかア.", Some(1)),
+        (JOYPAD_L3, "Said: voice word 2 of 2, あいア.", Some(1)),
     ] {
         assert_eq!(press(core, button), [notice]);
         // The game reads each utterance, and the unit listens again.
