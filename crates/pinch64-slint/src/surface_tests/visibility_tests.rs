@@ -7,13 +7,17 @@ use slint::platform::{Key, WindowEvent};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-fn compact() -> AppWindow {
+fn testing_backend() {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: true,
         threading: false,
         renderer_name: Some("software".into()),
     })))
     .unwrap();
+}
+
+fn compact() -> AppWindow {
+    testing_backend();
     let ui = AppWindow::new().unwrap();
     ui.set_text_size(35.);
     ui.window().set_size(LogicalSize::new(420., 400.));
@@ -198,9 +202,51 @@ fn check_end(over_bar: bool) {
 }
 
 #[test]
-fn save_warning_leaves_room_to_act_and_stays_named_while_scrolling() {
-    let ui = compact();
-    ui.set_text_size(56.);
+fn rapid_menu_navigation_keeps_diagnostics_in_view_after_a_full_lap() {
+    use MenuCommand::{Next, Previous};
+
+    testing_backend();
+    // The ninth step wraps to Resume. Give the two groups the same time
+    // regardless of how many strokes arrive between updates.
+    for (command, first, second) in [(Next, 8, 9), (Next, 9, 8), (Previous, 1, 9)] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1060., 690.));
+        ui.set_screen(Screen {
+            paused: true,
+            can_resume: true,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            focus: Intent::Resume,
+            ready: true,
+            ..Default::default()
+        });
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let seen = reports.clone();
+        ui.on_report_action(move |action, _| seen.borrow_mut().push(action));
+        ui.show().unwrap();
+        draw(&ui);
+
+        for count in [first, second] {
+            app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command; count]);
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(65));
+        }
+        draw(&ui);
+        draw(&ui);
+        within_scroll(&ui, "SessionPanel", "Diagnostics…");
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        assert!(reports.borrow().is_empty());
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        });
+        assert_eq!(reports.take(), [ReportAction::Show]);
+        ui.hide().unwrap();
+    }
+}
+
+fn show_save_warning(ui: &AppWindow) -> Rc<RefCell<Vec<Intent>>> {
     ui.set_screen(Screen {
         paused: true,
         can_resume: true,
@@ -218,7 +264,35 @@ fn save_warning_leaves_room_to_act_and_stays_named_while_scrolling() {
     let seen = requests.clone();
     ui.on_request(move |intent| seen.borrow_mut().push(intent));
     ui.show().unwrap();
+    draw(ui);
+    requests
+}
+
+#[test]
+fn enlarging_text_keeps_the_focused_save_action_ready() {
+    let ui = compact();
+    let requests = show_save_warning(&ui);
+    ui.set_text_size(56.);
     draw(&ui);
+    draw(&ui);
+    // A wrapped button can be taller than the list. Its start must
+    // remain visible so the first fresh Return acts on the warning.
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let review = button(&ui, "Review save problem…");
+    let y = review.absolute_position().y - list.absolute_position().y;
+    assert!(y >= -1. && y < list.size().height);
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::SaveDetails]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn save_warning_leaves_room_to_act_and_stays_named_while_scrolling() {
+    let ui = compact();
+    ui.set_text_size(56.);
+    let requests = show_save_warning(&ui);
     let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
         .next()
         .unwrap();
@@ -229,6 +303,16 @@ fn save_warning_leaves_room_to_act_and_stays_named_while_scrolling() {
         let y = review.absolute_position().y;
         assert!(y >= top - 1. && y < top + list.size().height);
     };
+    starts_in_view();
+
+    // Return before Resume's scroll has settled.
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Tab.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Tab.into(),
+    });
+    keystroke(&ui, Key::Backtab);
     starts_in_view();
     for next in ["Resume", "Fullscreen", "Retry save and end"] {
         keystroke(&ui, Key::Tab);
