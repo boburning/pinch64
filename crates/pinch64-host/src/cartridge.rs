@@ -714,6 +714,12 @@ impl CartridgeSnapshot {
         self.machine.matches_disk_writes(&session.machine)
     }
 
+    /// Whether the checkpoint holds the SD card sectors the guest wrote in
+    /// `session`, so restoring it keeps the card's progress.
+    pub fn matches_sd_card_writes(&self, session: &CartridgeSession) -> bool {
+        self.machine.matches_sd_card_writes(&session.machine)
+    }
+
     /// Controller 1's memory Pak contents included in the checkpoint.
     pub fn controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         self.machine.cartridge_controller_pak()
@@ -1202,6 +1208,15 @@ impl CartridgeSession {
     /// not fit the disk.
     pub fn resume_disk_writes(&mut self, writes: pinch64_core::DiskWrites) -> bool {
         self.halted.is_none() && self.machine.set_disk_writes(writes)
+    }
+
+    /// Put back what the guest wrote to the SD card in an earlier session,
+    /// in place of its writes so far, as [`Self::resume_disk_writes`] does
+    /// for a disk. Returns `false`, changing nothing, without a card, once
+    /// the console has run, after a halt, or when `writes` does not fit
+    /// the card.
+    pub fn resume_sd_card_writes(&mut self, writes: pinch64_core::SdCardWrites) -> bool {
+        self.halted.is_none() && self.machine.set_sd_card_writes(writes)
     }
 
     /// Insert, replace or remove the accessory in the Pak slot of port 2, 3

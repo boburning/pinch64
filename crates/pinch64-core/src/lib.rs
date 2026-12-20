@@ -90,7 +90,10 @@ pub use ri::ExpansionPakError;
 #[cfg(feature = "native-rsp")]
 pub use rsp::{RspBlockStats, RspCompilationStats, RspIssueStats, RspPrepared};
 pub use rsp::{RspExit, RspRunReport};
-pub use sc64::{Sc64AttachError, Sc64UsbOutput, Sc64UsbPacket, SdCardImage, SdCardImageError};
+pub use sc64::{
+    Sc64AttachError, Sc64UsbOutput, Sc64UsbPacket, SdCardImage, SdCardImageError, SdCardWrites,
+    SdCardWritesError,
+};
 
 #[cfg(feature = "native-cpu")]
 pub use reference::native::{NativeCpu, NativeCpuStats};

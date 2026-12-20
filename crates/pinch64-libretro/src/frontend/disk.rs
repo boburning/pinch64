@@ -152,7 +152,7 @@ fn frontend_path(path: &Path) -> Option<CString> {
 
 /// Read at most one byte more than `limit`, so an oversized file is refused
 /// by the parser without reading all of it.
-fn read_bounded(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+pub(super) fn read_bounded(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
@@ -164,7 +164,7 @@ fn read_bounded(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
 /// Replace `path` with `bytes` whole: write a temporary file beside it,
 /// flush it to storage, then rename it over `path`, so a crash leaves the
 /// old file or the new one.
-fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");

@@ -39,6 +39,7 @@
 mod debug_log;
 mod disk;
 mod pacing;
+mod sd_card;
 mod voice;
 
 use core::ffi::{CStr, c_char, c_uint, c_void};
@@ -192,6 +193,9 @@ fn bio_sensor_rate() -> Option<u16> {
 const TRANSFER_PAK_SUBSYSTEM: c_uint = 1;
 /// `retro_load_game_special`'s game type for a cartridge with a 64DD disk.
 const DISK_DRIVE_SUBSYSTEM: c_uint = 2;
+/// `retro_load_game_special`'s game type for a cartridge in a SummerCart64
+/// with an SD card.
+const SD_CARD_SUBSYSTEM: c_uint = 3;
 /// The Game Boy save of the Transfer Pak subsystem's cartridge, which the
 /// frontend persists as `<Game Boy ROM name>.sav` (see
 /// [`host::game_boy_save`]): its RAM and, for an MBC3 timer, the 48-byte clock
@@ -200,7 +204,7 @@ const DISK_DRIVE_SUBSYSTEM: c_uint = 2;
 const GAME_BOY_SAVE_MEMORY: c_uint = 0x100;
 
 /// `RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO` data, which the frontend keeps.
-struct SubsystemInfo([sys::retro_subsystem_info; 3]);
+struct SubsystemInfo([sys::retro_subsystem_info; 4]);
 // SAFETY: every pointer is to immutable static data.
 unsafe impl Sync for SubsystemInfo {}
 
@@ -276,6 +280,29 @@ static DISK_DRIVE_ROMS: SubsystemRoms = SubsystemRoms([
     },
 ]);
 
+/// The cartridge keeps its own saves. The core keeps the card's writes in
+/// the save directory itself, so the card has no memory for the frontend.
+static SD_CARD_ROMS: SubsystemRoms = SubsystemRoms([
+    sys::retro_subsystem_rom_info {
+        desc: c"N64 Cartridge".as_ptr(),
+        valid_extensions: c"n64|v64|z64".as_ptr(),
+        need_fullpath: false,
+        block_extract: false,
+        required: true,
+        memory: N64_SAVE.0.as_ptr(),
+        num_memory: N64_SAVE.0.len() as c_uint,
+    },
+    sys::retro_subsystem_rom_info {
+        desc: c"SD Card Image".as_ptr(),
+        valid_extensions: c"img".as_ptr(),
+        need_fullpath: false,
+        block_extract: false,
+        required: true,
+        memory: core::ptr::null(),
+        num_memory: 0,
+    },
+]);
+
 static SUBSYSTEMS: SubsystemInfo = SubsystemInfo([
     sys::retro_subsystem_info {
         desc: c"N64 Transfer Pak".as_ptr(),
@@ -290,6 +317,13 @@ static SUBSYSTEMS: SubsystemInfo = SubsystemInfo([
         roms: DISK_DRIVE_ROMS.0.as_ptr(),
         num_roms: DISK_DRIVE_ROMS.0.len() as c_uint,
         id: DISK_DRIVE_SUBSYSTEM,
+    },
+    sys::retro_subsystem_info {
+        desc: c"N64 Cartridge and SD Card (SummerCart64)".as_ptr(),
+        ident: c"sc64".as_ptr(),
+        roms: SD_CARD_ROMS.0.as_ptr(),
+        num_roms: SD_CARD_ROMS.0.len() as c_uint,
+        id: SD_CARD_SUBSYSTEM,
     },
     sys::retro_subsystem_info {
         desc: core::ptr::null(),
@@ -866,6 +900,8 @@ pub(crate) struct Cartridge {
     disks: Option<disk::Disks>,
     /// With the debug boards attached at load, their text in progress.
     debug_log: Option<debug_log::DebugLog>,
+    /// Under the SummerCart64 subsystem, its SD card and save file.
+    sd_card: Option<sd_card::SdCard>,
 }
 
 /// Room above the state measured at load for what can grow later in the
@@ -977,6 +1013,7 @@ impl Cartridge {
             bio_sensor: None,
             disks: None,
             debug_log: None,
+            sd_card: None,
         };
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
@@ -1124,6 +1161,12 @@ impl Cartridge {
                 return Err(StateRefusal {
                     detail: "save protection blocked a change to 64DD disk progress".into(),
                     notice: c"No load (disk)\nProgress protected.",
+                });
+            }
+            if !state.matches_sd_card_writes(&self.session) {
+                return Err(StateRefusal {
+                    detail: "save protection blocked a change to SD card progress".into(),
+                    notice: c"No load (SD card)\nProgress protected.",
                 });
             }
         }
@@ -2013,21 +2056,33 @@ pub unsafe extern "C" fn retro_deinit() {
 /// every [`disk::SAVE_RUNS`] runs, else at once. A failure is logged once
 /// the frontend lock is released.
 fn save_disk_writes(after_run: bool) {
-    let warning = {
+    let (disk_warning, card_warning) = {
         let mut state = frontend();
         match state.content.as_mut() {
-            Some(Content::Cartridge(cartridge)) => cartridge.disks.as_mut().and_then(|disks| {
-                if after_run {
-                    disks.after_run(&cartridge.session)
-                } else {
-                    disks.save(&cartridge.session)
-                }
-            }),
-            _ => None,
+            Some(Content::Cartridge(cartridge)) => (
+                cartridge.disks.as_mut().and_then(|disks| {
+                    if after_run {
+                        disks.after_run(&cartridge.session)
+                    } else {
+                        disks.save(&cartridge.session)
+                    }
+                }),
+                cartridge.sd_card.as_mut().and_then(|card| {
+                    if after_run {
+                        card.after_run(&cartridge.session)
+                    } else {
+                        card.save(&cartridge.session)
+                    }
+                }),
+            ),
+            _ => (None, None),
         }
     };
-    if let Some(warning) = warning {
+    if let Some(warning) = disk_warning {
         disk::report(&warning);
+    }
+    if let Some(warning) = card_warning {
+        sd_card::report(&warning);
     }
 }
 
@@ -3351,7 +3406,7 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     // SAFETY: a non-null path is a NUL-terminated string readable during this
     // call (module contract).
     let path = (!game.path.is_null()).then(|| unsafe { CStr::from_ptr(game.path) });
-    load(program, path, None, None)
+    load(program, path, None, None, None)
 }
 
 fn save_board_line(plan: host::LaunchPlan) -> String {
@@ -3363,13 +3418,15 @@ fn save_board_line(plan: host::LaunchPlan) -> String {
 
 /// Load `program`, a cartridge image, a 64DD disk image or a direct-load
 /// program, with `game_boy` in controller 1's Transfer Pak, or a 64DD with
-/// `disk` (its bytes and path) beside the cartridge, for the subsystems,
-/// which need a cartridge.
+/// `disk` (its bytes and path) beside the cartridge, or in a SummerCart64
+/// with `sd_card` (its bytes and path), for the subsystems, which need a
+/// cartridge.
 fn load(
     program: &[u8],
     path: Option<&CStr>,
     game_boy: Option<&[u8]>,
     disk: Option<(&[u8], Option<&CStr>)>,
+    sd_card: Option<(&[u8], Option<&CStr>)>,
 ) -> bool {
     let Some(set_format) = environment() else {
         return false;
@@ -3423,6 +3480,9 @@ fn load(
     } else if disk.is_some() {
         warn_text("Pinch64: a 64DD disk beside a cartridge needs an N64 cartridge image\n");
         return false;
+    } else if sd_card.is_some() {
+        warn_text("Pinch64: a SummerCart64 SD card needs an N64 cartridge image\n");
+        return false;
     }
     let media = match (disk_only, disk) {
         (true, _) => Some((program, path)),
@@ -3447,6 +3507,23 @@ fn load(
     for warning in drive.iter().flat_map(|(_, _, media)| &media.warnings) {
         disk::report(warning);
     }
+    let sd_card = match sd_card
+        .map(|(bytes, card_path)| {
+            sd_card::SdCard::read(bytes, card_path, save_directory().as_deref())
+        })
+        .transpose()
+    {
+        Ok(card) => card.map(|(card, warning)| {
+            if let Some(warning) = warning {
+                sd_card::report(&warning);
+            }
+            card
+        }),
+        Err(error) => {
+            warn_text(&format!("Pinch64: the SD card was not loaded: {error}\n"));
+            return false;
+        }
+    };
     let game_boy = match game_boy.map(GameBoyMemory::new).transpose() {
         Ok(memory) => memory,
         Err(error) => {
@@ -3614,14 +3691,33 @@ fn load(
         let what = if cartridge { "cartridge" } else { "disk" };
         booted
             .map(|mut session| {
-                if debug_boards {
+                if debug_boards || sd_card.is_some() {
                     session
-                        .attach_sd_card(None)
+                        .attach_sd_card(sd_card.as_ref().map(|card| card.image().clone()))
                         .expect("a cartridge session that has not run takes one board");
-                    info_text(if hardware.is_viewer {
-                        "Pinch64: IS-Viewer 64 and SummerCart64 (empty SD slot) attached; their text goes to the log\n"
+                }
+                if let Some(card) = &sd_card {
+                    assert!(
+                        session.resume_sd_card_writes(card.saved().clone()),
+                        "a booted board holds the card its saved writes were read for"
+                    );
+                    info_text(&format!(
+                        "Pinch64: SummerCart64 with an SD card of {} sectors, {} written sectors restored{}\n",
+                        card.image().sectors(),
+                        card.saved().len(),
+                        if card.saves() {
+                            ""
+                        } else {
+                            "; its writes are not saved"
+                        }
+                    ));
+                }
+                if debug_boards {
+                    let slot = if sd_card.is_some() { "SD card" } else { "empty SD slot" };
+                    info_text(&if hardware.is_viewer {
+                        format!("Pinch64: IS-Viewer 64 and SummerCart64 ({slot}) attached; their text goes to the log\n")
                     } else {
-                        "Pinch64: SummerCart64 (empty SD slot) attached; its USB text goes to the log. The ROM covers the IS-Viewer 64 window\n"
+                        format!("Pinch64: SummerCart64 ({slot}) attached; its USB text goes to the log. The ROM covers the IS-Viewer 64 window\n")
                     });
                 }
                 // The disk goes in as the guest left it in an earlier session.
@@ -3641,6 +3737,7 @@ fn load(
                 if debug_boards {
                     cartridge.debug_log = Some(debug_log::DebugLog::new());
                 }
+                cartridge.sd_card = sd_card;
                 if let Some(rate) = bio_sensor {
                     cartridge.bio_sensor = Some(rate);
                     info_text(&format!(
@@ -3885,8 +3982,10 @@ pub unsafe extern "C" fn retro_load_game_special(
     info: *const sys::retro_game_info,
     count: usize,
 ) -> bool {
-    if !matches!(kind, TRANSFER_PAK_SUBSYSTEM | DISK_DRIVE_SUBSYSTEM)
-        || count != 2
+    if !matches!(
+        kind,
+        TRANSFER_PAK_SUBSYSTEM | DISK_DRIVE_SUBSYSTEM | SD_CARD_SUBSYSTEM
+    ) || count != 2
         || info.is_null()
     {
         return false;
@@ -3909,10 +4008,10 @@ pub unsafe extern "C" fn retro_load_game_special(
             (!second.path.is_null()).then(|| CStr::from_ptr(second.path)),
         )
     };
-    if kind == TRANSFER_PAK_SUBSYSTEM {
-        load(program, path, Some(bytes), None)
-    } else {
-        load(program, path, None, Some((bytes, second_path)))
+    match kind {
+        TRANSFER_PAK_SUBSYSTEM => load(program, path, Some(bytes), None, None),
+        DISK_DRIVE_SUBSYSTEM => load(program, path, None, Some((bytes, second_path)), None),
+        _ => load(program, path, None, None, Some((bytes, second_path))),
     }
 }
 
