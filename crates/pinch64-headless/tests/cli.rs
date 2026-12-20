@@ -1182,9 +1182,28 @@ fn a_disk_run_writes_the_disk_with_the_guests_writes_to_a_new_file() {
     assert_eq!(without.status.code(), Some(2), "{without:?}");
 }
 
-#[test]
-fn disk_changes_swap_disks_between_requests() {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-change");
+/// A retail 64DD block of zone 0.
+const BLOCK: usize = 232 * 85;
+
+/// A cartridge, an authored 64DD IPL and two retail disks of type 0 with
+/// only their system blocks, differing in their last byte, in a fresh
+/// directory named `name`.
+struct DiskFixture {
+    dir: std::path::PathBuf,
+    cartridge: std::path::PathBuf,
+    ipl: Vec<u8>,
+    ipl_path: std::path::PathBuf,
+    first: Vec<u8>,
+    first_path: std::path::PathBuf,
+    second: Vec<u8>,
+    second_path: std::path::PathBuf,
+    first_sha: String,
+    second_sha: String,
+    hex: fn(&[u8]) -> String,
+}
+
+fn disk_fixture(name: &str) -> DiskFixture {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let cartridge = dir.join("cartridge.z64");
@@ -1199,7 +1218,6 @@ fn disk_changes_swap_disks_between_requests() {
     std::fs::write(&ipl_path, &ipl).unwrap();
     // Two retail disks of type 0 with only their system blocks, differing
     // in their last byte.
-    const BLOCK: usize = 232 * 85;
     let mut record = [0u8; 0xe8];
     record[..4].copy_from_slice(&0xe848_d316u32.to_be_bytes());
     record[4] = 0x10;
@@ -1228,6 +1246,36 @@ fn disk_changes_swap_disks_between_requests() {
     let second_path = dir.join("second.ndd");
     std::fs::write(&first_path, &first).unwrap();
     std::fs::write(&second_path, &second).unwrap();
+    DiskFixture {
+        dir,
+        cartridge,
+        ipl,
+        ipl_path,
+        first,
+        first_path,
+        second,
+        second_path,
+        first_sha,
+        second_sha,
+        hex,
+    }
+}
+
+#[test]
+fn disk_changes_swap_disks_between_requests() {
+    let DiskFixture {
+        dir,
+        cartridge,
+        ipl,
+        ipl_path,
+        first,
+        first_path,
+        second,
+        second_path,
+        first_sha,
+        second_sha,
+        hex,
+    } = disk_fixture("disk-change");
     let run = |args: &[&std::ffi::OsStr]| {
         let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
             .args(["cartridge", "run", "--fields", "1", "--format", "json"])
@@ -1386,4 +1434,124 @@ fn disk_changes_swap_disks_between_requests() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(std::fs::read(&second_path).unwrap(), second);
+}
+
+#[test]
+fn a_movie_records_the_disk_drive_and_its_disk_changes() {
+    let DiskFixture {
+        dir,
+        cartridge,
+        ipl,
+        ipl_path,
+        first_path,
+        second_path,
+        first_sha,
+        second_sha,
+        hex,
+        ..
+    } = disk_fixture("disk-movie");
+    let run = |args: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "run"])
+            .args(args)
+            .arg(&cartridge)
+            .output()
+            .unwrap()
+    };
+    let drive = |disk: &std::path::Path| -> Vec<std::ffi::OsString> {
+        vec![
+            "--disk-drive-ipl".into(),
+            ipl_path.clone().into(),
+            "--disk".into(),
+            disk.into(),
+        ]
+    };
+    // The guest halts during request 0, so every change comes before it.
+    let changes = [
+        "--disk-change=0:none".to_owned(),
+        format!("--disk-change=0:{}", second_path.display()),
+        "--disk-change=0:none".to_owned(),
+    ];
+    let movie = dir.join("drive.movie");
+    let mut record: Vec<std::ffi::OsString> = vec!["--fields".into(), "2".into()];
+    record.extend(drive(&first_path));
+    record.extend(changes.iter().map(Into::into));
+    record.extend(["--movie-out".into(), movie.clone().into()]);
+    fn args(list: &[std::ffi::OsString]) -> Vec<&std::ffi::OsStr> {
+        list.iter().map(std::ffi::OsString::as_os_str).collect()
+    }
+    // The fixture halts, so runs exit 1; a run that matches has no problems.
+    let recorded = run(&args(&record));
+    assert!(
+        String::from_utf8_lossy(&recorded.stdout).contains("Movie written 1 requests")
+            && recorded.stderr.is_empty(),
+        "{recorded:?}"
+    );
+    let text = std::fs::read_to_string(&movie).unwrap();
+    // The drive and the changes come after the script, in their order.
+    let tail: Vec<&str> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("end "))
+        .skip(1)
+        .take_while(|line| *line != "trace")
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            format!("disk-drive {} disk {first_sha}", hex(&ipl)),
+            "disk 0 none".to_owned(),
+            format!("disk 0 {second_sha}"),
+            "disk 0 none".to_owned(),
+            "halt unsupported_instruction".to_owned(),
+        ]
+    );
+
+    // The same drive, disks and changes replay the run row for row.
+    let mut replay: Vec<std::ffi::OsString> = drive(&first_path);
+    replay.extend(changes.iter().map(Into::into));
+    replay.extend(["--movie".into(), movie.clone().into()]);
+    let replayed = run(&args(&replay));
+    assert!(
+        String::from_utf8_lossy(&replayed.stdout)
+            .contains("Movie halt unsupported_instruction during request 0")
+            && replayed.stderr.is_empty(),
+        "{replayed:?}"
+    );
+
+    // A replay without the changes, with another disk at boot or without
+    // the drive is refused before boot, naming what differs.
+    let refused = |list: Vec<std::ffi::OsString>, expected: &str| {
+        let mut list = list;
+        list.extend(["--movie".into(), movie.clone().into()]);
+        let output = run(&args(&list));
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+    };
+    refused(
+        drive(&first_path),
+        "the movie's disk changes are disk 0 none",
+    );
+    let mut other = drive(&second_path);
+    other.extend(changes.iter().map(Into::into));
+    refused(other, "the movie was recorded with `disk-drive");
+    refused(Vec::new(), "but this run has no 64DD");
+
+    // A movie recorded without the drive does not replay with one.
+    let plain = dir.join("plain.movie");
+    let output = run(&args(&[
+        "--fields".into(),
+        "1".into(),
+        "--movie-out".into(),
+        plain.clone().into(),
+    ]));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Movie written"),
+        "{output:?}"
+    );
+    let mut with_drive = drive(&first_path);
+    with_drive.extend(["--movie".into(), plain.into()]);
+    let output = run(&args(&with_drive));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("recorded with no 64DD"), "{stderr}");
 }

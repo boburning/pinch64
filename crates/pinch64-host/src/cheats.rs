@@ -5,7 +5,8 @@
 //!
 //! A cheat file holds one code per line, `XXXXXXXX YYYY` in hexadecimal
 //! (either case), and `#` starts a comment. Codes apply in file order each
-//! time [`Cheats::apply`] runs. Players call it through
+//! time [`Cheats::apply`] runs, except boot-time `F0`/`F1` stores, which
+//! [`Cheats::apply_boot`] makes once per boot before the others. Players call it through
 //! `CartridgeSession::apply_cheats` before every request, which applies
 //! codes only while the game has the VI enabled. That rule is a deterministic
 //! host choice that reads guest state alone; the device runs its list from
@@ -23,10 +24,13 @@
 //! | `D2AAAAAA 00VV` | ... only if the byte differs from `VV` |
 //! | `D3AAAAAA VVVV` | ... only if the halfword differs from `VVVV` |
 //! | `5000NNSS IIII` | Apply the next store `NN` times, adding `SS` to its address and `IIII` to its value each time |
+//! | `F0AAAAAA 00VV` | Store byte `VV` cached, once per boot ([`Cheats::apply_boot`]) |
+//! | `F1AAAAAA VVVV` | Store halfword `VVVV` cached, once per boot |
 //!
-//! A conditional or repeater must be followed by a store. Comparisons read
-//! what the program would load (see [`Machine::load_for_host`]). Other code
-//! types, such as boot-time `F0`/`F1`, button-activated `88`/`89` and
+//! A conditional or repeater must be followed by an `80`/`81`/`A0`/`A1`
+//! store. Comparisons read what the program would load (see
+//! [`Machine::load_for_host`]). Other code types, such as boot-time
+//! `2A`/`2C`, button-activated `88`/`89` and
 //! `DE`/`EE`/`FF` device settings, are refused with a reason, as is any
 //! address outside installed RDRAM, so a file applies whole or not at all.
 //! Disabling a code does not undo earlier stores.
@@ -36,6 +40,7 @@
 //! (ISC) were read as references; this interpreter is written separately.
 
 use pinch64_core::{HostAccessError, Machine, PhysicalAddress};
+use sha2::{Digest, Sha256};
 
 /// One store a code makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +64,8 @@ impl Store {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Code {
     Store(Store),
+    /// A store made once per boot ([`Cheats::apply_boot`]).
+    Boot(Store),
     If {
         address: u32,
         value: u16,
@@ -79,11 +86,14 @@ enum Code {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cheats {
     codes: Vec<Code>,
+    /// Each checked line as `XXXXXXXX YYYY` in uppercase, in order.
+    lines: Vec<String>,
 }
 
 /// Lines and the code each holds, before checking how codes combine.
 enum Line {
     Store(Store),
+    Boot(Store),
     If {
         address: u32,
         value: u16,
@@ -150,7 +160,13 @@ fn parse_line(code: &str, rdram_bytes: usize) -> Result<Line, String> {
             increment: value,
         }),
         0x50 => Err("a repeater is `5000NNSS IIII` with a count NN of at least 1".to_owned()),
-        0xf0 | 0xf1 | 0x2a | 0x2c => Err("boot-time codes are not supported".to_owned()),
+        0xf0 | 0xf1 => Ok(Line::Boot(Store {
+            address: checked(address)?,
+            value: byte_value()?,
+            halfword,
+            cached: true,
+        })),
+        0x2a | 0x2c => Err("boot-time codes other than F0/F1 are not supported".to_owned()),
         0x88 | 0x89 => Err("button-activated codes are not supported".to_owned()),
         0xde | 0xee | 0xff => Err("device settings codes are not supported".to_owned()),
         _ => Err(format!("code type {kind:02X} is not supported")),
@@ -198,12 +214,25 @@ impl Cheats {
         rdram_bytes: usize,
     ) -> Result<Self, String> {
         let mut codes = Vec::new();
+        let mut canonical = Vec::new();
         let mut pending: Option<(usize, Line)> = None;
         for (number, code) in lines {
             let line = parse_line(&code, rdram_bytes)
                 .map_err(|error| format!("{label} {number}: {error}"))?;
+            // `parse_line` accepted two hexadecimal words, so spell their values.
+            let mut words = code
+                .split_whitespace()
+                .map(|word| u32::from_str_radix(word, 16).expect("checked digits"));
+            let (first, value) = (words.next().unwrap(), words.next().unwrap());
+            canonical.push(format!("{first:08X} {value:04X}"));
             let store = match (pending.take(), line) {
                 (None, Line::Store(store)) => Code::Store(store),
+                (None, Line::Boot(store)) => Code::Boot(store),
+                (Some(_), Line::Boot(_)) => {
+                    return Err(format!(
+                        "{label} {number}: a conditional or repeater must be followed by an 80, 81, A0 or A1 store, not a boot-time code"
+                    ));
+                }
                 (None, line) => {
                     pending = Some((number, line));
                     continue;
@@ -262,7 +291,9 @@ impl Cheats {
                         store,
                     }
                 }
-                (Some((_, Line::Store(_))), _) => unreachable!("a store is never pending"),
+                (Some((_, Line::Store(_) | Line::Boot(_))), _) => {
+                    unreachable!("a store is never pending")
+                }
             };
             codes.push(store);
         }
@@ -271,7 +302,35 @@ impl Cheats {
                 "{label} {number}: a conditional or repeater must be followed by a store"
             ));
         }
-        Ok(Self { codes })
+        Ok(Self {
+            codes,
+            lines: canonical,
+        })
+    }
+
+    /// The checked lines in order, each as `XXXXXXXX YYYY` in uppercase.
+    /// [`Cheats::parse`] of these lines, one per line, gives these cheats.
+    pub fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
+    /// SHA-256 of [`Self::lines`], each followed by a new line: the
+    /// identity of these cheats in save states and of a movie's codes. A
+    /// cheat file's own SHA-256 also covers its comments and spelling.
+    pub fn sha256(&self) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        for line in &self.lines {
+            hasher.update(line.as_bytes());
+            hasher.update(b"\n");
+        }
+        hasher.finalize().into()
+    }
+
+    /// These cheats followed by `other`'s, as when a frontend applies its
+    /// enabled entries in order.
+    pub fn append(&mut self, other: &Self) {
+        self.codes.extend_from_slice(&other.codes);
+        self.lines.extend_from_slice(&other.lines);
     }
 
     /// The number of codes, counting a conditional or repeater with its
@@ -284,12 +343,24 @@ impl Cheats {
         self.codes.is_empty()
     }
 
-    /// Apply every code in order between field requests.
+    /// Apply every code but the boot-time stores in order between field
+    /// requests.
     ///
     /// A store or comparison at an address that no RDRAM backs at this
     /// moment, as before the boot code configures the RDRAM interface, is
     /// skipped and counted; a skipped comparison skips its store.
     pub fn apply(&self, machine: &mut Machine) -> Applied {
+        self.run(machine, false)
+    }
+
+    /// Make the boot-time `F0`/`F1` stores once, in order, as a boot
+    /// starts; [`Self::apply`] skips them. Unmapped RDRAM skips a store as
+    /// it does there.
+    pub fn apply_boot(&self, machine: &mut Machine) -> Applied {
+        self.run(machine, true)
+    }
+
+    fn run(&self, machine: &mut Machine, boot: bool) -> Applied {
         let mut applied = Applied::default();
         let store = |machine: &mut Machine,
                      applied: &mut Applied,
@@ -304,8 +375,13 @@ impl Cheats {
             }
         };
         for code in &self.codes {
+            if matches!(code, Code::Boot(_)) != boot {
+                continue;
+            }
             match code {
-                Code::Store(s) => store(machine, &mut applied, s, s.address, s.value),
+                Code::Store(s) | Code::Boot(s) => {
+                    store(machine, &mut applied, s, s.address, s.value)
+                }
                 Code::If {
                     address,
                     value,
@@ -446,6 +522,31 @@ A0001008 0042
     }
 
     #[test]
+    fn boot_time_codes_store_once_and_apart_from_the_others() {
+        let cheats = Cheats::parse(
+            "F1001000 1234\n80001003 0011\nF0001002 0056\nD1001000 1234\n80001004 0077\n",
+            MIB4,
+        )
+        .unwrap();
+        // Boot codes count as codes and keep their lines.
+        assert_eq!(cheats.len(), 4);
+        assert_eq!(cheats.lines()[0], "F1001000 1234");
+        let mut machine = machine();
+        // The others skip them.
+        assert_eq!(cheats.apply(&mut machine).stores, 1);
+        assert_eq!(bytes(&mut machine, 0x1000, 5), [0, 0, 0, 0x11, 0]);
+        // The boot pass makes only them, in order.
+        assert_eq!(cheats.apply_boot(&mut machine).stores, 2);
+        assert_eq!(bytes(&mut machine, 0x1000, 5), [0x12, 0x34, 0x56, 0x11, 0]);
+        // Then a conditional sees what they stored.
+        assert_eq!(cheats.apply(&mut machine).stores, 2);
+        assert_eq!(
+            bytes(&mut machine, 0x1000, 5),
+            [0x12, 0x34, 0x56, 0x11, 0x77]
+        );
+    }
+
+    #[test]
     fn a_file_with_any_bad_code_is_refused_whole() {
         for (text, reason) in [
             ("80001000", "line 1: expected `XXXXXXXX YYYY`"),
@@ -455,7 +556,18 @@ A0001008 0042
             ("81001001 0001", "is odd"),
             ("80400000 0001", "outside the 4 MiB"),
             ("813FFFFF 0001", "is odd"),
-            ("F1001000 0001", "boot-time"),
+            ("2A001000 0001", "boot-time codes other than F0/F1"),
+            ("F1001001 0001", "is odd"),
+            ("F0001000 0100", "over 00FF"),
+            ("F1400000 0001", "outside the 4 MiB"),
+            (
+                "D0001000 0001\nF1001000 0001",
+                "line 2: a conditional or repeater must be followed by an 80, 81, A0 or A1 store",
+            ),
+            (
+                "50000201 0001\nF0001000 0001",
+                "line 2: a conditional or repeater must be followed by an 80",
+            ),
             ("89001000 0001", "button-activated"),
             ("EE000000 0000", "device settings"),
             ("12001000 0001", "code type 12"),
@@ -504,7 +616,7 @@ A0001008 0042
         assert!(Cheats::parse_entry("", MIB4).unwrap().is_empty());
         for (text, reason) in [
             ("80001000 0001+80001000", "code 2: expected"),
-            ("80001000 0001+F1001000 0001", "code 2: boot-time"),
+            ("80001000 0001+2C001000 0001", "code 2: boot-time"),
             ("8001000 0001", "code 1: expected"),
             ("80001000 0001+D0001000 0001", "code 2: a conditional"),
         ] {

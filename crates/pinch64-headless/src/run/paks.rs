@@ -35,8 +35,9 @@ pub struct PakOptions {
     port_rumble_pak: Vec<u8>,
     /// Mount a Bio Sensor on port PORT (1–4) whose synthetic pulse beats
     /// BPM times a minute of guest time from power-on; 0 never beats.
-    /// Repeatable. Movies and traces do not record it yet.
-    #[arg(long, value_name = "PORT=BPM", value_parser = bio_sensor, conflicts_with_all = ["movie", "movie_out", "verify_trace"])]
+    /// Repeatable. A --movie-out movie names each sensor and its rate, and
+    /// --movie fits them; traces do not record it.
+    #[arg(long, value_name = "PORT=BPM", value_parser = bio_sensor, conflicts_with_all = ["movie", "verify_trace"])]
     bio_sensor: Vec<(usize, u16)>,
     /// Plug a Pokémon Snap Station's console link into controller port 4,
     /// as at the kiosk. The port answers as a controller at rest with the

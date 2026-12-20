@@ -1814,6 +1814,9 @@ mod homebrew_gdb;
 #[path = "cartridge_run/homebrew_usb.rs"]
 mod homebrew_usb;
 
+#[path = "cartridge_run/rollback.rs"]
+mod rollback;
+
 #[cfg(feature = "rdp")]
 #[path = "cartridge_run/coverage_restore.rs"]
 mod coverage_restore;
@@ -5946,11 +5949,17 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     let (report, seen, _) = run("never.cht", "D0003003 0004\n80003003 0063\n");
     assert_eq!(report["stores"], 0);
     assert_eq!(seen, word(3));
+    // A boot-time code stores once, when codes start before request 1,
+    // and the program keeps the value.
+    let (report, seen, _) = run("boot.cht", "F0003003 0063\n");
+    assert_eq!(report["codes"], 1);
+    assert_eq!(report["stores"], 1);
+    assert_eq!(seen, word(0x63));
 
     // A file with an unsupported code or an address beyond installed RDRAM
-    // is refused before boot; movies and traces do not record cheats.
+    // is refused before boot.
     for (name, text) in [
-        ("boot.cht", "F1003000 0001\n"),
+        ("button.cht", "88003000 0001\n"),
         ("high.cht", "80400000 0001\n"),
     ] {
         let file = scratch.file(name, text.as_bytes());
@@ -5973,7 +5982,114 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
         ],
     );
     assert!(output.status.success(), "{json}");
+    // A movie records the codes and its replay applies them. Comments,
+    // blank lines and extra spaces do not reach the movie.
+    let cached = scratch.file("movie.cht", b"# lives\n\n80003003  0063\n");
     let movie = scratch.0.join("cheat.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--cheats",
+            cached.to_str().unwrap(),
+            "--movie-out",
+            movie.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie_out"]["written"], true, "{json}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert!(
+        text.contains("\nend 3\ncheat 80003003 0063\ntrace\n"),
+        "{text}"
+    );
+    let replay = |movie: &std::path::Path| {
+        run_json(
+            &rom,
+            &["--movie", movie.to_str().unwrap(), "--memory", "0x3100:4"],
+        )
+    };
+    let (output, json) = replay(&movie);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "complete", "{json}");
+    assert_eq!(json["movie"]["matched"], 3, "{json}");
+    assert_eq!(json["cheats"]["codes"], 1, "{json}");
+    assert_eq!(json["cheats"]["stores"], 2, "{json}");
+    assert_eq!(json["cheats"]["sha256"], sha256_hex(b"80003003 0063\n"));
+    assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
+    // A trace binds no cheats, as it binds no input: verifying the movie's
+    // rows needs the same cheat file again.
+    let trace = scratch.file(
+        "cheat.trace",
+        text.split("\ntrace\n").nth(1).unwrap().as_bytes(),
+    );
+    let verify = |cheats: Option<&std::path::Path>| {
+        let mut args = vec!["--fields", "3", "--verify-trace", trace.to_str().unwrap()];
+        if let Some(cheats) = cheats {
+            args.extend(["--cheats", cheats.to_str().unwrap()]);
+        }
+        run_json(&rom, &args)
+    };
+    let (output, json) = verify(Some(&cached));
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["verify_trace"]["result"], "complete", "{json}");
+    let (output, json) = verify(None);
+    assert!(!output.status.success(), "{json}");
+    assert_eq!(json["verify_trace"]["divergence"]["request"], 1, "{json}");
+    // A snapshot keeps the active cheats, so a run restores its own
+    // checkpoint and goes on applying them.
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--cheats",
+            cached.to_str().unwrap(),
+            "--roundtrip-after",
+            "1",
+            "--memory",
+            "0x3100:4",
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["cheats"]["stores"], 2, "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
+    // Without its cheat line the replay runs another game from request 1,
+    // where the codes first applied.
+    let bare = scratch.file(
+        "bare.movie",
+        text.replace("cheat 80003003 0063\n", "").as_bytes(),
+    );
+    let (output, json) = replay(&bare);
+    assert!(!output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "diverged", "{json}");
+    assert_eq!(json["movie"]["divergence"]["request"], 1, "{json}");
+    assert!(json["cheats"].is_null(), "{json}");
+    // A movie's code that the start line's RDRAM cannot hold is refused
+    // before boot, and the replay refuses another cheat file.
+    let high_movie = scratch.file(
+        "high.movie",
+        text.replace("cheat 80003003 0063", "cheat 80400000 0001")
+            .as_bytes(),
+    );
+    let output = assert_startup_error(&rom, &["--movie", high_movie.to_str().unwrap()], "input");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("the `cheat` lines"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let conflict = pinch64(&[
+        "cartridge",
+        "run",
+        "--movie",
+        movie.to_str().unwrap(),
+        "--cheats",
+        cached.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    // Code-record files do not record cheats.
     let conflict = pinch64(&[
         "cartridge",
         "run",
@@ -5981,26 +6097,11 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
         "1",
         "--cheats",
         high.to_str().unwrap(),
-        "--movie-out",
-        movie.to_str().unwrap(),
+        "--code-verify",
+        high.to_str().unwrap(),
         rom.to_str().unwrap(),
     ]);
     assert_eq!(conflict.status.code(), Some(2));
-    assert!(!movie.exists());
-    for option in ["--verify-trace", "--code-verify"] {
-        let conflict = pinch64(&[
-            "cartridge",
-            "run",
-            "--fields",
-            "1",
-            "--cheats",
-            high.to_str().unwrap(),
-            option,
-            high.to_str().unwrap(),
-            rom.to_str().unwrap(),
-        ]);
-        assert_eq!(conflict.status.code(), Some(2), "{option}");
-    }
 }
 
 #[test]
@@ -6081,10 +6182,64 @@ fn a_mouse_reports_scripted_motion_once_per_read() {
     ]);
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("--mouse 1: the port must be free"),
+        String::from_utf8_lossy(&output.stderr).contains("--mouse port 1, which must be free"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+
+    // A movie names the mouse's port, and its script holds the mouse's
+    // input, so a replay needs no --mouse and matches every request.
+    let movie = scratch.0.join("mouse.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "4",
+            "--mouse",
+            "1",
+            "--input",
+            input.to_str().unwrap(),
+            "--movie-out",
+            movie.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert!(text.contains("\n0 0x8000 5 -3\n"), "{text}");
+    assert!(text.contains("\nend 4\nmouse 1\ntrace\n"), "{text}");
+    let (output, replay) = run_json(&rom, &["--movie", movie.to_str().unwrap()]);
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete", "{replay}");
+    assert_eq!(replay["mouse"]["port"], 1, "{replay}");
+    // Without the line, port 1 is a controller and the run differs.
+    let plain = scratch.file("plain.movie", text.replace("mouse 1\n", "").as_bytes());
+    let (_, replay) = run_json(&rom, &["--movie", plain.to_str().unwrap()]);
+    assert_eq!(replay["movie"]["result"], "diverged", "{replay}");
+    // A Pak option on the movie's mouse port is refused.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--rumble-pak",
+        "--movie",
+        movie.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("the movie's `mouse` line names port 1, which must be free"),
+        "{output:?}"
+    );
+    // The movie supplies the mouse, so --mouse is refused beside it.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--mouse",
+        "1",
+        "--movie",
+        movie.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
 }
 
 /// Read block 0xc000 (address CRC 0x1b) on port 1 once, after a status
@@ -6156,10 +6311,56 @@ fn a_bio_sensor_answers_its_pulse_block_and_is_reported() {
             null,
         ])
     );
-    // One Pak a port, ports 1–4, whole rates, and movies do not record the
-    // sensor yet: each is refused.
+    // A movie names each sensor and its rate, and a replay fits them.
     let rom_path = rom.to_str().unwrap();
     let movie = scratch.0.join("bio.movie");
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--bio-sensor",
+        "1=0",
+        "--bio-sensor",
+        "3=72",
+        "--movie-out",
+        movie.to_str().unwrap(),
+        rom_path,
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert!(
+        text.contains("\nend 1\nbio-sensor 1 0\nbio-sensor 3 72\ntrace\n"),
+        "{text}"
+    );
+    let (output, replay) = run_json(&rom, &["--movie", movie.to_str().unwrap()]);
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete", "{replay}");
+    assert_eq!(replay["paks"], report["paks"], "{replay}");
+    // Another rate on port 1 beats in the read block, so the run differs.
+    let other = scratch.file(
+        "other.movie",
+        text.replace("bio-sensor 1 0\n", "bio-sensor 1 150\n")
+            .as_bytes(),
+    );
+    let (_, replay) = run_json(&rom, &["--movie", other.to_str().unwrap()]);
+    assert_eq!(replay["movie"]["result"], "diverged", "{replay}");
+    // The movie fits the sensors, so a Pak option on their port is refused.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--rumble-pak",
+        "--movie",
+        movie.to_str().unwrap(),
+        rom_path,
+    ]);
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("port 1 holds the movie's Bio Sensor, but the options put a Pak there"),
+        "{output:?}"
+    );
+    // One Pak a port, ports 1–4 and whole rates; options are refused
+    // beside a movie, which fits the sensors itself.
     for (extra, reason) in [
         (
             ["--bio-sensor", "1=60", "--rumble-pak"].as_slice(),
@@ -6171,12 +6372,7 @@ fn a_bio_sensor_answers_its_pulse_block_and_is_reported() {
             "a whole number of beats per minute",
         ),
         (
-            &[
-                "--bio-sensor",
-                "1=60",
-                "--movie-out",
-                movie.to_str().unwrap(),
-            ],
+            &["--bio-sensor", "1=60", "--movie", movie.to_str().unwrap()],
             "cannot be used with",
         ),
     ] {

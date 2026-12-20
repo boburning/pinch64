@@ -16,6 +16,7 @@ pub use cpu_interval::{CpuInterval, parse_cpu_interval};
 mod mouse;
 mod paks;
 mod poll_input;
+pub mod rollback;
 #[cfg(feature = "native-rsp")]
 mod rsp_spans;
 mod snap_station;
@@ -550,21 +551,28 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     };
     // Keep the core identity for the report, the resolved cartridge for
     // the check before boot and the halt for the end; the run takes the rest.
-    let (movie_core, movie_cartridge, movie_halt, movie) = match movie {
-        Some((movie, sha256)) => {
-            let core = movie.core().to_owned();
-            let cartridge = movie.cartridge();
-            let halt = movie.halt().map(str::to_owned);
-            let (script, voice, paks, trace) = movie.into_parts();
-            (
-                Some(core),
-                Some(cartridge),
-                Some(halt),
-                Some((script, voice, paks, trace, sha256)),
-            )
-        }
-        None => (None, None, None, None),
-    };
+    let (movie_core, movie_cartridge, movie_halt, movie_drive, movie_devices, movie_cheats, movie) =
+        match movie {
+            Some((movie, sha256)) => {
+                let core = movie.core().to_owned();
+                let cartridge = movie.cartridge();
+                let halt = movie.halt().map(str::to_owned);
+                let drive = (movie.drive().cloned(), movie.disks().to_vec());
+                let devices = movie.devices().clone();
+                let cheats = movie.cheats().cloned();
+                let (script, voice, paks, trace) = movie.into_parts();
+                (
+                    Some(core),
+                    Some(cartridge),
+                    Some(halt),
+                    Some(drive),
+                    Some(devices),
+                    cheats,
+                    Some((script, voice, paks, trace, sha256)),
+                )
+            }
+            None => (None, None, None, None, None, None, None),
+        };
     #[cfg(feature = "native-cpu")]
     if options
         .cpu_interval
@@ -633,23 +641,54 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None => None,
     };
     let save_id = save.as_deref().map(sha256_hex);
-    let cheats = options
-        .cheats
-        .map(|path| read_cheats(path, options.hardware.expansion_pak))
-        .transpose()
-        .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    // Clap refuses --cheats with --movie, whose own codes apply instead.
+    // The SHA-256 of a movie's codes is that of their lines as a cheat file.
+    let cheats = match movie_cheats {
+        Some(cheats) => {
+            let sha256 = cheats
+                .sha256()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            Some((cheats, sha256))
+        }
+        None => options
+            .cheats
+            .map(|path| read_cheats(path, options.hardware.expansion_pak))
+            .transpose()
+            .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?,
+    };
     let mut cheat_stores = 0;
     let mut cheat_skips = 0;
     let mut accessories = options
         .paks
         .read()
         .inspect_err(|_| options.format.startup_failure(StartupStage::ReadPak))?;
+    // A movie's Bio Sensors replace the option, which clap refuses with
+    // `--movie`.
+    for sensor in movie_devices
+        .iter()
+        .flat_map(|devices| &devices.bio_sensors)
+    {
+        let slot = &mut accessories[usize::from(sensor.port) - 1];
+        if slot.is_some() {
+            options.format.startup_failure(StartupStage::Input);
+            return Err(format!(
+                "--movie {}: port {} holds the movie's Bio Sensor, but the options put a Pak there",
+                options.movie.expect("read").display(),
+                sensor.port
+            ));
+        }
+        *slot = Some(pinch64_host::Accessory::BioSensor {
+            beats_per_minute: sensor.beats_per_minute,
+        });
+    }
     let mut planned_changes = options
         .paks
         .changes()
         .inspect_err(|_| options.format.startup_failure(StartupStage::ReadPak))?;
     let mut disk_changes = (!options.disk_changes.is_empty())
-        .then(|| crate::disk::Changes::load(options.disk_changes, options.disk, options.format))
+        .then(|| crate::disk::Changes::load(options.disk_changes, options.format))
         .transpose()?;
     if let Some(expected) = &movie_paks {
         let planned = paks::planned_events(&planned_changes);
@@ -676,16 +715,73 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     }
     // The resolved cartridge goes into a recorded movie.
     let (mut session, cartridge) = if options.disk_drive {
-        // Clap refuses a movie, a save and an SD card with --disk-drive.
+        // Clap refuses a save and an SD card with --disk-drive.
         boot_disk_drive(options, bytes, accessories[0].take())
     } else {
         boot_cartridge(options, bytes, save, movie_cartridge, accessories[0].take())
     }?;
+    // A drive alone has no cartridge to resolve; its line names the
+    // television the console booted with.
+    let cartridge = cartridge.unwrap_or_else(|| {
+        pinch64_host::movie::Cartridge::disk_drive_alone(session.machine().uses_pal_video_clock())
+    });
+    // The drive and the disk changes go into a recorded movie, and a
+    // replay's must match before the first request.
+    let drive = drive_line(&session);
+    let planned_disks = disk_changes
+        .as_ref()
+        .map(crate::disk::Changes::events)
+        .unwrap_or_default();
+    if let Some((recorded, recorded_disks)) = &movie_drive {
+        let label = format!("--movie {}", options.movie.expect("read").display());
+        let fail = |error: String| {
+            options.format.startup_failure(StartupStage::Input);
+            Err(format!("{label}: {error}"))
+        };
+        if movie_cartridge != Some(cartridge) {
+            return fail(format!(
+                "the movie was recorded on a console resolved as `{}`, but this run boots `{cartridge}`",
+                movie_cartridge.expect("read")
+            ));
+        }
+        if *recorded != drive {
+            let describe = |drive: &Option<pinch64_host::movie::DiskDrive>| {
+                drive
+                    .as_ref()
+                    .map_or("no 64DD".to_owned(), |drive| format!("`{drive}`"))
+            };
+            return fail(format!(
+                "the movie was recorded with {}, but this run has {}; pass the same --disk-drive or --disk-drive-ipl IPL and --disk",
+                describe(recorded),
+                describe(&drive)
+            ));
+        }
+        if *recorded_disks != planned_disks {
+            let list = |events: &[pinch64_host::movie::DiskEvent]| {
+                if events.is_empty() {
+                    "none".to_owned()
+                } else {
+                    events
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            };
+            return fail(format!(
+                "the movie's disk changes are {}, but the --disk-change options give {}; pass one --disk-change per `disk` line at its request, in its order",
+                list(recorded_disks),
+                list(&planned_disks)
+            ));
+        }
+    }
     // Workspace builds unify `native-rsp` into the host through the player
     // frontends; this reference tool runs blocks only with its own feature.
     if !cfg!(feature = "native-rsp") {
         session.set_native_rsp(false);
     }
+    // Snapshots, including `--roundtrip-after`, record the active cheats.
+    session.set_cheats(cheats.as_ref().map(|(cheats, _)| cheats.clone()));
     if options.sd_card.is_some() {
         session
             .attach_sd_card(sd_card)
@@ -712,10 +808,27 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None => options.voice.start(&mut session),
     }
     .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    // A movie's mouse replaces the option, which clap refuses with `--movie`.
     let mouse = options
         .mouse
-        .start(&mut session)
+        .start(
+            &mut session,
+            movie_devices.as_ref().and_then(|devices| devices.mouse),
+        )
         .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    // What a recorded movie names beside the script: the mouse and the
+    // Bio Sensors fitted at boot.
+    let devices = pinch64_host::movie::Devices {
+        mouse: mouse.map(|port| port as u8 + 1),
+        bio_sensors: (0..4)
+            .filter_map(|port| {
+                Some(pinch64_host::movie::BioSensor {
+                    port: port as u8 + 1,
+                    beats_per_minute: session.machine().bio_sensor(port)?,
+                })
+            })
+            .collect(),
+    };
     // A kiosk reset replaces the machine, and these diagnostics live in it
     // or count from its start, so a run cannot carry them across one.
     if options.paks.has_snap_station() {
@@ -812,12 +925,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         .paks
                         .has_snap_station()
                         .then_some(("a Snap Station", "--snap-station")),
+                    // A movie names its drive, checked before boot.
                     options
                         .paks
                         .has_transfer_pak()
                         .then_some(("a Transfer Pak", "--transfer-pak")),
                     options
                         .disk_drive_ipl
+                        .filter(|_| movie_drive.is_none())
                         .map(|_| ("a 64DD", "--disk-drive-ipl")),
                 ]
                 .into_iter()
@@ -966,11 +1081,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             disk_change_reports.extend(changes.apply(&mut session, index));
         }
         // The session applies codes only while the game has the VI enabled.
-        if let Some((cheats, _)) = &cheats {
-            let applied = session.apply_cheats(cheats);
-            cheat_stores += applied.stores;
-            cheat_skips += applied.skipped;
-        }
+        let applied = session.apply_cheats();
+        cheat_stores += applied.stores;
+        cheat_skips += applied.skipped;
         #[cfg(feature = "native-cpu")]
         if let Some(interval) = options.cpu_interval.filter(|i| i.after_request == index) {
             interval_start = Some(interval.begin(native.as_mut().expect("native engine required")));
@@ -995,6 +1108,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if let Some(digest) = &mut input_digest {
             digest.record(&ports);
         }
+        // The script's entry for the mouse's port is the mouse's input.
+        if let Some(recorder) = &mut recorder {
+            recorder.record(u64::from(index), ports);
+        }
         if let Some(port) = mouse {
             mouse::apply(&mut session, port, &mut ports);
         }
@@ -1003,9 +1120,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         {
             poll_error = Some(error);
             break;
-        }
-        if let Some(recorder) = &mut recorder {
-            recorder.record(u64::from(index), ports);
         }
         let mut exceptions = Exceptions::default();
         let mut record = |registers| {
@@ -1405,6 +1519,19 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
         .and_then(|halt| paks::made_events(&planned_changes, &pak_changes).map(|paks| (paks, halt)))
         .and_then(|recorded| {
+            let made = disk_change_reports
+                .iter()
+                .all(|report| report.problem().is_none());
+            let pending = disk_changes
+                .as_ref()
+                .is_some_and(|changes| changes.pending().next().is_some());
+            if made && !pending {
+                Ok(recorded)
+            } else {
+                Err("a disk change planned by --disk-change was not made".to_owned())
+            }
+        })
+        .and_then(|recorded| {
             if voice_problems.is_empty() {
                 Ok(recorded)
             } else {
@@ -1415,13 +1542,17 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             path,
             recorder,
             complete.map(|(paks, halt)| Recorded {
+                devices: devices.clone(),
+                drive: drive.clone(),
+                disks: planned_disks.clone(),
                 voice: voice.as_ref().map(voice::VoiceRun::recorded),
                 paks,
+                cheats: cheats.as_ref().map(|(cheats, _)| cheats.clone()),
                 halt,
                 rows: movie_rows,
             }),
             options.render.then_some(options.render_scale),
-            cartridge.expect("clap refuses --movie-out with --disk-drive"),
+            cartridge,
             &mut problems,
         )
         .unwrap_or(MovieOut {
@@ -2126,6 +2257,18 @@ fn describe_halt(halt: &Halt) -> (String, Option<String>) {
 
 type Booted = (CartridgeSession, Option<pinch64_host::movie::Cartridge>);
 
+/// The 64DD a session booted with, as a movie line: its IPL and the disk
+/// in the drive, by SHA-256.
+fn drive_line(session: &CartridgeSession) -> Option<pinch64_host::movie::DiskDrive> {
+    let machine = session.machine();
+    machine
+        .disk_drive_ipl()
+        .map(|ipl| pinch64_host::movie::DiskDrive {
+            ipl: lower_hex(&ipl.sha256()),
+            disk: machine.disk_image().map(|disk| lower_hex(&disk.sha256())),
+        })
+}
+
 fn boot_disk_drive(
     options: &RunOptions,
     bytes: Vec<u8>,
@@ -2314,11 +2457,15 @@ struct MovieOut {
 }
 
 /// What a recorded run adds to its script: the Voice Recognition Unit and
-/// what was said to it, the Pak changes it made, the kind of a halt that
-/// ended it, and each request's trace row.
+/// what was said to it, the Pak changes it made, the cheat codes it
+/// applied, the kind of a halt that ended it, and each request's trace row.
 struct Recorded {
+    drive: Option<pinch64_host::movie::DiskDrive>,
+    disks: Vec<pinch64_host::movie::DiskEvent>,
+    devices: pinch64_host::movie::Devices,
     voice: Option<pinch64_host::movie::VoiceUnit>,
     paks: Vec<pinch64_host::movie::PakEvent>,
+    cheats: Option<pinch64_host::cheats::Cheats>,
     halt: Option<String>,
     rows: Vec<String>,
 }
@@ -2334,10 +2481,14 @@ fn write_movie(
     cartridge: pinch64_host::movie::Cartridge,
     problems: &mut Vec<String>,
 ) -> Option<MovieOut> {
-    use pinch64_host::movie::{Movie, Render};
+    use pinch64_host::movie::{DriveParts, Movie, Render};
     let Recorded {
+        drive,
+        disks,
+        devices,
         voice,
         paks,
+        cheats,
         halt,
         rows,
     } = complete
@@ -2354,8 +2505,14 @@ fn write_movie(
         render.map_or(Render::Off, Render::Scale),
         cartridge,
         &script,
+        DriveParts {
+            drive: drive.as_ref(),
+            disks: &disks,
+        },
+        &devices,
         voice.as_ref(),
         &paks,
+        cheats.as_ref(),
         halt.as_deref(),
         &rows,
     )

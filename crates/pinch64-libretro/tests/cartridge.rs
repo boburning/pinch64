@@ -5253,7 +5253,7 @@ fn frontend_cheats_reach_the_value_the_game_keeps_in_its_cache() {
     // entry and an entry with an unsupported code apply nothing, and the
     // refusal is reported once.
     set_cheat(1, false, c"80003002 0011");
-    set_cheat(2, true, c"80003001 0022+F1003000 0001");
+    set_cheat(2, true, c"80003001 0022+88003000 0001");
     core.run(RUNS);
     assert_eq!(core.first_word(), 0x63);
     {
@@ -5280,16 +5280,64 @@ fn frontend_cheats_reach_the_value_the_game_keeps_in_its_cache() {
     set_cheat(0, true, c"D0003003 0011 80003003 0044");
     core.run(2);
     assert_eq!(core.first_word(), 0x44);
-    // An earlier state, whose line still holds 3, loads with the entries
-    // still set, and they apply to the restored game.
+    // A state binds the cheats it was saved with: `before` had entry 0
+    // alone. With other entries it is refused, once, and the game goes on.
+    take_notices();
     set_cheat(0, true, c"80003003 0055");
+    assert!(!unserialize(&before));
+    core.run(2);
+    assert_eq!(core.first_word(), 0x55);
+    let notices = take_notices();
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains("No load (cheats)")),
+        "{notices:?}"
+    );
+    // With the same entry again, the state, whose line still holds 3,
+    // loads and the entry applies to the restored game.
+    set_cheat(0, true, c"80003003 0063");
     assert!(unserialize(&before));
     core.run(RUNS);
-    assert_eq!(core.first_word(), 0x55);
+    assert_eq!(core.first_word(), 0x63);
+    // A state saved without cheats loads only once every cheat is off,
+    // which is how a player returns to a clean game.
+    // SAFETY: content is loaded.
+    unsafe { retro_cheat_reset() };
+    core.run(2);
+    let clean = serialize();
+    set_cheat(0, true, c"80003003 0055");
+    assert!(!unserialize(&clean));
+    set_cheat(0, false, c"80003003 0055");
+    assert!(unserialize(&clean));
     // A console reset boots the game again, and the entries apply to it.
+    set_cheat(0, true, c"80003003 0055");
     core.reset();
     core.run(RUNS);
     assert_eq!(core.first_word(), 0x55);
+}
+
+#[test]
+fn frontend_boot_time_cheats_apply_once_per_boot() {
+    // An F0 code set before the first field stores once when codes start,
+    // after the game stored its 3, and the game keeps the value.
+    let mut core = Core::load(&cheat_target()).unwrap();
+    set_cheat(0, true, c"F0003003 0063");
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0x63);
+    // Turned on while the game runs, another waits for a reset.
+    set_cheat(0, true, c"F0003003 0044");
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0x63);
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0x44);
+    // Without it, a reset leaves the game its own value.
+    // SAFETY: content is loaded.
+    unsafe { retro_cheat_reset() };
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 3);
 }
 
 /// RDRAM address of the voice guest's PIF frames, after its code and below

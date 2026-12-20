@@ -837,8 +837,8 @@ the board, so `--sd-card` refuses it; see
 
 `cartridge run --disk-drive IPL` takes a 4 MiB big-endian 64DD IPL in
 place of a cartridge image and boots a console with the drive attached, no
-disk and no cartridge. It refuses `--save`, `--save-out`, `--sd-card`,
-`--movie` and `--movie-out`. `--disk IMAGE` inserts an NDD, MAME or
+disk and no cartridge. It refuses `--save`, `--save-out` and `--sd-card`;
+movies record and replay it (see below). `--disk IMAGE` inserts an NDD, MAME or
 D64 disk image (see [Architecture](ARCHITECTURE.md); the last two in
 their NDD form),
 which is only read; written blocks last for the run. Reports then add a
@@ -849,12 +849,14 @@ next run's `--disk` continues from what the guest wrote, unless the guest
 rewrote the system area or disk ID blocks so that the image no longer
 loads. `--disk-change N:none|FILE` takes the disk out before request
 `N`, even mid-transfer, or inserts the NDD image FILE into the empty
-drive; `N:none` then `N:FILE` swaps disks, and a file taken out earlier
-in the run goes back in as the guest left it. Each change is reported
+drive; `N:none` then `N:FILE` swaps disks, and a disk of an image taken
+out earlier in the run, from any file of that image, goes back in as the
+same disk, with what the guest wrote to it. Each change is reported
 (`disk_changes` in JSON: `request`, `change` (`eject` or `insert`),
 `sha256` of the disk inserted or taken out with its writes,
-`written_blocks` for an ejected disk, and `outcome`); a refused change
-(`empty`, `occupied` or `invalid`) or one not made by the end fails the
+`written_blocks` for an ejected disk, counted over the whole run, and
+`outcome`); a refused change
+(`empty` or `occupied`) or one not made by the end fails the
 run. The `disk` section and `--disk-out` then
 describe the disk in the drive at the end: `inserted` is false, and
 `--disk-out` fails the run, when the drive ends empty. Reports name the disk's SHA-256 where
@@ -865,8 +867,7 @@ the 64DD handoff unit test cover the drive with authored programs; retail
 IPLs and disks are private inputs. `--disk-drive-ipl IPL` instead attaches
 the drive beside the cartridge IMAGE, which boots as usual and keeps its
 save options; `--disk` then goes into that drive. It refuses
-`--disk-drive`, `--movie` and `--movie-out`, and reports name the
-cartridge. Disk titles need the Expansion Pak:
+`--disk-drive`, and reports name the cartridge. Disk titles need the Expansion Pak:
 
 ```sh
 cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \
@@ -1055,9 +1056,11 @@ mouse instead: A and B are the left and right buttons, and the stick values
 are the motion added before each request while the entry holds, positive to
 the right and upward. A game's read returns the motion since its previous
 read, so with `--controller-polls` a request's first read shows its motion
-and later reads show none. JSON `mouse` gives the `port`. Movies and traces
-do not record the mouse, and poll input expects controllers only, so
-`--mouse` excludes `--movie`, `--movie-out`, `--verify-trace` and
+and later reads show none. JSON `mouse` gives the `port`. A `--movie-out`
+movie names the mouse's port in a `mouse` line, and its script holds the
+mouse's input; `--movie` plugs the mouse in there, so `--mouse` excludes
+`--movie`. Traces do not record the mouse, and poll input expects
+controllers only, so `--mouse` also excludes `--verify-trace` and
 `--poll-input`.
 
 To put a Bio Sensor in a Pak slot, add `--bio-sensor PORT=BPM` (port 1–4,
@@ -1065,10 +1068,13 @@ repeatable). Its synthetic pulse beats BPM times a minute of guest time
 from power-on (0 never beats); see
 [Bio Sensor](ARCHITECTURE.md#bio-sensor). JSON `paks` reports
 `{"kind": "bio_sensor", "beats_per_minute": BPM}` for the port. A port takes
-one Pak, and movies and traces do not record the sensor, so
-`--bio-sensor` excludes `--movie`, `--movie-out` and `--verify-trace`. A
-declared start describes a console without the sensor, so a script with
-one refuses `--bio-sensor`.
+one Pak. A `--movie-out` movie names each sensor and its rate in a
+`bio-sensor` line, and `--movie` fits them, refusing a Pak option for their
+ports; traces do not record the sensor, so `--bio-sensor` excludes
+`--movie` and `--verify-trace`. A
+declared start in an `--input` script describes a console without the
+sensor, so such a script refuses `--bio-sensor`; a movie names its sensors
+in `bio-sensor` lines instead.
 
 To put a Transfer Pak in a Pak slot, add `--transfer-pak PORT=GB_ROM` (port
 1–4, repeatable) with a Game Boy or Game Boy Color ROM. Its cartridge RAM
@@ -1399,14 +1405,25 @@ rendering writes guest memory, so it is part of the run. Line 4,
 `cartridge save KIND television ntsc|pal clock no|yes`, is what the core
 resolved from the image's header and its tables: the save board (`none`,
 `eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
-the boot television and the Joybus clock. Then come the
+the boot television and the Joybus clock. A run with `--disk-drive` alone has no
+cartridge, so its line is `cartridge save none television … clock no` with
+the television the IPL chose. Then come the
 controller script that the run used in the recording format, from `program`
+(without a cartridge, the boot disk's SHA-256, or the IPL's without a disk)
 and `start boot` (memory choices, save, clock and Pak identities at boot)
-to `end N`, `voice-unit PORT` and one `say REQUEST WORD|none` line per
+to `end N`, `disk-drive IPL_SHA256 [disk DISK_SHA256]` if a 64DD was
+attached (with the disk inserted at boot) and one `disk REQUEST
+none|DISK_SHA256` line per `--disk-change` at its request, in order,
+`mouse PORT` if the run used `--mouse`, one `bio-sensor PORT BPM` line per
+`--bio-sensor` in port order,
+`voice-unit PORT` and one `say REQUEST WORD|none` line per
 utterance at the request it was said before if the run used `--voice-unit`,
 one `pak REQUEST PORT none|rumble|controller SHA256` line per
 `--pak-change` at the request where it took effect (after any wait for the
-guest's serial work), `halt KIND` if the run halted during its last
+guest's serial work), one `cheat XXXXXXXX YYYY` line per code line of the `--cheats` file, in
+file order (uppercase, one space, comments and blank lines dropped; a file
+without codes adds none),
+`halt KIND` if the run halted during its last
 request (KIND as JSON `halt.kind`), a `trace` line and the N trace rows,
 including the halted request's. The file holds no image,
 save or card bytes. JSON `movie_out` gives `requests` (the requests the run
@@ -1414,7 +1431,7 @@ performed), `written` and the file's `sha256`, or `null`; text prints
 `Movie written N requests SHA-256 …` or `Movie not written`. A halted run
 still fails after writing its movie. A renderer halt depends on the host,
 so that run writes nothing, and neither does a run with a refused, skipped
-or unfinished Pak change, including a change planned after a halt, or a
+or unfinished Pak or disk change, including a change planned after a halt, or a
 `--say` that was not said or not answered. Recording excludes
 `--poll-input`, `--roundtrip-after`, `--sd-card`,
 `--is-viewer`, `--verify-trace`, `--movie` and the `--until-*` objectives.
@@ -1428,18 +1445,36 @@ pinch64 cartridge run --movie run.movie --save start.sav --render \
 
 `--movie MOVIE` replaces `--input`, `--verify-trace` and `--fields` (a
 matching `--fields` is accepted). Supply the same image, starting save and
-Paks, memory choices (`--expansion-pak`, `--buffered-eeprom`) and rendering,
+Paks (the movie supplies its mouse and Bio Sensors, so no option may put a
+Pak in their ports), memory choices (`--expansion-pak`, `--buffered-eeprom`) and rendering,
 and one `--pak-change REQUEST:PORT=…` per `pak` line at the request it names,
 with a card file of the named SHA-256 for `controller`. Other Pak changes are
 refused before boot, with the movie's list in the message. `pak` lines name
 ports 1–4, come in request then port order, at most one per port and request.
-A movie with a `voice-unit` line (whose port has no Pak in the start line
+A movie with a `disk-drive` line needs the same `--disk-drive` or
+`--disk-drive-ipl` IPL and boot `--disk`, and one `--disk-change` per `disk`
+line at its request and in its order, with a disk file whose NDD form
+has the named SHA-256 for an insertion (the image's identity, as loaded,
+not the guest's later writes to it). A run with another drive, boot disk or
+change list, or a 64DD for a movie without one, is refused before the first
+request, with the movie's and the run's drive or change list in the message.
+A `disk` line's insertion of an image taken out earlier in the run puts that
+disk back as the guest left it, whichever file supplies the image.
+A movie with a `mouse` or `bio-sensor` line plugs the mouse into that port,
+or fits a Bio Sensor of that rate in its Pak slot, at boot; the mouse's,
+sensors' and voice unit's ports differ and the start line puts no Pak
+there, and no `pak` line names the mouse's port. A movie with a `voice-unit` line (whose port has no Pak in the start line
 or a `pak` line) plugs the unit into that port at boot and
 says each `say` line's utterance before its request. The unit must take it
 there, after the game read the previous one, or the run fails with a
 ``--movie `say REQUEST WORD`: the unit refused it`` problem; the outcomes
 must be `answered`, as for `--say`. JSON `voice_unit` reports them with
 `planned` equal to the line's request.
+A movie with `cheat` lines applies those codes under the `--cheats` rule
+and refuses `--cheats`. The replay's `cheats` SHA-256 is that of the lines'
+codes, one per line with a final newline, so it equals the recording's only
+for a file already in that form. A code outside the memory that the start
+line chooses is refused before boot.
 A replayed change that takes effect at another request than its line names
 fails the run with a problem on stderr; JSON shows it as a `pak_changes`
 entry whose `request` differs from `planned`, even when every trace row matches.
@@ -3609,6 +3644,44 @@ virtual device, such as the Linux uinput pads of
 [`tools/virtual-gamepad`](../tools/virtual-gamepad/README.md), covers the OS device-discovery path. Driving an
 external frontend such as RetroArch with them is not qualified yet.
 
+### Rollback reference
+
+`pinch64 cartridge rollback IMAGE --fields N --input SCRIPT --late PORT=K`
+runs a controller script the way a rollback session would. Each late port's
+entry for a request becomes known K requests later (1 to 15). Until then the
+session predicts the port's last known state, or a resting controller before
+it knows any. A late port's occupancy is agreed before the session, so a
+script that connects or disconnects it is refused. When an entry contradicts
+the state a request ran with, the session restores the latest in-memory
+checkpoint at or before that request and runs again up to the frontier. After
+the last request every entry is known, and the remaining predictions are
+repaired. Checkpoints are full `CartridgeSnapshot`s taken before each request
+in the window, with the renderer's continuation under `--render`. Each field
+reports the [replay trace](#headless-cartridge-field-runs) line of its last execution, and
+`confirmed` when the entries known at the end confirm every state it ran
+with. A complete session (`complete`, exit 0) has every field confirmed and
+reports exactly the trace of `cartridge run --replay-trace` on the same
+script. A halt stops the session; `halt.speculative` says the halting
+request ran on a prediction, so the confirmed timeline may not reach that
+halt, and later fields are missing. `rollback` counts rollbacks and
+replayed requests, the capture attempts at boundaries without a checkpoint
+(`checkpoints_unavailable`: while RDP output is pending, after a render
+halt, or when the renderer cannot give its continuation), and the encoded
+size of the latest checkpoint, and gives p50, p95 and maximum host times for
+checkpoint capture, restore, first executions and replays. Each capture
+allocates a new checkpoint; retained memory, allocations and GPU waits are
+not yet measured separately. It runs the reference CPU engine only. Transport,
+peers, save publication and rumble or audio delivery during replay are not
+part of it; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
+
+Authored tests compare four lateness layouts, including several seats for
+one participant, with the plain run on a guest that folds every poll reply
+into RDRAM, the framebuffer and queued audio, with and without the
+renderer, and one layout on a guest whose picture comes from the RDP. A
+session that skips the restore fails them. Another guest halts on one
+input combination, to check speculative and confirmed halts. The tests do
+not cover RDP work that depends on input or unavailable checkpoints.
+
 ### Focused regression cases
 
 - Author a redistributable guest that reads all four separate digital/analog
@@ -4180,20 +4253,32 @@ outstanding work in its issue; an early pilot is not universal compatibility.
 
 `pinch64 cartridge run --cheats FILE` applies a GameShark code file: one
 `XXXXXXXX YYYY` code per line with `#` comments. The supported subset is 80/81
-cached stores, A0/A1 uncached stores, D0-D3 conditionals and the 50 repeater
-(see `pinch64_host::cheats`). The runner reads the file before boot and refuses
+cached stores, A0/A1 uncached stores, D0-D3 conditionals, the 50 repeater
+and F0/F1 boot-time stores (see `pinch64_host::cheats`). The runner reads the file before boot and refuses
 it whole, with a line number, for any malformed or unsupported line: another
 code type, text that is not two hex fields, a byte value above `00FF`, an odd
-halfword address or repeat step, a conditional or repeater not followed by a
-store, or an address outside installed RDRAM (8 MiB with `--expansion-pak`).
+halfword address or repeat step, a conditional or repeater not followed by an
+80/81/A0/A1 store, or an address outside installed RDRAM (8 MiB with
+`--expansion-pak`).
 
-Codes apply in file order before every field request, but only while the
+Boot-time F0/F1 codes are cached stores made once per boot: at the first
+request boundary after a cold boot or reset that finds the VI enabled,
+before the other codes, where mupen64plus-core makes them at its first VI.
+Boot-time codes set after that wait for the next reset. A game that
+enables the VI for a logo before it loads its main code, or a 64DD boot
+whose IPL enables it first, overwrites a boot-time patch to code loaded
+later, as under mupen64plus-core. Snapshots record whether a
+boot's codes have started, so a restore neither repeats nor skips them;
+`boot_time_cheats_apply_once_per_boot_when_codes_start` covers this.
+
+The other codes apply in file order before every field request, but only while the
 game has the VI enabled (`VI_CTRL` selects a pixel type), which can start
 while the screen is still black; a game that turns the VI off pauses them.
 `cheats_apply_only_while_the_game_has_the_vi_enabled` in the host's
 cartridge tests covers the start, the pause and a state restored from boot.
-This rule is a deterministic host choice that reads guest state alone, so a
-restored snapshot or a replay applies codes at the same requests; the
+This rule is a deterministic host choice that reads guest state and the
+snapshot-recorded start of this boot's codes, so a restored snapshot or a
+replay applies codes at the same requests; the
 device runs its list from the game's interrupt handling. Applying codes from boot let
 boot code and early setup see the writes, and one retail game never
 produced a picture. A cached store writes the D-cache line that holds
@@ -4219,10 +4304,18 @@ mapped yet is skipped and counted. The report adds
 The libretro core applies the frontend's cheat entries with the same
 parser and rule (see its [README](../crates/pinch64-libretro/README.md#cheats));
 `frontend_cheats_reach_the_value_the_game_keeps_in_its_cache` covers entry
-order, refusal, removal, state load and reset. The pilot does not cover
-movies, traces or replay (`--cheats` conflicts with `--movie`, `--movie-out`,
-`--verify-trace` and `--code-verify`, whose files do not record cheats),
-cheat identity in snapshots, boot-time or button-activated codes, or a
+order, refusal, removal, state load and reset. A state records the
+SHA-256 of the active codes (as for a movie's `cheat` lines) and restores
+only into a session with the same cheats, or with none for a state saved
+without them; `a_snapshot_restores_only_with_the_cheats_it_was_saved_with`
+covers the refusals, which leave the machine unchanged. `--movie-out` records the
+codes as `cheat` lines, and `--movie` applies the movie's own codes and so
+refuses `--cheats` (see `--movie-out` under
+[headless cartridge field runs](#headless-cartridge-field-runs)). A trace
+binds no cheats, as it binds no input: `--verify-trace` needs the same
+`--cheats` file as the run that wrote it. Code-record files do not record
+cheats, so `--cheats` conflicts with `--code-verify`. The pilot does not
+cover button-activated codes, revision association, or a
 standalone player toggle.
 
 ### Image clarity comparisons

@@ -3,7 +3,7 @@
 //! 64DD disk changes between requests and what the guest wrote to the disk
 //! in the drive, for cartridge diagnostics. Disk files are only read.
 
-use pinch64_core::{DiskImage, Machine};
+use pinch64_core::{DiskImage, DiskWrites, Machine};
 use pinch64_host::{CartridgeSession, sha256_hex};
 use std::path::{Path, PathBuf};
 
@@ -44,7 +44,7 @@ pub(crate) fn last_change(planned: &[PlannedChange]) -> Option<u32> {
 /// One change with its disk read, ready to apply.
 struct Change {
     before: u32,
-    disk: Option<(PathBuf, DiskImage)>,
+    disk: Option<DiskImage>,
 }
 
 /// What one change did, for the report.
@@ -87,31 +87,25 @@ impl ChangeReport {
     }
 }
 
-/// The planned changes and the disks taken out so far. A disk inserted
-/// again from the same file is the disk as the guest left it.
+/// The planned changes and the disks taken out so far. A disk of an image
+/// taken out earlier in the run, from whichever file, goes back in as the
+/// guest left it, so a movie's `disk` lines, which name images, decide it.
 pub(crate) struct Changes {
     pending: Vec<Change>,
-    /// The file of the disk in the drive.
-    inserted: Option<PathBuf>,
-    /// Ejected disks, with the guest's writes, by file.
-    ejected: Vec<(PathBuf, Vec<u8>)>,
+    /// Ejected disks with the guest's writes; each image's latest.
+    ejected: Vec<(DiskImage, DiskWrites)>,
 }
 
 /// A file's key: its canonical path when it has one, so that two spellings
-/// of one file name the same disk.
+/// of one file are read once.
 fn key(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
 }
 
 impl Changes {
     /// Read every disk the changes insert, in request order with the given
-    /// order kept within a request. `initial` is the file of the disk
-    /// inserted at boot.
-    pub(crate) fn load(
-        planned: &[PlannedChange],
-        initial: Option<&Path>,
-        format: crate::Format,
-    ) -> Result<Self, String> {
+    /// order kept within a request.
+    pub(crate) fn load(planned: &[PlannedChange], format: crate::Format) -> Result<Self, String> {
         // Each file is read once; its changes share the image.
         let mut read: Vec<(PathBuf, DiskImage)> = Vec::new();
         let mut pending = Vec::with_capacity(planned.len());
@@ -128,7 +122,7 @@ impl Changes {
                             disk
                         }
                     };
-                    Some((file, disk))
+                    Some(disk)
                 }
             };
             pending.push(Change {
@@ -140,7 +134,6 @@ impl Changes {
         pending.reverse();
         Ok(Self {
             pending,
-            inserted: initial.map(key),
             ejected: Vec::new(),
         })
     }
@@ -160,7 +153,7 @@ impl Changes {
             let change = self.pending.pop().expect("a due change");
             reports.push(match change.disk {
                 None => self.eject(session, index),
-                Some((file, disk)) => self.insert(session, index, file, disk),
+                Some(disk) => self.insert(session, index, disk),
             });
         }
         reports
@@ -178,16 +171,19 @@ impl Changes {
                 "empty"
             },
         };
-        if let Some((bytes, blocks)) = session.eject_disk() {
+        let written = session
+            .machine()
+            .disk_image()
+            .and_then(|_| session.machine().written_disk_image())
+            .filter(|_| session.halted().is_none());
+        if let Some((disk, writes)) = session.take_disk() {
+            let (bytes, blocks) = written.expect("a disk in the drive has an image");
             report.sha256 = Some(sha256_hex(&bytes));
             report.written_blocks = Some(blocks);
             report.outcome = "done";
-            let file = self
-                .inserted
-                .take()
-                .expect("a disk in the drive has a file");
-            self.ejected.retain(|(other, _)| *other != file);
-            self.ejected.push((file, bytes));
+            self.ejected
+                .retain(|(other, _)| other.sha256() != disk.sha256());
+            self.ejected.push((disk, writes));
         }
         report
     }
@@ -196,7 +192,6 @@ impl Changes {
         &mut self,
         session: &mut CartridgeSession,
         index: u32,
-        file: PathBuf,
         disk: DiskImage,
     ) -> ChangeReport {
         let mut report = ChangeReport {
@@ -206,21 +201,34 @@ impl Changes {
             written_blocks: None,
             outcome: "done",
         };
-        let disk = match self.ejected.iter().find(|(other, _)| *other == file) {
-            // The guest's writes leave the disk readable as an NDD dump,
-            // but a rewritten system area can make it unreadable.
-            Some((_, bytes)) => match DiskImage::new(bytes.as_slice().into()) {
-                Ok(disk) => disk,
-                Err(_) => {
-                    report.outcome = "invalid";
-                    return report;
+        let returning = self
+            .ejected
+            .iter()
+            .position(|(other, _)| other.sha256() == disk.sha256());
+        let fresh = crate::result::lower_hex(&disk.sha256());
+        let inserted = match returning {
+            // The same disk, under its identity, with what the guest wrote.
+            Some(position) => {
+                let (disk, writes) = self.ejected[position].clone();
+                let inserted = session.insert_disk_with_writes(disk, writes);
+                if inserted {
+                    self.ejected.remove(position);
                 }
-            },
-            None => disk,
+                inserted
+            }
+            None => session.insert_disk(disk),
         };
-        report.sha256 = Some(crate::result::lower_hex(&disk.sha256()));
-        if session.insert_disk(disk) {
-            self.inserted = Some(file);
+        if inserted {
+            report.sha256 = Some(match returning {
+                Some(_) => {
+                    let (bytes, _) = session
+                        .machine()
+                        .written_disk_image()
+                        .expect("the inserted disk has an image");
+                    sha256_hex(&bytes)
+                }
+                None => fresh,
+            });
         } else {
             report.outcome = if session.halted().is_some() {
                 "unavailable"
@@ -229,6 +237,22 @@ impl Changes {
             };
         }
         report
+    }
+
+    /// The changes as movie lines, in the order they are made, each disk
+    /// named by its image's SHA-256.
+    pub(crate) fn events(&self) -> Vec<pinch64_host::movie::DiskEvent> {
+        self.pending
+            .iter()
+            .rev()
+            .map(|change| pinch64_host::movie::DiskEvent {
+                request: change.before,
+                disk: change
+                    .disk
+                    .as_ref()
+                    .map(|disk| crate::result::lower_hex(&disk.sha256())),
+            })
+            .collect()
     }
 
     /// Changes still pending after `requests`, which never ran.
@@ -300,5 +324,89 @@ pub(crate) fn report(machine: &Machine, out: Option<&Path>) -> Report {
     Report {
         disk: written.map(|(bytes, blocks)| (blocks, sha256_hex(&bytes))),
         export,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pinch64_core::{CartridgeImage, DiskDriveIpl};
+    use pinch64_host::LaunchHardware;
+
+    const BLOCK: usize = 232 * 85;
+
+    /// A retail disk of type 0 with only its system blocks.
+    fn disk_bytes() -> Vec<u8> {
+        let mut record = [0u8; 0xe8];
+        record[..4].copy_from_slice(&0xe848_d316u32.to_be_bytes());
+        record[4] = 0x10;
+        record[5] = 0x10;
+        record[0x18..0x1c].fill(0xff);
+        record[0x1c] = 0x80;
+        let mut bytes = vec![0; 0x3dec800];
+        for lba in [0, 1, 8, 9] {
+            for sector in bytes[lba * BLOCK..(lba + 1) * BLOCK]
+                .as_chunks_mut::<0xe8>()
+                .0
+            {
+                *sector = record;
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_disk_taken_out_goes_back_in_from_any_file_of_its_image() {
+        let dir = std::env::temp_dir().join(format!("pinch64-disk-return-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes = disk_bytes();
+        let copy = dir.join("copy.ndd");
+        std::fs::write(&copy, &bytes).unwrap();
+        let disk = DiskImage::from_dump(&bytes).unwrap();
+
+        let mut ipl = vec![0; 4 << 20];
+        ipl[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+        let cartridge = CartridgeImage::from_bytes(
+            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec(),
+        )
+        .unwrap();
+        let mut session = CartridgeSession::boot_image_with_disk_drive(
+            cartridge,
+            None,
+            LaunchHardware::default(),
+            None,
+            DiskDriveIpl::new(ipl.into()).unwrap(),
+            Some(disk.clone()),
+        )
+        .unwrap();
+        // Stand in for a guest write: one block in the user area.
+        let mut file = b"P64DDW\x00\x01".to_vec();
+        file.extend(disk.sha256());
+        file.extend(1u32.to_be_bytes());
+        file.extend(24u16.to_be_bytes());
+        file.extend(vec![0x5a; BLOCK]);
+        let writes = DiskWrites::from_file(&disk, &file).unwrap();
+        assert!(session.resume_disk_writes(writes.clone()));
+        let (written, _) = session.machine().written_disk_image().unwrap();
+
+        // The disk was loaded from another file than the one put back.
+        let planned = ["0:none", &format!("0:{}", copy.display()), "1:none"]
+            .map(|text| planned_change(text).unwrap());
+        let mut changes = Changes::load(&planned, crate::Format::Text).unwrap();
+        // The copy has been read; nothing is left behind if a check fails.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let reports = changes.apply(&mut session, 0);
+        assert!(reports.iter().all(|report| report.outcome == "done"));
+        assert_eq!(reports[0].written_blocks, Some(1));
+        assert_eq!(reports[1].sha256, Some(sha256_hex(&written)));
+        // The same disk, under its identity, with the write.
+        assert_eq!(
+            session.machine().disk_image().map(DiskImage::sha256),
+            Some(disk.sha256())
+        );
+        assert_eq!(session.machine().disk_writes(), Some(&writes));
+        // Taken out again, it still counts the write.
+        let reports = changes.apply(&mut session, 1);
+        assert_eq!(reports[0].written_blocks, Some(1));
     }
 }

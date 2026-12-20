@@ -1,0 +1,482 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `pinch64 cartridge rollback`: run a controller script as a rollback
+//! session would, where some ports' entries arrive late, and report the
+//! confirmed timeline in the same replay trace lines as `cartridge run`.
+//!
+//! A late port's entry for request `j` becomes known at the start of request
+//! `j + K`, its lateness. Until then the session predicts the port's last
+//! known state. When an entry arrives that differs from the state a request
+//! ran with, the session restores the latest checkpoint at or before that
+//! request and runs the requests again up to the frontier with what is now
+//! known. After the last request every entry is known, and the session
+//! repairs the remaining predictions the same way. Each request's reported
+//! result is that of its last execution, so a correct session reports the
+//! trace of a plain run of the same script.
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use pinch64_core::ControllerState;
+use pinch64_host::script::{Script, Start};
+use pinch64_host::{CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware};
+
+use crate::result::lower_hex;
+use crate::{Format, StartupStage};
+
+/// The most requests a port's entries may arrive late. The session keeps one
+/// full checkpoint per request in the window, each holding all of RDRAM.
+pub const MAX_LATENESS: u32 = 15;
+
+pub struct RollbackOptions<'a> {
+    pub image: &'a Path,
+    pub fields: u32,
+    pub input: &'a Path,
+    /// Ports, counted from 0, and how many requests late their entries arrive.
+    pub late: &'a [(usize, u32)],
+    pub save: Option<&'a Path>,
+    pub expansion_pak: bool,
+    pub render: bool,
+    pub format: Format,
+}
+
+/// Parse `PORT=REQUESTS`: a port from 1 to 4 and a lateness from 1 to
+/// [`MAX_LATENESS`]. Returns the port counted from 0.
+pub fn parse_late(text: &str) -> Result<(usize, u32), String> {
+    let (port, late) = text
+        .split_once('=')
+        .ok_or_else(|| String::from("expected PORT=REQUESTS"))?;
+    let port = match port {
+        "1" | "2" | "3" | "4" => port.parse::<usize>().expect("a digit") - 1,
+        _ => return Err(format!("invalid port {port:?}: expected 1 to 4")),
+    };
+    match late.parse::<u32>() {
+        Ok(late @ 1..=MAX_LATENESS) => Ok((port, late)),
+        _ => Err(format!(
+            "invalid lateness {late:?}: expected 1 to {MAX_LATENESS} requests"
+        )),
+    }
+}
+
+/// One request's result in its latest execution.
+struct Record {
+    outcome: &'static str,
+    ticks: u64,
+    trace: String,
+}
+
+/// Elapsed host times of one kind of step.
+#[derive(Default)]
+struct Times(Vec<Duration>);
+
+impl Times {
+    fn time<T>(&mut self, step: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let result = step();
+        self.0.push(start.elapsed());
+        result
+    }
+
+    fn json(&self) -> serde_json::Value {
+        let mut ns: Vec<u128> = self.0.iter().map(Duration::as_nanos).collect();
+        ns.sort_unstable();
+        let at = |fraction: f64| {
+            ns.get(((ns.len() - 1) as f64 * fraction).round() as usize)
+                .copied()
+        };
+        if ns.is_empty() {
+            return serde_json::json!({"count": 0});
+        }
+        serde_json::json!({
+            "count": ns.len(),
+            "p50_ns": at(0.5),
+            "p95_ns": at(0.95),
+            "max_ns": ns.last(),
+        })
+    }
+}
+
+/// The session: the machine, what it ran with, and its checkpoints.
+struct Rollback<'a> {
+    session: CartridgeSession,
+    script: &'a Script,
+    /// Lateness of each port; 0 for a local port.
+    late: [u32; 4],
+    /// The greatest lateness.
+    window: u32,
+    /// Each port's occupancy, fixed for the session.
+    connected: [bool; 4],
+    /// The ports each executed request ran with.
+    ran: Vec<[Option<ControllerState>; 4]>,
+    records: Vec<Record>,
+    /// Checkpoints before requests, oldest first. A boundary where the
+    /// session cannot take one has none.
+    checkpoints: VecDeque<(u32, CartridgeSnapshot)>,
+    /// The halt that stopped the session.
+    halt: Option<(String, Option<String>)>,
+    /// The frontier whose entries the latest repair or request knew.
+    known: u32,
+    rollbacks: u32,
+    replayed: u32,
+    longest: u32,
+    unavailable: u32,
+    capture: Times,
+    restore: Times,
+    request: Times,
+    replay: Times,
+}
+
+impl Rollback<'_> {
+    /// The ports for request `request` with entries known at `frontier`.
+    /// Known entries come from the script; others repeat the port's last
+    /// known state, or rest before any is known.
+    fn ports(&self, request: u32, frontier: u32) -> [Option<ControllerState>; 4] {
+        let script = self.script.ports_at(u64::from(request));
+        std::array::from_fn(|port| {
+            let late = self.late[port];
+            if late == 0 || request + late <= frontier {
+                return script[port];
+            }
+            if !self.connected[port] {
+                return None;
+            }
+            Some(
+                frontier
+                    .checked_sub(late)
+                    .and_then(|known| self.script.ports_at(u64::from(known))[port])
+                    .unwrap_or_default(),
+            )
+        })
+    }
+
+    /// Run request `request` with entries known at `frontier`, keeping a
+    /// checkpoint before it, and record its result. Returns false on a halt.
+    fn run(&mut self, request: u32, frontier: u32, replay: bool) -> bool {
+        let index = request as usize;
+        if !self.checkpoints.iter().any(|(at, _)| *at == request) {
+            match self.capture.time(|| self.session.snapshot()) {
+                Some(snapshot) => self.checkpoints.push_back((request, snapshot)),
+                None => self.unavailable += 1,
+            }
+        }
+        let ports = self.ports(request, frontier);
+        self.known = frontier;
+        let times = if replay {
+            &mut self.replay
+        } else {
+            &mut self.request
+        };
+        let outcome = times.time(|| self.session.run_field_with_ports(ports));
+        let (outcome, image) = match outcome {
+            CartridgeField::Field => ("field", super::scanout(&self.session)),
+            CartridgeField::NoField => ("no_field", None),
+            CartridgeField::Halted(halt) => {
+                let (reason, detail) = super::describe_halt(&halt);
+                self.halt = Some((reason, detail));
+                ("halted", None)
+            }
+        };
+        let batches = self.session.take_audio();
+        let record = Record {
+            outcome,
+            ticks: self.session.machine().observe_cpu().time.ticks(),
+            trace: super::replay_trace(request, &self.session, image.as_ref(), &batches),
+        };
+        self.ran.truncate(index);
+        self.ran.push(ports);
+        self.records.truncate(index);
+        self.records.push(record);
+        self.halt.is_none()
+    }
+
+    /// Whether request `request` ran with states that entries known at
+    /// `frontier` confirm on every port, rather than with a prediction.
+    fn confirmed(&self, request: u32, frontier: u32) -> bool {
+        let script = self.script.ports_at(u64::from(request));
+        let ran = &self.ran[request as usize];
+        (0..4).all(|port| {
+            let late = self.late[port];
+            // An empty port's state is agreed for the whole session.
+            (late == 0 || !self.connected[port] || request + late <= frontier)
+                && ran[port] == script[port]
+        })
+    }
+
+    /// Whether request `request` ran with a port state that differs from
+    /// an entry known at `frontier`.
+    fn mispredicted(&self, request: u32, frontier: u32) -> bool {
+        let script = self.script.ports_at(u64::from(request));
+        let ran = &self.ran[request as usize];
+        (0..4).any(|port| {
+            let late = self.late[port];
+            (late == 0 || request + late <= frontier) && ran[port] != script[port]
+        })
+    }
+
+    /// With the entries known at `frontier`, repair the requests before
+    /// `end`: restore the latest checkpoint at or before the first request
+    /// that ran with a state a known entry contradicts, and run again up to
+    /// `end`. Returns false if a request halts.
+    fn repair(&mut self, frontier: u32, end: u32) -> Result<bool, String> {
+        self.known = frontier;
+        // Earlier requests were repaired when their last entries arrived.
+        let first = (end.saturating_sub(self.window)..end)
+            .find(|&request| self.mispredicted(request, frontier));
+        let Some(first) = first else {
+            return Ok(true);
+        };
+        let Some(position) = self.checkpoints.iter().rposition(|(at, _)| *at <= first) else {
+            return Err(format!(
+                "request {first} needs a repair, but no checkpoint at or before it remains"
+            ));
+        };
+        let (from, _) = self.checkpoints[position];
+        // Later checkpoints describe the timeline being replaced.
+        self.checkpoints.truncate(position + 1);
+        let snapshot = &self.checkpoints[position].1;
+        self.restore
+            .time(|| self.session.restore(snapshot))
+            .map_err(|error| format!("restoring before request {from}: {error}"))?;
+        self.rollbacks += 1;
+        self.replayed += end - from;
+        self.longest = self.longest.max(end - from);
+        for request in from..end {
+            if !self.run(request, frontier, true) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// After repairing at `frontier`, forget checkpoints no later repair
+    /// can need: the latest one at or before the oldest request whose
+    /// entries may still change is kept.
+    fn forget(&mut self, frontier: u32) {
+        let oldest = (frontier + 1).saturating_sub(self.window);
+        while self.checkpoints.len() > 1 && self.checkpoints[1].0 <= oldest {
+            self.checkpoints.pop_front();
+        }
+    }
+}
+
+pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
+    let fail = |stage| options.format.startup_failure(stage);
+    let bytes = crate::case::read_bounded(
+        options.image,
+        pinch64_core::CARTRIDGE_ROM_MAX_BYTES as u64,
+        "cartridge image",
+    )
+    .inspect_err(|_| fail(StartupStage::ReadImage))
+    .map_err(|error| error.to_string())?;
+    let save = options
+        .save
+        .map(|path| {
+            crate::case::read_bounded(path, super::SAVE_READ_LIMIT, "save file")
+                .map(Vec::into_boxed_slice)
+        })
+        .transpose()
+        .inspect_err(|_| fail(StartupStage::ReadSave))
+        .map_err(|error| error.to_string())?;
+    let save_id = save.as_deref().map(pinch64_host::sha256_hex);
+    let hardware = LaunchHardware {
+        expansion_pak: options.expansion_pak,
+        ..LaunchHardware::default()
+    };
+    let mut session = CartridgeSession::boot_with_hardware(bytes, save, hardware)
+        .inspect_err(|_| fail(StartupStage::Boot))
+        .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    if !cfg!(feature = "native-rsp") {
+        session.set_native_rsp(false);
+    }
+    let (script, _) =
+        super::load_script(options.input, false).inspect_err(|_| fail(StartupStage::Input))?;
+    let mut start = Start::Boot {
+        expansion_pak: hardware.expansion_pak,
+        eeprom_mode: hardware.eeprom_mode,
+        save: save_id,
+        clock: session
+            .cartridge_clock()
+            .map(|clock| Start::clock_blocks(&clock)),
+        pak: None,
+        ports: [None, None, None],
+    };
+    let label = options.input.display().to_string();
+    let (script, clock) = super::check_script(
+        &label,
+        script,
+        &lower_hex(&session.cartridge_sha256()),
+        &mut start,
+        Some(options.fields),
+        hardware,
+        &[],
+    )
+    .inspect_err(|_| fail(StartupStage::Input))?;
+    if let Some(clock) = clock {
+        assert!(
+            session.set_cartridge_clock(clock),
+            "a booted session with a clock accepts a whole-second state"
+        );
+    }
+    let mut late = [0; 4];
+    for &(port, requests) in options.late {
+        if late[port] != 0 {
+            fail(StartupStage::Input);
+            return Err(format!("--late: port {} is given twice", port + 1));
+        }
+        late[port] = requests;
+    }
+    // Occupancy is agreed before the session, so it cannot change on a
+    // late port: a prediction could not know of the change.
+    let first = script.ports_at(0);
+    let connected = first.map(|port| port.is_some());
+    for request in 1..options.fields {
+        let ports = script.ports_at(u64::from(request));
+        if let Some(port) =
+            (0..4).find(|&port| late[port] != 0 && ports[port].is_some() != connected[port])
+        {
+            fail(StartupStage::Input);
+            return Err(format!(
+                "{label}: port {} is late, so it must stay {} for the session, but request {request} {} it",
+                port + 1,
+                if connected[port] {
+                    "connected"
+                } else {
+                    "empty"
+                },
+                if connected[port] {
+                    "disconnects"
+                } else {
+                    "connects"
+                },
+            ));
+        }
+    }
+    let renderer = if options.render {
+        Some(
+            super::attach_renderer(&mut session, hardware.expansion_pak, 1, false)
+                .inspect_err(|_| fail(StartupStage::Renderer))?,
+        )
+    } else {
+        None
+    };
+    let window = late.into_iter().max().unwrap_or(0);
+    let mut rollback = Rollback {
+        session,
+        script: &script,
+        late,
+        window,
+        connected,
+        ran: Vec::new(),
+        records: Vec::new(),
+        checkpoints: VecDeque::new(),
+        halt: None,
+        known: 0,
+        rollbacks: 0,
+        replayed: 0,
+        longest: 0,
+        unavailable: 0,
+        capture: Times::default(),
+        restore: Times::default(),
+        request: Times::default(),
+        replay: Times::default(),
+    };
+    let mut problem = None;
+    let mut ran = true;
+    for frontier in 0..options.fields {
+        ran = match rollback.repair(frontier, frontier) {
+            Ok(ran) => ran,
+            Err(error) => {
+                problem = Some(error);
+                false
+            }
+        };
+        if !ran {
+            break;
+        }
+        rollback.forget(frontier);
+        if !rollback.run(frontier, frontier, false) {
+            ran = false;
+            break;
+        }
+    }
+    // Every entry is known once the inputs stop arriving.
+    let complete = ran
+        && match rollback.repair(options.fields + window, options.fields) {
+            Ok(ran) => ran,
+            Err(error) => {
+                problem = Some(error);
+                false
+            }
+        };
+    // A halt on a prediction may not be in the confirmed timeline.
+    let speculative = rollback.halt.is_some()
+        && !rollback.confirmed(rollback.records.len() as u32 - 1, rollback.known);
+    let checkpoint_bytes = rollback
+        .checkpoints
+        .back()
+        .map(|(_, snapshot)| snapshot.to_bytes().len());
+    let report = serde_json::json!({
+        "format": "pinch64-cartridge-rollback",
+        "version": 1,
+        "cartridge_sha256": lower_hex(&rollback.session.cartridge_sha256()),
+        "renderer": renderer,
+        "requested_fields": options.fields,
+        "late": options.late.iter().map(|&(port, requests)| serde_json::json!({
+            "port": port + 1,
+            "requests": requests,
+        })).collect::<Vec<_>>(),
+        "complete": complete,
+        "halt": rollback.halt.as_ref().map(|(reason, detail)| serde_json::json!({
+            "kind": reason,
+            "detail": detail,
+            "speculative": speculative,
+        })),
+        "problem": problem,
+        "fields": rollback.records.iter().enumerate().map(|(index, record)| serde_json::json!({
+            "index": index + 1,
+            "outcome": record.outcome,
+            "ticks": record.ticks,
+            "replay_trace": record.trace,
+            "confirmed": rollback.confirmed(index as u32, rollback.known),
+        })).collect::<Vec<_>>(),
+        "rollback": {
+            "rollbacks": rollback.rollbacks,
+            "replayed_requests": rollback.replayed,
+            "longest_replay": rollback.longest,
+            "checkpoints_unavailable": rollback.unavailable,
+            "checkpoint_bytes": checkpoint_bytes,
+            "capture": rollback.capture.json(),
+            "restore": rollback.restore.json(),
+            "request": rollback.request.json(),
+            "replay_request": rollback.replay.json(),
+        },
+    });
+    if let Some(problem) = &problem {
+        eprintln!("incomplete: {problem}");
+    }
+    match options.format {
+        Format::Json => println!("{report}"),
+        Format::Text => {
+            for record in &rollback.records {
+                println!("{}", record.trace);
+            }
+            println!(
+                "Rollbacks {}, requests replayed {}, longest replay {}, checkpoints unavailable {}",
+                rollback.rollbacks, rollback.replayed, rollback.longest, rollback.unavailable
+            );
+            if let Some((reason, _)) = &rollback.halt {
+                println!(
+                    "Halted: {reason}{}",
+                    if speculative { " on a prediction" } else { "" }
+                );
+            }
+        }
+    }
+    Ok(if complete {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}

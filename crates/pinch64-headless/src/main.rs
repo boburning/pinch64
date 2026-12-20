@@ -48,7 +48,7 @@ enum Command {
 struct DriveMediaArgs {
     /// Attach a 64DD holding this 4 MiB IPL ROM beside the cartridge
     /// IMAGE, which still boots and finds the drive.
-    #[arg(long, value_name = "IPL", group = "drive", conflicts_with_all = ["movie", "movie_out"])]
+    #[arg(long, value_name = "IPL", group = "drive")]
     disk_drive_ipl: Option<PathBuf>,
     /// Insert this 64DD disk, an NDD, MAME or D64 image, into the drive. The file is
     /// only read; guest writes stay in the session, across resets.
@@ -56,8 +56,9 @@ struct DriveMediaArgs {
     disk: Option<PathBuf>,
     /// Before request N, counted from 0 like script fields, take the disk
     /// out (`none`), even while the guest is using it, or insert a copy of
-    /// the disk image FILE into the empty drive. A file whose disk was taken
-    /// out earlier in the run goes back in as the guest left it. Changes
+    /// the disk image FILE into the empty drive. A disk of an image taken
+    /// out earlier in the run, from any file of that image, goes back in as
+    /// the same disk, with what the guest wrote to it. Changes
     /// for one N apply in the given order, so `N:none` then `N:FILE` swaps
     /// disks. Repeatable; N must be less than --fields. Each change is
     /// reported; a refused change, or one not made by the end, fails the
@@ -152,9 +153,12 @@ struct InputArgs {
     verify_trace: Option<PathBuf>,
     /// Replay and verify a --movie-out movie: its request count, controller
     /// script and trace rows. Supply the same image, save, controller
-    /// accessories, memory choices and rendering, and a --pak-change for
-    /// each of the movie's `pak` lines at its request. Stop at the first request that
-    /// differs. Succeed only when every request matches, and when the movie
+    /// accessories, memory choices and rendering, a --pak-change for each
+    /// of the movie's `pak` lines at its request, the same 64DD IPL and
+    /// boot --disk, and a --disk-change for each `disk` line at its request.
+    /// The movie supplies its mouse and Bio Sensors, so no option may put a
+    /// Pak in their ports.
+    /// Stop at the first request that differs. Succeed only when every request matches, and when the movie
     /// records a halt, the run halts the same way at its end. A movie from
     /// another core build is reported, not refused, unless this build
     /// resolves the image's save board, television or clock differently.
@@ -170,10 +174,15 @@ struct InputArgs {
     /// Apply this GameShark cheat file before every field request while the
     /// game has the VI enabled: one
     /// `XXXXXXXX YYYY` code per line, `#` comments. Supported: 80/81 cached
-    /// and A0/A1 uncached stores, D0-D3 conditionals and the 50 repeater.
+    /// and A0/A1 uncached stores, D0-D3 conditionals, the 50 repeater and
+    /// F0/F1 boot-time stores, made once when codes first apply.
     /// Any other code, or an address outside installed RDRAM, refuses the
-    /// whole file before boot. Movies and traces do not record cheats yet.
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["movie", "movie_out", "verify_trace", "code_verify"])]
+    /// whole file before boot. `--movie-out` records the codes in the movie,
+    /// and `--movie` applies the movie's own codes, so it refuses this
+    /// option. A --verify-trace trace, like its --input, needs the same
+    /// file again. Code-record files do not record cheats, so
+    /// --code-verify refuses this option.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["movie", "code_verify"])]
     cheats: Option<PathBuf>,
 }
 
@@ -292,6 +301,50 @@ enum CartridgeAction {
         #[arg(long, value_name = "N")]
         trace_from_retired: Option<u64>,
     },
+    /// Run a controller script as a rollback session would, where some
+    /// ports' entries arrive late, and report the confirmed timeline.
+    ///
+    /// Boots the image with the reference CPU engine as `cartridge run`
+    /// does. Each --late port's entry for a request becomes known that many
+    /// requests later; until then the session repeats the port's last known
+    /// state. When an entry contradicts the state a request ran with, the
+    /// session restores the latest in-memory checkpoint at or before that
+    /// request and runs the requests again with what it now knows. After
+    /// the last request every entry is known and the remaining predictions
+    /// are repaired. Each request reports the replay trace line of its last
+    /// execution, which a correct session shares with `cartridge run
+    /// --replay-trace` on the same script, and the report adds rollback
+    /// counts and host times. Exits 0 when every request ran and every
+    /// prediction was repaired; otherwise 1.
+    Rollback {
+        /// A raw z64, v64 or n64 image.
+        image: PathBuf,
+        /// Number of VI field requests.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        fields: u32,
+        /// A per-field controller script for ports 1–4, in the desktop's
+        /// format. Occupancy of a late port must not change.
+        #[arg(long, value_name = "FILE")]
+        input: PathBuf,
+        /// Entries for port PORT (1–4) arrive REQUESTS (1–15) requests late.
+        /// Repeat for each late port; other ports are local.
+        #[arg(long, value_name = "PORT=REQUESTS", required = true, value_parser = run::rollback::parse_late)]
+        late: Vec<(usize, u32)>,
+        /// Boot with this file as the cartridge save board's committed bytes.
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
+        /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
+        #[arg(long)]
+        expansion_pak: bool,
+        /// Render RDP work and scan out each field with paraLLEl-RDP on the
+        /// first usable Vulkan device (requires the `rdp` build feature).
+        /// Checkpoints then include the renderer's continuation.
+        #[arg(long)]
+        render: bool,
+        /// Output encoding.
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
     /// Serve one GDB remote protocol client on the reference machine.
     ///
     /// Boots the image as `cartridge boot` does and waits for one client on
@@ -330,7 +383,7 @@ enum CartridgeAction {
         image: PathBuf,
         /// IMAGE is a 4 MiB 64DD IPL ROM in big-endian order: boot a console
         /// with the 64DD attached, no cartridge and no disk unless --disk.
-        #[arg(long, group = "drive", conflicts_with_all = ["save", "save_out", "sd_card", "movie", "movie_out"])]
+        #[arg(long, group = "drive", conflicts_with_all = ["save", "save_out", "sd_card"])]
         disk_drive: bool,
         #[command(flatten)]
         drive_media: Box<DriveMediaArgs>,
@@ -678,6 +731,25 @@ fn main() -> ExitCode {
                         symbols.as_deref(),
                     )
                 }
+                CartridgeAction::Rollback {
+                    image,
+                    fields,
+                    input,
+                    late,
+                    save,
+                    expansion_pak,
+                    render,
+                    format,
+                } => run::rollback::run(&run::rollback::RollbackOptions {
+                    image: &image,
+                    fields,
+                    input: &input,
+                    late: &late,
+                    save: save.as_deref(),
+                    expansion_pak,
+                    render,
+                    format,
+                }),
                 CartridgeAction::Gdb {
                     image,
                     listen,

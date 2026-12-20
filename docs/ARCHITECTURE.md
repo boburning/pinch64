@@ -1806,9 +1806,12 @@ takes the disk out at any point, as ares's `dd.cpp` `disconnect` does:
 the drive reports no disk, a command in progress completes with a
 mechanic error, a running buffer manager stops with an error and the
 motor stops. The disk-change flag stays as it was until a disk is
-inserted, which sets it. The ejected disk comes back as an NDD dump with
-its writes, and the drive forgets them, so a host that keeps the disk
-inserts that dump again. A swapped disk stays across a console reset.
+inserted, which sets it. `Machine::eject_disk` returns the ejected disk
+as an NDD dump with its writes, and the drive forgets them.
+`Machine::take_disk` takes it out the same way but returns the unchanged
+image and its `DiskWrites`, which `insert_disk_with_writes` puts back under
+the same identity; the headless runner and the libretro core keep disks
+this way. A swapped disk stays across a console reset.
 `DiskImage::from_dump` also reads a MAME dump (`0x435B0C0` bytes, every
 physical track zone by zone, two blocks per track) and an SDK D64 image (a
 0x200-byte header holding the system record and, at 0x100, the disk ID,
@@ -4631,9 +4634,11 @@ trusted to come from this build's encoder: the trailer detects damage, not
 crafted bytes. The RI chip decode is derived again after decoding and the TLB's
 recent lookups start empty, so a state cannot carry a cache that disagrees with
 its source; an RI chain of another size than the restoring machine's is
-refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own v4 tag,
+refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own v5 tag,
 launch hardware (bit 0 Expansion Pak, bit 1 IS-Viewer, bit 2 buffered EEPROM),
-optional renderer continuation and core byte length. A
+optional renderer continuation, the optional SHA-256 of the session's active
+cheats, whether this boot's cheats have started (boot-time codes are made
+once) and core byte length. Restore requires the same active cheats. A
 separate SHA-256 covers that header through the length followed by the core
 snapshot's 4-byte CRC-32 trailer. This binds the renderer continuation to the
 same machine checkpoint without hashing RAM twice. A change to the core
@@ -5668,8 +5673,9 @@ mouse take the timing of an empty port's. Attaching the mouse unplugs the
 port's controller; a reset that puts an accessory in port 1 brings that
 controller back in place of a mouse there. The mouse is part of the
 snapshot and the cartridge fingerprint (`JMOU`, its port, its buttons and
-unread motion), and a restore requires it in the same port. Movies and
-traces do not record it yet.
+unread motion), and a restore requires it in the same port. Headless
+movies name its port in a `mouse` line ([movies](TESTING.md#headless-cartridge-field-runs));
+traces do not record it.
 
 ### Bio Sensor
 
@@ -5691,8 +5697,8 @@ values. The width, the phase and the edge are model choices until a
 capture measures a real unit. The sensor is part of the snapshot and the
 cartridge fingerprint (`JBIO`, insertion report, rate and insertion time),
 a restore requires the same rate in the same slot, and a console reset
-inserts it again at the new power-on. Movies and traces do not record it
-yet.
+inserts it again at the new power-on. Headless movies name it in a
+`bio-sensor` line ([movies](TESTING.md#headless-cartridge-field-runs)); traces do not record it.
 
 ### Snap Station
 
