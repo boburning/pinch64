@@ -1200,7 +1200,108 @@ mod disk_tests {
         assert_eq!(first, SEEK_TICKS + SPIN_UP_TICKS + 12 * TRACK_TICKS);
         let second = command(&mut drive, command::READ_SEEK, 0x1004, first);
         assert_eq!(second - first, SEEK_TICKS + 8 * TRACK_TICKS);
-        assert_eq!(drive.current_track, 0x7004);
+        assert_eq!(drive.current_track, 0x7004); // Standby (heads retracted, motor spinning) also spins up.
+        drive.motor_standby(at(second));
+        let third = command(&mut drive, command::READ_SEEK, 0x1004, second);
+        assert_eq!(third - second, SEEK_TICKS + SPIN_UP_TICKS);
+    }
+
+    #[test]
+    fn write_seeks_into_the_disk_types_read_only_zones_are_protected() {
+        let mut drive = drive();
+        // Type 0: physical zones 0–2 are read-only, counting head 1 as one
+        // zone further.
+        for (target, protected) in [
+            (0x013b, true),
+            (0x013c, true),
+            (0x01d1, false),
+            (0x109e, true),
+            (0x113c, false),
+        ] {
+            command(&mut drive, command::WRITE_SEEK, target, 0);
+            let error = STATUS_WRITE_PROTECT_ERROR | STATUS_MECHANIC_ERROR;
+            let expected = if protected { error } else { 0 };
+            assert_eq!(drive.status & error, expected, "{target:#06x}");
+        }
+        command(&mut drive, command::SET_DISK_TYPE, 1, 0);
+        command(&mut drive, command::WRITE_SEEK, 0x01d1, 0);
+        assert_ne!(drive.status & STATUS_WRITE_PROTECT_ERROR, 0);
+    }
+
+    #[test]
+    fn releasing_a_held_bm_reset_stops_the_transfer() {
+        let mut drive = drive();
+        let done = command(&mut drive, command::READ_SEEK, 12, 0);
+        drive.host_sector_bytes = 231;
+        drive.write_bm_control(BM_CTL_START | BM_CTL_MODE, at(done));
+        let step = drive.bm_request.unwrap();
+        drive.advance(step);
+        assert!(drive.interrupt());
+        assert_ne!(drive.status & STATUS_DATA_REQUEST, 0);
+        drive.write_bm_control(BM_CTL_RESET | BM_CTL_MODE, step);
+        assert_ne!(drive.bm_status & BM_STATUS_RUNNING, 0, "still held");
+        drive.write_bm_control(BM_CTL_MODE, step);
+        assert_eq!(drive.bm_status & BM_STATUS_RUNNING, 0);
+        assert_eq!(drive.status & STATUS_DATA_REQUEST, 0);
+        assert!(!drive.interrupt());
+        assert_eq!(drive.bm_request, None);
+    }
+
+    #[test]
+    fn a_block_write_continues_into_the_other_block_and_changes_the_digest() {
+        let mut drive = drive();
+        // Zone 3 track 0x1d1 is writable on type 0; its block 1 is LBA 0x5a2.
+        let mut time = command(&mut drive, command::WRITE_SEEK, 0x01d1, 0);
+        let before = {
+            let mut hash = Sha256::new();
+            drive.hash_state(&mut hash);
+            hash.finalize()
+        };
+        drive.host_sector_bytes = 191;
+        drive.write_bm_control(BM_CTL_START | BM_CTL_BLOCK, at(time));
+        for step in 0..171 {
+            drive.sector[0] = step as u8;
+            time = drive.bm_request.expect("running").ticks();
+            drive.advance(at(time));
+            drive.load_word(PhysicalAddress(ASIC_BASE + STATUS_CMD * 4), at(time));
+        }
+        assert_eq!(drive.bm_status & BM_STATUS_RUNNING, 0);
+        let disk = drive.disk.clone().unwrap();
+        let block_0 = disk.lba(0, 0x1d1, 0).unwrap();
+        let block_1 = disk.lba(0, 0x1d1, 1).unwrap();
+        let mut sector = [0; 192];
+        disk.read_sector(&drive.writes, block_0, 0, &mut sector);
+        assert_eq!(sector[0], 1, "block 0 sector 0, written at step 1");
+        disk.read_sector(&drive.writes, block_0, 84, &mut sector);
+        assert_eq!(sector[0], 85);
+        disk.read_sector(&drive.writes, block_1, 0, &mut sector);
+        // The wrap at step 85 requests block 1's sector 0 for step 86.
+        assert_eq!(sector[0], 86, "block 1 sector 0");
+        disk.read_sector(&drive.writes, block_1, 84, &mut sector);
+        assert_eq!(sector[0], 170);
+        let mut hash = Sha256::new();
+        drive.hash_state(&mut hash);
+        assert_ne!(hash.finalize(), before);
+    }
+
+    #[test]
+    fn hard_reset_keeps_the_disk_and_a_reset_onto_another_disk_drops_the_writes() {
+        let mut drive = drive();
+        drive.power_on();
+        assert_ne!(drive.status & STATUS_DISK_PRESENT, 0);
+        let lba = 30;
+        let disk = drive.disk.clone().unwrap();
+        disk.write_sector(&mut drive.writes, lba, 0, &[9; 232]);
+
+        let mut same = self::drive();
+        same.carry_writes(&drive);
+        assert_eq!(same.writes, drive.writes);
+        let mut bytes = crate::disk_image::tests::image(0, &[]);
+        bytes[40 * 232 * 85] = 1;
+        let mut other = DiskDrive::new(drive.ipl().clone());
+        assert!(other.insert(DiskImage::new(bytes.into()).unwrap()));
+        other.carry_writes(&drive);
+        assert_eq!(other.writes, DiskWrites::default());
     }
 
     #[test]

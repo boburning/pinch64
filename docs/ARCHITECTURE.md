@@ -1748,14 +1748,19 @@ each, no C2 parity). The drive then reports DISK_PRESENT and DISK_CHANGE,
 as ares's `connect` does. A system area block (LBA 0, 1, 8 or 9 on a
 retail disk, 2, 3, 10 or 11 on a development disk) must repeat a valid
 record in all its sectors, and one of the disk ID blocks (LBAs 14 and 15)
-must repeat its first sector. The record's disk type and defect tables
+must repeat its first sector. The record's defect lists must end in
+order within its 192 entries. Its disk type and defect tables
 place each LBA at a head, track and block, with the tables and steps of
 [mupen64plus `disk.c`](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/dd/disk.c)
 (`LBAToPhys`); positions with no LBA read zero. As ares's
 [importer](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64dd.cpp)
-marks them, a retail disk's LBA 12 and any invalid system or disk ID
-block read with C1 errors (BM_STATUS C1SINGLE and C1DOUBLE); the retail
-IPL treats a readable LBA 12 as an unauthorized copy and does not boot.
+marks them, a retail disk's LBA 12, a retail disk's invalid system blocks
+and all of a development disk's retail system blocks and invalid
+development ones read with C1 errors (BM_STATUS C1SINGLE and C1DOUBLE);
+the retail IPL treats a readable LBA 12 as an unauthorized copy and does
+not boot. A disk ID block that does not repeat also reads with C1 errors,
+and an image with neither is refused: Pinch64 choices, as ares marks
+table positions 14 and 15 (LBAs 15 and 14) and accepts the image.
 With a disk, READ_SEEK and WRITE_SEEK (head bit 12, track at most `0x5D7`,
 else an invalid-parameter mechanism error), RECALIBRATION and START move
 the heads and set ASIC_CUR_TK with the lock bits `0x6000`. WRITE_SEEK

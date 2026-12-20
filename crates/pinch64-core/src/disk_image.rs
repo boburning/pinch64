@@ -17,10 +17,14 @@
 //! The image itself stays read-only: blocks the guest writes are kept
 //! beside it in [`DiskWrites`], which is guest state.
 //!
-//! Blocks the drive cannot read are the ones ares's importer marks in its
-//! error table: on a retail disk LBA 12, which retail drives never read
-//! (the IPL treats a readable LBA 12 as a copied disk), and any system or
-//! disk ID block whose 85 sectors do not repeat a valid record.
+//! Blocks the drive cannot read follow ares's importer error table: on a
+//! retail disk LBA 12, which retail drives never read (the IPL treats a
+//! readable LBA 12 as a copied disk), and any retail or development system
+//! block whose 85 sectors do not repeat a valid record. Marking a disk ID
+//! block (LBA 14 or 15) unreadable when its own sectors do not repeat, and
+//! refusing an image where neither does, are Pinch64 choices: ares marks
+//! table positions 14 and 15, which are LBAs 15 and 14, and accepts the
+//! image.
 
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fmt, sync::Arc};
@@ -40,6 +44,7 @@ const DEVELOPMENT_SYSTEM_LBAS: [u16; 4] = [2, 3, 10, 11];
 /// System area record bytes per sector, retail and development.
 const RETAIL_SYSTEM_BYTES: usize = 0xe8;
 const DEVELOPMENT_SYSTEM_BYTES: usize = 0xc0;
+const DEFECT_ENTRIES: usize = 0xc0;
 const RETAIL_REGIONS: [u32; 2] = [0xe848_d316, 0x2263_ee56];
 const DEVELOPMENT_REGION: u32 = 0;
 
@@ -174,7 +179,11 @@ fn system_record(bytes: &[u8], lba: u16, development: bool) -> Option<&[u8]> {
         && record[4] == 0x10
         && (0x10..0x17).contains(&record[5])
         && record[0x18..0x1c] == [0xff; 4]
-        && record[0x1c] == 0x80;
+        && record[0x1c] == 0x80
+        // Each zone's defect list ends at or after the previous one's,
+        // within the 192 entries at 0x20.
+        && record[8..24].is_sorted()
+        && usize::from(record[23]) <= DEFECT_ENTRIES;
     (valid && repeats(&bytes[start..], record_bytes)).then_some(record)
 }
 
@@ -203,8 +212,8 @@ impl DiskImage {
             }
         }
         let development = system.is_none();
+        // A development disk's retail system blocks stay unreadable.
         if development {
-            unreadable.clear();
             for lba in DEVELOPMENT_SYSTEM_LBAS {
                 match system_record(&bytes, lba, true) {
                     Some(record) => {
@@ -258,7 +267,7 @@ impl DiskImage {
     /// `LBAToByteA`).
     fn map(system: &[u8], disk_type: u8) -> Vec<Block> {
         let defect_ends = &system[8..24];
-        let defects = &system[0x20..0xe0];
+        let defects = &system[0x20..0x20 + DEFECT_ENTRIES];
         let lba_ends = &VZONE_LBA_END[usize::from(disk_type)];
         let mut offset = 0u32;
         let mut vzone = 0;
@@ -489,6 +498,59 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_head_1_defect_counts_from_the_zones_inner_track() {
+        // Type 0's fourth virtual zone is head 1's zone 1 (physical zone 9),
+        // tracks 0x9e–0x12f, filled from 0x12f inward. As in `LBAToPhys`,
+        // a defect's track counts from 0x9e and the skip moves outward: a
+        // defect at 0xa0 moves the LBAs at 0xa0 and beyond out one track.
+        let clean = disk(image(0, &[]));
+        let disk = disk(image(0, &[(9, 2)]));
+        for (track, block) in [(0x12f, 1), (0x12f, 0), (0xa0, 0), (0xa0, 1)] {
+            assert_eq!(disk.lba(1, track + 1, block), clean.lba(1, track, block));
+        }
+        for (track, block) in [(0x9f, 0), (0x9e, 1)] {
+            assert_eq!(disk.lba(1, track, block), clean.lba(1, track, block));
+        }
+        assert_eq!(disk.lba(1, 0xa0, 0), None);
+    }
+
+    #[test]
+    fn a_damaged_disk_id_block_is_unreadable() {
+        let mut bytes = image(0, &[]);
+        bytes[15 * BLOCK + 3 * RETAIL_SYSTEM_BYTES] = 1;
+        let disk = disk(bytes);
+        assert!(disk.unreadable(15));
+        assert!(!disk.unreadable(14));
+    }
+
+    #[test]
+    fn a_defect_table_past_its_192_entries_is_refused() {
+        let mut bytes = image(0, &[]);
+        for lba in RETAIL_SYSTEM_LBAS {
+            let start = usize::from(lba) * BLOCK;
+            for sector in 0..SECTORS_PER_BLOCK {
+                bytes[start + sector * RETAIL_SYSTEM_BYTES + 8..][..16].fill(0xff);
+            }
+        }
+        assert_eq!(
+            DiskImage::new(bytes.into()).unwrap_err(),
+            DiskImageError::SystemArea
+        );
+        let mut bytes = image(0, &[]);
+        for lba in RETAIL_SYSTEM_LBAS {
+            let start = usize::from(lba) * BLOCK;
+            for sector in 0..SECTORS_PER_BLOCK {
+                // Zone 1's list would end before zone 0's.
+                bytes[start + sector * RETAIL_SYSTEM_BYTES + 8] = 2;
+            }
+        }
+        assert_eq!(
+            DiskImage::new(bytes.into()).unwrap_err(),
+            DiskImageError::SystemArea
+        );
+    }
+
+    #[test]
     fn a_retail_disk_cannot_read_lba_12_or_a_damaged_system_block() {
         let mut bytes = image(1, &[]);
         bytes[8 * BLOCK + 5 * RETAIL_SYSTEM_BYTES] ^= 1;
@@ -521,7 +583,7 @@ pub(crate) mod tests {
         let unreadable: Vec<_> = (0..LBAS as u16)
             .filter(|&lba| disk.unreadable(lba))
             .collect();
-        assert_eq!(unreadable, [2, 10, 11]);
+        assert_eq!(unreadable, [0, 1, 2, 8, 9, 10, 11]);
     }
 
     #[test]
