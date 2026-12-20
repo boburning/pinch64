@@ -948,7 +948,7 @@ use `--buffered-eeprom` on both runs. Its `buffered-eeprom` marker follows
 `boot` or `expansion-pak` and precedes the save identity. Without that marker a
 boot declaration requires timed writes. A hardware mismatch in either
 direction refuses replay before the first request. A declared start
-still excludes `--is-viewer` and `--sd-card`. Scripts without a start line use the requested
+still excludes `--is-viewer`, `--sd-card` and `--disk-drive-ipl`. Scripts without a start line use the requested
 launch hardware.
 
 For a recording with controller accessories, supply the same starting media.

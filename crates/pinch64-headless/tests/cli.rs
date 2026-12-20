@@ -1019,6 +1019,50 @@ fn a_cartridge_run_attaches_a_disk_drive_beside_the_cartridge() {
     assert!(digest(&alone).is_some());
     assert_ne!(digest(&beside), digest(&alone), "the drive is in the state");
 
+    // A script that declares a start describes a console without the drive.
+    let sha = lines(&alone)[0]
+        .strip_prefix("Cartridge SHA-256 ")
+        .unwrap()
+        .to_owned();
+    let script = dir.join("start.script");
+    std::fs::write(
+        &script,
+        format!("program {sha}\nstart boot\n0 0x0000 0 0\nend 1\n"),
+    )
+    .unwrap();
+    let declared = run(&[
+        "--disk-drive-ipl".as_ref(),
+        ipl_path.as_os_str(),
+        "--input".as_ref(),
+        script.as_os_str(),
+    ]);
+    assert_eq!(declared.status.code(), Some(1), "{declared:?}");
+    assert!(
+        String::from_utf8_lossy(&declared.stderr).contains("omit --disk-drive-ipl"),
+        "{declared:?}"
+    );
+
+    // Outputs never overwrite the drive's IPL or disk.
+    let full_disk = dir.join("full.ndd");
+    std::fs::write(&full_disk, [0; 64]).unwrap();
+    for (output, target) in [("--save-out", &ipl_path), ("--save-out", &full_disk)] {
+        let aliased = run(&[
+            "--disk-drive-ipl".as_ref(),
+            ipl_path.as_os_str(),
+            "--disk".as_ref(),
+            full_disk.as_os_str(),
+            output.as_ref(),
+            target.as_os_str(),
+        ]);
+        assert_eq!(aliased.status.code(), Some(1), "{aliased:?}");
+        assert!(
+            String::from_utf8_lossy(&aliased.stderr).contains("needs its own file"),
+            "{aliased:?}"
+        );
+    }
+    assert_eq!(std::fs::read(&ipl_path).unwrap(), ipl);
+    assert_eq!(std::fs::read(&full_disk).unwrap(), [0; 64]);
+
     let both = run(&[
         "--disk-drive".as_ref(),
         "--disk-drive-ipl".as_ref(),

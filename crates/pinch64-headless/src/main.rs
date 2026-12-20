@@ -102,7 +102,8 @@ struct InputArgs {
     /// holds controller 1 at rest and ports 2–4 empty. A script that
     /// names another cartridge or start, or ends before the last
     /// request, is refused. A declared boot must match the Expansion Pak, save,
-    /// and controller accessories. It excludes --is-viewer. A cartridge clock starts
+    /// and controller accessories. It excludes --is-viewer, --sd-card and
+    /// --disk-drive-ipl. A cartridge clock starts
     /// at 2000-01-01 unless the boot names one.
     #[arg(long, value_name = "SCRIPT")]
     input: Option<PathBuf>,

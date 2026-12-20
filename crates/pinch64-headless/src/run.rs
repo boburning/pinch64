@@ -469,6 +469,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.movie.map(|p| ("--movie", p)),
         options.cheats.map(|p| ("--cheats", p)),
         options.sd_card.map(|p| ("--sd-card", p)),
+        options.disk_drive_ipl.map(|p| ("--disk-drive-ipl", p)),
+        options.disk.map(|p| ("--disk", p)),
         options.code_verify.map(|p| ("--code-verify", p)),
         // Only an existing ELF can be overwritten, and a missing one stays
         // a nonfatal rejection.
@@ -726,7 +728,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 &mut start,
                 (!by_poll).then_some(requests),
                 options.hardware,
-                options.sd_card.is_some(),
+                &[
+                    options.sd_card.map(|_| ("a SummerCart64", "--sd-card")),
+                    options
+                        .disk_drive_ipl
+                        .map(|_| ("a 64DD", "--disk-drive-ipl")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
             )
             .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
             // A recorded clock replaces the default before any field.
@@ -2062,7 +2072,8 @@ fn check_script(
     start: &mut Start,
     fields: Option<u32>,
     hardware: LaunchHardware,
-    sd_card: bool,
+    // Attached media a declared start excludes: what it is and its option.
+    attached: &[(&str, &str)],
 ) -> Result<(Script, Option<pinch64_core::CartridgeClock>), String> {
     let clock = start.adopt_recorded_clock(script.start());
     script
@@ -2074,9 +2085,11 @@ fn check_script(
             "{label}: the input script declares a start without IS-Viewer; omit --is-viewer to replay it"
         ));
     }
-    if script.start().is_some() && sd_card {
+    if script.start().is_some()
+        && let Some((what, option)) = attached.first()
+    {
         return Err(format!(
-            "{label}: the input script declares a start without a SummerCart64; omit --sd-card to replay it"
+            "{label}: the input script declares a start without {what}; omit {option} to replay it"
         ));
     }
     if let (Some(fields), Some(end)) = (fields, script.end())

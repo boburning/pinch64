@@ -1805,7 +1805,8 @@ as above beside the cartridge, which finds the drive through them, and
 `insert_disk` works as on a console with no cartridge.
 `CartridgeSession::boot_image_with_disk_drive` boots this console; resets
 keep the drive, its disk and written blocks, and the session's identity
-stays the cartridge's. In a private check the retail Japanese F-Zero X
+stays the cartridge's, so a restore also needs the same drive, IPL and
+disk (`Snapshot::matches_disk_drive`). In a private check the retail Japanese F-Zero X
 cartridge with its Expansion Kit disk (disk type 3) loads from the disk
 to the kit's title screen and attract demo; headless `cartridge run
 IMAGE --disk-drive-ipl IPL --disk DISK` boots this console.
