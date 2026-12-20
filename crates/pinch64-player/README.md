@@ -32,10 +32,13 @@ on the first redraw request. Cancellation and shutdown also release the
 wait. If no redraw arrives, the worker times out this wait after three
 seconds. The prepared session can hold its save locks while waiting.
 The UI can still read the observation and cancel. The worker checks for
-cancellation again before publishing the session. This startup wait
-precedes the first paced step. Measure launch time separately from
-`worker_pacing`. Drops, picker requests and paused starts proceed without
-waiting for a redraw.
+cancellation again before publishing the session. If preparation has
+already created a dedicated card and its owner record, canceling leaves
+both files in place.
+
+The startup wait precedes the first paced step. Measure launch time
+separately from `worker_pacing`. Drops, picker requests and paused starts
+proceed without waiting for a redraw.
 
 At a pause, inspect the last published result. A pause can leave
 programming in progress on the cartridge. Ending or restarting can lose

@@ -5339,11 +5339,12 @@ it before the first field. The standalone player keeps
 `saves/<image SHA-256>.rtc` in its profile. It writes when the file is
 missing, when control or block 1 changes and when the session ends.
 While the session is open, Pause can show a clock failure (bit 5) and
-its file. A clock failure alone never blocks the game. The player retries
-the initial write and unsaved clock settings during play. Ending normally
-also attempts the time write. Copying and ending skips that attempt.
-A final failure can appear only on standard error. A wrong-length file stays unused in the
-player. The desktop adapter refuses one.
+its file. Play can continue after a clock write failure. The player
+retries the initial write and unsaved clock settings during play. Ending
+normally also attempts the time write. Copying and ending skips that
+attempt. A final failure can appear only on standard error. At startup a
+failure to lock or read the clock file can prevent opening the game.
+A wrong-length file stays unused in the player. The desktop adapter refuses one.
 
 A recording's boot start names the clock's blocks (`clock HEX`), and a
 replay in the desktop adapter or `pinch64 cartridge run` boots that state
