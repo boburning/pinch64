@@ -795,6 +795,21 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     };
     presses.sort_unstable();
     presses.dedup();
+    // A file that names its cartridges refuses any other before the first
+    // request.
+    if let Some((cheats, _)) = &cheats
+        && let Err(error) =
+            cheats.check_cartridge(session.machine().cartridge_image().map(|image| &**image))
+    {
+        options.format.startup_failure(StartupStage::Input);
+        return Err(format!(
+            "--cheats {}: {error}",
+            options
+                .cheats
+                .expect("only a file names cartridges")
+                .display()
+        ));
+    }
     // Snapshots, including `--roundtrip-after`, record the active cheats.
     session.set_cheats(cheats.as_ref().map(|(cheats, _)| cheats.clone()));
     if options.sd_card.is_some() {

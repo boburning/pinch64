@@ -5982,6 +5982,26 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
         ],
     );
     assert!(output.status.success(), "{json}");
+    // A file that names its cartridges runs only on one of them.
+    let rom_sha256 = sha256_hex(&std::fs::read(&rom).unwrap());
+    let (report, seen, _) = run(
+        "named.cht",
+        &format!("cartridge NZZE 00\ncartridge sha256 {rom_sha256}\n80003003 0063\n"),
+    );
+    assert_eq!(report["stores"], 2);
+    assert_eq!(seen, word(0x63));
+    let other = scratch.file("other.cht", b"cartridge NZZE 00\n80003003 0063\n");
+    let output = assert_startup_error(
+        &rom,
+        &["--fields", "1", "--cheats", other.to_str().unwrap()],
+        "input",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the codes are for cartridge NZZE 00, but this cartridge is")
+            && stderr.contains(&rom_sha256),
+        "{stderr}"
+    );
     // A movie records the codes and its replay applies them. Comments,
     // blank lines and extra spaces do not reach the movie.
     let cached = scratch.file("movie.cht", b"# lives\n\n80003003  0063\n");

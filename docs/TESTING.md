@@ -4292,6 +4292,20 @@ halfword address or repeat step, a conditional or repeater not followed by an
 80/81/88/89/A0/A1/A8/A9 store, or an address outside installed RDRAM (8 MiB with
 `--expansion-pak`).
 
+Codes are written for one game revision, where another revision can keep
+other data at the same address. Before its codes, a file can name the
+cartridges it is for: `cartridge NSME 00` names a header game code
+(`0x3B`-`0x3E`) and version byte (`0x3F`), and `cartridge sha256 HEX` the
+whole image in canonical byte order. A header line also accepts hacks
+and other dumps that keep the header; the digest is the strict choice, and
+the only one for a game code that is not four ASCII letters or digits.
+With any such line, the run refuses
+another cartridge, or a 64DD with no cartridge, before the first request,
+naming both. The lines are not codes: `--movie-out` does not record them,
+and snapshots and movies bind the cartridge already.
+`cartridge_lines_name_the_revisions_the_codes_are_for` covers the parser
+and the match.
+
 Boot-time F0/F1 codes are cached stores made once per boot: at the first
 request boundary after a cold boot or reset that finds the VI enabled,
 before the other codes, where mupen64plus-core makes them at its first VI.
@@ -4357,7 +4371,7 @@ refuses `--cheats` (see `--movie-out` under
 binds no cheats, as it binds no input: `--verify-trace` needs the same
 `--cheats` file and `--gameshark-press` requests as the run that wrote it. Code-record files do not record
 cheats, so `--cheats` conflicts with `--code-verify`. The pilot does not
-cover revision association or a
+cover a
 standalone player toggle.
 
 ### Image clarity comparisons

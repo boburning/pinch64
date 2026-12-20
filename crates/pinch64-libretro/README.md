@@ -507,6 +507,12 @@ installed RDRAM, applies none of its codes. Each time the frontend sends
 its cheats, the log names every refused entry, with its code and the
 reason, and the frontend shows one notice.
 
+Cheat entries carry codes only, so the core cannot check which game
+revision they were written for. RetroArch loads a game's own cheat file by
+the content's name, so keep one file per revision. A
+`pinch64 cartridge run --cheats` file can name its revisions with
+`cartridge` lines (see [Cheat pilot](../../docs/TESTING.md#cheat-pilot)).
+
 The core receives cheats when the frontend applies them. In RetroArch that
 is **Apply Changes** in the cheat menu, or each toggle and each game load
 when **Apply Cheats After Toggle** or **Apply Cheats After Game Load** is
