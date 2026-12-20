@@ -498,7 +498,7 @@ libretro cheat database write them; codes in one entry can be joined with
 once, when codes first apply after the game starts or resets: one turned
 on later takes effect after a reset. Button codes store only while the
 GameShark button is held. The button is unbound by default: the
-**GameShark button** core option makes controller 1's Select the button
+**GameShark button** core option (`pinch64_gameshark_button`) makes controller 1's Select the button
 (remap it like any other RetroPad button). A Voice Recognition Unit
 already uses Select, so with the unit plugged in the option does nothing.
 An entry with any other code, such as a D8 code, or an address beyond

@@ -4251,8 +4251,9 @@ boot's codes have started, so a restore neither repeats nor skips them;
 `boot_time_cheats_apply_once_per_boot_when_codes_start` covers this.
 
 Button codes 88/89 (cached) and A8/A9 (uncached) store only before the
-requests where the host holds the GameShark button, which the device
-reads from its own button. The button is a host input, unbound by
+requests where the host holds the GameShark button, as the device
+reads its own button. Like the other codes, they apply only while the
+game has the VI enabled (see below). The button is a host input, unbound by
 default: `--gameshark-press REQUEST` holds it before that request, and the
 libretro core's `pinch64_gameshark_button` option makes controller 1's
 Select the button. A conditional before a button code still decides

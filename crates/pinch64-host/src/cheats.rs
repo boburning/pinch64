@@ -582,12 +582,12 @@ A0001008 0042
         // A repeater of a button store, and an uncached byte store, wait
         // for the button too.
         let cheats = Cheats::parse("50000202 0001\n89001010 1000\nA8001020 0077", MIB4).unwrap();
-        machine = super::tests::machine();
-        assert_eq!(cheats.apply(&mut machine, false).stores, 0);
-        assert_eq!(bytes(&mut machine, 0x1010, 4), [0; 4]);
-        assert_eq!(cheats.apply(&mut machine, true).stores, 3);
-        assert_eq!(bytes(&mut machine, 0x1010, 4), [0x10, 0x00, 0x10, 0x01]);
-        assert_eq!(bytes(&mut machine, 0x1020, 1), [0x77]);
+        let mut fresh = super::tests::machine();
+        assert_eq!(cheats.apply(&mut fresh, false).stores, 0);
+        assert_eq!(bytes(&mut fresh, 0x1010, 4), [0; 4]);
+        assert_eq!(cheats.apply(&mut fresh, true).stores, 3);
+        assert_eq!(bytes(&mut fresh, 0x1010, 4), [0x10, 0x00, 0x10, 0x01]);
+        assert_eq!(bytes(&mut fresh, 0x1020, 1), [0x77]);
     }
 
     #[test]
