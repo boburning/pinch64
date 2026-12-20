@@ -57,9 +57,11 @@ const BUSY_STATE: u32 = 1 << 23;
 const DISK_PRESENT: u32 = 1 << 24;
 const MECHANIC_INTERRUPT: u32 = 1 << 25;
 const BM_INTERRUPT: u32 = 1 << 26;
+const BM_ERROR: u32 = 1 << 27;
 const C2_TRANSFER: u32 = 1 << 28;
 const DATA_REQUEST: u32 = 1 << 30;
 const WRITE_PROTECT_ERROR: u32 = 1 << 18;
+const MOTOR_STOPPED: u32 = HEAD_RETRACTED | MOTOR_NOT_SPINNING;
 const POWER_ON: u32 = RESET_STATE | DISK_CHANGE | HEAD_RETRACTED | MOTOR_NOT_SPINNING;
 /// LEO_BM_CTL_BLOCK and the LEO_BM_STATUS_BLOCK bit it shows as.
 const BM_CTL_BLOCK: u32 = 1 << 25;
@@ -69,6 +71,8 @@ const BM_STATUS_BLOCK: u32 = 1 << 24;
 const BM_START: u32 = 1 << 31;
 const BM_READ: u32 = 1 << 30;
 const BM_RUNNING: u32 = 1 << 31;
+/// LEO_BM_STATUS_ERROR.
+const BM_STATUS_ERROR: u32 = 1 << 26;
 /// LEO_BM_STATUS_C1SINGLE and C1DOUBLE.
 const BM_C1_ERRORS: u32 = 3 << 21;
 /// LEO_BM_CTL_CLR_MECHANIC_INTR.
@@ -303,7 +307,12 @@ fn run(machine: &mut Machine, budget: u64) -> ExecutionExit {
 /// Delivered interrupts continue the run; skipped idle loop iterations
 /// count against the budget.
 fn run_program(machine: &mut Machine, program: &Program) {
-    let end = VirtualAddress(ENTRY.0 + 4 * program.0.len() as u64);
+    run_to(machine, program.0.len());
+}
+
+/// Run until the guest reaches the program's word `index`.
+fn run_to(machine: &mut Machine, index: usize) {
+    let end = VirtualAddress(ENTRY.0 + 4 * index as u64);
     let mut exit;
     loop {
         exit = machine
@@ -890,6 +899,81 @@ fn a_snapshot_needs_the_same_disk() {
     assert!(pinch64_core::Snapshot::from_bytes(&bytes, &different).is_err());
     assert!(pinch64_core::Snapshot::from_bytes(&bytes, &self::machine(&program)).is_err());
     assert!(pinch64_core::Snapshot::from_bytes(&bytes, &machine_with_disk(&program)).is_ok());
+}
+
+#[test]
+fn an_ejected_disk_stops_the_drive_and_another_reports_a_change() {
+    // Eject during a buffer-manager write; the written sector leaves with
+    // the disk. Zone 3's first LBA, 0x5a2, is rewritable on a type 0 disk.
+    let writing = Program::start()
+        .ready()
+        .seek(0x0002, 0x01d1)
+        .store(191 << 16, HOST_SECBYTE, ASIC)
+        .store(BM_START | 0x5a << 16, BM_CTL, ASIC)
+        .sectors(10, true);
+    let ejected = writing.0.len();
+    // The buffer manager stopped with an error; a seek finds no disk.
+    let empty = writing
+        .lw(16, STATUS_CMD, ASIC)
+        .lw(17, BM_STATUS, ASIC)
+        .command(0x0001, 0x0001)
+        .lw(18, STATUS_CMD, ASIC)
+        .store(CLEAR_MECHANIC_INTERRUPT, BM_CTL, ASIC);
+    let inserted = empty.0.len();
+    // A seek that is still moving when its disk leaves fails.
+    let started = empty.store(0x0003 << 16, STATUS_CMD, ASIC); // RECALIBRATION
+    let moving = started.0.len();
+    let failed = started.wait_for_interrupt().lw(19, STATUS_CMD, ASIC).store(
+        CLEAR_MECHANIC_INTERRUPT,
+        BM_CTL,
+        ASIC,
+    );
+    let reinserted = failed.0.len();
+    // The next disk is present and changed until CLEAR_CHANGE_FLAG.
+    let program = failed
+        .lw(20, STATUS_CMD, ASIC)
+        .command(0x0008, 0)
+        .seek(0x0001, 12)
+        .lw(21, STATUS_CMD, ASIC);
+    let mut machine = machine_with_disk(&program);
+    run_to(&mut machine, ejected);
+    let (written, blocks) = machine.eject_disk().unwrap();
+    assert_eq!(blocks, 1);
+    assert_ne!(written, disk_bytes());
+    assert!(machine.disk_image().is_none());
+    assert!(machine.eject_disk().is_none(), "the drive is empty");
+    // A snapshot of the empty drive needs an empty drive.
+    let snapshot = machine.snapshot().to_bytes();
+    assert!(pinch64_core::Snapshot::from_bytes(&snapshot, &machine_with_disk(&program)).is_err());
+    assert!(pinch64_core::Snapshot::from_bytes(&snapshot, &self::machine(&program)).is_ok());
+
+    run_to(&mut machine, inserted);
+    // The last sector's data request stays, as in ares.
+    const STOPPED: u32 = MOTOR_STOPPED | BM_ERROR | DATA_REQUEST;
+    assert_eq!(register(&machine, 16), STOPPED);
+    assert_eq!(register(&machine, 17), BM_STATUS_ERROR);
+    assert_eq!(
+        register(&machine, 18),
+        STOPPED | MECHANIC_INTERRUPT | MECHANIC_ERROR
+    );
+    let mut other = disk_bytes();
+    other[30 * ZONE_0_BLOCK] ^= 1;
+    assert!(machine.insert_disk(DiskImage::new(Arc::from(other)).unwrap()));
+    run_to(&mut machine, moving);
+    assert_eq!(machine.eject_disk().unwrap().1, 0, "the disk is unwritten");
+    run_to(&mut machine, reinserted);
+    assert_eq!(
+        register(&machine, 19),
+        STOPPED | MECHANIC_INTERRUPT | MECHANIC_ERROR | DISK_CHANGE
+    );
+    assert!(machine.insert_disk(disk()));
+    run_program(&mut machine, &program);
+    assert_eq!(
+        register(&machine, 20),
+        STOPPED | MECHANIC_ERROR | DISK_PRESENT | DISK_CHANGE
+    );
+    assert_eq!(register(&machine, 21), SPINNING | BM_ERROR | DATA_REQUEST);
+    assert_eq!(machine.written_disk_image().unwrap().1, 0);
 }
 
 /// A console booting a cartridge whose code jumps to `program` in RDRAM.

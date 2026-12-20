@@ -835,8 +835,21 @@ which is only read; written blocks last for the run. Reports then add a
 `disk` section with the written block count and the SHA-256 of the image
 with the writes applied, and `--disk-out FILE` writes that image to a new
 file whatever ended the run, as `--sd-card-out` does. Passing it as the
-next run's `--disk` continues from what the guest wrote. Reports name the disk's SHA-256 where
-they name an image, or the IPL's without a disk. The core `disk_drive`
+next run's `--disk` continues from what the guest wrote, unless the guest
+rewrote the system area or disk ID blocks so that the image no longer
+loads. `--disk-change N:none|FILE` takes the disk out before request
+`N`, even mid-transfer, or inserts the NDD image FILE into the empty
+drive; `N:none` then `N:FILE` swaps disks, and a file taken out earlier
+in the run goes back in as the guest left it. Each change is reported
+(`disk_changes` in JSON: `request`, `change` (`eject` or `insert`),
+`sha256` of the disk inserted or taken out with its writes,
+`written_blocks` for an ejected disk, and `outcome`); a refused change
+(`empty`, `occupied` or `invalid`) or one not made by the end fails the
+run. The `disk` section and `--disk-out` then
+describe the disk in the drive at the end: `inserted` is false, and
+`--disk-out` fails the run, when the drive ends empty. Reports name the disk's SHA-256 where
+they name an image, or the IPL's without a disk: the disk inserted at boot,
+whatever changes follow. The core `disk_drive`
 tests (with a synthetic disk), the `disk_image` and drive unit tests and
 the 64DD handoff unit test cover the drive with authored programs; retail
 IPLs and disks are private inputs. `--disk-drive-ipl IPL` instead attaches
@@ -1613,7 +1626,7 @@ For example, when the build lacks the requested renderer, the result is
 
 Check `format` before interpreting a report. Startup stages are
 `output_paths` (destination checks, including an existing
-`--sd-card-out`, `--code-record` or `--movie-out`), `read_image` (also the `--sd-card` image), `read_save`,
+`--sd-card-out`, `--disk-out`, `--code-record` or `--movie-out`), `read_image` (also the `--sd-card` image and 64DD IPL and disk images), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
 (including image or save rejection), `input` (script or movie loading or validation, a movie whose request
 count differs from `--fields`, or a roundtrip boundary outside the request budget)
@@ -1663,6 +1676,9 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 `save_written`, `paks` when accessories are mounted, `is_viewer` with
 `--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
 them applied, and `written` when export was requested) with `--sd-card`,
+`disk` (`inserted`, then `written_blocks` and `sha256` of the disk in the
+drive with them applied, and `written` when export was requested) with
+`--disk`, `--disk-change` or `--disk-out`, `disk_changes` after a `--disk-change`,
 and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, and `code_verify` with `--code-verify`.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). With `--cpu-requests`, each field

@@ -559,6 +559,29 @@ impl DiskDrive {
         true
     }
 
+    /// Take the disk out, as ares's `dd.cpp` `disconnect` does: the drive
+    /// reports no disk, a command in progress ends with a mechanic error, a
+    /// running buffer manager stops with an error (its pending sector step
+    /// only drops the interrupt), and the motor stops. The disk-change flag
+    /// is left as it was; inserting a disk sets it. Returns the disk as an
+    /// NDD dump with the guest's writes in place and how many blocks the
+    /// guest wrote, or `None` when the drive is empty.
+    pub(crate) fn eject(&mut self) -> Option<(Vec<u8>, usize)> {
+        let written = self.written_disk()?;
+        self.disk = None;
+        self.disk_sha256 = None;
+        self.writes = DiskWrites::default();
+        self.status &= !STATUS_DISK_PRESENT;
+        if self.status & STATUS_BUSY_STATE != 0 {
+            self.status |= STATUS_MECHANIC_ERROR;
+        }
+        if self.bm_status & BM_STATUS_RUNNING != 0 {
+            self.bm_status = (self.bm_status & !BM_STATUS_RUNNING) | BM_STATUS_ERROR;
+        }
+        self.motor_stop();
+        Some(written)
+    }
+
     pub(crate) fn disk(&self) -> Option<&DiskImage> {
         self.disk.as_ref()
     }
@@ -573,6 +596,20 @@ impl DiskDrive {
     /// Whether `other` holds the same disk, or neither holds one.
     pub(crate) fn same_disk(&self, other: &Self) -> bool {
         self.disk_sha256 == other.disk_sha256
+    }
+
+    /// Whether `saved`'s buffer manager runs only with a disk in this drive.
+    pub(crate) fn accepts_transfer(&self, saved: &Self) -> bool {
+        self.disk.is_some() || saved.bm_status & BM_STATUS_RUNNING == 0
+    }
+
+    /// Whether `saved`'s written blocks fit this drive's disk; an empty
+    /// drive holds no writes.
+    pub(crate) fn fits_writes(&self, saved: &Self) -> bool {
+        match &self.disk {
+            Some(disk) => disk.fits(&saved.writes),
+            None => saved.writes.len() == 0,
+        }
     }
 
     /// The cartridge interrupt line.
