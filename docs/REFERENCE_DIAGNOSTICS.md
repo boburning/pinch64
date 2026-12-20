@@ -179,7 +179,8 @@ even for an unrecognized CIC. Check the television rule, cartridge save
 board and Joybus clock. FlashRAM reports its effective model. A Matsushita
 fallback means the model is unspecified. A retail header hint survives a
 payload edit even though the SHA-256 changes. EEPROM uses Timed writes by
-default. `Player default` shows Qt and libretro Auto with no overrides.
+default. `Player default` shows the Auto choice in the standalone player and
+libretro with no overrides.
 Headless `boot` and `run` still start with 4 MiB unless given
 `--expansion-pak`. Inspection opens no saves and reads no player settings.
 
@@ -225,11 +226,15 @@ the image's board) and `--with-pak PORT=FILE` in the source's layout and
 byte order, and every other byte unchanged. Without new progress, the
 copy equals the source. Mupen64Plus stores SRAM and FlashRAM as
 host-order words. The conversion assumes a little-endian host and reports
-that assumption. The Qt player's
-**Import cartridge save…** accepts the same cartridge files (`.eep`,
-`.sra`, `.fla`, `.srm`, Project64's short files too) through its save
-history and confirmation, and **Import card to free slot…** takes the
-cards with saves from a four-card `.mpk` or `.srm`. In the pause menu,
+that assumption.
+
+In the [standalone player](../crates/pinch64-slint/README.md#manage-progress),
+open **Game setup…** on Home. **Import cartridge save…** accepts the same
+cartridge files (`.eep`, `.sra`, `.fla`, `.srm`, including short Project64
+files). Choosing the matching game creates a missing save immediately.
+Review any replacement before confirming. **Controller Pak files…** →
+**Import cards…** copies cards with saves from a four-card `.mpk` or
+`.srm` to free slots. In the pause menu open **Game progress…**.
 **Export for Mupen64Plus…**, **Export for Project64…** and **Export for
 RetroArch…** write new files in each layout with
 `save_migration::export`.

@@ -25,6 +25,18 @@ the new pair. Check the response before retiring the current question.
 Recheck content before publication. The [recovery code](src/progress.rs)
 also has to handle a change outside the application during review.
 
+A positional launch can start preparing a cartridge before the window
+requests its first redraw. In that case `open_during_startup` keeps the
+operation in `Opening` after preparation. The adapter calls `window_ready`
+on the first redraw request. Cancellation and shutdown also release the
+wait. If no redraw arrives, the worker times out this wait after three
+seconds. The prepared session can hold its save locks while waiting.
+The UI can still read the observation and cancel. The worker checks for
+cancellation again before publishing the session. This startup wait
+precedes the first paced step. Measure launch time separately from
+`worker_pacing`. Drops, picker requests and paused starts proceed without
+waiting for a redraw.
+
 At a pause, inspect the last published result. A pause can leave
 programming in progress on the cartridge. Ending or restarting can lose
 that unfinished write. A temporary state can carry pending operations.
@@ -89,6 +101,25 @@ Keep damaged or unsupported records intact. Defaults may still be usable.
 When an unreadable game preference could select a different numbered
 card, automatic mounting can stop before progress opens. A concurrent
 edit can also prevent a settings update. Reopen to see the current file.
+
+### Cartridge stick range
+
+By default the [shared input code](../pinch64-host/src/input.rs) treats
+a radius of up to 12 signed stick units as rest, about 9% of full travel. Beyond
+that radius, input scales linearly to a guest radius of 85. Full diagonal
+travel gives about 60 per axis. A keyboard direction overrides its axis
+at full travel. Combining both axes still respects the circular limit.
+
+The player can change the dead zone and full travel per port. Libretro
+[applies its choice of dead zone](../pinch64-libretro/README.md#left-stick-dead-zone)
+after the frontend processes RetroPad input. Keep the original samples in
+recordings and direct-load diagnostics.
+
+The maximum follows [libdragon’s approximate range for an original stick](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/include/joypad.h#L242-L275).
+The [SDK recommendations for games](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContGetReadData.html)
+describe a smaller usable range. The circular limit and resting zone are
+player policy. Exact gate shape and hardware origin reset need separate
+qualification.
 
 ### Writes, copies and recovery
 
@@ -216,7 +247,9 @@ show the local paths. The report omits them.
 The reason can be `conflict`, `storage_full`, `write_failed` or
 `replacement_unconfirmed`. For that last case the replacement is visible
 but the directory sync failed. A report after a successful retry may no
-longer show the failure.
+longer show the failure. For `game_card_owner`, a conflict can mean
+that the service could not read the binding. Check the file and its
+permissions before concluding that another program changed it.
 
 Read `cpu_engine` and `rsp_engine` independently. The regular player
 package excludes the experimental native CPU. When present,
