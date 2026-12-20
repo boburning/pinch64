@@ -1079,7 +1079,10 @@ sensor, so such a script refuses `--bio-sensor`; a movie names its sensors
 in `bio-sensor` lines instead.
 
 To put a Transfer Pak in a Pak slot, add `--transfer-pak PORT=GB_ROM` (port
-1–4, repeatable) with a Game Boy or Game Boy Color ROM. Its cartridge RAM
+1–4, repeatable) with a Game Boy or Game Boy Color ROM, or `PORT=none` for a
+Transfer Pak with no cartridge. An empty Pak reports only its kind in JSON
+`paks`, takes no save, and refuses `--movie`, `--movie-out` and scripts that
+declare a start, which name each Pak by its cartridge. Its cartridge RAM
 starts at zero and an MBC3 timer at day 0. `--game-boy-save PORT=FILE` starts
 it from a copy of a save instead: the RAM, then for a timer the 48-byte clock
 footer that BGB and SameBoy write. The input is never written.

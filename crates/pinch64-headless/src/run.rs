@@ -591,6 +591,22 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.format.startup_failure(StartupStage::Input);
         return Err("--say request numbers must be less than the request count".into());
     }
+    // A start line names a Transfer Pak by its cartridge, so a movie can
+    // neither record nor replay an empty one.
+    if let Some(port) = options.paks.empty_transfer_pak()
+        && let Some(option) = [
+            options.movie.map(|_| "--movie"),
+            options.movie_out.map(|_| "--movie-out"),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+    {
+        options.format.startup_failure(StartupStage::Input);
+        return Err(format!(
+            "{option} cannot name the empty Transfer Pak in port {port}"
+        ));
+    }
     if options.paks.last_change().is_some_and(|n| n >= requests) {
         options.format.startup_failure(StartupStage::Input);
         return Err("--pak-change request numbers must be less than the request count".into());
@@ -964,6 +980,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         .paks
                         .has_snap_station()
                         .then_some(("a Snap Station", "--snap-station")),
+                    options
+                        .paks
+                        .empty_transfer_pak()
+                        .map(|_| ("an empty Transfer Pak", "--transfer-pak PORT=none")),
                     // A movie names its drive, checked before boot.
                     options
                         .disk_drive_ipl
@@ -1964,7 +1984,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         written,
                         ..
                     }) => {
-                        println!("Port {port} Transfer Pak Game Boy ROM {rom_sha256}");
+                        match rom_sha256 {
+                            Some(rom) => println!("Port {port} Transfer Pak Game Boy ROM {rom}"),
+                            None => println!("Port {port} Transfer Pak with no cartridge"),
+                        }
                         if let Some(ram) = final_ram_sha256 {
                             println!("Port {port} Transfer Pak Game Boy RAM final {ram}");
                         }

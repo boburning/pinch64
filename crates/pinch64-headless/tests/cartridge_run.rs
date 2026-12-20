@@ -7166,6 +7166,76 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
     assert_eq!(output.status.code(), Some(1), "{json}");
     assert_eq!(json["verify_trace"]["result"], "diverged");
     assert_eq!(json["verify_trace"]["divergence"]["request"], 0);
+    // PORT=none inserts a Transfer Pak with no cartridge. It reports no
+    // ROM, takes no save, and neither a movie nor a declared start can name
+    // it.
+    let (output, json) = run_json(&rom, &["--fields", "1", "--transfer-pak", "2=none"]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(
+        json["paks"],
+        serde_json::json!([null, {"kind": "transfer_pak", "changed": false}, null, null])
+    );
+    let text = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--transfer-pak",
+        "2=none",
+        rom_path,
+    ]);
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains("Port 2 Transfer Pak with no cartridge"),
+        "{text:?}"
+    );
+    let plain = scratch.file(
+        "plain.script",
+        format!(
+            "program {}\nstart boot\n0 0x0000 0 0\nend 2\n",
+            sha256_hex(&transfer_pak_image())
+        )
+        .as_bytes(),
+    );
+    let empty_movie = scratch.0.join("empty.movie");
+    let empty_save = format!("2={}", save.to_str().unwrap());
+    for (extra, reason) in [
+        (
+            ["--movie-out", empty_movie.to_str().unwrap()].as_slice(),
+            "--movie-out cannot name the empty Transfer Pak in port 2",
+        ),
+        (
+            &["--movie", movie_path],
+            "--movie cannot name the empty Transfer Pak in port 2",
+        ),
+        (
+            &["--game-boy-save", &empty_save],
+            "--game-boy-save 2 needs --transfer-pak 2=GB_ROM",
+        ),
+        (
+            &["--input", plain.to_str().unwrap()],
+            "omit --transfer-pak PORT=none",
+        ),
+    ] {
+        let output = pinch64(
+            &[
+                &[
+                    "cartridge",
+                    "run",
+                    "--fields",
+                    "2",
+                    "--transfer-pak",
+                    "2=none",
+                ],
+                extra,
+                &[rom_path],
+            ]
+            .concat(),
+        );
+        assert!(!output.status.success(), "{extra:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{extra:?}: {stderr}");
+    }
+    assert!(!empty_movie.exists());
 }
 
 /// Port 4 frames for the Snap Station guests, at `RDP_LIST`: the status
