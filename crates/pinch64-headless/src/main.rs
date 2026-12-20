@@ -357,6 +357,12 @@ enum CartridgeAction {
         /// requests whose effects were already published; it checks them.
         #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
         checkpoint_every: u32,
+        /// Run as a delay-based session instead: apply every port's entries
+        /// the greatest --late requests late, so nothing is predicted,
+        /// checkpointed or rolled back, at the cost of that much input lag
+        /// on every port.
+        #[arg(long, conflicts_with = "checkpoint_every")]
+        delay: bool,
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
@@ -763,6 +769,7 @@ fn main() -> ExitCode {
                     save,
                     save_out,
                     checkpoint_every,
+                    delay,
                     expansion_pak,
                     render,
                     format,
@@ -774,6 +781,7 @@ fn main() -> ExitCode {
                     save: save.as_deref(),
                     save_out: save_out.as_deref(),
                     checkpoint_every,
+                    delay,
                     expansion_pak,
                     render,
                     format,

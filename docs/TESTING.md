@@ -3690,6 +3690,12 @@ bytes; a pending flash or EEPROM operation is not shown. `--save-out` writes
 that save, so a halt on a prediction writes the save as of the last
 confirmed request, and a failed write exits 1 even when the session is
 `complete`. A failed repair publishes nothing after it.
+`--delay` runs the same script as a delay-only session: every port's entry
+for request `j` applies at request `j + D`, with `D` the greatest `--late`
+(`mode` `delay`, `input_delay` `D`), and connected ports rest before the
+first. Nothing is predicted, checkpointed or rolled back, so its trace is
+that of a plain run of the script with every entry `D` requests later.
+
 `--checkpoint-every N` (1 to 64, reported as `rollback.checkpoint_every`)
 keeps a checkpoint before every Nth request only, so a repair may start
 before published requests and run them again. Their outcome, end time and
@@ -3709,7 +3715,9 @@ to SRAM after every poll must publish the plain run's save, and the halting
 guest, which writes its poll replies to SRAM, must publish the save of the
 plain run up to its last confirmed request, and a confirmed halt must
 publish the plain run's effects including its own. With a checkpoint before
-every fourth request, published requests run again and must match. The
+every fourth request, published requests run again and must match. A delay
+session must report the plain run of the delayed script, with its audio and
+save, and no checkpoint or rollback. The
 tests do not cover RDP work that depends on input, a repair that fails, a
 published request that runs again differently, or rumble.
 
