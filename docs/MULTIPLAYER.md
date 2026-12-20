@@ -188,8 +188,11 @@ delay-only supported profile if correct rollback exceeds its resource budget.
 The headless [rollback reference](TESTING.md#rollback-reference) gives a
 first full-checkpoint baseline: a new checkpoint before every request in the
 window, restore and replay to the frontier, checked against the plain
-confirmed run. It does not reuse buffers yet or separate GPU waits and
-memory peaks.
+confirmed run. It does not reuse checkpoint buffers yet or separate GPU
+waits and memory peaks. Most of each restore was the renderer rebuild
+zero-filling about 56 MiB of new renderer scratch buffers. Reusing the retired
+processor's buffers cut the restore p50 on one private retail run on lavapipe
+from 36 ms to 9 ms, with identical traces.
 
 Evaluate reuse before dirty pages/deltas or copy-on-write. Dirty tracking must
 include CPU, cache writeback, DMA, mirrored/imported GPU and hidden writes;
