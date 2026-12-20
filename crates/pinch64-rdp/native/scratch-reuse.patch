@@ -1,0 +1,207 @@
+--- a/rdp_renderer.hpp
++++ b/rdp_renderer.hpp
+@@ -114,6 +114,27 @@
+ 
+ 	bool init_renderer(const RendererOptions &options);
+ 
++	// Pinch64: buffers that a running renderer reuses from pass to pass
++	// without clearing. A rebuilt renderer of the same size may take a
++	// retired renderer's buffers instead of zero-filling new ones.
++	struct ScratchBuffers
++	{
++		Vulkan::BufferHandle tmem_instances;
++		Vulkan::BufferHandle span_setups;
++		Vulkan::BufferHandle tile_binning_buffer;
++		Vulkan::BufferHandle tile_binning_buffer_coarse;
++		Vulkan::BufferHandle per_tile_offsets;
++		Vulkan::BufferHandle tile_work_list;
++		Vulkan::BufferHandle per_tile_shaded_color;
++		Vulkan::BufferHandle per_tile_shaded_depth;
++		Vulkan::BufferHandle per_tile_shaded_coverage;
++		Vulkan::BufferHandle per_tile_shaded_shaded_alpha;
++	};
++	// Before init_renderer.
++	void retain_scratch_buffers(ScratchBuffers buffers);
++	// Only once the renderer is idle; it renders nothing afterwards.
++	ScratchBuffers take_scratch_buffers();
++
+ 	// setup may be mutated to apply various fixups to triangle setup.
+ 	void draw_flat_primitive(TriangleSetup &setup);
+ 	void draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup &attr);
+@@ -228,6 +249,8 @@
+ 	bool init_caps();
+ 	void init_blender_lut();
+ 	void init_buffers(const RendererOptions &options);
++	ScratchBuffers retained_scratch;
++	Vulkan::BufferHandle scratch_buffer(Vulkan::BufferHandle &retained, const Vulkan::BufferCreateInfo &info);
+ 	bool init_internal_upscaling_factor(const RendererOptions &options);
+ 
+ 	struct
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -101,7 +101,7 @@
+ 		info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+ 		info.domain = Vulkan::BufferDomain::Device;
+ 		info.misc = Vulkan::BUFFER_MISC_ZERO_INITIALIZE_BIT;
+-		tmem_instances = device->create_buffer(info);
++		tmem_instances = scratch_buffer(retained_scratch.tmem_instances, info);
+ 		device->set_name(*tmem_instances, "tmem-instances");
+ 		stream.tmem_upload_infos.reserve(Limits::MaxTMEMInstances);
+ 	}
+@@ -112,12 +112,13 @@
+ 		info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+ 		info.domain = Vulkan::BufferDomain::Device;
+ 		info.misc = Vulkan::BUFFER_MISC_ZERO_INITIALIZE_BIT;
+-		span_setups = device->create_buffer(info);
++		span_setups = scratch_buffer(retained_scratch.span_setups, info);
+ 		device->set_name(*span_setups, "span-setups");
+ 	}
+ 
+ 	init_blender_lut();
+ 	init_buffers(options);
++	retained_scratch = {};
+ 	if (options.upscaling_factor > 1 && !init_internal_upscaling_factor(options))
+ 		return false;
+ 	return init_caps();
+@@ -305,6 +306,39 @@
+ 		return 0;
+ }
+ 
++void Renderer::retain_scratch_buffers(ScratchBuffers buffers)
++{
++	retained_scratch = std::move(buffers);
++}
++
++Renderer::ScratchBuffers Renderer::take_scratch_buffers()
++{
++	ScratchBuffers buffers;
++	buffers.tmem_instances = std::move(tmem_instances);
++	buffers.span_setups = std::move(span_setups);
++	buffers.tile_binning_buffer = std::move(tile_binning_buffer);
++	buffers.tile_binning_buffer_coarse = std::move(tile_binning_buffer_coarse);
++	buffers.per_tile_offsets = std::move(per_tile_offsets);
++	buffers.tile_work_list = std::move(tile_work_list);
++	buffers.per_tile_shaded_color = std::move(per_tile_shaded_color);
++	buffers.per_tile_shaded_depth = std::move(per_tile_shaded_depth);
++	buffers.per_tile_shaded_coverage = std::move(per_tile_shaded_coverage);
++	buffers.per_tile_shaded_shaded_alpha = std::move(per_tile_shaded_shaded_alpha);
++	return buffers;
++}
++
++Vulkan::BufferHandle Renderer::scratch_buffer(Vulkan::BufferHandle &retained, const Vulkan::BufferCreateInfo &info)
++{
++	Vulkan::BufferHandle buffer = std::move(retained);
++	if (buffer)
++	{
++		auto &previous = buffer->get_create_info();
++		if (previous.size == info.size && previous.usage == info.usage && previous.domain == info.domain)
++			return buffer;
++	}
++	return device->create_buffer(info);
++}
++
+ void Renderer::init_buffers(const RendererOptions &options)
+ {
+ 	Vulkan::BufferCreateInfo info = {};
+@@ -320,14 +354,14 @@
+ 	            (caps.max_width / ImplementationConstants::TileWidth) *
+ 	            (caps.max_height / ImplementationConstants::TileHeight);
+ 
+-	tile_binning_buffer = device->create_buffer(info);
++	tile_binning_buffer = scratch_buffer(retained_scratch.tile_binning_buffer, info);
+ 	device->set_name(*tile_binning_buffer, "tile-binning-buffer");
+ 
+ 	info.size = sizeof(uint32_t) *
+ 	            (caps.max_width / ImplementationConstants::TileWidth) *
+ 	            (caps.max_height / ImplementationConstants::TileHeight);
+ 
+-	tile_binning_buffer_coarse = device->create_buffer(info);
++	tile_binning_buffer_coarse = scratch_buffer(retained_scratch.tile_binning_buffer_coarse, info);
+ 	device->set_name(*tile_binning_buffer_coarse, "tile-binning-buffer-coarse");
+ 
+ 	if (!caps.ubershader)
+@@ -337,28 +371,28 @@
+ 		            (caps.max_width / ImplementationConstants::TileWidth) *
+ 		            (caps.max_height / ImplementationConstants::TileHeight);
+ 
+-		per_tile_offsets = device->create_buffer(info);
++		per_tile_offsets = scratch_buffer(retained_scratch.per_tile_offsets, info);
+ 		device->set_name(*per_tile_offsets, "per-tile-offsets");
+ 
+ 		info.size = sizeof(TileRasterWork) * Limits::MaxStaticRasterizationStates * caps.max_num_tile_instances;
+-		tile_work_list = device->create_buffer(info);
++		tile_work_list = scratch_buffer(retained_scratch.tile_work_list, info);
+ 		device->set_name(*tile_work_list, "tile-work-list");
+ 
+ 		info.size = sizeof(uint32_t) *
+ 		            caps.max_num_tile_instances *
+ 		            ImplementationConstants::TileWidth *
+ 		            ImplementationConstants::TileHeight;
+-		per_tile_shaded_color = device->create_buffer(info);
++		per_tile_shaded_color = scratch_buffer(retained_scratch.per_tile_shaded_color, info);
+ 		device->set_name(*per_tile_shaded_color, "per-tile-shaded-color");
+-		per_tile_shaded_depth = device->create_buffer(info);
++		per_tile_shaded_depth = scratch_buffer(retained_scratch.per_tile_shaded_depth, info);
+ 		device->set_name(*per_tile_shaded_depth, "per-tile-shaded-depth");
+ 
+ 		info.size = sizeof(uint8_t) *
+ 		            caps.max_num_tile_instances *
+ 		            ImplementationConstants::TileWidth *
+ 		            ImplementationConstants::TileHeight;
+-		per_tile_shaded_coverage = device->create_buffer(info);
+-		per_tile_shaded_shaded_alpha = device->create_buffer(info);
++		per_tile_shaded_coverage = scratch_buffer(retained_scratch.per_tile_shaded_coverage, info);
++		per_tile_shaded_shaded_alpha = scratch_buffer(retained_scratch.per_tile_shaded_shaded_alpha, info);
+ 		device->set_name(*per_tile_shaded_coverage, "per-tile-shaded-coverage");
+ 		device->set_name(*per_tile_shaded_shaded_alpha, "per-tile-shaded-shaded-alpha");
+ 	}
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -121,10 +121,14 @@
+ 	                 size_t hidden_rdram_size,
+ 	                 CommandProcessorFlags flags,
+ 	                 bool host_block_enabled = false, bool count_host_blocks = false,
+-	                 bool host_tile_enabled = false, bool count_host_tiles = false);
++	                 bool host_tile_enabled = false, bool count_host_tiles = false,
++	                 Renderer::ScratchBuffers retained_scratch = {});
+ 
+ 	~CommandProcessor();
+ 
++	// Pinch64: only once idle; the processor renders nothing afterwards.
++	Renderer::ScratchBuffers take_scratch_buffers();
++
+ 	void set_validation_interface(ValidationInterface *iface);
+ 
+ 	bool device_is_supported() const;
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -45,7 +45,8 @@
+                                    size_t rdram_offset_, size_t rdram_size_, size_t hidden_rdram_size,
+                                    CommandProcessorFlags flags_,
+                                    bool host_block_enabled, bool count_host_blocks,
+-                                   bool host_tile_enabled, bool count_host_tiles)
++                                   bool host_tile_enabled, bool count_host_tiles,
++                                   Renderer::ScratchBuffers retained_scratch)
+ 	: device(device_), rdram_offset(rdram_offset_), rdram_size(rdram_size_), flags(flags_),
+ 	  renderer(*this, host_block_enabled, count_host_blocks, host_tile_enabled, count_host_tiles),
+ #ifdef PARALLEL_RDP_SHADER_DIR
+@@ -136,6 +137,7 @@
+ 
+ 	clear_hidden_rdram();
+ 	clear_tmem();
++	renderer.retain_scratch_buffers(std::move(retained_scratch));
+ 	init_renderer();
+ 
+ 	if (const char *env = getenv("PARALLEL_RDP_BENCH"))
+@@ -173,6 +175,11 @@
+ 	idle();
+ }
+ 
++Renderer::ScratchBuffers CommandProcessor::take_scratch_buffers()
++{
++	return renderer.take_scratch_buffers();
++}
++
+ void CommandProcessor::begin_frame_context()
+ {
+ 	flush();

@@ -226,7 +226,8 @@ bool valid_rdram(void *rdram, size_t rdram_size, size_t rdram_alignment)
 // `refuse` fails the support check, for diagnostics and tests.
 int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
                          size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode,
-                         p64_rdp_device_info *info, bool refuse = false)
+                         p64_rdp_device_info *info, bool refuse = false,
+                         RDP::Renderer::ScratchBuffers scratch = {})
 {
 	describe(rdp->device, *info);
 
@@ -258,7 +259,8 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 	rdp->processor.reset(new RDP::CommandProcessor(rdp->device, rdram, 0, rdram_size,
 	                                               hidden_rdram_size, flags,
 	                                               enabled(host_block_mode), rdp->count_host_blocks,
-	                                               enabled(host_tile_mode), rdp->count_host_tiles));
+	                                               enabled(host_tile_mode), rdp->count_host_tiles,
+	                                               std::move(scratch)));
 	if (refuse || !rdp->processor->device_is_supported() || (!rdp->owned_context && rdp->processor->has_workers()))
 		return P64_RDP_DEVICE_UNSUPPORTED;
 	// Each pass allocates descriptor sets in the current frame context, which
@@ -299,7 +301,9 @@ int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, 
 
 // Images a frontend may still draw belong to the device, not the processor:
 // a rebuild on a frontend device keeps them until the next delivery.
-bool retire_processor(p64_rdp *rdp, bool keep_delivered = false)
+// `scratch` receives the renderer's scratch buffers for a rebuild to reuse.
+bool retire_processor(p64_rdp *rdp, bool keep_delivered = false,
+                      RDP::Renderer::ScratchBuffers *scratch = nullptr)
 {
 	// Retire all GPU and coherency work before the caller may reuse or free RDRAM.
 	bool ok = true;
@@ -316,6 +320,8 @@ bool retire_processor(p64_rdp *rdp, bool keep_delivered = false)
 			std::fprintf(stderr, "p64-host-tile capable=%u copied=%" PRIu64 "\n",
 			             unsigned(rdp->processor->host_tile_probe_capable()),
 			             rdp->processor->copied_host_tiles());
+		if (scratch)
+			*scratch = rdp->processor->take_scratch_buffers();
 	}
 	rdp->latest_image.reset();
 	if (!keep_delivered)
@@ -762,7 +768,10 @@ extern "C" int p64_rdp_rebuild(p64_rdp *rdp, void *rdram, size_t rdram_size, siz
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		if (!retire_processor(rdp, !owned))
+		// The rebuilt processor has the same size, so it reuses the retired
+		// one's scratch buffers rather than zero-filling new ones.
+		RDP::Renderer::ScratchBuffers scratch;
+		if (!retire_processor(rdp, !owned, &scratch))
 			return P64_RDP_INTERNAL_ERROR;
 		// Granite's wait reports errors only to its log. Check the Vulkan result
 		// before using this device again. A frontend's queue needs its lock.
@@ -781,7 +790,7 @@ extern "C" int p64_rdp_rebuild(p64_rdp *rdp, void *rdram, size_t rdram_size, siz
 			return P64_RDP_INTERNAL_ERROR;
 		std::memset(rdram, 0, rdram_size);
 		return initialize_processor(rdp, rdram, rdram_size, rdram_alignment, hidden_rdram_size,
-		                            host_block_mode, host_tile_mode, info);
+		                            host_block_mode, host_tile_mode, info, false, std::move(scratch));
 	}
 	catch (const std::bad_alloc &)
 	{

@@ -1622,6 +1622,14 @@ mod frontend_device_tests {
     }
 
     fn rebuild_starts_fresh(device: &RdpDevice) {
+        let picture = |rdp: &mut Rdp| {
+            draw_and_show(rdp);
+            let scanout = rdp.scanout().unwrap();
+            let mut ram = vec![0; 320 * 240 * 2];
+            rdp.rdram().unwrap().read(FB as usize, &mut ram).unwrap();
+            (ram, scanout.rgba)
+        };
+        let fresh = picture(&mut Rdp::on_device(RDRAM_BASE_BYTES, device).unwrap());
         let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, device).unwrap();
         let initial = rdp.continuation().unwrap().to_words();
         // A second replacement also exercises the reused device's pools.
@@ -1676,6 +1684,11 @@ mod frontend_device_tests {
             rdp.rdram().unwrap().read(0, &mut ram).unwrap();
             assert!(ram.iter().all(|&v| v == 0));
         }
+        // The rebuilt processor reuses the retired one's scratch buffers.
+        assert!(
+            picture(&mut rdp) == fresh,
+            "a rebuilt processor draws differently"
+        );
     }
 
     #[test]
