@@ -1345,6 +1345,68 @@ fn a_native_cpu_rollback_session_reports_the_reference_runs_trace() {
     assert_eq!(report["native_cpu"], Value::Null);
 }
 
+/// A rendered session's recovery point carries the renderer's state: the
+/// resumed session's pictures continue the plain run's, though each list
+/// fills its row in the colour the previous one left in the RDP.
+#[cfg(feature = "rdp")]
+#[test]
+fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
+    let scratch = Scratch::new("rollback-resume-rendered");
+    let rom = scratch.file("rectangle.z64", &input_rectangle_image(false));
+    let input = scratch.file("history.script", history_script(24).as_bytes());
+    let input = input.to_str().unwrap();
+    let (output, plain) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "24",
+            "--render",
+            "--input",
+            input,
+            "--replay-trace",
+        ],
+    );
+    assert!(output.status.success(), "{plain}");
+    let plain_traces = traces(&plain);
+    for checkpoints in ["1", "4"] {
+        let recovery = scratch.0.join(format!("{checkpoints}.recovery"));
+        let common = [
+            "--render",
+            "--input",
+            input,
+            "--checkpoint-every",
+            checkpoints,
+        ];
+        let (output, early) = rollback_json(
+            &rom,
+            &[
+                &common[..],
+                &["--late", "2=4", "--fields", "12", "--interrupt"],
+                &["--recovery-out", recovery.to_str().unwrap()],
+            ]
+            .concat(),
+        );
+        assert!(output.status.success(), "{early}");
+        assert_eq!(early["recovery_written"], true);
+        // Port 2 is four requests late, so its last four are unconfirmed.
+        assert_eq!(early["published"]["requests"], 8, "{early}");
+        let (output, late) = rollback_json(
+            &rom,
+            &[
+                &common[..],
+                &["--late", "1=1", "--late", "2=2", "--fields", "24"],
+                &["--resume", recovery.to_str().unwrap()],
+            ]
+            .concat(),
+        );
+        assert!(output.status.success(), "{late}");
+        assert_eq!(late["complete"], true);
+        assert_eq!(late["resumed_after"], 8);
+        assert!(late["rollback"]["rollbacks"].as_u64().unwrap() > 0);
+        assert_eq!(traces(&late), plain_traces[8..], "{checkpoints}");
+    }
+}
+
 /// Generated code computes the RDP's input, so a restore must take back
 /// both the renderer's predicted state and the native engine's timeline.
 #[cfg(all(feature = "native-cpu", feature = "rdp"))]
