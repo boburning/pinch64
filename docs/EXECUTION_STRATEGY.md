@@ -1129,3 +1129,68 @@ reopen premises above (stop-word support, removal of data-guard refusals,
 inline COP1 without helper calls) still apply. A relaxed runtime would be a second engine, so
 adopting one needs that evidence and a product decision. Under
 [D22](DECISIONS.md#d22-delivery-boundaries), it could never be selected automatically.
+
+#### Compiled units inside resident windows (measured, stopped)
+
+The owner authorized one bounded native architecture milestone on
+December 20, 2026, which allowed a meaningful internal change. Its
+[checkpoint](https://github.com/boburning/pinch64/issues/3#issuecomment-7891209281)
+chose one hypothesis with a changed premise and was reviewed independently
+(supported with changes, all applied). The result below was also reviewed
+independently (supported with changes, all applied).
+
+- **Hypothesis.** Native units fail because every entry pays for a separate
+  admission, deadline check and return to the dispatch loop. So the units
+  ran inside the reference interpreter's resident window instead. They
+  shared its one admission, deadline and room. A unit that could not finish
+  fell back in place to resident execution. Static timing and load-use
+  interlocks were decided when the unit was formed, and a unit was valid
+  while its I-cache line held the same words.
+- **Gate A (declared before building).** The unit path costs at most 15 ns
+  per guest instruction. Stage B, with inline D-cache hits, projects to at
+  most 0.85 times reference. Reports stay identical. If the measured thread
+  ratio misses the model by more than its noise, the model is wrong and the
+  work stops.
+- **Deviation.** The checkpoint's Stage A compiled the units with Cranelift.
+  The first build (Stage A1) used a Rust executor for the same units
+  instead, to isolate what preparation alone contributes. The stop rule
+  still applies: the model's input, unit cost per instruction, was measured
+  inside its assumed range, and compiling can only reduce the execution
+  share.
+- **Result.** Retail reports were byte-identical with units on and off. On
+  Ocarina of Time (1,200 fields, 10 paired rounds in alternating order, one
+  binary, 65,536-entry unit table), units made the emulation thread 1.036
+  times as slow (bootstrap 95% interval 1.012–1.059). Callgrind agreed:
+  300 fields took 2.9% more instructions on the emulation thread. One perf
+  run attributes about 13–15 ns per guest instruction to the unit path, so
+  its self cost passed. Units averaged only 3.2 words. Of 21.4 million
+  entries in 600 fields, 11.4 million ended at a branch, 5.5 million at the
+  end of an I-cache line, 4.0 million at a word they could not model and
+  2.1 million at a load or store as the last word of the line. About half
+  of the unit path was the table lookup, line fetch and word check, and
+  about a third was execution. The profile does not show which resident
+  words were displaced. The net loss shows that entry cost outweighed the
+  work removed.
+- **Decision: stop.** The model projected Stage A at 0.87–0.90, and the
+  first stage measured a loss of about 0.13 against it. Unit execution was
+  about 4–6% of the thread. Removing all of it would leave about 0.97–0.99
+  of reference, and inline D-cache hits could not close the rest of the gap
+  to 0.85. Nothing was merged except this record. The withheld titles
+  (F-Zero X and Diddy Kong Racing) and the owner's PC belonged to Stage B,
+  which the stop rule ruled out. A host difference is unlikely to turn a
+  3.6% loss into a 15% gain. Scope: one title, one cloud x86-64 host and
+  units-off as the baseline. The check that the candidate's reference path
+  matches main was not run, since nothing merges.
+- **Preparation.** Stage A1 was preparation alone. It decided timing and
+  interlocks ahead of time and gave no benefit. There was no compile step to
+  move earlier. Reuse across launches was not built and is unmeasured.
+
+Across the window, prepared-unit, relaxed-contract, faithful-transfer and
+resident-unit experiments, no native CPU design under the exact or the
+relaxed contract has shown a clear gain over the reference interpreter on
+retail play. In this design, the per-entry lookup and check cost more than
+the resident work they replaced, because units were short. Native CPU speed
+stays parked under the reopen rules above, and the 5 ns bar set aside for
+this milestone applies again. A new attempt should first show, with a
+measured account, a large share of the emulation thread that compiled code
+can remove without leaving the exact model.
