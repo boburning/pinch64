@@ -5,7 +5,7 @@
 //! another, both buttons the N64 mapping leaves free.
 
 use crate::retro::{VOICE_NEXT, VOICE_SAY};
-use pinch64_host::{CartridgeSession, Utterance, VoiceOutcomes};
+use pinch64_host::{CartridgeSession, Utterance};
 
 /// The unit's port, counted from 0, and the word the player has picked.
 pub(super) struct VoicePicker {
@@ -15,9 +15,6 @@ pub(super) struct VoicePicker {
     choice: Option<usize>,
     /// The RetroPad buttons held in the previous run, to act on presses.
     held: u16,
-    /// The unit's outcome counts before the latest word said. While they
-    /// are unchanged, the game has not yet read or dropped that word.
-    said_at: Option<VoiceOutcomes>,
 }
 
 impl VoicePicker {
@@ -26,7 +23,6 @@ impl VoicePicker {
             port,
             choice: None,
             held: 0,
-            said_at: None,
         }
     }
 
@@ -59,15 +55,12 @@ impl VoicePicker {
             let utterance = self.choice.map_or(Utterance::Unmatched, |choice| {
                 Utterance::Word(u16::try_from(choice).expect("the unit holds at most 255 words"))
             });
-            let outcomes = session.machine().voice_outcomes();
             message = Some(if session.say(utterance) {
-                self.said_at = outcomes;
                 format!("Said: {}.", self.label(words).to_lowercase())
             } else if session.halted().is_some() {
                 "The game has stopped, so the Voice Recognition Unit cannot hear words.".to_owned()
-            } else if self.said_at.is_some() && self.said_at == outcomes {
-                "The Voice Recognition Unit is still busy with the last word. Press L3 again once the game has reacted.".to_owned()
             } else {
+                // Not listening, or the game has not read the last word yet.
                 "The Voice Recognition Unit is not listening. Hold the game's talk button, then press L3 again.".to_owned()
             });
         }

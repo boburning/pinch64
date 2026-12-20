@@ -236,9 +236,10 @@ mapping leaves free, labelled in **Port 1 Controls**:
   for example `Voice word 3 of 27`. The core cannot show the words
   themselves yet.
 - **L3** (`Voice word: say`) says the choice. The message says whether the
-  unit took it, or why not. The unit takes a word only while it is
-  listening and the game has read the previous one. Many games listen only while you hold their talk button,
-  so hold it, press L3, and keep holding it until the game reacts.
+  unit took it. The unit takes a word only while it is listening and the
+  game has read the previous one. Many games listen only while you hold
+  their talk button, so hold it, press L3, and keep holding it until the
+  game reacts.
 
 ### When a state fails to load
 

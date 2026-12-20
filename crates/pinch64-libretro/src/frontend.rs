@@ -3740,6 +3740,32 @@ mod tests {
     }
 
     #[test]
+    fn the_voice_units_port_never_takes_a_card() {
+        use PakChoice::{Empty, Memory};
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+        let mut cart = Cartridge::new(session, [Empty; PORTS], None, false);
+        assert!(cart.attach_voice(3));
+        // Even an automatic card recommendation for its port is dropped, at
+        // the first run and at a later reset.
+        let choices = [Memory, Empty, Empty, Memory];
+        for started in [false, true] {
+            cart.started = started;
+            cart.select_auto_cards([PakRequest::Auto; PORTS], choices);
+            assert!(!cart.auto_cards[3]);
+            cart.auto_cards[3] = true;
+            if started {
+                cart.reset(choices);
+            } else {
+                cart.adopt_memory(Some(choices));
+            }
+            assert_eq!(cart.pak, [Memory, Empty, Empty, Empty]);
+            assert!(cart.session.extra_controller_pak(3).is_none());
+            assert_eq!(cart.session.machine().voice_unit_port(), Some(3));
+        }
+    }
+
+    #[test]
     fn auto_rechecks_loaded_cards_before_boot_and_reset() {
         use PakChoice::{Empty, Memory};
         let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
