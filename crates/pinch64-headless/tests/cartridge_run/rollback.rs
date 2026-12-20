@@ -704,6 +704,154 @@ fn a_rollback_session_publishes_only_confirmed_rumble() {
     assert_eq!(report["published"]["rumble"][1], expected, "{report}");
 }
 
+/// Query every port's status once, so each Pak reports its insertion, then
+/// poll continuously and, after each poll, write port 1's high button byte
+/// and 31 zero bytes to block 0 of port 2's Controller Pak.
+fn pak_write_image() -> Vec<u8> {
+    const WRITE: u32 = RDP_LIST + 128;
+    let mut code = vec![0x3c08_a000]; // t0 = uncached RDRAM
+    for (offset, word) in [
+        (0, 0x0103_0000),
+        (4, 0x0000_0103),
+        (8, 0x0000_0000),
+        (12, 0x0103_0000),
+        (16, 0x0000_0103),
+        (20, 0x0000_0000),
+        (24, 0xfe00_0000),
+        (60, 1),
+    ] {
+        code.extend(store(PAK_STATUS_FRAME + offset, word));
+    }
+    code.extend(joybus_exchange(PAK_STATUS_FRAME, PAK_REPLIES));
+    code.extend(poll_four_ports());
+    code.extend(video());
+    let top = code.len();
+    code.extend(poll_four_ports());
+    code.extend([
+        0x3c0c_a000,               // t4 = uncached RDRAM
+        0x918e_0000 | (REPLY + 3), // t6 = port 1's high button byte
+        0xa18e_0000 | (WRITE + 6), // the first data byte of the write
+    ]);
+    code.extend(joybus_exchange(WRITE, PAK_REPLIES));
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    let mut command = [0; 35];
+    command[0] = 0x03; // write 32 bytes at address 0 (address CRC 0)
+    let frame = pak_frame(2, &command, 1);
+    let list: Vec<u32> = poll_frame()
+        .into_iter()
+        .chain([0; 16])
+        .chain(
+            frame
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_be_bytes),
+        )
+        .collect();
+    image(&code, &list)
+}
+
+#[test]
+fn a_rollback_session_publishes_each_confirmed_controller_pak_to_its_owner() {
+    let scratch = Scratch::new("rollback-controller-pak");
+    let rom = scratch.file("pak.z64", &pak_write_image());
+    // Port 1 holds A for requests 3 to 5, 9 to 10 and 14, as in the Rumble
+    // Pak test. Port 2's card starts erased, so the first write changes it
+    // and each change of A changes it again: 7 changes, the last after
+    // request 16 counted from 1.
+    let script = "0 0x0000 0 0\n0 port 2 0x0000 0 0\n3 0x8000 0 0\n6 0x0000 0 0\n\
+                  9 0x8000 0 0\n11 0x0000 0 0\n14 0x8000 0 0\n15 0x0000 0 0\nend 16\n";
+    let input = scratch.file("pak.script", script.as_bytes());
+    let card = scratch.file("card.mpk", &[0xff; PAK_BYTES]);
+    let common = [
+        "--fields",
+        "16",
+        "--input",
+        input.to_str().unwrap(),
+        "--port-controller-pak",
+    ];
+    let mount = format!("2={}", card.display());
+    let plain_out = scratch.0.join("plain.mpk");
+    let (output, plain) = run_json(
+        &rom,
+        &[
+            &common[..],
+            &[
+                &mount,
+                "--replay-trace",
+                "--pak-out",
+                &format!("2={}", plain_out.display()),
+            ],
+        ]
+        .concat(),
+    );
+    assert!(output.status.success(), "{plain}");
+    let written = std::fs::read(&plain_out).unwrap();
+    assert_eq!(written[0], 0x00, "request 15 releases A");
+    assert!(written[1..32].iter().all(|&byte| byte == 0));
+    assert!(written[32..].iter().all(|&byte| byte == 0xff));
+    let expected = serde_json::json!({
+        "sha256": sha256_hex(&written),
+        "changes": 7,
+        "last_change": 16,
+    });
+    for (index, checkpoints) in ["1", "4"].into_iter().enumerate() {
+        let out = scratch.0.join(format!("{index}.mpk"));
+        let (output, report) = rollback_json(
+            &rom,
+            &[
+                &common[..],
+                &[
+                    &mount,
+                    "--late",
+                    "1=3",
+                    "--checkpoint-every",
+                    checkpoints,
+                    "--pak-out",
+                    &format!("2={}", out.display()),
+                ],
+            ]
+            .concat(),
+        );
+        assert!(output.status.success(), "{report}");
+        assert!(report["rollback"]["rollbacks"].as_u64().unwrap() > 0);
+        assert_eq!(traces(&report), traces(&plain));
+        let cards = &report["published"]["controller_paks"];
+        assert_eq!(cards[0], Value::Null);
+        assert_eq!(cards[1], expected, "{report}");
+        assert_eq!(
+            report["paks_written"],
+            serde_json::json!([null, true, null, null])
+        );
+        assert!(std::fs::read(&out).unwrap() == written);
+    }
+    // The card file is a copy: the session never writes it.
+    assert!(std::fs::read(&card).unwrap() == [0xff; PAK_BYTES]);
+    // A port has one Pak, and a card goes only to its own port's file.
+    let extra = scratch.0.join("extra.mpk");
+    let other = scratch.0.join("other.mpk");
+    for refused in [
+        vec!["--port-rumble-pak", "2"],
+        vec!["--pak-out", &format!("3={}", extra.display())],
+        vec![
+            "--pak-out",
+            &format!("2={}", extra.display()),
+            "--pak-out",
+            &format!("2={}", other.display()),
+        ],
+    ] {
+        let (output, report) = rollback_json(
+            &rom,
+            &[&common[..], &[&mount, "--late", "1=3"], &refused[..]].concat(),
+        );
+        assert_eq!(output.status.code(), Some(1), "{refused:?}: {report}");
+        assert_eq!(report["stage"], "input", "{refused:?}: {report}");
+        assert!(!extra.exists() && !other.exists());
+    }
+}
+
 #[test]
 fn peers_join_only_when_they_would_boot_the_same_machine() {
     let scratch = Scratch::new("rollback-join");

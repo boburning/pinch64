@@ -197,7 +197,8 @@ processor's buffers cut the restore p50 on one private retail run on lavapipe
 from 36 ms to 9 ms, with identical traces.
 The reference also publishes audio and the save only once a request and
 every earlier one are confirmed, and the same holds for Rumble Pak motor
-changes.
+changes and Controller Pak bytes. Each port's card is written only to that
+port's own file.
 
 With `--delay` the same reference runs as a delay-only session instead. On
 the same private retail run (1,200 rendered fields, port 1 four requests

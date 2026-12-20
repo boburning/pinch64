@@ -3735,6 +3735,14 @@ with a Rumble Pak on port 1 or that port, as for `cartridge run`.
 `on_requests`, `first_on` and `last_on` counts of the plain run's `paks`
 entry, from published requests only, so a motor command made on a
 prediction that a repair undoes never reaches it.
+`--controller-pak FILE` and `--port-controller-pak PORT=FILE` (2 to 4)
+mount a copy of a 32 KiB card, as for `cartridge run`; one Pak per port.
+`published.controller_paks` gives, per port, null or the card's `sha256`,
+the number of published requests after which it `changes`, and the
+`last_change`, counted from 1. Each `--pak-out PORT=FILE` writes that
+port's published card to a new file, which is never replaced. A card goes
+only to its own port's file, so each port's owner keeps their own progress,
+and `paks_written` reports each port's write.
 
 `--delay` runs the same script as a delay-only session: every port's entry
 for request `j` applies at request `j + D`, with `D` the greatest `--late`

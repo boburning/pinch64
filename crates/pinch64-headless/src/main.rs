@@ -337,9 +337,10 @@ enum CartridgeAction {
     /// execution, which a correct session shares with `cartridge run
     /// --replay-trace` on the same script, and the report adds rollback
     /// counts and host times. Audio, the save and Rumble Pak motor states
-    /// are published only from confirmed requests. Exits 0 when every request ran, every prediction
-    /// was repaired, rerun published requests matched and any --save-out
-    /// was written; otherwise 1.
+    /// are published only from confirmed requests, and so are Controller Pak
+    /// bytes, each port's to its own --pak-out. Exits 0 when every request
+    /// ran, every prediction was repaired, rerun published requests matched
+    /// and every --save-out and --pak-out was written; otherwise 1.
     Rollback {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
@@ -374,6 +375,21 @@ enum CartridgeAction {
         /// Mount a Rumble Pak on port 2, 3 or 4. Repeatable.
         #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(2..=4))]
         port_rumble_pak: Vec<u8>,
+        /// Mount a copy of an existing 32 KiB Controller Pak on port 1, as
+        /// for `cartridge run`. Its bytes are published only from confirmed
+        /// requests.
+        #[arg(long, value_name = "FILE", conflicts_with = "rumble_pak")]
+        controller_pak: Option<PathBuf>,
+        /// Mount a copy of an existing Controller Pak on port 2, 3 or 4.
+        /// Repeatable.
+        #[arg(long, value_name = "PORT=FILE", value_parser = run::extra_port_file)]
+        port_controller_pak: Vec<(usize, PathBuf)>,
+        /// After the session, write port PORT's Controller Pak as of the
+        /// last published request to a new file. Each card goes only to
+        /// its own port's file. Repeat once per card; existing files are
+        /// never replaced.
+        #[arg(long, value_name = "PORT=FILE", value_parser = run::port_file)]
+        pak_out: Vec<(usize, PathBuf)>,
         /// Run as a delay-based session instead: apply every port's entries
         /// the greatest --late requests late, so nothing is predicted,
         /// checkpointed or rolled back, at the cost of that much input lag
@@ -806,6 +822,9 @@ fn main() -> ExitCode {
                     checkpoint_every,
                     rumble_pak,
                     port_rumble_pak,
+                    controller_pak,
+                    port_controller_pak,
+                    pak_out,
                     delay,
                     expansion_pak,
                     #[cfg(feature = "native-cpu")]
@@ -828,6 +847,12 @@ fn main() -> ExitCode {
                         .into_iter()
                         .chain(port_rumble_pak.iter().map(|&port| usize::from(port - 1)))
                         .collect::<Vec<_>>(),
+                    controller_paks: &controller_pak
+                        .map(|path| (0, path))
+                        .into_iter()
+                        .chain(port_controller_pak)
+                        .collect::<Vec<_>>(),
+                    pak_out: &pak_out,
                     delay,
                     expansion_pak,
                     #[cfg(feature = "native-cpu")]
