@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use pinch64_core::{
     AudioBatch, BootTelevision, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage,
-    CartridgeImageError, ControllerState, DiskDriveIpl, EepromMode, ExceptionRegisters,
+    CartridgeImageError, ControllerState, DiskDriveIpl, DiskImage, EepromMode, ExceptionRegisters,
     ExecutionExit, ExpansionPakError, FlashModel, GameBoyCartridge, Ipl3BootError,
     IsViewerAttachError, IsViewerOutput, Machine, SaveBoard, SaveDevice, SaveSource,
     Sc64AttachError, SdCardImage, Snapshot, SnapshotError,
@@ -834,7 +834,7 @@ struct RendererRecovery {
 /// What a session cold-boots from.
 enum BootMedia {
     Cartridge(Arc<CartridgeImage>),
-    DiskDrive(DiskDriveIpl),
+    DiskDrive(DiskDriveIpl, Option<DiskImage>),
 }
 
 /// One booted cartridge, or 64DD with no cartridge, and its instance-owned machine.
@@ -932,14 +932,15 @@ impl CartridgeSession {
     }
 
     /// Authenticate a 64DD IPL and cold-boot a console with the drive
-    /// attached, no disk inserted and an empty cartridge slot. The session
-    /// has no save, and resets boot the same IPL again.
+    /// attached, `disk` inserted if any, and an empty cartridge slot. The
+    /// session has no save, and resets boot the same IPL and disk again.
     pub fn boot_disk_drive(
         ipl: DiskDriveIpl,
+        disk: Option<DiskImage>,
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
     ) -> Result<Self, CartridgeLoadError> {
-        let machine = Self::start(BootMedia::DiskDrive(ipl), None, hardware, accessory)?;
+        let machine = Self::start(BootMedia::DiskDrive(ipl, disk), None, hardware, accessory)?;
         Ok(Self::with_machine(hardware, machine))
     }
 
@@ -992,8 +993,15 @@ impl CartridgeSession {
                 hardware.eeprom_mode,
             ),
             // No cartridge, so no save board to take the bytes.
-            BootMedia::DiskDrive(_) if save.is_some() => Err(Ipl3BootError::SaveNotDeclared),
-            BootMedia::DiskDrive(ipl) => Machine::start_disk_drive_ipl3(ipl, accessory),
+            BootMedia::DiskDrive(..) if save.is_some() => Err(Ipl3BootError::SaveNotDeclared),
+            BootMedia::DiskDrive(ipl, disk) => {
+                Machine::start_disk_drive_ipl3(ipl, accessory).map(|mut machine| {
+                    if let Some(disk) = disk {
+                        assert!(machine.insert_disk(disk), "a fresh drive is empty");
+                    }
+                    machine
+                })
+            }
         }
         .map_err(CartridgeLoadError::Boot)?;
         if hardware.expansion_pak {
@@ -1198,8 +1206,8 @@ impl CartridgeSession {
         machine
             .carry_sc64_from(&self.machine)
             .expect("a fresh machine with a cartridge takes the board");
-        // So does the 64DD's battery-backed clock.
-        machine.carry_disk_drive_clock_from(&self.machine);
+        // So do the 64DD's battery-backed clock and what the guest wrote to its disk.
+        machine.carry_disk_drive_from(&self.machine);
         self.machine = machine;
         if let Some(clock) = clock {
             let accepted = self.machine.set_cartridge_clock(clock);
@@ -1260,18 +1268,22 @@ impl CartridgeSession {
             self.machine.disk_drive_ipl(),
         ) {
             (Some(cartridge), _) => BootMedia::Cartridge(Arc::clone(cartridge)),
-            (None, Some(ipl)) => BootMedia::DiskDrive(ipl.clone()),
+            (None, Some(ipl)) => {
+                BootMedia::DiskDrive(ipl.clone(), self.machine.disk_image().cloned())
+            }
             (None, None) => unreachable!("a session boots a cartridge or a 64DD IPL"),
         }
     }
 
     /// Canonical SHA-256 of the cartridge, independent of the dump's byte
-    /// order. A console booted from a 64DD with no cartridge reports its IPL's
-    /// SHA-256: the session's identity for snapshots and per-game settings.
+    /// order. A console booted from a 64DD with no cartridge reports its
+    /// disk's SHA-256, or its IPL's with no disk: the session's identity for
+    /// snapshots and per-game settings.
     pub fn cartridge_sha256(&self) -> [u8; 32] {
         match self.media() {
             BootMedia::Cartridge(cartridge) => cartridge.sha256(),
-            BootMedia::DiskDrive(ipl) => ipl.sha256(),
+            BootMedia::DiskDrive(_, Some(disk)) => disk.sha256(),
+            BootMedia::DiskDrive(ipl, None) => ipl.sha256(),
         }
     }
 

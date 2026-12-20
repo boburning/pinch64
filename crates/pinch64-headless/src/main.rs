@@ -203,9 +203,12 @@ enum CartridgeAction {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
         /// IMAGE is a 4 MiB 64DD IPL ROM in big-endian order: boot a console
-        /// with the 64DD attached, no disk inserted and no cartridge.
+        /// with the 64DD attached, no cartridge and no disk unless --disk.
         #[arg(long, conflicts_with = "sd_card")]
         disk_drive: bool,
+        /// Insert this 64DD disk, an NDD dump, into the drive.
+        #[arg(long, value_name = "IMAGE", requires = "disk_drive")]
+        disk: Option<PathBuf>,
         /// Maximum retired instructions, starting at the IPL2 handoff.
         #[arg(long, value_name = "N")]
         instruction_budget: u64,
@@ -295,9 +298,12 @@ enum CartridgeAction {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
         /// IMAGE is a 4 MiB 64DD IPL ROM in big-endian order: boot a console
-        /// with the 64DD attached, no disk inserted and no cartridge.
+        /// with the 64DD attached, no cartridge and no disk unless --disk.
         #[arg(long, conflicts_with_all = ["save", "save_out", "sd_card", "movie", "movie_out"])]
         disk_drive: bool,
+        /// Insert this 64DD disk, an NDD dump, into the drive.
+        #[arg(long, value_name = "IMAGE", requires = "disk_drive")]
+        disk: Option<PathBuf>,
         /// Number of field requests. A request with a blank VI ends at the
         /// session's field budget and is reported as `no_field`.
         /// Required unless --movie supplies it.
@@ -587,6 +593,7 @@ fn main() -> ExitCode {
                 CartridgeAction::Boot {
                     image,
                     disk_drive,
+                    disk,
                     instruction_budget,
                     stop_at,
                     format,
@@ -629,6 +636,7 @@ fn main() -> ExitCode {
                         engine,
                         BootBoard {
                             disk_drive,
+                            disk,
                             is_viewer,
                             expansion_pak,
                             sd_card,
@@ -679,6 +687,7 @@ fn main() -> ExitCode {
                 CartridgeAction::Run {
                     image,
                     disk_drive,
+                    disk,
                     fields,
                     #[cfg(feature = "native-cpu")]
                     engine,
@@ -725,6 +734,7 @@ fn main() -> ExitCode {
                 } => run::run(&run::RunOptions {
                     image: &image,
                     disk_drive,
+                    disk: disk.as_deref(),
                     fields,
                     #[cfg(feature = "native-cpu")]
                     native_cpu: matches!(engine, FieldEngine::Native),
@@ -808,6 +818,22 @@ fn report_publication_failure(native: Option<&pinch64_core::NativeCpu>) {
     if let Some(reason) = native.and_then(pinch64_core::NativeCpu::publication_failure) {
         eprintln!("native CPU compilation stopped after code publication failed ({reason})");
     }
+}
+
+pub(crate) fn read_disk_image(
+    path: &Path,
+    format: Format,
+) -> Result<pinch64_core::DiskImage, String> {
+    let bytes = case::read_bounded(
+        path,
+        pinch64_core::DISK_IMAGE_BYTES as u64,
+        "64DD disk image",
+    )
+    .inspect_err(|_| format.startup_failure(StartupStage::ReadImage))
+    .map_err(|error| error.to_string())?;
+    pinch64_core::DiskImage::new(bytes.into())
+        .inspect_err(|_| format.startup_failure(StartupStage::Boot))
+        .map_err(|error| format!("64DD disk {}: {error}", path.display()))
 }
 
 fn read_disk_drive_ipl(path: &Path, format: Format) -> Result<pinch64_core::DiskDriveIpl, String> {
@@ -903,6 +929,7 @@ struct BootLimits {
 
 struct BootBoard {
     disk_drive: bool,
+    disk: Option<PathBuf>,
     is_viewer: bool,
     expansion_pak: bool,
     sd_card: Option<PathBuf>,
@@ -923,6 +950,7 @@ fn boot_cartridge(
     let symbols = symbols.map(symbols::read);
     let BootBoard {
         disk_drive,
+        disk,
         is_viewer,
         expansion_pak,
         sd_card,
@@ -930,10 +958,17 @@ fn boot_cartridge(
     } = board;
     let (cartridge_sha256, mut machine) = if disk_drive {
         let ipl = read_disk_drive_ipl(path, format)?;
-        let sha256 = result::lower_hex(&ipl.sha256());
-        let machine = Machine::start_disk_drive_ipl3(ipl, None)
+        let disk = disk
+            .map(|disk| read_disk_image(&disk, format))
+            .transpose()?;
+        // The disk names the game; without one, the IPL names the console.
+        let sha256 = result::lower_hex(&disk.as_ref().map_or(ipl.sha256(), |disk| disk.sha256()));
+        let mut machine = Machine::start_disk_drive_ipl3(ipl, None)
             .inspect_err(|_| format.startup_failure(StartupStage::Boot))
             .map_err(|error| format!("64DD IPL {}: {error}", path.display()))?;
+        if let Some(disk) = disk {
+            assert!(machine.insert_disk(disk), "a fresh drive is empty");
+        }
         (sha256, machine)
     } else {
         let image = read_cartridge(path, format)?;

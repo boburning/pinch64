@@ -3954,10 +3954,15 @@ impl Machine {
             self.sync_cartridge_interrupt();
             return Some(word);
         }
+        let time = self.cpu.time;
         let drive_word = self
             .disk_drive
-            .as_ref()
-            .and_then(|drive| drive.read_word(address));
+            .as_mut()
+            .and_then(|drive| drive.load_word(address, time));
+        if drive_word.is_some() {
+            // Reading ASIC_STATUS can lower the BM interrupt.
+            self.sync_cartridge_interrupt();
+        }
         if let Some(word) = self
             .cartridge
             .as_ref()

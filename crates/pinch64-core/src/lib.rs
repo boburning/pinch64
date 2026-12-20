@@ -21,6 +21,7 @@ mod cpu_stall;
 mod dcache;
 mod diagnostic;
 mod disk_drive;
+mod disk_image;
 mod dp;
 mod execution;
 mod flash;
@@ -80,6 +81,7 @@ pub use reference::RdpDrawProgress;
 pub use snapshot::schema as snapshot_schema;
 
 pub use disk_drive::{DiskDriveIpl, DiskDriveIplError, IPL_BYTES as DISK_DRIVE_IPL_BYTES};
+pub use disk_image::{DISK_IMAGE_BYTES, DiskImage, DiskImageError};
 pub use ri::ExpansionPakError;
 #[cfg(feature = "native-rsp")]
 pub use rsp::{RspBlockStats, RspCompilationStats, RspIssueStats, RspPrepared};

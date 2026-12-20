@@ -830,13 +830,16 @@ the board, so `--sd-card` refuses it; see
 `cartridge run --disk-drive IPL` takes a 4 MiB big-endian 64DD IPL in
 place of a cartridge image and boots a console with the drive attached, no
 disk and no cartridge. It refuses `--save`, `--save-out`, `--sd-card`,
-`--movie` and `--movie-out`. Reports name the IPL's SHA-256 where they
-name an image. The core `disk_drive` tests and the 64DD handoff unit test
-cover the drive with authored programs; retail IPLs are private inputs:
+`--movie` and `--movie-out`. `--disk IMAGE` inserts an NDD disk image;
+written blocks last for the run. Reports name the disk's SHA-256 where
+they name an image, or the IPL's without a disk. The core `disk_drive`
+tests (with a synthetic disk), the `disk_image` and drive unit tests and
+the 64DD handoff unit test cover the drive with authored programs; retail
+IPLs and disks are private inputs. Disk titles need the Expansion Pak:
 
 ```sh
 cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \
-  --disk-drive IPL.n64 --expansion-pak --render --fields 900 --scanout ipl.ppm
+  --disk-drive IPL.n64 --disk GAME.ndd --expansion-pak --render --fields 1500 --scanout disk.ppm
 ```
 
 The native test `production_ipl3_loads_and_executes_a_big_endian_mips_elf`

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    Accessory, CartridgeImage, DiskDriveIpl, EepromMode, Machine, PhysicalAddress, VirtualAddress,
-    m1::CONTROLLER_PAK_BYTES,
+    Accessory, CartridgeImage, DiskDriveIpl, DiskImage, EepromMode, Machine, PhysicalAddress,
+    VirtualAddress, m1::CONTROLLER_PAK_BYTES,
 };
 use std::{fmt, sync::Arc};
 
@@ -229,17 +229,34 @@ impl Machine {
     }
 
     /// Carry the 64DD's battery-backed clock from `previous` into this
-    /// machine's drive, as a console reset keeps it. The fraction of a second
-    /// already counted starts again. Returns whether both machines have a
-    /// drive.
-    pub fn carry_disk_drive_clock_from(&mut self, previous: &Self) -> bool {
+    /// machine's drive, as a console reset keeps it, and what the guest wrote
+    /// to the same disk. The fraction of a second already counted starts
+    /// again. Returns whether both machines have a drive.
+    pub fn carry_disk_drive_from(&mut self, previous: &Self) -> bool {
         match (self.disk_drive.as_mut(), previous.disk_drive.as_ref()) {
             (Some(drive), Some(old)) => {
                 drive.carry_clock(old, previous.cpu.time);
+                drive.carry_writes(old);
                 true
             }
             _ => false,
         }
+    }
+
+    /// Insert `disk` into the attached 64DD, which then reports a disk
+    /// present and changed. Returns false without a drive, or when a disk is
+    /// already inserted.
+    pub fn insert_disk(&mut self, disk: DiskImage) -> bool {
+        self.disk_drive
+            .as_mut()
+            .is_some_and(|drive| drive.insert(disk))
+    }
+
+    /// The disk in the attached 64DD, if any.
+    pub fn disk_image(&self) -> Option<&DiskImage> {
+        self.disk_drive
+            .as_ref()
+            .and_then(crate::disk_drive::DiskDrive::disk)
     }
 
     /// The IPL of the attached 64DD, if the machine has one.

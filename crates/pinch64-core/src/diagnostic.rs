@@ -205,7 +205,7 @@ impl Snapshot {
             saved.adopt_image(live);
         }
         if let (Some(saved), Some(live)) = (&mut snapshot.disk_drive, &machine.disk_drive) {
-            saved.adopt_ipl(live);
+            saved.adopt_media(live);
         }
         snapshot.cartridge = machine.cartridge.clone();
         snapshot.pif_rom = machine.pif_rom.clone();
@@ -328,9 +328,9 @@ impl SnapshotState<Box<[u8]>> {
                 (Some(saved), Some(live)) => live.same_media(saved),
                 _ => true,
             }
-            // The restoring machine supplies the same 64DD IPL.
+            // The restoring machine supplies the same 64DD IPL and disk.
             && match (&self.disk_drive, &machine.disk_drive) {
-                (Some(saved), Some(live)) => live.same_ipl(saved),
+                (Some(saved), Some(live)) => live.same_ipl(saved) && live.same_disk(saved),
                 _ => true,
             }
     }

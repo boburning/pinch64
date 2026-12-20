@@ -922,3 +922,47 @@ fn disk_drive_boots_refuse_an_ipl_no_drive_cic_authenticates() {
         }
     }
 }
+
+#[test]
+fn a_disk_needs_the_drive_and_an_ndd_sized_image() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-drive-disk");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ipl = vec![0; 4 << 20];
+    ipl[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+    let ipl_path = dir.join("ipl.n64");
+    std::fs::write(&ipl_path, &ipl).unwrap();
+    let disk = dir.join("short.ndd");
+    std::fs::write(&disk, [0; 64]).unwrap();
+    for action in [
+        &["cartridge", "boot", "--instruction-budget", "1"][..],
+        &["cartridge", "run", "--fields", "1"],
+    ] {
+        let without_drive = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(action)
+            .arg("--disk")
+            .arg(&disk)
+            .arg(&ipl_path)
+            .output()
+            .unwrap();
+        assert_eq!(
+            without_drive.status.code(),
+            Some(2),
+            "{action:?} {without_drive:?}"
+        );
+        assert!(String::from_utf8_lossy(&without_drive.stderr).contains("--disk-drive"));
+
+        let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(action)
+            .args(["--disk-drive", "--disk"])
+            .arg(&disk)
+            .arg(&ipl_path)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{action:?} {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("NDD disk image is 64931840 bytes, not 64"),
+            "{action:?}: {stderr}"
+        );
+    }
+}

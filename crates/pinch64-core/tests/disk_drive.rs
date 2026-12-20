@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The 64DD drive with no disk inserted and no cartridge, as its IPL sees it.
+//! The 64DD drive with no cartridge, as its IPL sees it, without a disk
+//! and with a synthetic one.
 //!
 //! Register addresses, the status and BM_CTL bits and the mechanism
 //! interrupt acknowledge come from libultra's 64DD driver as decompiled in
@@ -9,10 +10,13 @@
 //! (`CAUSE_IP4` in `R4300.h`, enabled by `OS_IM_CART`). Command results with no disk, the drive ID, the
 //! clock commands and HARD_RESET's key follow ares's `n64/dd` comparator.
 //! Open-bus values follow N64brew PI rev. 5761, as in `cartridge_bus.rs`.
+//! With a disk, seeks, the motor and the buffer manager follow ares's
+//! `drive.cpp`, `controller.cpp` and `io.cpp` at 99a40a4; the disk's block
+//! layout follows mupen64plus's `disk.c` at eb403312.
 
 use pinch64_core::{
-    DiskDriveIpl, DiskDriveIplError, ExecutionExit, Ipl3BootError, Machine, PhysicalAddress,
-    RunRequest, VirtualAddress,
+    DISK_IMAGE_BYTES, DiskDriveIpl, DiskDriveIplError, DiskImage, ExecutionExit, Ipl3BootError,
+    Machine, PhysicalAddress, RunRequest, VirtualAddress,
 };
 use std::sync::Arc;
 
@@ -25,11 +29,18 @@ const VALUE: u32 = 10; // t2, scratch
 const MASK: u32 = 11; // t3, scratch
 const PI: u32 = 12; // t4 = 0xA4600000
 const BUFFER: u32 = 13; // t5 = 0xA5000000, the C2 buffer
+const FLAG: u32 = 14; // t6, scratch
+const COUNT: u32 = 22; // s6, interrupts left
+const OUTPUT: u32 = 23; // s7, where the next record goes
 
 // ASIC register offsets from LEO_BASE_REG + 0x500.
 const DATA: u16 = 0x00;
 const STATUS_CMD: u16 = 0x08;
+const CUR_TK: u16 = 0x0c;
 const BM_CTL: u16 = 0x10;
+const HOST_SECBYTE: u16 = 0x28;
+/// The data sector buffer, from the C2 buffer's base.
+const SECTOR_BUFFER: u16 = 0x400;
 /// BM_CTL on writes, BM_STATUS on reads.
 const BM_STATUS: u16 = BM_CTL;
 const HARD_RESET: u16 = 0x20;
@@ -44,10 +55,21 @@ const RESET_STATE: u32 = 1 << 22;
 const BUSY_STATE: u32 = 1 << 23;
 const DISK_PRESENT: u32 = 1 << 24;
 const MECHANIC_INTERRUPT: u32 = 1 << 25;
+const BM_INTERRUPT: u32 = 1 << 26;
+const C2_TRANSFER: u32 = 1 << 28;
+const DATA_REQUEST: u32 = 1 << 30;
+const WRITE_PROTECT_ERROR: u32 = 1 << 18;
 const POWER_ON: u32 = RESET_STATE | DISK_CHANGE | HEAD_RETRACTED | MOTOR_NOT_SPINNING;
 /// LEO_BM_CTL_BLOCK and the LEO_BM_STATUS_BLOCK bit it shows as.
 const BM_CTL_BLOCK: u32 = 1 << 25;
 const BM_STATUS_BLOCK: u32 = 1 << 24;
+/// LEO_BM_CTL_START, LEO_BM_CTL_MODE (read) and the running bit
+/// LEO_BM_STATUS_RUNNING.
+const BM_START: u32 = 1 << 31;
+const BM_READ: u32 = 1 << 30;
+const BM_RUNNING: u32 = 1 << 31;
+/// LEO_BM_STATUS_C1SINGLE and C1DOUBLE.
+const BM_C1_ERRORS: u32 = 3 << 21;
 /// LEO_BM_CTL_CLR_MECHANIC_INTR.
 const CLEAR_MECHANIC_INTERRUPT: u32 = 1 << 24;
 /// Cause bit 11, libultra's `CAUSE_IP4`, where the drive's line arrives.
@@ -65,6 +87,7 @@ impl Program {
             .lui(IPL, 0xa600)
             .lui(PI, 0xa460)
             .lui(BUFFER, 0xa500)
+            .li(OUTPUT, RECORDS)
     }
 
     fn push(mut self, word: u32) -> Self {
@@ -131,6 +154,76 @@ impl Program {
             .push(0)
     }
 
+    fn and(self, rd: u32, rs: u32, rt: u32) -> Self {
+        self.push((rs << 21) | (rt << 16) | (rd << 11) | 0x24)
+    }
+
+    fn addiu(self, rt: u32, rs: u32, immediate: i16) -> Self {
+        self.push((0x09 << 26) | (rs << 21) | (rt << 16) | u32::from(immediate as u16))
+    }
+
+    /// Seek with `command` to the head and track in `data`, wait for the
+    /// mechanism interrupt and acknowledge it.
+    fn seek(self, command: u16, data: u16) -> Self {
+        self.store(CLEAR_MECHANIC_INTERRUPT, BM_CTL, ASIC)
+            .store(u32::from(data) << 16, DATA, ASIC)
+            .store(u32::from(command) << 16, STATUS_CMD, ASIC)
+            .wait_for_interrupt()
+            .store(CLEAR_MECHANIC_INTERRUPT, BM_CTL, ASIC)
+    }
+
+    /// Call the idle stub with the cartridge interrupt enabled; the
+    /// handler returns here. A seek takes up to a second of guest time,
+    /// which the idle loop skips.
+    fn wait_for_interrupt(self) -> Self {
+        self.li(VALUE, IDLE_STUB)
+            .li(MASK, STATUS_IE_IM4)
+            .push((VALUE << 21) | (31 << 11) | 0x09) // jalr ra, t2
+            .push(0)
+    }
+
+    /// Clear the reset and disk-change flags and acknowledge the command.
+    fn ready(self) -> Self {
+        self.command(0x0009, 0)
+            .store(CLEAR_MECHANIC_INTERRUPT, BM_CTL, ASIC)
+    }
+
+    /// For `count` BM interrupts, wait for one and record the ASIC_STATUS
+    /// read that saw (and acknowledged) it, the sector buffer's first word and
+    /// BM_STATUS at OUTPUT, after any earlier records. With `write`, store the countdown as the
+    /// sector buffer's first word instead of reading it.
+    fn sectors(self, count: u16, write: bool) -> Self {
+        let program = self
+            .li(COUNT, u32::from(count))
+            .lui(MASK, (BM_INTERRUPT >> 16) as u16);
+        let top = program.0.len();
+        let program = program
+            .lw(VALUE, STATUS_CMD, ASIC)
+            .and(FLAG, VALUE, MASK)
+            .push((0x04 << 26) | (FLAG << 21) | 0xfffd) // beq t6, zero, top
+            .push(0)
+            .sw(VALUE, 0, OUTPUT);
+        let program = if write {
+            program
+                .sw(COUNT, SECTOR_BUFFER, BUFFER)
+                .lw(0, SECTOR_BUFFER, BUFFER)
+                .sw(COUNT, 4, OUTPUT)
+        } else {
+            program
+                .lw(VALUE, SECTOR_BUFFER, BUFFER)
+                .sw(VALUE, 4, OUTPUT)
+        };
+        let program = program
+            .lw(VALUE, BM_STATUS, ASIC)
+            .sw(VALUE, 8, OUTPUT)
+            .addiu(OUTPUT, OUTPUT, 12)
+            .addiu(COUNT, COUNT, -1);
+        let back = top as i32 - program.0.len() as i32 - 1;
+        program
+            .push((0x05 << 26) | (COUNT << 21) | u32::from(back as i16 as u16)) // bne s6, zero, top
+            .push(0)
+    }
+
     /// Poll PI_STATUS until the DMA finishes.
     fn wait_for_pi(self) -> Self {
         self.lw(VALUE, 0x10, PI)
@@ -139,6 +232,24 @@ impl Program {
             .push(0)
     }
 }
+
+/// Status IE and IM4 (`OS_IM_CART`'s interrupt mask bit).
+const STATUS_IE_IM4: u32 = 0x0801;
+/// A cached idle loop that enables interrupts from t3, and the general
+/// exception handler, which disables them again and returns to ra.
+const IDLE_STUB: u32 = 0x8000_0200;
+const IDLE_STUB_WORDS: [u32; 4] = [
+    0x408b_6000, // mtc0 t3, Status
+    0x0800_0081, // j 0x80000204
+    0,
+    0,
+];
+const HANDLER_WORDS: [u32; 4] = [
+    0x4080_6000, // mtc0 zero, Status
+    0x03e0_0008, // jr ra
+    0,
+    0,
+];
 
 /// A 4 MiB IPL with the 64DD header word and two marker words.
 fn ipl_bytes() -> Vec<u8> {
@@ -154,17 +265,16 @@ fn ipl_bytes() -> Vec<u8> {
 fn machine_with(ipl: Vec<u8>, program: &Program) -> Machine {
     let ipl = DiskDriveIpl::new(Arc::from(ipl)).unwrap();
     let mut machine = Machine::load_disk_drive_test_program(ipl, ENTRY).unwrap();
-    let base = ENTRY.0 as u32 & 0x1fff_ffff;
-    for (index, byte) in program
-        .0
-        .iter()
-        .copied()
-        .flat_map(u32::to_be_bytes)
-        .enumerate()
-    {
-        machine
-            .record_test_write(PhysicalAddress(base + index as u32), byte)
-            .unwrap();
+    for (base, words) in [
+        (ENTRY.0 as u32 & 0x1fff_ffff, &program.0[..]),
+        (0x180, &HANDLER_WORDS[..]),
+        (IDLE_STUB & 0x1fff_ffff, &IDLE_STUB_WORDS[..]),
+    ] {
+        for (index, byte) in words.iter().copied().flat_map(u32::to_be_bytes).enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(base + index as u32), byte)
+                .unwrap();
+        }
     }
     machine
 }
@@ -184,15 +294,23 @@ fn run(machine: &mut Machine, budget: u64) -> ExecutionExit {
 }
 
 /// Run until the guest reaches the word after the program.
+/// Delivered interrupts continue the run; skipped idle loop iterations
+/// count against the budget.
 fn run_program(machine: &mut Machine, program: &Program) {
     let end = VirtualAddress(ENTRY.0 + 4 * program.0.len() as u64);
-    let exit = machine
-        .run(RunRequest {
-            stop_at: Some(end),
-            instruction_budget: 1_000_000,
-            event_at: None,
-        })
-        .exit;
+    let mut exit;
+    loop {
+        exit = machine
+            .run(RunRequest {
+                stop_at: Some(end),
+                instruction_budget: 300_000_000,
+                event_at: None,
+            })
+            .exit;
+        if exit != ExecutionExit::InterruptDelivered {
+            break;
+        }
+    }
     assert_eq!(
         exit,
         ExecutionExit::ReachedPc,
@@ -488,7 +606,7 @@ fn a_reset_console_keeps_the_time_the_guest_set() {
         .command(0x0013, 0)
         .lw(17, DATA, ASIC);
     let mut after = machine(&read);
-    assert!(after.carry_disk_drive_clock_from(&before));
+    assert!(after.carry_disk_drive_from(&before));
     run_program(&mut after, &read);
     assert_eq!(register(&after, 16), 0x2512_0000);
     assert_eq!(register(&after, 17), 0x3123_0000);
@@ -505,4 +623,246 @@ fn a_narrow_store_to_the_empty_slot_drives_the_pi_bus() {
     let mut machine = machine(&program);
     run_program(&mut machine, &program);
     assert_eq!(register(&machine, 17) & 2, 2);
+}
+
+/// Where `Program::sectors` records, as KSEG1 and physical addresses.
+const RECORDS: u32 = 0xa020_0000;
+const RECORDS_PHYSICAL: u32 = 0x0020_0000;
+/// A zone 0 block: 85 sectors of 232 bytes.
+const ZONE_0_BLOCK: usize = 232 * 85;
+
+/// A retail disk of type 0 with no defects. Its system area repeats a
+/// valid record in LBAs 0, 1, 8 and 9, its disk ID blocks are blank, and
+/// each sector `s` of LBAs 24 and 25 starts with the word `lba << 16 | s`.
+fn disk_bytes() -> Vec<u8> {
+    let mut record = [0u8; 0xe8];
+    record[..4].copy_from_slice(&0xe848_d316u32.to_be_bytes());
+    record[4] = 0x10;
+    record[5] = 0x10;
+    record[0x18..0x1c].fill(0xff);
+    record[0x1c] = 0x80;
+    let mut bytes = vec![0; DISK_IMAGE_BYTES];
+    for lba in [0, 1, 8, 9] {
+        let block = &mut bytes[lba * ZONE_0_BLOCK..(lba + 1) * ZONE_0_BLOCK];
+        for sector in block.as_chunks_mut::<0xe8>().0 {
+            *sector = record;
+        }
+    }
+    for lba in [24, 25] {
+        for sector in 0..85 {
+            let at = lba * ZONE_0_BLOCK + sector * 232;
+            bytes[at..at + 4].copy_from_slice(&((lba << 16 | sector) as u32).to_be_bytes());
+        }
+    }
+    bytes
+}
+
+fn disk() -> DiskImage {
+    DiskImage::new(Arc::from(disk_bytes())).unwrap()
+}
+
+fn machine_with_disk(program: &Program) -> Machine {
+    let mut machine = machine(program);
+    assert!(machine.insert_disk(disk()));
+    machine
+}
+
+/// The `index`th record `Program::sectors` wrote: ASIC_STATUS, the
+/// sector buffer word and BM_STATUS.
+fn record(machine: &Machine, index: u32) -> [u32; 3] {
+    [0, 4, 8].map(|offset| {
+        machine
+            .observe_word(PhysicalAddress(RECORDS_PHYSICAL + index * 12 + offset))
+            .unwrap()
+    })
+}
+
+/// A spinning drive with a disk, no other status bits.
+const SPINNING: u32 = DISK_PRESENT;
+
+#[test]
+fn an_inserted_disk_is_present_and_a_seek_locks_onto_its_track() {
+    let program = Program::start()
+        .lw(16, STATUS_CMD, ASIC)
+        .command(0x0009, 0) // CLEAR_RESET_FLAG
+        .store(CLEAR_MECHANIC_INTERRUPT, BM_CTL, ASIC)
+        .store(0x100c << 16, DATA, ASIC)
+        .store(0x0001 << 16, STATUS_CMD, ASIC) // READ_SEEK head 1, track 12
+        .wait_for_interrupt()
+        .lw(17, STATUS_CMD, ASIC)
+        .lw(18, CUR_TK, ASIC)
+        .store(CLEAR_MECHANIC_INTERRUPT, BM_CTL, ASIC)
+        .command(0x0001, 0x05d8) // one track past the last
+        .lw(19, STATUS_CMD, ASIC)
+        .lw(20, CUR_TK, ASIC)
+        .command(0x0002, 0x0003) // WRITE_SEEK into type 0's read-only zone 0
+        .lw(21, STATUS_CMD, ASIC)
+        .command(0x0002, 0x01d1) // WRITE_SEEK to zone 3, rewritable
+        .lw(22, STATUS_CMD, ASIC);
+    let mut machine = machine_with_disk(&program);
+    assert!(
+        !machine.insert_disk(disk()),
+        "the drive already holds a disk"
+    );
+    run_program(&mut machine, &program);
+    assert_eq!(register(&machine, 16), POWER_ON | DISK_PRESENT);
+    assert_eq!(register(&machine, 17), SPINNING | MECHANIC_INTERRUPT);
+    assert_eq!(register(&machine, 18), 0x700c_0000);
+    assert_eq!(
+        register(&machine, 19),
+        SPINNING | MECHANIC_INTERRUPT | MECHANIC_ERROR
+    );
+    assert_eq!(register(&machine, 20), 0x700c_0000, "a refused seek stays");
+    assert_eq!(
+        register(&machine, 21),
+        SPINNING | MECHANIC_INTERRUPT | MECHANIC_ERROR | WRITE_PROTECT_ERROR
+    );
+    assert_eq!(register(&machine, 22), SPINNING | MECHANIC_INTERRUPT);
+}
+
+#[test]
+fn the_motor_falls_to_standby_after_its_delay() {
+    let program = Program::start()
+        .ready()
+        .command(0x0006, 0x0000) // SET_STANDBY: no delay
+        .command(0x0007, 0x0100) // SET_SLEEP: disabled
+        .seek(0x0001, 0x0001)
+        .lw(16, STATUS_CMD, ASIC)
+        .command(0x0004, 0) // SLEEP stops it
+        .lw(17, STATUS_CMD, ASIC);
+    let mut machine = machine_with_disk(&program);
+    run_program(&mut machine, &program);
+    // Standby retracts the heads and keeps the motor spinning.
+    assert_eq!(register(&machine, 16), DISK_PRESENT | HEAD_RETRACTED);
+    assert_eq!(
+        register(&machine, 17),
+        DISK_PRESENT | HEAD_RETRACTED | MOTOR_NOT_SPINNING | MECHANIC_INTERRUPT
+    );
+}
+
+#[test]
+fn the_buffer_manager_reads_sectors_and_blocks() {
+    // LBA 24 is zone 0's track 12, block 0, and LBA 25 its block 1. LBA 12
+    // is track 6, block 0, and LBA 13 its block 1.
+    let program = Program::start()
+        .ready()
+        .seek(0x0001, 12)
+        .store(231 << 16, HOST_SECBYTE, ASIC)
+        .store(BM_START | BM_READ, BM_CTL, ASIC)
+        .sectors(89, false)
+        .lw(16, STATUS_CMD, ASIC)
+        .lw(17, BM_STATUS, ASIC)
+        // A block transfer from block 1 continues into block 0.
+        .store(BM_START | BM_READ | BM_CTL_BLOCK | 0x5a << 16, BM_CTL, ASIC)
+        .sectors(2 * 89, false)
+        .seek(0x0001, 6)
+        .store(BM_START | BM_READ | 0x5a << 16, BM_CTL, ASIC)
+        .sectors(1, false)
+        .store(BM_START | BM_READ, BM_CTL, ASIC)
+        .sectors(1, false);
+    let mut machine = machine_with_disk(&program);
+    run_program(&mut machine, &program);
+    let request = SPINNING | BM_INTERRUPT | DATA_REQUEST;
+    for sector in 0..85 {
+        assert_eq!(
+            record(&machine, sector),
+            [request, 24 << 16 | sector, BM_RUNNING],
+            "sector {sector}"
+        );
+    }
+    // Three C2 sectors pass without a request; the last asks for the C2
+    // transfer and stops the buffer manager.
+    for step in 85..88 {
+        assert_eq!(
+            record(&machine, step),
+            [SPINNING | BM_INTERRUPT, 24 << 16 | 84, BM_RUNNING]
+        );
+    }
+    assert_eq!(
+        record(&machine, 88),
+        [SPINNING | BM_INTERRUPT | C2_TRANSFER, 24 << 16 | 84, 0]
+    );
+    assert_eq!(register(&machine, 16), SPINNING | C2_TRANSFER);
+    assert_eq!(register(&machine, 17), 0);
+
+    let block = |step: u32| record(&machine, 89 + step);
+    assert_eq!(block(0), [request, 25 << 16, BM_RUNNING | BM_STATUS_BLOCK]);
+    // The first block's last C2 sector clears BLOCK and keeps running.
+    assert_eq!(
+        block(88),
+        [
+            SPINNING | BM_INTERRUPT | C2_TRANSFER,
+            25 << 16 | 84,
+            BM_RUNNING
+        ]
+    );
+    assert_eq!(block(89), [request, 24 << 16, BM_RUNNING]);
+    assert_eq!(block(89 + 84), [request, 24 << 16 | 84, BM_RUNNING]);
+    assert_eq!(block(2 * 89 - 1)[2], 0);
+
+    // A retail drive reads LBA 12 with C1 errors.
+    assert_eq!(record(&machine, 3 * 89)[2], BM_RUNNING, "LBA 13 reads");
+    assert_eq!(record(&machine, 3 * 89 + 1)[2], BM_RUNNING | BM_C1_ERRORS);
+}
+
+#[test]
+fn written_sectors_survive_a_console_reset_and_a_snapshot() {
+    // Zone 3 starts at track 0x1d1 and is rewritable on a type 0 disk;
+    // its first LBA, 0x5a2, is block 1 there. Sectors are 192 bytes.
+    let write = Program::start()
+        .ready()
+        .seek(0x0002, 0x01d1)
+        .store(191 << 16, HOST_SECBYTE, ASIC)
+        .store(BM_START | 0x5a << 16, BM_CTL, ASIC)
+        .sectors(86, true)
+        .lw(16, BM_STATUS, ASIC);
+    let mut before = machine_with_disk(&write);
+    run_program(&mut before, &write);
+    // The first 85 steps request a sector; the 86th writes the last.
+    assert_eq!(
+        record(&before, 0)[0],
+        SPINNING | BM_INTERRUPT | DATA_REQUEST
+    );
+    assert_eq!(
+        record(&before, 84)[0],
+        SPINNING | BM_INTERRUPT | DATA_REQUEST
+    );
+    assert_eq!(record(&before, 85)[0], SPINNING | BM_INTERRUPT);
+    assert_eq!(register(&before, 16), 0);
+
+    let read = Program::start()
+        .ready()
+        .seek(0x0001, 0x01d1)
+        .store(191 << 16, HOST_SECBYTE, ASIC)
+        .store(BM_START | BM_READ | 0x5a << 16, BM_CTL, ASIC)
+        .sectors(85, false);
+    let mut after = machine_with_disk(&read);
+    assert!(after.carry_disk_drive_from(&before));
+    let snapshot = after.snapshot().to_bytes();
+    let carried = after.state_digest();
+    run_program(&mut after, &read);
+    // Sector s holds the countdown stored at step s: 86 - s.
+    for sector in 0..85 {
+        assert_eq!(record(&after, sector)[1], 86 - sector, "sector {sector}");
+    }
+
+    // A snapshot keeps the written blocks.
+    let mut restored = machine_with_disk(&read);
+    let decoded = pinch64_core::Snapshot::from_bytes(&snapshot, &restored).unwrap();
+    restored.restore(&decoded);
+    assert_eq!(restored.state_digest(), carried);
+}
+
+#[test]
+fn a_snapshot_needs_the_same_disk() {
+    let program = Program::start();
+    let machine = machine_with_disk(&program);
+    let bytes = machine.snapshot().to_bytes();
+    let mut other = disk_bytes();
+    other[30 * ZONE_0_BLOCK] ^= 1;
+    let mut different = self::machine(&program);
+    assert!(different.insert_disk(DiskImage::new(Arc::from(other)).unwrap()));
+    assert!(pinch64_core::Snapshot::from_bytes(&bytes, &different).is_err());
+    assert!(pinch64_core::Snapshot::from_bytes(&bytes, &self::machine(&program)).is_err());
+    assert!(pinch64_core::Snapshot::from_bytes(&bytes, &machine_with_disk(&program)).is_ok());
 }
