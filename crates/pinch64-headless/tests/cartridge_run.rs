@@ -6053,6 +6053,18 @@ fn a_mouse_reports_scripted_motion_once_per_read() {
         serde_json::json!([0x10, 0, 7, 7])
     );
 
+    // Poll input expects controllers only.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--mouse",
+        "1",
+        "--poll-input",
+        input.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+
     // The mouse has no Pak slot.
     let output = pinch64(&[
         "cartridge",

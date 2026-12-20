@@ -1041,7 +1041,8 @@ impl CartridgeSession {
 
     /// Cold-boot the same image with the committed save and `accessory`, if
     /// any, in port 1, as changing the Pak before power-on would. A Rumble
-    /// Pak's motor starts stopped.
+    /// Pak's motor starts stopped. An accessory replaces a mouse in port 1
+    /// with a controller.
     pub fn reset_with_accessory(&mut self, accessory: Option<Accessory>) {
         // The image booted once with this save layout, and a Pak never
         // changes whether it boots.

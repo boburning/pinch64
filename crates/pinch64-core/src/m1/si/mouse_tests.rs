@@ -219,3 +219,37 @@ fn a_timed_poll_counts_the_mouse_as_a_responding_port() {
     assert_eq!(mouse, controller);
     assert!(mouse > empty);
 }
+
+#[test]
+fn pak_commands_to_the_mouse_take_an_empty_ports_time() {
+    let mut pak_read = vec![0x00, 3, 33, 2, 0x00, 0x00];
+    pak_read.extend([0xff; 33]);
+    let due = |setup: &dyn Fn(&mut Si)| {
+        let mut si = Si::cartridge(None);
+        assert!(si.set_cartridge_controller(0, None));
+        setup(&mut si);
+        let _ = issue_reply(&mut si, &frame(&[&pak_read]), 0, 10, true);
+        si.next_due().expect("a timed read")
+    };
+    let mouse = due(&|si| assert!(si.attach_mouse(1)));
+    let empty = due(&|_| {});
+    let controller =
+        due(&|si| assert!(si.set_cartridge_controller(1, Some(ControllerState::default()))));
+    assert_eq!(mouse, empty);
+    assert!(controller > empty);
+}
+
+#[test]
+fn attaching_the_mouse_unplugs_the_controller_there() {
+    let fingerprint = |si: &Si| {
+        let mut bytes = Vec::new();
+        si.encode_cartridge(&mut bytes);
+        bytes
+    };
+    let mut plugged = Si::cartridge(None);
+    assert!(plugged.set_cartridge_controller(2, Some(ControllerState::default())));
+    assert!(plugged.attach_mouse(2));
+    let mut unplugged = Si::cartridge(None);
+    assert!(unplugged.attach_mouse(2));
+    assert_eq!(fingerprint(&plugged), fingerprint(&unplugged));
+}
