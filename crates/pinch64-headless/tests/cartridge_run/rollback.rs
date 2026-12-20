@@ -11,11 +11,16 @@ use super::*;
 const DIGEST: u32 = 0xb80;
 
 /// Poll all four ports continuously. After each poll, fold the 28 reply
-/// bytes into a rotating sum at `DIGEST`, and store the sum into the
-/// framebuffer at an offset it picks, so that RDRAM and the picture both
-/// depend on the whole input history.
+/// bytes into a rotating sum at `DIGEST`, store the sum into the
+/// framebuffer at an offset it picks, and queue the replies and the sum as
+/// audio whenever AI has room, so that RDRAM, the picture and the sound
+/// all depend on the whole input history.
 fn history_image() -> Vec<u8> {
     let mut code = poll_four_ports();
+    code.push(0x3c08_a450); // t0 = AI
+    for (offset, value) in [(0x10, DACRATE), (0x14, 15), (0x08, 1)] {
+        code.extend(store(offset, value));
+    }
     code.extend(video());
     let top = code.len();
     code.extend(poll_four_ports());
@@ -38,7 +43,13 @@ fn history_image() -> Vec<u8> {
         0x3c0f_a010,          // t7 = uncached FB
         0x01ee_7821,          // t7 += t6
         0xaded_0000,          // sw t5, 0(t7)
+        0x3c08_a450,          // t0 = AI
+        0x8d09_000c,          // t1 = AI_STATUS
+        0x0520_0007,          // bltz t1 (full), past the queue
+        0,
     ]);
+    code.extend(store(0x00, REPLY)); // AI_DRAM_ADDR: replies and sum
+    code.extend(store(0x04, 0x40)); // AI_LEN queues 16 frames
     let back = top as i32 - code.len() as i32 - 1;
     code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
     image(&code, &poll_frame())
@@ -91,11 +102,11 @@ fn traces(report: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Compare rollback sessions with several lateness layouts to the plain
-/// run, with `extra` options on both.
-fn check_layouts(name: &str, fields: u32, extra: &[&str]) {
+/// Compare rollback sessions with `layouts` of lateness to the plain run of
+/// `rom`, with `extra` options on both.
+fn check_layouts(name: &str, rom: &[u8], fields: u32, extra: &[&str], layouts: &[&[&str]]) {
     let scratch = Scratch::new(name);
-    let rom = scratch.file("history.z64", &history_image());
+    let rom = scratch.file("guest.z64", rom);
     let input = scratch.file("history.script", history_script(fields).as_bytes());
     let input = input.to_str().unwrap();
     let count = fields.to_string();
@@ -104,22 +115,20 @@ fn check_layouts(name: &str, fields: u32, extra: &[&str]) {
     assert!(output.status.success(), "{plain}");
     let expected = traces(&plain);
     assert_eq!(expected.len(), fields as usize);
-    for late in [
-        // One remote seat on each of three ports, each with its own delay.
-        &["--late", "2=2", "--late", "3=3", "--late", "4=5"][..],
-        // One remote participant with three seats.
-        &["--late", "2=4", "--late", "3=4", "--late", "4=4"],
-        // The first port remote, the others local.
-        &["--late", "1=1"],
-        // Every port remote.
-        &[
-            "--late", "1=6", "--late", "2=6", "--late", "3=6", "--late", "4=6",
-        ],
-    ] {
+    for &late in layouts {
         let (output, report) = rollback_json(&rom, &[&common[..], late].concat());
         assert!(output.status.success(), "{late:?}: {report}");
         assert_eq!(report["complete"], true, "{late:?}");
+        assert_eq!(report["halt"], Value::Null, "{late:?}");
         assert_eq!(traces(&report), expected, "{late:?}");
+        assert!(
+            report["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|field| field["confirmed"] == true),
+            "{late:?}"
+        );
         let rollbacks = report["rollback"]["rollbacks"].as_u64().unwrap();
         assert!(rollbacks > 0, "{late:?}: {report}");
         assert!(
@@ -129,15 +138,60 @@ fn check_layouts(name: &str, fields: u32, extra: &[&str]) {
     }
 }
 
+/// Lateness layouts: three remote seats with their own delays, one
+/// participant with three seats, only the first port remote, and every
+/// port remote.
+const LAYOUTS: [&[&str]; 4] = [
+    &["--late", "2=2", "--late", "3=3", "--late", "4=5"],
+    &["--late", "2=4", "--late", "3=4", "--late", "4=4"],
+    &["--late", "1=1"],
+    &[
+        "--late", "1=6", "--late", "2=6", "--late", "3=6", "--late", "4=6",
+    ],
+];
+
 #[test]
 fn a_rollback_session_reports_the_plain_runs_trace() {
-    check_layouts("rollback", 16, &[]);
+    // The trace covers the guest's sound too.
+    let scratch = Scratch::new("rollback-sound");
+    let rom = scratch.file("history.z64", &history_image());
+    let input = scratch.file("history.script", history_script(8).as_bytes());
+    let (output, plain) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "8",
+            "--input",
+            input.to_str().unwrap(),
+            "--replay-trace",
+        ],
+    );
+    assert!(output.status.success(), "{plain}");
+    assert!(
+        traces(&plain).iter().any(|line| !line.ends_with(" -")),
+        "{plain}"
+    );
+    check_layouts("rollback", &history_image(), 16, &[], &LAYOUTS);
 }
 
 #[cfg(feature = "rdp")]
 #[test]
 fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
-    check_layouts("rollback-rendered", 12, &["--render"]);
+    check_layouts(
+        "rollback-rendered",
+        &history_image(),
+        12,
+        &["--render"],
+        &LAYOUTS,
+    );
+    // Restores rebuild the renderer after RDP work.
+    check_layouts(
+        "rollback-rdp",
+        &rectangle_image(),
+        12,
+        &["--render"],
+        &[LAYOUTS[0]],
+    );
 }
 
 #[test]

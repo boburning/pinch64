@@ -3608,18 +3608,28 @@ checkpoint at or before that request and runs again up to the frontier. After
 the last request every entry is known, and the remaining predictions are
 repaired. Checkpoints are full `CartridgeSnapshot`s taken before each request
 in the window, with the renderer's continuation under `--render`. Each field
-reports the [replay trace](#headless-cartridge-field-runs) line of its last execution, so a
-correct session reports exactly the trace of `cartridge run --replay-trace`
-on the same script. `rollback` counts rollbacks and replayed requests and
-gives p50, p95 and maximum host times for checkpoint capture, restore, first
-executions and replays. It runs the reference CPU engine only. Transport,
+reports the [replay trace](#headless-cartridge-field-runs) line of its last execution, and
+`confirmed` when the entries known at the end confirm every state it ran
+with. A complete session (`complete`, exit 0) has every field confirmed and
+reports exactly the trace of `cartridge run --replay-trace` on the same
+script. A halt stops the session; `halt.speculative` says the halting
+request ran on a prediction, so the confirmed timeline may not reach that
+halt, and later fields are missing. `rollback` counts rollbacks and
+replayed requests, the capture attempts at boundaries without a checkpoint
+(`checkpoints_unavailable`, while RDP output is pending), and the encoded
+size of the latest checkpoint, and gives p50, p95 and maximum host times for
+checkpoint capture, restore, first executions and replays. Each capture
+allocates a new checkpoint; retained memory, allocations and GPU waits are
+not yet measured separately. It runs the reference CPU engine only. Transport,
 peers, save publication and rumble or audio delivery during replay are not
 part of it; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
 
 Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply
-into RDRAM and the framebuffer, with and without the renderer. A session
-that skips the restore fails them.
+into RDRAM, the framebuffer and queued audio, with and without the
+renderer, and one layout on a guest whose picture comes from the RDP. A
+session that skips the restore fails them. They do not cover RDP work that
+depends on input, unavailable checkpoints or a halt.
 
 ### Focused regression cases
 

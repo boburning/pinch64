@@ -114,7 +114,10 @@ struct Rollback<'a> {
     /// Checkpoints before requests, oldest first. A boundary where the
     /// session cannot take one has none.
     checkpoints: VecDeque<(u32, CartridgeSnapshot)>,
-    halt: Option<String>,
+    /// The halt that stopped the session.
+    halt: Option<(String, Option<String>)>,
+    /// The frontier whose entries the latest repair or request knew.
+    known: u32,
     rollbacks: u32,
     replayed: u32,
     longest: u32,
@@ -159,6 +162,7 @@ impl Rollback<'_> {
             }
         }
         let ports = self.ports(request, frontier);
+        self.known = frontier;
         let times = if replay {
             &mut self.replay
         } else {
@@ -168,8 +172,9 @@ impl Rollback<'_> {
         let (outcome, image) = match outcome {
             CartridgeField::Field => ("field", super::scanout(&self.session)),
             CartridgeField::NoField => ("no_field", None),
-            CartridgeField::Halted(reason) => {
-                self.halt = Some(format!("{reason:?}"));
+            CartridgeField::Halted(halt) => {
+                let (reason, detail) = super::describe_halt(&halt);
+                self.halt = Some((reason, detail));
                 ("halted", None)
             }
         };
@@ -184,6 +189,17 @@ impl Rollback<'_> {
         self.records.truncate(index);
         self.records.push(record);
         self.halt.is_none()
+    }
+
+    /// Whether request `request` ran with states that entries known at
+    /// `frontier` confirm on every port, rather than with a prediction.
+    fn confirmed(&self, request: u32, frontier: u32) -> bool {
+        let script = self.script.ports_at(u64::from(request));
+        let ran = &self.ran[request as usize];
+        (0..4).all(|port| {
+            let late = self.late[port];
+            (late == 0 || request + late <= frontier) && ran[port] == script[port]
+        })
     }
 
     /// Whether request `request` ran with a port state that differs from
@@ -202,6 +218,7 @@ impl Rollback<'_> {
     /// that ran with a state a known entry contradicts, and run again up to
     /// `end`. Returns false if a request halts.
     fn repair(&mut self, frontier: u32, end: u32) -> Result<bool, String> {
+        self.known = frontier;
         // Earlier requests were repaired when their last entries arrived.
         let first = (end.saturating_sub(self.window)..end)
             .find(|&request| self.mispredicted(request, frontier));
@@ -231,10 +248,11 @@ impl Rollback<'_> {
         Ok(true)
     }
 
-    /// Forget checkpoints no later repair can need: one before the oldest
-    /// request whose entries may still change is kept.
+    /// After repairing at `frontier`, forget checkpoints no later repair
+    /// can need: the latest one at or before the oldest request whose
+    /// entries may still change is kept.
     fn forget(&mut self, frontier: u32) {
-        let oldest = frontier.saturating_sub(self.window);
+        let oldest = (frontier + 1).saturating_sub(self.window);
         while self.checkpoints.len() > 1 && self.checkpoints[1].0 <= oldest {
             self.checkpoints.pop_front();
         }
@@ -352,6 +370,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         records: Vec::new(),
         checkpoints: VecDeque::new(),
         halt: None,
+        known: 0,
         rollbacks: 0,
         replayed: 0,
         longest: 0,
@@ -389,6 +408,9 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                 false
             }
         };
+    // A halt on a prediction may not be in the confirmed timeline.
+    let speculative = rollback.halt.is_some()
+        && !rollback.confirmed(rollback.records.len() as u32 - 1, rollback.known);
     let checkpoint_bytes = rollback
         .checkpoints
         .back()
@@ -404,13 +426,18 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             "requests": requests,
         })).collect::<Vec<_>>(),
         "complete": complete,
-        "halt": rollback.halt,
+        "halt": rollback.halt.as_ref().map(|(reason, detail)| serde_json::json!({
+            "kind": reason,
+            "detail": detail,
+            "speculative": speculative,
+        })),
         "problem": problem,
         "fields": rollback.records.iter().enumerate().map(|(index, record)| serde_json::json!({
             "index": index + 1,
             "outcome": record.outcome,
             "ticks": record.ticks,
             "replay_trace": record.trace,
+            "confirmed": rollback.confirmed(index as u32, rollback.known),
         })).collect::<Vec<_>>(),
         "rollback": {
             "rollbacks": rollback.rollbacks,
@@ -424,6 +451,9 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             "replay_request": rollback.replay.json(),
         },
     });
+    if let Some(problem) = &problem {
+        eprintln!("incomplete: {problem}");
+    }
     match options.format {
         Format::Json => println!("{report}"),
         Format::Text => {
@@ -434,11 +464,11 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                 "Rollbacks {}, requests replayed {}, longest replay {}, checkpoints unavailable {}",
                 rollback.rollbacks, rollback.replayed, rollback.longest, rollback.unavailable
             );
-            if let Some(halt) = &rollback.halt {
-                println!("Halted: {halt}");
-            }
-            if let Some(problem) = &problem {
-                println!("Incomplete: {problem}");
+            if let Some((reason, _)) = &rollback.halt {
+                println!(
+                    "Halted: {reason}{}",
+                    if speculative { " on a prediction" } else { "" }
+                );
             }
         }
     }
