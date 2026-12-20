@@ -376,6 +376,51 @@ fn replugging_the_controller_powers_the_pak_down_and_restores_exactly() {
 }
 
 #[test]
+fn an_interrupted_save_keeps_each_whole_block_already_written() {
+    let mut machine = with_transfer_pak(24, Some(mounted()));
+    let first: [u8; 32] = std::array::from_fn(|index| index as u8);
+    let second = [0x3c; 32];
+    let enable_ram = |machine: &mut Machine| {
+        set(machine, 0x8000, 0x84);
+        set(machine, 0xb000, 1);
+        set(machine, 0xa000, 0);
+        set(machine, 0xc000, 0x0a);
+        set(machine, 0xa000, 2);
+    };
+    enable_ram(&mut machine);
+    write_block(&mut machine, 0xe000, first);
+    // The controller is pulled between two blocks of one save. A write
+    // command is one Joybus exchange, so no block is ever half written.
+    assert!(machine.set_extra_controller(PORT_2, None));
+    assert!(machine.set_extra_controller(PORT_2, Some(ControllerState::default())));
+    let (_, reply) = exchange(&mut machine, PORT_2, &[1, 3, 0], 3);
+    assert_eq!(reply, [5, 0, 3]);
+    // Resuming without powering the Pak reaches nothing.
+    write_block(&mut machine, 0xe020, second);
+    let saved = |machine: &Machine| {
+        let cartridge = machine.extra_transfer_pak(PORT_2).unwrap().unwrap();
+        cartridge.save().unwrap()[..0x40].to_vec()
+    };
+    let mut expected = [first, [0xa5; 32]].concat();
+    assert_eq!(saved(&machine), expected);
+    // The cartridge is pulled too and put back with what it holds: its
+    // mapper starts at power-on, so RAM must be enabled again.
+    let used = machine.extra_transfer_pak(PORT_2).unwrap().unwrap().clone();
+    assert!(machine.set_extra_pak(PORT_2, Some(Accessory::TransferPak(None))));
+    assert!(machine.set_extra_pak(PORT_2, Some(Accessory::TransferPak(Some(used)))));
+    let _ = exchange(&mut machine, PORT_2, &[1, 3, 0], 3);
+    set(&mut machine, 0x8000, 0x84);
+    set(&mut machine, 0xb000, 1);
+    set(&mut machine, 0xa000, 2);
+    write_block(&mut machine, 0xe020, second);
+    assert_eq!(saved(&machine), expected, "RAM is disabled after insertion");
+    enable_ram(&mut machine);
+    write_block(&mut machine, 0xe020, second);
+    expected[0x20..].copy_from_slice(&second);
+    assert_eq!(saved(&machine), expected);
+}
+
+#[test]
 fn transfer_pak_media_changes_the_digest() {
     let empty = with_transfer_pak(1, None).state_digest();
     let loaded = with_transfer_pak(1, Some(mounted())).state_digest();
