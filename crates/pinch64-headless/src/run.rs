@@ -716,6 +716,47 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .mouse
         .start(&mut session)
         .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    // A kiosk reset replaces the machine, and these diagnostics live in it
+    // or count from its start, so a run cannot carry them across one.
+    if options.paks.has_snap_station() {
+        #[cfg(feature = "native-rsp")]
+        let rsp = [
+            options.rsp_block_stats.then_some("--rsp-block-stats"),
+            options
+                .require_rsp_segment
+                .then_some("--require-rsp-segment"),
+            options.rsp_spans_out.map(|_| "--rsp-spans-out"),
+            (!options.rsp_prepare.is_empty()).then_some("--rsp-prepare"),
+        ];
+        #[cfg(not(feature = "native-rsp"))]
+        let rsp = [];
+        #[cfg(feature = "native-cpu")]
+        let cpu = [
+            options.cpu_interval.map(|_| "--cpu-interval"),
+            options
+                .require_native_retirement
+                .then_some("--require-native-retirement"),
+        ];
+        #[cfg(not(feature = "native-cpu"))]
+        let cpu = [];
+        if let Some(flag) = [
+            options.ai_activity.then_some("--ai-activity"),
+            options.code_record.map(|_| "--code-record"),
+            options.code_stores.then_some("--code-stores"),
+            options.code_replay.as_ref().map(|_| "--code-replay"),
+        ]
+        .into_iter()
+        .chain(rsp)
+        .chain(cpu)
+        .flatten()
+        .next()
+        {
+            options.format.startup_failure(StartupStage::Input);
+            return Err(format!(
+                "--snap-station: {flag} does not survive the console reset the station asks for"
+            ));
+        }
+    }
     if let Some(dir) = options.paks.snap_station_out() {
         snap_station::check_out(dir)
             .inspect_err(|_| options.format.startup_failure(StartupStage::OutputPaths))?;

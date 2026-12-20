@@ -1076,7 +1076,12 @@ and missed (null without `--render`), the requests before which the console
 was reset, and `reset_due` when the game asked for a reset in the last
 request. The directory must exist when the run starts.
 `--snap-station` excludes movies, traces, `--poll-input`, a declared start
-and another Pak on port 4.
+and another Pak on port 4. A reset replaces the machine, so it also
+excludes the diagnostics kept in it or counted from its start:
+`--ai-activity`, `--code-record`, `--code-stores`, `--code-replay`,
+`--cpu-interval`, `--require-native-retirement`, `--rsp-block-stats`,
+`--require-rsp-segment`, `--rsp-spans-out` and `--rsp-prepare`. Native CPU
+execution totals cover the time since the last reset.
 
 To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
 once per card you want to keep. For example, write on port 1 and reopen

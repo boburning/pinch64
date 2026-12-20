@@ -6314,6 +6314,7 @@ fn the_snap_station_resets_the_console_when_the_game_asks() {
     let script = scratch.file("port4.txt", b"0 port 4 0x0000 0 0\n");
     let rom_path = rom.to_str().unwrap();
     let movie = scratch.0.join("snap.movie");
+    let record = scratch.0.join("snap.code");
     for (extra, reason) in [
         (
             ["--input", script.to_str().unwrap()].as_slice(),
@@ -6321,6 +6322,12 @@ fn the_snap_station_resets_the_console_when_the_game_asks() {
         ),
         (&["--port-rumble-pak", "4"], "more than one Pak for port 4"),
         (&["--movie-out", movie.to_str().unwrap()], "--movie-out"),
+        // Diagnostics that live in the machine do not survive its reset.
+        (&["--ai-activity"], "--ai-activity does not survive"),
+        (
+            &["--code-record", record.to_str().unwrap()],
+            "--code-record does not survive",
+        ),
     ] {
         let mut args = vec!["cartridge", "run", "--fields", "2", "--snap-station"];
         args.extend_from_slice(extra);
