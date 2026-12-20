@@ -6326,7 +6326,7 @@ fn a_bps_patch_changes_the_image_that_boots_and_its_identity() {
         "input",
     );
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("patch 1 was made for another image"),
+        String::from_utf8_lossy(&output.stderr).contains("it was made for another image"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -6340,6 +6340,20 @@ fn a_bps_patch_changes_the_image_that_boots_and_its_identity() {
         "input",
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("damaged"));
+    // An output path that names a patch is refused before anything runs.
+    let movie_over_patch = assert_startup_error(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--patch",
+            patch_file.to_str().unwrap(),
+            "--movie-out",
+            patch_file.to_str().unwrap(),
+        ],
+        "output_paths",
+    );
+    assert!(String::from_utf8_lossy(&movie_over_patch.stderr).contains("--patch"));
     assert_eq!(std::fs::read(&rom).unwrap(), original);
     assert_eq!(std::fs::read(&patch_file).unwrap(), patch);
     // A movie of the patched run binds the patched image: its replay needs

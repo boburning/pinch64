@@ -35,7 +35,7 @@ const MAGIC: &[u8; 4] = b"BPS1";
 const FOOTER: usize = 12;
 
 /// The largest patch read: a patch that copies a whole image literally,
-/// plus its header and footer.
+/// plus 1 KiB for its header, metadata and footer.
 pub const PATCH_READ_LIMIT: u64 = CARTRIDGE_ROM_MAX_BYTES as u64 + 1024;
 
 /// A checked BPS patch, ready to apply.
@@ -139,7 +139,8 @@ impl Bps {
                 2 => {
                     source_offset = moved(source_offset, decode(patch, &mut at)?)
                         .ok_or_else(|| damaged("a source copy moves outside the source"))?;
-                    let start = source_offset as usize;
+                    let start = usize::try_from(source_offset)
+                        .map_err(|_| damaged("a source copy is outside the source"))?;
                     let read = source
                         .get(start..start + length)
                         .ok_or_else(|| damaged("a source copy is outside the source"))?;
@@ -150,12 +151,15 @@ impl Bps {
                     target_offset = moved(target_offset, decode(patch, &mut at)?)
                         .filter(|&offset| offset < target.len() as u64)
                         .ok_or_else(|| damaged("a target copy reads output not yet written"))?;
-                    // The copy can overlap what it writes, so go byte by byte.
+                    // Below the output length, so it fits a `usize`. The copy
+                    // can overlap what it writes, so go byte by byte.
+                    let mut from = target_offset as usize;
                     for _ in 0..length {
-                        let byte = target[target_offset as usize];
+                        let byte = target[from];
                         target.push(byte);
-                        target_offset += 1;
+                        from += 1;
                     }
+                    target_offset = from as u64;
                 }
             }
         }
@@ -204,39 +208,46 @@ fn moved(offset: u64, data: u64) -> Option<u64> {
 /// The canonical big-endian order of a raw image, if its first word is a
 /// recognized cartridge signature.
 fn canonical(bytes: &[u8]) -> Option<Vec<u8>> {
+    let signature = bytes.first_chunk::<4>().copied()?;
+    CartridgeImage::check_layout(signature, bytes.len()).ok()?;
     CartridgeImage::from_bytes(bytes.to_vec())
         .ok()
         .map(|image| image.bytes().to_vec())
 }
 
+/// Apply one patch to the raw image `bytes`: as given, or in their
+/// canonical z64 order if only that matches the patch's source. Returns the
+/// result and the view that matched, or says why the patch does not fit.
+pub fn apply(bytes: Vec<u8>, patch: &Bps) -> Result<(Vec<u8>, SourceView), String> {
+    let fits = |source: &[u8]| {
+        source.len() == patch.source_size && crc32fast::hash(source) == patch.source_crc
+    };
+    let (view, source) = if fits(&bytes) {
+        (SourceView::AsGiven, bytes)
+    } else if let Some(canonical) = canonical(&bytes).filter(|bytes| fits(bytes)) {
+        (SourceView::Canonical, canonical)
+    } else {
+        return Err(format!(
+            "it was made for another image: it needs {} bytes with CRC-32 {:08x}, but its input has {} bytes with CRC-32 {:08x}",
+            patch.source_size,
+            patch.source_crc,
+            bytes.len(),
+            crc32fast::hash(&bytes)
+        ));
+    };
+    Ok((patch.apply(&source)?, view))
+}
+
 /// Apply `patches` in order to the raw image `bytes`, each to the exact
-/// output of the one before. Returns the result as raw bytes and, for each
-/// patch, the view of its source that matched. On a refusal, says which
-/// patch (counted from 1) and why; `bytes` is the caller's and stays as is.
-pub fn apply_all(bytes: &[u8], patches: &[Bps]) -> Result<(Vec<u8>, Vec<SourceView>), String> {
-    let mut current = bytes.to_vec();
+/// output of the one before (see [`apply`]). On a refusal, says which patch
+/// (counted from 1) and why.
+pub fn apply_all(bytes: Vec<u8>, patches: &[Bps]) -> Result<(Vec<u8>, Vec<SourceView>), String> {
+    let mut current = bytes;
     let mut views = Vec::with_capacity(patches.len());
     for (index, patch) in patches.iter().enumerate() {
-        let number = index + 1;
-        let fits = |source: &[u8]| {
-            source.len() == patch.source_size && crc32fast::hash(source) == patch.source_crc
-        };
-        let (view, source) = if fits(&current) {
-            (SourceView::AsGiven, current)
-        } else if let Some(canonical) = canonical(&current).filter(|bytes| fits(bytes)) {
-            (SourceView::Canonical, canonical)
-        } else {
-            return Err(format!(
-                "patch {number} was made for another image: it needs {} bytes with CRC-32 {:08x}, but its input has {} bytes with CRC-32 {:08x}",
-                patch.source_size,
-                patch.source_crc,
-                current.len(),
-                crc32fast::hash(&current)
-            ));
-        };
-        current = patch
-            .apply(&source)
-            .map_err(|error| format!("patch {number}: {error}"))?;
+        let (result, view) =
+            apply(current, patch).map_err(|error| format!("patch {}: {error}", index + 1))?;
+        current = result;
         views.push(view);
     }
     Ok((current, views))
@@ -276,6 +287,28 @@ mod tests {
 
     fn action(kind: u64, length: u64, out: &mut Vec<u8>) {
         number(((length - 1) << 2) | kind, out);
+    }
+
+    #[test]
+    fn a_hand_assembled_patch_decodes_to_its_known_answer() {
+        // Assembled by hand from the specification: sizes 4, 4 and 0;
+        // SourceRead 2, TargetRead 1 (`x`), SourceCopy 1 from offset +3.
+        // The three little-endian CRC-32s came from Python's zlib.crc32,
+        // not from this crate.
+        let patch = [
+            0x42, 0x50, 0x53, 0x31, 0x84, 0x84, 0x80, 0x84, 0x81, 0x78, 0x82, 0x86, 0xa5, 0x20,
+            0x17, 0xdb, 0x9d, 0xcf, 0xa5, 0xe7, 0x8f, 0xd4, 0xdf, 0x7c,
+        ];
+        let bps = Bps::parse(patch.to_vec()).unwrap();
+        assert_eq!(
+            apply(b"ABCD".to_vec(), &bps),
+            Ok((b"ABxD".to_vec(), SourceView::AsGiven))
+        );
+        // Literal numbers: 0x80 ends at once; 0x00 0x80 is 128 by the
+        // `+shift` step; 0x7f 0x80 is 255.
+        for (bytes, value) in [(&[0x80][..], 0), (&[0x00, 0x80], 128), (&[0x7f, 0x80], 255)] {
+            assert_eq!(decode(bytes, &mut 0), Ok(value));
+        }
     }
 
     #[test]
@@ -323,7 +356,7 @@ mod tests {
         let bytes = patch(&source, &target, &actions, b"<meta/>");
         let bps = Bps::parse(bytes.clone()).unwrap();
         assert_eq!(
-            apply_all(&source, std::slice::from_ref(&bps)),
+            apply_all(source.clone(), std::slice::from_ref(&bps)),
             Ok((target.clone(), vec![SourceView::AsGiven]))
         );
         // Two patches chain: the second applies to the first's output.
@@ -340,13 +373,15 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            apply_all(&source, &[bps.clone(), back.clone()]).unwrap().0,
+            apply_all(source.clone(), &[bps.clone(), back.clone()])
+                .unwrap()
+                .0,
             source
         );
         // In the other order the first patch's source does not match.
-        let error = apply_all(&source, &[back, bps]).unwrap_err();
+        let error = apply_all(source.clone(), &[back, bps]).unwrap_err();
         assert!(
-            error.starts_with("patch 1 was made for another image"),
+            error.starts_with("patch 1: it was made for another image"),
             "{error}"
         );
         // A damaged patch and a wrong result are refused.
@@ -354,7 +389,7 @@ mod tests {
         damaged[10] ^= 1;
         assert!(Bps::parse(damaged).unwrap_err().contains("damaged"));
         let wrong = patch(&source, b"ABxyzEFGHGHGHAC", &actions, b"<meta/>");
-        let error = apply_all(&source, &[Bps::parse(wrong).unwrap()]).unwrap_err();
+        let error = apply_all(source.clone(), &[Bps::parse(wrong).unwrap()]).unwrap_err();
         assert!(error.contains("target checksum"), "{error}");
     }
 
@@ -412,7 +447,7 @@ mod tests {
         ];
         for (target, actions, reason) in cases {
             let bps = Bps::parse(patch(&source, target, &actions, b"")).unwrap();
-            let error = apply_all(&source, &[bps]).unwrap_err();
+            let error = apply_all(source.clone(), &[bps]).unwrap_err();
             assert!(error.contains(reason), "{reason}: {error}");
         }
         // A target read past the patch's end, and metadata past it.
@@ -421,7 +456,7 @@ mod tests {
         actions.extend_from_slice(b"AB");
         let bps = Bps::parse(patch(&source, b"ABCD", &actions, b"")).unwrap();
         assert!(
-            apply_all(&source, &[bps])
+            apply_all(source.clone(), &[bps])
                 .unwrap_err()
                 .contains("past the patch")
         );
@@ -467,7 +502,7 @@ mod tests {
         for pair in v64.as_chunks_mut::<2>().0 {
             pair.swap(0, 1);
         }
-        let (result, views) = apply_all(&v64, &[bps]).unwrap();
+        let (result, views) = apply_all(v64.clone(), &[bps]).unwrap();
         assert_eq!(views, [SourceView::Canonical]);
         assert_eq!(result, target);
         // The input is untouched.

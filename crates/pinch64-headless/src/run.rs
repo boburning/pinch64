@@ -496,6 +496,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     .into_iter()
     .flatten()
     .chain(rsp_prepare_inputs(options))
+    .chain(options.patches.iter().map(|p| ("--patch", p.as_path())))
     .chain(options.paks.files())
     .chain(crate::disk::files(options.disk_changes))
     .collect();
@@ -643,7 +644,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let (bytes, patched) = if options.patches.is_empty() {
         (bytes, None)
     } else {
-        let (bytes, patched) = apply_patches(options, &bytes)?;
+        let (bytes, patched) = apply_patches(options, bytes)?;
         (bytes, Some(patched))
     };
     let save = match options.save {
@@ -2636,33 +2637,40 @@ impl Patched {
 }
 
 /// Read, check and apply the `--patch` files in order to the raw image,
-/// before boot. A refusal leaves every file as it was.
-fn apply_patches(options: &RunOptions, bytes: &[u8]) -> Result<(Vec<u8>, Patched), String> {
-    let mut patches = Vec::new();
-    let mut digests = Vec::new();
-    for path in options.patches {
-        let patch =
-            crate::case::read_bounded(path, pinch64_host::patch::PATCH_READ_LIMIT, "--patch")
-                .inspect_err(|_| options.format.startup_failure(StartupStage::ReadImage))
-                .map_err(|error| error.to_string())?;
-        digests.push(sha256_hex(&patch));
-        patches.push(
-            pinch64_host::patch::Bps::parse(patch)
-                .inspect_err(|_| options.format.startup_failure(StartupStage::Input))
-                .map_err(|error| format!("--patch {}: {error}", path.display()))?,
-        );
-    }
-    let (result, views) = pinch64_host::patch::apply_all(bytes, &patches)
-        .inspect_err(|_| options.format.startup_failure(StartupStage::Input))
-        .map_err(|error| format!("--patch: {error}"))?;
-    let original_sha256 = pinch64_core::CartridgeImage::from_bytes(bytes.to_vec())
+/// before boot, holding one patch at a time. Nothing is written, so a
+/// refusal leaves every file as it was.
+fn apply_patches(options: &RunOptions, bytes: Vec<u8>) -> Result<(Vec<u8>, Patched), String> {
+    let original_sha256 = pinch64_core::CartridgeImage::from_bytes(bytes.clone())
         .ok()
         .map(|image| lower_hex(&image.sha256()));
+    let fail = |error: String| {
+        options.format.startup_failure(StartupStage::Input);
+        error
+    };
+    let mut current = bytes;
+    let mut patches = Vec::new();
+    for path in options.patches {
+        let label = format!("--patch {}", path.display());
+        let patch =
+            crate::case::read_bounded(path, pinch64_host::patch::PATCH_READ_LIMIT, "--patch")
+                .map_err(|error| fail(error.to_string()))?;
+        let sha256 = sha256_hex(&patch);
+        let patch = pinch64_host::patch::Bps::parse(patch)
+            .map_err(|error| fail(format!("{label}: {error}")))?;
+        let (result, view) = pinch64_host::patch::apply(current, &patch)
+            .map_err(|error| fail(format!("{label}: {error}")))?;
+        current = result;
+        patches.push((sha256, view));
+    }
+    // Name the patches, not the image file, if their result is no cartridge.
+    let signature = current.first_chunk::<4>().copied().unwrap_or_default();
+    pinch64_core::CartridgeImage::check_layout(signature, current.len())
+        .map_err(|error| fail(format!("--patch: the patched image: {error}")))?;
     Ok((
-        result,
+        current,
         Patched {
             original_sha256,
-            patches: digests.into_iter().zip(views).collect(),
+            patches,
         },
     ))
 }
