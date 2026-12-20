@@ -359,6 +359,16 @@ class CodeOrigin(unittest.TestCase):
             with self.subTest(rom=rom), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 self.run_tool([{"line": {**tagged["line"], "rom": rom}}])
 
+    def test_a_load_or_read_cannot_hide_a_line_in_the_same_entry(self):
+        good = line(1, 0x400, IMAGE[:32], [None] * 8, range(0, 32, 4))
+        bad = line(2, 0x420, IMAGE[32:64], [None] * 8, [None] * 7)
+        for event in (load(2, 0, 0x400, 32), read(2, 0x8000_1000, 0, 4)):
+            with self.subTest(event=event):
+                err = io.StringIO()
+                with self.assertRaises(SystemExit), redirect_stderr(err):
+                    self.run_tool([good, {**event, **bad}])
+                self.assertIn("record line 2", err.getvalue())
+
     def test_inputs_link_reads_near_a_routine_of_store_pcs(self):
         entries = [
             load(10, 0x1000, 0x3000, 0x100),

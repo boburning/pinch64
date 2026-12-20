@@ -82,6 +82,8 @@ def read_record(lines, image):
     for number, text in enumerate(lines, 1):
         try:
             entry = json.loads(text)
+            if type(entry) is not dict or len(entry.keys() & {"read", "load", "line"}) != 1:
+                raise ValueError("expected exactly one read, load or line")
             if "read" in entry:
                 read = entry["read"]
                 ticks, length = read["ticks"], read["length"]
@@ -94,7 +96,7 @@ def read_record(lines, image):
                 if type(ticks) is not int or type(length) is not int or length <= 0:
                     raise ValueError("a load needs integer ticks and a positive length")
                 loads.append((ticks, int(load["cartridge"], 16), int(load["dram"], 16), length))
-            elif "line" in entry:
+            else:
                 line = entry["line"]
                 data = bytes.fromhex(line["bytes"])
                 if len(data) != LINE_BYTES:
@@ -115,8 +117,6 @@ def read_record(lines, image):
                     version = (physical, data)
                     versions[version] = words == WORDS or versions.get(version, False)
                 fetched.append((line["ticks"], physical, data, stores))
-            else:
-                raise ValueError("neither a load nor a line")
         except (ValueError, KeyError, TypeError) as error:
             raise ValueError(f"record line {number}: {error}") from None
     if len({stores is None for *_, stores in fetched}) > 1:
