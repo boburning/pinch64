@@ -3023,22 +3023,22 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
         [
             (
                 "pinch64_pak1".to_owned(),
-                "Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none"
+                "Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer"
                     .to_owned()
             ),
             (
                 "pinch64_pak2".to_owned(),
-                "Controller 2 Pak (auto on reset, remove via none); auto|memory|rumble|none"
+                "Controller 2 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer"
                     .to_owned()
             ),
             (
                 "pinch64_pak3".to_owned(),
-                "Controller 3 Pak (auto on reset, remove via none); auto|memory|rumble|none"
+                "Controller 3 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer"
                     .to_owned()
             ),
             (
                 "pinch64_pak4".to_owned(),
-                "Controller 4 Pak (auto on reset, remove via none); auto|memory|rumble|none"
+                "Controller 4 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer"
                     .to_owned()
             ),
             (
@@ -3764,14 +3764,25 @@ fn a_halted_guest_does_not_keep_controller_2_vibrating() {
 #[test]
 fn an_unknown_pak_option_value_uses_the_legacy_fallback() {
     // Controller 1's fallback is a Controller Pak, which the guest counts in.
-    let mut core = load_with_paks([Some(c"transfer"), None, None, None], &pak_counter());
+    let mut core = load_with_paks([Some(c"bogus"), None, None, None], &pak_counter());
     core.0.run(RUNS);
     assert_eq!(core.0.save_ram()[PAK_COUNTER], 1);
     drop(core);
     // Controller 2's is none, so its region is untouched.
-    let mut core = load_with_paks([None, Some(c"transfer"), None, None], &pak_counter_2());
+    let mut core = load_with_paks([None, Some(c"bogus"), None, None], &pak_counter_2());
     core.0.run(RUNS);
     assert!(fresh_except(core.0.save_ram(), 0..0));
+}
+
+#[test]
+fn the_transfer_option_puts_an_empty_transfer_pak_in_at_load() {
+    // The guest writes no Controller Pak through an empty Transfer Pak, so
+    // the counter that a Controller Pak would hold is never stored.
+    let mut core = load_with_paks([Some(c"transfer"), None, None, None], &pak_counter());
+    core.0.run(RUNS);
+    assert!(fresh_except(core.0.save_ram(), 0..0));
+    // SAFETY: the core is loaded.
+    assert_eq!(unsafe { retro_get_memory_size(MEMORY_GAME_BOY_SAVE) }, 0);
 }
 
 fn port_poller() -> Vec<u8> {
@@ -4467,11 +4478,11 @@ const MEMORY_GAME_BOY_SAVE: c_uint = 0x100;
 const GB_RAM_BYTES: usize = 0x2000;
 const GB_FRAMES: u32 = 0x1000;
 
-fn tpak_write(address: u16, fill: u8) -> Vec<u32> {
+fn tpak_write(port: usize, address: u16, fill: u8) -> Vec<u32> {
     let mut packet = [fill; 37];
     let [high, low] = checksummed(address);
     packet[..5].copy_from_slice(&[35, 1, 3, high, low]);
-    pif_frame(0, &packet, 1)
+    pif_frame(port, &packet, 1)
 }
 
 /// A guest that adds one to the first byte of its Game Boy cartridge's RAM
@@ -4479,6 +4490,11 @@ fn tpak_write(address: u16, fill: u8) -> Vec<u32> {
 /// entering access mode, enabling the MBC's RAM and selecting bank 2 (window
 /// 0xE000 is Game Boy 0xA000), then idles.
 fn game_boy_counter() -> Vec<u8> {
+    game_boy_counter_on(0)
+}
+
+/// [`game_boy_counter`] through the Transfer Pak of controller `port + 1`.
+fn game_boy_counter_on(port: usize) -> Vec<u8> {
     let frame = |index: u32| GB_FRAMES + 0x40 * index;
     let write = frame(7);
     let mut code = Vec::new();
@@ -4486,24 +4502,24 @@ fn game_boy_counter() -> Vec<u8> {
         code.extend(pif_exchange(frame(index)));
     }
     code.extend([
-        0x3c0d_a000,                   // t5 = uncached RDRAM
-        0x91ae_0000 | (PIF_REPLY + 5), // lbu t6, the block's first byte
-        0x25ce_0001,                   // addiu t6, t6, 1
-        0xa1ae_0000 | (write + 5),     // sb t6, into the write frame
+        0x3c0d_a000,                                 // t5 = uncached RDRAM
+        0x91ae_0000 | (PIF_REPLY + port as u32 + 5), // lbu t6, the block's first byte
+        0x25ce_0001,                                 // addiu t6, t6, 1
+        0xa1ae_0000 | (write + port as u32 + 5),     // sb t6, into the write frame
     ]);
     code.extend(pif_exchange(write));
     code.extend([0x1000_ffff, 0]); // idle
     assert!(0x400 + 4 * code.len() as u32 <= PIF_REPLY);
     code.resize(((GB_FRAMES - 0x400) / 4) as usize, 0);
-    code.extend(pif_frame(0, &[1, 3, 0], 3));
-    code.extend(tpak_write(0x8000, 0x84)); // power
-    code.extend(tpak_write(0xa000, 0)); // bank 0
-    code.extend(tpak_write(0xb000, 1)); // access mode
-    code.extend(tpak_write(0xc000, 0x0a)); // Game Boy 0x0000: RAM enable
-    code.extend(tpak_write(0xa000, 2)); // bank 2
+    code.extend(pif_frame(port, &[1, 3, 0], 3));
+    code.extend(tpak_write(port, 0x8000, 0x84)); // power
+    code.extend(tpak_write(port, 0xa000, 0)); // bank 0
+    code.extend(tpak_write(port, 0xb000, 1)); // access mode
+    code.extend(tpak_write(port, 0xc000, 0x0a)); // Game Boy 0x0000: RAM enable
+    code.extend(tpak_write(port, 0xa000, 2)); // bank 2
     let [high, low] = checksummed(0xe000);
-    code.extend(pif_frame(0, &[3, 33, 2, high, low], 33));
-    code.extend(tpak_write(0xe000, 0));
+    code.extend(pif_frame(port, &[3, 33, 2, high, low], 33));
+    code.extend(tpak_write(port, 0xe000, 0));
     // An SRAM board too, so the first run also cold-boots for the N64 save.
     compatibility_rom(code, true)
 }
@@ -4548,6 +4564,28 @@ impl Core {
         game_boy: &[u8],
         configure: impl FnOnce(),
     ) -> Option<Self> {
+        Self::load_transfer_paks(n64, &[game_boy], SUBSYSTEM_TRANSFER_PAK, configure)
+    }
+
+    /// Load subsystem `kind` with an N64 image and Game Boy images for
+    /// controllers 1 onward, after `configure` sets options.
+    fn load_transfer_paks(
+        n64: &[u8],
+        game_boys: &[&[u8]],
+        kind: c_uint,
+        configure: impl FnOnce(),
+    ) -> Option<Self> {
+        Self::load_named_transfer_paks(n64, game_boys, &[], kind, configure)
+    }
+
+    /// [`Core::load_transfer_paks`] with paths for the first Game Boy images.
+    fn load_named_transfer_paks(
+        n64: &[u8],
+        game_boys: &[&[u8]],
+        paths: &[&std::ffi::CStr],
+        kind: c_uint,
+        configure: impl FnOnce(),
+    ) -> Option<Self> {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -4578,14 +4616,19 @@ impl Core {
             retro_set_input_state(Some(input));
             retro_init();
         }
-        let info = [n64, game_boy].map(|content| GameInfo {
-            path: std::ptr::null(),
-            data: content.as_ptr().cast(),
-            size: content.len(),
-            meta: std::ptr::null(),
-        });
+        let paths = std::iter::once(None).chain(paths.iter().map(Some));
+        let info: Vec<GameInfo> = std::iter::once(n64)
+            .chain(game_boys.iter().copied())
+            .zip(paths.chain(std::iter::repeat(None)))
+            .map(|(content, path)| GameInfo {
+                path: path.map_or(std::ptr::null(), |path| path.as_ptr()),
+                data: content.as_ptr().cast(),
+                size: content.len(),
+                meta: std::ptr::null(),
+            })
+            .collect();
         // SAFETY: the core is initialized; `info` and its data outlive the call.
-        let loaded = unsafe { retro_load_game_special(SUBSYSTEM_TRANSFER_PAK, info.as_ptr(), 2) };
+        let loaded = unsafe { retro_load_game_special(kind, info.as_ptr(), info.len()) };
         if !loaded {
             // SAFETY: as above.
             unsafe { retro_deinit() };
@@ -4596,13 +4639,126 @@ impl Core {
 
     /// The Game Boy save memory, as a frontend reads and loads it.
     fn game_boy_save(&mut self) -> &mut [u8] {
+        self.game_boy_save_of(0)
+    }
+
+    /// The save memory of controller `port + 1`'s Game Boy cartridge.
+    fn game_boy_save_of(&mut self, port: usize) -> &mut [u8] {
+        let id = MEMORY_GAME_BOY_SAVE + port as c_uint;
         // SAFETY: as for `save_ram`.
         unsafe {
-            let size = retro_get_memory_size(MEMORY_GAME_BOY_SAVE);
-            let data = retro_get_memory_data(MEMORY_GAME_BOY_SAVE);
+            let size = retro_get_memory_size(id);
+            let data = retro_get_memory_data(id);
             assert!(!data.is_null() && size != 0);
             std::slice::from_raw_parts_mut(data.cast::<u8>(), size)
         }
+    }
+}
+
+/// The expected subsystem with Transfer Paks in controllers 1 to `paks`.
+fn transfer_paks(paks: usize) -> DeclaredSubsystem {
+    let n64 = (
+        "N64 Cartridge".to_owned(),
+        "n64|v64|z64".to_owned(),
+        true,
+        vec![
+            ("srm".to_owned(), MEMORY_SAVE_RAM),
+            ("rtc".to_owned(), MEMORY_RTC),
+        ],
+    );
+    let game_boys = (0..paks).map(|port| {
+        (
+            format!("Game Boy Cartridge (Controller {})", port + 1),
+            "gb|gbc".to_owned(),
+            true,
+            vec![("sav".to_owned(), MEMORY_GAME_BOY_SAVE + port as c_uint)],
+        )
+    });
+    (
+        format!("N64 Transfer Paks (Controllers 1-{paks})"),
+        format!("transferpak{paks}"),
+        [0, 0, 4, 5, 6][paks],
+        std::iter::once(n64).chain(game_boys).collect(),
+    )
+}
+
+#[test]
+fn each_transfer_pak_keeps_its_own_game_boy_save() {
+    let roms = [game_boy_rom(), game_boy_rom()];
+    let mut core =
+        Core::load_transfer_paks(&game_boy_counter_on(1), &[&roms[0], &roms[1]], 4, || {}).unwrap();
+    core.game_boy_save_of(0)[0] = 9;
+    core.game_boy_save_of(1)[0] = 5;
+    // Only controllers 1 and 2 hold one.
+    // SAFETY: the core is loaded.
+    assert_eq!(
+        unsafe { retro_get_memory_size(MEMORY_GAME_BOY_SAVE + 2) },
+        0
+    );
+    core.run(RUNS);
+    assert_eq!(core.game_boy_save_of(0)[0], 9);
+    assert_eq!(core.game_boy_save_of(1)[0], 6);
+    // A reset keeps both, whatever the Pak options say.
+    change_option(1, c"rumble");
+    core.run(1);
+    *OPTION_UPDATE.lock().unwrap() = None;
+    core.reset();
+    *PAK_OPTION.lock().unwrap() = [None; 4];
+    core.run(RUNS);
+    assert_eq!(core.game_boy_save_of(0)[0], 9);
+    assert_eq!(core.game_boy_save_of(1)[0], 7);
+}
+
+#[test]
+fn a_voice_unit_or_mouse_option_leaves_a_subsystem_transfer_pak_in_place() {
+    let rom = game_boy_rom();
+    for (voice, mouse) in [(Some(c"controller 2"), None), (None, Some(c"controller 2"))] {
+        let mut core = Core::load_transfer_paks(&game_boy_counter_on(1), &[&rom, &rom], 4, || {
+            *VOICE_OPTION.lock().unwrap() = voice;
+            *MOUSE_OPTION.lock().unwrap() = mouse;
+        })
+        .unwrap();
+        core.run(RUNS);
+        assert_eq!(core.game_boy_save_of(1)[0], 1, "{voice:?} {mouse:?}");
+    }
+}
+
+#[test]
+fn four_transfer_paks_each_expose_their_game_boy_save() {
+    let rom = game_boy_rom();
+    let mut core =
+        Core::load_transfer_paks(&game_boy_counter_on(3), &[&rom[..]; 4], 6, || {}).unwrap();
+    core.run(RUNS);
+    for port in 0..3 {
+        assert_eq!(core.game_boy_save_of(port)[0], 0, "controller {}", port + 1);
+    }
+    assert_eq!(core.game_boy_save_of(3)[0], 1);
+}
+
+#[test]
+fn two_game_boy_cartridges_must_not_share_a_save_name() {
+    // Frontends name each Game Boy save after its ROM file.
+    let rom = game_boy_rom();
+    let load = |paths: &[&std::ffi::CStr]| {
+        Core::load_named_transfer_paks(&game_boy_counter(), &[&rom, &rom], paths, 4, || {})
+            .is_some()
+    };
+    assert!(!load(&[c"/a/red.gb", c"/b/red.gbc"]));
+    assert!(!load(&[c"/a/games.zip#red.gb", c"/b/red.gb"]));
+    assert!(load(&[c"/a/red.gb", c"/a/blue.gb"]));
+    assert!(load(&[c"", c""]));
+}
+
+#[test]
+fn a_transfer_pak_subsystem_needs_one_game_boy_image_per_pak() {
+    let rom = game_boy_rom();
+    // Subsystem types 1 and 4 to 6 hold 1 and 2 to 4 Game Boy cartridges.
+    for (kind, images) in [(5, 2), (4, 1), (4, 3), (1, 2), (7, 4)] {
+        assert!(
+            Core::load_transfer_paks(&game_boy_counter(), &vec![&rom[..]; images], kind, || {})
+                .is_none(),
+            "type {kind}, {images} images"
+        );
     }
 }
 
@@ -4672,7 +4828,10 @@ fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
                     ),
                     ("SD Card Image".to_owned(), "img".to_owned(), true, vec![]),
                 ],
-            )
+            ),
+            transfer_paks(2),
+            transfer_paks(3),
+            transfer_paks(4),
         ]
     );
     // The N64 cartridge keeps its usual save memory.
