@@ -1056,9 +1056,11 @@ mouse instead: A and B are the left and right buttons, and the stick values
 are the motion added before each request while the entry holds, positive to
 the right and upward. A game's read returns the motion since its previous
 read, so with `--controller-polls` a request's first read shows its motion
-and later reads show none. JSON `mouse` gives the `port`. Movies and traces
-do not record the mouse, and poll input expects controllers only, so
-`--mouse` excludes `--movie`, `--movie-out`, `--verify-trace` and
+and later reads show none. JSON `mouse` gives the `port`. A `--movie-out`
+movie names the mouse's port in a `mouse` line, and its script holds the
+mouse's input; `--movie` plugs the mouse in there, so `--mouse` excludes
+`--movie`. Traces do not record the mouse, and poll input expects
+controllers only, so `--mouse` also excludes `--verify-trace` and
 `--poll-input`.
 
 To put a Bio Sensor in a Pak slot, add `--bio-sensor PORT=BPM` (port 1–4,
@@ -1066,8 +1068,10 @@ repeatable). Its synthetic pulse beats BPM times a minute of guest time
 from power-on (0 never beats); see
 [Bio Sensor](ARCHITECTURE.md#bio-sensor). JSON `paks` reports
 `{"kind": "bio_sensor", "beats_per_minute": BPM}` for the port. A port takes
-one Pak, and movies and traces do not record the sensor, so
-`--bio-sensor` excludes `--movie`, `--movie-out` and `--verify-trace`. A
+one Pak. A `--movie-out` movie names each sensor and its rate in a
+`bio-sensor` line, and `--movie` fits them, refusing a Pak option for their
+ports; traces do not record the sensor, so `--bio-sensor` excludes
+`--movie` and `--verify-trace`. A
 declared start describes a console without the sensor, so a script with
 one refuses `--bio-sensor`.
 
@@ -1395,6 +1399,8 @@ and `start boot` (memory choices, save, clock and Pak identities at boot)
 to `end N`, `disk-drive IPL_SHA256 [disk DISK_SHA256]` if a 64DD was
 attached (with the disk inserted at boot) and one `disk REQUEST
 none|DISK_SHA256` line per `--disk-change` at its request, in order,
+`mouse PORT` if the run used `--mouse`, one `bio-sensor PORT BPM` line per
+`--bio-sensor` in port order,
 `voice-unit PORT` and one `say REQUEST WORD|none` line per
 utterance at the request it was said before if the run used `--voice-unit`,
 one `pak REQUEST PORT none|rumble|controller SHA256` line per
@@ -1438,7 +1444,10 @@ change list, or a 64DD for a movie without one, is refused before the first
 request, with the movie's and the run's drive or change list in the message.
 A `disk` line's insertion of an image taken out earlier in the run puts that
 disk back as the guest left it, whichever file supplies the image.
-A movie with a `voice-unit` line (whose port has no Pak in the start line
+A movie with a `mouse` or `bio-sensor` line plugs the mouse into that port,
+or fits a Bio Sensor of that rate in its Pak slot, at boot; the mouse's,
+sensors' and voice unit's ports differ and the start line puts no Pak
+there, and no `pak` line names the mouse's port. A movie with a `voice-unit` line (whose port has no Pak in the start line
 or a `pak` line) plugs the unit into that port at boot and
 says each `say` line's utterance before its request. The unit must take it
 there, after the game read the previous one, or the run fails with a

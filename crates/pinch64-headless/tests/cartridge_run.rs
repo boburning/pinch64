@@ -6180,6 +6180,46 @@ fn a_mouse_reports_scripted_motion_once_per_read() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+
+    // A movie names the mouse's port, and its script holds the mouse's
+    // input, so a replay needs no --mouse and matches every request.
+    let movie = scratch.0.join("mouse.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "4",
+            "--mouse",
+            "1",
+            "--input",
+            input.to_str().unwrap(),
+            "--movie-out",
+            movie.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert!(text.contains("\n0 0x8000 5 -3\n"), "{text}");
+    assert!(text.contains("\nend 4\nmouse 1\ntrace\n"), "{text}");
+    let (output, replay) = run_json(&rom, &["--movie", movie.to_str().unwrap()]);
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete", "{replay}");
+    assert_eq!(replay["mouse"]["port"], 1, "{replay}");
+    // Without the line, port 1 is a controller and the run differs.
+    let plain = scratch.file("plain.movie", text.replace("mouse 1\n", "").as_bytes());
+    let (_, replay) = run_json(&rom, &["--movie", plain.to_str().unwrap()]);
+    assert_eq!(replay["movie"]["result"], "diverged", "{replay}");
+    // The movie supplies the mouse, so --mouse is refused beside it.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--mouse",
+        "1",
+        "--movie",
+        movie.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
 }
 
 /// Read block 0xc000 (address CRC 0x1b) on port 1 once, after a status
@@ -6251,10 +6291,56 @@ fn a_bio_sensor_answers_its_pulse_block_and_is_reported() {
             null,
         ])
     );
-    // One Pak a port, ports 1–4, whole rates, and movies do not record the
-    // sensor yet: each is refused.
+    // A movie names each sensor and its rate, and a replay fits them.
     let rom_path = rom.to_str().unwrap();
     let movie = scratch.0.join("bio.movie");
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--bio-sensor",
+        "1=0",
+        "--bio-sensor",
+        "3=72",
+        "--movie-out",
+        movie.to_str().unwrap(),
+        rom_path,
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert!(
+        text.contains("\nend 1\nbio-sensor 1 0\nbio-sensor 3 72\ntrace\n"),
+        "{text}"
+    );
+    let (output, replay) = run_json(&rom, &["--movie", movie.to_str().unwrap()]);
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete", "{replay}");
+    assert_eq!(replay["paks"], report["paks"], "{replay}");
+    // Another rate on port 1 beats in the read block, so the run differs.
+    let other = scratch.file(
+        "other.movie",
+        text.replace("bio-sensor 1 0\n", "bio-sensor 1 150\n")
+            .as_bytes(),
+    );
+    let (_, replay) = run_json(&rom, &["--movie", other.to_str().unwrap()]);
+    assert_eq!(replay["movie"]["result"], "diverged", "{replay}");
+    // The movie fits the sensors, so a Pak option on their port is refused.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--rumble-pak",
+        "--movie",
+        movie.to_str().unwrap(),
+        rom_path,
+    ]);
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("port 1 holds the movie's Bio Sensor, but the options put a Pak there"),
+        "{output:?}"
+    );
+    // One Pak a port, ports 1–4 and whole rates; options are refused
+    // beside a movie, which fits the sensors itself.
     for (extra, reason) in [
         (
             ["--bio-sensor", "1=60", "--rumble-pak"].as_slice(),
@@ -6266,12 +6352,7 @@ fn a_bio_sensor_answers_its_pulse_block_and_is_reported() {
             "a whole number of beats per minute",
         ),
         (
-            &[
-                "--bio-sensor",
-                "1=60",
-                "--movie-out",
-                movie.to_str().unwrap(),
-            ],
+            &["--bio-sensor", "1=60", "--movie", movie.to_str().unwrap()],
             "cannot be used with",
         ),
     ] {
