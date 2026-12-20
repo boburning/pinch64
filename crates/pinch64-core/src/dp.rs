@@ -1136,11 +1136,17 @@ impl Dpc {
         range: &std::ops::Range<usize>,
         access: Access,
     ) -> bool {
-        let blocks = self.stage == OutputStage::Deferred && self.footprint.blocks(range, access);
+        let blocks = self.output_blocks(range, access);
         if blocks {
             self.stage = OutputStage::Pending { tail_owed: false };
         }
         blocks
+    }
+
+    /// Whether a guest `access` to `range` would make deferred output
+    /// pending, as [`Self::publish_before`] does, without changing anything.
+    pub(crate) fn output_blocks(&self, range: &std::ops::Range<usize>, access: Access) -> bool {
+        self.stage == OutputStage::Deferred && self.footprint.blocks(range, access)
     }
 
     /// Make deferred output pending, before an access whose RDRAM effect is
@@ -1591,8 +1597,9 @@ impl crate::Machine {
     /// guest runs, until a guest access could observe or change what they
     /// touch, a field starts or the host asks ([`Self::publish_rdp_output`]).
     /// Guest behavior is the same either way; only how often the host renders
-    /// changes. Generated CPU regions can run during deferral if they
-    /// require no transfer to or from backing memory.
+    /// changes. Generated CPU code can run during deferral if its transfers
+    /// to or from backing memory pass the footprint check that stepping
+    /// applies.
     pub fn set_rdp_deferral(&mut self, enabled: bool) {
         self.rdp_deferral = enabled;
     }

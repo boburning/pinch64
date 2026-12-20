@@ -352,10 +352,12 @@ In kernel mode, blocks start in cached KSEG0 or in a TLB-mapped 32-bit
 segment: the user segment, or KSSEG and KSEG3 without KSEG3's last page,
 so that no successor PC passes the top of the address space. Discovery
 reads no word outside the entry's segment, except a delay slot, which can
-occupy that last page. Their loads and stores use cached KSEG0, which each access checks against Config K0 because entry
-checks K0 only for KSEG0 code, or a valid cached TLB mapping for the current ASID, with Dirty set for a store. A miss
-fills its line under the preconditions of a resident fill: no deferred RDP
-output, an identity RDRAM map and a dirty victim in RAM. It uses the
+occupy that last page. Their loads and stores use cached KSEG0, which
+each access checks against Config K0 because entry checks K0 only for
+KSEG0 code, or a valid cached TLB mapping for the current ASID, with
+Dirty set for a store. A miss fills its line under the preconditions of a
+resident fill: an identity RDRAM map, a dirty victim in RAM, and no
+deferred RDP output that stepping would publish before the fill. It uses the
 stepping path's line service and timing (`LineTiming`) at the issue tick of
 its word. That tick follows from the block's schedule, the pass and the
 step's exit position, which generated code passes to each transfer, plus the

@@ -134,11 +134,11 @@ impl Block {
         // even when an initially clear IE masks an asserted line.
         let rcp_interrupt = self.writes_status && machine.cached_rcp_interrupt_requested();
         // A resident fill's preconditions. MI Repeat refused entry, and
-        // neither the RDP nor the RI can change them within the run.
+        // neither the RDP nor the RI can change them within the run. Each
+        // fill checks its lines against deferred RDP output.
         let layout = machine.rdram_map();
         let ram = machine.ram.len();
-        let fills =
-            !machine.rdp_output_deferred() && layout.is_identity(ram) && !super::fills_refused();
+        let fills = layout.is_identity(ram) && !super::fills_refused();
         let picture_line = machine.vi.as_ref().is_some_and(crate::vi::Vi::picture_line);
         let timed = machine.cpu_stall.is_some();
         let fill = fills.then(|| Fill {
@@ -149,6 +149,7 @@ impl Block {
                 hidden: machine.hidden_rdram.as_mut(),
             },
             layout,
+            rdp: machine.dp.as_ref(),
             timing: timed.then_some(LineTiming {
                 ri: machine.ri.as_mut(),
                 dirty_refill: &mut machine.dirty_refill,

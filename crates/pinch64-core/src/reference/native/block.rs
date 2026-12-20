@@ -727,7 +727,7 @@ fn discover_with(
                 && rejoins
                 && !after_guard
                 && let Some(target) = planned(pc, &joins, main, &alternates, words.len(), at)
-                && let Some(rejoin) = rejoin_at(&exits, &alternates, target, previous)
+                && let Some(rejoin) = rejoin_at(&exits, &words, &alternates, target, previous)
             {
                 alternates.last_mut().expect("current span").rejoin = Some(rejoin);
                 break;
@@ -917,10 +917,17 @@ fn discover_with(
                     // With rejoins a likely branch continues on its
                     // annulling side. The taken side, after the slot, can
                     // become an alternate.
+                    // The main path skips a producing slot only where
+                    // its next word would not wait for that result.
+                    let skips_producer = producer.is_none_or(|p| {
+                        machine
+                            .cached_kernel_instruction(VirtualAddress(at.0 + 8))
+                            .is_some_and(|next| p.internal_wait(next) == 0)
+                    });
                     if likely
                         && rejoins
                         && known_taken.is_none()
-                        && producer.is_none()
+                        && skips_producer
                         && let Target::Direct(dest) = target
                         && same_segment(pc, dest)
                         && (span == 0 || alternates.len() + sides.len() < max_alternates)
@@ -957,7 +964,8 @@ fn discover_with(
                         if known_taken == Some(true)
                             && let Some(at) =
                                 planned(pc, &joins, main, &alternates, words.len(), dest)
-                            && let Some(rejoin) = rejoin_at(&exits, &alternates, at, producer)
+                            && let Some(rejoin) =
+                                rejoin_at(&exits, &words, &alternates, at, producer)
                         {
                             // The jump has no predicate to sample.
                             let n = exits.len();
@@ -1007,7 +1015,7 @@ fn discover_with(
                         && dest != pc
                         && same_segment(pc, dest)
                         && let Some(target) = main_index(pc, &joins, words.len() - 2, dest)
-                        && rejoin_at(&exits, &alternates, target, producer).is_some()
+                        && rejoin_at(&exits, &words, &alternates, target, producer).is_some()
                     {
                         sides.push((steps.len(), dest));
                         steps.extend([
@@ -1318,13 +1326,21 @@ fn discover_with(
 // pending branch must also hold on this route. Only counts differ.
 fn rejoin_at(
     exits: &[Exit],
+    words: &[u32],
     alternates: &[Span],
     target: usize,
     producer: Option<Producer>,
 ) -> Option<Rejoin> {
     let route = exits.last()?;
     let main = exits.get(position(alternates, target))?;
-    (main.branch.is_none() && main.producer == producer).then(|| Rejoin {
+    // The target word, and an exit before it, see the planned producer.
+    // Another one may arrive only where neither makes that word wait. An
+    // exit hands a store's wait to stepping, which drops it for an
+    // uncached or refused transfer, so equal nonzero waits are not enough.
+    let word = *words.get(target)?;
+    let wait = |p: Option<Producer>| p.map_or(0, |p| p.internal_wait(word));
+    let same = main.producer == producer || (wait(main.producer) == 0 && wait(producer) == 0);
+    (main.branch.is_none() && same).then(|| Rejoin {
         target,
         retired: i32::from(route.retired) - i32::from(main.retired),
         clocks: route.clocks as i32 - main.clocks as i32,
@@ -1374,6 +1390,7 @@ struct Fill<'a> {
     pc: VirtualAddress,
     ram: Rdram<'a>,
     layout: RdramMap,
+    rdp: Option<&'a crate::dp::Dpc>,
     // None when untimed: the line changes, but no clocks are owed.
     timing: Option<LineTiming<'a>>,
     // Stepping times an access from the tick before its word retires.
@@ -1578,8 +1595,11 @@ impl Memory<'_> {
         let index = (position & 0xffff) as usize;
         let line = PhysicalAddress(physical.0 & !(crate::dcache::LINE_BYTES as u32 - 1));
         let victim = self.cache.victim(address, physical);
+        // Stepping would stop to publish RDP output that the line or the
+        // victim's writeback could observe or change.
         if ri::in_register_aperture(line)
             || victim.is_some_and(|v| v.0 as usize >= fill.ram.data.len())
+            || Machine::data_fill_awaits_rdp(fill.rdp, fill.layout, line, victim)
         {
             return None;
         }
@@ -1925,8 +1945,17 @@ impl Machine {
         }
         let exit = &block.exits[completed];
         #[cfg(test)]
-        if completed > full {
-            super::ALTERNATE_EXITS.with(|n| n.set(n.get() + 1));
+        {
+            if completed > full {
+                super::ALTERNATE_EXITS.with(|n| n.set(n.get() + 1));
+            }
+            if block.rejoins {
+                super::REJOIN_ENTRIES.with(|n| n.set(n.get() + 1));
+            }
+            // Annulled likely slots only subtract.
+            if block.rejoins && progress.retired_adjust > 0 {
+                super::COUNTED_REJOINS.with(|n| n.set(n.get() + 1));
+            }
         }
         let total = (prior * full as u64 + u64::from(exit.retired))
             .checked_add_signed(i64::from(progress.retired_adjust))

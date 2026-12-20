@@ -3158,13 +3158,16 @@ each access, including cacheability and store permission.
 
 A KSEG0 data miss can retire in the same run when each installed RDRAM
 byte maps to its own physical address at stable current, the requested
-line and any dirty victim lie in that RAM, and no RDP output is deferred.
+line and any dirty victim lie in that RAM, and deferred RDP output, if
+any, could neither write the line nor read or write the victim's line. The
+stepping fill would stop for the host to publish exactly in that case.
 Use the ordinary fill at the issue tick, including dirty writeback,
 hidden bits, row history and the resulting wait. An SW that writes back
 over its successor still fetches the old instruction first. Leave mapped
 misses, watch matches and other bus configurations to ordinary stepping.
 CACHE Index Writeback Invalidate D with a KSEG0 operand retires under
-the same conditions, as in a whole-cache writeback loop. It uses the
+the same conditions, except that no RDP output may be deferred, as in a
+whole-cache writeback loop. It uses the
 ordinary operation at the issue tick, including the dirty victim's
 writeback, hidden bits and both stall terms.
 
@@ -3212,6 +3215,13 @@ command buffer. Only a DPC write changes what CURRENT reports at a tick,
 and a lead ends before any, so a lead reads CURRENT from a copy of the
 DPC intakes taken when it began. A replay reads the same copy: device
 ticks during the lead may retire intakes that earlier ticks still report.
+A lead clocks the common poll loops (the read, an optional LW of the
+value to compare with, then BEQ back to the read with a NOP slot) by
+whole laps. After a read whose lap is certain to branch back, it keeps the
+RSP state. Once the state after a read and its issue phase match those
+one or two laps earlier, every later lap repeats them exactly while
+CURRENT holds. The lead then advances through the laps that end before
+CURRENT can change or the window ends, and issues the next read as usual.
 
 A CPU read of SP_STATUS, including through a mirror, sees the same bits
 throughout a lead. No local issue can change HALT, BROKE, DMA state,
@@ -4343,14 +4353,16 @@ comparable only with each other.
 A renderer failure surfaces at the batch's publication rather than at the
 submission, so the host halts after any audio, IS-Viewer text or save writes
 the guest produced in between. Any request without deferral publishes
-deferred output on entry. With deferral enabled, generated CPU regions
-may continue if their instructions are resident and they transfer no data
-to or from backing memory. This includes register work, data-cache hits
-and cache walks that cannot issue a writeback. A cached store may dirty a
-line on a page the RDP writes. The dirty line stays distinct from RDRAM,
-just as in ordinary execution. Misses and writebacks return to the ordinary
-footprint checks. Regions with possible uncached transfers, including
-conditional paths, remain ineligible until publication and revalidation.
+deferred output on entry. With deferral enabled, generated CPU code may
+continue if its instructions are resident. Register work, data-cache hits
+and cache walks that cannot issue a writeback need no check. A cached
+store may dirty a line on a page the RDP writes. The dirty line stays
+distinct from RDRAM, just as in ordinary execution. A data-cache fill in a
+native block or a resident run checks the line and any dirty victim
+against the deferred footprint, as stepping does, and leaves the fill to
+stepping where that check would publish. Loop regions with possible
+uncached transfers, including conditional paths, remain ineligible until
+publication and revalidation.
 
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,

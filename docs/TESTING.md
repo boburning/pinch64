@@ -2000,6 +2000,30 @@ against the main span instead of the longest exit, or the full-run ticks
 against the main span's exit, fails this test and no other. Shifting each
 alternate's exit positions by one span fails it and several authored tests.
 
+`generated_functions_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases whose head calls a small generated function and returns
+through s4. The function is a tree of pieces nested at most two deep:
+- straight integer, memory and product words;
+- diamonds on `andi s3, counter, mask` with `beq`, `bne`, `beql` or `bnel`
+  whose sides merge after `b join`;
+- counted loops of one to four passes closed by `bne` or `bnel`.
+
+A function ends with `jr ra`. Diamonds test s2, which counts calls, or the
+innermost loop counter. Bodies draw no COP1 words, because blocks that rejoin
+planned words hold none. Warmup scales with the longest pass through the
+function, loops included, so call heads also reach the block threshold. Cuts
+are shorter than 240 instructions, as for split blocks. Three quarters of the
+cases must compile a block, run generated code after warmup and enter blocks
+with rejoining spans. Two thirds must have a run that retired more than its
+static count, through a rejoined loop pass or a merge from a diamond's
+longer side. Annulled likely slots only subtract. The test-only
+`REJOIN_ENTRIES` and `COUNTED_REJOINS` in `native.rs` count both. Rejoining a
+word whose interlock producer differs from the main route's, which drops the
+producer check in `rejoin_at`, fails this test and no other. A guard boundary
+shifted past 64 bits, for a guard near the end of a 64-word main path, fails
+it and other tests. Ignoring rejoined routes when a fill's clocks are owed is
+not caught by any test.
+
 `a_mapped_block_follows_a_tlb_remap_and_an_asid_change` runs one mapped loop
 that crosses from an even page into an odd page, under native, reference and
 stepped execution, and compares every request. After the loop's block runs,
@@ -2053,6 +2077,16 @@ the run applies that read to the RDRAM rows only at its end.
 `block_fills_inside_an_alternate_span` puts a missing load first on a guard's
 cold side, which a block holds as an alternate span, and compares the same
 way; passing word indexes instead of exit positions to the handler fails it.
+`native_fills_outside_deferred_rdp_output_proceed` runs a missing-load loop
+while a draw's output is deferred. Lines outside the draw's footprint fill in
+native blocks and, without a stop, in the reference's resident run; refusing
+every fill while output is deferred fails it on either path. Run up to the
+draw's color page, native, reference and stepping stop at the same load for
+the output; skipping the footprint check fails it.
+`native_fill_stops_for_deferred_output_on_a_dirty_victim` dirties the color line
+before the draw, then walks a hot block, and separately a resident run, up to a
+line that evicts it. Both stop for the output at that load, as stepping does,
+after filling the lines below it; dropping the victim's check fails it.
 `native_hot_branch_runs_either_side_to_its_own_backedge` and
 `native_alternate_keeps_cop1_waits_across_the_guard_and_at_its_exit` cover
 alternate runs, budget cuts at the guard and COP1 waits across it. The SW victim
@@ -2896,7 +2930,7 @@ the running totals. Manual RSP stepping lies outside this interval.
 | `generated` | Words lowered into a generated segment. JALR contributes one for its target and link together. |
 | `helpers` | Vector compute, vector transfers and COP2 moves that called core handlers inside blocks. |
 | `jumps` | Direct J resolved by the block exit alone. Its slot counts separately. |
-| `outside` | All other issues, including ordinary local vector batches and external moves. |
+| `outside` | All other issues, including ordinary local vector batches, external moves and DPC_CURRENT poll laps a lead skips. |
 
 The separate `rsp_blocks.issue_pairs` counts completed dual issues across
 all four categories. Both words enter `issued` on success, including when
@@ -3663,6 +3697,16 @@ semaphore before a projected test and set. A CPU DMA start must see
 only addresses programmed by that tick.
 Keep DMA starts, status writes, DPC traffic, malformed moves and BREAK
 outside the local prefix.
+The [current poll tests](../crates/pinch64-core/src/rsp/current_poll_tests.rs)
+run DPC_CURRENT poll loops through local windows of several sizes against
+the RSP clocked one tick at a time, while CURRENT steps, jumps and holds.
+Compare the state at every window boundary and the issued words. Cover
+both poll shapes, either compare order, a read in a delay slot before
+an ordinary one and reads only in slots, a CURRENT that shows the same
+address again after a change point, and load-use waits before the first
+lap, including one for the LW's base that only the pipeline comparison
+catches. Check that loops that leave every lap, through the compare or
+the loaded word, skip nothing even when the registers after each read repeat.
 For PI and SI busy polls, compare against stepped integer IR across
 DMA completion in an uncached load stall. Check the sampled register,
 remaining stall, interrupt EPC and the first subsequent status read.

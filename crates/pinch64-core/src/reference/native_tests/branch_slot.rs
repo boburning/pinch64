@@ -500,11 +500,16 @@ fn native_hot_likely_branch_annuls_or_retires_the_slot_and_replays_a_cold_store(
             branch_pc: super::BRANCH_PC,
             resume_pc: VirtualAddress(LOOP_PC.0 + 32),
         };
-        let fallthrough = VirtualAddress(super::BRANCH_PC.0 + 8);
-        for (taken, cold, retired, pc) in [
-            (true, false, 6, edge.resume_pc),
-            (false, true, 5, fallthrough),
-            (true, true, 5, super::SLOT_PC),
+        // An annulled slot does not end the block: the fallthrough jump
+        // to dispatch runs too, with the discarded slot's clock.
+        let dispatch = super::DelaySlot {
+            branch_pc: VirtualAddress(super::BRANCH_PC.0 + 8),
+            resume_pc: VirtualAddress(LOOP_PC.0 - 8),
+        };
+        for (taken, cold, retired, ticks, completed_slot) in [
+            (true, false, 6, 6, Some(edge)),
+            (false, true, 7, 8, Some(dispatch)),
+            (true, true, 5, 5, None),
         ] {
             let mut machine = entry_copy(&hot);
             machine.cpu.gpr[8] = if taken { taken_input } else { taken_input ^ 1 };
@@ -514,14 +519,14 @@ fn native_hot_likely_branch_annuls_or_retires_the_slot_and_replays_a_cold_store(
             let mut reference = copy(&machine);
             let before = engine.stats();
             let start = machine.cpu.time.ticks();
-            let completed_slot = (taken && !cold).then_some(edge);
             assert_eq!(
                 machine.run_native_block(&budget(8), 0, &mut engine),
                 Some((retired, completed_slot))
             );
+            let pc = completed_slot.map_or(super::SLOT_PC, |slot| slot.resume_pc);
             assert_eq!(machine.cpu.pc, pc);
-            assert_eq!(machine.cpu.time.ticks() - start, retired);
-            assert_eq!(machine.cpu_stall.unwrap().pending, u32::from(!taken));
+            assert_eq!(machine.cpu.time.ticks() - start, ticks);
+            assert_eq!(machine.cpu_stall.unwrap().pending, 0);
             assert_eq!(machine.cpu.delay_slot, (taken && cold).then_some(edge));
             assert_eq!(engine.stats().retired - before.retired, retired);
             assert_eq!(
@@ -530,9 +535,10 @@ fn native_hot_likely_branch_annuls_or_retires_the_slot_and_replays_a_cold_store(
             );
             assert_eq!(
                 engine.stats().writes - before.writes,
-                u64::from(completed_slot.is_some())
+                u64::from(taken && !cold)
             );
             assert_eq!(reference.run(budget(retired)).retired, retired);
+            assert_eq!(machine.cpu_stall, reference.cpu_stall);
             assert_eq!(machine.state_digest(), reference.state_digest());
             if taken && cold {
                 let result = machine.run_native(budget(1), &mut engine);

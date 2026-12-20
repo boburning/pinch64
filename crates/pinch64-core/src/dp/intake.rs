@@ -154,6 +154,22 @@ impl CurrentView {
         self.known
     }
 
+    /// A known view of `shown` before intakes of `(tick, first,
+    /// doublewords)` in order.
+    #[cfg(test)]
+    pub(crate) fn of(shown: u32, intakes: &[(u64, u32, u32)]) -> Self {
+        let intakes = intakes.iter().map(|&(tick, first, doublewords)| Intake {
+            tick,
+            first,
+            doublewords,
+        });
+        Self {
+            known: true,
+            shown,
+            intakes: intakes.collect(),
+        }
+    }
+
     /// CURRENT at tick `now`. Only for a known view.
     pub(crate) fn read(&self, now: u64) -> u32 {
         debug_assert!(self.known);
@@ -161,6 +177,28 @@ impl CurrentView {
         shown
             .checked_sub(1)
             .map_or(self.shown, |last| self.intakes[last].current(now))
+    }
+
+    /// The last tick from `now` on before CURRENT can next change: the
+    /// next arrival in the intake shown at `now`, or the next intake.
+    /// Only for a known view.
+    pub(crate) fn steady_through(&self, now: u64) -> u64 {
+        debug_assert!(self.known);
+        let shown = self.intakes.partition_point(|intake| intake.tick <= now);
+        let arrival = shown
+            .checked_sub(1)
+            .map(|last| self.intakes[last])
+            .filter(|intake| now < intake.last_arrival())
+            .map(|intake| {
+                intake.tick
+                    + ((now - intake.tick) / TICKS_PER_DOUBLEWORD + 1) * TICKS_PER_DOUBLEWORD
+            });
+        let next = self.intakes.get(shown).map(|intake| intake.tick);
+        arrival
+            .into_iter()
+            .chain(next)
+            .min()
+            .map_or(u64::MAX, |change| change - 1)
     }
 }
 

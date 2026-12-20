@@ -4588,6 +4588,28 @@ impl Machine {
         Ok(())
     }
 
+    /// Whether the fill of the line at `line_start`, with its dirty
+    /// `victim`, would stop for deferred RDP output in
+    /// [`Self::publish_before_data_fill`]. Paths that cannot stop refuse
+    /// such a fill instead, and stepping publishes the output.
+    pub(super) fn data_fill_awaits_rdp(
+        dp: Option<&crate::dp::Dpc>,
+        layout: crate::ri::RdramMap,
+        line_start: PhysicalAddress,
+        victim: Option<PhysicalAddress>,
+    ) -> bool {
+        use crate::rdp_footprint::Access as Rdp;
+        let Some(dp) = dp.filter(|dp| dp.output_deferred()) else {
+            return false;
+        };
+        let blocks = |line, access| {
+            layout
+                .range(line, dcache::LINE_BYTES)
+                .is_some_and(|range| dp.output_blocks(&range, access))
+        };
+        blocks(line_start, Rdp::Read) || victim.is_some_and(|victim| blocks(victim, Rdp::Write))
+    }
+
     /// A block read of the RDRAM chip registers, as a data-cache line fill
     /// performs it. Upper and Repeat are outside the modeled block reads.
     fn chip_register_bytes<const N: usize>(&self, physical: PhysicalAddress) -> Option<[u8; N]> {
