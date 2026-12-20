@@ -30,6 +30,21 @@ pub struct PakOptions {
     /// Repeatable. Movies and traces do not record it yet.
     #[arg(long, value_name = "PORT=BPM", value_parser = bio_sensor, conflicts_with_all = ["movie", "movie_out", "verify_trace"])]
     bio_sensor: Vec<(usize, u16)>,
+    /// Plug a Pokémon Snap Station's console link into controller port 4,
+    /// as at the kiosk. The port answers as a controller at rest with the
+    /// station in its Pak slot, so the input script cannot name port 4.
+    /// When the game asks the station to reset the console (step 0x5a),
+    /// the run resets it before the next request, keeping the station and
+    /// the cartridge save. Movies and traces do not record it.
+    #[arg(long, conflicts_with_all = ["movie", "movie_out", "verify_trace", "poll_input"])]
+    snap_station: bool,
+    /// Write each photo the game shows the Snap Station as a binary PPM
+    /// (P6) image in this existing directory, named `photo-NN.ppm` from
+    /// 01: the field that ends a quarter second after the game shows it,
+    /// within the station's half-second hold. Existing files are never
+    /// replaced.
+    #[arg(long, value_name = "DIR", requires_all = ["snap_station", "render"])]
+    snap_station_out: Option<PathBuf>,
     /// Export the final raw Controller Pak on port 1–4 to a new file.
     /// Repeat once per mounted card. Existing files are never replaced.
     #[arg(long, value_name = "PORT=FILE", value_parser = port_file)]
@@ -236,6 +251,16 @@ impl PakOptions {
         !self.bio_sensor.is_empty()
     }
 
+    /// Whether the Snap Station is plugged into port 4.
+    pub fn has_snap_station(&self) -> bool {
+        self.snap_station
+    }
+
+    /// The directory for the Snap Station's photos.
+    pub fn snap_station_out(&self) -> Option<&Path> {
+        self.snap_station_out.as_deref()
+    }
+
     /// The latest request a change names, to check against --fields.
     pub fn last_change(&self) -> Option<u32> {
         self.pak_change.iter().map(|change| change.before).max()
@@ -260,6 +285,20 @@ impl PakOptions {
             {
                 return Err(format!("more than one Pak for port {}", port + 1));
             }
+        }
+        if self.snap_station {
+            if paks[3].is_some() {
+                return Err("more than one Pak for port 4: it holds the Snap Station".into());
+            }
+            if self.pak_change.iter().any(|change| change.port == 3) {
+                return Err(
+                    "--pak-change cannot change port 4, which holds the Snap Station".into(),
+                );
+            }
+            paks[3] = Some(Accessory::SnapStation {
+                step: 0,
+                photos_shown: 0,
+            });
         }
         for (port, path) in self.cards() {
             if paks[port].is_some() {
@@ -581,6 +620,10 @@ pub enum Report {
     BioSensor {
         beats_per_minute: u16,
     },
+    SnapStation {
+        step: u8,
+        photos_shown: u32,
+    },
 }
 
 pub fn reports(
@@ -607,6 +650,12 @@ pub fn reports(
         }
         if let Some(beats_per_minute) = session.machine().bio_sensor(port) {
             return Some(Report::BioSensor { beats_per_minute });
+        }
+        if let Some(station) = session.machine().snap_station(port) {
+            return Some(Report::SnapStation {
+                step: station.step,
+                photos_shown: station.photos_shown,
+            });
         }
         motor(session, port).map(|motor_on| Report::Rumble {
             motor_on,

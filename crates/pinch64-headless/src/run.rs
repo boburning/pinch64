@@ -18,6 +18,7 @@ mod paks;
 mod poll_input;
 #[cfg(feature = "native-rsp")]
 mod rsp_spans;
+mod snap_station;
 mod verify;
 mod voice;
 pub use mouse::MouseOptions;
@@ -715,6 +716,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .mouse
         .start(&mut session)
         .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    let mut kiosk = options
+        .paks
+        .has_snap_station()
+        .then(snap_station::Kiosk::default);
+    let mut kiosk_error = None;
     let mut initial_paks = paks::identities(&session);
     let [pak, second, third, fourth] = initial_paks.clone();
     // A cartridge clock starts at the core's default time, in guest time only.
@@ -756,6 +762,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         .paks
                         .has_bio_sensor()
                         .then_some(("a Bio Sensor", "--bio-sensor")),
+                    options
+                        .paks
+                        .has_snap_station()
+                        .then_some(("a Snap Station", "--snap-station")),
                     options
                         .disk_drive_ipl
                         .map(|_| ("a 64DD", "--disk-drive-ipl")),
@@ -923,6 +933,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if let Some(port) = mouse {
             mouse::apply(&mut session, port, &mut ports);
         }
+        if kiosk.is_some()
+            && let Err(error) = snap_station::connect(index, &mut ports)
+        {
+            poll_error = Some(error);
+            break;
+        }
         if let Some(recorder) = &mut recorder {
             recorder.record(u64::from(index), ports);
         }
@@ -1072,6 +1088,20 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }),
         });
         motors.sample(&session, index + 1);
+        if let Some(kiosk) = &mut kiosk
+            && halt.is_none()
+        {
+            let field = (outcome == "field")
+                .then_some(last.as_ref())
+                .flatten()
+                .map(|image| (image.width, image.height, image.rgb.as_slice()));
+            if let Err(error) =
+                kiosk.after_request(&mut session, index, field, options.paks.snap_station_out())
+            {
+                kiosk_error = Some(error);
+                break;
+            }
+        }
         memory_sample = options
             .until_memory
             .map(|objective| objective.sample(&session, index + 1, halt.is_some()));
@@ -1090,6 +1120,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut problems = Vec::new();
     if let Some(error) = &poll_error {
         problems.push(error.clone());
+    }
+    problems.extend(kiosk_error);
+    if let Some(kiosk) = &mut kiosk {
+        kiosk.finish();
     }
     problems.extend(verifier.as_ref().and_then(verify::Verifier::problem));
     // A movie of a halted run is reproduced only by the same kind of halt
@@ -1669,7 +1703,17 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     Some(paks::Report::BioSensor { beats_per_minute }) => {
                         println!("Port {port} Bio Sensor at {beats_per_minute} beats per minute");
                     }
+                    Some(paks::Report::SnapStation { step, photos_shown }) => {
+                        println!(
+                            "Port {port} Snap Station at step {step:#04x} with {photos_shown} photos shown"
+                        );
+                    }
                     None => {}
+                }
+            }
+            if let Some(kiosk) = &kiosk {
+                for line in kiosk.lines() {
+                    println!("{line}");
                 }
             }
             match &save {
@@ -1858,6 +1902,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if let Some(port) = mouse {
                 json["mouse"] = serde_json::json!({ "port": port + 1 });
+            }
+            if let Some(kiosk) = &kiosk {
+                json["snap_station"] = kiosk.report(&session, options.paks.snap_station_out());
             }
             if let Some(objective) = memory_objective {
                 json["memory_objective"] = objective;
