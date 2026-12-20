@@ -56,8 +56,10 @@ listens and the guest connects, both on loopback.
   fast as it can.
 - **Finish.** After its last field, a peer keeps sending and acknowledging
   until both peers hold every entry, then sends its acknowledgement three
-  more times. It closes the connection with code 0 only when both hold
-  every entry, and with code 1 otherwise. A close with code 0 from the
+  more times. It closes the connection with code 2 only when both hold
+  every entry, and with code 1 otherwise, also on any error after setup.
+  Code 0 is left out because Quinn sends it when a connection is dropped
+  without a close. A close with code 2 from the
   other peer counts as its final acknowledgement. A peer exits 0 only after
   a complete session.
 
@@ -128,11 +130,12 @@ its last acknowledgements under loss: 4 of 8 runs at 50% loss ended with a
 peer unsure that the other held everything, although every field matched.
 
 - Setup (QUIC and TLS handshake, then the contract exchange) took 5 to
-  8 ms.
-- With 50% loss the longest wait for an entry was 104 ms, and with 30% loss
-  58 to 108 ms.
+  11 ms. The host's figure includes waiting for the guest process to
+  connect.
+- The longest wait for an entry in one run was 48 to 166 ms with 50% loss,
+  and up to 90 ms with 30% loss (130 ms with reordering as well).
 - In the noise runs the host rejected every noise datagram that arrived
-  (215 to 236 per run) and the session still matched.
+  (215 to 241 per run) and the session still matched.
 - The stall and round-trip figures mostly measure the two unpaced peers
   running at different speeds. A peer reads the socket only between fields,
   so the round-trip estimate reached 1 to 15 ms even on loopback. They are
@@ -180,5 +183,6 @@ on every target before it is adopted.
 - Rendering, native engines, Windows, macOS and Android.
 - Reconnection and session recovery (M6-05, #413).
 - More than one guest: the host accepts exactly one connection.
-- A contract from another build: the trial trusts the `core`, `host` and
-  `renderer` lines of its own file.
+- A contract from another build: apart from the `program`, `ports` and
+  `timeline` lines, the trial trusts its own file as written, and it always
+  runs from boot with the reference engines and no patches.

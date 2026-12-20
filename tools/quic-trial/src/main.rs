@@ -738,6 +738,21 @@ impl Sender<'_> {
     }
 }
 
+/// The close code of a session in which both peers hold every entry. It is
+/// not 0, which Quinn uses when a connection is dropped without a close.
+const DONE: u32 = 2;
+
+/// Closes the connection with code 1 unless it was taken.
+struct Closing(Option<quinn::Connection>);
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        if let Some(connection) = &self.0 {
+            connection.close(1u32.into(), b"failed");
+        }
+    }
+}
+
 async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     let bytes = std::fs::read(&options.image).map_err(|error| error.to_string())?;
     let script_text = std::fs::read_to_string(&options.script).map_err(|e| e.to_string())?;
@@ -750,10 +765,12 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     // The contract file is this peer's own: its program, ports and
     // timeline lines must describe the session it runs. The core, host and
     // other lines are taken from the file as written.
-    let mut session = boot(&bytes);
+    let program = pinch64_core::CartridgeImage::from_bytes(bytes.clone())
+        .map_err(|error| format!("{}: {error}", options.image.display()))?
+        .sha256();
     let lines: Vec<&str> = contract_text.lines().collect();
     let expected = [
-        format!("program {}", hex(&session.cartridge_sha256())),
+        format!("program {}", hex(&program)),
         format!(
             "ports {}",
             (1..=4)
@@ -788,6 +805,10 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
             }
         };
     let setup_ns = started.elapsed().as_nanos();
+    // Any early return from here on closes with code 1, so that the other
+    // peer never mistakes it for a completed session.
+    let mut closing = Closing(Some(connection.clone()));
+    let mut session = boot(&bytes);
 
     let mut stats = Stats::default();
     let rest = at_rest(&script);
@@ -896,7 +917,7 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         match read {
             Ok(Ok(datagram)) => receive(&datagram, &setup, &mut remote, &mut acked, &mut stats)?,
             Ok(Err(quinn::ConnectionError::ApplicationClosed(close)))
-                if close.error_code == 0u32.into() =>
+                if close.error_code == DONE.into() =>
             {
                 acked = options.fields;
                 break;
@@ -921,7 +942,8 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     }
     let rtt = connection.rtt();
     let path = connection.stats().path;
-    connection.close(u32::from(!complete).into(), b"done");
+    closing.0 = None;
+    connection.close(if complete { DONE } else { 1 }.into(), b"done");
     let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
     let report = serde_json::json!({
         "role": if options.listen.is_some() { "host" } else { "guest" },
