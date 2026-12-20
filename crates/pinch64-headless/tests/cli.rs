@@ -759,6 +759,7 @@ fn cartridge_boot_writes_the_guest_sd_card_sectors_to_a_new_image() {
         "written_sectors": 1,
         "sha256": expected_sha256,
         "written": true,
+        "usb": {"packets": 0, "other_packets": 0, "dropped": 0, "text": ""},
     });
     for (command, mut successful, failed, unrequested) in [
         ("boot", boot_report, boot(&export), boot(mount)),

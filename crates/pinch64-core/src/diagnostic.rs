@@ -966,7 +966,7 @@ impl Machine {
             cartridge: self.cartridge.clone(),
             cartridge_save: self.cartridge_save.clone(),
             is_viewer_ram: self.is_viewer.as_ref().map(|viewer| viewer.ram().into()),
-            sc64: self.sc64.clone(),
+            sc64: self.sc64.as_ref().map(crate::sc64::Sc64::snapshot),
             disk_drive: self.disk_drive.clone(),
             pif_rom: self.pif_rom.clone(),
             rsp: self.rsp.clone(),
@@ -1035,8 +1035,12 @@ impl Machine {
                 .restore_ram(ram),
         }
         // Snapshots carry the whole board, card image included, like the
-        // cartridge image above.
-        self.sc64.clone_from(&snapshot.sc64);
+        // cartridge image above. Undrained USB packets stay, like IS-Viewer
+        // text.
+        match (&mut self.sc64, &snapshot.sc64) {
+            (Some(live), Some(saved)) => live.restore_from(saved),
+            (live, saved) => live.clone_from(saved),
+        }
         self.disk_drive.clone_from(&snapshot.disk_drive);
         self.pif_rom.clone_from(&snapshot.pif_rom);
         self.rsp.clone_from(&snapshot.rsp);

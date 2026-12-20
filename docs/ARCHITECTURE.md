@@ -1869,8 +1869,9 @@ depends on the command and the card. The model finishes it at the command
 halfword, so `CMD_BUSY` never reads as set; this is a comparator choice,
 not a timing claim. Modeled commands are IDENTIFIER_GET, VERSION_GET
 (2.20.2), CONFIG_GET for options 0–3 and 6, CONFIG_SET of ROM write enable,
-SD_CARD_OP init, deinit, status and byte swap, SD_SECTOR_SET, and SD_READ and
-SD_WRITE to the data buffer. Results and error codes follow `cfg.c` and
+SD_CARD_OP init, deinit, status and byte swap, SD_SECTOR_SET, SD_READ and
+SD_WRITE to the data buffer, USB_WRITE_STATUS, USB_READ_STATUS and
+USB_WRITE. Results and error codes follow `cfg.c` and
 `sd.c` in their check order, including the SD lock that init takes and
 deinit releases, and the sector advance after each transfer. A transfer's
 success reply returns the address that `cfg_translate_address` rewrote:
@@ -1879,28 +1880,54 @@ reports the cartridge's save board. CONFIG_GET returns ROM write enable as
 the unshifted SCR bit (4). An initialized card reports a high-capacity card
 in 50 MHz mode.
 
+The USB port has a virtual host attached. It takes each packet as soon as
+the firmware sends it and never sends data, so USB_WRITE_STATUS reports
+idle and USB_READ_STATUS reports no data. This too is a comparator choice:
+the firmware streams through the board's USB chip and an attached host
+drains it. USB_WRITE translates its address like `cfg_translate_address`
+with SDRAM and the data buffer, returns the rewritten address, and sends
+the packet's datatype (the length argument's top byte) and bytes to the
+host. With ROM write enabled, PI DMA from RDRAM may write SDRAM past the
+cartridge image, below an attached IS-Viewer's window. The board keeps
+those bytes, marked one by one, so USB_WRITE can send them; libdragon's
+UNFLoader driver writes its debug area at `0x13800000` this way. A packet
+must lie in the data buffer or in bytes the guest wrote. Sent packets are
+host output, bounded at 1 MiB undrained (each packet also counts 64 bytes)
+with every later packet counted as dropped until the next drain, like
+IS-Viewer text: snapshots, restores and the state digest
+leave them out.
+
 The model refuses, before any effect, a command or window it does not
-represent: other configuration options, GET_INFO, time, settings, USB, AUX,
+represent: other configuration options, GET_INFO, time, settings,
+USB_READ (which waits for host data that never comes), AUX,
 64DD, writeback, flash and diagnostics commands, a command-finished
 interrupt request, SD transfers that would reach SDRAM, flash or the
 board's EEPROM buffer, a transfer whose length passes the firmware's
 32-bit range check only by wrapping, sectors past the card's end, the ROM
 shadow and save buffers in the unlocked windows, DMA that leaves the data
 buffer, open-bus DMA that would reach a window the board decodes, and ROM
-stores while ROM write is enabled. Unknown command IDs and the invalid
+stores while ROM write is enabled, PI DMA that would write SDRAM over
+the cartridge image or with ROM write disabled, a USB packet from an odd
+address (odd lengths are accepted: libdragon sends them, and the firmware
+passes the length to the USB DMA unchanged) or from SDRAM the guest did
+not write, and any CPU load or PI DMA
+that would read SDRAM the guest wrote. Unknown command IDs and the invalid
 arguments of the modeled commands return the firmware's error codes
 instead; CONFIG_SET of another option is refused. ROM beyond the mounted
 image keeps the retail open-bus model rather than the board's SDRAM, a
-qualified choice. The board starts with zero results and buffer, an
-uninitialized card and a free SD lock; leftovers from the board's
-bootloader or menu are not modeled.
+qualified choice, except that reads of bytes the guest wrote stop. The
+board starts with zero results and buffer, an uninitialized card and a free
+SD lock; leftovers from the board's bootloader or menu are not modeled.
 
-Two common libdragon paths therefore stop. `debug_init(DEBUG_FEATURE_ALL)`
-starts USB logging first, and its SC64 heartbeat issues a USB command.
+libdragon's UNFLoader USB log runs, as the
+[USB log fixture](../crates/pinch64-headless/tests/fixtures/libdragon-sc64-usb/README.md)
+checks. `debug_init(DEBUG_FEATURE_ALL)` with a FAT16 card image was also
+seen to send its heartbeat and `debugf` text and to write a file through
+the mounted SD filesystem, in a manual run for
+[#1691](https://github.com/boburning/pinch64/pull/1691) that no test repeats.
 libcart's `sc_init` turns ROM write on and leaves it on, so a later ROM
 store, such as libdragon's IS-Viewer probe at `0x13FF0000` without an
-attached IS-Viewer board, stops. `debug_init_isviewer()` followed by
-`debug_init_sdfs()` runs.
+attached IS-Viewer board, stops.
 
 The card image is read-only media. The machine keeps each sector the guest
 writes that differs from the image, and snapshots carry those sectors and
@@ -1908,8 +1935,9 @@ name the image by its SHA-256; decoding a snapshot requires the same
 image, and an in-memory snapshot carries the image like the cartridge. A host
 exports the image with the written sectors applied as a new file. The host cartridge session attaches the board at launch and keeps it, and
 the card's written sectors, across a reset. A reset is a power cycle, so
-the board starts locked with its card uninitialized while the card keeps
-its contents. A restored state needs the same board and card image and
+the board starts locked with its card uninitialized and no SDRAM written,
+while the card keeps its contents. USB packets nobody drained stay
+host output across the reset. A restored state needs the same board and card image and
 brings back the card contents it was taken with. Headless
 `cartridge boot` and `cartridge run` attach it so far; the players do not
 yet.
@@ -4666,7 +4694,7 @@ unpopulated PI window to RDRAM = 5, RDRAM to unpopulated PI window = 6,
 large-page byte-indexed FlashRAM array read crossing a 32 KiB boundary = 7,
 halfword-indexed FlashRAM array read = 8, SummerCart64 data buffer to
 RDRAM = 9, RDRAM to the SummerCart64 data buffer = 10, 64DD to RDRAM = 11,
-RDRAM to a 64DD buffer = 12),
+RDRAM to a 64DD buffer = 12, RDRAM to SummerCart64 SDRAM = 13),
 remaining requested bytes and
 current buffer's fetched and published byte counts (BE u32 each), the start
 guest tick and the cumulative deadline in half CPU ticks
@@ -4775,7 +4803,10 @@ each), then the 8 KiB data buffer. A board without a card ends with a zero
 byte. With a card it appends a one, its initialized, locked and byte-swap
 flags (one byte each), the image's SHA-256, the number of written sectors
 (BE u64) and each written sector's number (BE u32) and 512 bytes in
-ascending order.
+ascending order. Then come the number of SDRAM pages the guest wrote
+(BE u64) and, in ascending order, each 4 KiB page's number from
+`0x10000000` (BE u32), its bytes and its 512-byte written-byte mask, least
+significant bit first.
 An attached 64DD then appends `64DD` and a zero, the IPL's SHA-256, the
 disk's SHA-256 (zeros without a disk) and a disk-present byte, the number
 of written blocks (BE u64) and each written block's LBA (BE u16) and bytes

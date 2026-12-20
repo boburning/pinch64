@@ -844,6 +844,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut last = None;
     let mut output = crate::viewer::Transcript::default();
     let mut found_output = false;
+    let mut usb = crate::sd_card::UsbLog::default();
     let mut memory_sample = None;
     let mut input_digest = options.input_digest.then(InputDigest::default);
     // Every captured frame of the run, in order, for the whole-run digest.
@@ -979,6 +980,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
         });
         found_output = output.append(session.take_is_viewer_output(), options.until_output);
+        usb.append(session.take_sc64_usb_output());
         let ticks = session.machine().observe_cpu().time.ticks();
         let vi_memory = match (options.vi_memory, &outcome) {
             (Some(length), CartridgeField::Field) => Some(ViMemory::observe(&session, length)),
@@ -1355,7 +1357,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
 
     let sd_card_report = options
         .sd_card
-        .map(|_| crate::sd_card::report(session.machine(), options.sd_card_out));
+        .map(|_| crate::sd_card::report(session.machine(), options.sd_card_out, usb));
     let disk_report =
         (options.disk.is_some() || disk_changes.is_some() || options.disk_out.is_some())
             .then(|| crate::disk::report(session.machine(), options.disk_out));

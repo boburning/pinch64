@@ -259,6 +259,7 @@ enum CartridgeAction {
         expansion_pak: bool,
         /// Attach a SummerCart64 board with this raw disk image in its SD
         /// slot. The file is only read; guest writes stay in the machine.
+        /// The report includes the text the guest sends over its USB port.
         #[arg(long, value_name = "FILE")]
         sd_card: Option<PathBuf>,
         /// After the run, write the SD card image with the guest's writes
@@ -464,7 +465,8 @@ enum CartridgeAction {
         mouse: run::MouseOptions,
         /// Attach a SummerCart64 board with this raw disk image in its SD
         /// slot. The file is only read; guest writes stay in the session,
-        /// across resets. A script that declares a start excludes it.
+        /// across resets. The report includes the text the guest sends over
+        /// its USB port. A script that declares a start excludes it.
         #[arg(long, value_name = "FILE")]
         sd_card: Option<PathBuf>,
         /// After the run, write the SD card image with the guest's writes
@@ -1072,6 +1074,7 @@ fn boot_cartridge(
     let mut native = matches!(engine, BootEngine::Native).then(pinch64_core::NativeCpu::default);
     let mut output = viewer::Transcript::default();
     let mut found_output;
+    let mut usb = sd_card::UsbLog::default();
     // Output is drained and checked where an untraced run's slice ends, so
     // tracing leaves the stop where it was.
     let mut check_at = slice;
@@ -1127,6 +1130,7 @@ fn boot_cartridge(
             machine.take_is_viewer_output(),
             limits.until_output.as_deref(),
         );
+        usb.append(machine.take_sc64_usb_output());
         if found_output || ended {
             break;
         }
@@ -1135,7 +1139,7 @@ fn boot_cartridge(
     report_publication_failure(native.as_ref());
     let sd_card_report = sd_card
         .as_ref()
-        .map(|_| sd_card::report(&machine, sd_card_out.as_deref()));
+        .map(|_| sd_card::report(&machine, sd_card_out.as_deref(), usb));
     let stop_at = limits.stop_at;
     let pc = result::hex64(machine.observe_cpu().pc.0);
     let state_digest = result::lower_hex(&machine.state_digest());

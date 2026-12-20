@@ -24,8 +24,6 @@ const SAVE_WINDOW_END: u32 = 0x1000_0000;
 const UPPER_PI_START: u32 = 0x1fd0_0000;
 const UPPER_PI_END: u32 = 0x8000_0000;
 const SRAM_BANK_STRIDE: usize = 0x40000;
-/// The end of the SummerCart64's SDRAM ROM window.
-const SC64_ROM_END: u32 = 0x1400_0000;
 
 /// Where the SRAM bytes of a PI request at `cart` fall in committed storage:
 /// request byte `i` is `base + (start + i) % size`.
@@ -267,6 +265,8 @@ enum DmaKind {
     /// The SummerCart64 data buffer.
     Sc64ToRdram,
     RdramToSc64,
+    /// SummerCart64 SDRAM past the cartridge image, with ROM writes enabled.
+    RdramToSc64Sdram,
     /// The 64DD IPL ROM or a drive buffer.
     DiskDriveToRdram,
     RdramToDiskDrive,
@@ -281,6 +281,7 @@ impl DmaKind {
                 | Self::RdramToFlash
                 | Self::RdramToOpenBus
                 | Self::RdramToSc64
+                | Self::RdramToSc64Sdram
                 | Self::RdramToDiskDrive
         )
     }
@@ -308,6 +309,7 @@ impl DmaKind {
             Self::RdramToSc64 => 10,
             Self::DiskDriveToRdram => 11,
             Self::RdramToDiskDrive => 12,
+            Self::RdramToSc64Sdram => 13,
         }
     }
 }
@@ -776,7 +778,7 @@ impl Pi {
                     (PioTarget::Sc64(address), Some(board)) => board.accepts_write(address, word),
                     (PioTarget::Rom, Some(board)) => {
                         !board.rom_writable()
-                            || !(CARTRIDGE_ROM_BASE..SC64_ROM_END).contains(&physical.0)
+                            || !(CARTRIDGE_ROM_BASE..crate::sc64::SDRAM_END).contains(&physical.0)
                     }
                     _ => true,
                 };
@@ -799,6 +801,18 @@ impl Pi {
             return false;
         };
         let sc64_buffer = sc64.is_some_and(|board| board.decodes_read(PhysicalAddress(self.cart)));
+        let sc64_sdram = offset == 0x08
+            && sc64.is_some_and(|board| {
+                let image_end = cartridge.map_or(CARTRIDGE_ROM_BASE, |rom| {
+                    CARTRIDGE_ROM_BASE + rom.bytes().len() as u32
+                });
+                let limit = if has_is_viewer {
+                    IS_VIEWER_BASE
+                } else {
+                    crate::sc64::SDRAM_END
+                };
+                board.sdram_dma_span(self.cart, (word & 0x00ff_ffff) + 1, image_end, limit)
+            });
         let drive_window = disk_drive.is_some() && DiskDrive::decodes_span(self.cart, 2);
         let open_bus_end = Self::open_bus_window_end(
             self.cart,
@@ -823,6 +837,7 @@ impl Pi {
             && save.is_none()
             && open_bus_end.is_none()
             && !sc64_buffer
+            && !sc64_sdram
             && !drive_window
             && self.pio_write.is_none()
         {
@@ -853,6 +868,7 @@ impl Pi {
                     (_, _) if drive_window => DmaKind::DiskDriveToRdram,
                     (0x08, _) if sc64_buffer => DmaKind::RdramToSc64,
                     (_, _) if sc64_buffer => DmaKind::Sc64ToRdram,
+                    (0x08, _) if sc64_sdram => DmaKind::RdramToSc64Sdram,
                     (0x08, _) if open_bus_end.is_some() => DmaKind::RdramToOpenBus,
                     (0x08, Some(ParallelSave::Sram(_))) => DmaKind::RdramToSram,
                     (0x08, Some(ParallelSave::Flash(_))) => DmaKind::RdramToFlash,
@@ -913,6 +929,8 @@ impl Pi {
                     (DmaKind::Sc64ToRdram | DmaKind::RdramToSc64, _) => {
                         Sc64::buffer_span(self.cart, length)
                     }
+                    // Checked with the board above.
+                    (DmaKind::RdramToSc64Sdram, _) => true,
                     (DmaKind::DiskDriveToRdram | DmaKind::RdramToDiskDrive, _) => {
                         DiskDrive::dma_span(
                             self.cart,
@@ -952,9 +970,17 @@ impl Pi {
                 } else {
                     buffer.destination_end(self.dram, length)
                 };
+                // The model does not serve SummerCart64 SDRAM the guest wrote.
+                let reads_written_sdram =
+                    matches!(kind, DmaKind::RomToRdram | DmaKind::OpenBusToRdram)
+                        && sc64.is_some_and(|board| {
+                            board
+                                .reads_written_sdram(self.cart, length.next_multiple_of(2) as usize)
+                        });
                 if !qualified_shape
                     || !layout.covers(self.dram, rdram_end)
                     || !valid_cartridge_range
+                    || reads_written_sdram
                 {
                     return false;
                 }
@@ -1156,6 +1182,11 @@ impl Pi {
             (DmaKind::RdramToSc64, _) => {
                 sc64.expect("a pending buffer transfer has the board")
                     .write_buffer(self.cart, ram_bytes);
+                last_half(ram_bytes)
+            }
+            (DmaKind::RdramToSc64Sdram, _) => {
+                sc64.expect("a pending SDRAM transfer has the board")
+                    .write_sdram(self.cart, ram_bytes);
                 last_half(ram_bytes)
             }
             (DmaKind::DiskDriveToRdram, _) => {

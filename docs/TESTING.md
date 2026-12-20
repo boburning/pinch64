@@ -807,11 +807,19 @@ with status 1, reports the local error on stderr and tries to remove any
 partial file it created. The guest report still includes the sector count
 and digest of the resulting in-memory image. Without `--sd-card-out`,
 the report omits `written`.
-The board is covered by the `cartridge_sc64` core tests and the headless
-`cli` test. A libdragon program using `debug_init_sdfs("sd:/", -1)` can
+`sd_card.usb` reports what the guest sent through the board's USB port to
+the virtual host: the packet count, the count of packets that are not text
+(datatype 1), packets dropped once about 1 MiB was pending undrained (every
+later packet until the next drain), and the
+text packets' bytes in order. The text report prints that text between
+`--- SC64 USB text ---` and `--- end SC64 USB text ---`.
+The board is covered by the `cartridge_sc64` core tests, the headless
+`cli` test and the [libdragon USB log fixture](../crates/pinch64-headless/tests/fixtures/libdragon-sc64-usb/README.md).
+A libdragon program using `debug_init_sdfs("sd:/", -1)` can
 read and write files on a FAT image this way, alone or after
-`debug_init_isviewer()`. `debug_init(DEBUG_FEATURE_ALL)` stops at its USB
-heartbeat, and ROM stores, such as a later IS-Viewer probe, stop once
+`debug_init_isviewer()`, and `debug_init_usblog()` sends `debugf` text
+over USB. `debug_init(DEBUG_FEATURE_ALL)` was seen to do both in a manual
+run with a FAT16 image. ROM stores stop once
 libcart has turned ROM write on;
 see [Architecture](ARCHITECTURE.md#direct-cartridge-execution-test):
 
