@@ -48,7 +48,7 @@ enum Command {
 struct DriveMediaArgs {
     /// Attach a 64DD holding this 4 MiB IPL ROM beside the cartridge
     /// IMAGE, which still boots and finds the drive.
-    #[arg(long, value_name = "IPL", group = "drive", conflicts_with_all = ["movie", "movie_out"])]
+    #[arg(long, value_name = "IPL", group = "drive")]
     disk_drive_ipl: Option<PathBuf>,
     /// Insert this 64DD disk, an NDD, MAME or D64 image, into the drive. The file is
     /// only read; guest writes stay in the session, across resets.
@@ -330,7 +330,7 @@ enum CartridgeAction {
         image: PathBuf,
         /// IMAGE is a 4 MiB 64DD IPL ROM in big-endian order: boot a console
         /// with the 64DD attached, no cartridge and no disk unless --disk.
-        #[arg(long, group = "drive", conflicts_with_all = ["save", "save_out", "sd_card", "movie", "movie_out"])]
+        #[arg(long, group = "drive", conflicts_with_all = ["save", "save_out", "sd_card"])]
         disk_drive: bool,
         #[command(flatten)]
         drive_media: Box<DriveMediaArgs>,

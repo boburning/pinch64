@@ -12,6 +12,9 @@
 //! start boot ...
 //! ...controller changes...
 //! end N
+//! disk-drive IPL_SHA256 [disk DISK_SHA256]
+//! disk REQUEST none|DISK_SHA256
+//! ...
 //! voice-unit PORT
 //! say REQUEST WORD|none
 //! ...
@@ -39,6 +42,16 @@
 //!   `start boot` and end at the run's request count `N`, which is at
 //!   least 1. The start line binds the memory choices, the save, the
 //!   cartridge clock and the controller accessories at boot by content.
+//!   A console booted with a 64DD and no cartridge names its IPL as the
+//!   program, and its `cartridge` line has no save board and no clock.
+//! - An optional `disk-drive` line says that a 64DD was attached at boot,
+//!   with the IPL of that SHA-256 and, if named, the disk of that SHA-256
+//!   (its [`DiskImage`](pinch64_core::DiskImage) digest) inserted. Each
+//!   `disk` line that follows is a disk change before request `REQUEST`
+//!   (below `N`): an eject (`none`) or the insertion of the disk of that
+//!   SHA-256, as the guest left it if it was taken out earlier in the run.
+//!   Requests never decrease from line to line, and changes in one request
+//!   happen in file order.
 //! - An optional `voice-unit` line says that a Voice Recognition Unit was
 //!   plugged into controller `PORT` (2 to 4) at boot, where the start line
 //!   puts no Pak. Each `say` line that
@@ -112,6 +125,16 @@ impl Cartridge {
                 BootTelevision::NtscDefault | BootTelevision::NtscRegionFree => false,
             },
             clock: image.has_joybus_clock(),
+        }
+    }
+
+    /// The line for a console booted with a 64DD and no cartridge: no save
+    /// board and no clock, on the television the console booted with.
+    pub fn disk_drive_alone(pal: bool) -> Self {
+        Self {
+            save: None,
+            pal,
+            clock: false,
         }
     }
 
@@ -236,6 +259,71 @@ impl PakEvent {
     }
 }
 
+/// A 64DD attached at boot: its IPL and the disk inserted at boot, each by
+/// SHA-256.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskDrive {
+    pub ipl: String,
+    pub disk: Option<String>,
+}
+
+impl std::fmt::Display for DiskDrive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "disk-drive {}", self.ipl)?;
+        if let Some(disk) = &self.disk {
+            write!(f, " disk {disk}")?;
+        }
+        Ok(())
+    }
+}
+
+impl DiskDrive {
+    fn parse(line: &str) -> Option<Self> {
+        let words: Vec<&str> = line.strip_prefix("disk-drive ")?.split(' ').collect();
+        let (ipl, disk) = match words[..] {
+            [ipl] => (ipl, None),
+            [ipl, "disk", disk] if crate::is_sha256(disk) => (ipl, Some(disk.to_owned())),
+            _ => return None,
+        };
+        crate::is_sha256(ipl).then(|| Self {
+            ipl: ipl.to_owned(),
+            disk,
+        })
+    }
+}
+
+/// A 64DD disk change before `request`: an eject (`None`) or the insertion
+/// of the disk of this SHA-256.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskEvent {
+    pub request: u32,
+    pub disk: Option<String>,
+}
+
+impl std::fmt::Display for DiskEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "disk {} {}",
+            self.request,
+            self.disk.as_deref().unwrap_or("none")
+        )
+    }
+}
+
+impl DiskEvent {
+    fn parse(line: &str) -> Option<Self> {
+        let (request, disk) = line.strip_prefix("disk ")?.split_once(' ')?;
+        let request = decimal(request)?;
+        let disk = match disk {
+            "none" => None,
+            disk if crate::is_sha256(disk) => Some(disk.to_owned()),
+            _ => return None,
+        };
+        Some(Self { request, disk })
+    }
+}
+
 /// An utterance said to the Voice Recognition Unit before `request`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SayEvent {
@@ -286,7 +374,7 @@ fn decimal<T: std::str::FromStr + ToString>(word: &str) -> Option<T> {
 
 /// The kinds of line between the controller script and `trace`, in the
 /// order they come.
-const SECTIONS: [&str; 4] = ["voice-unit", "say", "pak", "halt"];
+const SECTIONS: [&str; 6] = ["disk-drive", "disk", "voice-unit", "say", "pak", "halt"];
 
 /// A parsed movie. The script and every row have been checked.
 #[derive(Debug)]
@@ -296,10 +384,19 @@ pub struct Movie {
     cartridge: Cartridge,
     script_text: String,
     script: Script,
+    drive: Option<DiskDrive>,
+    disks: Vec<DiskEvent>,
     voice: Option<VoiceUnit>,
     paks: Vec<PakEvent>,
     halt: Option<String>,
     trace: Vec<String>,
+}
+
+/// The 64DD lines of a movie: the drive at boot and its disk changes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DriveParts<'a> {
+    pub drive: Option<&'a DiskDrive>,
+    pub disks: &'a [DiskEvent],
 }
 
 impl Movie {
@@ -312,6 +409,7 @@ impl Movie {
         render: Render,
         cartridge: Cartridge,
         script_text: &str,
+        drive: DriveParts<'_>,
         voice: Option<&VoiceUnit>,
         paks: &[PakEvent],
         halt: Option<&str>,
@@ -323,7 +421,7 @@ impl Movie {
         if !text.ends_with('\n') {
             text.push('\n');
         }
-        push_tail(&mut text, voice, paks, halt, trace);
+        push_tail(&mut text, drive, voice, paks, halt, trace);
         Self::parse(&text)
     }
 
@@ -355,12 +453,14 @@ impl Movie {
             "line 4 is not `cartridge save none|eeprom-BYTES|sram-BYTES|flashram-MODEL-BYTES television ntsc|pal clock no|yes`",
         )?;
         let mut script_text = String::new();
+        let mut drive: Option<DiskDrive> = None;
+        let mut disks = Vec::new();
         let mut voice: Option<VoiceUnit> = None;
         let mut paks = Vec::new();
         let mut halt = None;
         let mut found_trace = false;
-        // After the script come `voice-unit`, `say`, `pak` and `halt` lines,
-        // in that order, then `trace`. Once one of them has come, every
+        // After the script come `disk-drive`, `disk`, `voice-unit`, `say`,
+        // `pak` and `halt` lines, in that order, then `trace`. Once one of them has come, every
         // later line until `trace` is one of them.
         let mut section = None;
         for (index, line) in lines.by_ref().enumerate() {
@@ -379,16 +479,19 @@ impl Movie {
             let Some(kind) = kind else {
                 if section.is_some() {
                     return Err(format!(
-                        "line {number}: expected a `voice-unit`, `say`, `pak` or `halt` line, or `{TRACE}`"
+                        "line {number}: expected a `disk-drive`, `disk`, `voice-unit`, `say`, `pak` or `halt` line, or `{TRACE}`"
                     ));
                 }
                 script_text.push_str(line);
                 script_text.push('\n');
                 continue;
             };
-            if section.is_some_and(|section| kind < section) || (kind == 0 && voice.is_some()) {
+            if section.is_some_and(|section| kind < section)
+                || (kind == 0 && drive.is_some())
+                || (kind == 2 && voice.is_some())
+            {
                 return Err(format!(
-                    "line {number}: `{}` lines come after the controller script in the order `voice-unit`, `say`, `pak`, `halt`, and there is at most one `voice-unit` line",
+                    "line {number}: `{}` lines come after the controller script in the order `disk-drive`, `disk`, `voice-unit`, `say`, `pak`, `halt`, and there is at most one `disk-drive` and one `voice-unit` line",
                     SECTIONS[kind]
                 ));
             }
@@ -396,6 +499,22 @@ impl Movie {
             let expected = |what: &str| format!("line {number}: expected `{what}`");
             match kind {
                 0 => {
+                    drive = Some(
+                        DiskDrive::parse(line)
+                            .ok_or_else(|| expected("disk-drive IPL_SHA256 [disk DISK_SHA256]"))?,
+                    );
+                }
+                1 => {
+                    let event = DiskEvent::parse(line)
+                        .ok_or_else(|| expected("disk REQUEST none|DISK_SHA256"))?;
+                    if drive.is_none() {
+                        return Err(format!(
+                            "line {number}: a `disk` line needs a `disk-drive` line before it"
+                        ));
+                    }
+                    disks.push(event);
+                }
+                2 => {
                     let port = line
                         .strip_prefix("voice-unit ")
                         .and_then(decimal::<u8>)
@@ -406,7 +525,7 @@ impl Movie {
                         said: Vec::new(),
                     });
                 }
-                1 => {
+                3 => {
                     let event =
                         SayEvent::parse(line).ok_or_else(|| expected("say REQUEST WORD|none"))?;
                     voice
@@ -419,7 +538,7 @@ impl Movie {
                         .said
                         .push(event);
                 }
-                2 => {
+                4 => {
                     paks.push(PakEvent::parse(line).ok_or_else(|| {
                         expected("pak REQUEST PORT none|rumble|controller SHA256")
                     })?)
@@ -445,6 +564,7 @@ impl Movie {
         }
         let trace: Vec<String> = lines.map(str::to_owned).collect();
         let script = check_script(&script_text, trace.len())?;
+        check_disks(&disks, trace.len())?;
         check_voice(voice.as_ref(), &script, &paks, trace.len())?;
         check_paks(&paks, trace.len())?;
         check_rows(&trace)?;
@@ -454,6 +574,8 @@ impl Movie {
             cartridge,
             script_text,
             script,
+            drive,
+            disks,
             voice,
             paks,
             halt,
@@ -469,6 +591,10 @@ impl Movie {
         );
         push_tail(
             &mut text,
+            DriveParts {
+                drive: self.drive.as_ref(),
+                disks: &self.disks,
+            },
             self.voice.as_ref(),
             &self.paks,
             self.halt.as_deref(),
@@ -501,6 +627,16 @@ impl Movie {
         self.halt.as_deref()
     }
 
+    /// The 64DD attached at boot, if any.
+    pub fn drive(&self) -> Option<&DiskDrive> {
+        self.drive.as_ref()
+    }
+
+    /// The 64DD disk changes, in order.
+    pub fn disks(&self) -> &[DiskEvent] {
+        &self.disks
+    }
+
     /// The Voice Recognition Unit and its utterances, if one was plugged in.
     pub fn voice(&self) -> Option<&VoiceUnit> {
         self.voice.as_ref()
@@ -521,11 +657,18 @@ impl Movie {
 /// Write the lines that follow the controller script.
 fn push_tail(
     text: &mut String,
+    drive: DriveParts<'_>,
     voice: Option<&VoiceUnit>,
     paks: &[PakEvent],
     halt: Option<&str>,
     trace: &[String],
 ) {
+    if let Some(drive) = drive.drive {
+        text.push_str(&format!("{drive}\n"));
+    }
+    for event in drive.disks {
+        text.push_str(&format!("{event}\n"));
+    }
     if let Some(voice) = voice {
         text.push_str(&format!("voice-unit {}\n", voice.port));
         for event in &voice.said {
@@ -618,6 +761,24 @@ fn check_voice(
     Ok(())
 }
 
+fn check_disks(disks: &[DiskEvent], rows: usize) -> Result<(), String> {
+    if let Some(event) = disks.iter().find(|event| event.request as usize >= rows) {
+        return Err(format!(
+            "`{event}` names a request at or after the end, {rows}"
+        ));
+    }
+    if let Some(pair) = disks
+        .windows(2)
+        .find(|pair| pair[0].request > pair[1].request)
+    {
+        return Err(format!(
+            "`{}` does not follow `{}` in request order",
+            pair[1], pair[0]
+        ));
+    }
+    Ok(())
+}
+
 fn check_paks(paks: &[PakEvent], rows: usize) -> Result<(), String> {
     for event in paks {
         if event.request as usize >= rows {
@@ -675,6 +836,7 @@ mod tests {
             Render::Scale(1),
             CART,
             &script(2),
+            DriveParts::default(),
             None,
             &[],
             None,
@@ -717,6 +879,7 @@ mod tests {
             Render::Off,
             CART,
             script(2).trim_end(),
+            DriveParts::default(),
             None,
             &[],
             None,
@@ -734,6 +897,7 @@ mod tests {
             Render::Off,
             CART,
             &script(2),
+            DriveParts::default(),
             None,
             &[],
             None,
@@ -792,6 +956,7 @@ mod tests {
                 Render::Off,
                 CART,
                 &script(3),
+                DriveParts::default(),
                 None,
                 &[],
                 None,
@@ -805,6 +970,7 @@ mod tests {
                 Render::Scale(3),
                 CART,
                 &script(2),
+                DriveParts::default(),
                 None,
                 &[],
                 None,
@@ -838,6 +1004,7 @@ mod tests {
             Render::Off,
             CART,
             &script(2),
+            DriveParts::default(),
             None,
             &paks,
             None,
@@ -882,6 +1049,98 @@ mod tests {
     }
 
     #[test]
+    fn disk_lines_come_first_after_the_script() {
+        const OTHER: &str = "18b7c3d1060a5c16d8dfaf64ff2043d93ecdc05b828d05b96052b4cf96daad99";
+        let drive = DiskDrive {
+            ipl: OTHER.to_owned(),
+            disk: Some(DIGEST.to_owned()),
+        };
+        let disks = [
+            DiskEvent {
+                request: 0,
+                disk: None,
+            },
+            DiskEvent {
+                request: 0,
+                disk: Some(OTHER.to_owned()),
+            },
+            DiskEvent {
+                request: 1,
+                disk: None,
+            },
+        ];
+        let paks = [PakEvent {
+            request: 1,
+            port: 1,
+            slot: PakSlot::Rumble,
+        }];
+        let movie = Movie::new(
+            &[2; 32],
+            Render::Off,
+            CART,
+            &script(2),
+            DriveParts {
+                drive: Some(&drive),
+                disks: &disks,
+            },
+            None,
+            &paks,
+            None,
+            &rows(2),
+        )
+        .unwrap();
+        let text = movie.to_text();
+        assert!(
+            text.contains(&format!(
+                "\nend 2\ndisk-drive {OTHER} disk {DIGEST}\ndisk 0 none\ndisk 0 {OTHER}\ndisk 1 none\npak 1 1 rumble\ntrace\n"
+            )),
+            "{text}"
+        );
+        let read = Movie::parse(&text).unwrap();
+        assert_eq!(read.drive(), Some(&drive));
+        assert_eq!(read.disks(), disks);
+        assert_eq!(read.to_text(), text);
+
+        let alone = text.replace(&format!(" disk {DIGEST}\n"), "\n");
+        assert_eq!(Movie::parse(&alone).unwrap().drive().unwrap().disk, None);
+
+        let first = format!("disk-drive {OTHER} disk {DIGEST}\n");
+        for (bad, reason) in [
+            (
+                text.replace("disk 1 none", "disk 2 none"),
+                "at or after the end",
+            ),
+            (
+                text.replace(&format!("disk 0 {OTHER}"), &format!("disk 1 {OTHER}"))
+                    .replace("disk 1 none", "disk 0 none"),
+                "order",
+            ),
+            (text.replace(&first, ""), "needs a `disk-drive` line"),
+            (
+                text.replace(&first, &format!("{first}{first}")),
+                "at most one",
+            ),
+            (
+                text.replace("disk 1 none\npak 1 1 rumble", "pak 1 1 rumble\ndisk 1 none"),
+                "in the order",
+            ),
+            (text.replace("disk 1 none", "disk 1 nothing"), "line 13"),
+            (text.replace("disk 1 none", "disk -1 none"), "line 13"),
+            (
+                text.replace(&first, &format!("disk-drive {OTHER} {DIGEST}\n")),
+                "line 10",
+            ),
+            (
+                text.replace(&first, &format!("disk-drive {OTHER} disk {DIGEST} x\n")),
+                "line 10",
+            ),
+        ] {
+            let error = Movie::parse(&bad).unwrap_err();
+            assert!(error.contains(reason), "{error} for:\n{bad}");
+        }
+    }
+
+    #[test]
     fn voice_lines_come_between_the_script_and_the_pak_lines() {
         let voice = VoiceUnit {
             port: 4,
@@ -906,6 +1165,7 @@ mod tests {
             Render::Off,
             CART,
             &script(3),
+            DriveParts::default(),
             Some(&voice),
             &paks,
             Some("unsupported_address"),
@@ -932,6 +1192,7 @@ mod tests {
             Render::Off,
             CART,
             &script(3),
+            DriveParts::default(),
             Some(&quiet),
             &[],
             None,
@@ -1010,11 +1271,11 @@ mod tests {
             ),
             (
                 text.replace("voice-unit 4\n", "voice-unit 4\n0 0x0000 0 0\n"),
-                "line 11: expected a `voice-unit`",
+                "line 11: expected a `disk-drive`",
             ),
             (
                 text.replace("\nend 3\n", "\nvoice-unit 4\nend 3\n"),
-                "line 10: expected a `voice-unit`",
+                "line 10: expected a `disk-drive`",
             ),
         ] {
             let error = Movie::parse(&bad).unwrap_err();
@@ -1067,6 +1328,7 @@ mod tests {
             Render::Off,
             CART,
             &script(2),
+            DriveParts::default(),
             None,
             &[],
             None,
@@ -1105,6 +1367,7 @@ mod tests {
             Render::Off,
             CART,
             &script(2),
+            DriveParts::default(),
             None,
             &paks,
             Some("stalled_address_error_delivered"),
@@ -1124,6 +1387,7 @@ mod tests {
             Render::Off,
             CART,
             &script(2),
+            DriveParts::default(),
             None,
             &[],
             None,

@@ -231,6 +231,22 @@ impl Changes {
         report
     }
 
+    /// The changes as movie lines, in the order they are made, each disk
+    /// named by its image's SHA-256.
+    pub(crate) fn events(&self) -> Vec<pinch64_host::movie::DiskEvent> {
+        self.pending
+            .iter()
+            .rev()
+            .map(|change| pinch64_host::movie::DiskEvent {
+                request: change.before,
+                disk: change
+                    .disk
+                    .as_ref()
+                    .map(|(_, disk)| crate::result::lower_hex(&disk.sha256())),
+            })
+            .collect()
+    }
+
     /// Changes still pending after `requests`, which never ran.
     pub(crate) fn pending(&self) -> impl Iterator<Item = String> + '_ {
         self.pending.iter().rev().map(|change| {

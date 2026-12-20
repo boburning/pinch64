@@ -837,8 +837,8 @@ the board, so `--sd-card` refuses it; see
 
 `cartridge run --disk-drive IPL` takes a 4 MiB big-endian 64DD IPL in
 place of a cartridge image and boots a console with the drive attached, no
-disk and no cartridge. It refuses `--save`, `--save-out`, `--sd-card`,
-`--movie` and `--movie-out`. `--disk IMAGE` inserts an NDD, MAME or
+disk and no cartridge. It refuses `--save`, `--save-out` and `--sd-card`;
+movies record and replay it (see below). `--disk IMAGE` inserts an NDD, MAME or
 D64 disk image (see [Architecture](ARCHITECTURE.md); the last two in
 their NDD form),
 which is only read; written blocks last for the run. Reports then add a
@@ -865,8 +865,7 @@ the 64DD handoff unit test cover the drive with authored programs; retail
 IPLs and disks are private inputs. `--disk-drive-ipl IPL` instead attaches
 the drive beside the cartridge IMAGE, which boots as usual and keeps its
 save options; `--disk` then goes into that drive. It refuses
-`--disk-drive`, `--movie` and `--movie-out`, and reports name the
-cartridge. Disk titles need the Expansion Pak:
+`--disk-drive`, and reports name the cartridge. Disk titles need the Expansion Pak:
 
 ```sh
 cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \
@@ -1385,10 +1384,16 @@ rendering writes guest memory, so it is part of the run. Line 4,
 `cartridge save KIND television ntsc|pal clock no|yes`, is what the core
 resolved from the image's header and its tables: the save board (`none`,
 `eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
-the boot television and the Joybus clock. Then come the
+the boot television and the Joybus clock. A run with `--disk-drive` alone has no
+cartridge, so its line is `cartridge save none television … clock no` with
+the television the IPL chose. Then come the
 controller script that the run used in the recording format, from `program`
+(the IPL's SHA-256 without a cartridge)
 and `start boot` (memory choices, save, clock and Pak identities at boot)
-to `end N`, `voice-unit PORT` and one `say REQUEST WORD|none` line per
+to `end N`, `disk-drive IPL_SHA256 [disk DISK_SHA256]` if a 64DD was
+attached (with the disk inserted at boot) and one `disk REQUEST
+none|DISK_SHA256` line per `--disk-change` at its request, in order,
+`voice-unit PORT` and one `say REQUEST WORD|none` line per
 utterance at the request it was said before if the run used `--voice-unit`,
 one `pak REQUEST PORT none|rumble|controller SHA256` line per
 `--pak-change` at the request where it took effect (after any wait for the
@@ -1400,7 +1405,7 @@ performed), `written` and the file's `sha256`, or `null`; text prints
 `Movie written N requests SHA-256 …` or `Movie not written`. A halted run
 still fails after writing its movie. A renderer halt depends on the host,
 so that run writes nothing, and neither does a run with a refused, skipped
-or unfinished Pak change, including a change planned after a halt, or a
+or unfinished Pak or disk change, including a change planned after a halt, or a
 `--say` that was not said or not answered. Recording excludes
 `--poll-input`, `--roundtrip-after`, `--sd-card`,
 `--is-viewer`, `--verify-trace`, `--movie` and the `--until-*` objectives.
@@ -1419,6 +1424,12 @@ and one `--pak-change REQUEST:PORT=…` per `pak` line at the request it names,
 with a card file of the named SHA-256 for `controller`. Other Pak changes are
 refused before boot, with the movie's list in the message. `pak` lines name
 ports 1–4, come in request then port order, at most one per port and request.
+A movie with a `disk-drive` line needs the same `--disk-drive` or
+`--disk-drive-ipl` IPL and boot `--disk`, and one `--disk-change` per `disk`
+line at its request and in its order, with a disk file whose NDD form
+has the named SHA-256 for an insertion (the image's identity, as loaded,
+not the guest's later writes to it); a run with another drive, disk or change list, or a 64DD for a movie
+without one, is refused before boot with both lists in the message.
 A movie with a `voice-unit` line (whose port has no Pak in the start line
 or a `pak` line) plugs the unit into that port at boot and
 says each `say` line's utterance before its request. The unit must take it
