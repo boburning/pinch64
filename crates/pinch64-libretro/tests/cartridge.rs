@@ -2974,18 +2974,23 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
             ),
             (
                 "pinch64_voice_unit".to_owned(),
-                "Voice Recognition Unit (reload game; controller 1 Select picks a word, L3 says it); off|controller 4|controller 3|controller 2".to_owned()
+                "Voice Recognition Unit (reload game, controller 1 Select picks a word, L3 says it); off|controller 4|controller 3|controller 2".to_owned()
             ),
             (
                 "pinch64_mouse".to_owned(),
-                "N64 Mouse (reload game; reads the frontend's mouse for that port); off|controller 1|controller 2|controller 3|controller 4".to_owned()
+                "N64 Mouse (reload game, reads the frontend's mouse for that port); off|controller 1|controller 2|controller 3|controller 4".to_owned()
             ),
             (
                 "pinch64_bio_sensor".to_owned(),
-                "Bio Sensor in controller 1 (reload game; replaces its Pak); off|40 bpm|50 bpm|60 bpm|70 bpm|80 bpm|90 bpm|100 bpm|110 bpm|120 bpm|130 bpm|140 bpm|150 bpm".to_owned()
+                "Bio Sensor in controller 1 (reload game, replaces its Pak); off|40 bpm|50 bpm|60 bpm|70 bpm|80 bpm|90 bpm|100 bpm|110 bpm|120 bpm|130 bpm|140 bpm|150 bpm".to_owned()
             ),
         ]
     );
+    // RetroArch splits a value at its first "; ": a second one would put
+    // the rest of the description into the first choice.
+    for (key, value) in &declared {
+        assert_eq!(value.matches("; ").count(), 1, "{key}");
+    }
 }
 
 fn change_option(port: usize, value: &'static std::ffi::CStr) {
