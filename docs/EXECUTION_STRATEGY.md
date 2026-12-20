@@ -942,18 +942,19 @@ tooling and its regression coverage remain.
   cost removed, the ratio is about 0.92.
 - **Prepared larger units (bounded, not built).** Unlike the floor above,
   which keeps today's unit formation, this bound lets every exit that better
-  formation could fix land on compiled code. Even with perfect formation,
-  linked units, inline D-cache hits and free exact timing, the most that
-  Ocarina of Time could reach is about 0.84–0.87 × reference. That is about at
-  the target, with no margin. The bound used the cost figures of a hot
-  microbenchmark that had no misses, so the retail ratio is likely higher (a
-  smaller saving). A scratch exit classifier measured that preparation could
-  keep at most 83% of block exits on compiled code (92% on Banjo-Kazooie).
-  That share counts stop-word and COP1 discovery failures as fixable and
-  counts exits, not time. The rest are data-guard refusals, budget prefixes,
-  refused delay slots and paused sites. The declared design, profile-formed
-  units without stop-word, COP1 or data-guard work, projects to 0.88–0.90 or
-  worse. Its feasibility was not measured.
+  formation, stop-word support or COP1 support could fix land on compiled
+  code. Even with perfect formation, linked units, inline D-cache hits and
+  free exact timing, the most that Ocarina of Time could reach is about
+  0.84–0.87 × reference. That is about at the target, with no margin. The
+  bound used the cost figures of a hot microbenchmark that had no misses, so
+  the retail ratio is likely higher (a smaller saving). A scratch exit
+  classifier measured that preparation could keep at most 83% of block exits
+  on compiled code (92% on Banjo-Kazooie). That share counts stop-word and
+  COP1 discovery failures as fixable and counts exits, not time. The rest are
+  data-guard refusals, budget prefixes, refused delay slots and paused sites.
+  The declared design, profile-formed units without stop-word, COP1 or
+  data-guard work, projects to 0.88–0.90 or worse. Its feasibility was not
+  measured.
 - **Preparation before play.** Compiling the same code earlier does not
   change sustained cost: the warm ratio is no better than the cold one. Its
   effect on first-use stalls was not measured and stays with
@@ -974,7 +975,8 @@ follows them, glue per entry, callback share, and retail per-instruction
 cost of compiled and resident code. The landing classifier is the scratch
 diagnostic described in the linked records. Reopen when those inputs
 project a warm native/reference ratio at or below 0.85 on Ocarina of Time,
-with Banjo-Kazooie not slower than reference. Paper Mario (USA) stays withheld for that evaluation.
+with Banjo-Kazooie not slower than reference. Paper Mario (USA) stays
+withheld for that evaluation.
 Increased capacity, short blocks, compiler settings and lookup changes are
 measured or bounded negative results. The long-term objective under
 [D29](DECISIONS.md#d29-delivery-boundaries) is unchanged.
