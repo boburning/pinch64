@@ -990,7 +990,8 @@ above. The owner asked whether the surrounding machinery and the exact timing
 contract limit native execution, and authorized isolated, declared
 alternative contracts. The
 [outcome](https://github.com/boburning/pinch64/issues/3#issuecomment-7884361989)
-was reviewed independently (supported with changes, all applied). The
+was reviewed independently (supported with changes, all applied), then
+[corrected and extended](https://github.com/boburning/pinch64/issues/3#issuecomment-7885056604). The
 reference CPU stays the default and native CPU speed stays parked.
 
 - **Experiment.** A research-only runtime ("contract R") runs relaxed
@@ -1002,26 +1003,47 @@ reference CPU stays the default and native CPU speed stays parked.
   entry gate and deadline, and it exits precisely before refused words. Its
   output was deterministic and reached the same scenes as reference, with a
   timing offset. It was not proposed for merge.
-- **Measured.** With compilation stopped and only prepared traces running,
-  R cost 0.97–1.00 times reference emulation-thread CPU on Ocarina of Time
-  and Banjo-Kazooie (paired rounds 0.96–1.03). Exact native cost 1.10–1.11
-  in the same arm. With compilation on demand,
-  R cost 1.46–1.69 on the development set and 3.3 on the Paper Mario
-  holdout. These ran in a 4-vCPU cloud container with arms run
-  concurrently, not on the owner's PC or a handheld.
-- **Interpretation.** At today's unit formation and code quality, relaxing
-  timing gains about 10% over the exact native engine. That is real but
-  second order. Units averaged about 10 instructions per entry. They ended
-  mostly at calls and returns and at COP1, CACHE and COP0 words. About 70%
-  of entries had 512 or more ticks of room, so deadlines were not the main
-  limit. The trace path cost about 33 ns per guest instruction including
-  entry, about the same as the interpreter. Entry glue, poor code density
-  (about 150 bytes of host code per guest instruction) and, on demand,
-  compile time explain this. Whether the exact contract would
-  limit a well-built compiler is still undecided.
+- **Follow-up (R2).** R2 adds three things to R. COP1 operations and COP1
+  memory access run inside traces through host helpers. Each fill checks its
+  own budget, replacing a worst-case reservation per block. Calls and
+  returns link straight to the next trace within the same budget. R2 output
+  was also deterministic and reached the same scenes.
+- **Measured.** These are emulation-thread CPU ratios to reference on
+  Ocarina of Time, three paired rounds (native: two). For R and R2, trace
+  formation was frozen at field 1800 and the existing traces kept running.
+  The native arm compiled on demand, which costs about 1% when warm.
+
+  | Arm | Ratio to reference |
+  |---|---|
+  | R, prepared | 1.11–1.21 |
+  | R2, prepared | 0.97–1.02 |
+  | Exact native, compiling on demand | 1.13–1.15 |
+
+  With compilation on demand, R cost 1.46–1.69 on the development set and
+  3.3 on the Paper Mario holdout. All runs were in a 4-vCPU cloud container
+  with arms run concurrently, not on the owner's PC or a handheld. An
+  earlier figure of 0.97–1.00 for R was wrong. The interval option it used
+  had also stopped traces from running.
+- **Interpretation.** On the two rounds with a native arm, R2 ran about
+  11–12% below exact native, and R ran between 1% below and 5% above it.
+  R2 also changed unit formation, so relaxing timing is worth at most about
+  10%. That is real but second order.
+  - R's units averaged about 10 instructions per entry. They ended mostly
+    at calls and returns and at COP1, CACHE and COP0 words.
+  - R2 moved most non-idle work into traces, but that work did not get
+    cheaper. Its compiled path cost about 27 ns per guest instruction
+    including entry, close to the interpreter's 33 ns. The generated code
+    alone cost about 16 ns.
+  - The code was about 184 bytes of host code per guest word, 99 MB in
+    total, duplicated across multi-entry traces.
+  - Overshooting a scheduler deadline livelocked the run loop, so every
+    budget check must stay exact.
+
+  Code quality is now the first-order limit. Whether the exact contract
+  would limit a well-built compiler is still undecided.
 - **Preparation.** Compiling the same code earlier removes compile time but
-  creates no sustained win. Better code (coverage inside units, linked
-  calls and returns, dense code, cheap dispatch) is the lever, and it does
+  creates no sustained win. Better code (dense code without duplication,
+  cheap entry, and coverage of CACHE, BC1 and COP0 words) is the lever, and it does
   not depend on the contract. Reuse across launches
   ([#6](https://github.com/boburning/pinch64/issues/6)) waits for that.
 - **Ceiling.** The CPU is about 50–60% of the emulation thread and the RSP
@@ -1032,6 +1054,6 @@ reference CPU stays the default and native CPU speed stays parked.
 5 ns per guest instruction including entry, on Ocarina of Time warm play,
 with Cranelift at `opt_level=speed`, the project's setting. The earlier
 reopen premises above (stop-word support, removal of data-guard refusals,
-inline COP1) still apply. A relaxed runtime would be a second engine, so
+inline COP1 without helper calls) still apply. A relaxed runtime would be a second engine, so
 adopting one needs that evidence and a product decision. Under
 [D22](DECISIONS.md#d22-delivery-boundaries), it could never be selected automatically.
