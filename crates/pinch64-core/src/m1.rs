@@ -13,7 +13,9 @@ pub use si::{
     Accessory, CONTROLLER_PAK_BYTES, CartridgeClock, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
     GameBoyCartridgeError, GameBoyClock, GameBoyMapper, PakChange, PakChangeError,
 };
-pub use si::{ControllerPolls, ControllerState, Utterance, VoiceOutcomes};
+pub use si::{
+    ControllerPolls, ControllerState, MOUSE_BUTTONS, MouseInput, Utterance, VoiceOutcomes,
+};
 pub use vi::{VideoError, VideoFrame};
 
 use crate::{GuestTime, Machine, RunReport, RunRequest, ri::RdramMap};
@@ -131,9 +133,10 @@ impl Machine {
 
     /// Connect a controller at port 1 if absent and set its held input. The
     /// input is sampled at a Joybus read request.
-    /// Returns `false`, changing nothing, without a controller port or inside a
-    /// tick whose host-rendered RDP submission has not finished: host input is
-    /// accepted only at finished tick boundaries.
+    /// Returns `false`, changing nothing, without a controller port, while
+    /// the mouse holds port 1, or inside a tick whose host-rendered RDP
+    /// submission has not finished: host input is accepted only at finished
+    /// tick boundaries.
     pub fn set_controller(&mut self, state: ControllerState) -> bool {
         if self.input_closed() {
             return false;
@@ -143,9 +146,7 @@ impl Machine {
             .as_mut()
             .map(|devices| &mut devices.si)
             .or(self.cartridge_si.as_mut());
-        let Some(si) = si else { return false };
-        si.set_controller(state);
-        true
+        si.is_some_and(|si| si.set_controller(state))
     }
 
     /// Connect, update or disconnect a standard controller in port 2, 3 or 4.
@@ -276,6 +277,42 @@ impl Machine {
         self.cartridge_si
             .as_ref()
             .is_some_and(|si| si.voice_listening())
+    }
+
+    /// Plug an N64 Mouse, with no motion and no buttons held, into `port`
+    /// (0–3, port 1 first), unplugging the controller there. The port then
+    /// answers as the mouse and refuses a controller. Returns `false`,
+    /// changing nothing, for another port, without cartridge SI, inside an
+    /// unfinished tick, with a mouse already plugged in, or while that port
+    /// has a Pak or the Voice Recognition Unit. The port's Pak slot then
+    /// refuses accessories.
+    pub fn attach_mouse(&mut self, port: usize) -> bool {
+        if self.input_closed() {
+            return false;
+        }
+        self.cartridge_si
+            .as_mut()
+            .is_some_and(|si| si.attach_mouse(port))
+    }
+
+    /// Hold the mouse's buttons (A and B, see [`MOUSE_BUTTONS`]) and add
+    /// its motion since the previous input. The guest's next read returns
+    /// the motion summed since its previous read, each axis saturating at a
+    /// signed byte. Returns `false`, changing nothing, without a mouse or
+    /// inside an unfinished tick.
+    pub fn move_mouse(&mut self, input: MouseInput) -> bool {
+        if self.input_closed() {
+            return false;
+        }
+        self.cartridge_si
+            .as_mut()
+            .is_some_and(|si| si.move_mouse(input))
+    }
+
+    /// The port of the mouse, numbered as in [`Self::attach_mouse`], or
+    /// `None` without one.
+    pub fn mouse_port(&self) -> Option<usize> {
+        self.cartridge_si.as_ref()?.mouse_port()
     }
 
     /// Committed contents of the Controller Pak in port 2, 3 or 4 (`port`

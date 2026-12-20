@@ -7,6 +7,9 @@ mod eeprom;
 mod game_boy;
 mod game_boy_clock;
 mod joybus;
+mod mouse;
+#[cfg(test)]
+mod mouse_tests;
 #[cfg(test)]
 mod poll_tests;
 mod transfer_pak;
@@ -22,6 +25,7 @@ use controller_pak::ControllerPak;
 use eeprom::Eeprom;
 pub use game_boy::{GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper};
 pub use game_boy_clock::{GUEST_TICKS_PER_SECOND, GameBoyClock};
+pub use mouse::{MOUSE_BUTTONS, MouseInput};
 pub use voice::{Utterance, VoiceOutcomes};
 
 const PIF_ROM_ADDRESS: u32 = 0x1fc0_0000;
@@ -185,13 +189,38 @@ struct CartridgeJoybus {
     // A Voice Recognition Unit and its port, 1–3 for ports 2–4. That port
     // has no controller while the unit is there.
     voice: Option<(usize, Box<voice::Voice>)>,
+    // An N64 Mouse and its port, 0–3. That port has no controller and no
+    // Pak while the mouse is there.
+    mouse: Option<(usize, mouse::Mouse)>,
 }
 
 impl CartridgeJoybus {
     /// Which controller ports have a standard controller.
     fn connected(&self) -> [bool; joybus::PORTS] {
         let [second, third, fourth] = self.controllers.each_ref().map(Option::is_some);
-        [!self.controller_unplugged, second, third, fourth]
+        let mut connected = [!self.controller_unplugged, second, third, fourth];
+        // A mouse answers polls as a controller does.
+        if let Some((port, _)) = &self.mouse {
+            connected[*port] = true;
+        }
+        connected
+    }
+
+    /// Which ports answer Pak commands: connected controllers. The mouse
+    /// answers polls but gives Pak commands no response.
+    fn pak_ports(&self) -> [bool; joybus::PORTS] {
+        let mut ports = self.connected();
+        if let Some((port, _)) = &self.mouse {
+            ports[*port] = false;
+        }
+        ports
+    }
+
+    /// Whether `port` holds the Voice Recognition Unit or the mouse, which
+    /// take no controller and have no Pak slot.
+    fn holds_other_device(&self, port: usize) -> bool {
+        self.voice.as_ref().is_some_and(|(voice, _)| *voice == port)
+            || self.mouse.as_ref().is_some_and(|(mouse, _)| *mouse == port)
     }
 
     /// The device in each controller port.
@@ -205,6 +234,9 @@ impl CartridgeJoybus {
         });
         if let Some((port, _)) = &self.voice {
             ports[*port] = joybus::PortDevice::Voice;
+        }
+        if let Some((port, _)) = &self.mouse {
+            ports[*port] = joybus::PortDevice::Mouse;
         }
         ports
     }
@@ -495,6 +527,14 @@ impl Si {
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             return false;
         };
+        if cartridge
+            .mouse
+            .as_ref()
+            .is_some_and(|(mouse, _)| *mouse == port)
+        {
+            // The mouse holds the port: it stays empty of controllers.
+            return input.is_none();
+        }
         if port == 0 {
             let unplugged = input.is_none();
             if cartridge.controller_unplugged != unplugged {
@@ -558,11 +598,57 @@ impl Si {
                 .is_some_and(Option::is_none)
                 && cartridge.paks[index].is_none()
         });
-        if !free || cartridge.voice.is_some() {
+        if !free || cartridge.voice.is_some() || cartridge.holds_other_device(port) {
             return false;
         }
         cartridge.voice = Some((port, Box::default()));
         true
+    }
+
+    /// Plug an N64 Mouse, with no motion and no buttons held, into `port`
+    /// (0–3), unplugging the controller there. Returns `false`, changing
+    /// nothing, for another port, with a mouse already plugged in, or while
+    /// that port has a Pak or the Voice Recognition Unit.
+    pub(crate) fn attach_mouse(&mut self, port: usize) -> bool {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            return false;
+        };
+        // The mouse has no Pak slot, so the port's slot must be empty too.
+        let slot_empty = match port {
+            0 => cartridge.controller_pak.is_none(),
+            1..joybus::PORTS => cartridge.paks[port - 1].is_none(),
+            _ => false,
+        };
+        if !slot_empty || cartridge.mouse.is_some() || cartridge.holds_other_device(port) {
+            return false;
+        }
+        assert!(self.set_cartridge_controller(port, None));
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("checked above");
+        };
+        cartridge.mouse = Some((port, mouse::Mouse::default()));
+        true
+    }
+
+    /// Hold the mouse's buttons and add its motion. Returns `false` without
+    /// a mouse.
+    pub(crate) fn move_mouse(&mut self, input: MouseInput) -> bool {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            return false;
+        };
+        let Some((_, mouse)) = &mut cartridge.mouse else {
+            return false;
+        };
+        mouse.apply(input);
+        true
+    }
+
+    /// The port of the mouse, 0–3, or `None` without one.
+    pub(crate) fn mouse_port(&self) -> Option<usize> {
+        match &self.joybus {
+            Joybus::Cartridge(cartridge) => cartridge.mouse.as_ref().map(|(port, _)| *port),
+            Joybus::Diagnostic => None,
+        }
     }
 
     fn voice_unit(&mut self) -> Option<&mut voice::Voice> {
@@ -628,12 +714,8 @@ impl Si {
         if busy {
             return Err(PakChangeError::Busy);
         }
-        if cartridge
-            .voice
-            .as_ref()
-            .is_some_and(|(voice, _)| *voice == port)
-        {
-            // The Voice Recognition Unit has no Pak slot.
+        if cartridge.holds_other_device(port) {
+            // The Voice Recognition Unit and the mouse have no Pak slot.
             return Err(PakChangeError::InvalidPort);
         }
         let slot = match port {
@@ -673,12 +755,8 @@ impl Si {
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             return false;
         };
-        if cartridge
-            .voice
-            .as_ref()
-            .is_some_and(|(voice, _)| *voice == port)
-        {
-            // The Voice Recognition Unit has no Pak slot.
+        if cartridge.holds_other_device(port) {
+            // The Voice Recognition Unit and the mouse have no Pak slot.
             return false;
         }
         let Some(slot) = port
@@ -701,8 +779,8 @@ impl Si {
             (Joybus::Cartridge(a), Joybus::Cartridge(b)) if a.eeprom == b.eeprom)
     }
 
-    /// Whether both have the same Pak hardware on every port and a Voice
-    /// Recognition Unit in the same port or none.
+    /// Whether both have the same Pak hardware on every port, and a Voice
+    /// Recognition Unit and a mouse each in the same port or none.
     pub(crate) fn same_cartridge_paks(&self, other: &Self) -> bool {
         let (Joybus::Cartridge(a), Joybus::Cartridge(b)) = (&self.joybus, &other.joybus) else {
             return false;
@@ -711,7 +789,12 @@ impl Si {
         fn slots(bus: &CartridgeJoybus) -> impl Iterator<Item = &Option<ControllerPak>> {
             std::iter::once(&bus.controller_pak).chain(&bus.paks)
         }
-        let port = |bus: &CartridgeJoybus| bus.voice.as_ref().map(|(port, _)| *port);
+        let port = |bus: &CartridgeJoybus| {
+            (
+                bus.voice.as_ref().map(|(port, _)| *port),
+                bus.mouse.as_ref().map(|(port, _)| *port),
+            )
+        };
         port(a) == port(b)
             && slots(a).zip(slots(b)).all(|pair| match pair {
                 (None, None) => true,
@@ -935,6 +1018,11 @@ impl Si {
             output.extend(b"JVRU\0");
             output.push(*port as u8);
             voice.encode(output);
+        }
+        if let Some((port, mouse)) = &cartridge.mouse {
+            output.extend(b"JMOU\0");
+            output.push(*port as u8);
+            mouse.encode(output);
         }
     }
 
@@ -1359,9 +1447,16 @@ impl Si {
         }
     }
 
-    pub(super) fn set_controller(&mut self, state: ControllerState) {
-        if !self.set_cartridge_controller(0, Some(state)) {
-            self.controller = state;
+    /// Set port 1's input: connect its controller on a cartridge, or set
+    /// the diagnostic's. Returns `false`, changing nothing, while the
+    /// mouse holds port 1.
+    pub(super) fn set_controller(&mut self, state: ControllerState) -> bool {
+        match self.joybus {
+            Joybus::Cartridge(_) => self.set_cartridge_controller(0, Some(state)),
+            Joybus::Diagnostic => {
+                self.controller = state;
+                true
+            }
         }
     }
 
@@ -1478,7 +1573,7 @@ impl Si {
             transfer.due = GuestTime::from_ticks(end - LAST_BEAT as u64 * POLL_BEAT_TICKS);
             transfer.poll_beat = Some(0);
         } else if timed
-            && let Some(ticks) = joybus::pak_ticks(frame, &layout, cartridge.connected())
+            && let Some(ticks) = joybus::pak_ticks(frame, &layout, cartridge.pak_ports())
                 .or_else(|| joybus::voice_ticks(frame, &layout, cartridge.ports()))
         {
             transfer.due = GuestTime::from_ticks(start.checked_add(ticks)?);
@@ -1527,6 +1622,14 @@ impl Si {
                 continue;
             }
             let poll = match channel {
+                0..joybus::PORTS
+                    if let Some((_, mouse)) = cartridge
+                        .mouse
+                        .as_mut()
+                        .filter(|(port, _)| *port == channel) =>
+                {
+                    mouse.exchange(packet, time)
+                }
                 0 => {
                     if cartridge.controller_unplugged {
                         packet[1] |= 0x80;

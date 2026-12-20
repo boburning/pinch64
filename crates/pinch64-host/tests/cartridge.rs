@@ -4316,3 +4316,31 @@ fn cheats_apply_only_while_the_game_has_the_vi_enabled() {
     session.restore(&at_boot).unwrap();
     assert_eq!(session.apply_cheats(&cheats), waiting);
 }
+
+#[test]
+fn a_mouse_stays_through_resets_unless_port_1_gets_a_pak() {
+    let guest = Guest::default().video().idle();
+    let mut session = guest.boot();
+    // A refused mouse leaves port 1's controller and its Pak alone.
+    session.reset_with_accessory(Some(Accessory::RumblePak));
+    let before = session.machine().state_digest();
+    assert!(!session.attach_mouse(0));
+    assert_eq!(session.machine().state_digest(), before);
+    session.reset_with_accessory(None);
+    assert!(session.attach_mouse(0));
+    assert_eq!(session.machine().mouse_port(), Some(0));
+    session.reset_with_accessory(None);
+    assert_eq!(session.machine().mouse_port(), Some(0));
+    assert_eq!(
+        session.run_field_with_ports([None; 4]),
+        CartridgeField::Field
+    );
+    // A Pak for port 1 needs its controller back.
+    session.reset_with_accessory(Some(Accessory::RumblePak));
+    assert_eq!(session.machine().mouse_port(), None);
+    assert!(session.rumble().is_some());
+    // A mouse in another port stays.
+    assert!(session.attach_mouse(2));
+    session.reset_with_accessory(Some(Accessory::RumblePak));
+    assert_eq!(session.machine().mouse_port(), Some(2));
+}

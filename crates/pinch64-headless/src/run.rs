@@ -13,12 +13,14 @@ mod code_metadata;
 mod cpu_interval;
 #[cfg(feature = "native-cpu")]
 pub use cpu_interval::{CpuInterval, parse_cpu_interval};
+mod mouse;
 mod paks;
 mod poll_input;
 #[cfg(feature = "native-rsp")]
 mod rsp_spans;
 mod verify;
 mod voice;
+pub use mouse::MouseOptions;
 pub use paks::PakOptions;
 pub(crate) use paks::port_file;
 pub use voice::VoiceOptions;
@@ -127,6 +129,7 @@ pub struct RunOptions<'a> {
     pub save_out: Option<&'a Path>,
     pub paks: &'a PakOptions,
     pub voice: &'a VoiceOptions,
+    pub mouse: &'a MouseOptions,
     pub hardware: LaunchHardware,
     /// With an IS-Viewer: stop after the request in which this text appears.
     pub until_output: Option<&'a str>,
@@ -693,6 +696,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None => options.voice.start(&mut session),
     }
     .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    let mouse = options
+        .mouse
+        .start(&mut session)
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
     let mut initial_paks = paks::identities(&session);
     let [pak, second, third, fourth] = initial_paks.clone();
     // A cartridge clock starts at the core's default time, in guest time only.
@@ -870,7 +877,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if options.controller_polls {
             session.begin_controller_polls();
         }
-        let ports = script.as_ref().map_or_else(
+        let mut ports = script.as_ref().map_or_else(
             || [Some(ControllerState::default()), None, None, None],
             |script| script.ports_at(if by_poll { cursor } else { u64::from(index) }),
         );
@@ -886,6 +893,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
         if let Some(digest) = &mut input_digest {
             digest.record(&ports);
+        }
+        if let Some(port) = mouse {
+            mouse::apply(&mut session, port, &mut ports);
         }
         if let Some(recorder) = &mut recorder {
             recorder.record(u64::from(index), ports);
@@ -1786,6 +1796,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if let Some(voice) = &voice {
                 json["voice_unit"] = voice.report(&session);
+            }
+            if let Some(port) = mouse {
+                json["mouse"] = serde_json::json!({ "port": port + 1 });
             }
             if let Some(objective) = memory_objective {
                 json["memory_objective"] = objective;
