@@ -37,7 +37,8 @@ fn digest(rsp: &Rsp) -> [u8; 32] {
 }
 
 /// CURRENT holds 0x100, steps through ten doublewords from tick 200, jumps
-/// to a new transfer at 1000 and steps again from 1500 and 4000.
+/// to a new transfer at 1000, steps again from 1500, begins a transfer at
+/// the address it already shows at 2000 and steps again from 4000.
 fn view() -> CurrentView {
     CurrentView::of(
         0x100,
@@ -45,6 +46,7 @@ fn view() -> CurrentView {
             (200, 0x100, 10),
             (1_000, 0x1000, 0),
             (1_500, 0x1000, 30),
+            (2_000, 0x10f0, 0),
             (4_000, 0x10f0, 3),
         ],
     )
@@ -95,7 +97,7 @@ fn compare(name: &str, poll: &[u32], dmem: u32, window: u64, end: u64) -> u64 {
 #[test]
 fn skipped_current_poll_laps_match_ticked_issue() {
     // Each program, its DMEM word at 0x40 and whether laps repeat.
-    let programs: [(&str, Vec<u32>, u32, bool); 6] = [
+    let programs: [(&str, Vec<u32>, u32, bool); 8] = [
         (
             "read and compare",
             vec![
@@ -154,6 +156,39 @@ fn skipped_current_poll_laps_match_ticked_issue() {
                 0x254a_0001, // addiu t2, t2, 1
                 JUMP_POLL,
                 0x8c09_0048, // lw t1, 0x48(zero)
+            ],
+            0,
+            true,
+        ),
+        (
+            // The read follows the load of the LW's base without a taken
+            // idle, so the first lap waits once more than later ones.
+            "a load-use wait for the base",
+            vec![
+                0x8c0c_004c, // lw t4, 0x4c(zero)
+                READ,
+                0x8d89_0040, // lw t1, 0x40(t4)
+                0x1109_fffd, // beq t0, t1, poll
+                NOP,
+                0xad88_0040, // sw t0, 0x40(t4)
+                0x0100_4825, // or t1, t0, zero
+                0x0800_0002, // j 8
+                NOP,
+            ],
+            0,
+            true,
+        ),
+        (
+            // Each entry reads once in the slot of a branch to the read.
+            "a read in a delay slot",
+            vec![
+                0x1000_0000, // b poll
+                READ,        // poll
+                0x1109_fffe, // beq t0, t1, poll
+                NOP,
+                0x0100_4825, // or t1, t0, zero
+                JUMP_POLL,
+                NOP,
             ],
             0,
             true,

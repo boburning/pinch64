@@ -954,6 +954,10 @@ impl Rsp {
         let (period, words) = repeat?;
         let steady = view.steady_through(tick).saturating_sub(tick) / period;
         let repeats = steady.min((limit - next) / period);
+        // The kept states recur as many laps later.
+        for lap in kept.iter_mut().flatten() {
+            lap.next += repeats * period;
+        }
         #[cfg(test)]
         SKIPPED_POLL_LAPS.with(|skipped| skipped.set(skipped.get() + repeats));
         (repeats != 0).then_some((repeats * period, repeats * words))
