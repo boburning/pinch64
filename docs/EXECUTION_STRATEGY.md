@@ -1009,8 +1009,9 @@ reference CPU stays the default and native CPU speed stays parked.
   returns link straight to the next trace within the same budget. R2 output
   was also deterministic and reached the same scenes.
 - **Measured.** These are emulation-thread CPU ratios to reference on
-  Ocarina of Time, three paired rounds. Trace formation was frozen at field
-  1800 and the existing traces kept running.
+  Ocarina of Time, three paired rounds (native: two). For R and R2, trace
+  formation was frozen at field 1800 and the existing traces kept running.
+  The native arm compiled on demand, which costs about 1% when warm.
 
   | Arm | Ratio to reference |
   |---|---|
@@ -1023,14 +1024,16 @@ reference CPU stays the default and native CPU speed stays parked.
   with arms run concurrently, not on the owner's PC or a handheld. An
   earlier figure of 0.97–1.00 for R was wrong. The interval option it used
   had also stopped traces from running.
-- **Interpretation.** Relaxing timing gains about 10–20% over the exact
-  native engine at equal code quality. That is real but second order.
+- **Interpretation.** On the two rounds with a native arm, R2 ran about
+  11–12% below exact native, and R ran between 1% below and 5% above it.
+  R2 also changed unit formation, so relaxing timing is worth at most about
+  10%. That is real but second order.
   - R's units averaged about 10 instructions per entry. They ended mostly
     at calls and returns and at COP1, CACHE and COP0 words.
   - R2 moved most non-idle work into traces, but that work did not get
     cheaper. Its compiled path cost about 27 ns per guest instruction
-    including entry. The generated code alone cost about 16 ns, against the
-    interpreter's 33 ns.
+    including entry, close to the interpreter's 33 ns. The generated code
+    alone cost about 16 ns.
   - The code was about 184 bytes of host code per guest word, 99 MB in
     total, duplicated across multi-entry traces.
   - Overshooting a scheduler deadline livelocked the run loop, so every
@@ -1039,8 +1042,8 @@ reference CPU stays the default and native CPU speed stays parked.
   Code quality is now the first-order limit. Whether the exact contract
   would limit a well-built compiler is still undecided.
 - **Preparation.** Compiling the same code earlier removes compile time but
-  creates no sustained win. Better code (coverage inside units, linked
-  calls and returns, dense code, cheap dispatch) is the lever, and it does
+  creates no sustained win. Better code (dense code without duplication,
+  cheap entry, and coverage of CACHE, BC1 and COP0 words) is the lever, and it does
   not depend on the contract. Reuse across launches
   ([#6](https://github.com/boburning/pinch64/issues/6)) waits for that.
 - **Ceiling.** The CPU is about 50–60% of the emulation thread and the RSP
@@ -1051,6 +1054,6 @@ reference CPU stays the default and native CPU speed stays parked.
 5 ns per guest instruction including entry, on Ocarina of Time warm play,
 with Cranelift at `opt_level=speed`, the project's setting. The earlier
 reopen premises above (stop-word support, removal of data-guard refusals,
-inline COP1) still apply. A relaxed runtime would be a second engine, so
+inline COP1 without helper calls) still apply. A relaxed runtime would be a second engine, so
 adopting one needs that evidence and a product decision. Under
 [D22](DECISIONS.md#d22-delivery-boundaries), it could never be selected automatically.
