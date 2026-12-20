@@ -6759,14 +6759,12 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
         "{text:?}"
     );
     // A save needs its Transfer Pak, one each per port, and one Pak a port;
-    // a file that is not a cartridge, a save of the wrong length and movies
-    // are refused.
+    // a file that is not a cartridge and a save of the wrong length are
+    // refused.
     let junk = scratch.file("junk.gb", &[0; 16]);
     let junk_path = format!("1={}", junk.to_str().unwrap());
     let short = scratch.file("short.sav", &[0; 100]);
     let short_path = format!("1={}", short.to_str().unwrap());
-    let movie = scratch.0.join("tpak.movie");
-    let movie_path = movie.to_str().unwrap();
     let mut no_save_rom = game_boy_rom();
     no_save_rom[0x147] = 0x00; // ROM only
     no_save_rom[0x149] = 0x00;
@@ -6817,23 +6815,6 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
             "cannot insert the Game Boy cartridge",
         ),
         (
-            &["--transfer-pak", &game_boy_path, "--movie-out", movie_path],
-            "cannot be used with",
-        ),
-        (
-            &["--transfer-pak", &game_boy_path, "--movie", movie_path],
-            "cannot be used with",
-        ),
-        (
-            &[
-                "--transfer-pak",
-                &game_boy_path,
-                "--verify-trace",
-                movie_path,
-            ],
-            "cannot be used with",
-        ),
-        (
             &["--transfer-pak", &game_boy_path, "--pak-out", &pak_out],
             "requires a Controller Pak",
         ),
@@ -6853,7 +6834,6 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(reason), "{extra:?}: {stderr}");
     }
-    assert!(!movie.exists());
     // A Transfer Pak stays in its slot: --pak-change is refused before boot.
     let output = pinch64(&[
         "cartridge",
@@ -6872,26 +6852,134 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
         "{stderr}"
     );
     assert!(output.stdout.is_empty());
-    // A script that declares a start describes a console without it.
+    // A start names each Game Boy ROM and save file by SHA-256, after
+    // `port P` for ports 2–4. A movie with the same files replays.
+    let clock_game_path = format!("3={}", clock_game.to_str().unwrap());
+    let clock_save_path = format!("3={}", clock_in.to_str().unwrap());
+    let paks = [
+        "--transfer-pak",
+        game_boy_path.as_str(),
+        "--game-boy-save",
+        save_path.as_str(),
+        "--transfer-pak",
+        clock_game_path.as_str(),
+        "--game-boy-save",
+        clock_save_path.as_str(),
+    ];
+    let movie = scratch.0.join("tpak.movie");
+    let movie_path = movie.to_str().unwrap();
+    let (output, recorded) = run_json(
+        &rom,
+        &[
+            ["--fields", "2", "--replay-trace", "--movie-out", movie_path].as_slice(),
+            &paks,
+        ]
+        .concat(),
+    );
+    assert!(output.status.success(), "{recorded}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    let start = format!(
+        "start boot transfer {} gbsave {} port 3 transfer {} gbsave {}",
+        sha256_hex(&game_boy_rom()),
+        sha256_hex(&std::fs::read(&save).unwrap()),
+        sha256_hex(&clock_rom),
+        sha256_hex(&clock_save),
+    );
+    assert!(text.contains(&format!("{start}\n")), "{text}");
+    let (output, replay) = run_json(&rom, &[["--movie", movie_path].as_slice(), &paks].concat());
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete");
+    assert_eq!(replay["movie"]["matched"], 2);
+    assert_eq!(replay["paks"], recorded["paks"]);
+    // Without a Pak, or with another save file, the start differs and the
+    // replay is refused before boot. The file's bytes are its identity, so
+    // the same RAM and registers written at another time differ too.
+    let blank = scratch.file("blank-in.sav", &[0; 0x2000]);
+    let blank_path = format!("1={}", blank.to_str().unwrap());
+    let mut later = clock_save.clone();
+    let footer_time = later.len() - 8;
+    later[footer_time..].copy_from_slice(&2_000_000_000_u64.to_le_bytes());
+    let later = scratch.file("later.sav", &later);
+    let later_path = format!("3={}", later.to_str().unwrap());
+    let mut other_save = paks;
+    assert_eq!(other_save[3], save_path);
+    other_save[3] = &blank_path;
+    let mut later_footer = paks;
+    assert_eq!(later_footer[7], clock_save_path);
+    later_footer[7] = &later_path;
+    for extra in [&paks[..4], &other_save[..], &later_footer[..]] {
+        let output = pinch64(
+            &[
+                &["cartridge", "run", "--movie", movie_path],
+                extra,
+                &[rom_path],
+            ]
+            .concat(),
+        );
+        assert!(!output.status.success(), "{extra:?}");
+        assert!(output.stdout.is_empty(), "{extra:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(&format!("declares `{start}`")), "{stderr}");
+    }
+    // A declared start in an input script, as the desktop records one,
+    // replays the same way.
     let script = format!(
-        "program {}\nstart boot\n0 0x0000 0 0\nend 1\n",
+        "program {}\n{start}\n0 0x0000 0 0\nend 2\n",
         sha256_hex(&transfer_pak_image())
     );
     let input = scratch.file("tpak.script", script.as_bytes());
-    let output = pinch64(&[
-        "cartridge",
-        "run",
-        "--fields",
-        "1",
-        "--transfer-pak",
-        &game_boy_path,
-        "--input",
-        input.to_str().unwrap(),
-        rom_path,
-    ]);
+    let input_path = input.to_str().unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &[["--fields", "2", "--input", input_path].as_slice(), &paks].concat(),
+    );
+    assert!(output.status.success(), "{json}");
+    let output = pinch64(
+        &[
+            ["cartridge", "run", "--fields", "2", "--input", input_path].as_slice(),
+            &other_save,
+            &[rom_path],
+        ]
+        .concat(),
+    );
     assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("omit --transfer-pak"), "{stderr}");
+    assert!(stderr.contains(&format!("declares `{start}`")), "{stderr}");
+    // A trace checks the cartridges through the machine state: the same
+    // files match every request, and another save diverges at once.
+    let lines: Vec<&str> = recorded["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field["replay_trace"].as_str().unwrap())
+        .collect();
+    let trace = scratch.file("tpak.trace", (lines.join("\n") + "\n").as_bytes());
+    let trace_path = trace.to_str().unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &[
+            ["--fields", "2", "--verify-trace", trace_path].as_slice(),
+            &paks,
+        ]
+        .concat(),
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(
+        json["verify_trace"],
+        serde_json::json!({"result": "complete", "requests": 2, "matched": 2, "divergence": null})
+    );
+    let (output, json) = run_json(
+        &rom,
+        &[
+            ["--fields", "2", "--verify-trace", trace_path].as_slice(),
+            &other_save,
+        ]
+        .concat(),
+    );
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["verify_trace"]["result"], "diverged");
+    assert_eq!(json["verify_trace"]["divergence"]["request"], 0);
 }
 
 /// Port 4 frames for the Snap Station guests, at `RDP_LIST`: the status
