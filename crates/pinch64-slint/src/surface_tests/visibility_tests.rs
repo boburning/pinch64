@@ -60,14 +60,23 @@ fn a_step_without_a_field_is_visible_even_when_the_count_stays_zero() {
             ..Default::default()
         });
         draw(&ui);
-        for action in ["Pause", "Fullscreen"] {
-            inside(&ui, action);
-        }
         let status = ElementHandle::find_by_accessible_label(&ui, label)
             .next()
             .unwrap();
         let p = status.absolute_position();
         let size = status.size();
+        for action in ["Pause", "Fullscreen"] {
+            inside(&ui, action);
+            let control = button(&ui, action);
+            let start = control.absolute_position();
+            let rect = control.size();
+            assert!(
+                start.y + rect.height <= p.y
+                    || start.x + rect.width <= p.x
+                    || p.x + size.width <= start.x,
+                "{action} covers the frame notice"
+            );
+        }
         let warning = ElementHandle::find_by_accessible_label(
             &ui,
             "Progress changed outside Pinch64. Pause for recovery steps.",
@@ -95,6 +104,8 @@ fn a_step_without_a_field_is_visible_even_when_the_count_stays_zero() {
             ..Default::default()
         });
         draw(&ui);
+        inside(&ui, "Pause");
+        inside(&ui, "Fullscreen");
         ElementHandle::find_by_element_id(&ui, "AppWindow::stage")
             .next()
             .unwrap()
@@ -117,6 +128,47 @@ fn a_step_without_a_field_is_visible_even_when_the_count_stays_zero() {
                 .next()
                 .is_none()
         );
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_disconnected_gamepad_leaves_room_for_a_save_conflict_while_stepping() {
+    let ui = compact();
+    ui.show().unwrap();
+    ui.set_text_size(28.);
+    for holding in [false, true] {
+        ui.set_screen(Screen {
+            playing: true,
+            holding,
+            save_blocked: true,
+            conflict: true,
+            pad_missing: true,
+            primary_missing: true,
+            ..Default::default()
+        });
+        draw(&ui);
+        let stage = ElementHandle::find_by_element_id(&ui, "AppWindow::stage")
+            .next()
+            .unwrap();
+        let notice = |label| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .unwrap()
+        };
+        let save = notice("Progress changed outside Pinch64. Pause for recovery steps.");
+        let pad = notice(
+            "To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad. Press Esc for Gamepads.",
+        );
+        // The warning background extends 8px above its first line.
+        assert!(
+            stage.absolute_position().y + 8. < save.absolute_position().y,
+            "stage starts at {} and save warning starts at {} (holding {holding})",
+            stage.absolute_position().y,
+            save.absolute_position().y
+        );
+        assert!(save.absolute_position().y + save.size().height <= pad.absolute_position().y + 1.);
+        assert!(pad.absolute_position().y + pad.size().height <= 400.);
     }
     ui.hide().unwrap();
 }

@@ -79,6 +79,13 @@ export global PlayerMessages {
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
 }
 
+component PlayNotice inherits Text {
+    wrap: word-wrap;
+    color: #f7ecdf;
+    horizontal-alignment: center;
+    accessible-role: text;
+}
+
 export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
     in property <Screen> screen;
@@ -258,6 +265,7 @@ export component AppWindow inherits Window {
                 }
                 controls := FlexboxLayout {
                     x: 0px;
+                    y: 0px;
                     width: parent.width;
                     height: self.preferred-height;
                     flex-direction: Theme.row;
@@ -265,13 +273,16 @@ export component AppWindow inherits Window {
                     alignment: stretch;
                     padding: 12px;
                     spacing: 8px;
-                    if !status.compact && root.brand.width > 0 : Image {
+                    // Leave room for both actions before showing the wordmark.
+                    property <bool> branded: !root.screen.playing
+                        || actions.preferred-width + 110px + 2 * self.spacing + 2 * self.padding <= self.width;
+                    if controls.branded && root.brand.width > 0 : Image {
                         source: root.brand;
                         width: 110px;
                         height: 36px;
                         image-fit: contain;
                     }
-                    if !status.compact && root.brand.width == 0 : Text {
+                    if controls.branded && root.brand.width == 0 : Text {
                         horizontal-alignment: Theme.reading;
                         text: "Pinch64";
                         color: Theme.text;
@@ -288,15 +299,21 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                         min-width: 0px;
                     }
-                    if root.screen.playing : Button {
-                        text: @tr("Pause");
-                        enabled: !root.busy;
-                        clicked => { root.request(Intent.pause); }
-                    }
-                    if root.screen.playing : Button {
-                        text: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
-                        enabled: !root.screen.modal;
-                        clicked => { root.toggle-fullscreen(); }
+                    actions := FlexboxLayout {
+                        flex-direction: Theme.row;
+                        flex-wrap: no-wrap;
+                        spacing: parent.spacing;
+                        horizontal-stretch: 0;
+                        if root.screen.playing : Button {
+                            text: @tr("Pause");
+                            enabled: !root.busy;
+                            clicked => { root.request(Intent.pause); }
+                        }
+                        if root.screen.playing : Button {
+                            text: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
+                            enabled: !root.screen.modal;
+                            clicked => { root.toggle-fullscreen(); }
+                        }
                     }
                 }
             }
@@ -352,36 +369,43 @@ export component AppWindow inherits Window {
                     height: notices.preferred-height + 16px;
                     y: stage.height - self.height;
                     background: #18151ce6;
+                    // Measure full instructions independently of what is drawn.
+                    messages := Text {
+                        visible: false;
+                        width: parent.width - 16px;
+                        text: notices.lines(notices.lines(notices.alert, root.hardware-hint), notices.reconnect);
+                        wrap: word-wrap;
+                    }
                     notices := VerticalLayout {
                         x: 8px;
                         y: 8px;
                         width: parent.width - 16px;
                         height: self.preferred-height;
-                        if root.screen.save-blocked || root.screen.no-audio : Text {
-                            text: root.screen.conflict ? @tr("Progress changed outside Pinch64. Pause for recovery steps.")
-                                : root.screen.save-blocked ? @tr("Saving needs attention. Pause for recovery steps.")
-                                : @tr("Audio unavailable");
-                            wrap: word-wrap;
-                            color: #f7ecdf;
-                            horizontal-alignment: center;
-                            accessible-role: text;
-                            accessible-label: self.text;
+                        pure function lines(first: string, second: string) -> string {
+                            return first == "" ? second : second == "" ? first : first + "\n" + second;
                         }
-                        if root.hardware-hint != "" : Text {
-                            text: root.hardware-hint;
-                            wrap: word-wrap;
-                            color: #f7ecdf;
-                            horizontal-alignment: center;
-                            accessible-role: text;
-                            accessible-label: self.text;
+                        property <string> alert: !root.screen.save-blocked && !root.screen.no-audio ? ""
+                            : root.screen.conflict ? @tr("Progress changed outside Pinch64. Pause for recovery steps.")
+                            : root.screen.save-blocked ? @tr("Saving needs attention. Pause for recovery steps.")
+                            : @tr("Audio unavailable");
+                        property <string> reconnect: root.screen.pad-missing
+                            ? @tr("{} Press Esc for Gamepads.", root.reconnect-hint) : "";
+                        // Leave room for picture above the padded notices.
+                        property <bool> compact: !root.screen.full
+                            && messages.preferred-height + 16px > stage.height - 24px;
+                        if notices.alert != "" : PlayNotice {
+                            accessible-label: notices.alert;
+                            text: !notices.compact ? self.accessible-label
+                                : root.screen.conflict ? @tr("Save conflict. Pause.")
+                                : root.screen.save-blocked ? @tr("Check saves. Pause.") : notices.alert;
                         }
-                        if root.screen.pad-missing : Text {
-                            text: @tr("{} Press Esc for Gamepads.", root.reconnect-hint);
-                            wrap: word-wrap;
-                            color: #f7ecdf;
-                            horizontal-alignment: center;
-                            accessible-role: text;
-                            accessible-label: self.text;
+                        if root.hardware-hint != "" : PlayNotice {
+                            accessible-label: root.hardware-hint;
+                            text: notices.compact ? @tr("Check Game setup.") : self.accessible-label;
+                        }
+                        if notices.reconnect != "" : PlayNotice {
+                            accessible-label: notices.reconnect;
+                            text: notices.compact ? @tr("Gamepad disconnected.") : self.accessible-label;
                         }
                     }
                 }
