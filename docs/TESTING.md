@@ -3768,7 +3768,10 @@ ports connected at the first request, and the timeline: `predict`, or
 `delay D` under `--delay`. `--join FILE` reads another peer's contract
 and refuses to start (exit 1, startup stage `contract`) unless every line
 is equal, naming each difference on stderr.
-Two patch sets that give the same bytes still differ. The compiler, the
+Two patch sets that give the same bytes still differ. The host line counts
+the features Cargo resolved for that build, and a workspace build can
+enable more than one package alone, so peers build the same way. The
+compiler, the
 adapter that supplies inputs, and the Vulkan device and driver are not
 identified.
 Output format, paths, host rumble delivery and, when peers predict, each
@@ -3791,7 +3794,7 @@ before that request and runs the confirmed requests to it again on its
 engine. Each must give the effects it published, or the recovery file is
 not written. That restore and those runs count in the `restore` and
 `replay_request` timings, `rechecked_requests` and the native engine's
-`restarts`, not in `rollbacks` or `replayed`.
+`restarts`, not in `rollbacks` or `replayed_requests`.
 `--resume FILE` boots as the original session did, refuses (startup stage
 `resume`) unless the contracts are equal, restores the state and runs the
 script from the next request to `--fields`, which counts from the
@@ -3806,8 +3809,8 @@ after 16 requests, checks that it publishes the plain run's save after the
 11 confirmed requests, and resumes it to 32 requests with other lateness,
 at checkpoint spacings 1 and 4. The resumed trace and save must equal the
 plain run's. A native-cpu build also runs it on the native engine, but
-that guest retires no generated native code, so the run checks the engine's
-restart and choice only.
+that guest retires no generated native code, so it exercises the engine's
+selection and restarts only.
 Another memory choice, too few `--fields` and a damaged file are refused.
 Rendered sessions are not tested with it.
 

@@ -876,7 +876,14 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         }
     }
     let renderer = if options.render {
-        let Some(renderer) = pinch64_host::session::renderer_build() else {
+        // The renderer is attached by this crate's own `rdp` feature, which
+        // pinch64-host's can be enabled without.
+        let available = if cfg!(feature = "rdp") {
+            pinch64_host::session::renderer_build()
+        } else {
+            None
+        };
+        let Some(renderer) = available else {
             fail(StartupStage::Renderer);
             return Err(String::from(
                 "--render: this build has no renderer; rebuild pinch64-headless with --features rdp",

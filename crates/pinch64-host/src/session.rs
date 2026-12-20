@@ -72,7 +72,7 @@ pub fn host_build() -> [u8; 32] {
     HOST_BUILD
 }
 
-/// The renderer's [source digest](pinch64_rdp::SOURCE_DIGEST), or `None`
+/// The renderer's source digest (`pinch64_rdp::SOURCE_DIGEST`), or `None`
 /// in a build that cannot render.
 pub fn renderer_build() -> Option<[u8; 32]> {
     #[cfg(feature = "rdp")]
