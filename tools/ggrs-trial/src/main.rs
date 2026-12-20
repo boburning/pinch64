@@ -417,9 +417,12 @@ fn main() -> std::process::ExitCode {
         .map(|(digests, stats)| {
             let first_divergence = (0..options.fields as usize)
                 .find(|&field| digests.get(field).copied().flatten() != Some(expected[field]));
-            // A desync report is a failure unless the run asked for one.
-            matched &=
-                first_divergence.is_none() && (options.perturb.is_some() || stats.desyncs == 0);
+            // A desync report is a failure unless the run made one.
+            matched &= first_divergence.is_none()
+                && (options
+                    .perturb
+                    .is_some_and(|field| field < options.fields as usize)
+                    || stats.desyncs == 0);
             serde_json::json!({
                 "first_divergence": first_divergence,
                 "stats": stats,
@@ -564,15 +567,14 @@ fn p2p(options: &Options, bytes: &[u8], script: &Script, connected: &[usize]) ->
             }
             match peer.ggrs.advance_frame() {
                 Ok(requests) => {
-                    // At the prediction limit GGRS returns no advance; that
-                    // turn is a stall, not an error.
-                    if !requests
-                        .iter()
-                        .any(|request| matches!(request, GgrsRequest::AdvanceFrame { .. }))
-                    {
+                    peer.machine.fulfil(requests);
+                    // At the prediction limit GGRS returns `Ok` without
+                    // running the next frame, sometimes after a rollback in
+                    // the same batch, so a stall is a frame that did not
+                    // move.
+                    if peer.ggrs.current_frame().max(0) as u64 == frame {
                         peer.machine.stats.prediction_stalls += 1;
                     }
-                    peer.machine.fulfil(requests);
                     // With input delay the confirmed frame can run ahead of
                     // the current one, so the last field must also have run.
                     if confirmed_before >= target && frame as i32 > target {

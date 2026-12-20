@@ -86,15 +86,18 @@ a 4-vCPU cloud host, one run for each row, 48 fields, ports 1 to 4
 connected. They are the history guest's costs, not a retail workload's.
 
 - Every layout matched the plain run on both peers, and GGRS reported no
-  desyncs. The 15 layouts were sync-test at distance 2 and 7, latency 1,
+  desyncs. The 17 layouts were sync-test at distance 2 and 7, latency 1,
   2, 3, 5 and 8 turns, prediction windows of 2 and 3, sparse saving, input
   delay 2 and 6, desync checks off, and three different port owners, with
   one peer owning three ports.
-- Three layouts reached the prediction limit. With latency 5 and a window
-  of 3, each peer stalled on 47 or 48 turns. With latency 8 and a window of
-  2, each stalled on 167 or 168 turns. Both still matched. At the limit
-  GGRS returns no advance, but without sparse saving it still asks for a
-  save, with its checksum: 219 saves for 85 advances at latency 8.
+- Five layouts reached the prediction limit, and each peer stalled on the
+  same number of turns. With latency 5 and a window of 3 it was 48 turns,
+  with or without sparse saving. With latency 8 it was 168 turns with a
+  window of 2 and 6 with the default window of 8. Latency 4 with input
+  delay 2 stalled on 2 turns. All of them matched. At the limit GGRS does
+  not advance, sometimes after a rollback in the same turn. Without sparse
+  saving it still asks for a save, with its checksum: 219 saves for 85
+  advances at latency 8 with a window of 2.
 - With `--perturb 20`, peer 1 first differed at field 20. Both peers
   reported 23 desyncs with checks on every field, or 5 with checks every 4
   fields. With checks off, GGRS reported nothing and only the trial's own
@@ -105,14 +108,14 @@ connected. They are the history guest's costs, not a retail workload's.
   ran 48 requests plus 70 replays, 83 checkpoints and 35 restores. The
   schedules are about the same.
 - Each operation took about the same time as in the reference: an advance
-  0.6 to 1.1 ms, a save 0.9 to 1.9 ms, and a load 1.0 to 1.7 ms. The load
+  0.6 to 1.1 ms, a save 0.7 to 1.9 ms, and a load 0.7 to 1.7 ms. The load
   borrows the saved state through `GameStateCell::data`. `load` would clone
   the 6 MB snapshot.
 - Desync checksums were the largest cost. Encoding and hashing the
-  snapshot took 6 to 11 ms for each save, about a third of it encoding.
+  snapshot took 5 to 11 ms for each save, about a third of it encoding.
   GGRS asks for the checksum when it saves a state, before it knows which
   states it will check. So each save pays for it, even with longer check
-  intervals. At latency 5, checksums made peer 1's work 1.9 to 2.7 s
+  intervals. At latency 5, checksums made peer 1's work 1.7 to 2.7 s
   instead of 0.5 s.
 
 `cargo deny check` with the repository's `deny.toml` (cargo-deny 0.22.3)
