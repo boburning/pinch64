@@ -90,10 +90,12 @@ const STICK_DEADZONE: &CStr = c"pinch64_stick_deadzone";
 
 const VOICE_UNIT: &CStr = c"pinch64_voice_unit";
 
+const MOUSE: &CStr = c"pinch64_mouse";
+
 /// The core options for controller Paks, console memory, saves and input, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
-const OPTIONS: [(&CStr, &CStr); PORTS + 5] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 6] = [
     (
         c"pinch64_pak1",
         c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none",
@@ -127,11 +129,27 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 5] = [
         VOICE_UNIT,
         c"Voice Recognition Unit (reload game; controller 1 Select picks a word, L3 says it); off|controller 4|controller 3|controller 2",
     ),
+    (
+        MOUSE,
+        c"N64 Mouse (reload game; reads the frontend's mouse for that port); off|controller 1|controller 2|controller 3|controller 4",
+    ),
 ];
 
 /// The port, counted from 0, that the voice unit option names, read at load.
 fn voice_unit_port() -> Option<usize> {
     option(VOICE_UNIT, |value| match value {
+        b"controller 2" => Some(1),
+        b"controller 3" => Some(2),
+        b"controller 4" => Some(3),
+        _ => None,
+    })
+    .flatten()
+}
+
+/// The port, counted from 0, that the mouse option names, read at load.
+fn mouse_port() -> Option<usize> {
+    option(MOUSE, |value| match value {
+        b"controller 1" => Some(0),
         b"controller 2" => Some(1),
         b"controller 3" => Some(2),
         b"controller 4" => Some(3),
@@ -774,6 +792,8 @@ pub(crate) struct Cartridge {
     state_size: usize,
     /// A Voice Recognition Unit plugged in at load, and its word picker.
     voice: Option<voice::VoicePicker>,
+    /// The port of an N64 Mouse plugged in at load.
+    mouse: Option<usize>,
 }
 
 /// Room above the state measured at load for what can grow later in the
@@ -877,6 +897,7 @@ impl Cartridge {
             game_boy,
             state_size: 0,
             voice: None,
+            mouse: None,
         };
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
@@ -906,6 +927,29 @@ impl Cartridge {
             self.measure_state();
         }
         attached
+    }
+
+    /// Plug an N64 Mouse into controller `port + 1` before anything runs.
+    /// The load left that port's Pak slot empty.
+    fn attach_mouse(&mut self, port: usize) -> bool {
+        let attached = self.session.attach_mouse(port);
+        if attached {
+            self.mouse = Some(port);
+            self.measure_state();
+        }
+        attached
+    }
+
+    /// For a port that holds an accessory without a Pak slot, the notice a
+    /// Pak change there gets.
+    fn slotless(&self, port: usize) -> Option<&'static CStr> {
+        if self.voice.as_ref().is_some_and(|voice| voice.port == port) {
+            Some(c"That controller holds the Voice Recognition Unit, which has no Pak slot.")
+        } else if self.mouse == Some(port) {
+            Some(c"That port holds the N64 Mouse, which has no Pak slot.")
+        } else {
+            None
+        }
     }
 
     fn update_stick_deadzone(&mut self, choice: StickDeadZone) -> Option<StickDeadZone> {
@@ -1093,10 +1137,9 @@ impl Cartridge {
     }
 
     fn select_auto_cards(&mut self, requests: [PakRequest; PORTS], choices: [PakChoice; PORTS]) {
-        let voice = self.voice.as_ref().map(|voice| voice.port);
         self.auto_cards = std::array::from_fn(|port| {
             !(port == 0 && self.game_boy.is_some())
-                && voice != Some(port)
+                && self.slotless(port).is_none()
                 && choices[port] == PakChoice::Memory
                 && requests[port].protects_card(self.session.cartridge_sha256())
         });
@@ -1139,9 +1182,11 @@ impl Cartridge {
                     PakChoice::Memory
                 };
         }
-        // The Voice Recognition Unit's port has no Pak slot.
-        if let Some(voice) = &self.voice {
-            choices[voice.port] = PakChoice::Empty;
+        // The Voice Recognition Unit's and the mouse's ports have no Pak slot.
+        for (port, choice) in choices.iter_mut().enumerate() {
+            if self.slotless(port).is_some() {
+                *choice = PakChoice::Empty;
+            }
         }
     }
 
@@ -1279,10 +1324,8 @@ impl Cartridge {
             if current == next || current == PakChoice::Transfer {
                 continue;
             }
-            if self.voice.as_ref().is_some_and(|voice| voice.port == port) {
-                notice = Some(
-                    c"That controller holds the Voice Recognition Unit, which has no Pak slot.",
-                );
+            if let Some(slotless) = self.slotless(port) {
+                notice = Some(slotless);
                 continue;
             }
             if current != PakChoice::Empty && next != PakChoice::Empty {
@@ -2039,6 +2082,7 @@ pub unsafe extern "C" fn retro_run() {
     let mut pak_report = None;
     let mut stick_report = None;
     let pads = read_pads();
+    let mouse = read_mouse();
     let ports = pads.map(|pad| pad.map(retro::controller));
     let mut voice_message = None;
     // These interfaces are acquired at load and have no per-run setters.
@@ -2127,6 +2171,13 @@ pub unsafe extern "C" fn retro_run() {
                     ports[picker.port] = None;
                     let buttons = pads[0].map_or(0, |pad| pad.buttons);
                     voice_message = picker.update(&mut cartridge.session, buttons);
+                }
+                // The mouse's port has no controller either.
+                if let Some(port) = cartridge.mouse {
+                    ports[port] = None;
+                    if let Some(input) = mouse {
+                        cartridge.session.move_mouse(input);
+                    }
                 }
                 cheat_refusals = Frontend::apply_cheats(
                     &mut state.cheats,
@@ -2820,6 +2871,34 @@ fn read_pads() -> [Option<RetroPad>; PORTS] {
     })
 }
 
+/// The mouse's left and right buttons, as the controller's A and B.
+const MOUSE_LEFT: u16 = 0x8000;
+const MOUSE_RIGHT: u16 = 0x4000;
+const _: () = assert!(MOUSE_LEFT | MOUSE_RIGHT == host::MOUSE_BUTTONS);
+
+/// The loaded cartridge's mouse input since the last run, from the
+/// frontend's mouse for that port, after this run's poll. libretro's motion
+/// is positive downward; the guest's is positive upward.
+fn read_mouse() -> Option<host::MouseInput> {
+    let port = match frontend().content.as_ref() {
+        Some(Content::Cartridge(cartridge)) => cartridge.mouse?,
+        _ => return None,
+    };
+    let input = callbacks().input_state?;
+    let read = |id| {
+        // SAFETY: frontend callback (module contract), after this run's poll.
+        unsafe { input(port as c_uint, sys::RETRO_DEVICE_MOUSE, 0, id) }
+    };
+    let held = |id, bit| if read(id) != 0 { bit } else { 0 };
+    Some(host::MouseInput {
+        // The left button is A and the right B.
+        buttons: held(sys::RETRO_DEVICE_ID_MOUSE_LEFT, MOUSE_LEFT)
+            | held(sys::RETRO_DEVICE_ID_MOUSE_RIGHT, MOUSE_RIGHT),
+        x: i32::from(read(sys::RETRO_DEVICE_ID_MOUSE_X)),
+        y: -i32::from(read(sys::RETRO_DEVICE_ID_MOUSE_Y)),
+    })
+}
+
 fn read_pad(port: usize) -> RetroPad {
     let port = port as c_uint;
     let read = |device, index, id| {
@@ -3147,6 +3226,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     }
     // Read the option first: the query can replace the environment.
     let voice_port = voice_unit_port();
+    let mouse_port = mouse_port();
     if let Some(current) = environment() {
         describe_inputs(current, voice_port.is_some());
     }
@@ -3227,6 +3307,26 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         if let Some(port) = voice_port {
             choice[port] = PakChoice::Empty;
         }
+        // So does the mouse, unless the unit or the Transfer Pak is there.
+        let mouse_port = mouse_port.filter(|&port| {
+            let taken = if voice_port == Some(port) {
+                Some("the Voice Recognition Unit")
+            } else if port == 0 && game_boy.is_some() {
+                Some("the Transfer Pak")
+            } else {
+                None
+            };
+            if let Some(taken) = taken {
+                warn_text(&format!(
+                    "Pinch64: controller {} holds {taken}, so the N64 Mouse is not plugged in\n",
+                    port + 1
+                ));
+            }
+            taken.is_none()
+        });
+        if let Some(port) = mouse_port {
+            choice[port] = PakChoice::Empty;
+        }
         resolved_paks = Some((requests, choice));
         // Match the initial save RAM so a new card needs no second boot.
         let accessory = match choice[0] {
@@ -3269,6 +3369,13 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                         "Pinch64: Voice Recognition Unit in controller {}\n",
                         port + 1
                     ));
+                }
+                if let Some(port) = mouse_port {
+                    assert!(
+                        cartridge.attach_mouse(port),
+                        "a booted cartridge that has not run takes the mouse in an empty port"
+                    );
+                    info_text(&format!("Pinch64: N64 Mouse in controller {}\n", port + 1));
                 }
                 cartridge.stick_deadzone = StickDeadZone::current();
                 cartridge.select_auto_cards(requests, choice);
@@ -3763,6 +3870,39 @@ mod tests {
             assert!(cart.session.extra_controller_pak(3).is_none());
             assert_eq!(cart.session.machine().voice_unit_port(), Some(3));
         }
+    }
+
+    #[test]
+    fn the_mouses_port_never_takes_a_card() {
+        use PakChoice::{Empty, Memory};
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+        let mut cart = Cartridge::new(session, [Empty; PORTS], None, false);
+        assert!(cart.attach_mouse(0));
+        // An automatic card for controller 1 is dropped at the first run and
+        // at a later reset, and the mouse stays.
+        let choices = [Memory, Empty, Memory, Empty];
+        for started in [false, true] {
+            cart.started = started;
+            cart.select_auto_cards([PakRequest::Auto; PORTS], choices);
+            assert!(!cart.auto_cards[0]);
+            cart.auto_cards[0] = true;
+            if started {
+                cart.reset(choices);
+            } else {
+                cart.adopt_memory(Some(choices));
+            }
+            assert_eq!(cart.pak, [Empty, Empty, Memory, Empty]);
+            assert!(cart.session.controller_pak().is_none());
+            assert_eq!(cart.session.machine().mouse_port(), Some(0));
+        }
+        // A live Pak change cannot reach it.
+        cart.pending_paks[0] = Some(Memory);
+        assert_eq!(
+            cart.change_paks(None),
+            Some(c"That port holds the N64 Mouse, which has no Pak slot.")
+        );
+        assert_eq!(cart.pak[0], Empty);
     }
 
     #[test]
