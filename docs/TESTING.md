@@ -1327,7 +1327,8 @@ and one `--pak-change REQUEST:PORT=…` per `pak` line at the request it names,
 with a card file of the named SHA-256 for `controller`. Other Pak changes are
 refused before boot, with the movie's list in the message. `pak` lines name
 ports 1–4, come in request then port order, at most one per port and request.
-A movie with a `voice-unit` line plugs the unit into that port at boot and
+A movie with a `voice-unit` line (whose port has no Pak in the start line
+or a `pak` line) plugs the unit into that port at boot and
 says each `say` line's utterance before its request. The unit must take it
 there, after the game read the previous one, or the run fails with a
 ``--movie `say REQUEST WORD`: the unit refused it`` problem; the outcomes

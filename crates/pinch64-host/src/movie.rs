@@ -40,7 +40,8 @@
 //!   least 1. The start line binds the memory choices, the save, the
 //!   cartridge clock and the controller accessories at boot by content.
 //! - An optional `voice-unit` line says that a Voice Recognition Unit was
-//!   plugged into controller `PORT` (2 to 4) at boot. Each `say` line that
+//!   plugged into controller `PORT` (2 to 4) at boot, where the start line
+//!   puts no Pak. Each `say` line that
 //!   follows is an utterance said to the unit before request `REQUEST`
 //!   (below `N`): dictionary word `WORD`, counted from 0 in the order the
 //!   game loaded them, or `none` for speech that matches no word. Requests

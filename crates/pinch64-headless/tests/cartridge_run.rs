@@ -3828,6 +3828,15 @@ fn a_movie_records_utterances_and_says_them_again() {
         assert_eq!(json["movie"]["result"], "diverged", "{json}");
         assert_eq!(json["movie"]["divergence"]["request"], differs, "{json}");
     }
+    // The run without the first utterance stops there, before the second.
+    let (output, _) = run_json(&rom, &["--movie", &path("unsaid.movie")]);
+    assert!(
+        stderr(&output).contains(&format!(
+            "--movie `say {second} none`: not reached before the run ended"
+        )),
+        "{}",
+        stderr(&output)
+    );
 
     // Before the first field the unit is not listening, so it refuses.
     let early = edit("early.movie", &format!("say {request} none"), "say 0 none");
