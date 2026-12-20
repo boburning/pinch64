@@ -3756,31 +3756,45 @@ Transport, peers and live audio and rumble delivery are not part of either
 mode; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
 
 Before the session, `--contract-out FILE` writes this peer's session
-contract (`pinch64_host::session`): the core's snapshot schema, the render
-setting, the CPU and RSP engines, what the core resolved from the image, the
-canonical SHA-256 of the image that boots, each `--patch` file's SHA-256 in
-order, the script's `start boot` line (memory, EEPROM mode, save, clock and
-each port's Pak by content), the ports connected at the first request, and
-the timeline: `predict`, or `delay D` under `--delay`. `--join FILE` reads
-another peer's contract and refuses to start (exit 1, startup stage
-`contract`) unless every line is equal, naming each difference on stderr.
-Two patch sets that give the same bytes still differ. The renderer's and
-the host's builds are not identified yet, so peers also run one release.
+contract (`pinch64_host::session`): the core's snapshot schema, the host
+build (`pinch64-host`'s sources and features, with the renderer boundary's
+Rust sources in `rdp` builds), the render setting, the renderer build
+(`none`, or the SHA-256 of the native sources the renderer was compiled
+from after the pinned patches), the CPU and RSP engines, what the core
+resolved from the image, the canonical SHA-256 of the image that boots,
+each `--patch` file's SHA-256 in order, the script's `start boot` line
+(memory, EEPROM mode, save, clock and each port's Pak by content), the
+ports connected at the first request, and the timeline: `predict`, or
+`delay D` under `--delay`. `--join FILE` reads another peer's contract
+and refuses to start (exit 1, startup stage `contract`) unless every line
+is equal, naming each difference on stderr.
+Two patch sets that give the same bytes still differ. The host line counts
+the features Cargo resolved for that build, and a workspace build can
+enable more than one package alone, so peers build the same way. The
+compiler, the
+adapter that supplies inputs, and the Vulkan device and driver are not
+identified.
 Output format, paths, host rumble delivery and, when peers predict, each
 peer's lateness are its own. A test checks that equal peers join with
 different lateness and that peers with another memory choice, Pak, save,
 connected port, patched image or header, patch set or delay are refused
-with the matching reasons.
+with the matching reasons, as is a contract from another host or renderer
+build; an `rdp` build also checks that a rendered session names its
+renderer and is refused by a peer that does not render.
 
 `--interrupt` ends the session as a lost connection would: the late
 ports' entries after the last request never arrive, so its predictions are
 neither repaired nor published (`interrupted` true, `complete` false). It
-exits 0 when every request ran and every output was written.
+exits 0 when every request ran, every published request that ran again
+matched and every output was written.
 `--recovery-out FILE` writes the session's recovery point: the machine as
 of the last published request and this peer's contract. When later requests
 ran on predictions, the session first restores the latest checkpoint at or
 before that request and runs the confirmed requests to it again on its
-engine. Each must give the effects it published, or nothing is written.
+engine. Each must give the effects it published, or the recovery file is
+not written. That restore and those runs count in the `restore` and
+`replay_request` timings, `rechecked_requests` and the native engine's
+`restarts`, not in `rollbacks` or `replayed_requests`.
 `--resume FILE` boots as the original session did, refuses (startup stage
 `resume`) unless the contracts are equal, restores the state and runs the
 script from the next request to `--fields`, which counts from the
@@ -3794,7 +3808,9 @@ build. A test interrupts a session with ports two to five requests late
 after 16 requests, checks that it publishes the plain run's save after the
 11 confirmed requests, and resumes it to 32 requests with other lateness,
 at checkpoint spacings 1 and 4. The resumed trace and save must equal the
-plain run's. A native-cpu build also runs it on the native engine.
+plain run's. A native-cpu build also runs it on the native engine, but
+that guest retires no generated native code, so it exercises the engine's
+selection and restarts only.
 Another memory choice, too few `--fields` and a damaged file are refused.
 Rendered sessions are not tested with it.
 

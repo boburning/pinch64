@@ -1121,14 +1121,23 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
     let text = std::fs::read_to_string(&contract).unwrap();
     let (_, plain) = run_json(&rom, &["--fields", "1", "--input", input.to_str().unwrap()]);
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "pinch64-session-contract 1");
-    assert_eq!(lines[3..5], ["cpu reference", "rsp reference"]);
+    assert_eq!(lines[0], "pinch64-session-contract 2");
+    assert!(lines[2].starts_with("host ") && lines[2].len() == 5 + 64);
     assert_eq!(
-        lines[6],
+        lines[3..7],
+        [
+            "render off",
+            "renderer none",
+            "cpu reference",
+            "rsp reference"
+        ]
+    );
+    assert_eq!(
+        lines[8],
         format!("program {}", plain["cartridge_sha256"].as_str().unwrap())
     );
     assert_eq!(
-        &lines[7..],
+        &lines[9..],
         [
             "patches none",
             "start boot",
@@ -1206,6 +1215,37 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
         &["--patch", &to_11, "--patch", &back_to_22],
         &["other patches"],
     );
+
+    // Another build of the host code or of the renderer.
+    let other_build = |key: &str| {
+        let line = lines.iter().find(|line| line.starts_with(key)).unwrap();
+        text.replace(*line, &format!("{key}{}", "0".repeat(64)))
+    };
+    std::fs::write(&contract, other_build("host ")).unwrap();
+    refused(
+        &[],
+        &["another build of the host code that runs the session"],
+    );
+    std::fs::write(
+        &contract,
+        text.replace("renderer none", &format!("renderer {}", "0".repeat(64))),
+    )
+    .unwrap();
+    refused(&[], &["another renderer build: here `renderer none`"]);
+    if cfg!(feature = "rdp") {
+        let (output, report) = session(&["--render"], false);
+        assert!(output.status.success(), "{report}");
+        let rendered = std::fs::read_to_string(&contract).unwrap();
+        let rendered: Vec<&str> = rendered.lines().collect();
+        assert_eq!(rendered[3], "render 1");
+        let digest = rendered[4].strip_prefix("renderer ").unwrap();
+        assert!(digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(rendered[..3], lines[..3]);
+        refused(
+            &[],
+            &["another rendering setting", "another renderer build"],
+        );
+    }
 
     // A contract must be one, whole.
     std::fs::write(&contract, text.replace("timeline predict\n", "")).unwrap();

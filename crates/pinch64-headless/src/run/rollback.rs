@@ -875,13 +875,33 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             ));
         }
     }
+    let renderer = if options.render {
+        // The renderer is attached by this crate's own `rdp` feature, which
+        // pinch64-host's can be enabled without.
+        let available = if cfg!(feature = "rdp") {
+            pinch64_host::session::renderer_build()
+        } else {
+            None
+        };
+        let Some(renderer) = available else {
+            fail(StartupStage::Renderer);
+            return Err(String::from(
+                "--render: this build has no renderer; rebuild pinch64-headless with --features rdp",
+            ));
+        };
+        Some(renderer)
+    } else {
+        None
+    };
     let contract = Contract::new(&ContractParts {
         core: &pinch64_core::snapshot_schema(),
+        host: &pinch64_host::session::host_build(),
         render: if options.render {
             Render::Scale(1)
         } else {
             Render::Off
         },
+        renderer: renderer.as_ref(),
         native_cpu: options.native_cpu,
         native_rsp: session.native_rsp(),
         cartridge: cartridge.expect("the image booted"),

@@ -4,9 +4,11 @@
 //! on before any of them boots.
 //!
 //! ```text
-//! pinch64-session-contract 1
+//! pinch64-session-contract 2
 //! core SHA256
+//! host SHA256
 //! render off|1|2
+//! renderer none|SHA256
 //! cpu reference|native
 //! rsp reference|native
 //! cartridge save KIND television ntsc|pal clock no|yes
@@ -22,9 +24,14 @@
 //! texts are equal.
 //!
 //! - `core` is the core's [snapshot schema](pinch64_core::snapshot_schema),
-//!   which identifies its sources and features. It does not identify the
-//!   renderer's or the host's build: until other builds are shown to run
-//!   the same machine, peers also run one release of those.
+//!   which identifies its sources and features. `host` is [`host_build`]:
+//!   this crate's sources and features, which run the session's requests
+//!   and restores, with the renderer boundary's Rust sources when built with
+//!   `rdp`. `renderer` is `none` when nothing is rendered, else
+//!   [`renderer_build`], the native sources the renderer was compiled from.
+//!   Until other builds are shown to run the same machine, peers run the
+//!   same sources. No line identifies the compiler, the adapter that
+//!   supplies the inputs, or the Vulkan device and driver.
 //! - `render` and `cartridge` are a [movie](crate::movie)'s lines: whether
 //!   RDP work is rendered and at which launch scale, since rendering writes
 //!   guest memory, and what the core resolved from the image's header and
@@ -54,13 +61,36 @@ use std::fmt::Write as _;
 use crate::movie::{Cartridge, Render};
 use crate::script::Start;
 
-const MAGIC: &str = "pinch64-session-contract 1";
+const MAGIC: &str = "pinch64-session-contract 2";
+
+const HOST_BUILD: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/host_build.rs"));
+
+/// The SHA-256 of this crate's sources and enabled features and, in `rdp`
+/// builds, of `pinch64-rdp`'s Rust sources: the host code that runs a
+/// session's requests.
+pub fn host_build() -> [u8; 32] {
+    HOST_BUILD
+}
+
+/// The renderer's source digest (`pinch64_rdp::SOURCE_DIGEST`), or `None`
+/// in a build that cannot render.
+pub fn renderer_build() -> Option<[u8; 32]> {
+    #[cfg(feature = "rdp")]
+    return Some(pinch64_rdp::SOURCE_DIGEST);
+    #[cfg(not(feature = "rdp"))]
+    None
+}
 
 /// The keys of a contract's lines after the first, in order, with what a
 /// difference in each means for the player.
-const LINES: [(&str, &str); 10] = [
+const LINES: [(&str, &str); 12] = [
     ("core", "another Pinch64 build or feature set"),
+    (
+        "host",
+        "another build of the host code that runs the session",
+    ),
     ("render", "another rendering setting"),
+    ("renderer", "another renderer build"),
     ("cpu", "another CPU engine"),
     ("rsp", "another RSP engine"),
     (
@@ -101,13 +131,17 @@ impl std::fmt::Display for Timeline {
 /// What one peer would boot, as a [`Contract`] text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contract {
-    lines: [String; 10],
+    lines: [String; 12],
 }
 
 /// Everything a peer resolved before boot, from which its contract is made.
 pub struct ContractParts<'a> {
     pub core: &'a [u8; 32],
+    /// Normally [`host_build`].
+    pub host: &'a [u8; 32],
     pub render: Render,
+    /// Normally [`renderer_build`] when rendering, else `None`.
+    pub renderer: Option<&'a [u8; 32]>,
     pub native_cpu: bool,
     pub native_rsp: bool,
     pub cartridge: Cartridge,
@@ -127,10 +161,18 @@ impl Contract {
             matches!(parts.start, Start::Boot { .. }),
             "a session boots a cartridge"
         );
-        let mut core = String::from("core ");
-        for byte in parts.core {
-            write!(core, "{byte:02x}").expect("writing to a String");
-        }
+        assert_eq!(
+            parts.render == Render::Off,
+            parts.renderer.is_none(),
+            "a renderer is named exactly when the session renders"
+        );
+        let hex = |key: &str, bytes: &[u8; 32]| {
+            let mut line = format!("{key} ");
+            for byte in bytes {
+                write!(line, "{byte:02x}").expect("writing to a String");
+            }
+            line
+        };
         let list = |items: Vec<String>| {
             if items.is_empty() {
                 String::from("none")
@@ -146,8 +188,13 @@ impl Contract {
             .collect();
         Self {
             lines: [
-                core,
+                hex("core", parts.core),
+                hex("host", parts.host),
                 format!("render {}", parts.render),
+                parts.renderer.map_or_else(
+                    || String::from("renderer none"),
+                    |bytes| hex("renderer", bytes),
+                ),
                 format!("cpu {}", engine(parts.native_cpu)),
                 format!("rsp {}", engine(parts.native_rsp)),
                 parts.cartridge.to_string(),
@@ -239,7 +286,9 @@ mod tests {
     fn contract(start: &Start, patches: &[String], connected: [bool; 4]) -> Contract {
         Contract::new(&ContractParts {
             core: &[0xab; 32],
+            host: &[0x12; 32],
             render: Render::Off,
+            renderer: None,
             native_cpu: true,
             native_rsp: false,
             cartridge: Cartridge {
@@ -263,11 +312,13 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "pinch64-session-contract 1\ncore {}\nrender off\ncpu native\nrsp reference\n\
+                "pinch64-session-contract 2\ncore {}\nhost {}\nrender off\nrenderer none\n\
+                 cpu native\nrsp reference\n\
                  cartridge save none television ntsc clock no\nprogram {}\n\
                  patches {}\nstart boot expansion-pak pak {} port 3 rumble\nports 1 2\n\
                  timeline delay 3\n",
                 "ab".repeat(32),
+                "12".repeat(32),
                 "cd".repeat(32),
                 "01".repeat(32),
                 "ef".repeat(32),
@@ -303,18 +354,18 @@ mod tests {
         let text = contract(&start(false, None), &[], [true; 4]).to_text();
         let lines: Vec<&str> = text.lines().collect();
         let refused = |text: String| Contract::parse(&text).unwrap_err();
-        assert!(refused(text.replacen("contract 1", "contract 2", 1)).contains("first line"));
+        assert!(refused(text.replacen("contract 2", "contract 1", 1)).contains("first line"));
         // A line missing, two swapped, one repeated, one extra.
         assert!(
-            refused(lines[..10].join("\n") + "\n").contains("line 11: expected a `timeline` line")
+            refused(lines[..12].join("\n") + "\n").contains("line 13: expected a `timeline` line")
         );
         let mut swapped = lines.clone();
         swapped.swap(1, 2);
         assert!(refused(swapped.join("\n") + "\n").contains("line 2: expected `core ...`"));
-        assert!(refused(format!("{text}ports 1\n")).contains("line 12: the contract has ended"));
+        assert!(refused(format!("{text}ports 1\n")).contains("line 14: the contract has ended"));
         assert!(refused(text.replace('\n', "\r\n")).contains("line feeds only"));
         assert!(refused(text.trim_end().to_owned()).contains("line feeds only"));
-        assert!(refused(text.replace("render off", "render ")).contains("line 3"));
-        assert!(refused(text.replace("render off", "render  off")).contains("line 3"));
+        assert!(refused(text.replace("render off", "render ")).contains("line 4"));
+        assert!(refused(text.replace("render off", "render  off")).contains("line 4"));
     }
 }

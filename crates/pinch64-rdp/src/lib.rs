@@ -21,6 +21,11 @@ mod ffi;
 
 pub use ffi::FrontendDevice;
 
+/// SHA-256 of the native sources the renderer was compiled from, after the
+/// pinned patches: paraLLEl-RDP, Granite, Volk, the headers they include and
+/// the C ABI shim. It does not identify the compiler or the Vulkan driver.
+pub const SOURCE_DIGEST: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/source_digest.rs"));
+
 /// Base RDRAM capacity (4 MiB). Upstream's copy fallback needs a power of two.
 pub const RDRAM_BASE_BYTES: usize = 4 << 20;
 /// Expanded RDRAM capacity (8 MiB).
