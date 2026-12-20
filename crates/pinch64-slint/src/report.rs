@@ -298,6 +298,7 @@ fn worker(session: &mut Value, view: &Observation) {
     let pacing = view.pacing_health;
     session["worker_pacing"] = json!({
         "requests": pacing.requests,
+        "timeline": view.revision.timeline,
         "guest_ticks": view.guest_ticks,
         "late_requests": pacing.late_requests,
         "rebases": pacing.rebases,

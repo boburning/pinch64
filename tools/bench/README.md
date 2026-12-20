@@ -1524,6 +1524,11 @@ on the owner's PC. Use a named installed Windows Slint candidate and the
 [worker timing boundaries](../../crates/pinch64-player/README.md#timing-boundaries).
 `--qpc` compares two paused reports from one reference CPU session.
 It needs the resumed `worker_run` and the advance in session counters.
+Slint reports with `worker_pacing.timeline` must agree on that counter.
+Restart or loading a temporary state between reports invalidates the pair,
+even if the final guest clock is ahead. Older reports can omit the counter
+on both sides. Check the session and uninterrupted play yourself in every
+case. The counter can repeat in another session and cannot detect a hold.
 The [earlier installed baseline](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790917686)
 has session totals alone. They cannot reconstruct that run’s bursts.
 
