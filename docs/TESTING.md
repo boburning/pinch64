@@ -4394,8 +4394,8 @@ is refused like any other input.
 The patched image is the run's content: `cartridge_sha256`, and so
 movies, traces and snapshots, bind the patched image's canonical SHA-256,
 and the report keeps the original's under `patches.original_sha256` with
-each patch file's SHA-256. A movie recorded with patches replays only when the
-patches produce the same image. Headless runs take saves only from explicit `--save`
+each patch file's SHA-256. A movie recorded with patches replays only on the
+same patched image, whether `--patch` builds it or the file already holds it. Headless runs take saves only from explicit `--save`
 files, so patched progress stays apart unless the user passes the same
 file; separating a player's default progress waits for the Slint player
 (#370). The unit tests in `pinch64_host::patch` and

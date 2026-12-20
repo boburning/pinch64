@@ -6340,6 +6340,19 @@ fn a_bps_patch_changes_the_image_that_boots_and_its_identity() {
         "input",
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("damaged"));
+    // A patch whose result is no cartridge image is refused as the patched
+    // image, not as the file.
+    let broken = scratch.file("broken.bps", &bps_replacing(&original, 1, 0x00));
+    let output = assert_startup_error(
+        &rom,
+        &["--fields", "1", "--patch", broken.to_str().unwrap()],
+        "input",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the patched image") && !stderr.contains("plain.z64"),
+        "{stderr}"
+    );
     // An output path that names a patch is refused before anything runs.
     let movie_over_patch = assert_startup_error(
         &rom,

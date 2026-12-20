@@ -141,8 +141,9 @@ impl Bps {
                         .ok_or_else(|| damaged("a source copy moves outside the source"))?;
                     let start = usize::try_from(source_offset)
                         .map_err(|_| damaged("a source copy is outside the source"))?;
-                    let read = source
-                        .get(start..start + length)
+                    let read = start
+                        .checked_add(length)
+                        .and_then(|end| source.get(start..end))
                         .ok_or_else(|| damaged("a source copy is outside the source"))?;
                     target.extend_from_slice(read);
                     source_offset += length as u64;
@@ -207,12 +208,20 @@ fn moved(offset: u64, data: u64) -> Option<u64> {
 
 /// The canonical big-endian order of a raw image, if its first word is a
 /// recognized cartridge signature.
+/// `None` for bytes already in that order, which the caller tried as given.
 fn canonical(bytes: &[u8]) -> Option<Vec<u8>> {
     let signature = bytes.first_chunk::<4>().copied()?;
     CartridgeImage::check_layout(signature, bytes.len()).ok()?;
-    CartridgeImage::from_bytes(bytes.to_vec())
-        .ok()
-        .map(|image| image.bytes().to_vec())
+    let unit = match signature {
+        CartridgeImage::Z64_SIGNATURE => return None,
+        [0x37, 0x80, 0x40, 0x12] => 2,
+        _ => 4,
+    };
+    let mut canonical = bytes.to_vec();
+    for group in canonical.chunks_exact_mut(unit) {
+        group.reverse();
+    }
+    Some(canonical)
 }
 
 /// Apply one patch to the raw image `bytes`: as given, or in their
@@ -225,6 +234,7 @@ pub fn apply(bytes: Vec<u8>, patch: &Bps) -> Result<(Vec<u8>, SourceView), Strin
     let (view, source) = if fits(&bytes) {
         (SourceView::AsGiven, bytes)
     } else if let Some(canonical) = canonical(&bytes).filter(|bytes| fits(bytes)) {
+        drop(bytes);
         (SourceView::Canonical, canonical)
     } else {
         return Err(format!(
