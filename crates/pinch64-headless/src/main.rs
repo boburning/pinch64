@@ -383,6 +383,18 @@ enum CartridgeAction {
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
+        /// Apply this BPS patch to the cartridge image before boot, as for
+        /// `cartridge run`. Repeat to apply several in order.
+        #[arg(long = "patch", value_name = "FILE")]
+        patches: Vec<PathBuf>,
+        /// Write this peer's session contract before the session: what it
+        /// boots, which another peer passes to --join.
+        #[arg(long, value_name = "FILE")]
+        contract_out: Option<PathBuf>,
+        /// Compare this peer with the session contract another peer wrote
+        /// and refuse to start, naming every difference, unless they agree.
+        #[arg(long, value_name = "FILE")]
+        join: Option<PathBuf>,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
         /// Checkpoints then include the renderer's continuation.
@@ -629,6 +641,7 @@ enum StartupStage {
     ReadPak,
     Boot,
     Input,
+    Contract,
     Renderer,
 }
 
@@ -790,6 +803,9 @@ fn main() -> ExitCode {
                     port_rumble_pak,
                     delay,
                     expansion_pak,
+                    patches,
+                    contract_out,
+                    join,
                     render,
                     format,
                 } => run::rollback::run(&run::rollback::RollbackOptions {
@@ -807,6 +823,9 @@ fn main() -> ExitCode {
                         .collect::<Vec<_>>(),
                     delay,
                     expansion_pak,
+                    patches: &patches,
+                    contract_out: contract_out.as_deref(),
+                    join: join.as_deref(),
                     render,
                     format,
                 }),

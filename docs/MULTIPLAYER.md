@@ -94,7 +94,9 @@ claims require their native evidence under the existing host scope.
    online until every affected transition can be ordered, agreed and replayed
    with compatible media and independently verified effects.
    Exchange no ROM or firmware. Reject incompatibilities before boot with
-   a player-facing explanation. Qualify broader cross-version or cross-host
+   a player-facing explanation. The headless
+   [rollback reference](TESTING.md#rollback-reference) writes and compares
+   a first exact contract of this kind (`pinch64_host::session`). Qualify broader cross-version or cross-host
    interoperability through evidence and explicit compatibility rules.
 2. Assign stable guest simulation intervals and agreed per-port input entries.
    Start by testing completed guest VI-field boundaries, tracking before/after

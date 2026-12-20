@@ -705,6 +705,106 @@ fn a_rollback_session_publishes_only_confirmed_rumble() {
 }
 
 #[test]
+fn peers_join_only_when_they_would_boot_the_same_machine() {
+    let scratch = Scratch::new("rollback-join");
+    let original = with_sram(history_image(true));
+    let rom = scratch.file("history.z64", &original);
+    let script = history_script(4);
+    let input = scratch.file("history.script", script.as_bytes());
+    // Port 4 empty at the first request.
+    let three = scratch.file(
+        "three.script",
+        script.replace("0 port 4 ", "1 port 4 ").as_bytes(),
+    );
+    let save = scratch.file("other.sav", &[0x5a; 0x8000]);
+    // Two patch sets that give the same bytes, and one that gives others.
+    let at = original.len() - 8;
+    let mut detour = original.clone();
+    detour[at] = 0x11;
+    let to_22 = scratch.file("to-22.bps", &bps_replacing(&original, at, 0x22));
+    let to_11 = scratch.file("to-11.bps", &bps_replacing(&original, at, 0x11));
+    let back_to_22 = scratch.file("back.bps", &bps_replacing(&detour, at, 0x22));
+    let path = |path: &Path| path.to_str().unwrap().to_owned();
+    let contract = scratch.0.join("peer.contract");
+    let session = |extra: &[&str], join: bool| {
+        let mut args = vec!["--fields", "4", "--late", "2=1"];
+        args.extend(extra);
+        if !args.contains(&"--input") {
+            args.extend(["--input", input.to_str().unwrap()]);
+        }
+        let flag = if join { "--join" } else { "--contract-out" };
+        args.extend([flag, contract.to_str().unwrap()]);
+        rollback_json(&rom, &args)
+    };
+
+    let (output, report) = session(&[], false);
+    assert!(output.status.success(), "{report}");
+    let text = std::fs::read_to_string(&contract).unwrap();
+    let (_, plain) = run_json(&rom, &["--fields", "1", "--input", input.to_str().unwrap()]);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "pinch64-session-contract 1");
+    assert_eq!(
+        lines[4],
+        format!("program {}", plain["cartridge_sha256"].as_str().unwrap())
+    );
+    assert_eq!(&lines[5..], ["patches none", "start boot", "ports 1 2 3 4"]);
+    // Lateness and the output format are each peer's own.
+    let (output, report) = session(&["--late", "3=2"], true);
+    assert!(output.status.success(), "{report}");
+    let joined = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "rollback", "--fields", "4", "--late", "4=3"])
+        .args(["--input", input.to_str().unwrap()])
+        .args(["--join", contract.to_str().unwrap()])
+        .arg(&rom)
+        .output()
+        .unwrap();
+    assert!(joined.status.success());
+
+    let refused = |extra: &[&str], reasons: &[&str]| {
+        let (output, report) = session(extra, true);
+        assert_eq!(output.status.code(), Some(1), "{extra:?}: {report}");
+        assert_eq!(report["stage"], "contract", "{extra:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("the peer would boot another machine"),
+            "{stderr}"
+        );
+        for reason in reasons {
+            assert!(stderr.contains(reason), "{extra:?}: {stderr}");
+        }
+        assert_eq!(stderr.matches("\n- ").count(), reasons.len(), "{stderr}");
+    };
+    refused(&["--expansion-pak"], &["other boot hardware or media"]);
+    refused(&["--port-rumble-pak", "3"], &["`start boot port 3 rumble`"]);
+    refused(&["--save", &path(&save)], &["`start boot save "]);
+    refused(
+        &["--input", &path(&three)],
+        &["other connected controllers: here `ports 1 2 3`"],
+    );
+    refused(
+        &["--patch", &path(&to_22)],
+        &["another cartridge image", "other patches"],
+    );
+
+    // Peers agree on how the image was made as well as on its bytes.
+    let (output, report) = session(&["--patch", &path(&to_22)], false);
+    assert!(output.status.success(), "{report}");
+    let (output, report) = session(&["--patch", &path(&to_22)], true);
+    assert!(output.status.success(), "{report}");
+    let (to_11, back_to_22) = (path(&to_11), path(&back_to_22));
+    refused(
+        &["--patch", &to_11, "--patch", &back_to_22],
+        &["other patches"],
+    );
+
+    // A contract must be one, whole.
+    std::fs::write(&contract, text.replace("ports 1 2 3 4\n", "")).unwrap();
+    let (output, _) = session(&[], true);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("expected a `ports` line"));
+}
+
+#[test]
 fn the_trace_shows_where_another_confirmed_input_diverges() {
     let scratch = Scratch::new("rollback-divergence");
     let rom = scratch.file("history.z64", &history_image(false));
