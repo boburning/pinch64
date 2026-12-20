@@ -7173,8 +7173,8 @@ fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
     let scratch = Scratch::new("empty-transfer-pak");
     let rom = scratch.file("tpak.z64", &transfer_pak_image());
     let rom_path = rom.to_str().unwrap();
-    // The guest's status query and writes reach the empty Pak in port 1,
-    // which keeps no cartridge to change.
+    // Empty Paks in port 1 and in port 3, which uses the extra-port path,
+    // report no cartridge and nothing to save.
     let (output, json) = run_json(
         &rom,
         &[
@@ -7183,13 +7183,13 @@ fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
             "--replay-trace",
             "--transfer-pak",
             "1=none",
+            "--transfer-pak",
+            "3=none",
         ],
     );
     assert!(output.status.success(), "{json}");
-    assert_eq!(
-        json["paks"],
-        serde_json::json!([{"kind": "transfer_pak", "changed": false}, null, null, null])
-    );
+    let empty = serde_json::json!({"kind": "transfer_pak", "changed": false});
+    assert_eq!(json["paks"], serde_json::json!([empty, null, empty, null]));
     let text = pinch64(&[
         "cartridge",
         "run",
@@ -7197,12 +7197,17 @@ fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
         "1",
         "--transfer-pak",
         "1=none",
+        "--transfer-pak",
+        "3=none",
         rom_path,
     ]);
-    assert!(
-        String::from_utf8_lossy(&text.stdout).contains("Port 1 Transfer Pak with no cartridge"),
-        "{text:?}"
-    );
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    for port in [1, 3] {
+        assert!(
+            stdout.contains(&format!("Port {port} Transfer Pak with no cartridge")),
+            "{text:?}"
+        );
+    }
     // A trace checks the empty Pak through the machine state: it matches
     // with the empty Pak and diverges at once with a cartridge in it.
     let lines: Vec<&str> = json["fields"]
@@ -7222,6 +7227,8 @@ fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
             trace_path,
             "--transfer-pak",
             "1=none",
+            "--transfer-pak",
+            "3=none",
         ],
     );
     assert!(output.status.success(), "{json}");
@@ -7237,6 +7244,8 @@ fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
             trace_path,
             "--transfer-pak",
             &game_boy_path,
+            "--transfer-pak",
+            "3=none",
         ],
     );
     assert_eq!(output.status.code(), Some(1), "{json}");

@@ -1085,7 +1085,7 @@ it from a copy of a save instead: the RAM, then for a timer the 48-byte clock
 footer that BGB and SameBoy write. The input is never written.
 `--game-boy-save-out PORT=FILE` writes the final save in the same layout to a
 new file, with the clock as guest time left it and the time of writing.
-JSON `paks` reports `{"kind": "transfer_pak", "rom_sha256": …,
+For a cartridge, JSON `paks` reports `{"kind": "transfer_pak", "rom_sha256": …,
 "initial_ram_sha256": …, "final_ram_sha256": …, "changed": …}` and, with an
 output, `"written"`. The RAM digests leave out the clock; a cartridge
 without RAM has neither digest, and `changed` is then false. A cartridge
