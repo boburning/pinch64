@@ -78,7 +78,7 @@ a separate engine. CPU and RSP semantic operations remain distinct.
 | --- | --- | --- |
 | Reference interpretation | Correctness diagnosis, cold/uncovered instructions, restricted hosts, fallback | Permanent capability; continue independent conformance and ordinary performance work. |
 | Cached or optimized IR interpretation | Reduce decode/dispatch without executable memory | Compare only against a measured decode/dispatch cost. Reuse semantic facts and honor fetch visibility; retain existing negative experiments. |
-| Dynamic recompilation / DBT | Discover actual code and compile under current mapping/mode | Main incremental native route. Broaden useful coverage under existing semantics and exact exits before adding another backend. |
+| Dynamic recompilation / DBT | Discover actual code and compile under current mapping/mode | Main incremental native route. Broaden useful coverage under existing semantics and exact exits before adding another backend. CPU speed work is [parked](#native-cpu-speed-parked): at today's entry cost, coverage alone does not reduce CPU time. |
 | Static/AOT recompilation | Prepare justified executable candidates before demand | Useful optional producer of the same guarded translations. Unknown control flow retains generic dispatch. Source/function recovery is not a prerequisite. |
 | Hybrid static/dynamic execution | Combine static candidates, runtime discovery and fallback | Recommended long-term composition; no separate guest state or semantic implementation. |
 | Persistent compiled-code reuse | Avoid repeated compilation across launches | E12 experiment after relevant lifetime qualification; adopt only with worthwhile cold/warm or frame-tail benefit and bounded storage/trust costs. |
@@ -320,6 +320,8 @@ memory accesses saves more than validation and state reconstruction cost.
 A changed instruction view, unknown target, exception or deadline must
 return the exact completed prefix. Include first-use compilation, code
 size and invalidation in the [transfer trial](#decisions-unresolved-questions-and-next-result).
+CPU region speed work is [parked](#native-cpu-speed-parked) until its
+reopen condition is met.
 
 **RSP regions.** [Ready blocks already chain](../crates/pinch64-core/src/rsp/blocks.rs).
 If returning to the host between them is expensive, test compiling a hot
@@ -858,7 +860,8 @@ publishing ROM bytes, proprietary recovered code, personal saves or raw traces.
 
 Keep one machine, reference execution, distinct CPU/RSP semantics, Cranelift
 and exact continuation. Improve [existing RSP blocks](#rsp-block-compilation)
-or CPU regions where the installed player spends time. Keep synchronous
+where the installed player spends time; CPU region speed work is
+[parked](#native-cpu-speed-parked). Keep synchronous
 demand as the control. Revisit [scheduling](#compiler-scheduling-and-promotion),
 preparation or persistent reuse when stalls or repeated costs justify their
 resource and lifetime costs. A second backend needs a measured gap. Native
@@ -896,3 +899,86 @@ Use the [existing owners](IMPLEMENTATION_PLAN.md#generalized-whole-game-progress
 for a later complete playthrough and a separate late-game or unfamiliar-engine
 test. Discovery, service equivalence, restricted-platform loading and performance
 across the library remain open.
+
+### Native CPU speed (parked)
+
+Decision of December 20, 2026, recorded on
+[#3](https://github.com/boburning/pinch64/issues/3#issuecomment-7879290129)
+with its independent evaluation, and extended by the
+[prepared-unit outcome](https://github.com/boburning/pinch64/issues/3#issuecomment-7879688475).
+A bounded native execution experiment
+rejected its window and linking design and its prepared-unit design as
+routes to the speed target
+(native at or below 0.85 × reference emulation-thread CPU, about 15% lower),
+and native CPU speed work is parked as the
+[deferral rule above](#decisions-unresolved-questions-and-next-result) describes.
+The reference CPU stays the default. The native CPU path, its correctness
+tooling and its regression coverage remain.
+
+- **Baseline.** On frozen `0f6ec6a0`, native ran 1.09 times reference
+  emulation-thread CPU cold and 1.10 warm on Ocarina of Time, and 1.09 cold
+  and warm on Banjo-Kazooie. Compilation does not explain the gap.
+- **Where the time goes.** On Ocarina of Time, generated code is about 4% of
+  the native thread, entry glue about 7%, integer memory and COP1 callbacks
+  about 4% and miss fills about 1%. An entry costs about as much as the
+  resident instructions it replaces, so more coverage alone does not help.
+- **Measured prototype.** Running consecutive blocks inside one admitted
+  window, in Rust, kept retail output identical. Instruction counts rose
+  0.3% and CPU time was unchanged, because only about a third of block exits
+  reach another compiled block. The experiment stopped there, before inline
+  memory, preparation and the planned paired gate, because the bound below
+  could not reach the target.
+- **Coverage ceiling.** With capacity 16,384 blocks, 65,536 site slots and a
+  threshold of 16 visits, the native share of Ocarina of Time's non-idle
+  work rose from about 53% to 75%. Still, only 36% of block exits land on
+  compiled code (45% on Banjo-Kazooie). Most of the rest end at stop words
+  (instructions discovery cannot compile) or at exits that leave a block
+  before completing a branch delay slot and land on a PC with no site, such
+  as refusals and data guards. The remainder are cold, paused or aliased
+  sites and backedges handed to loop regions.
+- **Bound (projected).** The ratio is the warm ratio × (1 − share of
+  native time removed). From the 1.10 warm ratio, removing all entry glue on
+  every entry, inlining cached D-cache hits and adding the ceiling's coverage
+  gives about 0.97–1.01. Even at an unrealistic floor, with every
+  native-specific cost except compilation at zero and all moved resident
+  cost removed, the ratio is about 0.92.
+- **Prepared larger units (bounded, not built).** Unlike the floor above,
+  which keeps today's unit formation, this bound lets every exit that better
+  formation, stop-word support or COP1 support could fix land on compiled
+  code. Even with perfect formation, linked units, inline D-cache hits and
+  free exact timing, the most that Ocarina of Time could reach is about
+  0.84–0.87 × reference. That is about at the target, with no margin. The
+  bound used the cost figures of a hot microbenchmark that had no misses, so
+  the retail ratio is likely higher (a smaller saving). A scratch exit
+  classifier measured that preparation could keep at most 83% of block exits
+  on compiled code (92% on Banjo-Kazooie). That share counts stop-word and
+  COP1 discovery failures as fixable and counts exits, not time. The rest are
+  data-guard refusals, budget prefixes, refused delay slots and paused sites.
+  The declared design, profile-formed units without stop-word, COP1 or
+  data-guard work, projects to 0.88–0.90 or worse. Its feasibility was not
+  measured.
+- **Preparation before play.** Compiling the same code earlier does not
+  change sustained cost: the warm ratio is no better than the cold one. Its
+  effect on first-use stalls was not measured and stays with
+  [E19](#compiler-scheduling-and-promotion), the
+  [scene-change protocol](#preparation-across-scene-changes) and
+  [#7](https://github.com/boburning/pinch64/issues/7). Profile-formed
+  larger units are bounded as above. Profile-specialized data guards remain
+  untested. Persistent reuse ([#6](https://github.com/boburning/pinch64/issues/6))
+  is not justified for sustained speed: it depends on earlier compilation or
+  better prepared code earning its cost, and its earlier compile-cache bound
+  was 0.1–0.5%.
+
+**Reopen** after a premise changes: stop-word support, removal of data-guard
+refusals, or COP1 arithmetic compiled inline. Then measure, at default
+settings and at the ceiling settings above, the non-idle native share, the
+share of exits that land on compiled code weighted by the resident time that
+follows them, glue per entry, callback share, and retail per-instruction
+cost of compiled and resident code. The landing classifier is the scratch
+diagnostic described in the linked records. Reopen when those inputs
+project a warm native/reference ratio at or below 0.85 on Ocarina of Time,
+with Banjo-Kazooie not slower than reference. Paper Mario (USA) stays
+withheld for that evaluation.
+Increased capacity, short blocks, compiler settings and lookup changes are
+measured or bounded negative results. The long-term objective under
+[D29](DECISIONS.md#d29-delivery-boundaries) is unchanged.
