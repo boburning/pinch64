@@ -372,7 +372,7 @@ latency or speaker output need native playback evidence.
 
 ## Verification
 
-Run the [service and generated UI checks](../../docs/TESTING.md) separately.
+Run the [service and generated UI checks](../../docs/DEVELOPMENT.md#ci-and-merge-contract) separately.
 Use [report tests](../pinch64-slint/src/report/tests.rs) for field presence,
 failure categories and preview publication, and
 [comparison tests](../../tools/bench/test_player.py) for consumer behavior.

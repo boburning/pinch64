@@ -185,9 +185,14 @@ tries to save that clock time when you end the session.
 
 If the pause menu says **Check saves**, choose **Review save problem…**.
 Read the file names and advice for each problem. Use Up and Down to
-scroll. Choose **Back** to return to the pause menu. Keep any files
-changed by another program before choosing **Retry save and end**.
-If ending still fails, check **Game progress…** for a way to keep a copy.
+scroll. Choose **Back** to return to the pause menu. Keep a separate
+copy of any files changed by another program.
+
+If the game is still saving, you’ll see **End session…**. Confirming
+discards the unfinished write. To let it finish, choose **Resume** if
+available, wait for the game to finish saving and pause again.
+If the save problem remains, choose **Retry save and end**. If ending
+still fails, check **Game progress…** for a way to keep a copy.
 
 **Check clock** means only the cartridge clock is affected. Choose
 **Cartridge clock problem…** for details. You can keep playing or end
