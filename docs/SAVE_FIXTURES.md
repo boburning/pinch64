@@ -78,19 +78,19 @@ source/prepared identities when selecting one; recheck its relevant constraints.
 ## Transfer Pak Game Boy saves
 
 These public Game Boy saves seed Transfer Pak runs ([M6-07 #398](https://github.com/boburning/pinch64/issues/398)).
-Each is used unchanged from the named Internet Archive item, except where its notes say otherwise. The archive's
-macOS resource-fork entries are ignored. Results are in the Transfer Pak row of
+Each is used unchanged from the named Internet Archive item, except where its
+notes say otherwise. The archive's macOS resource-fork entries are ignored. Results are in the Transfer Pak row of
 [Peripherals](PERIPHERALS.md).
 
 | Game | Source | Save SHA-256 | Notes |
 | --- | --- | --- | --- |
 | Pokémon Red (USA, Europe) | [Twitch Plays Pokémon Red](https://archive.org/details/TwitchPlaysPokemonSaveFiles), `Twitch Plays Pokemon Red.zip`, entry `Twitch Plays Pokemon.sav` | `96f4bb6b2d53d802a99c3b4b3e353a1e7db8bb678b26f4d010af193301e14141` | 32 KiB. Natural progress. In a private run, Stadium's Pokémon Lab said it was not saved at a Pokémon Center. |
 | Pokémon Red (USA, Europe) | [My Pokémon Red save](https://archive.org/details/my-pokemon-red-save), `My POKEMON RED SAVE.sav` | `87844bc810b63b6bfb073af4017c8ba8f1092ee8a84a38ba7d178994e86ba277` | 32 KiB. Made in a save editor, as its description says, so it is not natural progress. In a private run, Stadium's Lab PC listed a full party and a full first box. |
-| Pokémon Red (USA, Europe) | [Pokémon Red save](https://archive.org/details/pokemon_202308), `POKEMONR.SAV` | `27939dda0b554c264c7086f52ff8e6665ce41edfa0306812e94409856d10c3c1` | 32 KiB. Its description calls it the uploader's original save with all 150 Pokémon. A different trainer from the saves above. In a private run, Stadium's Lab traded with it. |
+| Pokémon Red (USA, Europe) | [Pokémon Red save](https://archive.org/details/pokemon_202308), `POKEMONR.SAV` | `27939dda0b554c264c7086f52ff8e6665ce41edfa0306812e94409856d10c3c1` | 32 KiB. Its description reads "My original Pokemon Red save. 150." Its trainer ID differs from the other Red saves' IDs, and its saved map is a Pokémon Center. In a private run, Stadium's Lab traded with it. |
 | Pokémon Gold (USA, Europe) | [Pokémon GBC save files](https://archive.org/details/pokemon-gbc-save-files), `Pokemon Gbc Save Files.zip`, entry `Pokemon Gold.sav` | `8e1da90894cc537a117fc6b842f969d972637d2a3fbe53cc9de34a3cc6c4dffd` | 32 KiB, no clock footer. Progress is not described. |
-| Pokémon Crystal (USA, Europe) (Rev 1) | [Twitch Plays Pokémon Crystal](https://archive.org/details/TwitchPlaysPokemonSaveFiles), `Twitch Plays Pokemon Crystal.zip`, entry `Twitch Plays Pokemon Crystal.sav` | `65b12b2560de5f8a288ea69bf067f77a281b183f2d3761b0593adce24b500b95` | 32 KiB with a 44-byte clock footer. Natural progress. The source does not state the game revision; a private run continued it on Rev 1. |
 | Pokémon Silver (USA, Europe) | [Pokémon Silver Version save file](https://archive.org/details/pokemon-silver-version-usa-sgb-enhanced), `Pokemon Silver Version (USA) (SGB Enhanced).sav` | `d269fc8c13c68b0735b965cfdbda16ad0985a5a2829c9a8562ffbfd49fb93b78` | 32 KiB with a 44-byte clock footer. Progress is not described. In a private run, Stadium 2's Lab PC said it was not saved at a Pokémon Center. |
-| Pokémon Crystal (USA, Europe) (Rev 1) | [Pokémon Crystal Version save file](https://archive.org/details/pokemon-crystal-version_202508), `Pokémon Crystal Version.sav` | `d7d52267846567b65e70c65c5880395329ab899b2bb172d390a0ab9d905a3b15` | 32 KiB with a 24-byte trailer that Pinch64 does not read; the runs use its first 32 KiB, SHA-256 `b06dbfba60da02d1dc26fd1736bd726b619067b91b66d53b44e6b410490e885a`. Its description says all eight badges. In a private run, Stadium 2's Lab PC said it was not saved at a Pokémon Center, and GB Tower continued it outdoors. |
+| Pokémon Crystal (USA, Europe) (Rev 1) | [Twitch Plays Pokémon Crystal](https://archive.org/details/TwitchPlaysPokemonSaveFiles), `Twitch Plays Pokemon Crystal.zip`, entry `Twitch Plays Pokemon Crystal.sav` | `65b12b2560de5f8a288ea69bf067f77a281b183f2d3761b0593adce24b500b95` | 32 KiB with a 44-byte clock footer. Natural progress. The source does not state the game revision; a private run continued it on Rev 1. |
+| Pokémon Crystal (USA, Europe) (Rev 1) | [Pokémon Crystal Version save file](https://archive.org/details/pokemon-crystal-version_202508), `Pokémon Crystal Version.sav` | `d7d52267846567b65e70c65c5880395329ab899b2bb172d390a0ab9d905a3b15` | 32 KiB with a 24-byte trailer that Pinch64's loader rejects, so the runs use its first 32 KiB (dropping any clock data, so the timer starts at day 0), SHA-256 `b06dbfba60da02d1dc26fd1736bd726b619067b91b66d53b44e6b410490e885a`. Its description says all eight badges. In a private run, Stadium 2's Lab PC said it was not saved at a Pokémon Center, and GB Tower continued it outdoors. |
 
 ## Preparation findings
 
