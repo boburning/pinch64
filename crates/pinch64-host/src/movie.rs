@@ -20,6 +20,8 @@
 //! ...
 //! pak REQUEST PORT none|rumble|controller SHA256
 //! ...
+//! cheat XXXXXXXX YYYY
+//! ...
 //! halt KIND
 //! trace
 //! 0 DIGEST VIDEO AUDIO
@@ -67,6 +69,11 @@
 //!   a Rumble Pak insertion or the insertion of a Controller Pak with
 //!   contents of that SHA-256. Lines are ordered by request, then port, with
 //!   at most one per port and request.
+//! - Optional `cheat` lines are the run's [cheat codes](crate::cheats), one
+//!   per line in the order they apply, in uppercase hexadecimal. They are
+//!   checked against the RDRAM size on the start line. The run applied
+//!   them before every request while the game had the VI enabled, and a
+//!   replay applies the same codes.
 //! - An optional `halt` line says that the run halted during its last
 //!   request, `N - 1`, and names the halt's kind in lowercase letters,
 //!   digits and underscores. That request's row is still in the trace.
@@ -76,6 +83,7 @@
 //! The file holds no image, save or accessory bytes. A replay supplies
 //! them, and the start line refuses others.
 
+use crate::cheats::Cheats;
 use crate::script::{Script, Start};
 use pinch64_core::{BootTelevision, CartridgeImage, FlashModel, SaveDevice, Utterance};
 
@@ -376,7 +384,15 @@ fn decimal<T: std::str::FromStr + ToString>(word: &str) -> Option<T> {
 
 /// The kinds of line between the controller script and `trace`, in the
 /// order they come.
-const SECTIONS: [&str; 6] = ["disk-drive", "disk", "voice-unit", "say", "pak", "halt"];
+const SECTIONS: [&str; 7] = [
+    "disk-drive",
+    "disk",
+    "voice-unit",
+    "say",
+    "pak",
+    "cheat",
+    "halt",
+];
 
 /// A parsed movie. The script and every row have been checked.
 #[derive(Debug)]
@@ -390,6 +406,7 @@ pub struct Movie {
     disks: Vec<DiskEvent>,
     voice: Option<VoiceUnit>,
     paks: Vec<PakEvent>,
+    cheats: Option<Cheats>,
     halt: Option<String>,
     trace: Vec<String>,
 }
@@ -414,6 +431,7 @@ impl Movie {
         drive: DriveParts<'_>,
         voice: Option<&VoiceUnit>,
         paks: &[PakEvent],
+        cheats: Option<&Cheats>,
         halt: Option<&str>,
         trace: &[String],
     ) -> Result<Self, String> {
@@ -423,7 +441,7 @@ impl Movie {
         if !text.ends_with('\n') {
             text.push('\n');
         }
-        push_tail(&mut text, drive, voice, paks, halt, trace);
+        push_tail(&mut text, drive, voice, paks, cheats, halt, trace);
         Self::parse(&text)
     }
 
@@ -459,10 +477,13 @@ impl Movie {
         let mut disks = Vec::new();
         let mut voice: Option<VoiceUnit> = None;
         let mut paks = Vec::new();
+        let mut cheat_lines: Vec<String> = Vec::new();
+        // The file line of the first `cheat` line; the lines are contiguous.
+        let mut first_cheat = 0;
         let mut halt = None;
         let mut found_trace = false;
         // After the script come `disk-drive`, `disk`, `voice-unit`, `say`,
-        // `pak` and `halt` lines, in that order, then `trace`. Once one of them has come, every
+        // `pak`, `cheat` and `halt` lines, in that order, then `trace`. Once one of them has come, every
         // later line until `trace` is one of them.
         let mut section = None;
         for (index, line) in lines.by_ref().enumerate() {
@@ -481,7 +502,7 @@ impl Movie {
             let Some(kind) = kind else {
                 if section.is_some() {
                     return Err(format!(
-                        "line {number}: expected a `disk-drive`, `disk`, `voice-unit`, `say`, `pak` or `halt` line, or `{TRACE}`"
+                        "line {number}: expected a `disk-drive`, `disk`, `voice-unit`, `say`, `pak`, `cheat` or `halt` line, or `{TRACE}`"
                     ));
                 }
                 script_text.push_str(line);
@@ -493,7 +514,7 @@ impl Movie {
                 || (kind == 2 && voice.is_some())
             {
                 return Err(format!(
-                    "line {number}: `{}` lines come after the controller script in the order `disk-drive`, `disk`, `voice-unit`, `say`, `pak`, `halt`, and there is at most one `disk-drive` and one `voice-unit` line",
+                    "line {number}: `{}` lines come after the controller script in the order `disk-drive`, `disk`, `voice-unit`, `say`, `pak`, `cheat`, `halt`, and there is at most one `disk-drive` and one `voice-unit` line",
                     SECTIONS[kind]
                 ));
             }
@@ -545,6 +566,19 @@ impl Movie {
                         expected("pak REQUEST PORT none|rumble|controller SHA256")
                     })?)
                 }
+                5 => {
+                    let code = line
+                        .strip_prefix("cheat ")
+                        .filter(|code| cheat_spelling(code))
+                        .ok_or_else(|| {
+                            expected("cheat XXXXXXXX YYYY")
+                                + " in uppercase hexadecimal, separated by one space"
+                        })?;
+                    if cheat_lines.is_empty() {
+                        first_cheat = number;
+                    }
+                    cheat_lines.push(code.to_owned());
+                }
                 _ => {
                     let kind = line.strip_prefix("halt ").unwrap_or_default();
                     if kind.is_empty()
@@ -569,6 +603,7 @@ impl Movie {
         check_disks(drive.as_ref(), &disks, trace.len())?;
         check_voice(voice.as_ref(), &script, &paks, trace.len())?;
         check_paks(&paks, trace.len())?;
+        let cheats = check_cheats(&cheat_lines, first_cheat, &script)?;
         check_rows(&trace)?;
         Ok(Self {
             core,
@@ -580,6 +615,7 @@ impl Movie {
             disks,
             voice,
             paks,
+            cheats,
             halt,
             trace,
         })
@@ -599,6 +635,7 @@ impl Movie {
             },
             self.voice.as_ref(),
             &self.paks,
+            self.cheats.as_ref(),
             self.halt.as_deref(),
             &self.trace,
         );
@@ -649,6 +686,11 @@ impl Movie {
         &self.paks
     }
 
+    /// The cheat codes the run applied, if it had any.
+    pub fn cheats(&self) -> Option<&Cheats> {
+        self.cheats.as_ref()
+    }
+
     /// The parsed controller script, the Voice Recognition Unit, the Pak
     /// changes and the recorded trace row of each request, in order.
     pub fn into_parts(self) -> (Script, Option<VoiceUnit>, Vec<PakEvent>, Vec<String>) {
@@ -662,6 +704,7 @@ fn push_tail(
     drive: DriveParts<'_>,
     voice: Option<&VoiceUnit>,
     paks: &[PakEvent],
+    cheats: Option<&Cheats>,
     halt: Option<&str>,
     trace: &[String],
 ) {
@@ -680,6 +723,9 @@ fn push_tail(
     for event in paks {
         text.push_str(&format!("{event}\n"));
     }
+    for line in cheats.map(Cheats::lines).unwrap_or_default() {
+        text.push_str(&format!("cheat {line}\n"));
+    }
     if let Some(kind) = halt {
         text.push_str(&format!("halt {kind}\n"));
     }
@@ -689,6 +735,34 @@ fn push_tail(
         text.push_str(row);
         text.push('\n');
     }
+}
+
+/// Whether `code` is `XXXXXXXX YYYY` in uppercase hexadecimal, the one
+/// spelling a movie uses.
+fn cheat_spelling(code: &str) -> bool {
+    let hex = |word: &str, digits: usize| {
+        word.len() == digits
+            && word
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+    };
+    code.split_once(' ')
+        .is_some_and(|(first, second)| hex(first, 8) && hex(second, 4))
+}
+
+/// Check the cheat lines, the first at file line `first`, as a cheat file
+/// for the RDRAM the start line installs. No lines means no cheats.
+fn check_cheats(lines: &[String], first: usize, script: &Script) -> Result<Option<Cheats>, String> {
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    let Some(Start::Boot { expansion_pak, .. }) = script.start() else {
+        unreachable!("checked that the script declares `start boot`")
+    };
+    let rdram = if *expansion_pak { 8 << 20 } else { 4 << 20 };
+    Cheats::parse(&lines.join("\n"), rdram)
+        .map(Some)
+        .map_err(|error| format!("the `cheat` lines (line 1 is file line {first}): {error}"))
 }
 
 fn check_script(text: &str, rows: usize) -> Result<Script, String> {
@@ -850,6 +924,7 @@ mod tests {
             None,
             &[],
             None,
+            None,
             &rows(2),
         )
         .unwrap();
@@ -893,6 +968,7 @@ mod tests {
             None,
             &[],
             None,
+            None,
             &rows(2),
         )
         .unwrap();
@@ -910,6 +986,7 @@ mod tests {
             DriveParts::default(),
             None,
             &[],
+            None,
             None,
             &rows(2),
         )
@@ -970,6 +1047,7 @@ mod tests {
                 None,
                 &[],
                 None,
+                None,
                 &rows(2)
             )
             .is_err()
@@ -983,6 +1061,7 @@ mod tests {
                 DriveParts::default(),
                 None,
                 &[],
+                None,
                 None,
                 &rows(2)
             )
@@ -1017,6 +1096,7 @@ mod tests {
             DriveParts::default(),
             None,
             &paks,
+            None,
             None,
             &rows(2),
         )
@@ -1095,6 +1175,7 @@ mod tests {
             },
             None,
             &paks,
+            None,
             None,
             &rows(2),
         )
@@ -1185,6 +1266,7 @@ mod tests {
             DriveParts::default(),
             Some(&voice),
             &paks,
+            None,
             Some("unsupported_address"),
             &rows(3),
         )
@@ -1212,6 +1294,7 @@ mod tests {
             DriveParts::default(),
             Some(&quiet),
             &[],
+            None,
             None,
             &rows(3),
         )
@@ -1349,6 +1432,7 @@ mod tests {
             None,
             &[],
             None,
+            None,
             &rows(2),
         )
         .unwrap()
@@ -1387,6 +1471,7 @@ mod tests {
             DriveParts::default(),
             None,
             &paks,
+            None,
             Some("stalled_address_error_delivered"),
             &rows(2),
         )
@@ -1407,6 +1492,7 @@ mod tests {
             DriveParts::default(),
             None,
             &[],
+            None,
             None,
             &rows(2),
         )
@@ -1436,6 +1522,105 @@ mod tests {
         ] {
             let error = Movie::parse(&bad).unwrap_err();
             assert!(error.contains(reason), "{error} for:\n{bad}");
+        }
+    }
+    #[test]
+    fn cheat_lines_come_after_the_pak_lines_and_bind_their_codes() {
+        let cheats = Cheats::parse(
+            "# lives\n8033b21e 0063\n\nD033AFA1  0020\n8133B220 0102",
+            8 << 20,
+        )
+        .unwrap();
+        assert_eq!(
+            cheats.lines(),
+            ["8033B21E 0063", "D033AFA1 0020", "8133B220 0102"]
+        );
+        let paks = [PakEvent {
+            request: 1,
+            port: 1,
+            slot: PakSlot::Rumble,
+        }];
+        let movie = Movie::new(
+            &[4; 32],
+            Render::Off,
+            CART,
+            &script(2),
+            DriveParts::default(),
+            None,
+            &paks,
+            Some(&cheats),
+            Some("unsupported_address"),
+            &rows(2),
+        )
+        .unwrap();
+        let text = movie.to_text();
+        assert!(
+            text.contains(
+                "\nend 2\npak 1 1 rumble\ncheat 8033B21E 0063\ncheat D033AFA1 0020\ncheat 8133B220 0102\nhalt unsupported_address\ntrace\n"
+            ),
+            "{text}"
+        );
+        let read = Movie::parse(&text).unwrap();
+        assert_eq!(read.to_text(), text);
+        assert_eq!(read.cheats().unwrap().lines(), cheats.lines());
+        assert_eq!(read.cheats().unwrap().len(), cheats.len());
+        // Without cheats the movie has no cheat lines.
+        let plain = Movie::new(
+            &[4; 32],
+            Render::Off,
+            CART,
+            &script(2),
+            DriveParts::default(),
+            None,
+            &[],
+            None,
+            None,
+            &rows(2),
+        )
+        .unwrap();
+        assert!(plain.cheats().is_none());
+        assert!(!plain.to_text().contains("cheat"));
+        // The start line decides the RDRAM that codes must fit.
+        let high = text.replace("cheat 8133B220 0102", "cheat 80500000 0001");
+        assert!(Movie::parse(&high).is_ok());
+        let small = high.replace("start boot expansion-pak ", "start boot ");
+        let spelling = " in uppercase hexadecimal, separated by one space";
+        for (bad, reason) in [
+            (
+                small,
+                "the `cheat` lines (line 1 is file line 11): line 3: address 500000 is outside the 4 MiB of installed RDRAM".to_owned(),
+            ),
+            (
+                text.replace("cheat 8033B21E", "cheat 8033b21e"),
+                format!("line 11: expected `cheat XXXXXXXX YYYY`{spelling}"),
+            ),
+            (
+                text.replace("cheat 8033B21E 0063", "cheat 8033B21E  0063"),
+                format!("line 11: expected `cheat XXXXXXXX YYYY`{spelling}"),
+            ),
+            (
+                text.replace("cheat 8033B21E 0063", "cheat 8033B21E 0063 # lives"),
+                format!("line 11: expected `cheat XXXXXXXX YYYY`{spelling}"),
+            ),
+            (
+                text.replace("cheat 8033B21E 0063", "cheat 8033B21E"),
+                format!("line 11: expected `cheat XXXXXXXX YYYY`{spelling}"),
+            ),
+            (
+                text.replace("cheat 8033B21E 0063", "cheat 7033B21E 0063"),
+                "the `cheat` lines (line 1 is file line 11): line 1:".to_owned(),
+            ),
+            (
+                text.replace("cheat 8133B220 0102\n", "cheat 8133B220 0102\npak 1 2 none\n"),
+                "line 14: `pak` lines come after the controller script in the order".to_owned(),
+            ),
+            (
+                text.replace("pak 1 1 rumble\ncheat 8033B21E 0063", "cheat 8033B21E 0063\npak 1 1 rumble"),
+                "line 11: `pak` lines come after".to_owned(),
+            ),
+        ] {
+            let error = Movie::parse(&bad).unwrap_err();
+            assert!(error.contains(&reason), "{error}, wanted {reason}, for:\n{bad}");
         }
     }
 }

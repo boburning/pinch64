@@ -550,22 +550,24 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     };
     // Keep the core identity for the report, the resolved cartridge for
     // the check before boot and the halt for the end; the run takes the rest.
-    let (movie_core, movie_cartridge, movie_halt, movie_drive, movie) = match movie {
+    let (movie_core, movie_cartridge, movie_halt, movie_drive, movie_cheats, movie) = match movie {
         Some((movie, sha256)) => {
             let core = movie.core().to_owned();
             let cartridge = movie.cartridge();
             let halt = movie.halt().map(str::to_owned);
             let drive = (movie.drive().cloned(), movie.disks().to_vec());
+            let cheats = movie.cheats().cloned();
             let (script, voice, paks, trace) = movie.into_parts();
             (
                 Some(core),
                 Some(cartridge),
                 Some(halt),
                 Some(drive),
+                cheats,
                 Some((script, voice, paks, trace, sha256)),
             )
         }
-        None => (None, None, None, None, None),
+        None => (None, None, None, None, None, None),
     };
     #[cfg(feature = "native-cpu")]
     if options
@@ -635,11 +637,23 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None => None,
     };
     let save_id = save.as_deref().map(sha256_hex);
-    let cheats = options
-        .cheats
-        .map(|path| read_cheats(path, options.hardware.expansion_pak))
-        .transpose()
-        .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    // Clap refuses --cheats with --movie, whose own codes apply instead.
+    // The SHA-256 of a movie's codes is that of their lines as a cheat file.
+    let cheats = match movie_cheats {
+        Some(cheats) => {
+            let file: String = cheats
+                .lines()
+                .iter()
+                .map(|line| format!("{line}\n"))
+                .collect();
+            Some((cheats, sha256_hex(file.as_bytes())))
+        }
+        None => options
+            .cheats
+            .map(|path| read_cheats(path, options.hardware.expansion_pak))
+            .transpose()
+            .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?,
+    };
     let mut cheat_stores = 0;
     let mut cheat_skips = 0;
     let mut accessories = options
@@ -1486,6 +1500,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 disks: planned_disks.clone(),
                 voice: voice.as_ref().map(voice::VoiceRun::recorded),
                 paks,
+                cheats: cheats.as_ref().map(|(cheats, _)| cheats.clone()),
                 halt,
                 rows: movie_rows,
             }),
@@ -2375,13 +2390,14 @@ struct MovieOut {
 }
 
 /// What a recorded run adds to its script: the Voice Recognition Unit and
-/// what was said to it, the Pak changes it made, the kind of a halt that
-/// ended it, and each request's trace row.
+/// what was said to it, the Pak changes it made, the cheat codes it
+/// applied, the kind of a halt that ended it, and each request's trace row.
 struct Recorded {
     drive: Option<pinch64_host::movie::DiskDrive>,
     disks: Vec<pinch64_host::movie::DiskEvent>,
     voice: Option<pinch64_host::movie::VoiceUnit>,
     paks: Vec<pinch64_host::movie::PakEvent>,
+    cheats: Option<pinch64_host::cheats::Cheats>,
     halt: Option<String>,
     rows: Vec<String>,
 }
@@ -2403,6 +2419,7 @@ fn write_movie(
         disks,
         voice,
         paks,
+        cheats,
         halt,
         rows,
     } = complete
@@ -2425,6 +2442,7 @@ fn write_movie(
         },
         voice.as_ref(),
         &paks,
+        cheats.as_ref(),
         halt.as_deref(),
         &rows,
     )

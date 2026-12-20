@@ -174,8 +174,10 @@ struct InputArgs {
     /// `XXXXXXXX YYYY` code per line, `#` comments. Supported: 80/81 cached
     /// and A0/A1 uncached stores, D0-D3 conditionals and the 50 repeater.
     /// Any other code, or an address outside installed RDRAM, refuses the
-    /// whole file before boot. Movies and traces do not record cheats yet.
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["movie", "movie_out", "verify_trace", "code_verify"])]
+    /// whole file before boot. `--movie-out` records the codes in the movie,
+    /// and `--movie` applies the movie's own codes, so it refuses this
+    /// option. Traces do not record cheats.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["movie", "verify_trace", "code_verify"])]
     cheats: Option<PathBuf>,
 }
 

@@ -225,7 +225,9 @@ core.retro_get_system_info.argtypes = [ctypes.POINTER(SystemInfo)]
 core.retro_get_system_info.restype = None
 info = SystemInfo()
 core.retro_get_system_info(ctypes.byref(info))
-if info.library_name != b"Pinch64" or info.valid_extensions != b"z64|n64|v64|bin":
+# The core also accepts diagnostic bin files that the frontend's .info omits.
+extensions = b"z64|n64|v64|bin|ndd|d64|m3u"
+if info.library_name != b"Pinch64" or info.valid_extensions != extensions:
     sys.exit(f"unexpected libretro system info: {info.library_name!r}, "
              f"{info.valid_extensions!r}")
 """
