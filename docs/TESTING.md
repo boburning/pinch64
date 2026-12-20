@@ -976,14 +976,16 @@ use `--buffered-eeprom` on both runs. Its `buffered-eeprom` marker follows
 `boot` or `expansion-pak` and precedes the save identity. Without that marker a
 boot declaration requires timed writes. A hardware mismatch in either
 direction refuses replay before the first request. A declared start
-still excludes `--is-viewer`, `--sd-card`, `--disk-drive-ipl`, `--bio-sensor`, `--snap-station` and `--transfer-pak`. Scripts without a start line use the requested
+still excludes `--is-viewer`, `--sd-card`, `--disk-drive-ipl`, `--bio-sensor` and `--snap-station`. Scripts without a start line use the requested
 launch hardware.
 
 For a recording with controller accessories, supply the same starting media.
 Use `--controller-pak FILE` or `--rumble-pak` on port 1 and repeat
 `--port-controller-pak PORT=FILE` or `--port-rumble-pak PORT` for ports 2–4.
 Each port accepts one Pak. Omitted slots are empty. Mounting a Pak leaves
-the script's pad connections unchanged. Transfer Pak starts cannot replay here.
+the script's pad connections unchanged. For a Transfer Pak start, supply
+`--transfer-pak PORT=GB_ROM` with the same Game Boy ROM and, when the start
+names a `gbsave`, `--game-boy-save PORT=FILE` with the same save file.
 A Controller Pak input must already exist and contain exactly 32 KiB of raw
 card data. Keep a copy from **before** the recording. The desktop may have
 updated its working card since then. Headless runs use independent in-memory
@@ -1087,10 +1089,10 @@ JSON `paks` reports `{"kind": "transfer_pak", "rom_sha256": …,
 "initial_ram_sha256": …, "final_ram_sha256": …, "changed": …}` and, with an
 output, `"written"`. The RAM digests leave out the clock; a cartridge
 without RAM has neither digest, and `changed` is then false. A cartridge
-that keeps neither RAM nor a timer refuses `--game-boy-save-out`. Movies, traces
-and declared starts do not record the Pak, so `--transfer-pak` excludes
-`--movie`, `--movie-out` and `--verify-trace`, and a script with a start
-line refuses it. A Transfer Pak stays in its slot, so `--pak-change` cannot
+that keeps neither RAM nor a timer refuses `--game-boy-save-out`. A declared
+start, and so a movie, names the Pak as `transfer ROM_SHA256`, followed by
+`gbsave SAVE_SHA256` when `--game-boy-save` gave a file; a replay must
+supply the same files. A Transfer Pak stays in its slot, so `--pak-change` cannot
 name its port.
 
 To run a game as at a Pokémon Snap Station kiosk, add `--snap-station`. It

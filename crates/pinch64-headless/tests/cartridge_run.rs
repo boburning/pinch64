@@ -6739,14 +6739,12 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
         "{text:?}"
     );
     // A save needs its Transfer Pak, one each per port, and one Pak a port;
-    // a file that is not a cartridge, a save of the wrong length and movies
-    // are refused.
+    // a file that is not a cartridge and a save of the wrong length are
+    // refused.
     let junk = scratch.file("junk.gb", &[0; 16]);
     let junk_path = format!("1={}", junk.to_str().unwrap());
     let short = scratch.file("short.sav", &[0; 100]);
     let short_path = format!("1={}", short.to_str().unwrap());
-    let movie = scratch.0.join("tpak.movie");
-    let movie_path = movie.to_str().unwrap();
     let mut no_save_rom = game_boy_rom();
     no_save_rom[0x147] = 0x00; // ROM only
     no_save_rom[0x149] = 0x00;
@@ -6797,23 +6795,6 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
             "cannot insert the Game Boy cartridge",
         ),
         (
-            &["--transfer-pak", &game_boy_path, "--movie-out", movie_path],
-            "cannot be used with",
-        ),
-        (
-            &["--transfer-pak", &game_boy_path, "--movie", movie_path],
-            "cannot be used with",
-        ),
-        (
-            &[
-                "--transfer-pak",
-                &game_boy_path,
-                "--verify-trace",
-                movie_path,
-            ],
-            "cannot be used with",
-        ),
-        (
             &["--transfer-pak", &game_boy_path, "--pak-out", &pak_out],
             "requires a Controller Pak",
         ),
@@ -6833,7 +6814,6 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(reason), "{extra:?}: {stderr}");
     }
-    assert!(!movie.exists());
     // A Transfer Pak stays in its slot: --pak-change is refused before boot.
     let output = pinch64(&[
         "cartridge",
@@ -6852,26 +6832,76 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
         "{stderr}"
     );
     assert!(output.stdout.is_empty());
-    // A script that declares a start describes a console without it.
-    let script = format!(
-        "program {}\nstart boot\n0 0x0000 0 0\nend 1\n",
-        sha256_hex(&transfer_pak_image())
+    // A movie's start names the Game Boy ROM and save by SHA-256, and a
+    // replay with the same files repeats the run.
+    let movie = scratch.0.join("tpak.movie");
+    let movie_path = movie.to_str().unwrap();
+    let (output, recorded) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--transfer-pak",
+            &game_boy_path,
+            "--game-boy-save",
+            &save_path,
+            "--movie-out",
+            movie_path,
+        ],
     );
-    let input = scratch.file("tpak.script", script.as_bytes());
-    let output = pinch64(&[
-        "cartridge",
-        "run",
-        "--fields",
-        "1",
-        "--transfer-pak",
-        &game_boy_path,
-        "--input",
-        input.to_str().unwrap(),
-        rom_path,
-    ]);
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("omit --transfer-pak"), "{stderr}");
+    assert!(output.status.success(), "{recorded}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    let start = format!(
+        "start boot transfer {} gbsave {}\n",
+        sha256_hex(&game_boy_rom()),
+        sha256_hex(&std::fs::read(&save).unwrap())
+    );
+    assert!(text.contains(&start), "{text}");
+    let (output, replay) = run_json(
+        &rom,
+        &[
+            "--movie",
+            movie_path,
+            "--transfer-pak",
+            &game_boy_path,
+            "--game-boy-save",
+            &save_path,
+        ],
+    );
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete");
+    assert_eq!(replay["movie"]["matched"], 2);
+    assert_eq!(replay["paks"], recorded["paks"]);
+    // Without the Pak, or with another save, the start differs and the
+    // replay is refused before boot.
+    let blank = scratch.file("blank-in.sav", &[0; 0x2000]);
+    let blank_path = format!("1={}", blank.to_str().unwrap());
+    for extra in [
+        vec![],
+        vec!["--transfer-pak", game_boy_path.as_str()],
+        vec![
+            "--transfer-pak",
+            game_boy_path.as_str(),
+            "--game-boy-save",
+            blank_path.as_str(),
+        ],
+    ] {
+        let output = pinch64(
+            &[
+                &["cartridge", "run", "--movie", movie_path],
+                extra.as_slice(),
+                &[rom_path],
+            ]
+            .concat(),
+        );
+        assert!(!output.status.success(), "{extra:?}");
+        assert!(output.stdout.is_empty(), "{extra:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("declares `{}`", start.trim_end())),
+            "{stderr}"
+        );
+    }
 }
 
 /// Port 4 frames for the Snap Station guests, at `RDP_LIST`: the status

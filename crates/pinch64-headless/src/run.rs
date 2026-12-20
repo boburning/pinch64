@@ -667,7 +667,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     };
     let mut cheat_stores = 0;
     let mut cheat_skips = 0;
-    let mut accessories = options
+    let (mut accessories, game_boy_saves) = options
         .paks
         .read()
         .inspect_err(|_| options.format.startup_failure(StartupStage::ReadPak))?;
@@ -894,7 +894,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .has_snap_station()
         .then(|| snap_station::Kiosk::new(cfg!(feature = "rdp") && options.render));
     let mut kiosk_error = None;
-    let mut initial_paks = paks::identities(&session);
+    let mut initial_paks = paks::identities(&session, &game_boy_saves);
     let initial_game_boy_rams = paks::game_boy_rams(&session);
     let [pak, second, third, fourth] = initial_paks.clone();
     // A cartridge clock starts at the core's default time, in guest time only.
@@ -940,10 +940,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         .paks
                         .has_snap_station()
                         .then_some(("a Snap Station", "--snap-station")),
-                    options
-                        .paks
-                        .has_transfer_pak()
-                        .then_some(("a Transfer Pak", "--transfer-pak")),
                     // A movie names its drive, checked before boot.
                     options
                         .disk_drive_ipl
