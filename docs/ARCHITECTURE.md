@@ -5409,20 +5409,20 @@ policy are outside these tests. See the
 ### Voice Recognition Unit
 
 The host can plug a virtual Voice Recognition Unit into port 2, 3 or 4 in
-place of a controller (`Machine::attach_voice_unit`). The port then takes
-no controller and its Pak slot no accessory. No capture or public
-specification describes the unit, so the model takes its packets and
-fields from what ultralib's `src/voice` functions send and check, and
-qualifies only those. The unit answers Info and reset with type `00 01` and
-status 0 (reset also empties it; a line reset changes nothing), gives the four-port controller READ no
-response, as an empty port does, and accepts READ36 (`09`), WRITE20 (`0A`),
-READ2 (`0B`) and WRITE4 (`0C`) at address 0 and SWRITE (`0D`) with a valid
-address-style check byte. WRITE4 must carry one of the five commands the
-library writes: init, clear dictionary for N words, start, result and stop.
-Any other voice command, length, address or check byte is unsupported.
+place of a controller (`Machine::attach_voice_unit`). The port then takes no
+controller and its Pak slot no accessory. No capture or public specification
+describes the unit, so the model takes its packets and fields from what
+ultralib's `src/voice` functions send and check, and qualifies only those.
+The unit answers Info and reset with type `00 01` and status 0 (reset also
+empties it; a line reset changes nothing), gives the four-port controller
+READ no response, as an empty port does, and accepts READ36 (`09`), WRITE20
+(`0A`), READ2 (`0B`) and WRITE4 (`0C`) at address 0 and SWRITE (`0D`) with a
+valid address-style check byte. WRITE4 must carry one of the five commands
+the library writes: init, clear dictionary for N words, start, result and
+stop. Any other voice command, length, address or check byte is unsupported.
 WRITE4 and WRITE20 echo the variable-length data CRC (generator `0x85`, the
-Controller Pak data CRC), READ2 and READ36 end with it, and SWRITE replies 0,
-its error bit clear.
+Controller Pak data CRC), READ2 and READ36 end with it, and SWRITE replies
+0, its error bit clear.
 
 WRITE20 data accumulates until READ2, which loads it: little-endian
 halfwords, leading zeros, then marker 3 and a zero halfword before a word's
@@ -5442,12 +5442,12 @@ index or no match, which sets status 7 until the guest's result command
 duration values and no warnings, and the unit listens again. Stop makes it
 ready; init, start, stop and reset all drop anything heard and not yet read.
 `Machine::voice_outcomes` counts the utterances the guest read and those
-dropped, so a host can tell which happened. A lone voice transfer takes the settled
-one-port READ service plus 1,500 Count per further byte on the wire, as the
-Pak block estimate does. The unit is part of the snapshot and the cartridge
-fingerprint (`JVRU`, its port, then its state), and a restore requires it in
-the same port. It has no microphone; the
-recognized word is host input applied between requests.
+dropped, so a host can tell which happened. A lone voice transfer takes the
+settled one-port READ service plus 1,500 Count per further byte on the wire,
+as the Pak block estimate does. The unit is part of the snapshot and the
+cartridge fingerprint (`JVRU`, its port, then its state), and a restore
+requires it in the same port. It has no microphone; the recognized word is
+host input applied between requests.
 
 ### Cartridge audio DMA
 

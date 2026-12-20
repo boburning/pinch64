@@ -451,6 +451,27 @@ fn long_entries_clear_and_a_restart_discards_what_was_heard() {
     let _ = read_data(&mut si);
     let outcomes = si.voice_outcomes().unwrap();
     assert_eq!((outcomes.delivered, outcomes.discarded), (1, 1));
+    // A result read with nothing heard delivers nothing.
+    write4(&mut si, [0, 0, 6, 0]);
+    assert_eq!(read36(&mut si)[6], 0);
+    assert_eq!(si.voice_outcomes().unwrap().delivered, 1);
+    write4(&mut si, [5, 0, 0, 0]);
+    // A repeated result command keeps the prepared answer.
+    assert!(si.hear(Utterance::Word(0)));
+    write4(&mut si, [0, 0, 6, 0]);
+    write4(&mut si, [0, 0, 6, 0]);
+    assert_eq!(read36(&mut si)[6], 1);
+    assert_eq!(si.voice_outcomes().unwrap().delivered, 2);
+    // Stop and a reset each drop an unread utterance; reset keeps counts.
+    assert!(si.hear(Utterance::Unmatched));
+    write4(&mut si, [0, 0, 7, 0]);
+    let outcomes = si.voice_outcomes().unwrap();
+    assert_eq!((outcomes.delivered, outcomes.discarded), (2, 2));
+    write4(&mut si, [5, 0, 0, 0]);
+    assert!(si.hear(Utterance::Word(0)));
+    let _ = transfer(&mut si, &frame(&[1, 3, 0xff, 0, 0, 0]));
+    let outcomes = si.voice_outcomes().unwrap();
+    assert_eq!((outcomes.delivered, outcomes.discarded), (2, 3));
 }
 
 #[test]
@@ -477,7 +498,10 @@ fn the_unit_follows_snapshots_and_fingerprints() {
         bytes
     };
     let plain = Si::cartridge(None);
+    let mut elsewhere = Si::cartridge(None);
+    assert!(elsewhere.attach_voice(2));
     let mut si = unit();
+    assert!(!si.same_cartridge_paks(&elsewhere), "another port");
     let empty = fingerprint(&si);
     assert_ne!(empty, fingerprint(&plain));
     assert!(!si.same_cartridge_paks(&plain));

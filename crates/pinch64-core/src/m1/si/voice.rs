@@ -205,7 +205,10 @@ impl Voice {
                 self.discard();
             }
             RESULT => {
-                self.answer = self.heard.take();
+                // A repeated result command keeps the prepared answer.
+                if let Some(heard) = self.heard.take() {
+                    self.answer = Some(heard);
+                }
                 self.status = READY;
             }
             [CLEAR, 0, words, 0] => {

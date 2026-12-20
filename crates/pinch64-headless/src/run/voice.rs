@@ -176,7 +176,7 @@ impl VoiceRun {
             .collect();
         problems.extend(self.planned[self.said.len()..].iter().map(|planned| {
             format!(
-                "--say {}: not said by the end of the run; the unit was not listening for that word",
+                "--say {}: not said by the end of the run: the unit was not listening for that word, or an earlier utterance was unread or discarded",
                 planned.before
             )
         }));
