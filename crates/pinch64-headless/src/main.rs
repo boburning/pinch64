@@ -416,6 +416,22 @@ enum CartridgeAction {
         /// and refuse to start, naming every difference, unless they agree.
         #[arg(long, value_name = "FILE")]
         join: Option<PathBuf>,
+        /// End as a lost connection would: entries after the last request
+        /// never arrive, so its predictions are neither repaired nor
+        /// published. Exits 0 when every request ran and every output was
+        /// written.
+        #[arg(long, conflicts_with = "delay")]
+        interrupt: bool,
+        /// After the session, write the machine as of the last published
+        /// request, with this peer's session contract, to FILE.
+        #[arg(long, value_name = "FILE")]
+        recovery_out: Option<PathBuf>,
+        /// Continue a session from its --recovery-out FILE: boot as it did,
+        /// refuse unless the contracts agree, restore its state and run
+        /// the script from the request after it. --fields counts from the
+        /// session's first request.
+        #[arg(long, value_name = "FILE")]
+        resume: Option<PathBuf>,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
         /// Checkpoints then include the renderer's continuation.
@@ -664,6 +680,7 @@ enum StartupStage {
     Input,
     Contract,
     Renderer,
+    Resume,
 }
 
 impl Format {
@@ -832,6 +849,9 @@ fn main() -> ExitCode {
                     patches,
                     contract_out,
                     join,
+                    interrupt,
+                    recovery_out,
+                    resume,
                     render,
                     format,
                 } => run::rollback::run(&run::rollback::RollbackOptions {
@@ -862,6 +882,9 @@ fn main() -> ExitCode {
                     patches: &patches,
                     contract_out: contract_out.as_deref(),
                     join: join.as_deref(),
+                    interrupt,
+                    recovery_out: recovery_out.as_deref(),
+                    resume: resume.as_deref(),
                     render,
                     format,
                 }),
