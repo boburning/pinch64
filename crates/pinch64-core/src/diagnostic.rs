@@ -379,6 +379,16 @@ impl Snapshot {
         card(self.state.sc64.as_ref()) == card(machine.sc64.as_ref())
     }
 
+    /// Whether the checkpoint's SD card holds the sectors the guest wrote
+    /// to `machine`'s, so restoring it keeps the card's progress. True when
+    /// neither has a card.
+    pub fn matches_sd_card_writes(&self, machine: &Machine) -> bool {
+        match (&self.state.sc64, &machine.sc64) {
+            (Some(saved), Some(live)) => saved.written_sectors().eq(live.written_sectors()),
+            (saved, live) => saved.is_none() && live.is_none(),
+        }
+    }
+
     /// Whether both machines agree on an attached 64DD, its IPL and the
     /// disk in it, by digest. Written blocks are guest state.
     pub fn matches_disk_drive(&self, machine: &Machine) -> bool {

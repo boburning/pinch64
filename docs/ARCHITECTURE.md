@@ -1933,14 +1933,18 @@ The card image is read-only media. The machine keeps each sector the guest
 writes that differs from the image, and snapshots carry those sectors and
 name the image by its SHA-256; decoding a snapshot requires the same
 image, and an in-memory snapshot carries the image like the cartridge. A host
-exports the image with the written sectors applied as a new file. The host cartridge session attaches the board at launch and keeps it, and
+exports the image with the written sectors applied as a new file, or keeps
+the written sectors in an `SdCardWrites` file (the image's SHA-256 and each
+sector by number) and puts them back before the console runs, which keeps
+the card's identity, so states from the earlier session still match. The host cartridge session attaches the board at launch and keeps it, and
 the card's written sectors, across a reset. A reset is a power cycle, so
 the board starts locked with its card uninitialized and no SDRAM written,
 while the card keeps its contents. USB packets nobody drained stay
 host output across the reset. A restored state needs the same board and card image and
 brings back the card contents it was taken with. Headless
-`cartridge boot` and `cartridge run` attach it, and so does the libretro
-core's debug boards option, with an empty SD slot, which logs the board's
+`cartridge boot` and `cartridge run` attach it. The libretro core attaches
+it for its SummerCart64 subsystem, with the card and its writes file in the
+save directory, and for its debug boards option, which logs the board's
 USB text; the desktop players do not yet.
 
 PI_WR_LEN can read one unpopulated window into RDRAM. The initial

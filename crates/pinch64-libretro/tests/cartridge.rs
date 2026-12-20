@@ -4570,6 +4570,23 @@ fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
                         vec![]
                     ),
                 ],
+            ),
+            (
+                "N64 Cartridge and SD Card (SummerCart64)".to_owned(),
+                "sc64".to_owned(),
+                SUBSYSTEM_SD_CARD,
+                vec![
+                    (
+                        "N64 Cartridge".to_owned(),
+                        "n64|v64|z64".to_owned(),
+                        true,
+                        vec![
+                            ("srm".to_owned(), MEMORY_SAVE_RAM),
+                            ("rtc".to_owned(), MEMORY_RTC),
+                        ],
+                    ),
+                    ("SD Card Image".to_owned(), "img".to_owned(), true, vec![]),
+                ],
             )
         ]
     );
@@ -5794,6 +5811,27 @@ impl Core {
         directory: Option<&std::path::Path>,
         configure: impl FnOnce(),
     ) -> Option<Self> {
+        Self::load_subsystem(
+            SUBSYSTEM_DISK_DRIVE,
+            n64,
+            disk,
+            disk_path,
+            directory,
+            configure,
+        )
+    }
+
+    /// Load subsystem `kind` with `n64` and `second`, read from
+    /// `second_path`, and `directory` as the system directory, after
+    /// `configure` runs once the core is initialized.
+    fn load_subsystem(
+        kind: c_uint,
+        n64: &[u8],
+        second: &[u8],
+        second_path: Option<&std::ffi::CStr>,
+        directory: Option<&std::path::Path>,
+        configure: impl FnOnce(),
+    ) -> Option<Self> {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -5823,14 +5861,14 @@ impl Core {
             retro_init();
         }
         configure();
-        let info = [(n64, None), (disk, disk_path)].map(|(content, path)| GameInfo {
+        let info = [(n64, None), (second, second_path)].map(|(content, path)| GameInfo {
             path: path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr),
             data: content.as_ptr().cast(),
             size: content.len(),
             meta: std::ptr::null(),
         });
         // SAFETY: the core is initialized; `info` and its data outlive the call.
-        let loaded = unsafe { retro_load_game_special(SUBSYSTEM_DISK_DRIVE, info.as_ptr(), 2) };
+        let loaded = unsafe { retro_load_game_special(kind, info.as_ptr(), 2) };
         if !loaded {
             // SAFETY: as above.
             unsafe { retro_deinit() };
@@ -6385,4 +6423,131 @@ fn a_state_with_the_debug_boards_loads_only_with_them() {
             core.run(RUNS);
         }
     }
+}
+
+// The SummerCart64 subsystem's SD card.
+
+const SUBSYSTEM_SD_CARD: c_uint = 3;
+
+/// A cartridge that unlocks its SummerCart64, initializes the SD card and
+/// writes `marker` to the start of sector 1, as libcart's `sc_*` driver
+/// does, then waits.
+fn sd_card_writer(marker: &[u8; 4]) -> Vec<u8> {
+    // Each store is followed by a load, so the next finds the PI idle.
+    let put = |code: &mut Vec<u32>, offset: u32, value: u32| {
+        code.extend(store(offset, value));
+        code.push(0x8d00_0000 | offset); // lw zero, offset(t0)
+    };
+    let mut code = vec![0x3c08_bfff]; // lui t0, the register file
+    for key in [0, 0x5f55_4e4c, 0x4f43_4b5f] {
+        put(&mut code, 0x10, key);
+    }
+    let command = |code: &mut Vec<u32>, command: u8, data0: u32, data1: u32| {
+        put(code, 4, data0);
+        put(code, 8, data1);
+        put(code, 0, u32::from(command));
+    };
+    command(&mut code, b'i', 0, 1); // SD init
+    code.push(0x3c08_bffe); // lui t0, the data buffer
+    put(&mut code, 0, u32::from_be_bytes(*marker));
+    code.push(0x3c08_bfff);
+    command(&mut code, b'I', 1, 0); // sector 1
+    command(&mut code, b'S', 0x1ffe_0000, 1); // write one sector
+    code.extend([0x1000_ffff, 0]);
+    compatibility_rom(code, false)
+}
+
+/// Four sectors of 0x11.
+fn sd_card_image() -> Vec<u8> {
+    vec![0x11; 4 * 512]
+}
+
+/// The writes file the core keeps for `card` with sector 1 starting
+/// with `marker` and zero after it, or with nothing written.
+fn sd_card_writes_file(card: &[u8], marker: Option<&[u8; 4]>) -> Vec<u8> {
+    let image = pinch64_core::SdCardImage::new(card.into()).unwrap();
+    let mut file = b"P64SDW\x00\x01".to_vec();
+    file.extend(image.sha256());
+    file.extend(u32::from(marker.is_some()).to_be_bytes());
+    if let Some(marker) = marker {
+        file.extend(1u32.to_be_bytes());
+        let mut sector = vec![0; 512];
+        sector[..4].copy_from_slice(marker);
+        file.extend(sector);
+    }
+    file
+}
+
+#[test]
+fn sd_card_writes_are_kept_in_the_save_directory_between_sessions() {
+    let card = sd_card_image();
+    let saves = system_directory("sd-saves-files", &[]);
+    let file = saves.join("Homebrew Card.pinch64-sd");
+    let load = |n64: &[u8], card: &[u8], protect: Option<&'static std::ffi::CStr>| {
+        Core::load_subsystem(
+            SUBSYSTEM_SD_CARD,
+            n64,
+            card,
+            Some(c"/cards/Homebrew Card.img"),
+            None,
+            || {
+                *SAVE_DIRECTORY.lock().unwrap() = Some(c_path(&saves));
+                *PROTECT_OPTION.lock().unwrap() = protect;
+            },
+        )
+    };
+    let first = sd_card_writer(b"ONE!");
+    let second = sd_card_writer(b"TWO!");
+
+    // The guest's write reaches the file when the content closes.
+    let core = load(&first, &card, None).unwrap();
+    let unwritten = core.save_state();
+    core.run(RUNS);
+    let one = core.save_state();
+    // Save protection refuses a state from before the write.
+    assert!(!core.load_state(&unwritten));
+    drop(core);
+    let written = sd_card_writes_file(&card, Some(b"ONE!"));
+    assert_eq!(std::fs::read(&file).unwrap(), written);
+    assert!(!saves.join("Homebrew Card.pinch64-sd.tmp").exists());
+
+    // The next session starts with the card as the guest left it, under the
+    // same identity: the first session's state loads, a state without the
+    // write does not, and a guest that writes the same bytes changes
+    // nothing.
+    let core = load(&first, &card, None).unwrap();
+    assert!(core.load_state(&one));
+    assert!(!core.load_state(&unwritten));
+    core.run(RUNS);
+    drop(core);
+    assert_eq!(std::fs::read(&file).unwrap(), written);
+
+    // New writes replace the file; with rollback allowed, a state from
+    // before them takes the card back, and that is saved too.
+    let core = load(&second, &card, Some(c"allow rollback")).unwrap();
+    let before_two = core.save_state();
+    core.run(RUNS);
+    drop(core);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        sd_card_writes_file(&card, Some(b"TWO!"))
+    );
+    let core = load(&second, &card, Some(c"allow rollback")).unwrap();
+    assert!(core.load_state(&before_two));
+    drop(core);
+    assert_eq!(std::fs::read(&file).unwrap(), written);
+
+    // A file for another card is left as it is, and nothing is saved.
+    let other = sd_card_writes_file(&vec![0x22; 512], Some(b"ONE!"));
+    std::fs::write(&file, &other).unwrap();
+    let core = load(&first, &card, None).unwrap();
+    core.run(RUNS);
+    drop(core);
+    assert_eq!(std::fs::read(&file).unwrap(), other);
+
+    // The subsystem needs a cartridge and a card of whole sectors.
+    assert!(load(&card, &card, None).is_none());
+    assert!(load(&first, &card[..511], None).is_none());
+    assert!(load(&first, &[], None).is_none());
+    std::fs::remove_dir_all(&saves).unwrap();
 }

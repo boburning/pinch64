@@ -224,6 +224,114 @@ impl fmt::Display for Sc64AttachError {
 
 impl std::error::Error for Sc64AttachError {}
 
+/// Sectors the guest wrote to an SD card that differ from its image, each
+/// whole as last written. The image itself never changes; a host keeps
+/// these beside it to resume the card in a later session.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SdCardWrites {
+    sectors: BTreeMap<u32, Box<[u8; SECTOR_BYTES]>>,
+}
+
+/// The first bytes of an [`SdCardWrites`] file, with its format version.
+const WRITES_MAGIC: [u8; 8] = *b"P64SDW\x00\x01";
+
+/// Rejection of an [`SdCardWrites`] file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SdCardWritesError {
+    /// The bytes are not an SD card writes file of this version, or are
+    /// cut short, repeat a sector or hold sectors the card does not have.
+    Format,
+    /// The file holds writes to another card image.
+    OtherCard,
+}
+
+impl fmt::Display for SdCardWritesError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Format => "not a Pinch64 SD card writes file",
+            Self::OtherCard => "the file holds writes to another SD card image",
+        })
+    }
+}
+
+impl std::error::Error for SdCardWritesError {}
+
+impl SdCardWrites {
+    /// How many sectors differ from the image.
+    pub fn len(&self) -> usize {
+        self.sectors.len()
+    }
+
+    /// Whether no sector differs from the image.
+    pub fn is_empty(&self) -> bool {
+        self.sectors.is_empty()
+    }
+
+    /// The written sectors by ascending sector number.
+    pub fn sectors(&self) -> impl Iterator<Item = (u32, &[u8; SECTOR_BYTES])> {
+        self.sectors
+            .iter()
+            .map(|(&sector, bytes)| (sector, &**bytes))
+    }
+
+    /// A file holding these writes to `card`: [`WRITES_MAGIC`], the
+    /// image's SHA-256, the sector count as a big-endian `u32`, then each
+    /// sector as its big-endian `u32` number and its 512 bytes, in order.
+    pub fn to_file(&self, card: &SdCardImage) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(44 + self.sectors.len() * (4 + SECTOR_BYTES));
+        bytes.extend(WRITES_MAGIC);
+        bytes.extend(card.sha256);
+        bytes.extend(
+            u32::try_from(self.sectors.len())
+                .expect("sector numbers are u32")
+                .to_be_bytes(),
+        );
+        for (sector, data) in &self.sectors {
+            bytes.extend(sector.to_be_bytes());
+            bytes.extend(data.as_slice());
+        }
+        bytes
+    }
+
+    /// Read a file [`to_file`](Self::to_file) wrote for `card`.
+    pub fn from_file(card: &SdCardImage, bytes: &[u8]) -> Result<Self, SdCardWritesError> {
+        let rest = bytes
+            .strip_prefix(&WRITES_MAGIC)
+            .ok_or(SdCardWritesError::Format)?;
+        let (sha256, rest) = rest
+            .split_first_chunk::<32>()
+            .ok_or(SdCardWritesError::Format)?;
+        if *sha256 != card.sha256 {
+            return Err(SdCardWritesError::OtherCard);
+        }
+        let (count, mut rest) = rest
+            .split_first_chunk::<4>()
+            .ok_or(SdCardWritesError::Format)?;
+        let count = u32::from_be_bytes(*count);
+        if count > card.sectors() {
+            return Err(SdCardWritesError::Format);
+        }
+        let mut sectors = BTreeMap::new();
+        for _ in 0..count {
+            let (sector, after) = rest
+                .split_first_chunk::<4>()
+                .ok_or(SdCardWritesError::Format)?;
+            let (data, after) = after
+                .split_first_chunk::<SECTOR_BYTES>()
+                .ok_or(SdCardWritesError::Format)?;
+            let sector = u32::from_be_bytes(*sector);
+            if sector >= card.sectors() || sectors.insert(sector, Box::new(*data)).is_some() {
+                return Err(SdCardWritesError::Format);
+            }
+            rest = after;
+        }
+        if !rest.is_empty() {
+            return Err(SdCardWritesError::Format);
+        }
+        Ok(Self { sectors })
+    }
+}
+
 /// The inserted card and the firmware's view of it.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Card {
@@ -1252,6 +1360,43 @@ impl crate::Machine {
     /// mounted image, by ascending sector number. Empty without a card.
     pub fn sd_card_written_sectors(&self) -> impl Iterator<Item = (u32, &[u8; SECTOR_BYTES])> {
         self.sc64.iter().flat_map(Sc64::written_sectors)
+    }
+
+    /// What the guest wrote to the SD card in an attached SummerCart64
+    /// board, or `None` without a card.
+    pub fn sd_card_writes(&self) -> Option<SdCardWrites> {
+        let card = self.sc64.as_ref()?.card.as_ref()?;
+        Some(SdCardWrites {
+            sectors: card.written.clone(),
+        })
+    }
+
+    /// Replace what the guest wrote to the SD card with `writes`, as a host
+    /// does before the console runs to resume a card written in an earlier
+    /// session. The card keeps its identity, so states saved from that
+    /// session still match it. Returns false, changing nothing, once the
+    /// console has run, without a card, or when `writes` names a sector the
+    /// card does not have. Writes equal to the image are dropped, as the
+    /// guest's own are.
+    pub fn set_sd_card_writes(&mut self, writes: SdCardWrites) -> bool {
+        if self.cpu.time.ticks() != 0 {
+            return false;
+        }
+        let Some(card) = self.sc64.as_mut().and_then(|board| board.card.as_mut()) else {
+            return false;
+        };
+        if writes
+            .sectors
+            .keys()
+            .any(|&sector| sector >= card.sectors())
+        {
+            return false;
+        }
+        card.written.clear();
+        for (sector, bytes) in &writes.sectors {
+            card.write(*sector, bytes.as_slice());
+        }
+        true
     }
 }
 

@@ -12,7 +12,7 @@
 
 use pinch64_core::{
     Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunRequest, Sc64AttachError,
-    Sc64UsbPacket, SdCardImage, SdCardImageError, VirtualAddress,
+    Sc64UsbPacket, SdCardImage, SdCardImageError, SdCardWrites, SdCardWritesError, VirtualAddress,
 };
 use std::sync::Arc;
 
@@ -544,6 +544,90 @@ fn the_board_is_a_cold_launch_choice_for_a_cartridge() {
 
     let mut machine = Machine::new(VirtualAddress(0xffff_ffff_a000_0000));
     assert_eq!(machine.attach_sc64(None), Err(Sc64AttachError::NoCartridge));
+}
+
+#[test]
+fn saved_card_writes_resume_in_a_new_session_under_the_same_card() {
+    let write = Program::start()
+        .unlock()
+        .command(b'i', 0, 1)
+        .store(u32::from_be_bytes(*b"NEW!"), 0x200, T1)
+        .command(b'I', 2, 0)
+        .command(b'S', 0x1ffe_0000, 2);
+    let image = card();
+    let mut first = machine(&write, Some(image.clone()));
+    let before = first.snapshot();
+    assert!(before.matches_sd_card_writes(&first));
+    run_program(&mut first, &write);
+    // Save protection can tell a state from before the writes.
+    assert!(!before.matches_sd_card_writes(&first));
+    assert!(first.snapshot().matches_sd_card_writes(&first));
+    let writes = first.sd_card_writes().unwrap();
+    assert_eq!(writes.len(), 2);
+    let file = writes.to_file(&image);
+    assert_eq!(SdCardWrites::from_file(&image, &file), Ok(writes.clone()));
+
+    // A later session reads sector 3 back from the resumed card.
+    let read = Program::start()
+        .unlock()
+        .command(b'i', 0, 1)
+        .command(b'I', 3, 0)
+        .command(b's', 0x1ffe_0000, 1)
+        .lw(12, 0, T1);
+    let mut second = machine(&read, Some(image.clone()));
+    let snapshot = second.snapshot();
+    assert!(second.set_sd_card_writes(writes.clone()));
+    assert_eq!(second.sd_card_writes(), Some(writes.clone()));
+    // The card keeps its identity, so a state from either session matches.
+    assert!(snapshot.matches_sd_card(&second));
+    run_program(&mut second, &read);
+    assert_eq!(register(&second, 12), u32::from_be_bytes(*b"NEW!"));
+    // Only a cold machine with a card takes writes.
+    assert!(!second.set_sd_card_writes(SdCardWrites::default()));
+    let mut empty_slot = machine(&read, None);
+    assert!(!empty_slot.set_sd_card_writes(writes.clone()));
+    assert_eq!(empty_slot.sd_card_writes(), None);
+}
+
+#[test]
+fn card_writes_files_are_refused_unless_they_fit_their_card() {
+    let image = card();
+    let mut sector = vec![0; 512];
+    sector[0] = 1;
+    let file = |count: u32, entries: &[(u32, &[u8])]| {
+        let mut bytes = b"P64SDW\x00\x01".to_vec();
+        bytes.extend(image.sha256());
+        bytes.extend(count.to_be_bytes());
+        for (number, data) in entries {
+            bytes.extend(number.to_be_bytes());
+            bytes.extend(*data);
+        }
+        bytes
+    };
+    let good = file(1, &[(3, &sector)]);
+    let writes = SdCardWrites::from_file(&image, &good).unwrap();
+    assert_eq!(writes.to_file(&image), good);
+    for bad in [
+        file(1, &[(4, &sector)]),               // past the card
+        file(2, &[(1, &sector), (1, &sector)]), // a sector twice
+        file(1, &[(1, &sector[..511])]),        // cut short
+        file(0, &[(1, &sector)]),               // trailing bytes
+        file(5, &[]),                           // more sectors than the card
+        good[1..].to_vec(),                     // no magic
+    ] {
+        assert_eq!(
+            SdCardWrites::from_file(&image, &bad),
+            Err(SdCardWritesError::Format)
+        );
+    }
+    let other = SdCardImage::new(vec![0; 512].into()).unwrap();
+    assert_eq!(
+        SdCardWrites::from_file(&other, &good),
+        Err(SdCardWritesError::OtherCard)
+    );
+    // A writes file outside the card's sectors does not resume.
+    let mut machine = machine(&Program::start(), Some(other));
+    assert!(!machine.set_sd_card_writes(writes));
 }
 
 #[test]

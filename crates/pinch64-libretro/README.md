@@ -163,7 +163,7 @@ This crate only translates between the core and libretro callbacks:
 | Audio | Stereo PCM goes through `audio_sample_batch`, the guest's first halfword as left. Cartridges report a fixed 48 kHz from load: `pinch64-host`'s resampler converts each guest AI rate to it (cubic interpolation, phase kept across rate changes, ratio 1), so a game changing its AI rate never makes the core send `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`, which frontends such as RetroArch answer by reinitialising audio and restarting recordings. The frontend still owns buffering and rate control. A reset, or a field in which the guest produced no PCM, restarts the resampler from silence, so input it held from before a guest gap is not played after it. Direct-load programs pass guest PCM unresampled for sample-exact checks: their guest rate (`clock_hz / clocks_per_sample`) is announced with `SET_SYSTEM_AV_INFO` once audio arrives, and before that `retro_get_system_av_info` reports a provisional 32 kHz. |
 | Input | RetroPad → N64: B→A, Y→B, L2→Z, Start, D-pad, L, R. The left stick becomes signed bytes (Y inverted). Cartridges apply the [shared gameplay range](../pinch64-player/README.md#cartridge-stick-range) after frontend processing. See [Left stick dead zone](#left-stick-dead-zone). Direct-load diagnostic programs retain the raw signed bytes. The right stick past half deflection and [four independent buttons](#c-buttons) both drive C. Input descriptors are announced for ports 1–4, plus port 1's Select and L3 for the [word picker](#voice-recognition-unit) when the Voice Recognition Unit option is on. |
 | Controller ports | `RETRO_ENVIRONMENT_SET_CONTROLLER_INFO` offers N64 Controller and None on all four cartridge ports. As libretro specifies, every port holds a controller until `retro_set_controller_port_device` sets `RETRO_DEVICE_NONE`; any other device id, subclassed or not, is a controller. `retro_init` connects all four again. Ports past 4 are ignored. The guest sees a change at the next `retro_run`. A controller plugged into an empty port starts with a centered stick origin. Each port keeps its own Pak slot when disconnected, and disconnect stops its rumble (see Controller Pak options). RetroArch sends None for every port no active user maps, so games see four controllers only with Max Users at 4 or more. A connected port accepts only controller commands (Info, Reset, poll and Pak transfers), unless the [Voice Recognition Unit](#voice-recognition-unit) or [N64 Mouse](#n64-mouse) option puts that device there. A game that sends another device's commands to a connected port stops with an unsupported-operation halt, where an empty port would answer no device. |
-| `retro_serialize*` | Fixed size per loaded content (a larger frontend buffer is accepted and zero-filled): `pinch64-host`'s state envelope (an 8-byte magic, the loaded program's SHA-256, a little-endian `u32` length, the core's `m1_snapshot_bytes`), zero-padded to its capacity. Restore rejects state saved from another program, bad magic, oversize lengths, non-zero padding and core-rejected snapshots, without changing the session, and logs the reason through the frontend's log interface. A desktop state file for the same program restores too. **Cartridges:** `pinch64-host`'s `CartridgeSnapshot::to_bytes` (v4 header with tag, launch hardware including EEPROM mode, optional renderer continuation and length, SHA-256 of that header and the core's CRC-32 trailer, then the core's snapshot bytes, which name the image and PIF ROM by SHA-256 and carry that trailer), with an optional [in-progress write prefix](#controller-pak-checks) before the header and zero padding at the end. Earlier envelopes are refused. Game Boy ROMs are named by digest too and must be mounted. The size is fixed at load: the state measured then plus 1 MiB for what can grow later (run-time Controller Paks, a renderer continuation, captured RDP commands). This margin is a best effort, not a proven bound: a state that outgrows it, a renderer stopped by an error, and RDP output still unfinished refuse the save, logged. A state restores only in a core built from the same sources and features, with the same image, PIF ROM, Game Boy ROMs, launch hardware, Pak types, Voice Recognition Unit and mouse ports, debug boards and renderer choice; anything else is refused and logged. The machine's parts, buffer sizes and save board are checked, but values inside the state are trusted to come from this core's encoder: the checksums detect damage, not crafted bytes, and a crafted state may halt or abort the core. Until the first executing run or successful restore, captures include current frontend bytes for mounted media. Neither a capture, an early reset nor a refused restore prevents the frontend from finishing its save load. A capture after hardware negotiation needs the initial context or an existing renderer continuation. A successful restore takes precedence over later pre-run writes and publishes the restored save at the next run. With a renderer, the restore rebuilds it on the current device (the frontend's, when negotiated) from the machine's RDP state and the saved continuation; a healthy renderer keeps its device and compiled pipelines and replaces only its command processor, which keeps RetroArch's run-ahead from recompiling shaders after every restore; without a context, a rendered state is refused, and a state saved while detached keeps the renderer's continuation. |
+| `retro_serialize*` | Fixed size per loaded content (a larger frontend buffer is accepted and zero-filled): `pinch64-host`'s state envelope (an 8-byte magic, the loaded program's SHA-256, a little-endian `u32` length, the core's `m1_snapshot_bytes`), zero-padded to its capacity. Restore rejects state saved from another program, bad magic, oversize lengths, non-zero padding and core-rejected snapshots, without changing the session, and logs the reason through the frontend's log interface. A desktop state file for the same program restores too. **Cartridges:** `pinch64-host`'s `CartridgeSnapshot::to_bytes` (v4 header with tag, launch hardware including EEPROM mode, optional renderer continuation and length, SHA-256 of that header and the core's CRC-32 trailer, then the core's snapshot bytes, which name the image and PIF ROM by SHA-256 and carry that trailer), with an optional [in-progress write prefix](#controller-pak-checks) before the header and zero padding at the end. Earlier envelopes are refused. Game Boy ROMs are named by digest too and must be mounted. The size is fixed at load: the state measured then plus 1 MiB for what can grow later (run-time Controller Paks, a renderer continuation, captured RDP commands). This margin is a best effort, not a proven bound: a state that outgrows it, a renderer stopped by an error, and RDP output still unfinished refuse the save, logged. A state restores only in a core built from the same sources and features, with the same image, PIF ROM, Game Boy ROMs, launch hardware, Pak types, Voice Recognition Unit and mouse ports, debug boards, SD card image and renderer choice; anything else is refused and logged. The machine's parts, buffer sizes and save board are checked, but values inside the state are trusted to come from this core's encoder: the checksums detect damage, not crafted bytes, and a crafted state may halt or abort the core. Until the first executing run or successful restore, captures include current frontend bytes for mounted media. Neither a capture, an early reset nor a refused restore prevents the frontend from finishing its save load. A capture after hardware negotiation needs the initial context or an existing renderer continuation. A successful restore takes precedence over later pre-run writes and publishes the restored save at the next run. With a renderer, the restore rebuilds it on the current device (the frontend's, when negotiated) from the machine's RDP state and the saved continuation; a healthy renderer keeps its device and compiled pipelines and replaces only its command processor, which keeps RetroArch's run-ahead from recompiling shaders after every restore; without a context, a rendered state is refused, and a state saved while detached keeps the renderer's continuation. |
 | `retro_reset` | Reloads the program into a fresh machine, or cold-boots the cartridge with its committed save. If reset interrupts EEPROM programming or a FlashRAM operation during play, the core requests a frontend warning. A halt that already reported the unfinished save does not trigger a second warning on reset. |
 
 ### C buttons
@@ -289,7 +289,8 @@ For homebrew that prints debug text, set **Homebrew debug boards** in
 **Quick Menu → Core Options** (`pinch64_debug_boards`) to `on`, then close
 and reload the game. The default, `off`, also applies to missing or unknown
 values. The core then attaches an IS-Viewer 64 board, unless the ROM covers
-its window at `0x13FF0000`, and a SummerCart64 board with an empty SD slot.
+its window at `0x13FF0000`, and a SummerCart64 board with an empty SD slot,
+or with the card the [SD card subsystem](#summercart64-sd-card) loads.
 Each line of IS-Viewer text and of SummerCart64 USB text packets goes to the
 frontend log at info level, prefixed `Pinch64 IS-Viewer:` or
 `Pinch64 SC64 USB:`; other USB packets, such as libdragon's heartbeat, are
@@ -309,6 +310,38 @@ but large binary transfers can outgrow the state size measured at load. The
 boards are launch hardware: reset keeps them, and a state loads only with
 the same setting. The option does nothing for a disk loaded alone, which
 the log says. Leave it off for retail games.
+
+### SummerCart64 SD card
+
+For homebrew that reads or writes `sd:/` files, such as libdragon's
+`debug_init_sdfs()`, load the subsystem "N64 Cartridge and SD Card
+(SummerCart64)" (identifier `sc64`, `retro_load_game_special` type 3) with
+the cartridge and a raw SD card image (`.img`, whole 512-byte sectors, such
+as a FAT16 or FAT32 file system made with `mkfs.vfat`). From the command
+line: `retroarch --subsystem sc64 game.z64 card.img`. The core attaches a
+[SummerCart64](../../docs/ARCHITECTURE.md#direct-cartridge-execution-test)
+with the card in it and logs the card's size. The cartridge keeps its usual
+save memory.
+
+The card image is never written. What the guest writes to a card named
+`<name>.img` goes to `<name>.pinch64-sd` in the save directory: the image's
+SHA-256 and each written sector. The core saves it within about ten seconds
+of a change and when the content closes, replacing the file whole through a
+temporary file and a rename. Loading the card again puts the writes back
+before the console runs, so the card keeps its identity and states saved
+in an earlier session still load. A file that holds writes to another
+image, or that cannot be read, is left as it is, and the card's writes are
+not saved; the player is told on screen. Without a save directory nothing
+is saved. To take the card's contents elsewhere, the headless player's
+`--sd-card-out` writes a new image with the writes applied.
+
+The board and card are launch hardware: reset keeps them and the card's
+contents, and a state loads only with the same card image. With
+[save protection](#protect-saves-from-state-loads), a state whose card
+contents differ from the current ones is refused. The whole image is held
+in memory, and a state carries the written sectors, so a guest that writes
+more than about 1 MiB to the card can outgrow the state size measured at
+load; such saves are refused and logged.
 
 ### 64DD
 
@@ -518,7 +551,9 @@ requires matching Game Boy battery RAM. For Game Boy cartridges with a
 timer, and for an N64 cartridge clock (its `.rtc` file), the full emulated
 clock must also match at the same guest tick, so for a running clock
 protection refuses a state saved at any other moment. Two clocks
-can differ by a fraction of a second even with identical save files.
+can differ by a fraction of a second even with identical save files. A
+64DD disk's written blocks and a SummerCart64 SD card's written sectors
+must match too.
 
 For an intentional rollback, keep automatic loading off. Work on a copy of
 the save directory. Set **Protect saves from state loads** to **allow
