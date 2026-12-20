@@ -281,6 +281,16 @@ impl Tlb {
         (address.0 & ENTRY_HI_VPN) | (self.staging.hi & ASID)
     }
 
+    /// The full search for `tag`, as an index into `entries`.
+    fn fresh_lookup(&self, tag: u64) -> Lookup {
+        self.lookup(tag)
+            .map(|hit| hit.map(|(index, _)| index as u8))
+    }
+
+    fn recent_slot(tag: u64) -> usize {
+        (tag >> 13) as usize % RECENT_LOOKUPS
+    }
+
     /// [`Self::translate`], remembering the entry lookup for the next
     /// translation with the same tag.
     #[inline(always)]
@@ -290,31 +300,48 @@ impl Tlb {
         access: Access,
     ) -> Translation {
         let tag = self.translation_tag(address);
-        let slot = (tag >> 13) as usize % RECENT_LOOKUPS;
+        let slot = Self::recent_slot(tag);
         let found = match self.recent[slot] {
             Some((recent, found)) if recent == tag => found,
             _ => {
-                let found = self
-                    .lookup(tag)
-                    .map(|hit| hit.map(|(index, _)| index as u8));
+                let found = self.fresh_lookup(tag);
                 self.recent[slot] = Some((tag, found));
                 found
             }
         };
         debug_assert_eq!(
             found,
-            self.lookup(tag)
-                .map(|hit| hit.map(|(index, _)| index as u8)),
+            self.fresh_lookup(tag),
             "a remembered TLB lookup went stale"
         );
         self.translation(address, access, found)
     }
 
+    /// Translate without remembering. A lookup already remembered for the
+    /// same tag answers without a search, so lookahead and other
+    /// side-effect-free checks leave the remembered lookups unchanged.
     pub(crate) fn translate(&self, address: VirtualAddress, access: Access) -> Translation {
-        let found = self
-            .lookup(self.translation_tag(address))
-            .map(|hit| hit.map(|(index, _)| index as u8));
+        let tag = self.translation_tag(address);
+        let found = match self.recent[Self::recent_slot(tag)] {
+            Some((recent, found)) if recent == tag => found,
+            _ => self.fresh_lookup(tag),
+        };
+        debug_assert_eq!(
+            found,
+            self.fresh_lookup(tag),
+            "a remembered TLB lookup went stale"
+        );
         self.translation(address, access, found)
+    }
+
+    /// A translation from a full search, ignoring remembered lookups.
+    #[cfg(test)]
+    fn translate_fresh(&self, address: VirtualAddress, access: Access) -> Translation {
+        self.translation(
+            address,
+            access,
+            self.fresh_lookup(self.translation_tag(address)),
+        )
     }
 
     fn translation(&self, address: VirtualAddress, access: Access, found: Lookup) -> Translation {
@@ -455,9 +482,15 @@ mod recent_lookup_tests {
             assert!(ok, "step {step}");
             for &address in &addresses {
                 for access in [Access::Fetch, Access::Load, Access::Store] {
-                    let fresh = summary(tlb.translate(address, access));
+                    let fresh = summary(tlb.translate_fresh(address, access));
+                    // Read-only translation, before and after this tag
+                    // is remembered here, agrees with the full search.
+                    let before = summary(tlb.translate(address, access));
                     let remembered = summary(tlb.translate_cached(address, access));
+                    let after = summary(tlb.translate(address, access));
                     assert_eq!(remembered, fresh, "step {step} {address:?} {access:?}");
+                    assert_eq!(before, fresh, "step {step} {address:?} {access:?}");
+                    assert_eq!(after, fresh, "step {step} {address:?} {access:?}");
                     kinds[usize::from(fresh.0)] += 1;
                 }
             }
