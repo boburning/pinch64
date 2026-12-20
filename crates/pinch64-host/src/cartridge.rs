@@ -959,6 +959,9 @@ pub struct CartridgeSession {
     /// since the last cold boot or reset found the VI enabled, with or
     /// without cheats. Boot-time codes apply only at the first.
     cheats_started: bool,
+    /// Host input: whether the GameShark button is held for the next
+    /// [`Self::apply_cheats`]. Not machine state, as controller input is not.
+    gameshark_button: bool,
 }
 
 impl CartridgeSession {
@@ -1085,6 +1088,7 @@ impl CartridgeSession {
             native_rsp: native_rsp_default(),
             cheats: None,
             cheats_started: false,
+            gameshark_button: false,
         }
     }
 
@@ -1212,7 +1216,7 @@ impl CartridgeSession {
         } else {
             crate::cheats::Applied::default()
         };
-        let later = cheats.apply(&mut self.machine);
+        let later = cheats.apply(&mut self.machine, self.gameshark_button);
         applied.stores += later.stores;
         applied.skipped += later.skipped;
         applied
@@ -1224,6 +1228,13 @@ impl CartridgeSession {
     /// this session's installed RDRAM; a store beyond it is skipped.
     pub fn set_cheats(&mut self, cheats: Option<Cheats>) {
         self.cheats = cheats.filter(|cheats| !cheats.is_empty());
+    }
+
+    /// Hold or release the GameShark button: while held, [`Self::apply_cheats`]
+    /// also makes the button codes (`88`/`89`/`A8`/`A9`). Adapters set it
+    /// before every request from their input, as they set the controllers.
+    pub fn set_gameshark_button(&mut self, held: bool) {
+        self.gameshark_button = held;
     }
 
     /// The active cheats set by [`Self::set_cheats`].

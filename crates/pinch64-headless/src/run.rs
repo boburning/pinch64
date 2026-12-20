@@ -159,6 +159,8 @@ pub struct RunOptions<'a> {
     pub sd_card_out: Option<&'a Path>,
     /// A GameShark cheat file applied before every field request.
     pub cheats: Option<&'a Path>,
+    /// Requests before which the GameShark button is held.
+    pub gameshark_presses: &'a [u32],
     /// A new file for the fetched code lines and cartridge loads, as JSON lines.
     pub code_record: Option<&'a Path>,
     /// Name the CPU store behind each recorded word (needs `code_record`).
@@ -557,7 +559,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             let cartridge = movie.cartridge();
             let halt = movie.halt().map(str::to_owned);
             let drive = (movie.drive().cloned(), movie.disks().to_vec());
-            let cheats = movie.cheats().cloned();
+            let cheats = (movie.cheats().cloned(), movie.presses().to_vec());
             let (script, voice, paks, trace) = movie.into_parts();
             (
                 Some(core),
@@ -568,8 +570,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 Some((script, voice, paks, trace, sha256)),
             )
         }
-        None => (None, None, None, None, None, None),
+        None => (None, None, None, None, (None, Vec::new()), None),
     };
+    let (movie_cheats, movie_presses) = movie_cheats;
     #[cfg(feature = "native-cpu")]
     if options
         .cpu_interval
@@ -758,6 +761,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if !cfg!(feature = "native-rsp") {
         session.set_native_rsp(false);
     }
+    // A movie's presses replace the options, which clap refuses with it.
+    let mut presses = if movie_presses.is_empty() {
+        options.gameshark_presses.to_vec()
+    } else {
+        movie_presses
+    };
+    presses.sort_unstable();
+    presses.dedup();
     // Snapshots, including `--roundtrip-after`, record the active cheats.
     session.set_cheats(cheats.as_ref().map(|(cheats, _)| cheats.clone()));
     if options.sd_card.is_some() {
@@ -1037,6 +1048,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             disk_change_reports.extend(changes.apply(&mut session, index));
         }
         // The session applies codes only while the game has the VI enabled.
+        session.set_gameshark_button(presses.binary_search(&index).is_ok());
         let applied = session.apply_cheats();
         cheat_stores += applied.stores;
         cheat_skips += applied.skipped;
@@ -1502,6 +1514,17 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 voice: voice.as_ref().map(voice::VoiceRun::recorded),
                 paks,
                 cheats: cheats.as_ref().map(|(cheats, _)| cheats.clone()),
+                presses: presses
+                    .iter()
+                    .copied()
+                    // A movie records presses only with codes to press for.
+                    .filter(|&press| {
+                        (press as usize) < movie_rows.len()
+                            && cheats
+                                .as_ref()
+                                .is_some_and(|(cheats, _)| !cheats.is_empty())
+                    })
+                    .collect(),
                 halt,
                 rows: movie_rows,
             }),
@@ -2399,6 +2422,7 @@ struct Recorded {
     voice: Option<pinch64_host::movie::VoiceUnit>,
     paks: Vec<pinch64_host::movie::PakEvent>,
     cheats: Option<pinch64_host::cheats::Cheats>,
+    presses: Vec<u32>,
     halt: Option<String>,
     rows: Vec<String>,
 }
@@ -2414,13 +2438,14 @@ fn write_movie(
     cartridge: pinch64_host::movie::Cartridge,
     problems: &mut Vec<String>,
 ) -> Option<MovieOut> {
-    use pinch64_host::movie::{DriveParts, Movie, Render};
+    use pinch64_host::movie::{CheatParts, DriveParts, Movie, Render};
     let Recorded {
         drive,
         disks,
         voice,
         paks,
         cheats,
+        presses,
         halt,
         rows,
     } = complete
@@ -2443,7 +2468,10 @@ fn write_movie(
         },
         voice.as_ref(),
         &paks,
-        cheats.as_ref(),
+        CheatParts {
+            cheats: cheats.as_ref(),
+            presses: &presses,
+        },
         halt.as_deref(),
         &rows,
     )

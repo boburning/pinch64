@@ -5959,7 +5959,7 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     // A file with an unsupported code or an address beyond installed RDRAM
     // is refused before boot.
     for (name, text) in [
-        ("button.cht", "88003000 0001\n"),
+        ("button.cht", "D8003000 0001\n80003000 0001\n"),
         ("high.cht", "80400000 0001\n"),
     ] {
         let file = scratch.file(name, text.as_bytes());
@@ -6099,6 +6099,80 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
         high.to_str().unwrap(),
         "--code-verify",
         high.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    // A button code stores only at the requests where the script holds the
+    // GameShark button. Codes start before request 1, so a press at 0 does
+    // nothing, and one at 2 stores once.
+    let button = scratch.file("button-code.cht", b"88003003 0063\n");
+    let pressed = |presses: &[&str], movie: Option<&std::path::Path>| {
+        let mut args = vec![
+            "--fields",
+            "3",
+            "--cheats",
+            button.to_str().unwrap(),
+            "--memory",
+            "0x3100:4",
+        ];
+        for press in presses {
+            args.extend(["--gameshark-press", press]);
+        }
+        if let Some(movie) = movie {
+            args.extend(["--movie-out", movie.to_str().unwrap()]);
+        }
+        let (output, json) = run_json(&rom, &args);
+        assert!(output.status.success(), "{json}");
+        json
+    };
+    let json = pressed(&[], None);
+    assert_eq!(json["cheats"]["stores"], 0, "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(3), "{json}");
+    let json = pressed(&["0"], None);
+    assert_eq!(json["cheats"]["stores"], 0, "{json}");
+    let button_movie = scratch.0.join("button.movie");
+    let json = pressed(&["2", "0", "2", "9"], Some(&button_movie));
+    assert_eq!(json["cheats"]["stores"], 1, "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
+    // The movie records each press the run covers once, in order, and its
+    // replay holds the button at the same requests.
+    let text = std::fs::read_to_string(&button_movie).unwrap();
+    assert!(
+        text.contains("\ncheat 88003003 0063\ngameshark 0\ngameshark 2\ntrace\n"),
+        "{text}"
+    );
+    let (output, json) = replay(&button_movie);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "complete", "{json}");
+    assert_eq!(json["cheats"]["stores"], 1, "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
+    // Without its press the replay diverges at the request it stored in.
+    let unpressed = scratch.file(
+        "unpressed.movie",
+        text.replace("gameshark 2\n", "").as_bytes(),
+    );
+    let (output, json) = replay(&unpressed);
+    assert!(!output.status.success(), "{json}");
+    assert_eq!(json["movie"]["divergence"]["request"], 2, "{json}");
+    // A press needs a cheat file, and the replay takes its presses from
+    // the movie alone.
+    let conflict = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--gameshark-press",
+        "0",
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    let conflict = pinch64(&[
+        "cartridge",
+        "run",
+        "--movie",
+        button_movie.to_str().unwrap(),
+        "--gameshark-press",
+        "1",
         rom.to_str().unwrap(),
     ]);
     assert_eq!(conflict.status.code(), Some(2));

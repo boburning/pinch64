@@ -4390,6 +4390,30 @@ fn boot_time_cheats_apply_once_per_boot_when_codes_start() {
 }
 
 #[test]
+fn button_cheats_store_only_while_the_host_holds_the_gameshark_button() {
+    let parse = |text| pinch64_host::cheats::Cheats::parse(text, 4 << 20).unwrap();
+    let mut session = Guest::default().video().idle().boot();
+    let word = |session: &CartridgeSession| {
+        let mut bytes = [0; 2];
+        session
+            .machine()
+            .load_for_host(pinch64_core::PhysicalAddress(0x3000), &mut bytes)
+            .unwrap();
+        bytes
+    };
+    session.set_cheats(Some(parse("89003000 1234\n80003002 0001")));
+    // Released, only the other code stores; held, both; released again,
+    // the button code's value stays where it was stored.
+    let mut applied = Vec::new();
+    for held in [false, true, false] {
+        session.run_field(ControllerState::default());
+        session.set_gameshark_button(held);
+        applied.push((session.apply_cheats().stores, word(&session)));
+    }
+    assert_eq!(applied, [(1, [0, 0]), (2, [0x12, 0x34]), (1, [0x12, 0x34])]);
+}
+
+#[test]
 fn a_snapshot_restores_only_with_the_cheats_it_was_saved_with() {
     let parse = |text| pinch64_host::cheats::Cheats::parse(text, 4 << 20).unwrap();
     let mut session = Guest::default().video().idle().boot();

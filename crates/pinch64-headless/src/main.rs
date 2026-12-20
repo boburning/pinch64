@@ -172,8 +172,10 @@ struct InputArgs {
     /// Apply this GameShark cheat file before every field request while the
     /// game has the VI enabled: one
     /// `XXXXXXXX YYYY` code per line, `#` comments. Supported: 80/81 cached
-    /// and A0/A1 uncached stores, D0-D3 conditionals, the 50 repeater and
-    /// F0/F1 boot-time stores, made once when codes first apply.
+    /// and A0/A1 uncached stores, D0-D3 conditionals, the 50 repeater,
+    /// F0/F1 boot-time stores, made once when codes first apply, and
+    /// 88/89/A8/A9 stores, made while the GameShark button is held
+    /// (--gameshark-press).
     /// Any other code, or an address outside installed RDRAM, refuses the
     /// whole file before boot. `--movie-out` records the codes in the movie,
     /// and `--movie` applies the movie's own codes, so it refuses this
@@ -182,6 +184,16 @@ struct InputArgs {
     /// --code-verify refuses this option.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["movie", "code_verify"])]
     cheats: Option<PathBuf>,
+    /// Hold the GameShark button before this field request, so the cheat
+    /// file's button codes apply there. Repeat for more requests.
+    /// `--movie-out` records the presses and `--movie` replays its own.
+    #[arg(
+        long = "gameshark-press",
+        value_name = "REQUEST",
+        requires = "cheats",
+        conflicts_with_all = ["movie", "code_verify"]
+    )]
+    gameshark_presses: Vec<u32>,
 }
 
 #[derive(Subcommand)]
@@ -896,6 +908,7 @@ fn main() -> ExitCode {
                     movie: inputs.movie.as_deref(),
                     movie_out: inputs.movie_out.as_deref(),
                     cheats: inputs.cheats.as_deref(),
+                    gameshark_presses: &inputs.gameshark_presses,
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
                     code_record: code.code_record.as_deref(),

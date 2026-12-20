@@ -1401,7 +1401,9 @@ one `pak REQUEST PORT none|rumble|controller SHA256` line per
 `--pak-change` at the request where it took effect (after any wait for the
 guest's serial work), one `cheat XXXXXXXX YYYY` line per code line of the `--cheats` file, in
 file order (uppercase, one space, comments and blank lines dropped; a file
-without codes adds none),
+without codes adds none), one `gameshark REQUEST` line per request before
+which the run held the GameShark button (`--gameshark-press`, in increasing
+order, only with `cheat` lines),
 `halt KIND` if the run halted during its last
 request (KIND as JSON `halt.kind`), a `trace` line and the N trace rows,
 including the halted request's. The file holds no image,
@@ -1449,7 +1451,9 @@ A movie with `cheat` lines applies those codes under the `--cheats` rule
 and refuses `--cheats`. The replay's `cheats` SHA-256 is that of the lines'
 codes, one per line with a final newline, so it equals the recording's only
 for a file already in that form. A code outside the memory that the start
-line chooses is refused before boot.
+line chooses is refused before boot. The replay holds the GameShark button
+before the requests that its `gameshark` lines name, and so refuses
+`--gameshark-press`.
 A replayed change that takes effect at another request than its line names
 fails the run with a problem on stderr; JSON shows it as a `pak_changes`
 entry whose `request` differs from `planned`, even when every trace row matches.
@@ -4229,11 +4233,11 @@ outstanding work in its issue; an early pilot is not universal compatibility.
 `pinch64 cartridge run --cheats FILE` applies a GameShark code file: one
 `XXXXXXXX YYYY` code per line with `#` comments. The supported subset is 80/81
 cached stores, A0/A1 uncached stores, D0-D3 conditionals, the 50 repeater
-and F0/F1 boot-time stores (see `pinch64_host::cheats`). The runner reads the file before boot and refuses
+F0/F1 boot-time stores and 88/89/A8/A9 button stores (see `pinch64_host::cheats`). The runner reads the file before boot and refuses
 it whole, with a line number, for any malformed or unsupported line: another
 code type, text that is not two hex fields, a byte value above `00FF`, an odd
 halfword address or repeat step, a conditional or repeater not followed by an
-80/81/A0/A1 store, or an address outside installed RDRAM (8 MiB with
+80/81/88/89/A0/A1/A8/A9 store, or an address outside installed RDRAM (8 MiB with
 `--expansion-pak`).
 
 Boot-time F0/F1 codes are cached stores made once per boot: at the first
@@ -4245,6 +4249,16 @@ whose IPL enables it first, overwrites a boot-time patch to code loaded
 later, as under mupen64plus-core. Snapshots record whether a
 boot's codes have started, so a restore neither repeats nor skips them;
 `boot_time_cheats_apply_once_per_boot_when_codes_start` covers this.
+
+Button codes 88/89 (cached) and A8/A9 (uncached) store only before the
+requests where the host holds the GameShark button, which the device
+reads from its own button. The button is a host input, unbound by
+default: `--gameshark-press REQUEST` holds it before that request, and the
+libretro core's `pinch64_gameshark_button` option makes controller 1's
+Select the button. A conditional before a button code still decides
+whether it stores; D8-DB button conditionals are refused.
+`button_cheats_store_only_while_the_host_holds_the_gameshark_button` covers
+the session rule.
 
 The other codes apply in file order before every field request, but only while the
 game has the VI enabled (`VI_CTRL` selects a pixel type), which can start
