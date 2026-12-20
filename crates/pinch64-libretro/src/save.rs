@@ -106,7 +106,9 @@ impl FrontendMemory {
         bytes
     }
 
-    /// Let `fill` rewrite all of the memory in place.
+    /// Let `fill` rewrite all of the memory in place. Only for memory the
+    /// frontend reads strictly between entry points: save memory, which
+    /// RetroArch's autosave thread reads during `retro_reset`, must not.
     pub fn fill(&mut self, fill: impl FnOnce(&mut [u8])) {
         // SAFETY: this owns `len` bytes at `data`. Callers fill only memory
         // that the frontend leaves alone during the entry point running now

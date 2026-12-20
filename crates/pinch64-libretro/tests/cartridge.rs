@@ -1353,9 +1353,12 @@ fn system_ram_shows_rdram_in_mupen64plus_layout() {
     for (expansion, upper) in [(c"enabled", 0x2468_ace0), (c"disabled", 0)] {
         let mut core =
             Core::load_with(&rom, || *EXPANSION_OPTION.lock().unwrap() = Some(expansion)).unwrap();
+        // As rcheevos does, ask once at load, before the first run.
+        let address = core.system_ram().as_ptr();
         core.run(RUNS);
         let boots = core.first_word();
         let memory = core.system_ram();
+        assert_eq!(memory.as_ptr(), address);
         // Always 8 MiB, the base console's upper half reading as zero.
         assert_eq!(memory.len(), 8 << 20);
         assert_eq!(system_word(memory, BUFFER as usize), boots);
