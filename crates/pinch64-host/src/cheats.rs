@@ -79,6 +79,8 @@ enum Code {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cheats {
     codes: Vec<Code>,
+    /// Each checked line as `XXXXXXXX YYYY` in uppercase, in order.
+    lines: Vec<String>,
 }
 
 /// Lines and the code each holds, before checking how codes combine.
@@ -198,10 +200,17 @@ impl Cheats {
         rdram_bytes: usize,
     ) -> Result<Self, String> {
         let mut codes = Vec::new();
+        let mut canonical = Vec::new();
         let mut pending: Option<(usize, Line)> = None;
         for (number, code) in lines {
             let line = parse_line(&code, rdram_bytes)
                 .map_err(|error| format!("{label} {number}: {error}"))?;
+            canonical.push(
+                code.split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_ascii_uppercase(),
+            );
             let store = match (pending.take(), line) {
                 (None, Line::Store(store)) => Code::Store(store),
                 (None, line) => {
@@ -271,7 +280,16 @@ impl Cheats {
                 "{label} {number}: a conditional or repeater must be followed by a store"
             ));
         }
-        Ok(Self { codes })
+        Ok(Self {
+            codes,
+            lines: canonical,
+        })
+    }
+
+    /// The checked lines in order, each as `XXXXXXXX YYYY` in uppercase.
+    /// [`Cheats::parse`] of these lines, one per line, gives these cheats.
+    pub fn lines(&self) -> &[String] {
+        &self.lines
     }
 
     /// The number of codes, counting a conditional or repeater with its
