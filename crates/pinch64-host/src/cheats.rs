@@ -39,11 +39,19 @@
 //! address outside installed RDRAM, so a file applies whole or not at all.
 //! Disabling a code does not undo earlier stores.
 //!
+//! Codes are written for one game revision: the same address holds other
+//! data in another. Before its codes, a file can name the cartridges it is
+//! for, one per line, by header game code and version byte (`cartridge NSME
+//! 00`) or by the SHA-256 of the whole image (`cartridge sha256 HEX`). With
+//! any such line, [`Cheats::check_cartridge`] accepts only a cartridge that
+//! one of them names. These lines are not part of [`Cheats::lines`] or
+//! [`Cheats::sha256`]: snapshots and movies bind the cartridge themselves.
+//!
 //! The device's code formats are documented by its manuals and community
 //! code lists. mupen64plus-core's `cheat.c` (GPL-2.0-or-later) and ares
 //! (ISC) were read as references; this interpreter is written separately.
 
-use pinch64_core::{HostAccessError, Machine, PhysicalAddress};
+use pinch64_core::{CartridgeImage, HostAccessError, Machine, PhysicalAddress};
 use sha2::{Digest, Sha256};
 
 /// One store a code makes.
@@ -94,6 +102,72 @@ pub struct Cheats {
     codes: Vec<Code>,
     /// Each checked line as `XXXXXXXX YYYY` in uppercase, in order.
     lines: Vec<String>,
+    /// The cartridges the file's `cartridge` lines name; empty for any.
+    cartridges: Vec<Revision>,
+}
+
+/// A cartridge that a `cartridge` line names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Revision {
+    /// The header's game code (`0x3B..0x3F`) and version byte (`0x3F`).
+    Header { game_code: [u8; 4], version: u8 },
+    /// The SHA-256 of the whole image in canonical byte order.
+    Image([u8; 32]),
+}
+
+impl Revision {
+    fn parse(text: &str) -> Option<Self> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let hex = |word: &str| {
+            word.bytes()
+                .all(|b| b.is_ascii_hexdigit())
+                .then(|| u8::from_str_radix(word, 16).ok())
+                .flatten()
+        };
+        match words[..] {
+            ["sha256", digest] if digest.len() == 64 => {
+                let mut bytes = [0; 32];
+                for (byte, pair) in bytes.iter_mut().zip(digest.as_bytes().chunks(2)) {
+                    *byte = hex(std::str::from_utf8(pair).ok()?)?;
+                }
+                Some(Self::Image(bytes))
+            }
+            [game_code, version] if version.len() == 2 => Some(Self::Header {
+                game_code: game_code
+                    .as_bytes()
+                    .try_into()
+                    .ok()
+                    .filter(|code: &[u8; 4]| code.iter().all(u8::is_ascii_graphic))?,
+                version: hex(version)?,
+            }),
+            _ => None,
+        }
+    }
+
+    fn of(image: &CartridgeImage) -> [Self; 2] {
+        let header = image.header();
+        [
+            Self::Header {
+                game_code: header.game_code,
+                version: header.version,
+            },
+            Self::Image(image.sha256()),
+        ]
+    }
+}
+
+impl std::fmt::Display for Revision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Header { game_code, version } => {
+                write!(f, "{} {version:02X}", game_code.escape_ascii())
+            }
+            Self::Image(digest) => {
+                f.write_str("sha256 ")?;
+                digest.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+            }
+        }
+    }
 }
 
 /// Lines and the code each holds, before checking how codes combine.
@@ -184,11 +258,52 @@ impl Cheats {
     /// Parse and check a cheat file for a machine with `rdram_bytes` of
     /// installed RDRAM, or say which line is wrong.
     pub fn parse(text: &str, rdram_bytes: usize) -> Result<Self, String> {
-        let lines = text.lines().enumerate().filter_map(|(index, raw)| {
-            let code = raw.split('#').next().unwrap_or_default().trim();
-            (!code.is_empty()).then(|| (index + 1, code.to_owned()))
+        let mut cartridges = Vec::new();
+        let mut codes = Vec::new();
+        for (index, raw) in text.lines().enumerate() {
+            let number = index + 1;
+            let line = raw.split('#').next().unwrap_or_default().trim();
+            if let Some(revision) = line.strip_prefix("cartridge ") {
+                if !codes.is_empty() {
+                    return Err(format!(
+                        "line {number}: `cartridge` lines come before the codes"
+                    ));
+                }
+                cartridges.push(Revision::parse(revision).ok_or_else(|| {
+                    format!("line {number}: expected `cartridge GAME VV` (a 4-character game code and a hexadecimal version) or `cartridge sha256 HEX`")
+                })?);
+            } else if !line.is_empty() {
+                codes.push((number, line.to_owned()));
+            }
+        }
+        let mut cheats = Self::check(codes.into_iter(), "line", rdram_bytes)?;
+        cheats.cartridges = cartridges;
+        Ok(cheats)
+    }
+
+    /// Accept `image`, or the 64DD alone for `None`, if the file named no
+    /// cartridge or named this one; otherwise say which it is for.
+    pub fn check_cartridge(&self, image: Option<&CartridgeImage>) -> Result<(), String> {
+        let Some((first, rest)) = self.cartridges.split_first() else {
+            return Ok(());
+        };
+        let found = image.map(Revision::of);
+        if found
+            .iter()
+            .flatten()
+            .any(|revision| self.cartridges.contains(revision))
+        {
+            return Ok(());
+        }
+        let wanted = rest.iter().fold(first.to_string(), |list, revision| {
+            format!("{list}, {revision}")
         });
-        Self::check(lines, "line", rdram_bytes)
+        let actual = found.map_or("no cartridge is inserted".to_owned(), |[header, image]| {
+            format!("this cartridge is {header} ({image})")
+        });
+        Err(format!(
+            "the codes are for cartridge {wanted}, but {actual}"
+        ))
     }
 
     /// Parse one frontend cheat entry, such as a libretro code string: its
@@ -312,6 +427,7 @@ impl Cheats {
         Ok(Self {
             codes,
             lines: canonical,
+            cartridges: Vec::new(),
         })
     }
 
@@ -458,6 +574,73 @@ mod tests {
     use super::*;
 
     const MIB4: usize = 4 << 20;
+
+    #[test]
+    fn cartridge_lines_name_the_revisions_the_codes_are_for() {
+        let image = |version: u8| {
+            let mut bytes = vec![0; pinch64_core::CARTRIDGE_ROM_MIN_BYTES];
+            bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+            bytes[0x3b..0x3f].copy_from_slice(b"NTSE");
+            bytes[0x3f] = version;
+            CartridgeImage::from_bytes(bytes).unwrap()
+        };
+        let (first, second) = (image(0), image(1));
+        let digest: String = second.sha256().iter().map(|b| format!("{b:02x}")).collect();
+        // Without `cartridge` lines, codes fit any cartridge and the 64DD.
+        let any = Cheats::parse("80001000 0001", MIB4).unwrap();
+        assert_eq!(any.check_cartridge(Some(&first)), Ok(()));
+        assert_eq!(any.check_cartridge(None), Ok(()));
+        // A header line matches the game code and version; a digest line
+        // the whole image. The lines are not part of the codes' identity.
+        let named = Cheats::parse(
+            &format!(
+                "# for v0\ncartridge NTSE 00\ncartridge sha256 {}\n80001000 0001",
+                digest.to_uppercase()
+            ),
+            MIB4,
+        )
+        .unwrap();
+        assert_eq!(named.lines(), any.lines());
+        assert_eq!(named.sha256(), any.sha256());
+        assert_eq!(named.check_cartridge(Some(&first)), Ok(()));
+        assert_eq!(named.check_cartridge(Some(&second)), Ok(()));
+        let header = Cheats::parse("cartridge NTSE 00\n80001000 0001", MIB4).unwrap();
+        let error = header.check_cartridge(Some(&second)).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "the codes are for cartridge NTSE 00, but this cartridge is NTSE 01 (sha256 {digest})"
+            )
+        );
+        assert_eq!(
+            header.check_cartridge(None).unwrap_err(),
+            "the codes are for cartridge NTSE 00, but no cartridge is inserted"
+        );
+        // A file that names cartridges but has no codes still checks them.
+        let empty = Cheats::parse("cartridge NTSE 01", MIB4).unwrap();
+        assert!(empty.is_empty());
+        assert!(empty.check_cartridge(Some(&first)).is_err());
+        for (text, reason) in [
+            (
+                "80001000 0001\ncartridge NTSE 00",
+                "line 2: `cartridge` lines come before the codes",
+            ),
+            ("cartridge NTSE 0", "line 1: expected `cartridge GAME VV`"),
+            ("cartridge NTS 00", "line 1: expected `cartridge GAME VV`"),
+            ("cartridge NTSE 0G", "line 1: expected `cartridge GAME VV`"),
+            (
+                "cartridge sha256 00",
+                "line 1: expected `cartridge GAME VV`",
+            ),
+            (
+                "cartridge NTSE 00 01",
+                "line 1: expected `cartridge GAME VV`",
+            ),
+        ] {
+            let error = Cheats::parse(text, MIB4).unwrap_err();
+            assert!(error.starts_with(reason), "{text}: {error}");
+        }
+    }
 
     fn machine() -> Machine {
         let program = [0u8; 4];

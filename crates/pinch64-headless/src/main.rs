@@ -177,7 +177,9 @@ struct InputArgs {
     /// and A0/A1 uncached stores, D0-D3 conditionals, the 50 repeater,
     /// F0/F1 boot-time stores, made once when codes first apply, and
     /// 88/89/A8/A9 stores, made while the GameShark button is held
-    /// (--gameshark-press).
+    /// (--gameshark-press). `cartridge GAME VV` or `cartridge sha256 HEX`
+    /// lines before the codes name the revisions the file is for, and the
+    /// run refuses any other cartridge.
     /// Any other code, or an address outside installed RDRAM, refuses the
     /// whole file before boot. `--movie-out` records the codes in the movie,
     /// and `--movie` applies the movie's own codes, so it refuses this
