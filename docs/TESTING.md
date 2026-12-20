@@ -3690,19 +3690,21 @@ bytes; a pending flash or EEPROM operation is not shown. `--save-out` writes
 that save, so a halt on a prediction writes the save as of the last
 confirmed request, and a failed write exits 1 even when the session is
 `complete`. A failed repair publishes nothing after it.
-`--delay` runs the same script as a delay-only session: every port's entry
-for request `j` applies at request `j + D`, with `D` the greatest `--late`
-(`mode` `delay`, `input_delay` `D`), and connected ports rest before the
-first. Nothing is predicted, checkpointed or rolled back, so its trace is
-that of a plain run of the script with every entry `D` requests later.
-
 `--checkpoint-every N` (1 to 64, reported as `rollback.checkpoint_every`)
 keeps a checkpoint before every Nth request only, so a repair may start
 before published requests and run them again. Their outcome, end time and
 effects are compared with what was published (`rechecked_requests`) and
 never published twice; a difference stops publication and fails the
-session, and `--save-out` still writes the save published before it. Transport, peers, rumble and live audio delivery are not part of
-it; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
+session, and `--save-out` still writes the save published before it.
+
+`--delay` runs the same script as a delay-only session: every port's entry
+for request `j` applies at request `j + D`, with `D` the greatest `--late`
+(`mode` `delay`, `input_delay` `D`), and connected ports rest before the
+first. Nothing is predicted, checkpointed or rolled back, so its trace is
+that of a plain run of the script with every entry `D` requests later. The
+late-port occupancy rule still applies, and `--checkpoint-every` is refused.
+Transport, peers, rumble and live audio delivery are not part of either
+mode; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
 
 Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply

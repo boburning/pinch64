@@ -198,14 +198,15 @@ every earlier one are confirmed. Rumble is not yet covered.
 
 With `--delay` the same reference runs as a delay-only session instead. On
 the same private retail run (1,200 rendered fields, port 1 four requests
-late, lavapipe on a 4-vCPU cloud host), the plain run took 43.5 s, delay
-41.5 s with 4 requests of input lag on every port, and rollback 60.8 s with
-no local lag: 84 rollbacks replayed 335 requests (replay p50 40 ms, longest
-correction 4 requests), and 1,451 checkpoints took 1.0 ms each at p50. A
-misprediction then costs one restore plus up to four replays, about 170 ms
-on this host, against about 33 ms for a request without one. This is one
-title and a fixed lateness on a software renderer, not a network trace or a
-supported-floor device.
+late, lavapipe on a 4-vCPU cloud host, one run each), the plain run took
+43.5 s, delay 41.5 s with 4 requests of input lag on every port, and
+rollback 60.8 s with no local lag. Delay runs a different, delayed input
+history, so its time is not lower overhead. Rollback's 84 rollbacks replayed
+335 requests (replay p50 40 ms, longest correction 4 requests), and 1,451
+checkpoints took 1.0 ms each at p50. A misprediction adds one restore and up
+to four replays, about 170 ms on this host, to a request that otherwise
+takes about 33 ms. This is one title and a fixed lateness on a software
+renderer, not a network trace or a supported-floor device.
 
 Evaluate reuse before dirty pages/deltas or copy-on-write. Dirty tracking must
 include CPU, cache writeback, DMA, mirrored/imported GPU and hidden writes;

@@ -558,6 +558,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             mismatch: None,
         },
         checkpoint_every: options.checkpoint_every,
+        // `--late` is required, so a delay-based session has a delay.
         delay: if options.delay { window } else { 0 },
     };
     let mut problem = None;
@@ -666,7 +667,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             "rollbacks": rollback.rollbacks,
             "replayed_requests": rollback.replayed,
             "longest_replay": rollback.longest,
-            "checkpoint_every": rollback.checkpoint_every,
+            "checkpoint_every": (rollback.delay == 0).then_some(rollback.checkpoint_every),
             "checkpoints_unavailable": rollback.unavailable,
             "checkpoint_bytes": checkpoint_bytes,
             "capture": rollback.capture.json(),
