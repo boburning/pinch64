@@ -1,6 +1,6 @@
 --- a/rdp_renderer.hpp
 +++ b/rdp_renderer.hpp
-@@ -114,6 +114,27 @@
+@@ -114,6 +114,29 @@
  
  	bool init_renderer(const RendererOptions &options);
  
@@ -24,15 +24,18 @@
 +	void retain_scratch_buffers(ScratchBuffers buffers);
 +	// Only once the renderer is idle; it renders nothing afterwards.
 +	ScratchBuffers take_scratch_buffers();
++	// How many buffers init_renderer took over.
++	unsigned reused_scratch_buffers() const;
 +
  	// setup may be mutated to apply various fixups to triangle setup.
  	void draw_flat_primitive(TriangleSetup &setup);
  	void draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup &attr);
-@@ -228,6 +249,8 @@
+@@ -228,6 +251,9 @@
  	bool init_caps();
  	void init_blender_lut();
  	void init_buffers(const RendererOptions &options);
 +	ScratchBuffers retained_scratch;
++	unsigned reused_scratch = 0;
 +	Vulkan::BufferHandle scratch_buffer(Vulkan::BufferHandle &retained, const Vulkan::BufferCreateInfo &info);
  	bool init_internal_upscaling_factor(const RendererOptions &options);
  
@@ -63,7 +66,7 @@
  	if (options.upscaling_factor > 1 && !init_internal_upscaling_factor(options))
  		return false;
  	return init_caps();
-@@ -305,6 +306,39 @@
+@@ -305,6 +306,50 @@
  		return 0;
  }
  
@@ -88,14 +91,25 @@
 +	return buffers;
 +}
 +
++unsigned Renderer::reused_scratch_buffers() const
++{
++	return reused_scratch;
++}
++
 +Vulkan::BufferHandle Renderer::scratch_buffer(Vulkan::BufferHandle &retained, const Vulkan::BufferCreateInfo &info)
 +{
 +	Vulkan::BufferHandle buffer = std::move(retained);
 +	if (buffer)
 +	{
++		// Granite adds transfer usage to every buffer it creates.
 +		auto &previous = buffer->get_create_info();
-+		if (previous.size == info.size && previous.usage == info.usage && previous.domain == info.domain)
++		if (previous.size == info.size && (previous.usage & info.usage) == info.usage &&
++		    previous.domain == info.domain)
++		{
++			reused_scratch++;
 +			return buffer;
++		}
++		buffer.reset();
 +	}
 +	return device->create_buffer(info);
 +}
@@ -103,7 +117,7 @@
  void Renderer::init_buffers(const RendererOptions &options)
  {
  	Vulkan::BufferCreateInfo info = {};
-@@ -320,14 +354,14 @@
+@@ -320,14 +365,14 @@
  	            (caps.max_width / ImplementationConstants::TileWidth) *
  	            (caps.max_height / ImplementationConstants::TileHeight);
  
@@ -120,7 +134,7 @@
  	device->set_name(*tile_binning_buffer_coarse, "tile-binning-buffer-coarse");
  
  	if (!caps.ubershader)
-@@ -337,28 +371,28 @@
+@@ -337,28 +382,28 @@
  		            (caps.max_width / ImplementationConstants::TileWidth) *
  		            (caps.max_height / ImplementationConstants::TileHeight);
  
@@ -157,7 +171,7 @@
  	}
 --- a/rdp_device.hpp
 +++ b/rdp_device.hpp
-@@ -121,10 +121,14 @@
+@@ -121,10 +121,15 @@
  	                 size_t hidden_rdram_size,
  	                 CommandProcessorFlags flags,
  	                 bool host_block_enabled = false, bool count_host_blocks = false,
@@ -169,6 +183,7 @@
  
 +	// Pinch64: only once idle; the processor renders nothing afterwards.
 +	Renderer::ScratchBuffers take_scratch_buffers();
++	unsigned reused_scratch_buffers() const;
 +
  	void set_validation_interface(ValidationInterface *iface);
  
@@ -193,13 +208,18 @@
  	init_renderer();
  
  	if (const char *env = getenv("PARALLEL_RDP_BENCH"))
-@@ -173,6 +175,11 @@
+@@ -173,6 +175,16 @@
  	idle();
  }
  
 +Renderer::ScratchBuffers CommandProcessor::take_scratch_buffers()
 +{
 +	return renderer.take_scratch_buffers();
++}
++
++unsigned CommandProcessor::reused_scratch_buffers() const
++{
++	return renderer.reused_scratch_buffers();
 +}
 +
  void CommandProcessor::begin_frame_context()

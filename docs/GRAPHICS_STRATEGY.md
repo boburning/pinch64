@@ -106,9 +106,11 @@ negotiated, across command
 processor replacement as described in [Architecture](ARCHITECTURE.md).
 The replacement also takes over the retired processor's per-pass
 [scratch buffers](../crates/pinch64-rdp/native/scratch-reuse.patch)
-(binning, work lists, shaded tiles, TMEM instances and span setups) instead
-of zero-filling new ones. A running processor already reuses them between
-passes without clearing them.
+(binning, work lists, shaded tiles, TMEM instances and span setups) of the
+same size instead of zero-filling new ones. A running processor already
+reuses them between passes without clearing them; see
+[Dependencies](DEPENDENCIES.md#parallel-rdp-integration) for the rules this
+relies on.
 Standalone renderers use per-instance Vulkan dispatch. The scoped loader in
 #8 reproduced cross-instance format lookup and teardown on the old path and
 checks the new path while both renderers are live. Shared-device paths still

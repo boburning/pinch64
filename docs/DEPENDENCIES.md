@@ -845,6 +845,30 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   renderer because host writes may already have changed the mapped bytes.
   Other internal upload paths still ignore the status. Remove the patch when
   the pinned export reports host publication errors to both callers.
+- **Rebuild scratch reuse.** A snapshot restore rebuilds the command
+  processor, and the pinned renderer then zero-fills about 56 MiB of new
+  scratch buffers at 1x, about 23 ms of CPU time per restore on lavapipe.
+  The [renderer patch](../crates/pinch64-rdp/native/scratch-reuse.patch)
+  lets the rebuilt renderer take over the retired one's TMEM instances,
+  span setups, binning and per-tile offset buffers, tile work list and
+  shaded color, depth, coverage and alpha tiles when size, domain and usage
+  match. The shim takes them only after the processor is idle. This is safe
+  only while every pass writes each of these buffers before it reads it:
+  TMEM instances before rasterization, each span line through
+  `max_y = yhi + 1` (the lookahead line), binning bits for every dispatched
+  group (coarse bits are read-modify-write but masked by `group_mask`),
+  per-tile offsets wherever a coarse bit is set, and shaded tiles wherever
+  depth blend reads them. One exception already exists upstream: a 1-cycle
+  pipelined TEXEL1 lookahead on a primitive covering all 1,024 lines, last in
+  its pass, reads one span slot past what the pass wrote. Fresh buffers give
+  zero there, a running processor gives older data, and after a restore it is
+  data from before the restore. The indirect dispatch counts, TMEM, hidden
+  RDRAM and the upscaling buffers carry state between passes and stay
+  excluded. The [rebuild fixture](../crates/pinch64-rdp/tests/rebuild_scratch.rs)
+  checks that all ten buffers are reused at 1x and 2x and that a textured,
+  depth-tested scene after a different one matches a fresh processor.
+  Recheck these shader rules on each renderer pin update. Remove the patch
+  when upstream reuses or stops zero-filling these buffers.
 - **Empty render-pass attachments.** The build stages Granite's Vulkan sources
   and applies the
   [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).

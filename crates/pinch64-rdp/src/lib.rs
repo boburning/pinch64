@@ -1028,6 +1028,16 @@ impl Rdp {
         Ok((capable != 0, copied))
     }
 
+    /// Report how many renderer scratch buffers the current processor took
+    /// over from the processor that a rebuild retired.
+    #[doc(hidden)]
+    pub fn reused_scratch_buffers(&self) -> Result<u32, RdpError> {
+        let mut reused = 0;
+        // SAFETY: raw and the output pointer remain live throughout the call.
+        check(unsafe { ffi::p64_rdp_reused_scratch_buffers(self.raw.as_ptr(), &mut reused) })?;
+        Ok(reused)
+    }
+
     /// Set how many render passes the renderer submits before it rotates the
     /// native frame context, between passes (512 by default). For tests.
     #[doc(hidden)]
@@ -1684,7 +1694,7 @@ mod frontend_device_tests {
             rdp.rdram().unwrap().read(0, &mut ram).unwrap();
             assert!(ram.iter().all(|&v| v == 0));
         }
-        // The rebuilt processor reuses the retired one's scratch buffers.
+        // A rebuilt processor draws what a fresh one draws.
         assert!(
             picture(&mut rdp) == fresh,
             "a rebuilt processor draws differently"
