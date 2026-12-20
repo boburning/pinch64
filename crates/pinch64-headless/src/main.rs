@@ -290,6 +290,10 @@ enum CartridgeAction {
     Run {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
+        /// IMAGE is a 4 MiB 64DD IPL ROM in big-endian order: boot a console
+        /// with the 64DD attached, no disk inserted and no cartridge.
+        #[arg(long, conflicts_with_all = ["save", "save_out", "sd_card", "movie", "movie_out"])]
+        disk_drive: bool,
         /// Number of field requests. A request with a blank VI ends at the
         /// session's field budget and is reported as `no_field`.
         /// Required unless --movie supplies it.
@@ -666,6 +670,7 @@ fn main() -> ExitCode {
                     .exit(),
                 CartridgeAction::Run {
                     image,
+                    disk_drive,
                     fields,
                     #[cfg(feature = "native-cpu")]
                     engine,
@@ -710,6 +715,7 @@ fn main() -> ExitCode {
                     format,
                 } => run::run(&run::RunOptions {
                     image: &image,
+                    disk_drive,
                     fields,
                     #[cfg(feature = "native-cpu")]
                     native_cpu: matches!(engine, FieldEngine::Native),

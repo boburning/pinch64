@@ -20,6 +20,7 @@ mod cop1;
 mod cpu_stall;
 mod dcache;
 mod diagnostic;
+mod disk_drive;
 mod dp;
 mod execution;
 mod flash;
@@ -47,7 +48,7 @@ mod sp_memory;
 mod tlb;
 mod vi;
 
-pub use boot::{CartridgeCic, Ipl3BootError};
+pub use boot::{CartridgeCic, DiskDriveCic, Ipl3BootError};
 pub use cartridge::{
     BootTelevision, CARTRIDGE_ROM_MAX_BYTES, CARTRIDGE_ROM_MIN_BYTES, CartridgeHeader,
     CartridgeImage, CartridgeImageError, EepromMode, SaveBoard, SaveDevice, SaveSource,
@@ -78,6 +79,7 @@ pub use rdp_footprint::rdp_texture_load_span;
 pub use reference::RdpDrawProgress;
 pub use snapshot::schema as snapshot_schema;
 
+pub use disk_drive::{DiskDriveIpl, DiskDriveIplError, IPL_BYTES as DISK_DRIVE_IPL_BYTES};
 pub use ri::ExpansionPakError;
 #[cfg(feature = "native-rsp")]
 pub use rsp::{RspBlockStats, RspCompilationStats, RspIssueStats, RspPrepared};

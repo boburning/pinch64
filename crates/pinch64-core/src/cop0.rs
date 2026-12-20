@@ -124,6 +124,8 @@ impl Cop0 {
     const TLB_SHUTDOWN: u32 = 1 << 21;
     const SOFTWARE_PENDING: u32 = 3 << 8;
     const RCP_PENDING: u32 = 1 << 10;
+    /// IP3, the cartridge interrupt line (libultra's IP4, `OS_IM_CART`).
+    const CARTRIDGE_PENDING: u32 = 1 << 11;
     const TIMER_PENDING: u32 = 1 << 15;
     const BD: u32 = 1 << 31;
     const CONFIG_FIXED: u32 = 0x7006_e460;
@@ -296,6 +298,12 @@ impl Cop0 {
         self.error_epc = restart;
         self.status =
             (self.status & !Self::TLB_SHUTDOWN) | Self::SOFT_RESET | Self::BOOTSTRAP_STATUS;
+    }
+
+    /// Follow the level of the cartridge interrupt line.
+    pub(crate) fn set_cartridge_interrupt(&mut self, raised: bool) {
+        self.cause =
+            (self.cause & !Self::CARTRIDGE_PENDING) | u32::from(raised) * Self::CARTRIDGE_PENDING;
     }
 
     pub(crate) fn cause(&self, rcp_interrupt: bool) -> u32 {

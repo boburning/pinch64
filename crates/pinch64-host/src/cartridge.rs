@@ -16,10 +16,10 @@ use sha2::{Digest, Sha256};
 
 use pinch64_core::{
     AudioBatch, BootTelevision, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage,
-    CartridgeImageError, ControllerState, EepromMode, ExceptionRegisters, ExecutionExit,
-    ExpansionPakError, FlashModel, GameBoyCartridge, Ipl3BootError, IsViewerAttachError,
-    IsViewerOutput, Machine, SaveBoard, SaveDevice, SaveSource, Sc64AttachError, SdCardImage,
-    Snapshot, SnapshotError,
+    CartridgeImageError, ControllerState, DiskDriveIpl, EepromMode, ExceptionRegisters,
+    ExecutionExit, ExpansionPakError, FlashModel, GameBoyCartridge, Ipl3BootError,
+    IsViewerAttachError, IsViewerOutput, Machine, SaveBoard, SaveDevice, SaveSource,
+    Sc64AttachError, SdCardImage, Snapshot, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -831,7 +831,13 @@ struct RendererRecovery {
     cold: bool,
 }
 
-/// One booted cartridge and its instance-owned machine.
+/// What a session cold-boots from.
+enum BootMedia {
+    Cartridge(Arc<CartridgeImage>),
+    DiskDrive(DiskDriveIpl),
+}
+
+/// One booted cartridge, or 64DD with no cartridge, and its instance-owned machine.
 pub struct CartridgeSession {
     hardware: LaunchHardware,
     machine: Machine,
@@ -916,8 +922,29 @@ impl CartridgeSession {
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
     ) -> Result<Self, CartridgeLoadError> {
-        let machine = Self::start(Arc::new(cartridge), save, hardware, accessory)?;
-        Ok(Self {
+        let machine = Self::start(
+            BootMedia::Cartridge(Arc::new(cartridge)),
+            save,
+            hardware,
+            accessory,
+        )?;
+        Ok(Self::with_machine(hardware, machine))
+    }
+
+    /// Authenticate a 64DD IPL and cold-boot a console with the drive
+    /// attached, no disk inserted and an empty cartridge slot. The session
+    /// has no save, and resets boot the same IPL again.
+    pub fn boot_disk_drive(
+        ipl: DiskDriveIpl,
+        hardware: LaunchHardware,
+        accessory: Option<Accessory>,
+    ) -> Result<Self, CartridgeLoadError> {
+        let machine = Self::start(BootMedia::DiskDrive(ipl), None, hardware, accessory)?;
+        Ok(Self::with_machine(hardware, machine))
+    }
+
+    fn with_machine(hardware: LaunchHardware, machine: Machine) -> Self {
+        Self {
             hardware,
             machine,
             halted: None,
@@ -932,7 +959,7 @@ impl CartridgeSession {
             #[cfg(feature = "rdp")]
             retired_renderer: None,
             native_rsp: native_rsp_default(),
-        })
+        }
     }
 
     /// Whether local RSP windows run compiled blocks. Guest behavior is the
@@ -951,17 +978,23 @@ impl CartridgeSession {
     }
 
     fn start(
-        cartridge: Arc<CartridgeImage>,
+        media: BootMedia,
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
     ) -> Result<Machine, CartridgeLoadError> {
-        let mut machine = Machine::start_shared_cartridge_ipl3(
-            cartridge,
-            save,
-            accessory.map(Into::into),
-            hardware.eeprom_mode,
-        )
+        let accessory = accessory.map(Into::into);
+        let mut machine = match media {
+            BootMedia::Cartridge(cartridge) => Machine::start_shared_cartridge_ipl3(
+                cartridge,
+                save,
+                accessory,
+                hardware.eeprom_mode,
+            ),
+            // No cartridge, so no save board to take the bytes.
+            BootMedia::DiskDrive(_) if save.is_some() => Err(Ipl3BootError::SaveNotDeclared),
+            BootMedia::DiskDrive(ipl) => Machine::start_disk_drive_ipl3(ipl, accessory),
+        }
         .map_err(CartridgeLoadError::Boot)?;
         if hardware.expansion_pak {
             machine
@@ -1139,8 +1172,7 @@ impl CartridgeSession {
         let extras = self.extra_copies();
         // The battery-backed clock keeps counting across a reset.
         let clock = self.machine.cartridge_clock();
-        let image = Arc::clone(self.image());
-        let mut machine = Self::start(image, save, self.hardware, accessory)?;
+        let mut machine = Self::start(self.media(), save, self.hardware, accessory)?;
         // The SD card keeps what the guest wrote to it.
         machine
             .carry_sc64_from(&self.machine)
@@ -1190,13 +1222,30 @@ impl CartridgeSession {
         Ok(())
     }
 
+    #[cfg(test)]
     fn image(&self) -> &Arc<CartridgeImage> {
         self.machine.cartridge_image().expect("a booted image")
     }
 
-    /// Canonical SHA-256 of the cartridge, independent of the dump's byte order.
+    fn media(&self) -> BootMedia {
+        match (
+            self.machine.cartridge_image(),
+            self.machine.disk_drive_ipl(),
+        ) {
+            (Some(cartridge), _) => BootMedia::Cartridge(Arc::clone(cartridge)),
+            (None, Some(ipl)) => BootMedia::DiskDrive(ipl.clone()),
+            (None, None) => unreachable!("a session boots a cartridge or a 64DD IPL"),
+        }
+    }
+
+    /// Canonical SHA-256 of the cartridge, independent of the dump's byte
+    /// order. A console booted from a 64DD with no cartridge reports its IPL's
+    /// SHA-256: the session's identity for snapshots and per-game settings.
     pub fn cartridge_sha256(&self) -> [u8; 32] {
-        self.image().sha256()
+        match self.media() {
+            BootMedia::Cartridge(cartridge) => cartridge.sha256(),
+            BootMedia::DiskDrive(ipl) => ipl.sha256(),
+        }
     }
 
     /// Hold `input` on controller port 1, leave ports 2–4 empty, and run to

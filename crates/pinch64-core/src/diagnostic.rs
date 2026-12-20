@@ -118,6 +118,7 @@ struct SnapshotState<Ram> {
     #[serde(with = "crate::snapshot::option_bytes")]
     is_viewer_ram: Option<Box<[u8]>>,
     sc64: Option<crate::sc64::Sc64>,
+    disk_drive: Option<crate::disk_drive::DiskDrive>,
     #[serde(skip)]
     pif_rom: Option<Arc<[u8; PIF_ROM_BYTES]>>,
     rsp: Option<Rsp>,
@@ -202,6 +203,9 @@ impl Snapshot {
         if let (Some(saved), Some(live)) = (&mut snapshot.sc64, &machine.sc64) {
             saved.adopt_image(live);
         }
+        if let (Some(saved), Some(live)) = (&mut snapshot.disk_drive, &machine.disk_drive) {
+            saved.adopt_ipl(live);
+        }
         snapshot.cartridge = machine.cartridge.clone();
         snapshot.pif_rom = machine.pif_rom.clone();
         Ok(Self { state: snapshot })
@@ -285,6 +289,7 @@ impl SnapshotState<Box<[u8]>> {
             (self.hidden_rdram.is_some(), machine.hidden_rdram.is_some()),
             (self.is_viewer_ram.is_some(), machine.is_viewer.is_some()),
             (self.sc64.is_some(), machine.sc64.is_some()),
+            (self.disk_drive.is_some(), machine.disk_drive.is_some()),
             (self.ri.is_some(), machine.ri.is_some()),
             (self.cpu_stall.is_some(), machine.cpu_stall.is_some()),
         ];
@@ -320,6 +325,11 @@ impl SnapshotState<Box<[u8]>> {
             // The restoring machine supplies the same SD card image.
             && match (&self.sc64, &machine.sc64) {
                 (Some(saved), Some(live)) => live.same_media(saved),
+                _ => true,
+            }
+            // The restoring machine supplies the same 64DD IPL.
+            && match (&self.disk_drive, &machine.disk_drive) {
+                (Some(saved), Some(live)) => live.same_ipl(saved),
                 _ => true,
             }
     }
@@ -556,6 +566,24 @@ impl Machine {
         ))
     }
 
+    /// Start a kernel test in RDRAM on a console with a 64DD attached, no
+    /// disk and no cartridge. The entry must select an aligned RDRAM word via
+    /// KSEG0 or KSEG1; write the program with [`Self::record_test_write`].
+    pub fn load_disk_drive_test_program(
+        ipl: crate::DiskDriveIpl,
+        entry: VirtualAddress,
+    ) -> Result<Self, TestLoadError> {
+        let physical = entry
+            .direct_physical(true)
+            .ok_or(TestLoadError::InvalidEntry)?;
+        let mut machine = Self::console_profile(None, entry, false, None);
+        if !physical.0.is_multiple_of(4) || machine.observe_word(physical).is_none() {
+            return Err(TestLoadError::InvalidEntry);
+        }
+        machine.disk_drive = Some(crate::disk_drive::DiskDrive::new(ipl));
+        Ok(machine)
+    }
+
     /// Start a cartridge test with caller-owned contents for a port-1 Controller Pak.
     pub fn load_cartridge_test_program_with_controller_pak(
         cartridge: CartridgeImage,
@@ -742,10 +770,23 @@ impl Machine {
         pal: bool,
         save_contents: Option<Box<[u8]>>,
     ) -> Self {
+        Self::console_profile(Some(cartridge), entry, pal, save_contents)
+    }
+
+    /// The console with its cartridge slot holding `cartridge`, or empty.
+    pub(crate) fn console_profile(
+        cartridge: Option<Arc<CartridgeImage>>,
+        entry: VirtualAddress,
+        pal: bool,
+        save_contents: Option<Box<[u8]>>,
+    ) -> Self {
         let mut machine = Self::with_ram(entry, Self::BASE_RDRAM_BYTES);
         machine.cop0 = Some(crate::cop0::Cop0::default());
         let mut eeprom = None;
-        if let Some(save) = cartridge.configured_save() {
+        if let Some(save) = cartridge
+            .as_deref()
+            .and_then(CartridgeImage::configured_save)
+        {
             let contents =
                 save_contents.unwrap_or_else(|| vec![0xff; save.byte_count()].into_boxed_slice());
             match save {
@@ -761,13 +802,16 @@ impl Machine {
             }
         }
         let mut si = Si::cartridge(eeprom);
-        if cartridge.has_joybus_clock() {
+        if cartridge
+            .as_deref()
+            .is_some_and(CartridgeImage::has_joybus_clock)
+        {
             si.attach_clock(crate::CartridgeClock::default(), machine.cpu.time);
         }
         machine.cartridge_si = Some(si);
         machine.cartridge_ai = Some(Ai::cartridge(pal));
         machine.vi = Some(crate::vi::Vi::cartridge(pal));
-        machine.cartridge = Some(cartridge);
+        machine.cartridge = cartridge;
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());
         machine.mi = Some(MipsInterface::default());
@@ -896,6 +940,7 @@ impl Machine {
             cartridge_save: self.cartridge_save.clone(),
             is_viewer_ram: self.is_viewer.as_ref().map(|viewer| viewer.ram().into()),
             sc64: self.sc64.clone(),
+            disk_drive: self.disk_drive.clone(),
             pif_rom: self.pif_rom.clone(),
             rsp: self.rsp.clone(),
             pi: self.pi,
@@ -965,6 +1010,7 @@ impl Machine {
         // Snapshots carry the whole board, card image included, like the
         // cartridge image above.
         self.sc64.clone_from(&snapshot.sc64);
+        self.disk_drive.clone_from(&snapshot.disk_drive);
         self.pif_rom.clone_from(&snapshot.pif_rom);
         self.rsp.clone_from(&snapshot.rsp);
         self.pi = snapshot.pi;
@@ -997,7 +1043,7 @@ impl Machine {
         let mut hash = Sha256::new();
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v6\0"
-        } else if self.cartridge.is_some() {
+        } else if self.has_cartridge_bus_media() {
             b"pinch64/cartridge-test-state/v56\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v20\0"
@@ -1033,7 +1079,7 @@ impl Machine {
             hash.update(cop0.epc.0.to_be_bytes());
             hash.update(cop0.error_epc.0.to_be_bytes());
             hash.update(cop0.count_offset.to_be_bytes());
-            if self.cartridge.is_some() {
+            if self.has_cartridge_bus_media() {
                 hash.update(cop0.count_origin.to_be_bytes());
             }
             hash.update(cop0.compare.to_be_bytes());
@@ -1090,7 +1136,7 @@ impl Machine {
             hash.update(b"HRDR\0");
             hash.update(hidden.values());
         }
-        if self.cartridge.is_some() {
+        if self.has_cartridge_bus_media() {
             hash.update([u8::from(self.cartridge_si.is_some())]);
             if let Some(si) = &self.cartridge_si {
                 let mut bytes = Vec::new();
@@ -1127,6 +1173,9 @@ impl Machine {
             }
             if let Some(board) = &self.sc64 {
                 board.hash_state(&mut hash);
+            }
+            if let Some(drive) = &self.disk_drive {
+                drive.hash_state(&mut hash);
             }
         }
         if let Some(stall) = &self.cpu_stall {

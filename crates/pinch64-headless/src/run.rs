@@ -77,6 +77,8 @@ pub fn parse_memory_range(text: &str) -> Result<MemoryRange, String> {
 
 pub struct RunOptions<'a> {
     pub image: &'a Path,
+    /// `image` is a 64DD IPL: boot a console with the drive and no cartridge.
+    pub disk_drive: bool,
     /// The request count. `None` takes it from `movie`.
     pub fields: Option<u32>,
     #[cfg(feature = "native-cpu")]
@@ -582,13 +584,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ),
         None => None,
     };
-    let bytes = crate::case::read_bounded(
-        options.image,
-        pinch64_core::CARTRIDGE_ROM_MAX_BYTES as u64,
-        "cartridge image",
-    )
-    .inspect_err(|_| options.format.startup_failure(StartupStage::ReadImage))
-    .map_err(|error| error.to_string())?;
+    let (limit, what) = if options.disk_drive {
+        (pinch64_core::DISK_DRIVE_IPL_BYTES, "64DD IPL")
+    } else {
+        (pinch64_core::CARTRIDGE_ROM_MAX_BYTES, "cartridge image")
+    };
+    let bytes = crate::case::read_bounded(options.image, limit as u64, what)
+        .inspect_err(|_| options.format.startup_failure(StartupStage::ReadImage))
+        .map_err(|error| error.to_string())?;
     let save = match options.save {
         Some(path) => Some(
             crate::case::read_bounded(path, SAVE_READ_LIMIT, "save file")
@@ -637,26 +640,21 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             ));
         }
     }
-    let image = pinch64_core::CartridgeImage::from_bytes(bytes)
-        .map_err(pinch64_host::CartridgeLoadError::Image)
-        .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
-        .map_err(|error| format!("{}: {error}", options.image.display()))?;
-    // Compare before boot, which refuses a save that does not fit the board
-    // this build resolves, so that the reason names the movie.
-    let cartridge = pinch64_host::movie::Cartridge::of(&image);
-    if let Some(recorded) = movie_cartridge
-        && recorded != cartridge
-    {
-        options.format.startup_failure(StartupStage::Input);
-        return Err(format!(
-            "--movie {}: the movie was recorded where the core resolved this image as `{recorded}`, but this build resolves `{cartridge}`; it would run another machine, so record the run again with this build",
-            options.movie.expect("read").display()
-        ));
-    }
-    let mut session =
-        CartridgeSession::boot_image(image, save, options.hardware, accessories[0].take())
-            .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
-            .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    let booted = if options.disk_drive {
+        // Clap refuses a movie, a save and an SD card with --disk-drive.
+        pinch64_core::DiskDriveIpl::new(bytes.into())
+            .map_err(|error| format!("{}: 64DD IPL: {error}", options.image.display()))
+            .and_then(|ipl| {
+                CartridgeSession::boot_disk_drive(ipl, options.hardware, accessories[0].take())
+                    .map(|session| (session, None))
+                    .map_err(|error| format!("{}: {error}", options.image.display()))
+            })
+    } else {
+        boot_cartridge(options, bytes, save, movie_cartridge, accessories[0].take())
+    };
+    // The resolved cartridge goes into a recorded movie.
+    let (mut session, cartridge) =
+        booted.inspect_err(|_| options.format.startup_failure(StartupStage::Boot))?;
     // Workspace builds unify `native-rsp` into the host through the player
     // frontends; this reference tool runs blocks only with its own feature.
     if !cfg!(feature = "native-rsp") {
@@ -1236,7 +1234,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 rows: movie_rows,
             }),
             options.render.then_some(options.render_scale),
-            cartridge,
+            cartridge.expect("clap refuses --movie-out with --disk-drive"),
             &mut problems,
         )
         .unwrap_or(MovieOut {
@@ -1858,6 +1856,33 @@ fn describe_halt(halt: &Halt) -> (String, Option<String>) {
         #[allow(unreachable_patterns)]
         other => (String::from("other"), Some(format!("{other:?}"))),
     }
+}
+
+fn boot_cartridge(
+    options: &RunOptions,
+    bytes: Vec<u8>,
+    save: Option<Box<[u8]>>,
+    movie_cartridge: Option<pinch64_host::movie::Cartridge>,
+    accessory: Option<pinch64_host::Accessory>,
+) -> Result<(CartridgeSession, Option<pinch64_host::movie::Cartridge>), String> {
+    let image = pinch64_core::CartridgeImage::from_bytes(bytes)
+        .map_err(pinch64_host::CartridgeLoadError::Image)
+        .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    // Compare before boot, which refuses a save that does not fit the board
+    // this build resolves, so that the reason names the movie.
+    let cartridge = pinch64_host::movie::Cartridge::of(&image);
+    if let Some(recorded) = movie_cartridge
+        && recorded != cartridge
+    {
+        options.format.startup_failure(StartupStage::Input);
+        return Err(format!(
+            "--movie {}: the movie was recorded where the core resolved this image as `{recorded}`, but this build resolves `{cartridge}`; it would run another machine, so record the run again with this build",
+            options.movie.expect("read").display()
+        ));
+    }
+    CartridgeSession::boot_image(image, save, options.hardware, accessory)
+        .map(|session| (session, Some(cartridge)))
+        .map_err(|error| format!("{}: {error}", options.image.display()))
 }
 
 #[cfg(feature = "rdp")]

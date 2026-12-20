@@ -950,10 +950,11 @@ impl Machine {
         let (lines, video_read) = self.vi.as_mut().map_or((0, None), |vi| {
             vi.advance(time.ticks(), self.cpu_stall.is_some())
         });
-        if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
+        if let Some(pi) = self.pi.as_mut()
             && pi.due(time, self.cartridge_save.as_ref())
         {
             dma |= !pi.dma_idle();
+            let cartridge = self.cartridge.as_deref();
             let from_rom = pi.advance(
                 time,
                 Rdram {
@@ -965,15 +966,25 @@ impl Machine {
                 crate::pi::DevelopmentBoards {
                     is_viewer: self.is_viewer.as_mut(),
                     sc64: self.sc64.as_mut(),
+                    disk_drive: self.disk_drive.as_mut(),
                 },
                 layout(),
             );
             if let Some((range, address)) = from_rom
+                && let Some(cartridge) = cartridge
                 && let Some(observer) = self.code_observer.as_mut()
             {
                 let written = &self.ram[range.clone()];
                 observer.copied_from_rom(time, range, address, written, cartridge);
             }
+        }
+        if let Some(drive) = self.disk_drive.as_mut()
+            && drive.next_due().is_some_and(|due| due <= time.ticks())
+        {
+            drive.advance(time);
+        }
+        if let (Some(drive), Some(cop0)) = (&self.disk_drive, self.cop0.as_mut()) {
+            cop0.set_cartridge_interrupt(drive.interrupt());
         }
         if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
             dma = true;
@@ -1015,8 +1026,10 @@ impl Machine {
             self.cartridge_ai.as_mut().and_then(Ai::next_due),
             self.pi
                 .as_ref()
-                .filter(|_| self.cartridge.is_some())
                 .and_then(|pi| pi.next_due(self.cartridge_save.as_ref())),
+            self.disk_drive
+                .as_ref()
+                .and_then(crate::disk_drive::DiskDrive::next_due),
         ]
         .into_iter()
         .flatten()
@@ -1502,7 +1515,7 @@ impl Machine {
             return None;
         }
         let status = match physical {
-            Some(p @ PhysicalAddress(0x0460_0010)) if self.cartridge.is_some() => {
+            Some(p @ PhysicalAddress(0x0460_0010)) if self.pi.is_some() => {
                 self.pi.as_ref().and_then(|pi| pi.read_word(p))
             }
             Some(PhysicalAddress(0x0480_0018)) => {
@@ -1732,11 +1745,22 @@ impl Machine {
                 .vi
                 .as_ref()
                 .is_some_and(|vi| vi.next_service_tick() <= time.ticks())
-            || self.cartridge.is_some()
-                && self
-                    .pi
-                    .as_ref()
-                    .is_some_and(|pi| pi.due(time, self.cartridge_save.as_ref()))
+            || self
+                .pi
+                .as_ref()
+                .is_some_and(|pi| pi.due(time, self.cartridge_save.as_ref()))
+            || self
+                .disk_drive
+                .as_ref()
+                .and_then(crate::disk_drive::DiskDrive::next_due)
+                .is_some_and(|due| due <= time.ticks())
+    }
+
+    /// Mirror the 64DD's interrupt line in Cause IP3.
+    fn sync_cartridge_interrupt(&mut self) {
+        if let (Some(drive), Some(cop0)) = (&self.disk_drive, self.cop0.as_mut()) {
+            cop0.set_cartridge_interrupt(drive.interrupt());
+        }
     }
 
     // MIPS IV Instruction Set, rev. 3.2, Appendix A. Evaluate any fallible
@@ -3210,7 +3234,6 @@ impl Machine {
             .or_else(|| {
                 self.pi
                     .as_ref()
-                    .filter(|_| self.cartridge.is_some())
                     .and_then(|pi| pi.requested_span(physical, value))
             })
             .or_else(|| {
@@ -3562,7 +3585,7 @@ impl Machine {
         if sp {
             self.rsp.is_some()
         } else {
-            self.cartridge.is_some() && matches!(physical.0 >> 20, 0x43 | 0x45..=0x48)
+            self.pi.is_some() && matches!(physical.0 >> 20, 0x43 | 0x45..=0x48)
         }
     }
 
@@ -3635,17 +3658,18 @@ impl Machine {
         } else {
             None
         };
-        if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
+        if let Some(pi) = self.pi.as_mut()
             && pi.write_word(
                 physical,
                 value,
                 self.cpu.time,
                 layout,
                 crate::pi::CartridgeBus {
-                    rom: cartridge,
+                    rom: self.cartridge.as_deref(),
                     save: self.cartridge_save.as_ref(),
                     has_is_viewer: self.is_viewer.is_some(),
                     sc64: self.sc64.as_ref(),
+                    disk_drive: self.disk_drive.as_ref(),
                 },
             )
         {
@@ -3875,13 +3899,19 @@ impl Machine {
             return None;
         }
         let pi = self.pi.as_mut().filter(|pi| pi.dma_idle())?;
-        let existing_window = Pi::open_bus_window_end(physical.0, self.cartridge_save.is_some());
+        let existing_window = Pi::open_bus_window_end(
+            physical.0,
+            self.cartridge_save.is_some(),
+            self.disk_drive.is_some(),
+        );
         if existing_window.is_none()
             && !Pi::upper_cartridge_pio_word(physical)
-            && !self.cartridge.as_ref().is_some_and(|rom| {
-                Pi::unpopulated_rom_window_end(physical, rom, self.is_viewer.is_some())
-                    .is_some_and(|end| physical.0 <= end - 4)
-            })
+            && !Pi::unpopulated_rom_window_end(
+                physical,
+                self.cartridge.as_deref(),
+                self.is_viewer.is_some(),
+            )
+            .is_some_and(|end| physical.0 <= end - 4)
         {
             return None;
         }
@@ -3914,12 +3944,24 @@ impl Machine {
                 crate::pi::DevelopmentBoards {
                     is_viewer: self.is_viewer.as_mut(),
                     sc64: self.sc64.as_mut(),
+                    disk_drive: self.disk_drive.as_mut(),
                 },
             )
         }) {
+            // A completed 64DD store can change its interrupt line.
+            self.sync_cartridge_interrupt();
             return Some(word);
         }
-        if let Some(word) = self.cartridge.as_ref()?.read_word(address) {
+        let drive_word = self
+            .disk_drive
+            .as_ref()
+            .and_then(|drive| drive.read_word(address));
+        if let Some(word) = self
+            .cartridge
+            .as_ref()
+            .and_then(|rom| rom.read_word(address))
+            .or(drive_word)
+        {
             if let Some(pi) = self.pi.as_mut()
                 && pi.latch_pio(address, word)
             {
