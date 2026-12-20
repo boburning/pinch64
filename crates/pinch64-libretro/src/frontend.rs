@@ -36,6 +36,7 @@
 //! are therefore process-fatal here; this adapter does not catch them. The
 //! poison recovery in [`frontend`] and [`callbacks`] only matters to tests.
 
+mod disk;
 mod pacing;
 mod voice;
 
@@ -160,6 +161,8 @@ fn mouse_port() -> Option<usize> {
 
 /// `retro_load_game_special`'s game type for the Transfer Pak subsystem.
 const TRANSFER_PAK_SUBSYSTEM: c_uint = 1;
+/// `retro_load_game_special`'s game type for a cartridge with a 64DD disk.
+const DISK_DRIVE_SUBSYSTEM: c_uint = 2;
 /// The Game Boy save of the Transfer Pak subsystem's cartridge, which the
 /// frontend persists as `<Game Boy ROM name>.sav` (see
 /// [`host::game_boy_save`]): its RAM and, for an MBC3 timer, the 48-byte clock
@@ -168,7 +171,7 @@ const TRANSFER_PAK_SUBSYSTEM: c_uint = 1;
 const GAME_BOY_SAVE_MEMORY: c_uint = 0x100;
 
 /// `RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO` data, which the frontend keeps.
-struct SubsystemInfo([sys::retro_subsystem_info; 2]);
+struct SubsystemInfo([sys::retro_subsystem_info; 3]);
 // SAFETY: every pointer is to immutable static data.
 unsafe impl Sync for SubsystemInfo {}
 
@@ -220,6 +223,29 @@ static TRANSFER_PAK_ROMS: SubsystemRoms = SubsystemRoms([
     },
 ]);
 
+/// The cartridge keeps its own saves. The disk's writes are kept only for
+/// the session and its states, so it has no memory for the frontend.
+static DISK_DRIVE_ROMS: SubsystemRoms = SubsystemRoms([
+    sys::retro_subsystem_rom_info {
+        desc: c"N64 Cartridge".as_ptr(),
+        valid_extensions: c"n64|v64|z64".as_ptr(),
+        need_fullpath: false,
+        block_extract: false,
+        required: true,
+        memory: N64_SAVE.0.as_ptr(),
+        num_memory: N64_SAVE.0.len() as c_uint,
+    },
+    sys::retro_subsystem_rom_info {
+        desc: c"64DD Disk".as_ptr(),
+        valid_extensions: c"ndd|d64".as_ptr(),
+        need_fullpath: false,
+        block_extract: false,
+        required: true,
+        memory: core::ptr::null(),
+        num_memory: 0,
+    },
+]);
+
 static SUBSYSTEMS: SubsystemInfo = SubsystemInfo([
     sys::retro_subsystem_info {
         desc: c"N64 Transfer Pak".as_ptr(),
@@ -227,6 +253,13 @@ static SUBSYSTEMS: SubsystemInfo = SubsystemInfo([
         roms: TRANSFER_PAK_ROMS.0.as_ptr(),
         num_roms: TRANSFER_PAK_ROMS.0.len() as c_uint,
         id: TRANSFER_PAK_SUBSYSTEM,
+    },
+    sys::retro_subsystem_info {
+        desc: c"N64 Cartridge and 64DD Disk".as_ptr(),
+        ident: c"ndd".as_ptr(),
+        roms: DISK_DRIVE_ROMS.0.as_ptr(),
+        num_roms: DISK_DRIVE_ROMS.0.len() as c_uint,
+        id: DISK_DRIVE_SUBSYSTEM,
     },
     sys::retro_subsystem_info {
         desc: core::ptr::null(),
@@ -794,6 +827,8 @@ pub(crate) struct Cartridge {
     voice: Option<voice::VoicePicker>,
     /// The port of an N64 Mouse plugged in at load.
     mouse: Option<usize>,
+    /// With a 64DD attached, the frontend's disk list and the tray.
+    disks: Option<disk::Disks>,
 }
 
 /// Room above the state measured at load for what can grow later in the
@@ -801,6 +836,10 @@ pub(crate) struct Cartridge {
 /// renderer's continuation, captured RDP commands and growing counters. It is
 /// a best effort, not a proven bound: a state that outgrows it is refused.
 const STATE_MARGIN: usize = 1 << 20;
+
+/// More room with a 64DD, whose written blocks are guest state: about 400
+/// blocks of the largest zone. Also a best effort.
+const DISK_STATE_MARGIN: usize = 8 << 20;
 
 // SAFETY: with `rdp`, the paraLLEl-RDP renderer is held first by Cartridge
 // and then by its session. Its Vulkan state is not Send.
@@ -898,6 +937,7 @@ impl Cartridge {
             state_size: 0,
             voice: None,
             mouse: None,
+            disks: None,
         };
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
@@ -914,7 +954,12 @@ impl Cartridge {
             .session
             .encoded_snapshot_parts()
             .map_or(0, |(header, machine)| {
-                header.len() + machine.len() + STATE_MARGIN
+                let disk = if self.disks.is_some() {
+                    DISK_STATE_MARGIN
+                } else {
+                    0
+                };
+                header.len() + machine.len() + STATE_MARGIN + disk
             });
     }
 
@@ -1711,7 +1756,7 @@ const LIBRARY_VERSION: &CStr =
         Ok(version) => version,
         Err(_) => panic!("the package version contains a NUL"),
     };
-const EXTENSIONS: &CStr = c"z64|n64|v64|bin";
+const EXTENSIONS: &CStr = c"z64|n64|v64|bin|ndd|d64";
 
 // The exported signatures must match the declarations generated from the pinned
 // header. Building this array fails to compile if any of them differ.
@@ -3197,7 +3242,7 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     // SAFETY: a non-null path is a NUL-terminated string readable during this
     // call (module contract).
     let path = (!game.path.is_null()).then(|| unsafe { CStr::from_ptr(game.path) });
-    load(program, path, None)
+    load(program, path, None, None)
 }
 
 fn save_board_line(plan: host::LaunchPlan) -> String {
@@ -3207,10 +3252,16 @@ fn save_board_line(plan: host::LaunchPlan) -> String {
     )
 }
 
-/// Load `program`, a cartridge image or a direct-load program, with
-/// `game_boy` in controller 1's Transfer Pak for the subsystem, which needs
-/// a cartridge.
-fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
+/// Load `program`, a cartridge image, a 64DD disk image or a direct-load
+/// program, with `game_boy` in controller 1's Transfer Pak, or a 64DD with
+/// `disk` (its bytes and path) beside the cartridge, for the subsystems,
+/// which need a cartridge.
+fn load(
+    program: &[u8],
+    path: Option<&CStr>,
+    game_boy: Option<&[u8]>,
+    disk: Option<(&[u8], Option<&CStr>)>,
+) -> bool {
     let Some(set_format) = environment() else {
         return false;
     };
@@ -3245,6 +3296,8 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     // The frontend still owns both buffers. Check their layouts before
     // copying either ROM, even when a dump extension selected this path.
     let cartridge = is_cartridge(path, program);
+    let disk_only =
+        !cartridge && game_boy.is_none() && disk.is_none() && disk::is_disk(path, program);
     if cartridge {
         let signature = program.first_chunk().copied().unwrap_or_default();
         if let Err(error) = CartridgeImage::check_layout(signature, program.len()) {
@@ -3256,7 +3309,30 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     } else if game_boy.is_some() {
         warn_text("Pinch64: the Transfer Pak needs an N64 cartridge image\n");
         return false;
+    } else if disk.is_some() {
+        warn_text("Pinch64: a 64DD disk beside a cartridge needs an N64 cartridge image\n");
+        return false;
     }
+    let drive_disk = match (disk_only, disk) {
+        (true, _) => Some(disk::Disk::new(program, path)),
+        (false, Some((bytes, disk_path))) => Some(disk::Disk::new(bytes, disk_path)),
+        (false, None) => None,
+    };
+    let drive = match drive_disk.transpose().and_then(|drive_disk| {
+        drive_disk
+            .map(|drive_disk| {
+                let system = system_directory();
+                disk::read_ipl(system.as_deref(), drive_disk.image())
+                    .map(|(ipl, ipl_path)| (ipl, ipl_path, drive_disk))
+            })
+            .transpose()
+    }) {
+        Ok(drive) => drive,
+        Err(error) => {
+            warn_text(&format!("Pinch64: the disk was not loaded: {error}\n"));
+            return false;
+        }
+    };
     let game_boy = match game_boy.map(GameBoyMemory::new).transpose() {
         Ok(memory) => memory,
         Err(error) => {
@@ -3282,7 +3358,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     let mut resolved_paks = None;
     let missing_expansion;
     let mut save_board_report = None;
-    let content = if cartridge {
+    let content = if cartridge || disk_only {
         let requests = std::array::from_fn(PakRequest::current);
         let requested = option(EXPANSION_PAK, |value| match value {
             b"enabled" => Some(true),
@@ -3290,16 +3366,26 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             _ => None,
         })
         .flatten();
-        let image = match CartridgeImage::from_bytes(program.to_vec()) {
-            Ok(image) => image,
-            Err(error) => {
-                warn_text(&format!(
-                    "Pinch64: the cartridge was not loaded: cartridge image: {error}\n"
-                ));
-                return false;
+        let image = if cartridge {
+            match CartridgeImage::from_bytes(program.to_vec()) {
+                Ok(image) => Some(image),
+                Err(error) => {
+                    warn_text(&format!(
+                        "Pinch64: the cartridge was not loaded: cartridge image: {error}\n"
+                    ));
+                    return false;
+                }
             }
+        } else {
+            None
         };
-        let mut choice = PakRequest::resolve(requests, image.sha256());
+        // The cartridge names the game, or else the disk.
+        let identity = match (&image, &drive) {
+            (Some(image), _) => image.sha256(),
+            (None, Some((_, _, disk))) => disk.image().sha256(),
+            (None, None) => unreachable!("a disk-only load has a disk"),
+        };
+        let mut choice = PakRequest::resolve(requests, identity);
         if game_boy.is_some() {
             choice[0] = PakChoice::Transfer;
         }
@@ -3339,19 +3425,55 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
         };
         let buffer_homebrew_eeprom = option(HOMEBREW_EEPROM, |v| v == b"buffered").unwrap_or(false);
-        let plan = LaunchHardware::for_play(&image, requested, buffer_homebrew_eeprom);
+        let plan = image
+            .as_ref()
+            .map(|image| LaunchHardware::for_play(image, requested, buffer_homebrew_eeprom));
         // Defer the board report and conflict notice until the frontend
         // can query the loaded content from the callback.
-        missing_expansion = plan.expansion_use.required() && !plan.hardware.expansion_pak;
+        missing_expansion =
+            plan.is_some_and(|plan| plan.expansion_use.required() && !plan.hardware.expansion_pak);
         if logger.is_some() {
-            info_text(&format!(
-                "Pinch64: {}, television {}\n",
-                plan.memory_description(),
-                plan.television_description()
-            ));
-            save_board_report = Some(save_board_line(plan));
+            if let Some(plan) = plan {
+                info_text(&format!(
+                    "Pinch64: {}, television {}\n",
+                    plan.memory_description(),
+                    plan.television_description()
+                ));
+                save_board_report = Some(save_board_line(plan));
+            }
+            if let Some((ipl, ipl_path, disk)) = &drive {
+                info_text(&format!(
+                    "Pinch64: 64DD IPL {} ({}), disk {} of type {}\n",
+                    ipl_path.display(),
+                    String::from_utf8_lossy(&ipl.game_code()),
+                    disk.label(),
+                    disk.image().disk_type()
+                ));
+            }
         }
-        CartridgeSession::boot_image(image, None, plan.hardware, accessory)
+        // Retail 64DD consoles shipped with the Expansion Pak.
+        let hardware = plan.map_or(
+            LaunchHardware {
+                expansion_pak: requested.unwrap_or(true),
+                is_viewer: false,
+                eeprom_mode: pinch64_core::EepromMode::Timed,
+            },
+            |plan| plan.hardware,
+        );
+        let (drive_ipl, drive_disk) = drive.map(|(ipl, _, disk)| (ipl, disk)).unzip();
+        let inserted = drive_disk.as_ref().map(|disk| disk.image().clone());
+        let booted = match (image, drive_ipl) {
+            (Some(image), None) => CartridgeSession::boot_image(image, None, hardware, accessory),
+            (Some(image), Some(ipl)) => CartridgeSession::boot_image_with_disk_drive(
+                image, None, hardware, accessory, ipl, inserted,
+            ),
+            (None, Some(ipl)) => {
+                CartridgeSession::boot_disk_drive(ipl, inserted, hardware, accessory)
+            }
+            (None, None) => unreachable!("a disk-only load has a disk"),
+        };
+        let what = if cartridge { "cartridge" } else { "disk" };
+        booted
             .map(|session| {
                 // A frontend can persist the old default of "disabled" without
                 // the player ever choosing it. Require an explicit opt-in before
@@ -3360,6 +3482,10 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                     option(PROTECT_SAVES, |v| v != b"allow rollback").unwrap_or(true);
                 let mut cartridge =
                     Box::new(Cartridge::new(session, choice, game_boy, protect_saves));
+                if let Some(drive_disk) = drive_disk {
+                    cartridge.disks = Some(disk::Disks::new(drive_disk));
+                    cartridge.measure_state();
+                }
                 if let Some(port) = voice_port {
                     assert!(
                         cartridge.attach_voice(port),
@@ -3388,7 +3514,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 }
                 Content::Cartridge(cartridge)
             })
-            .map_err(|error| format!("the cartridge was not loaded: {error}"))
+            .map_err(|error| format!("the {what} was not loaded: {error}"))
     } else {
         missing_expansion = false;
         Session::load(program)
@@ -3399,6 +3525,8 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         Ok(content) => {
             // Direct-load programs pass guest PCM unresampled, announcing its
             // rate once audio arrives; cartridges use one fixed rate.
+            let drive_attached =
+                matches!(&content, Content::Cartridge(cart) if cart.disks.is_some());
             let (pal, rate, extended_sram, cartridge_options) = match &content {
                 Content::Cartridge(cart) => (
                     cart.session.machine().uses_pal_video_clock(),
@@ -3447,6 +3575,9 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             // Both the launch logs and the warning can replace or clear
             // the environment. Never call a retired frontend callback.
             if let Some(current) = environment() {
+                offer_disk_control(current, drive_attached);
+            }
+            if let Some(current) = environment() {
                 warn_launch(current, extended_sram, missing_expansion);
             }
             if logger.is_some()
@@ -3461,6 +3592,42 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             false
         }
     }
+}
+
+/// The frontend's system directory, where the player keeps firmware.
+fn system_directory() -> Option<std::path::PathBuf> {
+    let current = environment()?;
+    let mut directory: *const c_char = core::ptr::null();
+    // SAFETY: frontend callback with writable `const char *` storage; a
+    // non-null result is a NUL-terminated path readable during this call.
+    unsafe {
+        if !current(
+            sys::RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY,
+            (&raw mut directory).cast(),
+        ) || directory.is_null()
+        {
+            return None;
+        }
+        Some(disk::path_of(CStr::from_ptr(directory)))
+    }
+}
+
+/// Offer disk control while content with a 64DD is loaded, and withdraw it
+/// otherwise, so a frontend shows no disk list for other content.
+fn offer_disk_control(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool, offer: bool) {
+    let interface = if offer {
+        (&raw const disk::DISK_CONTROL).cast_mut().cast()
+    } else {
+        core::ptr::null_mut()
+    };
+    // SAFETY: frontend callback with a static `retro_disk_control_ext_callback`
+    // the frontend only reads, or null to deregister. No lock is held.
+    unsafe {
+        environment(
+            sys::RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE,
+            interface,
+        )
+    };
 }
 
 /// `voice`: whether controller 1's free buttons drive the word picker.
@@ -3546,27 +3713,35 @@ pub unsafe extern "C" fn retro_load_game_special(
     info: *const sys::retro_game_info,
     count: usize,
 ) -> bool {
-    if kind != TRANSFER_PAK_SUBSYSTEM || count != TRANSFER_PAK_ROMS.0.len() || info.is_null() {
+    if !matches!(kind, TRANSFER_PAK_SUBSYSTEM | DISK_DRIVE_SUBSYSTEM)
+        || count != 2
+        || info.is_null()
+    {
         return false;
     }
     // SAFETY: `info` holds `count` readable entries during this call, each
     // `data` readable for `size` bytes and each non-null path NUL-terminated
     // (module contract).
-    let [n64, game_boy] = (unsafe { core::slice::from_raw_parts(info, count) }) else {
+    let [n64, second] = (unsafe { core::slice::from_raw_parts(info, count) }) else {
         return false;
     };
-    if n64.data.is_null() || game_boy.data.is_null() {
+    if n64.data.is_null() || second.data.is_null() {
         return false;
     }
     // SAFETY: as above.
-    let (program, rom, path) = unsafe {
+    let (program, bytes, path, second_path) = unsafe {
         (
             core::slice::from_raw_parts(n64.data.cast::<u8>(), n64.size),
-            core::slice::from_raw_parts(game_boy.data.cast::<u8>(), game_boy.size),
+            core::slice::from_raw_parts(second.data.cast::<u8>(), second.size),
             (!n64.path.is_null()).then(|| CStr::from_ptr(n64.path)),
+            (!second.path.is_null()).then(|| CStr::from_ptr(second.path)),
         )
     };
-    load(program, path, Some(rom))
+    if kind == TRANSFER_PAK_SUBSYSTEM {
+        load(program, path, Some(bytes), None)
+    } else {
+        load(program, path, None, Some((bytes, second_path)))
+    }
 }
 
 #[unsafe(no_mangle)]

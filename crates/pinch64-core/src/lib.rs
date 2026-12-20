@@ -83,7 +83,8 @@ pub use snapshot::schema as snapshot_schema;
 
 pub use disk_drive::{DiskDriveIpl, DiskDriveIplError, IPL_BYTES as DISK_DRIVE_IPL_BYTES};
 pub use disk_image::{
-    DISK_DUMP_MAX_BYTES, DISK_IMAGE_BYTES, DiskImage, DiskImageError, MAME_DISK_IMAGE_BYTES,
+    DISK_DUMP_MAX_BYTES, DISK_IMAGE_BYTES, DiskImage, DiskImageError, DiskRegion,
+    MAME_DISK_IMAGE_BYTES,
 };
 pub use ri::ExpansionPakError;
 #[cfg(feature = "native-rsp")]
