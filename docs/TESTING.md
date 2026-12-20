@@ -1079,10 +1079,7 @@ sensor, so such a script refuses `--bio-sensor`; a movie names its sensors
 in `bio-sensor` lines instead.
 
 To put a Transfer Pak in a Pak slot, add `--transfer-pak PORT=GB_ROM` (port
-1–4, repeatable) with a Game Boy or Game Boy Color ROM, or `PORT=none` for a
-Transfer Pak with no cartridge. An empty Pak reports only its kind in JSON
-`paks`, takes no save, and refuses `--movie`, `--movie-out` and scripts that
-declare a start, which name each Pak by its cartridge. Its cartridge RAM
+1–4, repeatable) with a Game Boy or Game Boy Color ROM. A cartridge's RAM
 starts at zero and an MBC3 timer at day 0. `--game-boy-save PORT=FILE` starts
 it from a copy of a save instead: the RAM, then for a timer the 48-byte clock
 footer that BGB and SameBoy write. The input is never written.
@@ -1099,8 +1096,15 @@ ports 2–4) as `transfer ROM_SHA256`, followed by `gbsave SAVE_SHA256` when
 file's bytes are its identity, so keep a copy from before the recording: a
 file rewritten since, even with only a new write time in its clock footer,
 no longer matches. When the start names no `gbsave`, omit `--game-boy-save`,
-even if the desktop has since created the file. A Transfer Pak stays in its slot, so `--pak-change` cannot
-name its port.
+even if the desktop has since created the file. A Transfer Pak stays in its
+slot, so `--pak-change` cannot name its port.
+
+`--transfer-pak PORT=none` inserts a Transfer Pak with no cartridge (give a
+ROM file named `none` as `./none`). JSON `paks` reports it as
+`{"kind": "transfer_pak", "changed": false}`, with no `rom_sha256`. It takes
+no save. A start can name a Pak only by its cartridge, so an empty Pak
+refuses `--movie`, `--movie-out` and scripts that declare a start;
+`--verify-trace` checks it through the machine state.
 
 To run a game as at a Pokémon Snap Station kiosk, add `--snap-station`. It
 plugs the station's link into port 4, so the input script cannot name that

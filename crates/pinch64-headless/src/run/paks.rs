@@ -67,7 +67,7 @@ pub struct PakOptions {
     /// timer at day 0 unless --game-boy-save gives a save. Repeatable.
     /// Declared starts and movies name the ROM and save by SHA-256.
     /// PORT=none inserts a Transfer Pak with no cartridge, which movies and
-    /// declared starts cannot name.
+    /// declared starts cannot name; give a ROM file named none as ./none.
     #[arg(long, value_name = "PORT=GB_ROM|none", value_parser = transfer_slot)]
     transfer_pak: Vec<(usize, Option<PathBuf>)>,
     /// Start the Game Boy cartridge in controller PORT's Transfer Pak from
@@ -406,7 +406,7 @@ impl PakOptions {
                     .any(|(mounted, rom)| mounted == port && rom.is_some())
                 {
                     return Err(format!(
-                        "{option} {} needs --transfer-pak {}=GB_ROM",
+                        "{option} {} needs a Game Boy cartridge: --transfer-pak {}=GB_ROM",
                         port + 1,
                         port + 1
                     ));
