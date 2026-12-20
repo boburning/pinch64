@@ -925,11 +925,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         .paks
                         .has_snap_station()
                         .then_some(("a Snap Station", "--snap-station")),
-                    // A movie names its drive, checked before boot.
                     options
                         .paks
                         .has_transfer_pak()
                         .then_some(("a Transfer Pak", "--transfer-pak")),
+                    // A movie names its drive, checked before boot.
                     options
                         .disk_drive_ipl
                         .filter(|_| movie_drive.is_none())

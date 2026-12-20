@@ -352,7 +352,21 @@ impl PakOptions {
             if paks[*port].is_some() {
                 return Err(format!("more than one Pak for port {}", port + 1));
             }
-            paks[*port] = Some(Accessory::TransferPak(Some(self.game_boy(*port, rom)?)));
+            if self.pak_change.iter().any(|change| change.port == *port) {
+                return Err(format!(
+                    "--pak-change cannot change port {}, which holds a Transfer Pak",
+                    port + 1
+                ));
+            }
+            let cartridge = self.game_boy(*port, rom)?;
+            let saved = self.game_boy_save_out.iter().any(|(at, _)| at == port);
+            if saved && game_boy_save::file(&cartridge, Default::default(), 0).is_none() {
+                return Err(format!(
+                    "--game-boy-save-out {}: the Game Boy cartridge keeps no save",
+                    port + 1
+                ));
+            }
+            paks[*port] = Some(Accessory::TransferPak(Some(cartridge)));
         }
         for (option, list) in [
             ("--game-boy-save", &self.game_boy_save),

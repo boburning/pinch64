@@ -1085,7 +1085,9 @@ footer that BGB and SameBoy write. The input is never written.
 new file, with the clock as guest time left it and the time of writing.
 JSON `paks` reports `{"kind": "transfer_pak", "rom_sha256": …,
 "initial_ram_sha256": …, "final_ram_sha256": …, "changed": …}` and, with an
-output, `"written"`. The RAM digests leave out the clock. Movies, traces
+output, `"written"`. The RAM digests leave out the clock; a cartridge
+without RAM has neither digest, and `changed` is then false. A cartridge
+that keeps neither RAM nor a timer refuses `--game-boy-save-out`. Movies, traces
 and declared starts do not record the Pak, so `--transfer-pak` excludes
 `--movie`, `--movie-out` and `--verify-trace`, and a script with a start
 line refuses it.
