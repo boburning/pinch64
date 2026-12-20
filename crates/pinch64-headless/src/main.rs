@@ -172,7 +172,8 @@ struct InputArgs {
     /// Apply this GameShark cheat file before every field request while the
     /// game has the VI enabled: one
     /// `XXXXXXXX YYYY` code per line, `#` comments. Supported: 80/81 cached
-    /// and A0/A1 uncached stores, D0-D3 conditionals and the 50 repeater.
+    /// and A0/A1 uncached stores, D0-D3 conditionals, the 50 repeater and
+    /// F0/F1 boot-time stores, made once when codes first apply.
     /// Any other code, or an address outside installed RDRAM, refuses the
     /// whole file before boot. `--movie-out` records the codes in the movie,
     /// and `--movie` applies the movie's own codes, so it refuses this

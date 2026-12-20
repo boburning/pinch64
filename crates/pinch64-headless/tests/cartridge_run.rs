@@ -5949,11 +5949,17 @@ fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
     let (report, seen, _) = run("never.cht", "D0003003 0004\n80003003 0063\n");
     assert_eq!(report["stores"], 0);
     assert_eq!(seen, word(3));
+    // A boot-time code stores once, when codes start before request 1,
+    // and the program keeps the value.
+    let (report, seen, _) = run("boot.cht", "F0003003 0063\n");
+    assert_eq!(report["codes"], 1);
+    assert_eq!(report["stores"], 1);
+    assert_eq!(seen, word(0x63));
 
     // A file with an unsupported code or an address beyond installed RDRAM
     // is refused before boot.
     for (name, text) in [
-        ("boot.cht", "F1003000 0001\n"),
+        ("button.cht", "88003000 0001\n"),
         ("high.cht", "80400000 0001\n"),
     ] {
         let file = scratch.file(name, text.as_bytes());

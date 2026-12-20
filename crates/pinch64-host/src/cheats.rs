@@ -23,10 +23,13 @@
 //! | `D2AAAAAA 00VV` | ... only if the byte differs from `VV` |
 //! | `D3AAAAAA VVVV` | ... only if the halfword differs from `VVVV` |
 //! | `5000NNSS IIII` | Apply the next store `NN` times, adding `SS` to its address and `IIII` to its value each time |
+//! | `F0AAAAAA 00VV` | Store byte `VV` cached, once per boot ([`Cheats::apply_boot`]) |
+//! | `F1AAAAAA VVVV` | Store halfword `VVVV` cached, once per boot |
 //!
-//! A conditional or repeater must be followed by a store. Comparisons read
-//! what the program would load (see [`Machine::load_for_host`]). Other code
-//! types, such as boot-time `F0`/`F1`, button-activated `88`/`89` and
+//! A conditional or repeater must be followed by an `80`/`81`/`A0`/`A1`
+//! store. Comparisons read what the program would load (see
+//! [`Machine::load_for_host`]). Other code types, such as boot-time
+//! `2A`/`2C`, button-activated `88`/`89` and
 //! `DE`/`EE`/`FF` device settings, are refused with a reason, as is any
 //! address outside installed RDRAM, so a file applies whole or not at all.
 //! Disabling a code does not undo earlier stores.
@@ -60,6 +63,8 @@ impl Store {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Code {
     Store(Store),
+    /// A store made once per boot ([`Cheats::apply_boot`]).
+    Boot(Store),
     If {
         address: u32,
         value: u16,
@@ -87,6 +92,7 @@ pub struct Cheats {
 /// Lines and the code each holds, before checking how codes combine.
 enum Line {
     Store(Store),
+    Boot(Store),
     If {
         address: u32,
         value: u16,
@@ -153,7 +159,13 @@ fn parse_line(code: &str, rdram_bytes: usize) -> Result<Line, String> {
             increment: value,
         }),
         0x50 => Err("a repeater is `5000NNSS IIII` with a count NN of at least 1".to_owned()),
-        0xf0 | 0xf1 | 0x2a | 0x2c => Err("boot-time codes are not supported".to_owned()),
+        0xf0 | 0xf1 => Ok(Line::Boot(Store {
+            address: checked(address)?,
+            value: byte_value()?,
+            halfword,
+            cached: true,
+        })),
+        0x2a | 0x2c => Err("boot-time codes other than F0/F1 are not supported".to_owned()),
         0x88 | 0x89 => Err("button-activated codes are not supported".to_owned()),
         0xde | 0xee | 0xff => Err("device settings codes are not supported".to_owned()),
         _ => Err(format!("code type {kind:02X} is not supported")),
@@ -214,6 +226,12 @@ impl Cheats {
             canonical.push(format!("{first:08X} {value:04X}"));
             let store = match (pending.take(), line) {
                 (None, Line::Store(store)) => Code::Store(store),
+                (None, Line::Boot(store)) => Code::Boot(store),
+                (Some(_), Line::Boot(_)) => {
+                    return Err(format!(
+                        "{label} {number}: a conditional or repeater must be followed by an 80, 81, A0 or A1 store, not a boot-time code"
+                    ));
+                }
                 (None, line) => {
                     pending = Some((number, line));
                     continue;
@@ -272,7 +290,9 @@ impl Cheats {
                         store,
                     }
                 }
-                (Some((_, Line::Store(_))), _) => unreachable!("a store is never pending"),
+                (Some((_, Line::Store(_) | Line::Boot(_))), _) => {
+                    unreachable!("a store is never pending")
+                }
             };
             codes.push(store);
         }
@@ -328,6 +348,22 @@ impl Cheats {
     /// moment, as before the boot code configures the RDRAM interface, is
     /// skipped and counted; a skipped comparison skips its store.
     pub fn apply(&self, machine: &mut Machine) -> Applied {
+        self.run(machine, false)
+    }
+
+    /// Make the boot-time `F0`/`F1` stores once, in order, as a boot
+    /// starts; [`Self::apply`] skips them. Unmapped RDRAM skips a store as
+    /// it does there.
+    pub fn apply_boot(&self, machine: &mut Machine) -> Applied {
+        self.run(machine, true)
+    }
+
+    /// Whether any code is a boot-time `F0`/`F1` store.
+    pub fn has_boot_codes(&self) -> bool {
+        self.codes.iter().any(|code| matches!(code, Code::Boot(_)))
+    }
+
+    fn run(&self, machine: &mut Machine, boot: bool) -> Applied {
         let mut applied = Applied::default();
         let store = |machine: &mut Machine,
                      applied: &mut Applied,
@@ -342,8 +378,13 @@ impl Cheats {
             }
         };
         for code in &self.codes {
+            if matches!(code, Code::Boot(_)) != boot {
+                continue;
+            }
             match code {
-                Code::Store(s) => store(machine, &mut applied, s, s.address, s.value),
+                Code::Store(s) | Code::Boot(s) => {
+                    store(machine, &mut applied, s, s.address, s.value)
+                }
                 Code::If {
                     address,
                     value,
@@ -484,6 +525,37 @@ A0001008 0042
     }
 
     #[test]
+    fn boot_time_codes_store_once_and_apart_from_the_others() {
+        let cheats = Cheats::parse(
+            "F1001000 1234\n80001003 0011\nF0001002 0056\nD1001000 1234\n80001004 0077\n",
+            MIB4,
+        )
+        .unwrap();
+        assert!(cheats.has_boot_codes());
+        assert!(
+            !Cheats::parse("80001000 0001", MIB4)
+                .unwrap()
+                .has_boot_codes()
+        );
+        // Boot codes count as codes and keep their lines.
+        assert_eq!(cheats.len(), 4);
+        assert_eq!(cheats.lines()[0], "F1001000 1234");
+        let mut machine = machine();
+        // The others skip them.
+        assert_eq!(cheats.apply(&mut machine).stores, 1);
+        assert_eq!(bytes(&mut machine, 0x1000, 5), [0, 0, 0, 0x11, 0]);
+        // The boot pass makes only them, in order.
+        assert_eq!(cheats.apply_boot(&mut machine).stores, 2);
+        assert_eq!(bytes(&mut machine, 0x1000, 5), [0x12, 0x34, 0x56, 0x11, 0]);
+        // Then a conditional sees what they stored.
+        assert_eq!(cheats.apply(&mut machine).stores, 2);
+        assert_eq!(
+            bytes(&mut machine, 0x1000, 5),
+            [0x12, 0x34, 0x56, 0x11, 0x77]
+        );
+    }
+
+    #[test]
     fn a_file_with_any_bad_code_is_refused_whole() {
         for (text, reason) in [
             ("80001000", "line 1: expected `XXXXXXXX YYYY`"),
@@ -493,7 +565,18 @@ A0001008 0042
             ("81001001 0001", "is odd"),
             ("80400000 0001", "outside the 4 MiB"),
             ("813FFFFF 0001", "is odd"),
-            ("F1001000 0001", "boot-time"),
+            ("2A001000 0001", "boot-time codes other than F0/F1"),
+            ("F1001001 0001", "is odd"),
+            ("F0001000 0100", "over 00FF"),
+            ("F1400000 0001", "outside the 4 MiB"),
+            (
+                "D0001000 0001\nF1001000 0001",
+                "line 2: a conditional or repeater must be followed by an 80, 81, A0 or A1 store",
+            ),
+            (
+                "50000201 0001\nF0001000 0001",
+                "line 2: a conditional or repeater must be followed by an 80",
+            ),
             ("89001000 0001", "button-activated"),
             ("EE000000 0000", "device settings"),
             ("12001000 0001", "code type 12"),
@@ -542,7 +625,7 @@ A0001008 0042
         assert!(Cheats::parse_entry("", MIB4).unwrap().is_empty());
         for (text, reason) in [
             ("80001000 0001+80001000", "code 2: expected"),
-            ("80001000 0001+F1001000 0001", "code 2: boot-time"),
+            ("80001000 0001+2C001000 0001", "code 2: boot-time"),
             ("8001000 0001", "code 1: expected"),
             ("80001000 0001+D0001000 0001", "code 2: a conditional"),
         ] {

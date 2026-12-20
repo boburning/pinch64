@@ -4324,6 +4324,59 @@ fn cheats_apply_only_while_the_game_has_the_vi_enabled() {
 }
 
 #[test]
+fn boot_time_cheats_apply_once_per_boot_when_codes_start() {
+    let parse = |text| pinch64_host::cheats::Cheats::parse(text, 4 << 20).unwrap();
+    let mut session = Guest::default().video().idle().boot();
+    let word = |session: &CartridgeSession| {
+        let mut bytes = [0; 2];
+        session
+            .machine()
+            .load_for_host(pinch64_core::PhysicalAddress(0x3000), &mut bytes)
+            .unwrap();
+        bytes
+    };
+    // The boot code still runs with the VI off: nothing is due yet, and a
+    // state saved now has not started codes.
+    session.set_cheats(Some(parse("F1003000 1234\n80003002 0001")));
+    let waiting = pinch64_host::cheats::Applied::default();
+    assert_eq!(session.apply_cheats(), waiting);
+    let at_boot = session.snapshot().unwrap().to_bytes();
+    assert_eq!(at_boot[32] & 2, 0);
+    // The first boundary that finds the VI enabled makes the boot store
+    // and the other code; later ones only the other code.
+    let mut applied = Vec::new();
+    for _ in 0..3 {
+        session.run_field(ControllerState::default());
+        applied.push(session.apply_cheats().stores);
+    }
+    assert_eq!(applied, [2, 1, 1]);
+    assert_eq!(word(&session), [0x12, 0x34]);
+    let started = session.snapshot().unwrap().to_bytes();
+    assert_eq!(started[32], 0b11);
+    // A state saved after the start keeps it started; one from boot
+    // makes the boot store again when codes start.
+    session
+        .restore(&CartridgeSnapshot::from_bytes(&started, &session).unwrap())
+        .unwrap();
+    assert_eq!(session.apply_cheats().stores, 1);
+    session
+        .restore(&CartridgeSnapshot::from_bytes(&at_boot, &session).unwrap())
+        .unwrap();
+    session.run_field(ControllerState::default());
+    assert_eq!(session.apply_cheats().stores, 2);
+    // Boot codes set after the start wait for a reset, which starts a new
+    // boot.
+    session.set_cheats(Some(parse("F0003000 0099")));
+    session.run_field(ControllerState::default());
+    assert_eq!(session.apply_cheats(), waiting);
+    session.reset();
+    assert_eq!(session.apply_cheats(), waiting);
+    session.run_field(ControllerState::default());
+    assert_eq!(session.apply_cheats().stores, 1);
+    assert_eq!(word(&session)[0], 0x99);
+}
+
+#[test]
 fn a_snapshot_restores_only_with_the_cheats_it_was_saved_with() {
     let parse = |text| pinch64_host::cheats::Cheats::parse(text, 4 << 20).unwrap();
     let mut session = Guest::default().video().idle().boot();

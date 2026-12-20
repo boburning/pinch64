@@ -4227,12 +4227,20 @@ outstanding work in its issue; an early pilot is not universal compatibility.
 
 `pinch64 cartridge run --cheats FILE` applies a GameShark code file: one
 `XXXXXXXX YYYY` code per line with `#` comments. The supported subset is 80/81
-cached stores, A0/A1 uncached stores, D0-D3 conditionals and the 50 repeater
-(see `pinch64_host::cheats`). The runner reads the file before boot and refuses
+cached stores, A0/A1 uncached stores, D0-D3 conditionals, the 50 repeater
+and F0/F1 boot-time stores (see `pinch64_host::cheats`). The runner reads the file before boot and refuses
 it whole, with a line number, for any malformed or unsupported line: another
 code type, text that is not two hex fields, a byte value above `00FF`, an odd
-halfword address or repeat step, a conditional or repeater not followed by a
-store, or an address outside installed RDRAM (8 MiB with `--expansion-pak`).
+halfword address or repeat step, a conditional or repeater not followed by an
+80/81/A0/A1 store, or an address outside installed RDRAM (8 MiB with
+`--expansion-pak`).
+
+Boot-time F0/F1 codes are cached stores made once per boot: at the first
+request boundary after a cold boot or reset that finds the VI enabled,
+before the other codes, where mupen64plus-core makes them at its first VI.
+Codes set after that wait for the next reset. Snapshots record whether a
+boot's codes have started, so a restore neither repeats nor skips them;
+`boot_time_cheats_apply_once_per_boot_when_codes_start` covers this.
 
 Codes apply in file order before every field request, but only while the
 game has the VI enabled (`VI_CTRL` selects a pixel type), which can start
@@ -4277,7 +4285,7 @@ refuses `--cheats` (see `--movie-out` under
 binds no cheats, as it binds no input: `--verify-trace` needs the same
 `--cheats` file as the run that wrote it. Code-record files do not record
 cheats, so `--cheats` conflicts with `--code-verify`. The pilot does not
-cover boot-time or button-activated codes, revision association, or a
+cover button-activated codes, revision association, or a
 standalone player toggle.
 
 ### Image clarity comparisons
