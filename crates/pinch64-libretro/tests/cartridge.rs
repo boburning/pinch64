@@ -6368,7 +6368,7 @@ fn a_state_with_the_debug_boards_loads_only_with_them() {
         serialize()
     };
     for (option, accepted) in [(None, false), (Some(c"off"), false), (Some(c"on"), true)] {
-        let mut core = Core::load_with(USB_LOG, || {
+        let core = Core::load_with(USB_LOG, || {
             allow_rollback();
             *DEBUG_OPTION.lock().unwrap() = option;
         })
