@@ -5248,8 +5248,14 @@ follow ares and are listed, with where Mupen64Plus differs and Pinch64's own
 choices, in `m1/si/transfer_pak.rs`. Plugging its controller in or out powers
 the Pak down, as Mupen64Plus does. `GameBoyCartridge::new` validates the ROM
 header and size and takes battery-backed RAM as its save. ROM-only, MBC1,
-MBC2, MBC3 and MBC5 follow Pan Docs; other mappers and the Pocket Camera are
-refused for now. The MBC3 timer counts guest time, one second per 93,750,000
+MBC2, MBC3, MBC5 and the Game Boy Camera's controller follow Pan Docs; other
+mappers are refused for now. The camera's ROM and RAM banks, RAM write enable
+and register select are modeled, with A000 keeping its low three bits and the
+other registers reading zero. Its sensor is not: a capture the guest starts
+never finishes, so A000 bit 0 stays set and RAM reads zero until the guest
+clears the bit or the cartridge resets
+(`GameBoyCartridge::camera_capturing`). Saved photos, which live in its
+battery-backed RAM, are readable (#407). The MBC3 timer counts guest time, one second per 93,750,000
 guest ticks, so replays read the same times; its rules and Pinch64's choices
 for undocumented details are in `m1/si/game_boy_clock.rs`. `with_clock` sets
 its counters, `clock_at` reads them at a machine time, and the timer counts
