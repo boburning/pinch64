@@ -1,0 +1,23 @@
+# A trial of GGRS 0.13 driving Pinch64 cartridge sessions, for the M6-03
+# adoption decision (#411). Outside the workspace on purpose: it is neither
+# built nor audited with the product, and nothing ships it. See README.md.
+[package]
+name = "pinch64-ggrs-trial"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Its own workspace, so the product workspace neither builds nor locks it.
+[workspace]
+
+[dependencies]
+ggrs = "=0.13.0"
+pinch64-core = { path = "../../crates/pinch64-core" }
+pinch64-host = { path = "../../crates/pinch64-host" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = { version = "0.11.3", default-features = false }
+
+[profile.release]
+debug = "line-tables-only"
