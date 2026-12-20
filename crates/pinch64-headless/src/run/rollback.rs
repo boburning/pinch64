@@ -292,7 +292,7 @@ impl Rollback<'_> {
             } else {
                 self.published.mismatch.get_or_insert_with(|| {
                     format!(
-                        "request {request} ran again with another outcome, end time, audio or save than it published"
+                        "request {request} ran again with another outcome, end time, audio, save or Rumble Pak motor than it published"
                     )
                 });
             }
@@ -481,7 +481,10 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             > 1
     }) {
         fail(StartupStage::Input);
-        return Err(format!("--rumble-pak: port {} is given twice", port + 1));
+        return Err(format!(
+            "--port-rumble-pak: port {} is given twice",
+            port + 1
+        ));
     }
     let primary = options
         .rumble_paks
@@ -760,6 +763,18 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                 published.save_changes,
                 published.rechecked
             );
+            for (port, motor) in published.rumble.iter().enumerate() {
+                if let Some((motor_on, requests)) = motor {
+                    println!("Port {} Rumble Pak motor on: {motor_on}", port + 1);
+                    if let (Some(first), Some(last)) = (requests.first_on, requests.last_on) {
+                        println!(
+                            "Port {} Rumble Pak motor on at the end of {} published requests (first {first}, last {last})",
+                            port + 1,
+                            requests.on_requests
+                        );
+                    }
+                }
+            }
             if let Some((reason, _)) = &rollback.halt {
                 println!(
                     "Halted: {reason}{}",

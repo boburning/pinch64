@@ -328,8 +328,8 @@ enum CartridgeAction {
     /// are repaired. Each request reports the replay trace line of its last
     /// execution, which a correct session shares with `cartridge run
     /// --replay-trace` on the same script, and the report adds rollback
-    /// counts and host times. Audio and the save are published only from
-    /// confirmed requests. Exits 0 when every request ran, every prediction
+    /// counts and host times. Audio, the save and Rumble Pak motor states
+    /// are published only from confirmed requests. Exits 0 when every request ran, every prediction
     /// was repaired, rerun published requests matched and any --save-out
     /// was written; otherwise 1.
     Rollback {
@@ -359,10 +359,13 @@ enum CartridgeAction {
         /// requests whose effects were already published; it checks them.
         #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
         checkpoint_every: u32,
-        /// Mount a Rumble Pak on controller PORT (1–4). Repeatable. Its motor
+        /// Mount a Rumble Pak on port 1, as for `cartridge run`. Its motor
         /// states are published only from confirmed requests.
-        #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(1..=4))]
-        rumble_pak: Vec<u8>,
+        #[arg(long)]
+        rumble_pak: bool,
+        /// Mount a Rumble Pak on port 2, 3 or 4. Repeatable.
+        #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(2..=4))]
+        port_rumble_pak: Vec<u8>,
         /// Run as a delay-based session instead: apply every port's entries
         /// the greatest --late requests late, so nothing is predicted,
         /// checkpointed or rolled back, at the cost of that much input lag
@@ -776,6 +779,7 @@ fn main() -> ExitCode {
                     save_out,
                     checkpoint_every,
                     rumble_pak,
+                    port_rumble_pak,
                     delay,
                     expansion_pak,
                     render,
@@ -789,8 +793,9 @@ fn main() -> ExitCode {
                     save_out: save_out.as_deref(),
                     checkpoint_every,
                     rumble_paks: &rumble_pak
-                        .iter()
-                        .map(|&port| usize::from(port - 1))
+                        .then_some(0)
+                        .into_iter()
+                        .chain(port_rumble_pak.iter().map(|&port| usize::from(port - 1)))
                         .collect::<Vec<_>>(),
                     delay,
                     expansion_pak,

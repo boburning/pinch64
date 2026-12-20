@@ -560,16 +560,18 @@ fn rumble_image() -> Vec<u8> {
 fn a_rollback_session_publishes_only_confirmed_rumble() {
     let scratch = Scratch::new("rollback-rumble");
     let rom = scratch.file("rumble.z64", &rumble_image());
-    // Port 1 holds A for requests 3 to 5 and 9 to 10.
+    // Port 1 holds A for requests 3 to 5, 9 to 10 and 14. The last is
+    // inside the final window, where the live motor (predicted from
+    // request 11) differs from the confirmed one.
     let script = "0 0x0000 0 0\n0 port 2 0x0000 0 0\n3 0x8000 0 0\n6 0x0000 0 0\n\
-                  9 0x8000 0 0\n11 0x0000 0 0\nend 16\n";
+                  9 0x8000 0 0\n11 0x0000 0 0\n14 0x8000 0 0\n15 0x0000 0 0\nend 16\n";
     let input = scratch.file("rumble.script", script.as_bytes());
     let common = [
         "--fields",
         "16",
         "--input",
         input.to_str().unwrap(),
-        "--rumble-pak",
+        "--port-rumble-pak",
         "2",
     ];
     let (output, plain) = run_json(
@@ -702,6 +704,20 @@ fn a_rollback_session_refuses_what_it_cannot_predict() {
             ],
             1,
             "port 2 is given twice",
+        ),
+        (
+            vec![
+                "--input",
+                input.to_str().unwrap(),
+                "--late",
+                "1=1",
+                "--port-rumble-pak",
+                "2",
+                "--port-rumble-pak",
+                "2",
+            ],
+            1,
+            "--port-rumble-pak: port 2 is given twice",
         ),
         (
             vec!["--input", unplugged.to_str().unwrap(), "--late", "2=1"],
