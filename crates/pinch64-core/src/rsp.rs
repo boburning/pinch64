@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 #[cfg(feature = "native-rsp")]
 mod blocks;
 #[cfg(test)]
+mod current_poll_tests;
+#[cfg(test)]
 mod issue_timing_tests;
 mod local_vector_runs;
 
@@ -88,6 +90,79 @@ struct NoLocalDpc;
 /// MFC0 of DPC_CURRENT with only the destination unspecified.
 fn current_read(word: u32) -> bool {
     word & 0xffe0_ffff == 0x4000_5000
+}
+
+/// A loop that polls DPC_CURRENT until it differs from another register:
+/// the read into `r`, an optional LW of the other register `s`, then BEQ
+/// back to the read with a NOP slot. Nothing in it writes memory, and no
+/// register but the two changes.
+#[derive(Clone, Copy)]
+struct CurrentPoll {
+    r: usize,
+    s: usize,
+    words: u64,
+    /// The LW's base register and offset.
+    load: Option<(usize, i16)>,
+}
+
+impl CurrentPoll {
+    fn at(memory: &SpLocalMemory, pc: u16, read: u32) -> Option<Self> {
+        let r = (read >> 16) & 31;
+        let word = |i: u16| memory.instruction((pc + 4 * i) & Rsp::PC_MASK);
+        let beq_back = |word: u32, s: u32, back: u32| {
+            word == 0x1000_0000 | r << 21 | s << 16 | (0x1_0000 - back)
+                || word == 0x1000_0000 | s << 21 | r << 16 | (0x1_0000 - back)
+        };
+        if r == 0 {
+            return None;
+        }
+        let first = word(1);
+        let (s, words, load) = if first >> 26 == 0x23 {
+            // LW s, offset(base) with neither register the read's.
+            let (base, s) = ((first >> 21) & 31, (first >> 16) & 31);
+            let load = Some((base as usize, first as u16 as i16));
+            (base != r && s != r && s != 0 && beq_back(word(2), s, 3) && word(3) == 0)
+                .then_some((s, 4, load))?
+        } else {
+            let s = (first >> 16) & 31;
+            let s = if (first >> 21) & 31 == r {
+                s
+            } else {
+                (first >> 21) & 31
+            };
+            (s != r && beq_back(first, s, 2) && word(2) == 0).then_some((s, 3, None))?
+        };
+        Some(Self {
+            r: r as usize,
+            s: s as usize,
+            words,
+            load,
+        })
+    }
+
+    /// Whether the lap after the read that left `registers` branches back
+    /// to the read without changing a register: the read returned `s`'s
+    /// value, and the LW reloads it.
+    fn returns(&self, registers: &[u32; 32], memory: &SpLocalMemory) -> bool {
+        let loaded = self.load.is_none_or(|(base, offset)| {
+            let address = registers[base].wrapping_add_signed(offset.into());
+            u32::from_be_bytes(memory.read_dmem(address)) == registers[self.s]
+        });
+        loaded && registers[self.r] == registers[self.s]
+    }
+}
+
+#[cfg(test)]
+thread_local!(pub(crate) static SKIPPED_POLL_LAPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+
+/// The state at a DPC_CURRENT poll's read, kept while every lap since
+/// has returned to it.
+#[derive(Clone, Copy)]
+struct PollLap {
+    pc: u16,
+    next: u64,
+    registers: [u32; 32],
+    pipeline: Pipeline,
 }
 
 /// The DPC as a local prefix sees it: DPC_CURRENT at the issuing tick.
@@ -765,6 +840,7 @@ impl Rsp {
         let (mut next, mut step) = Self::clock_offsets(now);
         #[cfg(feature = "native-rsp")]
         let mut follows_block = false;
+        let mut kept: [Option<PollLap>; 2] = [None; 2];
         while next <= limit {
             let mut word = self.memory.instruction(self.pc);
             #[cfg(feature = "native-rsp")]
@@ -799,13 +875,20 @@ impl Rsp {
                 };
                 word = fallback;
             }
+            let mut repeats = None;
             let issued = if self.local_issue(word) {
                 self.cpu_clock_instruction(word, &mut NoLocalDpc)
             } else if let Some(view) = current.filter(|_| current_read(word)) {
+                let tick = now.ticks() + next;
+                let (pc, poll) = (self.pc, !self.taken_slot && self.resume_pc.is_none());
                 // A DPC_CURRENT read is scalar: any partner is a local
                 // vector computation.
-                let tick = now.ticks() + next;
-                self.cpu_clock_instruction(word, &mut CurrentDpc { view, tick })
+                let issued = self.cpu_clock_instruction(word, &mut CurrentDpc { view, tick });
+                if issued == Ok(1) && poll {
+                    repeats =
+                        self.repeat_current_polls(pc, word, view, tick, next, limit, &mut kept);
+                }
+                issued
             } else {
                 return (next - 1, None);
             };
@@ -815,8 +898,69 @@ impl Rsp {
             }
             next += step;
             step = 3 - step;
+            if let Some((ticks, words)) = repeats {
+                next += ticks;
+                blocks.record_outside(words, 0);
+            }
         }
         (limit, None)
+    }
+
+    /// After a DPC_CURRENT read at `pc` at `tick` that starts a
+    /// [`CurrentPoll`], find how many later laps would repeat the last
+    /// ones. `kept` holds the states after the reads one and two laps back
+    /// while every lap since has returned, so each read since returned
+    /// this read's value. When the state and issue phase now equal one of
+    /// those, each later lap or pair of laps issues the same words in the
+    /// same clocks, ending in this state, as long as CURRENT still reads
+    /// the same at its read. DMEM and IMEM don't change during a local
+    /// run. Return the CPU ticks and words of the laps to skip, which end
+    /// just after a read that saw that value.
+    #[allow(clippy::too_many_arguments)]
+    fn repeat_current_polls(
+        &self,
+        pc: u16,
+        word: u32,
+        view: &crate::dp::CurrentView,
+        tick: u64,
+        next: u64,
+        limit: u64,
+        kept: &mut [Option<PollLap>; 2],
+    ) -> Option<(u64, u64)> {
+        let Some(poll) = CurrentPoll::at(&self.memory, pc, word)
+            .filter(|poll| poll.returns(&self.registers, &self.memory))
+        else {
+            *kept = [None; 2];
+            return None;
+        };
+        let here = PollLap {
+            pc,
+            next,
+            registers: self.registers,
+            pipeline: self.pipeline,
+        };
+        // The issue phase repeats after an even number of RSP clocks,
+        // which is a multiple of 3 CPU ticks.
+        let repeat = (1..).zip(*kept).find_map(|(laps, earlier)| {
+            let earlier = earlier.filter(|earlier| {
+                earlier.pc == here.pc
+                    && (next - earlier.next).is_multiple_of(3)
+                    && earlier.registers == here.registers
+                    && earlier.pipeline == here.pipeline
+            })?;
+            Some((next - earlier.next, laps * poll.words))
+        });
+        *kept = [Some(here), kept[0]];
+        let (period, words) = repeat?;
+        let steady = view.steady_through(tick).saturating_sub(tick) / period;
+        let repeats = steady.min((limit - next) / period);
+        // The kept states recur as many laps later.
+        for lap in kept.iter_mut().flatten() {
+            lap.next += repeats * period;
+        }
+        #[cfg(test)]
+        SKIPPED_POLL_LAPS.with(|skipped| skipped.set(skipped.get() + repeats));
+        (repeats != 0).then_some((repeats * period, repeats * words))
     }
 
     pub(crate) fn manually_clocked(&self) -> bool {
