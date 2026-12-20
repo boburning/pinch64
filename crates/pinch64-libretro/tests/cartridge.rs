@@ -636,6 +636,7 @@ const AV_VIDEO: c_int = 1;
 const AV_AUDIO: c_int = 2;
 const DEVICE_NONE: c_uint = 0;
 const DEVICE_JOYPAD: c_uint = 1;
+const DEVICE_MOUSE: c_uint = 2;
 const DEVICE_ANALOG: c_uint = 5;
 const ANALOG_LEFT: c_uint = 0;
 const ANALOG_RIGHT: c_uint = 1;
@@ -701,6 +702,8 @@ static EXPANSION_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(Non
 static STICK_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 static EEPROM_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 static VOICE_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The value of `pinch64_mouse`, or none for an unset option.
+static MOUSE_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
@@ -908,6 +911,8 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
                 *EEPROM_OPTION.lock().unwrap()
             } else if key == c"pinch64_voice_unit" {
                 *VOICE_OPTION.lock().unwrap()
+            } else if key == c"pinch64_mouse" {
+                *MOUSE_OPTION.lock().unwrap()
             } else {
                 let port = [
                     c"pinch64_pak1",
@@ -1082,6 +1087,9 @@ unsafe extern "C" fn poll() {
 static HELD: Mutex<[u16; 4]> = Mutex::new([0; 4]);
 /// The left stick X and Y values of each RetroPad.
 static LEFT_STICKS: Mutex<[[i16; 2]; 4]> = Mutex::new([[0; 2]; 4]);
+/// Each port's mouse: X and Y motion since the last poll, then the left and
+/// right buttons, indexed by `RETRO_DEVICE_ID_MOUSE_*`.
+static MICE: Mutex<[[i16; 4]; 4]> = Mutex::new([[0; 4]; 4]);
 /// The ports the core has read.
 static READ_PORTS: Mutex<[bool; 4]> = Mutex::new([false; 4]);
 
@@ -1090,6 +1098,7 @@ unsafe extern "C" fn input(port: c_uint, device: c_uint, index: c_uint, id: c_ui
     READ_PORTS.lock().unwrap()[port] = true;
     match (device, index, id) {
         (DEVICE_JOYPAD, 0, id) => i16::from(HELD.lock().unwrap()[port] & 1 << id != 0),
+        (DEVICE_MOUSE, 0, id @ 0..4) => MICE.lock().unwrap()[port][id as usize],
         (DEVICE_ANALOG, ANALOG_LEFT, axis @ (ANALOG_X | ANALOG_Y)) => {
             LEFT_STICKS.lock().unwrap()[port][axis as usize]
         }
@@ -1132,6 +1141,8 @@ impl Core {
         *STICK_OPTION.lock().unwrap() = None;
         *EEPROM_OPTION.lock().unwrap() = None;
         *VOICE_OPTION.lock().unwrap() = None;
+        *MOUSE_OPTION.lock().unwrap() = None;
+        *MICE.lock().unwrap() = [[0; 4]; 4];
         *STATE_CONTEXT.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
@@ -2931,6 +2942,10 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
             (
                 "pinch64_voice_unit".to_owned(),
                 "Voice Recognition Unit (reload game; controller 1 Select picks a word, L3 says it); off|controller 4|controller 3|controller 2".to_owned()
+            ),
+            (
+                "pinch64_mouse".to_owned(),
+                "N64 Mouse (reload game; reads the frontend's mouse for that port); off|controller 1|controller 2|controller 3|controller 4".to_owned()
             ),
         ]
     );
@@ -5438,4 +5453,99 @@ fn the_voice_option_query_can_replace_the_environment_before_input_descriptors()
             .unwrap()
             .contains_key(&(0, DEVICE_JOYPAD, 0, JOYPAD_L3))
     );
+}
+
+/// RDRAM address of the mouse guest's PIF frame, and of the sums it keeps.
+const MOUSE_FRAME: u32 = 0x1000;
+const MOUSE_SUMS: u32 = 0x1080;
+
+/// A guest that reads controller 2 with the controller read command over
+/// and over, adds each reply's signed X and Y bytes to running sums, and
+/// copies the sums and the latest buttons to SRAM.
+fn mouse_guest() -> Vec<u8> {
+    let read = pif_frame(1, &[1, 4, 1], 4);
+    // The reply follows one skipped channel and the three packet bytes.
+    let reply = PIF_REPLY + 4;
+    let mut code = vec![
+        0x0000_8021, // s0 = 0, the X sum
+        0x0000_8821, // s1 = 0, the Y sum
+    ];
+    configure_ntsc_vi(&mut code);
+    let top = code.len();
+    code.extend(pif_exchange(MOUSE_FRAME));
+    code.extend([
+        0x3c0c_a000,               // t4 = uncached RDRAM
+        0x818e_0000 | (reply + 2), // lb t6, X
+        0x020e_8021,               // s0 += t6
+        0x818e_0000 | (reply + 3), // lb t6, Y
+        0x022e_8821,               // s1 += t6
+        0x958d_0000 | reply,       // lhu t5, buttons
+        0xad90_0000 | MOUSE_SUMS,
+        0xad91_0000 | (MOUSE_SUMS + 4),
+        0xad8d_0000 | (MOUSE_SUMS + 8),
+        0x3c08_a460,              // lui t0, PI
+        0x3409_0000 | MOUSE_SUMS, // t1 = the sums
+        0x3c0a_0800,              // t2 = SRAM, PI address 0x0800_0000
+        0x340b_000f,              // t3 = 16 bytes minus one
+        0xad09_0000,              // PI_DRAM_ADDR
+        0xad0a_0004,              // PI_CART_ADDR
+        0xad0b_0008,              // PI_RD_LEN copies RDRAM to SRAM
+    ]);
+    code.extend(pi_wait());
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    assert!(0x400 + 4 * code.len() as u32 <= PIF_REPLY);
+    code.resize(((MOUSE_FRAME - 0x400) / 4) as usize, 0);
+    code.extend(read);
+    compatibility_rom(code, true)
+}
+
+/// The mouse guest's X and Y sums and latest buttons. SRAM's file stores
+/// each 32-bit word's bytes reversed.
+fn mouse_sums(core: &mut Core) -> (i32, i32, u16) {
+    let sram = &core.save_ram()[SRAM];
+    let word = |at: usize| i32::from_le_bytes(sram[at..at + 4].try_into().unwrap());
+    (word(0), word(4), word(8) as u16)
+}
+
+#[test]
+fn the_frontends_mouse_drives_an_n64_mouse() {
+    let mut core = Core::load_with(&mouse_guest(), || {
+        *MOUSE_OPTION.lock().unwrap() = Some(c"controller 2");
+        // The mouse takes the port's controller.
+        HELD.lock().unwrap()[1] = 1 << JOYPAD_START;
+    })
+    .unwrap();
+    core.run(RUNS);
+    assert_eq!(mouse_sums(&mut core), (0, 0, 0));
+    // Motion reaches the guest once, with libretro's downward Y upward.
+    let moves = [
+        (5, 3, false, false),
+        (-20, -7, true, false),
+        (0, 0, false, true),
+    ];
+    let mut sums = (0, 0);
+    for (x, y, left, right) in moves {
+        MICE.lock().unwrap()[1] = [x, y, i16::from(left), i16::from(right)];
+        core.run(1);
+        MICE.lock().unwrap()[1] = [0, 0, i16::from(left), i16::from(right)];
+        core.run(2);
+        sums = (sums.0 + i32::from(x), sums.1 - i32::from(y));
+        let buttons = if left { 0x8000 } else { 0 } | if right { 0x4000 } else { 0 };
+        assert_eq!(mouse_sums(&mut core), (sums.0, sums.1, buttons));
+    }
+    // A move past a signed byte saturates.
+    MICE.lock().unwrap()[1] = [300, 0, 0, 0];
+    core.run(1);
+    MICE.lock().unwrap()[1] = [0; 4];
+    core.run(2);
+    assert_eq!(mouse_sums(&mut core).0, sums.0 + 127);
+    // Reset keeps the mouse.
+    core.reset();
+    core.run(RUNS);
+    MICE.lock().unwrap()[1] = [9, 0, 0, 0];
+    core.run(1);
+    MICE.lock().unwrap()[1] = [0; 4];
+    core.run(2);
+    assert_eq!(mouse_sums(&mut core), (9, 0, 0));
 }
