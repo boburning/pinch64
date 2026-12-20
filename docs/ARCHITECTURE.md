@@ -1819,8 +1819,10 @@ ares, a D64 becomes a development disk: its header's first 0xC0 bytes,
 with the format byte 0x10 and the disk type's 0x10 flag, repeat in the
 development system blocks, and both disk ID blocks repeat its ID. Pinch64
 also sets the record's reserved word at 0x18 to `0xFFFFFFFF`, as an NDD
-system record holds it; ares and mupen64plus show the guest the header's
-zero there, but without it the converted disk is no valid NDD dump. ares's
+system record holds it. The guest sees that word, where ares and
+mupen64plus show the header's zero, but the NDD form must load again
+after an eject or from `--disk-out`, and an NDD system record without it
+is refused. ares's
 rule that no LBA past the RAM area is stored also applies. A MAME dump
 whose defect lists outgrow a zone's spare tracks is refused. A host-set clock is not modeled. With the retail Japanese
 IPL and a retail disk-only title, a private check boots the disk to the

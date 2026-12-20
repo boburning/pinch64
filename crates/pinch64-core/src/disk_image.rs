@@ -306,9 +306,11 @@ impl DiskImage {
             .iter()
             .find_map(|&lba| system_record(mame, lba, false))
             .or_else(|| {
+                // In NDD order, as `new` then searches them: LBA 2 is
+                // physical block 3 and LBA 10 block 11.
                 DEVELOPMENT_SYSTEM_LBAS
                     .iter()
-                    .find_map(|&lba| system_record(mame, lba, true))
+                    .find_map(|&lba| system_record(mame, lba ^ 1, true))
             })
             .ok_or(DiskImageError::SystemArea)?;
         let mut ndd = vec![0; DISK_IMAGE_BYTES];
@@ -754,19 +756,21 @@ pub(crate) mod tests {
 
     #[test]
     fn a_mame_dump_with_more_defects_than_spare_tracks_is_refused() {
-        // Thirteen defects in head 1's innermost zone move its blocks past
-        // the end of the dump.
-        let ndd = image(0, &[(15, 0); 13]);
-        assert_eq!(ndd[8 + 15], 13);
-        let mut mame = vec![0; MAME_DISK_IMAGE_BYTES];
-        for lba in RETAIL_SYSTEM_LBAS {
-            let start = usize::from(lba) * BLOCK;
-            mame[start..start + BLOCK].copy_from_slice(&ndd[start..start + BLOCK]);
+        // Thirteen defects in head 1's innermost zone would move its blocks
+        // past the end of the dump; in zone 1, into zone 2.
+        for zone in [15, 1] {
+            let ndd = image(0, &[(zone, 0); 13]);
+            let mut mame = vec![0; MAME_DISK_IMAGE_BYTES];
+            for lba in RETAIL_SYSTEM_LBAS {
+                let start = usize::from(lba) * BLOCK;
+                mame[start..start + BLOCK].copy_from_slice(&ndd[start..start + BLOCK]);
+            }
+            assert_eq!(
+                DiskImage::from_dump(&mame).unwrap_err(),
+                DiskImageError::SystemArea,
+                "zone {zone}"
+            );
         }
-        assert_eq!(
-            DiskImage::from_dump(&mame).unwrap_err(),
-            DiskImageError::SystemArea
-        );
     }
 
     /// A D64 header for a type 0 disk with ROM LBAs 24–25 and RAM LBA
@@ -813,10 +817,19 @@ pub(crate) mod tests {
         for lba in DEVELOPMENT_SYSTEM_LBAS {
             assert_eq!(sector(lba, 0xc0), record, "LBA {lba}");
         }
+        // 85 records, as ares writes, and zero after them.
+        let ndd = disk.with_writes(&writes);
+        for lba in DEVELOPMENT_SYSTEM_LBAS {
+            let start = usize::from(lba) * BLOCK;
+            assert!(
+                ndd[start + 85 * 0xc0..start + BLOCK]
+                    .iter()
+                    .all(|&byte| byte == 0)
+            );
+        }
         let unreadable: Vec<_> = (0..24).filter(|&lba| disk.unreadable(lba)).collect();
         assert_eq!(unreadable, RETAIL_SYSTEM_LBAS);
         // The NDD form loads again as the same disk.
-        let ndd = disk.with_writes(&writes);
         assert_eq!(DiskImage::from_dump(&ndd).unwrap().sha256(), disk.sha256());
     }
 
