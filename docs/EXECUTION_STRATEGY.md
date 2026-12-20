@@ -991,7 +991,8 @@ contract limit native execution, and authorized isolated, declared
 alternative contracts. The
 [outcome](https://github.com/boburning/pinch64/issues/3#issuecomment-7884361989)
 was reviewed independently (supported with changes, all applied), then
-[corrected and extended](https://github.com/boburning/pinch64/issues/3#issuecomment-7885056604). The
+[corrected and extended](https://github.com/boburning/pinch64/issues/3#issuecomment-7885056604),
+and [re-measured solo](https://github.com/boburning/pinch64/issues/3#issuecomment-7885697430). The
 reference CPU stays the default and native CPU speed stays parked.
 
 - **Experiment.** A research-only runtime ("contract R") runs relaxed
@@ -1009,41 +1010,49 @@ reference CPU stays the default and native CPU speed stays parked.
   returns link straight to the next trace within the same budget. R2 output
   was also deterministic and reached the same scenes.
 - **Measured.** These are emulation-thread CPU ratios to reference on
-  Ocarina of Time, three paired rounds (native: two). For R and R2, trace
+  Ocarina of Time, window from field 1800 to 2999, against the mean of
+  three reference runs (18.6 s). Each arm ran alone, one after another, two
+  or three runs each. For the relaxed arms, trace
   formation was frozen at field 1800 and the existing traces kept running.
   The native arm compiled on demand, which costs about 1% when warm.
 
   | Arm | Ratio to reference |
   |---|---|
-  | R, prepared | 1.11–1.21 |
-  | R2, prepared | 0.97–1.02 |
-  | Exact native, compiling on demand | 1.13–1.15 |
+  | Exact native, compiling on demand | 1.02–1.04 |
+  | R, prepared | 1.09–1.10 |
+  | R2, prepared | 0.88–0.92 |
+  | R2 with each guest word compiled once, prepared | 0.88–0.91 |
 
   With compilation on demand, R cost 1.46–1.69 on the development set and
-  3.3 on the Paper Mario holdout. All runs were in a 4-vCPU cloud container
-  with arms run concurrently, not on the owner's PC or a handheld. An
-  earlier figure of 0.97–1.00 for R was wrong. The interval option it used
-  had also stopped traces from running.
-- **Interpretation.** On the two rounds with a native arm, R2 ran about
-  11–12% below exact native, and R ran between 1% below and 5% above it.
-  R2 also changed unit formation, so relaxing timing is worth at most about
-  10%. That is real but second order.
+  3.3 on the Paper Mario holdout (concurrent runs). All runs were in a
+  4-vCPU cloud container, not on the owner's PC or a handheld.
+  [Re-measured solo](https://github.com/boburning/pinch64/issues/3#issuecomment-7885697430);
+  earlier figures came from arms run concurrently and are superseded.
+  Sharing the host biased them, and it inflated the compiled arms' ratios
+  more than the reference's.
+- **Interpretation.** Relaxing timing alone does not help: R is slower than
+  exact native. R2's advantage over exact native, about 13% (10–16% across
+  runs), comes from what it added inside units (COP1 in traces, linked
+  calls and returns, per-fill budget), which an exact-contract compiler
+  could add too.
   - R's units averaged about 10 instructions per entry. They ended mostly
     at calls and returns and at COP1, CACHE and COP0 words.
-  - R2 moved most non-idle work into traces, but that work did not get
-    cheaper. Its compiled path cost about 27 ns per guest instruction
-    including entry, close to the interpreter's 33 ns. The generated code
-    alone cost about 16 ns.
-  - The code was about 184 bytes of host code per guest word, 99 MB in
-    total, duplicated across multi-entry traces.
+  - R2 moved most non-idle work into traces. In profiled runs its compiled
+    path cost about 27 ns per guest instruction including entry (16 ns in
+    generated code), against the interpreter's 33 ns.
+  - Compiling each guest word only once cut live code from 99 MB to 12 MB.
+    A profiled run put its compiled path at about 18–21 ns per guest
+    instruction, about 8 ns of it in entry glue (about 110 ns per entry).
+    Run alone without the profiler, it was no faster than R2, so the
+    difference between the two profiles is within run-to-run variation.
   - Overshooting a scheduler deadline livelocked the run loop, so every
     budget check must stay exact.
 
-  Code quality is now the first-order limit. Whether the exact contract
-  would limit a well-built compiler is still undecided.
+  The timing contract is not the limit. Unit coverage and per-entry cost
+  are, and no variant came near the 5 ns bar below.
 - **Preparation.** Compiling the same code earlier removes compile time but
-  creates no sustained win. Better code (dense code without duplication,
-  cheap entry, and coverage of CACHE, BC1 and COP0 words) is the lever, and it does
+  creates no sustained win. Better code (cheap entry and coverage of FPU,
+  CACHE and COP0 words inside units) is the lever, and it does
   not depend on the contract. Reuse across launches
   ([#6](https://github.com/boburning/pinch64/issues/6)) waits for that.
 - **Ceiling.** The CPU is about 50–60% of the emulation thread and the RSP
