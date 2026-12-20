@@ -759,6 +759,40 @@ mod tests {
     }
 
     #[test]
+    fn a_carried_clock_counts_the_old_machines_whole_seconds() {
+        let old = DiskDrive {
+            clock: clock([0x99, 0x12, 0x31, 0x23, 0x59, 0x58]),
+            ..DiskDrive::new(test_ipl())
+        };
+        let mut new = DiskDrive::new(test_ipl());
+        new.carry_clock(&old, GuestTime::from_ticks(2 * SECOND + SECOND / 2));
+        assert_eq!(new.clock.time, [0x00, 0x01, 0x01, 0x00, 0x00, 0x00]);
+        assert_eq!(new.clock.second_began, 0);
+    }
+
+    #[test]
+    fn every_clock_command_brings_the_clock_up_to_date() {
+        for (command, expected) in [
+            (command::GET_RTC_YEAR_MONTH, 0x0001),
+            (command::GET_RTC_DAY_HOUR, 0x0100),
+            (command::GET_RTC_MINUTE_SECOND, 0x0000),
+        ] {
+            let mut drive = DiskDrive {
+                clock: clock([0x99, 0x12, 0x31, 0x23, 0x59, 0x59]),
+                ..DiskDrive::new(test_ipl())
+            };
+            drive.command(command, GuestTime::from_ticks(SECOND));
+            assert_eq!(drive.data, expected, "{command:#x}");
+        }
+    }
+
+    fn test_ipl() -> DiskDriveIpl {
+        let mut bytes = vec![0; IPL_BYTES];
+        bytes[..4].copy_from_slice(&DiskDriveIpl::SIGNATURE);
+        DiskDriveIpl::new(Arc::from(bytes)).unwrap()
+    }
+
+    #[test]
     fn an_invalid_time_stops_the_clock() {
         for time in [
             [0x00, 0x13, 0x01, 0x00, 0x00, 0x00],

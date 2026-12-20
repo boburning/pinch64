@@ -1732,7 +1732,9 @@ clock command brings it up to date first, as mupen64plus's
 `dd_controller.c` does. Snapshots name the IPL by SHA-256 and take
 the image from the restoring machine. Disks, seeks, sectors and the
 buffer manager, a host-set clock, and a cartridge with a disk drive are
-not modeled. The retail Japanese IPL reaches its no-disk logo and clock
+not modeled. Byte and halfword stores to the drive's register window stop
+before any effect, as libleo and the IPL store whole words; narrow loads
+use the PI halfword lanes. The retail Japanese IPL reaches its no-disk logo and clock
 screen in a private check; headless `cartridge run --disk-drive IPL`
 boots this console.
 

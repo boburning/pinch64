@@ -493,3 +493,16 @@ fn a_reset_console_keeps_the_time_the_guest_set() {
     assert_eq!(register(&after, 16), 0x2512_0000);
     assert_eq!(register(&after, 17), 0x3123_0000);
 }
+
+#[test]
+fn a_narrow_store_to_the_empty_slot_drives_the_pi_bus() {
+    // As on a cartridge console, a halfword store to unpopulated ROM space
+    // only occupies the PI write latch (PI_STATUS IO busy, bit 1).
+    let program = Program::start()
+        .li(16, 0xb000_0000)
+        .push((0x29 << 26) | (16 << 21)) // sh zero, 0(s0)
+        .lw(17, 0x10, PI);
+    let mut machine = machine(&program);
+    run_program(&mut machine, &program);
+    assert_eq!(register(&machine, 17) & 2, 2);
+}
