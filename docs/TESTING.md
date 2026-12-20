@@ -4212,6 +4212,12 @@ Check original archives and save bytes after corruption, truncation, unsupported
 formats, cancellation and attempted Open during play. Verify retry and an intact
 active session wherever the adapter allows opening a new source during play.
 
+On Windows and X11, drop one local file with both Copy and Move available.
+Check that the source receives Copy and the player opens that file. Repeat
+with Move alone, two different files and the same path twice. These gestures
+must leave Home idle without starting a game or creating progress. Check
+the original files after every drop.
+
 For the ZIP scope, record both declared and actual expanded sizes. The maximum
 cartridge is the 252 MiB physical ROM aperture. Discovery can inspect up to two
 apertures of candidate output, while the selected decode retains a single image

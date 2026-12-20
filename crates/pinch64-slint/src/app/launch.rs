@@ -112,9 +112,9 @@ async fn choose(
 }
 
 impl Desktop {
-    pub(super) fn open(&mut self, ui: &AppWindow, path: PathBuf, source: GameOpen) {
+    pub(super) fn open(&mut self, ui: &AppWindow, path: PathBuf, source: GameOpen) -> bool {
         if !self.idle() {
-            return;
+            return false;
         }
         let name = path
             .file_name()
@@ -143,6 +143,7 @@ impl Desktop {
             self.message = ui.global::<PlayerMessages>().get_open_failed();
         }
         self.observe(ui, false);
+        accepted
     }
 
     pub(super) fn pick(

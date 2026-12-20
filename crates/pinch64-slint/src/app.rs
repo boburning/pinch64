@@ -25,6 +25,7 @@ use crate::{AppWindow, Intent, Question, Screen, video};
 mod cards;
 mod copies;
 mod diagnostics;
+mod drop_site;
 mod feedback;
 mod gamepad;
 mod keyboard;
@@ -292,7 +293,9 @@ impl Desktop {
             CloseRequestResponse::KeepWindowShown
         });
         let (state, window) = weak();
-        ui.window().on_winit_window_event(move |_, event| {
+        let mut drop_site = drop_site::Site::new(&desktop, ui);
+        ui.window().on_winit_window_event(move |native, event| {
+            drop_site.attach(native, event);
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                 return state.borrow_mut().event(&ui, event);
             }
@@ -414,10 +417,9 @@ impl Desktop {
                     }
                 }
             }
-            WindowEvent::DroppedFile(path) if self.idle() => {
-                self.open(ui, path.to_owned(), GameOpen::Drop);
-                return EventResult::PreventDefault;
-            }
+            // Only the native target sees the whole offer and its allowed
+            // actions. Never open the first of several per-path events.
+            WindowEvent::DroppedFile(_) => return EventResult::PreventDefault,
             _ => {}
         }
         EventResult::Propagate

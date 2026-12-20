@@ -3832,6 +3832,7 @@ dependencies = [
 name = "pinch64-slint"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "clap",
  "dirs",
  "futures-lite",
@@ -3846,7 +3847,10 @@ dependencies = [
  "slint-build",
  "tempfile",
  "toml",
+ "url",
  "windows",
+ "windows-core",
+ "x11rb",
  "zbus",
 ]
 

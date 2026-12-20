@@ -50,9 +50,10 @@ settings together.
 
 ## Start and finish a session
 
-1. Choose **Open game** or drop a single local file on Home. You can also
-   append the quoted game path to the launch command. Cartridge formats
-   include `.z64`, `.v64` and `.n64`.
+1. Choose **Open game** or drop a single local file on Home. On Windows
+   and X11, the file manager must allow Copy. Pinch64 leaves the file in
+   place. You can also append the quoted game path to the launch command.
+   Cartridge formats include `.z64`, `.v64` and `.n64`.
 2. If a ZIP contains several games, use Up or Down to highlight one. Press
    Enter to open it. Escape cancels. A ZIP containing a single game opens
    directly.
