@@ -1787,9 +1787,14 @@ clock, across a host reset. Releasing a held BM_CTL RESET stops the
 buffer manager and clears its requests and errors. Reading ASIC_STATUS
 while the BM interrupt is raised lowers it and schedules the next step,
 as ares's `io.cpp` does; a transfer step keeps the motor active, as
-mupen64plus does. Seek, spin-up, per-track, standby, buffer-manager
-start and next-sector delays are ares's estimates, halved to Pinch64
-ticks, not measured hardware timing. Snapshots name the disk by
+mupen64plus does. Seek, per-track, standby, buffer-manager start and
+next-sector delays are ares's estimates, halved to Pinch64 ticks, not
+measured hardware timing. Spin-up from standby or a stopped motor is
+mupen64plus's estimate, a hundredth of ares's (about 11 ms): the F-Zero X
+Expansion Kit sets zero-second standby and sleep delays, so its motor
+stops after every track, and with ares's estimate its title screen
+appears before the image has loaded from disk. ares never reaches that
+case, as its SET_STANDBY and SET_SLEEP disable the delays. Snapshots name the disk by
 SHA-256 and need the restoring machine to hold the same disk. A host-set
 clock, disk ejection and swapping, saving written blocks to a host file,
 and D64 and other dump formats are not modeled. With the retail Japanese

@@ -140,9 +140,14 @@ pub(crate) const SLEEP_TICKS: u64 = 83_000_000 / 2;
 /// A standby command that stops the heads of a spinning drive.
 const STANDBY_TICKS: u64 = 64_000_000 / 2;
 /// A seek, plus spin-up from standby or a stopped motor, plus each track
-/// crossed.
+/// crossed. Spin-up is mupen64plus's `dd_controller.c` estimate, ares's
+/// divided by 100: the F-Zero X Expansion Kit sets zero-second standby and
+/// sleep delays, so the motor stops after every track, and with ares's
+/// full estimate (which its SET_STANDBY never meets: it reads bit 24 of a
+/// 16-bit register and disables the delays) the title screen appears before
+/// its image has loaded.
 const SEEK_TICKS: u64 = 993_000 / 2;
-const SPIN_UP_TICKS: u64 = 200_700_000 / 2;
+const SPIN_UP_TICKS: u64 = 200_700_000 / 2 / 100;
 const TRACK_TICKS: u64 = 19_300 / 2;
 /// From a buffer manager start, or an acknowledged BM interrupt, to the
 /// next sector, plus one tick per 30 tracks from the edge.
