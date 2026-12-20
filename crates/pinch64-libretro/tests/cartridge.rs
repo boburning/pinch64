@@ -5970,6 +5970,11 @@ fn a_cartridge_without_a_drive_offers_no_disk_control() {
     }
     let _core = Core::load_with(&n64, || {}).unwrap();
     assert!(DISK_CONTROL.lock().unwrap().is_none());
+    // A frontend that sets the environment again, as RetroArch does on a
+    // driver restart, still gets none.
+    // SAFETY: the callback keeps libretro's signature.
+    unsafe { retro_set_environment(Some(environment)) };
+    assert!(DISK_CONTROL.lock().unwrap().is_none());
 }
 
 /// A save file holding a write of `fill` to LBA 30 of `disk`, in the

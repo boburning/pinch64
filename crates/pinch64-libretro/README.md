@@ -302,7 +302,9 @@ whole file through a temporary file. Loading the disk again puts the writes
 back before the game starts. A file for another disk, or one that cannot be
 read, is left as it is: the log names it, and that disk's writes are then not
 saved. Two disks of one list with the same file name share one file name in
-the save directory, so only the first one listed is saved. Each such case,
+the save directory, so only the first one listed is saved. The core compares
+names exactly, so on a file system that ignores case, give such disks names
+that differ by more than case. Each such case,
 and a save that fails, shows an on-screen warning. Without a save directory
 or a disk path, writes last for the session.
 
