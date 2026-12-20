@@ -314,8 +314,10 @@ enum CartridgeAction {
     /// are repaired. Each request reports the replay trace line of its last
     /// execution, which a correct session shares with `cartridge run
     /// --replay-trace` on the same script, and the report adds rollback
-    /// counts and host times. Exits 0 when every request ran and every
-    /// prediction was repaired; otherwise 1.
+    /// counts and host times. Audio and the save are published only from
+    /// confirmed requests. Exits 0 when every request ran, every prediction
+    /// was repaired, rerun published requests matched and any --save-out
+    /// was written; otherwise 1.
     Rollback {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,

@@ -3642,7 +3642,8 @@ the state a request ran with, the session restores the latest in-memory
 checkpoint at or before that request and runs again up to the frontier. After
 the last request every entry is known, and the remaining predictions are
 repaired. Checkpoints are full `CartridgeSnapshot`s taken before each request
-in the window, with the renderer's continuation under `--render`. Each field
+in the window, or every Nth request (below), with the renderer's continuation
+under `--render`. Each field
 reports the [replay trace](#headless-cartridge-field-runs) line of its last execution, and
 `confirmed` when the entries known at the end confirm every state it ran
 with. A complete session (`complete`, exit 0) has every field confirmed and
@@ -3668,11 +3669,12 @@ bytes; a pending flash or EEPROM operation is not shown. `--save-out` writes
 that save, so a halt on a prediction writes the save as of the last
 confirmed request, and a failed write exits 1 even when the session is
 `complete`. A failed repair publishes nothing after it.
-`--checkpoint-every N` keeps a checkpoint before every Nth request only, so a
-repair may start before published requests and run them again. Their
+`--checkpoint-every N` (1 to 64, reported as `rollback.checkpoint_every`)
+keeps a checkpoint before every Nth request only, so a repair may start
+before published requests and run them again. Their outcome, end time and
 effects are compared with what was published (`rechecked_requests`) and
 never published twice; a difference stops publication and fails the
-session. Transport, peers, rumble and live audio delivery are not part of
+session, and `--save-out` still writes the save published before it. Transport, peers, rumble and live audio delivery are not part of
 it; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
 
 Authored tests compare four lateness layouts, including several seats for

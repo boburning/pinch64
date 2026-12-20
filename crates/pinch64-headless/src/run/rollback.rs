@@ -35,8 +35,9 @@ use sha2::{Digest, Sha256};
 use crate::result::lower_hex;
 use crate::{Format, StartupStage};
 
-/// The most requests a port's entries may arrive late. The session keeps one
-/// full checkpoint per request in the window, each holding all of RDRAM.
+/// The most requests a port's entries may arrive late. The session keeps up
+/// to one full checkpoint per request in the window, each holding all of
+/// RDRAM.
 pub const MAX_LATENESS: u32 = 15;
 
 pub struct RollbackOptions<'a> {
@@ -114,8 +115,12 @@ struct Published {
 }
 
 impl Effects {
-    fn digest(&self) -> [u8; 32] {
+    /// With the request's outcome and end time, which a rerun must also
+    /// reproduce.
+    fn digest(&self, outcome: &str, ticks: u64) -> [u8; 32] {
         let mut digest = Sha256::new();
+        digest.update(outcome.as_bytes());
+        digest.update(ticks.to_le_bytes());
         digest.update((self.pcm.len() as u64).to_le_bytes());
         digest.update(&self.pcm);
         digest.update([u8::from(self.incomplete), u8::from(self.save.is_some())]);
@@ -250,24 +255,28 @@ impl Rollback<'_> {
             incomplete,
             save: self.session.save().map(Box::from),
         };
+        let ticks = self.session.machine().observe_cpu().time.ticks();
         // A repair from an older checkpoint runs published requests again.
         let held = if let Some(digest) = self.published.digests.get(index) {
-            if effects.digest() == *digest {
+            if effects.digest(outcome, ticks) == *digest {
                 self.published.rechecked += 1;
             } else {
                 self.published.mismatch.get_or_insert_with(|| {
                     format!(
-                        "request {request} ran again with other audio or save bytes than it published"
+                        "request {request} ran again with another outcome, end time, audio or save than it published"
                     )
                 });
             }
+            None
+        } else if self.published.mismatch.is_some() {
+            // Nothing more is published.
             None
         } else {
             Some(effects)
         };
         let record = Record {
             outcome,
-            ticks: self.session.machine().observe_cpu().time.ticks(),
+            ticks,
             trace: super::replay_trace(request, &self.session, image.as_ref(), &batches),
             held,
         };
@@ -347,7 +356,9 @@ impl Rollback<'_> {
             let published = &mut self.published;
             let record = &mut self.records[published.requests];
             let effects = record.held.take().expect("held until published");
-            published.digests.push(effects.digest());
+            published
+                .digests
+                .push(effects.digest(record.outcome, record.ticks));
             published.pcm.update(&effects.pcm);
             published.audio_frames += effects.pcm.len() / 4;
             published.audio_incomplete |= effects.incomplete;
@@ -554,8 +565,8 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         rollback.publish();
     }
     let complete = complete && rollback.published.mismatch.is_none();
-    if problem.is_none() {
-        problem = rollback.published.mismatch.clone();
+    if let Some(mismatch) = &rollback.published.mismatch {
+        add_problem(&mut problem, mismatch.clone());
     }
     let published = &rollback.published;
     let mut save_written = false;
@@ -646,8 +657,11 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                 rollback.rollbacks, rollback.replayed, rollback.longest, rollback.unavailable
             );
             println!(
-                "Published {} requests, audio {} frames, save changes {}",
-                published.requests, published.audio_frames, published.save_changes
+                "Published {} requests, audio {} frames, save changes {}, rechecked {}",
+                published.requests,
+                published.audio_frames,
+                published.save_changes,
+                published.rechecked
             );
             if let Some((reason, _)) = &rollback.halt {
                 println!(
