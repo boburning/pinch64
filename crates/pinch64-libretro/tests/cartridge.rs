@@ -5673,17 +5673,19 @@ fn beat_runs(core: &mut Core, fields: usize) -> Vec<(usize, usize)> {
 
 #[test]
 fn the_bio_sensor_option_beats_in_controller_1() {
-    let byte = bio_byte;
-    let mut core = Core::load_with(&bio_guest(), || {
-        *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
-        // Controller 1's Pak option is set, but the sensor takes the slot.
-        PAK_OPTION.lock().unwrap()[0] = Some(c"rumble");
-    })
-    .unwrap();
-    core.run(RUNS);
+    // PakCore resets the Pak options while it still holds the turn.
+    let mut core = PakCore(
+        Core::load_with(&bio_guest(), || {
+            *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
+            // Controller 1's Pak option is set, but the sensor takes the slot.
+            PAK_OPTION.lock().unwrap()[0] = Some(c"rumble");
+        })
+        .unwrap(),
+    );
+    core.0.run(RUNS);
     // 60 beats a minute, each 200 ms: at about 60 fields a second, a beat
     // starts every 60 fields and reads for 12.
-    let runs = beat_runs(&mut core, 300);
+    let runs = beat_runs(&mut core.0, 300);
     assert!((4..=6).contains(&runs.len()), "{runs:?}");
     for pair in runs.windows(2) {
         assert!(pair[1].0.abs_diff(pair[0].0).abs_diff(60) <= 1, "{runs:?}");
@@ -5693,30 +5695,29 @@ fn the_bio_sensor_option_beats_in_controller_1() {
         assert!(length.abs_diff(12) <= 1, "{runs:?}");
     }
     // Reset keeps the sensor.
-    core.reset();
-    core.run(RUNS);
+    core.0.reset();
+    core.0.run(RUNS);
     let mut seen = [false; 2];
     for _ in 0..90 {
-        core.run(1);
-        seen[usize::from(byte(&mut core) == 0x03)] = true;
+        core.0.run(1);
+        seen[usize::from(bio_byte(&mut core.0) == 0x03)] = true;
     }
     assert_eq!(seen, [true; 2]);
     drop(core);
-    *PAK_OPTION.lock().unwrap() = [None; 4];
 
     // Without the option, the slot answers as it holds: here a Rumble Pak,
     // whose 0xc000 block reads zero, and never 0x03.
-    let mut core = Core::load_with(&bio_guest(), || {
-        PAK_OPTION.lock().unwrap()[0] = Some(c"rumble");
-    })
-    .unwrap();
-    core.run(RUNS);
+    let mut core = PakCore(
+        Core::load_with(&bio_guest(), || {
+            PAK_OPTION.lock().unwrap()[0] = Some(c"rumble");
+        })
+        .unwrap(),
+    );
+    core.0.run(RUNS);
     for _ in 0..90 {
-        core.run(1);
-        assert_eq!(byte(&mut core), 0x00);
+        core.0.run(1);
+        assert_eq!(bio_byte(&mut core.0), 0x00);
     }
-    drop(core);
-    *PAK_OPTION.lock().unwrap() = [None; 4];
 }
 
 #[test]

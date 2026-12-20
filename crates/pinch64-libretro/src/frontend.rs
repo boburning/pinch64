@@ -168,11 +168,9 @@ fn mouse_port() -> Option<usize> {
 /// when it is off, missing or not one of the offered rates.
 fn bio_sensor_rate() -> Option<u16> {
     option(BIO_SENSOR, |value| {
-        let rate: u16 = std::str::from_utf8(value.strip_suffix(b" bpm")?)
-            .ok()?
-            .parse()
-            .ok()?;
-        ((40..=150).contains(&rate) && rate.is_multiple_of(10)).then_some(rate)
+        (40..=150)
+            .step_by(10)
+            .find(|rate| value == format!("{rate} bpm").as_bytes())
     })
     .flatten()
 }
