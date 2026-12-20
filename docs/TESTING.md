@@ -1090,9 +1090,13 @@ JSON `paks` reports `{"kind": "transfer_pak", "rom_sha256": …,
 output, `"written"`. The RAM digests leave out the clock; a cartridge
 without RAM has neither digest, and `changed` is then false. A cartridge
 that keeps neither RAM nor a timer refuses `--game-boy-save-out`. A declared
-start, and so a movie, names the Pak as `transfer ROM_SHA256`, followed by
-`gbsave SAVE_SHA256` when `--game-boy-save` gave a file; a replay must
-supply the same files. A Transfer Pak stays in its slot, so `--pak-change` cannot
+start, and so a movie, names the Pak in the port's place (after `port P` for
+ports 2–4) as `transfer ROM_SHA256`, followed by `gbsave SAVE_SHA256` when
+`--game-boy-save` gave a file; a replay must supply the same files. The save
+file's bytes are its identity, so keep a copy from before the recording: a
+file rewritten since, even with only a new write time in its clock footer,
+no longer matches. When the start names no `gbsave`, omit `--game-boy-save`,
+even if the desktop has since created the file. A Transfer Pak stays in its slot, so `--pak-change` cannot
 name its port.
 
 To run a game as at a Pokémon Snap Station kiosk, add `--snap-station`. It
