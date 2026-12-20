@@ -1285,6 +1285,10 @@ impl Cartridge {
     /// `choices` in the controllers' Pak slots. A slot whose choice is
     /// unchanged keeps its accessory and contents.
     fn reset(&mut self, mut choices: [PakChoice; PORTS]) {
+        // Text from before the reset does not join text after it.
+        if let Some(log) = self.debug_log.as_mut() {
+            log.end_lines();
+        }
         // The subsystem's Transfer Pak stays in controller 1.
         if self.game_boy.is_some() {
             choices[0] = PakChoice::Transfer;
@@ -2352,6 +2356,11 @@ pub unsafe extern "C" fn retro_run() {
                 });
                 cartridge.publish_save();
                 if let Some(log) = cartridge.debug_log.as_mut() {
+                    // A halted guest sends nothing more to end its line.
+                    if matches!(outcome, CartridgeField::Halted(_)) {
+                        log.take_output(&mut cartridge.session);
+                        log.end_lines();
+                    }
                     debug_lines = log.drain(&mut cartridge.session);
                 }
                 rumble = cartridge.rumble_change(matches!(outcome, CartridgeField::Halted(_)));
@@ -3197,9 +3206,15 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
                 .restore_state(input)
                 .map(|()| [None; PORTS])
                 .map_err(StateRefusal::other),
-            Some(Content::Cartridge(cartridge)) => cartridge
-                .load_state(input)
-                .map(|()| cartridge.rumble_change(false)),
+            Some(Content::Cartridge(cartridge)) => {
+                let result = cartridge.load_state(input);
+                if result.is_ok()
+                    && let Some(log) = cartridge.debug_log.as_mut()
+                {
+                    log.end_lines();
+                }
+                result.map(|()| cartridge.rumble_change(false))
+            }
             None => return false,
         };
         if result.is_ok() {
@@ -3576,6 +3591,9 @@ fn load(
             |plan| plan.hardware,
         );
         // The debug boards need a cartridge, and the IS-Viewer a free window.
+        if debug_boards && image.is_none() {
+            info_text("Pinch64: no debug boards for a disk loaded alone, which has no cartridge\n");
+        }
         let debug_boards = debug_boards && image.is_some();
         hardware.is_viewer = debug_boards
             && image

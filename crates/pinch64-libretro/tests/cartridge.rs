@@ -6362,15 +6362,26 @@ fn a_state_with_the_debug_boards_loads_only_with_them() {
         core.run(RUNS);
         serialize()
     };
+    let without = {
+        let core = Core::load_with(USB_LOG, || {}).unwrap();
+        core.run(RUNS);
+        serialize()
+    };
     for (option, accepted) in [(None, false), (Some(c"off"), false), (Some(c"on"), true)] {
-        let core = Core::load_with(USB_LOG, || {
+        let mut core = Core::load_with(USB_LOG, || {
             allow_rollback();
             *DEBUG_OPTION.lock().unwrap() = option;
         })
         .unwrap();
         core.run(1);
         assert_eq!(unserialize(&state), accepted, "{option:?}");
+        // A state without the boards loads only without them.
+        assert_eq!(unserialize(&without), !accepted, "{option:?}");
         if accepted {
+            // Reset keeps the boards.
+            core.reset();
+            core.run(RUNS);
+            assert!(unserialize(&state));
             core.run(RUNS);
         }
     }

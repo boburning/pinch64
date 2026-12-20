@@ -294,12 +294,21 @@ Each line of IS-Viewer text and of SummerCart64 USB text packets goes to the
 frontend log at info level, prefixed `Pinch64 IS-Viewer:` or
 `Pinch64 SC64 USB:`; other USB packets, such as libdragon's heartbeat, are
 not logged. libdragon's `debug_init_isviewer()` and `debug_init_usblog()`
-both reach it. A line is logged when it ends, or in pieces of 4,096 bytes.
-Output past what the core keeps between frames is reported as dropped.
+both reach it. A line is logged when it ends, in pieces of 4,096 bytes, or
+as it is when the guest halts or a reset or state load starts other text.
+Control characters other than tab show as U+FFFD. Output past what the core
+keeps between frames is reported as dropped, and past 256 lines in one frame
+the rest are counted instead of logged. A state load or rewind replays the
+guest, so its text is logged again.
 See [SummerCart64](../../docs/ARCHITECTURE.md#direct-cartridge-execution-test)
-for what the board models. The boards are launch hardware: reset keeps
-them, and a state loads only with the same setting. The option does nothing
-for a disk loaded alone. Leave it off for retail games.
+for what the board models. With a ROM of 0x3FF0000 bytes or more there is
+no IS-Viewer, and libdragon's IS-Viewer probe then stops the guest once
+libcart has turned ROM write on, as after `debug_init_sdfs`. SDRAM that
+the guest writes for USB packets grows states; libdragon reuses one area,
+but large binary transfers can outgrow the state size measured at load. The
+boards are launch hardware: reset keeps them, and a state loads only with
+the same setting. The option does nothing for a disk loaded alone, which
+the log says. Leave it off for retail games.
 
 ### 64DD
 
