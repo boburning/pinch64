@@ -322,6 +322,37 @@ impl Rollback<'_> {
         })
     }
 
+    /// Run one request with these port states on the session's engine.
+    fn field(&mut self, ports: [Option<ControllerState>; 4], replay: bool) -> CartridgeField {
+        let times = if replay {
+            &mut self.replay
+        } else {
+            &mut self.request
+        };
+        let session = &mut self.session;
+        #[cfg(feature = "native-cpu")]
+        if let Some(native) = &mut self.native {
+            return times.time(|| session.run_native_field_with_ports(ports, &mut native.cpu));
+        }
+        times.time(|| session.run_field_with_ports(ports))
+    }
+
+    /// The effects of the request that just ran, whose audio is `batches`.
+    fn effects(&self, batches: &[pinch64_core::AudioBatch]) -> Effects {
+        Effects {
+            pcm: batches
+                .iter()
+                .flat_map(|batch| super::pcm_be(&batch.samples))
+                .collect(),
+            incomplete: batches.iter().any(|batch| batch.incomplete),
+            save: self.session.save().map(Box::from),
+            rumble: std::array::from_fn(|port| paks::motor(&self.session, port)),
+            cards: std::array::from_fn(|port| {
+                paks::card(&self.session, port).map(|card| Box::new(*card))
+            }),
+        }
+    }
+
     /// Run request `request` with entries known at `frontier`, keeping a
     /// checkpoint before it, and record its result. Returns false on a halt.
     fn run(&mut self, request: u32, frontier: u32, replay: bool) -> bool {
@@ -339,21 +370,7 @@ impl Rollback<'_> {
         }
         let ports = self.ports(request, frontier);
         self.known = frontier;
-        let times = if replay {
-            &mut self.replay
-        } else {
-            &mut self.request
-        };
-        let session = &mut self.session;
-        #[cfg(feature = "native-cpu")]
-        let outcome = match &mut self.native {
-            Some(native) => {
-                times.time(|| session.run_native_field_with_ports(ports, &mut native.cpu))
-            }
-            None => times.time(|| session.run_field_with_ports(ports)),
-        };
-        #[cfg(not(feature = "native-cpu"))]
-        let outcome = times.time(|| session.run_field_with_ports(ports));
+        let outcome = self.field(ports, replay);
         let (outcome, image) = match outcome {
             CartridgeField::Field => ("field", super::scanout(&self.session)),
             CartridgeField::NoField => ("no_field", None),
@@ -364,20 +381,7 @@ impl Rollback<'_> {
             }
         };
         let batches = self.session.take_audio();
-        let pcm = batches
-            .iter()
-            .flat_map(|batch| super::pcm_be(&batch.samples))
-            .collect();
-        let incomplete = batches.iter().any(|batch| batch.incomplete);
-        let effects = Effects {
-            pcm,
-            incomplete,
-            save: self.session.save().map(Box::from),
-            rumble: std::array::from_fn(|port| paks::motor(&self.session, port)),
-            cards: std::array::from_fn(|port| {
-                paks::card(&self.session, port).map(|card| Box::new(*card))
-            }),
-        };
+        let effects = self.effects(&batches);
         let ticks = self.session.machine().observe_cpu().time.ticks();
         // A repair from an older checkpoint runs published requests again.
         let held = if let Some(digest) = self.published.digests.get(index) {
@@ -542,8 +546,9 @@ impl Rollback<'_> {
 
     /// The machine state after the last published request. When later
     /// requests ran on predictions, restore the latest checkpoint at or
-    /// before it and run the confirmed requests up to it again. The machine
-    /// then no longer holds the session's speculative state.
+    /// before it and run the confirmed requests up to it again on the
+    /// session's engine, checking each against what it published. The
+    /// machine then no longer holds the session's speculative state.
     fn confirmed_state(&mut self) -> Result<CartridgeSnapshot, String> {
         let target = self.published.requests as u32;
         if target < self.first + self.records.len() as u32 {
@@ -555,16 +560,28 @@ impl Rollback<'_> {
                 ));
             };
             let from = *from;
-            self.session
-                .restore(snapshot)
+            self.restore
+                .time(|| self.session.restore(snapshot))
                 .map_err(|error| format!("restoring before request {from}: {error}"))?;
+            #[cfg(feature = "native-cpu")]
+            if let Some(native) = &mut self.native {
+                native.restart();
+            }
             for request in from..target {
-                if let CartridgeField::Halted(_) =
-                    self.session.run_field_with_ports(self.agreed(request))
-                {
-                    return Err(format!("request {request} halted when it ran again"));
+                let outcome = match self.field(self.agreed(request), true) {
+                    CartridgeField::Field => "field",
+                    CartridgeField::NoField => "no_field",
+                    CartridgeField::Halted(_) => "halted",
+                };
+                let batches = self.session.take_audio();
+                let ticks = self.session.machine().observe_cpu().time.ticks();
+                let digest = self.effects(&batches).digest(outcome, ticks);
+                if self.published.digests[(request - self.first) as usize] != digest {
+                    return Err(format!(
+                        "request {request} ran again with other effects than it published"
+                    ));
                 }
-                self.session.take_audio();
+                self.published.rechecked += 1;
             }
         }
         self.session
@@ -998,7 +1015,6 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     } else {
         complete
     };
-    // The speculative state of the last requests is gone after this.
     let last_executed = rollback.first + rollback.records.len() as u32;
     let speculative =
         rollback.halt.is_some() && !rollback.confirmed(last_executed - 1, rollback.known);
@@ -1137,6 +1153,9 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             for record in &rollback.records {
                 println!("{}", record.trace);
             }
+            if options.resume.is_some() {
+                println!("Resumed after {} requests", rollback.first);
+            }
             if rollback.delay > 0 {
                 println!("Input delay {} requests", rollback.delay);
             }
@@ -1176,6 +1195,12 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                         None => println!(),
                     }
                 }
+            }
+            if options.interrupt {
+                println!("Interrupted: the last predictions were not repaired");
+            }
+            if recovery_written == Some(true) {
+                println!("Recovery point after {} requests", published.requests);
             }
             if let Some((reason, _)) = &rollback.halt {
                 println!(

@@ -944,15 +944,25 @@ fn an_interrupted_session_resumes_from_its_confirmed_state() {
     );
     assert!(output.status.success(), "{plain}");
     let plain_traces = traces(&plain);
-    for checkpoints in ["1", "4"] {
+    // The native engine runs again to the recovery point on its own.
+    let engines: &[&[&str]] = if cfg!(feature = "native-cpu") {
+        &[&[], &[], &["--engine", "native"]]
+    } else {
+        &[&[], &[]]
+    };
+    for (run, (checkpoints, engine)) in ["1", "4", "4"].into_iter().zip(engines).enumerate() {
         let common = [
-            "--input",
-            input.to_str().unwrap(),
-            "--checkpoint-every",
-            checkpoints,
-        ];
-        let recovery = scratch.0.join(format!("{checkpoints}.recovery"));
-        let early_save = scratch.0.join(format!("{checkpoints}-early.sav"));
+            &[
+                "--input",
+                input.to_str().unwrap(),
+                "--checkpoint-every",
+                checkpoints,
+            ],
+            *engine,
+        ]
+        .concat();
+        let recovery = scratch.0.join(format!("{run}.recovery"));
+        let early_save = scratch.0.join(format!("{run}-early.sav"));
         // The connection drops after 16 requests: the late ports' last
         // entries never arrive.
         let (output, early) = rollback_json(
@@ -1005,7 +1015,7 @@ fn an_interrupted_session_resumes_from_its_confirmed_state() {
 
         // The session continues from there with another lateness and ends
         // where the plain run does.
-        let late_save = scratch.0.join(format!("{checkpoints}-late.sav"));
+        let late_save = scratch.0.join(format!("{run}-late.sav"));
         let (output, late) = rollback_json(
             &rom,
             &[
@@ -1034,7 +1044,7 @@ fn an_interrupted_session_resumes_from_its_confirmed_state() {
 
     // A recovery file restores only the machine it was written for, and
     // only before the requests that remain.
-    let recovery = scratch.0.join("1.recovery");
+    let recovery = scratch.0.join("0.recovery");
     let resume = [
         "--input",
         input.to_str().unwrap(),

@@ -417,9 +417,9 @@ enum CartridgeAction {
         #[arg(long, value_name = "FILE")]
         join: Option<PathBuf>,
         /// End as a lost connection would: entries after the last request
-        /// never arrive, so its predictions are neither repaired nor
-        /// published. Exits 0 when every request ran and every output was
-        /// written.
+        /// never arrive, so the session's last predictions are neither
+        /// repaired nor published. Exits 0 when every request ran, rerun
+        /// published requests matched and every output was written.
         #[arg(long, conflicts_with = "delay")]
         interrupt: bool,
         /// After the session, write the machine as of the last published
