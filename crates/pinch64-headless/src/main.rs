@@ -56,8 +56,9 @@ struct DriveMediaArgs {
     disk: Option<PathBuf>,
     /// Before request N, counted from 0 like script fields, take the disk
     /// out (`none`), even while the guest is using it, or insert a copy of
-    /// the disk image FILE into the empty drive. A file whose disk was taken
-    /// out earlier in the run goes back in as the guest left it. Changes
+    /// the disk image FILE into the empty drive. A disk of an image taken
+    /// out earlier in the run, from any file of that image, goes back in as
+    /// the guest left it. Changes
     /// for one N apply in the given order, so `N:none` then `N:FILE` swaps
     /// disks. Repeatable; N must be less than --fields. Each change is
     /// reported; a refused change, or one not made by the end, fails the
@@ -155,8 +156,7 @@ struct InputArgs {
     /// accessories, memory choices and rendering, a --pak-change for each
     /// of the movie's `pak` lines at its request, the same 64DD IPL and
     /// boot --disk, and a --disk-change for each `disk` line at its request.
-    /// Stop at the first request that
-    /// differs. Succeed only when every request matches, and when the movie
+    /// Stop at the first request that differs. Succeed only when every request matches, and when the movie
     /// records a halt, the run halts the same way at its end. A movie from
     /// another core build is reported, not refused, unless this build
     /// resolves the image's save board, television or clock differently.
