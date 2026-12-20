@@ -5289,7 +5289,9 @@ fn frontend_cheats_reach_the_value_the_game_keeps_in_its_cache() {
     assert_eq!(core.first_word(), 0x55);
     let notices = take_notices();
     assert!(
-        notices.iter().any(|notice| notice.contains("No load (cheats)")),
+        notices
+            .iter()
+            .any(|notice| notice.contains("No load (cheats)")),
         "{notices:?}"
     );
     // With the same entry again, the state, whose line still holds 3,
