@@ -1598,7 +1598,7 @@ uses the first offset. The values follow pinned ares
 and [DMA](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp#L1-L53).
 These offsets lack a direct hardware capture here.
 
-The cartridge profile has no 64DD. Its register window
+A cartridge console has no 64DD unless one is attached. Its register window
 `0x05000000–0x05ffffff` and IPL window `0x06000000–0x07ffffff` expose
 the PI open bus (see the 64DD paragraph below for a console with a
 drive). The save window `0x08000000–0x0fffffff` also exposes
@@ -1792,10 +1792,23 @@ start and next-sector delays are ares's estimates, halved to Pinch64
 ticks, not measured hardware timing. Snapshots name the disk by
 SHA-256 and need the restoring machine to hold the same disk. A host-set
 clock, disk ejection and swapping, saving written blocks to a host file,
-D64 and other dump formats, and a cartridge with a disk drive are not
-modeled. With the retail Japanese IPL and a retail disk-only title, a
-private check boots the disk to the title's title screen; headless
-`cartridge run --disk-drive IPL --disk IMAGE` inserts a disk.
+and D64 and other dump formats are not modeled. With the retail Japanese
+IPL and a retail disk-only title, a private check boots the disk to the
+title's title screen; headless `cartridge run --disk-drive IPL --disk
+IMAGE` inserts a disk.
+
+`Machine::attach_disk_drive` attaches a 64DD to a cartridge console
+before guest time starts, as when both are present at power-on. IPL2
+still authenticates and boots the cartridge (`s3 = 0`), so the drive's
+IPL is not authenticated; the drive's register and IPL windows decode
+as above beside the cartridge, which finds the drive through them, and
+`insert_disk` works as on a console with no cartridge.
+`CartridgeSession::boot_image_with_disk_drive` boots this console; resets
+keep the drive, its disk and written blocks, and the session's identity
+stays the cartridge's. In a private check the retail Japanese F-Zero X
+cartridge with its Expansion Kit disk (disk type 3) loads from the disk
+to the kit's title screen and attract demo; headless `cartridge run
+IMAGE --disk-drive-ipl IPL --disk DISK` boots this console.
 
 A launch may also attach a SummerCart64 board, with a raw SD card image or
 an empty SD slot, before the first retired instruction. The model follows

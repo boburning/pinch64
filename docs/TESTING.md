@@ -835,7 +835,11 @@ written blocks last for the run. Reports name the disk's SHA-256 where
 they name an image, or the IPL's without a disk. The core `disk_drive`
 tests (with a synthetic disk), the `disk_image` and drive unit tests and
 the 64DD handoff unit test cover the drive with authored programs; retail
-IPLs and disks are private inputs. Disk titles need the Expansion Pak:
+IPLs and disks are private inputs. `--disk-drive-ipl IPL` instead attaches
+the drive beside the cartridge IMAGE, which boots as usual and keeps its
+save options; `--disk` then goes into that drive. It refuses
+`--disk-drive`, `--movie` and `--movie-out`, and reports name the
+cartridge. Disk titles need the Expansion Pak:
 
 ```sh
 cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \

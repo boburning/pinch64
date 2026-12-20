@@ -966,3 +966,75 @@ fn a_disk_needs_the_drive_and_an_ndd_sized_image() {
         );
     }
 }
+
+#[test]
+fn a_cartridge_run_attaches_a_disk_drive_beside_the_cartridge() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-drive-beside");
+    std::fs::create_dir_all(&dir).unwrap();
+    let cartridge = dir.join("cartridge.z64");
+    std::fs::write(
+        &cartridge,
+        include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64"),
+    )
+    .unwrap();
+    // No drive CIC authenticates this IPL; beside a cartridge none needs to.
+    let mut ipl = vec![0; 4 << 20];
+    ipl[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+    let ipl_path = dir.join("ipl.n64");
+    std::fs::write(&ipl_path, &ipl).unwrap();
+    let short_ipl = dir.join("short.n64");
+    std::fs::write(&short_ipl, &ipl[..1 << 20]).unwrap();
+    let disk = dir.join("short.ndd");
+    std::fs::write(&disk, [0; 64]).unwrap();
+    let run = |args: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "run", "--fields", "1"])
+            .args(args)
+            .arg(&cartridge)
+            .output()
+            .unwrap()
+    };
+
+    // The fixture stops at the same word with or without the drive, under
+    // the cartridge's identity; only the state digest, which covers the
+    // drive, differs.
+    let lines = |output: &std::process::Output| {
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| !line.starts_with("State digest"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let alone = run(&[]);
+    let beside = run(&["--disk-drive-ipl".as_ref(), ipl_path.as_os_str()]);
+    assert_eq!(beside.status.code(), alone.status.code(), "{beside:?}");
+    assert!(lines(&alone)[0].starts_with("Cartridge SHA-256"));
+    assert_eq!(lines(&beside), lines(&alone));
+
+    let both = run(&[
+        "--disk-drive".as_ref(),
+        "--disk-drive-ipl".as_ref(),
+        ipl_path.as_os_str(),
+    ]);
+    assert_eq!(both.status.code(), Some(2), "{both:?}");
+
+    for (args, reason) in [
+        (
+            ["--disk-drive-ipl".as_ref(), short_ipl.as_os_str()],
+            "is 4 MiB, not 1048576 bytes",
+        ),
+        (
+            ["--disk".as_ref(), disk.as_os_str()],
+            "NDD disk image is 64931840 bytes, not 64",
+        ),
+    ] {
+        let mut args = args.to_vec();
+        if args[0] == "--disk" {
+            args.extend(["--disk-drive-ipl".as_ref(), ipl_path.as_os_str()]);
+        }
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{stderr}");
+    }
+}
