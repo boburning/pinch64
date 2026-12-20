@@ -97,3 +97,143 @@ fn idle_and_all_four_store_shapes_still_return_the_taken_edge() {
         assert_eq!(guest.idle_hint, slot == 0);
     }
 }
+
+#[test]
+fn equality_branches_preserve_the_slot_or_its_annul_clock_at_a_cut() {
+    // t1 and t2 differ only above bit 31 in the unequal cases. The
+    // target skips the instruction immediately after the slot.
+    for (word, equal, taken, annul) in [
+        (0x112a_0002, true, true, false), // beq t1, t2, +2
+        (0x112a_0002, false, false, false),
+        (0x152a_0002, true, false, false), // bne
+        (0x152a_0002, false, true, false),
+        (0x512a_0002, true, true, false), // beql
+        (0x512a_0002, false, false, true),
+        (0x552a_0002, true, false, true), // bnel
+        (0x552a_0002, false, true, false),
+    ] {
+        let mut start = warm(&[
+            0x240c_0001, // addiu t4, zero, 1
+            word,
+            0x258c_0004, // addiu t4, t4, 4 (slot)
+            0x258c_0008, // addiu t4, t4, 8
+            0x258c_0010, // addiu t4, t4, 16
+        ]);
+        start.cpu.gpr[9] = 0x1_0000_0007;
+        start.cpu.gpr[10] = if equal { start.cpu.gpr[9] } else { 7 };
+        let resume = VirtualAddress(ENTRY.0 + if taken { 16 } else { 12 });
+        for request in [
+            budget(2),
+            RunRequest {
+                event_at: Some(GuestTime::from_ticks(3)),
+                ..budget(10)
+            },
+        ] {
+            let mut oracle = copy(&start);
+            let mut guest = ready_for_resident_run(&start);
+            let run = guest.run_resident::<false>(&request, 0).unwrap();
+            assert_eq!(run.retired, 2);
+            assert_eq!(guest.cpu.time.ticks(), 2);
+            assert_eq!(guest.cpu.gpr[12], 1);
+            assert_eq!(guest.cpu_stall.unwrap().pending, u32::from(annul));
+            if annul {
+                assert_eq!(guest.cpu.pc, resume);
+                assert_eq!(guest.cpu.delay_slot, None);
+            } else {
+                assert_eq!(guest.cpu.pc.0, ENTRY.0 + 8);
+                assert_eq!(guest.cpu.delay_slot.unwrap().resume_pc, resume);
+            }
+            assert_eq!(oracle.run_integer_ir(budget(2)).run.retired, 2);
+            assert_eq!(guest.state_digest(), oracle.state_digest());
+
+            let saved = crate::Snapshot::from_bytes(&guest.snapshot_bytes(), &guest).unwrap();
+            let mut restored = Machine::new(ENTRY);
+            restored.restore(&saved);
+            assert_eq!(
+                restored.run(budget(1)),
+                oracle.run_integer_ir(budget(1)).run
+            );
+            assert_eq!(
+                restored.cpu.pc.0,
+                if annul { ENTRY.0 + 16 } else { resume.0 }
+            );
+            assert_eq!(restored.cpu.gpr[12], if annul { 9 } else { 5 });
+            assert_eq!(restored.cpu.time.ticks(), if annul { 4 } else { 3 });
+            assert_eq!(restored.state_digest(), oracle.state_digest());
+        }
+    }
+}
+
+#[test]
+fn equality_branch_sees_the_completed_count_writeback() {
+    let mut guest = warm(&[
+        0,
+        0x4009_4800, // mfc0 t1, Count
+        0x0120_5021, // addu t2, t1, zero (issue sample)
+        0x152a_0002, // bne t1, t2, +2 (later sample versus issue sample)
+        0x252b_0002, // addiu t3, t1, 2 (slot)
+        0x240b_0063, // skipped
+        0,
+    ]);
+    let mut oracle = copy(&guest);
+    assert_eq!(
+        guest.run_resident::<false>(&budget(5), 0).unwrap().retired,
+        5
+    );
+    assert_eq!(guest.cpu.pc.0, ENTRY.0 + 24);
+    assert_eq!(&guest.cpu.gpr[9..=11], &[1, 0, 3]);
+    assert_eq!(oracle.run_integer_ir(budget(5)).run.retired, 5);
+    assert_eq!(guest.state_digest(), oracle.state_digest());
+}
+
+#[test]
+fn same_line_equality_slots_retire_only_at_their_own_clock() {
+    // The warm branch compares t1 and t2. The ordinary slot clobbers
+    // t2, so comparing the updated operand would also change the target.
+    for (word, dest, result) in [
+        (0x112a_0002, 16, 8), // beq
+        (0x152a_0002, 12, 8), // bne
+        (0x512a_0002, 16, 8), // beql
+        (0x552a_0002, 16, 7), // bnel (annul and retire the fallthrough)
+    ] {
+        let mut start = warm(&[
+            0x2409_0007, // addiu t1, zero, 7
+            word,
+            0x254a_0001, // addiu t2, t2, 1 (slot)
+            0x240b_0010, // addiu t3, zero, 16
+            0,
+        ]);
+        start.cpu.gpr[10] = 7;
+        // RAM now says add nine. The warm instruction still adds one.
+        start.ram[0x1008..0x100c].copy_from_slice(&0x254a_0009u32.to_be_bytes());
+        for cut in [
+            budget(3),
+            RunRequest {
+                event_at: Some(GuestTime::from_ticks(4)),
+                ..budget(10)
+            },
+        ] {
+            let mut guest = ready_for_resident_run(&start);
+            let mut oracle = copy(&start);
+            let run = guest.run_resident::<false>(&cut, 0).unwrap();
+            let annul = word >> 26 == 0x15;
+            let n = if cut.event_at.is_some() && annul {
+                2
+            } else {
+                3
+            };
+            assert_eq!(run.retired, n);
+            assert_eq!(guest.cpu.gpr[10], result);
+            if n == 2 {
+                assert_eq!(guest.cpu.pc.0, ENTRY.0 + 12);
+                assert_eq!(guest.cpu_stall.unwrap().pending, 1);
+                assert_eq!(guest.cpu.time.ticks(), 2);
+            } else {
+                assert_eq!(guest.cpu.pc.0, ENTRY.0 + dest);
+                assert_eq!(guest.cpu.time.ticks(), if annul { 4 } else { 3 });
+            }
+            assert_eq!(oracle.run_integer_ir(budget(n)).run.retired, n);
+            assert_eq!(guest.state_digest(), oracle.state_digest());
+        }
+    }
+}

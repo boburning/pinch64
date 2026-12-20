@@ -113,13 +113,13 @@ impl Machine {
             // bodies alone, so keep this one wrapped by hand.
             macro_rules! resident_word {
                 ($line:expr, $filled:expr) => {{
-                    let word = InstructionCache::instruction($line, physical);
+                    let mut word = InstructionCache::instruction($line, physical);
                     self.stall_accrued = if $filled {
                         cpu_stall::INSTRUCTION_LINE_FILL
                     } else {
                         0
                     };
-                    let slot = self.cpu.delay_slot;
+                    let mut slot = self.cpu.delay_slot;
                     let op = word >> 26;
                     self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
                     let writeback = self.cpu_stall.expect("timed CPU").count_writeback;
@@ -191,6 +191,52 @@ impl Machine {
                                 decline!();
                             }
                             InstructionFlow::Sequential
+                        }
+                        // BEQ, BNE and their likely forms on an I-cache hit.
+                        // Read both operands before any deferred Count writeback.
+                        4 | 5 | 0x14 | 0x15 if !$filled && slot.is_none() => {
+                            let rs = ((word >> 21) & 31) as usize;
+                            let rt = ((word >> 16) & 31) as usize;
+                            let equal = self.cpu.gpr[rs] == self.cpu.gpr[rt];
+                            let taken = equal == (op & 1 == 0);
+                            let likely = op & 0x10 != 0;
+                            // Only a live slot on this line can share the fetch.
+                            // Keep both issues strictly before the deadline.
+                            let next = ((taken || !likely)
+                                && writeback.is_none()
+                                && budget - count >= 2
+                                && room - elapsed >= 2
+                                && physical.0 as usize & (LINE_BYTES - 1) < LINE_BYTES - 4)
+                                .then(|| {
+                                    let address = PhysicalAddress(physical.0 + 4);
+                                    InstructionCache::instruction($line, address)
+                                });
+                            let Ok(flow) = self.conditional_branch(
+                                taken,
+                                likely,
+                                i64::from(word as i16),
+                                ExecutionExit::UnsupportedInstruction { word },
+                            ) else {
+                                decline!();
+                            };
+                            if let (Some(next), InstructionFlow::Delayed(delayed)) = (next, &flow) {
+                                // Retire the branch before its slot. A delayed
+                                // branch on a hit cannot owe a wait.
+                                slot = Some(*delayed);
+                                self.finish_instruction(word, flow, None, false)
+                                    .expect("a delayed branch cannot fault");
+                                count += 1;
+                                elapsed += 1;
+                                if !register_alu(&mut self.cpu.gpr, next, true) {
+                                    // Retry just the slot at its own PC and clock.
+                                    continue;
+                                }
+                                self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
+                                word = next;
+                                InstructionFlow::Sequential
+                            } else {
+                                flow
+                            }
                         }
                         // CACHE Index Writeback Invalidate D, as in a whole-cache
                         // writeback loop. Only a KSEG0 operand whose dirty victim
