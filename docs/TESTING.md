@@ -4228,20 +4228,32 @@ outstanding work in its issue; an early pilot is not universal compatibility.
 
 `pinch64 cartridge run --cheats FILE` applies a GameShark code file: one
 `XXXXXXXX YYYY` code per line with `#` comments. The supported subset is 80/81
-cached stores, A0/A1 uncached stores, D0-D3 conditionals and the 50 repeater
-(see `pinch64_host::cheats`). The runner reads the file before boot and refuses
+cached stores, A0/A1 uncached stores, D0-D3 conditionals, the 50 repeater
+and F0/F1 boot-time stores (see `pinch64_host::cheats`). The runner reads the file before boot and refuses
 it whole, with a line number, for any malformed or unsupported line: another
 code type, text that is not two hex fields, a byte value above `00FF`, an odd
-halfword address or repeat step, a conditional or repeater not followed by a
-store, or an address outside installed RDRAM (8 MiB with `--expansion-pak`).
+halfword address or repeat step, a conditional or repeater not followed by an
+80/81/A0/A1 store, or an address outside installed RDRAM (8 MiB with
+`--expansion-pak`).
 
-Codes apply in file order before every field request, but only while the
+Boot-time F0/F1 codes are cached stores made once per boot: at the first
+request boundary after a cold boot or reset that finds the VI enabled,
+before the other codes, where mupen64plus-core makes them at its first VI.
+Boot-time codes set after that wait for the next reset. A game that
+enables the VI for a logo before it loads its main code, or a 64DD boot
+whose IPL enables it first, overwrites a boot-time patch to code loaded
+later, as under mupen64plus-core. Snapshots record whether a
+boot's codes have started, so a restore neither repeats nor skips them;
+`boot_time_cheats_apply_once_per_boot_when_codes_start` covers this.
+
+The other codes apply in file order before every field request, but only while the
 game has the VI enabled (`VI_CTRL` selects a pixel type), which can start
 while the screen is still black; a game that turns the VI off pauses them.
 `cheats_apply_only_while_the_game_has_the_vi_enabled` in the host's
 cartridge tests covers the start, the pause and a state restored from boot.
-This rule is a deterministic host choice that reads guest state alone, so a
-restored snapshot or a replay applies codes at the same requests; the
+This rule is a deterministic host choice that reads guest state and the
+snapshot-recorded start of this boot's codes, so a restored snapshot or a
+replay applies codes at the same requests; the
 device runs its list from the game's interrupt handling. Applying codes from boot let
 boot code and early setup see the writes, and one retail game never
 produced a picture. A cached store writes the D-cache line that holds
@@ -4278,7 +4290,7 @@ refuses `--cheats` (see `--movie-out` under
 binds no cheats, as it binds no input: `--verify-trace` needs the same
 `--cheats` file as the run that wrote it. Code-record files do not record
 cheats, so `--cheats` conflicts with `--code-verify`. The pilot does not
-cover boot-time or button-activated codes, revision association, or a
+cover button-activated codes, revision association, or a
 standalone player toggle.
 
 ### Image clarity comparisons

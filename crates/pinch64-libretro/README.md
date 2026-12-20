@@ -491,10 +491,13 @@ The frontend controls message display and save file writes.
 The frontend's cheat list (in RetroArch, **Quick Menu > Cheats**) accepts
 GameShark codes of the form `XXXXXXXX YYYY`, as N64 cheat files and the
 libretro cheat database write them; codes in one entry can be joined with
-`+`. The core supports 80/81 and A0/A1 stores, D0–D3 conditionals and the
-50 repeater, the same subset as `pinch64 cartridge run --cheats` (see
-[Cheat pilot](../../docs/TESTING.md#cheat-pilot)). An entry with any other
-code, such as a boot-time F0/F1 or button 88/89 code, or an address beyond
+`+`. The core supports 80/81 and A0/A1 stores, D0–D3 conditionals, the
+50 repeater and F0/F1 boot-time stores, the same subset as
+`pinch64 cartridge run --cheats` (see
+[Cheat pilot](../../docs/TESTING.md#cheat-pilot)). Boot-time codes apply
+once, when codes first apply after the game starts or resets: one turned
+on later takes effect after a reset. An entry with any other code, such
+as a button 88/89 code, or an address beyond
 installed RDRAM, applies none of its codes. Each time the frontend sends
 its cheats, the log names every refused entry, with its code and the
 reason, and the frontend shows one notice.

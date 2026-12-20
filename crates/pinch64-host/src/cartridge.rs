@@ -530,14 +530,17 @@ struct SnapshotHeader {
     hardware: LaunchHardware,
     /// [`Cheats::sha256`] of the session's active cheats, if any.
     cheats: Option<[u8; 32]>,
+    /// Whether this boot's codes have started ([`CartridgeSession::apply_cheats`]).
+    cheats_started: bool,
     #[cfg(feature = "rdp")]
     renderer: Option<Continuation>,
 }
 
 /// Tag of [`CartridgeSnapshot::to_bytes`]: then a hardware byte (bit 0
 /// Expansion Pak, bit 1 IS-Viewer, bit 2 buffered EEPROM), a renderer byte (0 none, 1 three
-/// little-endian continuation words follow), a cheats byte (0 none, 1 the
-/// SHA-256 of the active cheats follows), the length of the core's
+/// little-endian continuation words follow), a cheats byte (bit 0: the
+/// SHA-256 of the active cheats follows; bit 1: this boot's codes have
+/// started, so boot-time codes were due), the length of the core's
 /// snapshot bytes as a little-endian u64, SHA-256 of this header and the
 /// core snapshot's 4-byte CRC-32 trailer, then the core bytes including that
 /// trailer.
@@ -572,7 +575,7 @@ impl SnapshotHeader {
         for word in renderer.into_iter().flatten() {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
-        bytes.push(u8::from(self.cheats.is_some()));
+        bytes.push(u8::from(self.cheats.is_some()) | u8::from(self.cheats_started) << 1);
         bytes.extend_from_slice(self.cheats.as_ref().map_or(&[][..], |digest| &digest[..]));
         bytes.extend_from_slice(&(machine.len() as u64).to_le_bytes());
         let digest = header_digest(&bytes, machine).expect("core snapshots carry a CRC-32 trailer");
@@ -638,16 +641,21 @@ impl CartridgeSnapshot {
             }
             _ => return Err(RestoreError::State(SnapshotError::InvalidState)),
         };
-        let (cheats, rest) = match rest.split_first() {
-            Some((0, rest)) => (None, rest),
-            Some((1, rest)) => {
-                let (digest, rest) = rest
-                    .split_first_chunk::<32>()
-                    .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
-                (Some(*digest), rest)
-            }
-            _ => return Err(RestoreError::State(SnapshotError::InvalidState)),
+        let (&cheats_byte, rest) = rest
+            .split_first()
+            .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+        if cheats_byte > 0b11 {
+            return Err(RestoreError::State(SnapshotError::InvalidState));
+        }
+        let (cheats, rest) = if cheats_byte & 1 != 0 {
+            let (digest, rest) = rest
+                .split_first_chunk::<32>()
+                .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+            (Some(*digest), rest)
+        } else {
+            (None, rest)
         };
+        let cheats_started = cheats_byte & 2 != 0;
         let (length, rest) = rest
             .split_first_chunk::<8>()
             .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
@@ -682,6 +690,7 @@ impl CartridgeSnapshot {
             header: SnapshotHeader {
                 hardware,
                 cheats,
+                cheats_started,
                 #[cfg(feature = "rdp")]
                 renderer,
             },
@@ -946,6 +955,10 @@ pub struct CartridgeSession {
     native_rsp: bool,
     /// The player's active cheats, never empty.
     cheats: Option<Cheats>,
+    /// Whether codes have started in this boot: whether a request boundary
+    /// since the last cold boot or reset found the VI enabled, with or
+    /// without cheats. Boot-time codes apply only at the first.
+    cheats_started: bool,
 }
 
 impl CartridgeSession {
@@ -1071,6 +1084,7 @@ impl CartridgeSession {
             retired_renderer: None,
             native_rsp: native_rsp_default(),
             cheats: None,
+            cheats_started: false,
         }
     }
 
@@ -1174,18 +1188,34 @@ impl CartridgeSession {
     /// (`VI_CTRL` selects a pixel type), which can start while the screen
     /// is still black: boot code runs with the VI off, and a write then can
     /// stop a game from starting. A game that turns the VI off pauses them.
-    /// The rule reads guest state alone, so a restored snapshot or a replayed
-    /// run applies codes at the same requests. A halted session, which may
-    /// have stopped inside an unfinished tick, applies nothing.
+    /// The rule reads guest state, and snapshots record whether this boot's
+    /// codes have started, so a restored snapshot or a replayed run applies
+    /// codes at the same requests. Boot-time `F0`/`F1` codes apply once, at
+    /// the first boundary after a cold boot or reset that finds the VI
+    /// enabled, before the other codes; set later, they wait for a reset.
+    /// A halted session, which may have stopped inside an unfinished tick,
+    /// applies nothing.
     pub fn apply_cheats(&mut self) -> crate::cheats::Applied {
         let displaying = self
             .machine
             .video_registers()
             .is_some_and(|registers| registers[0] & 3 != 0);
-        match &self.cheats {
-            Some(cheats) if self.halted.is_none() && displaying => cheats.apply(&mut self.machine),
-            _ => crate::cheats::Applied::default(),
+        if self.halted.is_some() || !displaying {
+            return crate::cheats::Applied::default();
         }
+        let first = !std::mem::replace(&mut self.cheats_started, true);
+        let Some(cheats) = &self.cheats else {
+            return crate::cheats::Applied::default();
+        };
+        let mut applied = if first {
+            cheats.apply_boot(&mut self.machine)
+        } else {
+            crate::cheats::Applied::default()
+        };
+        let later = cheats.apply(&mut self.machine);
+        applied.stores += later.stores;
+        applied.skipped += later.skipped;
+        applied
     }
 
     /// Set the player's active cheats, which [`Self::apply_cheats`] applies
@@ -1452,6 +1482,7 @@ impl CartridgeSession {
         // So do the 64DD's battery-backed clock and what the guest wrote to its disk.
         machine.carry_disk_drive_from(&self.machine);
         self.machine = machine;
+        self.cheats_started = false;
         if let Some(clock) = clock {
             let accepted = self.machine.set_cartridge_clock(clock);
             assert!(
@@ -2004,6 +2035,7 @@ impl CartridgeSession {
         Some(SnapshotHeader {
             hardware: self.hardware,
             cheats: self.cheats.as_ref().map(Cheats::sha256),
+            cheats_started: self.cheats_started,
             #[cfg(feature = "rdp")]
             renderer,
         })
@@ -2020,6 +2052,7 @@ impl CartridgeSession {
     pub fn restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
         self.prepare_restore(snapshot)?;
         self.machine.restore(&snapshot.machine);
+        self.cheats_started = snapshot.header.cheats_started;
         Ok(())
     }
 
@@ -2027,6 +2060,7 @@ impl CartridgeSession {
     /// one-use checkpoint so its RAM can become the machine's RAM directly.
     pub fn restore_owned(&mut self, snapshot: CartridgeSnapshot) -> Result<(), RestoreError> {
         self.prepare_restore(&snapshot)?;
+        self.cheats_started = snapshot.header.cheats_started;
         self.machine.restore_owned(snapshot.machine);
         Ok(())
     }

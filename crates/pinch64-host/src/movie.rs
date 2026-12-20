@@ -72,8 +72,8 @@
 //! - Optional `cheat` lines are the run's [cheat codes](crate::cheats), one
 //!   per line in the order they apply, in uppercase hexadecimal. They are
 //!   checked against the RDRAM size on the start line. The run applied
-//!   them before every request while the game had the VI enabled, and a
-//!   replay applies the same codes.
+//!   them before every request while the game had the VI enabled (boot-time
+//!   codes once per boot), and a replay applies the same codes.
 //! - An optional `halt` line says that the run halted during its last
 //!   request, `N - 1`, and names the halt's kind in lowercase letters,
 //!   digits and underscores. That request's row is still in the trace.
