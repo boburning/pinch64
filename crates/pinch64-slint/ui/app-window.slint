@@ -243,9 +243,9 @@ export component AppWindow inherits Window {
                 status := Text {
                     property <bool> below: self.visible
                         && max(self.preferred-width, reserve.preferred-width) > title.width;
-                    // Cap the space reserved below the actions. The 400px
-                    // minimum must still fit the picture and save warnings.
-                    property <length> limit: 120px;
+                    // Reserve at most two 48px lines. A 400px window still
+                    // needs room for the picture and stacked warnings.
+                    property <length> limit: 96px;
                     property <bool> compact: self.visible && reserve.preferred-height > self.limit;
                     visible: root.screen.playing && root.screen.holding;
                     x: self.below ? 12px : title.x;
@@ -356,17 +356,22 @@ export component AppWindow inherits Window {
                         accessible-label: self.text;
                     }
                 }
-                if root.screen.playing && root.screen.no-picture : Text {
+                if root.screen.playing && root.screen.no-picture : PlayNotice {
                     x: 16px;
+                    y: 0px;
                     width: stage.width - 32px;
-                    wrap: word-wrap;
+                    // Center above the windowed warnings. Multiple alerts
+                    // at large text sizes may leave only a single line.
+                    height: root.screen.full ? stage.height : max(0px, banner.y);
                     vertical-alignment: center;
-                    text: @tr("Waiting for a picture from the game.");
-                    color: #f7ecdf;
-                    horizontal-alignment: center;
+                    accessible-label: @tr("Waiting for a picture from the game.");
+                    text: !root.screen.full && self.height < 3 * root.text-size
+                        ? @tr("No picture yet.") : self.accessible-label;
                 }
-                if root.screen.playing && (root.screen.save-blocked || root.screen.no-audio || root.screen.pad-missing || root.hardware-hint != "") : Rectangle {
-                    height: notices.preferred-height + 16px;
+                banner := Rectangle {
+                    visible: root.screen.playing && (root.screen.save-blocked || root.screen.no-audio
+                        || root.screen.pad-missing || root.hardware-hint != "");
+                    height: self.visible ? notices.preferred-height + 16px : 0px;
                     y: stage.height - self.height;
                     background: #18151ce6;
                     // Measure full instructions independently of what is drawn.

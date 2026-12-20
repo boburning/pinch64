@@ -174,6 +174,58 @@ fn a_disconnected_gamepad_leaves_room_for_a_save_conflict_while_stepping() {
 }
 
 #[test]
+fn a_save_warning_does_not_cover_the_missing_picture_message() {
+    let ui = compact();
+    ui.show().unwrap();
+    for (size, stacked) in [(26., false), (14., true), (28., false), (35., true)] {
+        ui.set_text_size(size);
+        let render = |no_picture| {
+            ui.set_screen(Screen {
+                playing: true,
+                holding: true,
+                held_blank: true,
+                no_picture,
+                save_blocked: true,
+                conflict: true,
+                pad_missing: stacked,
+                primary_missing: stacked,
+                memory_conflict: stacked,
+                missing_pak: if stacked { 2 } else { 0 },
+                ..Default::default()
+            });
+            draw(&ui);
+            ui.window().take_snapshot().unwrap()
+        };
+        let plain = render(false);
+        let waiting = render(true);
+        let warning = ElementHandle::find_by_accessible_label(
+            &ui,
+            "Progress changed outside Pinch64. Pause for recovery steps.",
+        )
+        .next()
+        .unwrap();
+        // Only the waiting message changed. Look for bright text above
+        // the warning background and no trace of text behind it.
+        let top = (warning.absolute_position().y - 8.).round() as usize;
+        let split = top * waiting.width() as usize;
+        let (picture, banner) = waiting.as_slice().split_at(split);
+        let (before, original) = plain.as_slice().split_at(split);
+        assert!(
+            picture
+                .iter()
+                .zip(before)
+                .any(|(a, b)| a.r.abs_diff(b.r) > 90),
+            "{size}px: waiting message is missing"
+        );
+        assert!(
+            banner == original,
+            "{size}px: waiting message behind warning"
+        );
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 fn compact_reports_keep_the_preview_and_actions_while_reading_the_notice() {
     use MenuCommand::{Activate, Next, ScrollDown, ScrollUp};
 
