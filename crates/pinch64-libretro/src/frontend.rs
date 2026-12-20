@@ -1648,7 +1648,7 @@ struct Frontend {
     /// and installed in its session since the entries or the cartridge
     /// last changed.
     cheats_checked: bool,
-    /// Refused cheat entries not yet reported, reported by the next run.
+    /// The latest check's refused entries, reported by the next run.
     cheat_refusals: Vec<String>,
 }
 
@@ -3367,7 +3367,7 @@ pub unsafe extern "C" fn retro_cheat_set(index: c_uint, enabled: bool, code: *co
 
 impl Frontend {
     /// Install the entries in the loaded cartridge's session, if any, and
-    /// keep the refusals for the next run to report.
+    /// keep the refusals of every entry for the next run to report.
     fn install_loaded_cheats(&mut self) {
         if let Some(Content::Cartridge(cartridge)) = self.content.as_mut() {
             let refusals = Self::install_cheats(
@@ -3375,7 +3375,10 @@ impl Frontend {
                 &mut self.cheats_checked,
                 &mut cartridge.session,
             );
-            self.cheat_refusals.extend(refusals);
+            // Each install checks every entry again, so its refusals
+            // replace the earlier ones: a refused entry is reported once
+            // per batch the frontend sends.
+            self.cheat_refusals = refusals;
         }
     }
 

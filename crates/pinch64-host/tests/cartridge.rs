@@ -4339,7 +4339,8 @@ fn a_snapshot_restores_only_with_the_cheats_it_was_saved_with() {
     let lives = session.snapshot().unwrap().to_bytes();
     // The digest of the active codes follows the cheats byte.
     assert_eq!(lives[32], 1);
-    assert_eq!(lives[33..65], parse("80003000 0001").sha256());
+    let expected: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(b"80003000 0001\n").into();
+    assert_eq!(lives[33..65], expected);
     assert_eq!(lives.len(), plain.len() + 32);
     let digest = session.machine().state_digest();
     // Codes spelled another way are the same cheats.
@@ -4366,7 +4367,8 @@ fn a_snapshot_restores_only_with_the_cheats_it_was_saved_with() {
         assert_eq!(state.check_cheats(&session).err(), Some(refusal.clone()));
         session.run_field(ControllerState::default());
         let before = session.machine().state_digest();
-        assert_eq!(session.restore(&state).err(), Some(refusal));
+        assert_eq!(session.restore(&state).err(), Some(refusal.clone()));
+        assert_eq!(session.restore_owned(state).err(), Some(refusal));
         assert_eq!(session.machine().state_digest(), before);
     }
     assert_eq!(

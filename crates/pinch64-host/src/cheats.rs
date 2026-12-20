@@ -294,7 +294,8 @@ impl Cheats {
     }
 
     /// SHA-256 of [`Self::lines`], each followed by a new line: the
-    /// identity of these cheats in movies, reports and save states.
+    /// identity of these cheats in save states and of a movie's codes. A
+    /// cheat file's own SHA-256 also covers its comments and spelling.
     pub fn sha256(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
         for line in &self.lines {

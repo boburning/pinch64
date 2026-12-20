@@ -2040,6 +2040,8 @@ impl CartridgeSession {
         let scale = self.render_scale;
         // Detached, there is nothing to rebuild on: refuse before retiring
         // anything, so the session and its recovery stay as they are.
+        // Name another identity before a wait that would not help.
+        snapshot.check_cheats(self)?;
         #[cfg(feature = "rdp")]
         if snapshot.rendered() && device.is_none() {
             return Err(RestoreError::NoRenderDevice);
