@@ -830,18 +830,28 @@ fn a_snapshot_taken_during_a_block_transfer_resumes_it() {
         .sectors(2 * 89, false);
     let mut machine = machine_with_disk(&program);
     // Stop once the first block is about half read.
-    while record(&machine, 40)[0] == 0 {
+    for runs in 0.. {
+        if record(&machine, 40)[0] != 0 {
+            break;
+        }
+        assert!(runs < 100_000, "sector 40 never arrives");
         // Delivered interrupts end a run early too.
-        run(&mut machine, 500);
+        let exit = run(&mut machine, 500);
+        assert!(matches!(
+            exit,
+            ExecutionExit::BudgetExhausted | ExecutionExit::InterruptDelivered
+        ));
     }
-    assert_eq!(record(&machine, 89 + 40), [0; 3], "the second block waits");
+    assert_eq!(record(&machine, 84), [0; 3], "the first block still reads");
     let bytes = machine.snapshot().to_bytes();
+    let digest = machine.state_digest();
     run_program(&mut machine, &program);
     let finished = machine.state_digest();
 
     let mut restored = machine_with_disk(&program);
     let decoded = pinch64_core::Snapshot::from_bytes(&bytes, &restored).unwrap();
     restored.restore(&decoded);
+    assert_eq!(restored.state_digest(), digest);
     run_program(&mut restored, &program);
     assert_eq!(restored.state_digest(), finished);
     let request = SPINNING | BM_INTERRUPT | DATA_REQUEST;
