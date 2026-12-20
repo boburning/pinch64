@@ -3698,7 +3698,9 @@ starts a new timeline after every restore (`NativeCpu::restart`, which keeps
 only guarded resident blocks), and `native_cpu` reports its generated-code
 retirements over all timelines, those by blocks kept across a restart, and
 the restarts. A test with an input-dependent loop that generated code runs
-checks that such a session reports the reference engine's plain trace.
+checks that such a session reports the reference engine's plain trace,
+with generated code running replays as well as first executions. Native
+rollback with `--render` has no test yet.
 
 The session holds each request's audio and the save bytes after it until
 that request and every earlier one are confirmed, then publishes them once,

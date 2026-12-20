@@ -888,9 +888,20 @@ fn a_native_cpu_rollback_session_reports_the_reference_runs_trace() {
             "{report}"
         );
         assert!(native["restarts"].as_u64().unwrap() > 0, "{report}");
-        // Generated code ran on the timelines that were kept.
-        assert!(native["retired"].as_u64().unwrap() > 0, "{report}");
         assert!(native["reused_retired"].is_u64(), "{report}");
+        // Generated code also runs the replays: a delay session of the
+        // same layout runs each request once and never restores.
+        let (output, delayed) = rollback_json(
+            &rom,
+            &[&common[..], late, &["--engine", "native", "--delay"]].concat(),
+        );
+        assert!(output.status.success(), "{delayed}");
+        let once = delayed["native_cpu"]["retired"].as_u64().unwrap();
+        assert!(once > 0, "{delayed}");
+        assert!(
+            native["retired"].as_u64().unwrap() > once * 3 / 2,
+            "{report}\n{delayed}"
+        );
     }
     let (output, report) = rollback_json(&rom, &[&common[..], LAYOUTS[2]].concat());
     assert!(output.status.success(), "{report}");
