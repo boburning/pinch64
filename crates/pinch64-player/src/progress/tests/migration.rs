@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Another emulator's cartridge save through the ordinary recovery path
-//! (#418). Byte orders follow `mupen64plus-core` at `eb403312`: `.eep` is
-//! bytewise, `.sra` holds host-order words (`mem[(addr + i) ^ 3]`), and the
-//! combined `.srm` keeps EEPROM at 0 and SRAM at `0x20800`.
+//! Player imports and exports (#418). Byte orders follow `mupen64plus-core`
+//! at `eb403312`. The `.eep` file stores bytes and `.sra` stores host-order
+//! words (`mem[(addr + i) ^ 3]`). The combined `.srm` keeps EEPROM at 0
+//! and SRAM at `0x20800`.
 
 use super::*;
 
@@ -263,6 +263,119 @@ fn cards_with_saves_import_from_a_four_card_file() {
         import_foreign_cards(&game.profile, &fla),
         ([None; PORTS], Err(ImportError::Invalid))
     );
+}
+
+fn entry_names(folder: &Path) -> Vec<String> {
+    assert!(fs::symlink_metadata(folder).unwrap().is_dir());
+    // A successful lookup alone would miss wrong case on Windows.
+    let mut entries: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    entries.sort_unstable();
+    entries
+}
+
+fn check_export(folder: &Path, files: &[(&str, &[u8])]) {
+    assert_eq!(
+        entry_names(folder),
+        files.iter().map(|(name, _)| *name).collect::<Vec<_>>()
+    );
+    for (name, expected) in files {
+        let path = folder.join(name);
+        assert!(fs::symlink_metadata(&path).unwrap().is_file());
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(bytes.len(), expected.len(), "{name}");
+        if let Some(offset) = bytes.iter().zip(*expected).position(|(a, b)| a != b) {
+            panic!("wrong contents in {name} at {offset:#x}");
+        }
+    }
+}
+
+#[test]
+fn exports_preserve_header_case_and_place_mounted_cards_by_port() {
+    let game = Game::new("export-files", 0x30);
+    // Exercise every word of the 32 KiB SRAM with a distinct value.
+    let words = 0x1020_3000u32..0x1020_5000;
+    let sram: Vec<_> = words.clone().flat_map(u32::to_be_bytes).collect();
+    let reversed: Vec<_> = words.flat_map(u32::to_le_bytes).collect();
+    fs::create_dir_all(game.paths.data.parent().unwrap()).unwrap();
+    fs::write(&game.paths.data, &sram).unwrap();
+
+    let paks = game.profile.join("paks");
+    fs::create_dir(&paks).unwrap();
+    let cards = [1u8, 2, 3, 4].map(|number| {
+        let mut card = pinch64_host::new_controller_pak(u64::from(number));
+        card[0x500..].fill(number); // Distinguish the free pages too.
+        fs::write(
+            paks.join(format!("controller-{number}.mpk")),
+            card.as_slice(),
+        )
+        .unwrap();
+        card
+    });
+
+    // The three mounted cards are deliberately in different slots from
+    // their port numbers. Card 1 stays on disk and port 3 is empty.
+    let [_, port4, port1, port2] = &cards;
+    let mut devices = ALL_PAKS;
+    devices[2] = PakChoice::NoPak;
+    let (session, progress) = Progress::boot(
+        game.image,
+        &game.game,
+        &game.profile,
+        LaunchHardware::default(),
+        devices,
+        [Some(2), Some(3), None, Some(1)],
+        42,
+    )
+    .unwrap();
+
+    let out = game.dir.join("exports");
+    fs::create_dir(&out).unwrap();
+    for format in [Profile::Mupen64Plus, Profile::Project64, Profile::Combined] {
+        assert_eq!(progress.export_saves(&session, &out, format).unwrap(), 1);
+    }
+    assert_eq!(
+        entry_names(&out),
+        [
+            "Pinch64-for-Mupen64Plus-1",
+            "Pinch64-for-Project64-1",
+            "Pinch64-for-RetroArch-1",
+        ]
+    );
+
+    let mut mpk = vec![0; 0x20000];
+    mpk[..0x8000].copy_from_slice(port1.as_slice());
+    mpk[0x8000..0x10000].copy_from_slice(port2.as_slice());
+    mpk[0x18000..].copy_from_slice(port4.as_slice());
+    check_export(
+        &out.join("Pinch64-for-Mupen64Plus-1"),
+        &[("Libdragon.mpk", &mpk), ("Libdragon.sra", &reversed)],
+    );
+    check_export(
+        &out.join("Pinch64-for-Project64-1"),
+        &[
+            ("Libdragon.sra", &reversed),
+            ("Libdragon_Cont_1.mpk", port1.as_slice()),
+            ("Libdragon_Cont_2.mpk", port2.as_slice()),
+            ("Libdragon_Cont_4.mpk", port4.as_slice()),
+        ],
+    );
+    let mut combined = vec![0xff; 0x48800];
+    combined[0x800..0x20800].copy_from_slice(&mpk);
+    combined[0x20800..0x28800].copy_from_slice(&reversed);
+    check_export(
+        &out.join("Pinch64-for-RetroArch-1"),
+        &[("Libdragon.srm", &combined)],
+    );
+
+    assert!(session.save().unwrap() == sram);
+    assert!(fs::read(game.paths.data).unwrap() == sram);
+    for (index, card) in cards.iter().enumerate() {
+        let path = paks.join(format!("controller-{}.mpk", index + 1));
+        assert!(fs::read(path).unwrap() == card.as_slice());
+    }
 }
 
 #[test]
