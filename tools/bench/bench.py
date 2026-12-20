@@ -29,12 +29,14 @@ import time
 
 GUEST_TICKS_PER_SECOND = 93_750_000  # CPU PClock (pinch64-core/src/m1.rs).
 MISSING = object()
-NATIVE_COUNTERS = frozenset((
+NATIVE_TRANSFERS = frozenset((
+    "byte_reads", "halfword_reads", "word_reads", "doubleword_reads",
+    "byte_writes", "halfword_writes", "word_writes", "doubleword_writes",
+))
+NATIVE_COUNTERS = NATIVE_TRANSFERS | frozenset((
     "entries", "zero_retirement_entries", "iterations", "side_exits",
-    "native_retired", "reference_retired", "byte_reads", "byte_writes",
-    "word_reads", "halfword_reads", "halfword_writes", "word_writes",
-    "doubleword_reads", "doubleword_writes", "compiled_regions", "compiled_bytes", "compilation_ns",
-    "changed_code",
+    "native_retired", "reference_retired", "compiled_regions", "compiled_bytes",
+    "compilation_ns", "changed_code",
 ))
 NATIVE_REFUSALS = frozenset((
     "unsupported_region", "instruction_view", "data_guard",
@@ -155,7 +157,7 @@ def check_entries(stats):
         raise ValueError("inconsistent native entry and retirement accounting")
 
 
-def check_interval(stats, requested, records):
+def check_interval(stats, requested, records, counters):
     """Check the measured suffix and the implied warmup separately."""
     interval = stats["interval"]
     if (not isinstance(interval, dict)
@@ -193,7 +195,7 @@ def check_interval(stats, requested, records):
         raise ValueError("inconsistent CPU interval compilation evidence")
     # A stopped cold engine bypasses native dispatch altogether.
     if policy == "stop" and after == 0 and (
-            any(stats[k] for k in NATIVE_COUNTERS - {"reference_retired"})
+            any(stats[k] for k in counters - {"reference_retired"})
             or any(stats["fallback"].values())):
         raise ValueError("unexpected native CPU work with cold compilation disabled")
     return total
@@ -202,6 +204,7 @@ def check_interval(stats, requested, records):
 def execution_evidence(report, requested_engine, interval):
     """Remove only the supported diagnostic schema from guest comparison."""
     stats = report.get("execution", MISSING)
+    counters = NATIVE_COUNTERS
     fraction = None
     total = None
     if stats is MISSING:
@@ -209,7 +212,10 @@ def execution_evidence(report, requested_engine, interval):
             raise ValueError("native engine requested but execution evidence is missing")
         stats = None
     else:
-        keys = NATIVE_COUNTERS | {"engine", "fallback"}
+        # Earlier v2 reports predate in-block D-cache fills.
+        if isinstance(stats, dict) and "data_fills" in stats:
+            counters |= {"data_fills"}
+        keys = counters | {"engine", "fallback"}
         if interval is not None:
             keys |= {"interval"}
         if (not isinstance(stats, dict) or stats.keys() != keys
@@ -218,7 +224,7 @@ def execution_evidence(report, requested_engine, interval):
         refusals = stats["fallback"]
         if not isinstance(refusals, dict) or refusals.keys() != NATIVE_REFUSALS:
             raise ValueError("unsupported execution.fallback schema")
-        for name, value in [(key, stats[key]) for key in sorted(NATIVE_COUNTERS)] + [
+        for name, value in [(key, stats[key]) for key in sorted(counters)] + [
             (f"fallback.{key}", refusals[key]) for key in sorted(NATIVE_REFUSALS)
         ]:
             check_counter(f"execution.{name}", value)
@@ -235,12 +241,24 @@ def execution_evidence(report, requested_engine, interval):
         "cpu_native_retirement_fraction": fraction,
     }
     if interval is not None:
-        count = check_interval(stats, interval, report["fields"])
+        count = check_interval(stats, interval, report["fields"], counters)
         result["cpu_interval_total_retired"] = count
         result["cpu_interval_native_retirement_fraction"] = (
             stats["interval"]["native_retired"] / count if count else None
         )
+    if stats is not None and "data_fills" in stats:
+        # Each successful in-block fill serves one counted load or store.
+        if stats["data_fills"] > sum(stats[k] for k in NATIVE_TRANSFERS):
+            raise ValueError("native CPU data fills exceed memory transfers")
     return result
+
+
+def check_fill_schema(availability, digest, stats):
+    """A native executable must report the same counters on every run."""
+    if stats is not None:
+        supplied = "data_fills" in stats
+        if availability.setdefault(digest, supplied) != supplied:
+            raise ValueError("execution.data_fills availability changed between runs")
 
 
 def check_rsp_pairs(stats, vectors, total):
@@ -510,6 +528,7 @@ def main(argv=None, *, check_report=None):
     rsp_issue_total = None
     issue_reports = {}
     vector_reports = {}
+    fill_reports = {}
     optional = {}
     for round_index in range(args.runs):
         for offset in range(count):
@@ -542,6 +561,7 @@ def main(argv=None, *, check_report=None):
                     fields, requests, ticks, halted = observed_progress(report, args.fields)
                 execution = execution_evidence(report, engines[index], interval)
                 measured = execution["stats"]
+                check_fill_schema(fill_reports, digests[index], measured)
                 if interval is not None:
                     measured = measured["interval"]
                     # The child times a subset of the parent process sample.

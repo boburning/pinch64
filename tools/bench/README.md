@@ -232,8 +232,17 @@ OS/architecture, and validated native execution measurements. Native/ordinary
 attribution, compilation timings and admission counters can differ while guest
 observations match; total CPU retirements must agree across all native samples.
 The measurements remain available separately in every JSON execution sample.
-Unknown or incomplete execution schemas fail instead of silently excluding new fields. All other
-guest fields remain in the exact comparison, including unfamiliar fields.
+
+`execution.data_fills` records the number of D-cache fills inside native
+CPU blocks over the whole run. Each fill serves a load or store, so the
+count cannot exceed the sum of the eight native read and write counters.
+The interval object has no fill count. Older v2 builds can omit the
+whole-run counter. When absent it stays absent in the JSON sample. Its
+presence must agree across native samples from the same executable, even
+across build labels.
+
+Unknown or incomplete execution schemas fail. All other guest fields
+remain in the exact comparison, including unfamiliar fields.
 Older version 2 builds can omit `save.busy` or `eeprom_activity`. The
 benchmark warns on mixed availability, requires consistent presence for
 each build and compares each observation across all builds that supply it.
@@ -1621,6 +1630,9 @@ the expectation to `80000000` must fail. The save check requires completed
 writes and verifies the file mounted on reboot and preserved on disk.
 The temporary files are removed on exit. A poll proves the controller was
 read. Use a missed-action control to establish an input-dependent objective.
+With `--native`, both boots must retire generated instructions and agree
+on whether the executable reports `execution.data_fills`. Each boot can
+perform a different amount of work.
 This checks the headless cartridge session. Verify play, exit and a fresh
 action after reopening in Slint and in RetroArch separately. Preserve
 the original scope of earlier Qt results.
