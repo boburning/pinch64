@@ -2871,6 +2871,11 @@ fn read_pads() -> [Option<RetroPad>; PORTS] {
     })
 }
 
+/// The mouse's left and right buttons, as the controller's A and B.
+const MOUSE_LEFT: u16 = 0x8000;
+const MOUSE_RIGHT: u16 = 0x4000;
+const _: () = assert!(MOUSE_LEFT | MOUSE_RIGHT == host::MOUSE_BUTTONS);
+
 /// The loaded cartridge's mouse input since the last run, from the
 /// frontend's mouse for that port, after this run's poll. libretro's motion
 /// is positive downward; the guest's is positive upward.
@@ -2887,8 +2892,8 @@ fn read_mouse() -> Option<host::MouseInput> {
     let held = |id, bit| if read(id) != 0 { bit } else { 0 };
     Some(host::MouseInput {
         // The left button is A and the right B.
-        buttons: held(sys::RETRO_DEVICE_ID_MOUSE_LEFT, 0x8000)
-            | held(sys::RETRO_DEVICE_ID_MOUSE_RIGHT, 0x4000),
+        buttons: held(sys::RETRO_DEVICE_ID_MOUSE_LEFT, MOUSE_LEFT)
+            | held(sys::RETRO_DEVICE_ID_MOUSE_RIGHT, MOUSE_RIGHT),
         x: i32::from(read(sys::RETRO_DEVICE_ID_MOUSE_X)),
         y: -i32::from(read(sys::RETRO_DEVICE_ID_MOUSE_Y)),
     })

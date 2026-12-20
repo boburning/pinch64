@@ -5540,6 +5540,12 @@ fn the_frontends_mouse_drives_an_n64_mouse() {
     MICE.lock().unwrap()[1] = [0; 4];
     core.run(2);
     assert_eq!(mouse_sums(&mut core).0, sums.0 + 127);
+    // So does one past the other end, in each axis.
+    MICE.lock().unwrap()[1] = [-300, 300, 0, 0];
+    core.run(1);
+    MICE.lock().unwrap()[1] = [0; 4];
+    core.run(2);
+    assert_eq!(mouse_sums(&mut core), (sums.0 + 127 - 128, sums.1 - 128, 0));
     // Reset keeps the mouse.
     core.reset();
     core.run(RUNS);
@@ -5548,4 +5554,25 @@ fn the_frontends_mouse_drives_an_n64_mouse() {
     MICE.lock().unwrap()[1] = [0; 4];
     core.run(2);
     assert_eq!(mouse_sums(&mut core), (9, 0, 0));
+}
+
+#[test]
+fn the_voice_unit_keeps_its_port_when_the_mouse_option_names_it() {
+    // The mouse stays out, and the unit there still works.
+    let core = Core::load_with(&voice_guest(), || {
+        *VOICE_OPTION.lock().unwrap() = Some(c"controller 4");
+        *MOUSE_OPTION.lock().unwrap() = Some(c"controller 4");
+        *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+            version: Some(1),
+            accepts_extended: true,
+            ..MessageFrontend::default()
+        });
+    })
+    .unwrap();
+    core.run(RUNS);
+    take_notices();
+    assert_eq!(
+        press(&core, JOYPAD_SELECT),
+        ["Voice word 1 of 2. L3 says it."]
+    );
 }

@@ -260,7 +260,8 @@ right buttons, which the guest sees as A and B. libretro's downward motion
 is upward on the N64. Motion that a single guest read cannot carry
 saturates (see [N64 Mouse](../../docs/ARCHITECTURE.md#n64-mouse)). Which
 host mouse feeds a port, and whether the frontend sends motion only while
-it captures the pointer, are frontend settings. Reset keeps the mouse, and
+it captures the pointer, are frontend settings. As with controllers, the frontend must map a user to
+that port (in RetroArch, Max Users at least the port's number). Reset keeps the mouse, and
 a state loads only with the mouse in the same port.
 
 ### When a state fails to load
