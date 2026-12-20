@@ -225,8 +225,9 @@ no Pak, whatever its Pak option says, and a live Pak change there shows a
 notice instead. It is not plugged in, with a logged warning, when a Transfer
 Pak subsystem gives that controller a Game Boy cartridge. Reset keeps the
 unit, which powers up with an empty dictionary and starts listening when
-the game initializes it. A state loads only with the unit in the same port, so a state saved with the
-option off does not load with it on, and the reverse.
+the game initializes it. A state loads only with the unit in the same
+port, so a state saved with the option off does not load with it on, and
+the reverse.
 
 Controller 1 picks and says words with two RetroPad buttons that the N64
 mapping leaves free, labelled in **Port 1 Controls**:
