@@ -23,6 +23,10 @@ crc32fast.workspace = true
 # consumers do not build the C++ renderer.
 pinch64-rdp = { path = "../pinch64-rdp", optional = true }
 
+[build-dependencies]
+# The host build digest in session contracts.
+sha2.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Platform O_NONBLOCK for opening save destinations before locking.
 libc = { version = "0.2", default-features = false }

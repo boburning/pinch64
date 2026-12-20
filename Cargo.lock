@@ -3814,6 +3814,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "pinch64-core",
+ "sha2",
 ]
 
 [[package]]
