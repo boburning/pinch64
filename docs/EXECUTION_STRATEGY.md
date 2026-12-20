@@ -902,8 +902,11 @@ across the library remain open.
 
 Decision of December 20, 2026, recorded on
 [#3](https://github.com/boburning/pinch64/issues/3#issuecomment-7879290129)
-with its independent evaluation. A bounded native execution experiment
-rejected its window and linking design as a route to the speed target
+with its independent evaluation, and extended by the
+[prepared-unit outcome](https://github.com/boburning/pinch64/issues/3#issuecomment-7879688475).
+A bounded native execution experiment
+rejected its window and linking design and its prepared-unit design as
+routes to the speed target
 (native at or below 0.85 × reference emulation-thread CPU, about 15% lower),
 and native CPU speed work is parked as the
 [deferral rule above](#decisions-unresolved-questions-and-next-result) describes.
@@ -937,13 +940,24 @@ tooling and its regression coverage remain.
   gives about 0.97–1.01. Even at an unrealistic floor, with every
   native-specific cost except compilation at zero and all moved resident
   cost removed, the ratio is about 0.92.
+- **Prepared larger units (bounded, not built).** Even with perfect
+  formation, linked units, inline D-cache hits and free exact timing, the
+  most that Ocarina of Time could reach is about 0.84–0.87 × reference. That
+  is at the target, not below it. The bound took the cost figures of a hot
+  microbenchmark that took no misses, so the retail ceiling is likely lower.
+  A scratch exit classifier measured that preparation could keep at most
+  83% of block exits on compiled code (92% on Banjo-Kazooie). The rest are
+  data-guard refusals, budget prefixes, refused delay slots and paused sites.
+  The declared design, profile-formed units without stop-word, COP1 or
+  data-guard work, projects to 0.88–0.90 or worse. Its feasibility was not
+  measured.
 - **Preparation before play.** Compiling the same code earlier does not
   change sustained cost: the warm ratio is no better than the cold one. Its
   effect on first-use stalls was not measured and stays with
   [E19](#compiler-scheduling-and-promotion), the
   [scene-change protocol](#preparation-across-scene-changes) and
-  [#7](https://github.com/boburning/pinch64/issues/7). Profile-chosen units
-  are bounded by the ceiling. Profile-specialized data guards remain
+  [#7](https://github.com/boburning/pinch64/issues/7). Profile-formed
+  larger units are bounded as above. Profile-specialized data guards remain
   untested. Persistent reuse ([#6](https://github.com/boburning/pinch64/issues/6))
   is not justified for sustained speed: it depends on earlier compilation or
   better prepared code earning its cost, and its earlier compile-cache bound
@@ -952,10 +966,11 @@ tooling and its regression coverage remain.
 **Reopen** after a premise changes: stop-word support, removal of data-guard
 refusals, or COP1 arithmetic compiled inline. Then measure, at default
 settings and at the ceiling settings above, the non-idle native share, the
-share of exits that land on compiled code, glue per entry and callback
-share. The landing classifier is the scratch diagnostic described in the
-linked record. Reopen when those inputs project a warm native/reference
-ratio at or below 0.90 on Ocarina of Time, with Banjo-Kazooie not slower
+share of exits that land on compiled code weighted by the resident time that
+follows them, glue per entry, callback share, and retail per-instruction
+cost of compiled and resident code. The landing classifier is the scratch
+diagnostic described in the linked records. Reopen when those inputs project
+a warm native/reference ratio at or below 0.85 on Ocarina of Time, with Banjo-Kazooie not slower
 than reference. Paper Mario (USA) stays withheld for that evaluation.
 Increased capacity, short blocks, compiler settings and lookup changes are
 measured or bounded negative results. The long-term objective under
