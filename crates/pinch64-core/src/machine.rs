@@ -186,6 +186,8 @@ pub struct Machine {
     pub(crate) cartridge_save: Option<crate::cartridge::ParallelSave>,
     pub(crate) is_viewer: Option<crate::is_viewer::IsViewer>,
     pub(crate) sc64: Option<crate::sc64::Sc64>,
+    /// A 64DD on the cartridge bus.
+    pub(crate) disk_drive: Option<crate::disk_drive::DiskDrive>,
     pub(crate) pif_rom: Option<std::sync::Arc<[u8; PIF_ROM_BYTES]>>,
     pub(crate) rsp: Option<crate::rsp::Rsp>,
     pub(crate) pi: Option<crate::pi::Pi>,
@@ -253,6 +255,12 @@ impl std::fmt::Debug for Machine {
 }
 
 impl Machine {
+    /// Whether the machine boots media on the cartridge bus: a cartridge,
+    /// a 64DD, or both. Such a machine has the full console profile.
+    pub(crate) fn has_cartridge_bus_media(&self) -> bool {
+        self.cartridge.is_some() || self.disk_drive.is_some()
+    }
+
     pub(crate) const M0_RAM_BYTES: usize = 0x4000;
     pub(crate) const BASE_RDRAM_BYTES: usize = 4 * 1024 * 1024;
 
@@ -281,6 +289,7 @@ impl Machine {
             cartridge_save: None,
             is_viewer: None,
             sc64: None,
+            disk_drive: None,
             pif_rom: None,
             rsp: None,
             pi: None,

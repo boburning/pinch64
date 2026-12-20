@@ -827,6 +827,18 @@ same way. An input script that declares a start describes a console without
 the board, so `--sd-card` refuses it; see
 [Headless cartridge field runs](#headless-cartridge-field-runs).
 
+`cartridge run --disk-drive IPL` takes a 4 MiB big-endian 64DD IPL in
+place of a cartridge image and boots a console with the drive attached, no
+disk and no cartridge. It refuses `--save`, `--save-out`, `--sd-card`,
+`--movie` and `--movie-out`. Reports name the IPL's SHA-256 where they
+name an image. The core `disk_drive` tests and the 64DD handoff unit test
+cover the drive with authored programs; retail IPLs are private inputs:
+
+```sh
+cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \
+  --disk-drive IPL.n64 --expansion-pak --render --fields 900 --scanout ipl.ppm
+```
+
 The native test `production_ipl3_loads_and_executes_a_big_endian_mips_elf`
 uses the pinned production IPL3 with an authored single-segment ELF.
 The ELF entry differs from both the cartridge header entry and the start
