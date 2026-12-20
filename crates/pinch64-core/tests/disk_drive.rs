@@ -919,6 +919,13 @@ fn a_drive_attaches_only_before_guest_time_starts() {
     let mut machine = cartridge_machine(&Program::start());
     assert_eq!(run(&mut machine, 2), ExecutionExit::BudgetExhausted);
     let ipl = DiskDriveIpl::new(Arc::from(ipl_bytes())).unwrap();
-    assert!(!machine.attach_disk_drive(ipl));
+    assert!(!machine.attach_disk_drive(ipl.clone()));
     assert!(machine.disk_drive_ipl().is_none());
+    // A drive console's IPL3 needs no second drive, and a test console with
+    // no cartridge takes none.
+    let mut drive = machine_with(ipl_bytes(), &Program::start());
+    assert!(!drive.attach_disk_drive(ipl.clone()));
+    let mut empty =
+        Machine::load_kernel_test_program(PhysicalAddress(0x1000), ENTRY, &[0; 4]).unwrap();
+    assert!(!empty.attach_disk_drive(ipl));
 }

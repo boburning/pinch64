@@ -1855,9 +1855,11 @@ impl CartridgeSession {
         if snapshot.cartridge_sha256 != self.cartridge_sha256() {
             return Err(RestoreError::OtherCartridge);
         }
-        // The SummerCart64 board and its card image are launch media too.
+        // The SummerCart64 board and its card image are launch media too,
+        // as are a 64DD beside the cartridge, its IPL and its disk.
         if snapshot.header.hardware != self.hardware
             || !snapshot.machine.matches_sd_card(&self.machine)
+            || !snapshot.machine.matches_disk_drive(&self.machine)
         {
             return Err(RestoreError::OtherHardware);
         }
@@ -2514,6 +2516,8 @@ mod tests {
             Some(disk.clone()),
         )
         .unwrap();
+        // IPL2 booted the cartridge: s3 names it, not the drive.
+        assert_eq!(session.machine.observe_cpu().register(19), Some(0));
         for _ in 0..2 {
             assert_eq!(session.cartridge_sha256(), sha256);
             assert!(session.machine.cartridge_image().is_some());
@@ -2528,6 +2532,56 @@ mod tests {
             session.run_field(ControllerState::default());
             session.reset();
         }
+    }
+
+    #[test]
+    fn a_restore_needs_the_same_drive_beside_the_cartridge() {
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let image = || CartridgeImage::from_bytes(raw.to_vec()).unwrap();
+        let ipl = |marker: u8| {
+            let mut bytes = vec![0; pinch64_core::DISK_DRIVE_IPL_BYTES];
+            bytes[..4].copy_from_slice(&0x8027_0740u32.to_be_bytes());
+            bytes[4] = marker;
+            DiskDriveIpl::new(bytes.into()).unwrap()
+        };
+        let with_drive = |ipl: DiskDriveIpl, disk: Option<DiskImage>| {
+            CartridgeSession::boot_image_with_disk_drive(
+                image(),
+                None,
+                LaunchHardware::default(),
+                None,
+                ipl,
+                disk,
+            )
+            .unwrap()
+        };
+        let mut alone =
+            CartridgeSession::boot_image(image(), None, LaunchHardware::default(), None).unwrap();
+        let mut beside = with_drive(ipl(0), Some(blank_disk()));
+        let alone_snapshot = alone.snapshot().unwrap();
+        let beside_snapshot = beside.snapshot().unwrap();
+        assert!(matches!(
+            beside.restore(&alone_snapshot),
+            Err(RestoreError::OtherHardware)
+        ));
+        assert!(matches!(
+            alone.restore(&beside_snapshot),
+            Err(RestoreError::OtherHardware)
+        ));
+        assert!(alone.machine.disk_drive_ipl().is_none());
+        assert!(beside.machine.disk_image().is_some());
+        for mut other in [
+            with_drive(ipl(1), Some(blank_disk())),
+            with_drive(ipl(0), None),
+        ] {
+            assert!(matches!(
+                other.restore(&beside_snapshot),
+                Err(RestoreError::OtherHardware)
+            ));
+        }
+        let mut same = with_drive(ipl(0), Some(blank_disk()));
+        same.restore(&beside_snapshot).unwrap();
+        assert!(same.machine.disk_image().is_some());
     }
 
     #[test]

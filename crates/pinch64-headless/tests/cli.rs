@@ -1010,6 +1010,14 @@ fn a_cartridge_run_attaches_a_disk_drive_beside_the_cartridge() {
     assert_eq!(beside.status.code(), alone.status.code(), "{beside:?}");
     assert!(lines(&alone)[0].starts_with("Cartridge SHA-256"));
     assert_eq!(lines(&beside), lines(&alone));
+    let digest = |output: &std::process::Output| {
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find(|line| line.starts_with("State digest"))
+            .map(str::to_owned)
+    };
+    assert!(digest(&alone).is_some());
+    assert_ne!(digest(&beside), digest(&alone), "the drive is in the state");
 
     let both = run(&[
         "--disk-drive".as_ref(),
