@@ -23,11 +23,11 @@
 //!
 //! The guest's effects are held as a rollback session must hold them: a
 //! request's audio, and the save bytes, Rumble Pak motor states and
-//! Controller Pak bytes after it, are published once, in request order, when it and every request before it are confirmed, so a
-//! prediction never reaches what is published. A published request can
-//! only run again when a repair has to start from an older checkpoint;
-//! its effects are then checked against what was published, never
-//! published again.
+//! Controller Pak bytes after it, are published once, in request order,
+//! when it and every request before it are confirmed, so a prediction never
+//! reaches what is published. A published request can only run again when
+//! a repair has to start from an older checkpoint; its effects are then
+//! checked against what was published, never published again.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -1003,12 +1003,16 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             }
             for (port, card) in published.cards.iter().enumerate() {
                 if let Some(card) = card {
-                    println!(
-                        "Port {} Controller Pak {}, changed after {} published requests",
+                    print!(
+                        "Port {} Controller Pak {}, changed by {} published requests",
                         port + 1,
                         pinch64_host::sha256_hex(&card.bytes[..]),
                         card.changes
                     );
+                    match card.last_change {
+                        Some(last) => println!(" (last {last})"),
+                        None => println!(),
+                    }
                 }
             }
             if let Some((reason, _)) = &rollback.halt {

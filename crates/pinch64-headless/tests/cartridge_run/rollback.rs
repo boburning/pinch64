@@ -298,15 +298,17 @@ fn input_rectangle_image() -> Vec<u8> {
     image(&code, &list)
 }
 
-/// Poll continuously, write the first 16 reply bytes to SRAM, and halt on
-/// an unsupported load when port 1's low button byte is 0x01 while port 2
-/// holds 0x1000.
+/// Poll continuously, write the first 16 reply bytes to SRAM and port 1's
+/// low button byte to port 2's Controller Pak, and halt on an unsupported
+/// load when port 1's low button byte is 0x01 while port 2 holds 0x1000.
 fn halt_image() -> Vec<u8> {
-    let mut code = poll_four_ports();
+    let mut code = pak_status_query();
+    code.extend(poll_four_ports());
     code.extend(video());
     let top = code.len();
     code.extend(poll_four_ports());
     code.extend(sram_write(REPLY, 16));
+    code.extend(pak_write_from(REPLY + 4));
     code.extend([
         0x3c0c_a000,                // t4 = uncached RDRAM
         0x918e_0000 | (REPLY + 4),  // t6 = port 1's low button byte
@@ -322,7 +324,7 @@ fn halt_image() -> Vec<u8> {
     ]);
     let back = top as i32 - code.len() as i32 - 1;
     code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
-    with_sram(image(&code, &poll_frame()))
+    with_sram(image(&code, &pak_write_list()))
 }
 
 #[test]
@@ -335,15 +337,32 @@ fn a_halt_on_a_prediction_is_marked_speculative() {
     let script = "0 0x0000 0 0\n0 port 2 0x0000 0 0\n2 port 2 0x1000 0 0\n\
                   4 port 2 0x0000 0 0\n5 0x0001 0 0\nend 8\n";
     let input = scratch.file("halt.script", script.as_bytes());
-    let common = ["--fields", "8", "--input", input.to_str().unwrap()];
+    let card = scratch.file("card.mpk", &[0xff; PAK_BYTES]);
+    let mount = format!("2={}", card.display());
+    let common = [
+        "--fields",
+        "8",
+        "--input",
+        input.to_str().unwrap(),
+        "--port-controller-pak",
+        &mount,
+    ];
     let (output, plain) = run_json(&rom, &[&common[..], &["--replay-trace"]].concat());
     assert!(output.status.success(), "{plain}");
     let published = scratch.0.join("published.sav");
+    let published_card = scratch.0.join("published.mpk");
     let (output, report) = rollback_json(
         &rom,
         &[
             &common[..],
-            &["--late", "2=2", "--save-out", published.to_str().unwrap()],
+            &[
+                "--late",
+                "2=2",
+                "--save-out",
+                published.to_str().unwrap(),
+                "--pak-out",
+                &format!("2={}", published_card.display()),
+            ],
         ]
         .concat(),
     );
@@ -360,10 +379,12 @@ fn a_halt_on_a_prediction_is_marked_speculative() {
         .collect();
     assert_eq!(confirmed, [true, true, true, true, false, false]);
     assert_eq!(traces(&report)[..4], traces(&plain)[..4]);
-    // Only the confirmed prefix is published: its save is the plain run's
-    // after four requests, not what the predicted requests wrote.
+    // Only the confirmed prefix is published: its save and card are the
+    // plain run's after four requests, not what the predicted requests
+    // wrote. The halting request wrote port 1's 0x01 to the card.
     assert_eq!(report["published"]["requests"], 4);
     let short = scratch.0.join("four.sav");
+    let short_card = scratch.0.join("four.mpk");
     let (output, four) = run_json(
         &rom,
         &[
@@ -371,8 +392,12 @@ fn a_halt_on_a_prediction_is_marked_speculative() {
             "4",
             "--input",
             input.to_str().unwrap(),
+            "--port-controller-pak",
+            &mount,
             "--save-out",
             short.to_str().unwrap(),
+            "--pak-out",
+            &format!("2={}", short_card.display()),
         ],
     );
     assert!(output.status.success(), "{four}");
@@ -382,12 +407,23 @@ fn a_halt_on_a_prediction_is_marked_speculative() {
         four["save"]["final_sha256"]
     );
     assert!(std::fs::read(&published).unwrap() == std::fs::read(&short).unwrap());
+    let card_bytes = std::fs::read(&short_card).unwrap();
+    assert_eq!(card_bytes[0], 0x00);
+    assert_eq!(report["paks_written"][1], true);
+    assert!(std::fs::read(&published_card).unwrap() == card_bytes);
 
     // With port 2 local and an empty port 4 late, nothing is predicted:
     // the session halts where the plain run does, and not speculatively.
     let script = "0 0x0000 0 0\n0 port 2 0x0000 0 0\n5 0x0001 0 0\n5 port 2 0x1000 0 0\nend 8\n";
     let input = scratch.file("halt-known.script", script.as_bytes());
-    let common = ["--fields", "8", "--input", input.to_str().unwrap()];
+    let common = [
+        "--fields",
+        "8",
+        "--input",
+        input.to_str().unwrap(),
+        "--port-controller-pak",
+        &mount,
+    ];
     let (output, plain) = run_json(&rom, &[&common[..], &["--replay-trace"]].concat());
     assert_eq!(output.status.code(), Some(1), "{plain}");
     let (output, report) = rollback_json(&rom, &[&common[..], &["--late", "4=2"]].concat());
@@ -401,6 +437,8 @@ fn a_halt_on_a_prediction_is_marked_speculative() {
         report["published"]["save"]["sha256"],
         plain["save"]["final_sha256"]
     );
+    let card = &report["published"]["controller_paks"][1];
+    assert_eq!(card["last_change"], 6, "the halting request writes 0x01");
     assert!(
         report["fields"]
             .as_array()
@@ -704,11 +742,11 @@ fn a_rollback_session_publishes_only_confirmed_rumble() {
     assert_eq!(report["published"]["rumble"][1], expected, "{report}");
 }
 
-/// Query every port's status once, so each Pak reports its insertion, then
-/// poll continuously and, after each poll, write port 1's high button byte
-/// and 31 zero bytes to block 0 of port 2's Controller Pak.
-fn pak_write_image() -> Vec<u8> {
-    const WRITE: u32 = RDP_LIST + 128;
+/// Where [`pak_write_list`] keeps the Joybus frame of [`pak_write_from`].
+const PAK_WRITE: u32 = RDP_LIST + 128;
+
+/// Query every port's status once, so each Pak reports its insertion.
+fn pak_status_query() -> Vec<u32> {
     let mut code = vec![0x3c08_a000]; // t0 = uncached RDRAM
     for (offset, word) in [
         (0, 0x0103_0000),
@@ -723,22 +761,27 @@ fn pak_write_image() -> Vec<u8> {
         code.extend(store(PAK_STATUS_FRAME + offset, word));
     }
     code.extend(joybus_exchange(PAK_STATUS_FRAME, PAK_REPLIES));
-    code.extend(poll_four_ports());
-    code.extend(video());
-    let top = code.len();
-    code.extend(poll_four_ports());
-    code.extend([
-        0x3c0c_a000,               // t4 = uncached RDRAM
-        0x918e_0000 | (REPLY + 3), // t6 = port 1's high button byte
-        0xa18e_0000 | (WRITE + 6), // the first data byte of the write
-    ]);
-    code.extend(joybus_exchange(WRITE, PAK_REPLIES));
-    let back = top as i32 - code.len() as i32 - 1;
-    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    code
+}
+
+/// Write the poll reply byte at `reply` and 31 zero bytes to block 0 of
+/// port 2's Controller Pak.
+fn pak_write_from(reply: u32) -> Vec<u32> {
+    let mut code = vec![
+        0x3c0c_a000,                   // t4 = uncached RDRAM
+        0x918e_0000 | reply,           // t6 = the reply byte
+        0xa18e_0000 | (PAK_WRITE + 6), // the first data byte of the write
+    ];
+    code.extend(joybus_exchange(PAK_WRITE, PAK_REPLIES));
+    code
+}
+
+/// The poll frame, then at [`PAK_WRITE`] the frame of [`pak_write_from`].
+fn pak_write_list() -> Vec<u32> {
     let mut command = [0; 35];
     command[0] = 0x03; // write 32 bytes at address 0 (address CRC 0)
     let frame = pak_frame(2, &command, 1);
-    let list: Vec<u32> = poll_frame()
+    poll_frame()
         .into_iter()
         .chain([0; 16])
         .chain(
@@ -749,8 +792,22 @@ fn pak_write_image() -> Vec<u8> {
                 .copied()
                 .map(u32::from_be_bytes),
         )
-        .collect();
-    image(&code, &list)
+        .collect()
+}
+
+/// Poll continuously and, after each poll, write port 1's high button byte
+/// to port 2's Controller Pak. The card's bytes depend only on the latest
+/// write, so they show which request's input it came from.
+fn pak_write_image() -> Vec<u8> {
+    let mut code = pak_status_query();
+    code.extend(poll_four_ports());
+    code.extend(video());
+    let top = code.len();
+    code.extend(poll_four_ports());
+    code.extend(pak_write_from(REPLY + 3));
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    image(&code, &pak_write_list())
 }
 
 #[test]
@@ -765,11 +822,15 @@ fn a_rollback_session_publishes_each_confirmed_controller_pak_to_its_owner() {
                   9 0x8000 0 0\n11 0x0000 0 0\n14 0x8000 0 0\n15 0x0000 0 0\nend 16\n";
     let input = scratch.file("pak.script", script.as_bytes());
     let card = scratch.file("card.mpk", &[0xff; PAK_BYTES]);
+    // Port 1's card is never written, so its file is the card mounted.
+    let first = scratch.file("first.mpk", &[0xaa; PAK_BYTES]);
     let common = [
         "--fields",
         "16",
         "--input",
         input.to_str().unwrap(),
+        "--controller-pak",
+        first.to_str().unwrap(),
         "--port-controller-pak",
     ];
     let mount = format!("2={}", card.display());
@@ -797,8 +858,14 @@ fn a_rollback_session_publishes_each_confirmed_controller_pak_to_its_owner() {
         "changes": 7,
         "last_change": 16,
     });
+    let unwritten = serde_json::json!({
+        "sha256": sha256_hex(&[0xaa; PAK_BYTES]),
+        "changes": 0,
+        "last_change": null,
+    });
     for (index, checkpoints) in ["1", "4"].into_iter().enumerate() {
         let out = scratch.0.join(format!("{index}.mpk"));
+        let out_first = scratch.0.join(format!("{index}-first.mpk"));
         let (output, report) = rollback_json(
             &rom,
             &[
@@ -811,6 +878,8 @@ fn a_rollback_session_publishes_each_confirmed_controller_pak_to_its_owner() {
                     checkpoints,
                     "--pak-out",
                     &format!("2={}", out.display()),
+                    "--pak-out",
+                    &format!("1={}", out_first.display()),
                 ],
             ]
             .concat(),
@@ -819,16 +888,19 @@ fn a_rollback_session_publishes_each_confirmed_controller_pak_to_its_owner() {
         assert!(report["rollback"]["rollbacks"].as_u64().unwrap() > 0);
         assert_eq!(traces(&report), traces(&plain));
         let cards = &report["published"]["controller_paks"];
-        assert_eq!(cards[0], Value::Null);
+        assert_eq!(cards[0], unwritten, "{report}");
         assert_eq!(cards[1], expected, "{report}");
+        assert_eq!(cards[2], Value::Null);
         assert_eq!(
             report["paks_written"],
-            serde_json::json!([null, true, null, null])
+            serde_json::json!([true, true, null, null])
         );
         assert!(std::fs::read(&out).unwrap() == written);
+        assert!(std::fs::read(&out_first).unwrap() == [0xaa; PAK_BYTES]);
     }
-    // The card file is a copy: the session never writes it.
+    // The card files are copies: the session never writes them.
     assert!(std::fs::read(&card).unwrap() == [0xff; PAK_BYTES]);
+    assert!(std::fs::read(&first).unwrap() == [0xaa; PAK_BYTES]);
     // A port has one Pak, and a card goes only to its own port's file.
     let extra = scratch.0.join("extra.mpk");
     let other = scratch.0.join("other.mpk");
