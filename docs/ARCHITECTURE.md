@@ -5261,33 +5261,32 @@ only while the cartridge's PHI pin is high; whether the Transfer Pak drives it
 is unverified, and the model accepts writes after `0x0A`. Saved photos, which
 live in its battery-backed RAM, are readable (#407). The MBC3 timer counts
 guest time, one second per 93,750,000 guest ticks, so replays read the same
-times; its rules and Pinch64's choices for undocumented details are in `m1/si/game_boy_clock.rs`. `with_clock` sets
-its counters, `clock_at` reads them at a machine time, and the timer counts
-from the guest time at which the cartridge is inserted. The host settles it
-before a reset copies the cartridge, so a reset keeps the counted time; time
-that passed outside the guest is the adapter's correction to make. A copy
-taken out of a machine needs `settle_clock` before it is inserted again.
-Inserting a cartridge starts its mapper at power-on, and entering access mode
-resets it, as ares does; RAM keeps its contents. `cartridge_transfer_pak` and
-`extra_transfer_pak` observe the Pak and its cartridge, whose `save` the adapter
-stores. A Transfer Pak appends `JTPK`, a zero byte, the insertion latch, its
-power, access, bank and reset-state bytes, a cartridge-presence byte and the
-cartridge (ROM SHA-256, mapper, battery, rumble, mapper registers, RAM length
-and bytes, and a timer flag with any timer state) where a Rumble Pak appends
-`JRMB`. The host's `Accessory::TransferPak` mounts it in any port and a reset
-keeps it with its RAM. `pinch64_host::game_boy_save` reads and writes an
-adapter's Game Boy save file: the RAM, then for an MBC3 timer the 48-byte clock
-footer that BGB, VBA-M and SameBoy share (a 44-byte footer or RAM alone is
-also read). Reading
-ignores the footer's latched copy and write time, so wall time between sessions
-does not advance the clock and replays stay deterministic.
-`CartridgeSession::game_boy_save_file` gives a mounted cartridge's file at the
-machine's current time. The desktop adapter's `--transfer-pak` and
-`--port-transfer-pak` options and the `transfer` part of a recording's start
-line are described in its README. The libretro adapter's "N64 Transfer Pak"
-subsystem puts a Game Boy cartridge in controller 1 and exposes its save file
-as subsystem memory for the frontend to persist; see its README. See #398 for
-the remaining slices.
+times; its rules and Pinch64's choices for undocumented details are in
+`m1/si/game_boy_clock.rs`. `with_clock` sets its counters, `clock_at` reads them
+at a machine time, and the timer counts from the guest time at which the
+cartridge is inserted. The host settles it before a reset copies the cartridge,
+so a reset keeps the counted time; time that passed outside the guest is the
+adapter's correction to make. A copy taken out of a machine needs `settle_clock`
+before it is inserted again. Inserting a cartridge starts its mapper at
+power-on, and entering access mode resets it, as ares does; RAM keeps its
+contents. `cartridge_transfer_pak` and `extra_transfer_pak` observe the Pak and
+its cartridge, whose `save` the adapter stores. A Transfer Pak appends `JTPK`, a
+zero byte, the insertion latch, its power, access, bank and reset-state bytes, a
+cartridge-presence byte and the cartridge (ROM SHA-256, mapper, battery, rumble,
+mapper registers, RAM length and bytes, and a timer flag with any timer state)
+where a Rumble Pak appends `JRMB`. The host's `Accessory::TransferPak` mounts it
+in any port and a reset keeps it with its RAM. `pinch64_host::game_boy_save`
+reads and writes an adapter's Game Boy save file: the RAM, then for an MBC3
+timer the 48-byte clock footer that BGB, VBA-M and SameBoy share (a 44-byte
+footer or RAM alone is also read). Reading ignores the footer's latched copy and
+write time, so wall time between sessions does not advance the clock and replays
+stay deterministic. `CartridgeSession::game_boy_save_file` gives a mounted
+cartridge's file at the machine's current time. The desktop adapter's
+`--transfer-pak` and `--port-transfer-pak` options and the `transfer` part of a
+recording's start line are described in its README. The libretro adapter's "N64
+Transfer Pak" subsystem puts a Game Boy cartridge in controller 1 and exposes
+its save file as subsystem memory for the frontend to persist; see its README.
+See #398 for the remaining slices.
 
 Aligned uncached CPU word accesses use PIF RAM at `0x1FC007C0–0x1FC007FF`.
 The PIF region `0x1FC00000–0x1FCFFFFF` mirrors this window using the low 11
