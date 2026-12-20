@@ -242,6 +242,7 @@ fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
 /// filled in the colour the previous list left in the RDP, and the rows
 /// cycle through 64 lines of a framebuffer nobody clears, so a restore that
 /// keeps the predicted renderer state shows in later pictures.
+#[cfg(feature = "rdp")]
 fn input_rectangle_image() -> Vec<u8> {
     const DRAW: u32 = RDP_LIST + 128;
     const COUNTER: u32 = DRAW + 64;
