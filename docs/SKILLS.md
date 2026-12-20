@@ -129,8 +129,8 @@ records the upstream revision, digest and changes. Keep the
 [complete BSD-3-Clause notice](../tools/skills/evals/retired-qml/LICENSE.txt)
 with that record. No endorsement by The Qt Company is implied.
 
-[Active adaptations](../tools/skills/provenance.json) cover the two current
-skill catalogs. Original Pinch64 workflow text and tooling follow
+The [active provenance file](../tools/skills/provenance.json) now lists no
+third-party adaptations in either catalog. Original Pinch64 text and tools follow
 [COPYING.md](../COPYING.md).
 
 ## Evaluation and scope
