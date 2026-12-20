@@ -237,3 +237,24 @@ fn same_line_equality_slots_retire_only_at_their_own_clock() {
         }
     }
 }
+
+#[test]
+fn a_branch_at_the_end_of_a_page_fetches_its_cold_slot() {
+    let mut guest = warm(&[0]);
+    guest.cpu.pc = VirtualAddress(DATA.0 - 4);
+    // Wrapping within the branch line would set t1 to one instead.
+    guest.ram[0x1fe0..0x1fe4].copy_from_slice(&0x2409_0001u32.to_be_bytes());
+    guest.ram[0x1ffc..0x2000].copy_from_slice(&0x1000_0002u32.to_be_bytes()); // beq zero, zero, +2
+    guest.ram[0x2000..0x2004].copy_from_slice(&0x2409_0007u32.to_be_bytes()); // addiu t1, zero, 7
+    guest.fetch_instruction(guest.cpu.pc).unwrap();
+
+    let mut oracle = copy(&guest);
+    let run = guest.run_resident::<false>(&budget(2), 0).unwrap();
+    assert_eq!(run.retired, 2);
+    assert_eq!(guest.cpu.gpr[9], 7);
+    assert_eq!(guest.cpu.pc, VirtualAddress(DATA.0 + 8));
+    assert_eq!(guest.cpu.time.ticks(), 2);
+    assert_eq!(guest.cpu_stall.unwrap().pending, 44);
+    assert_eq!(oracle.run_integer_ir(budget(2)).run.retired, 2);
+    assert_eq!(guest.state_digest(), oracle.state_digest());
+}
