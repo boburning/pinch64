@@ -242,8 +242,8 @@ fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
 /// filled in the colour the previous list left in the RDP, and the rows
 /// cycle through 64 lines of a framebuffer nobody clears, so a restore that
 /// keeps the predicted renderer state shows in later pictures. With
-/// `hot_loop`, the colour first goes through a loop that adds port 2's
-/// byte to it 1024 times, so generated code computes the RDP's input.
+/// `hot_loop`, port 2's byte is instead added to the colour 1024 times in
+/// a loop, so generated code computes the RDP's input.
 #[cfg(feature = "rdp")]
 fn input_rectangle_image(hot_loop: bool) -> Vec<u8> {
     const DRAW: u32 = RDP_LIST + 128;
@@ -257,9 +257,9 @@ fn input_rectangle_image(hot_loop: bool) -> Vec<u8> {
         0x918e_0000 | (REPLY + 3),  // t6 = port 1's high button byte
         0x918f_0000 | (REPLY + 10), // t7 = port 2's high button byte
         0x000e_7200,                // t6 <<= 8
-        0x01cf_7025,                // t6 |= t7
     ]);
     if hot_loop {
+        // Port 2's byte reaches the colour only through the loop.
         code.extend([
             0x01c0_5021, // t2 = t6
             0x2409_0400, // t1 = 1024
@@ -269,6 +269,8 @@ fn input_rectangle_image(hot_loop: bool) -> Vec<u8> {
             0,
             0x314e_ffff, // t6 = t2 & 0xffff
         ]);
+    } else {
+        code.push(0x01cf_7025); // t6 |= t7
     }
     code.extend([
         0x35ce_0001, // t6 |= 1, alpha
@@ -1367,6 +1369,7 @@ fn a_rendered_native_cpu_rollback_session_reports_the_reference_runs_pictures() 
             rollback_json(&rom, &[&common[..], late, &["--engine", "native"]].concat());
         assert!(output.status.success(), "{late:?}: {report}");
         assert_eq!(report["complete"], true, "{late:?}");
+        assert_eq!(report["engine"], "native");
         assert_eq!(traces(&report), expected, "{late:?}");
         assert_eq!(report["published"]["audio"], plain["audio"], "{late:?}");
         let native = &report["native_cpu"];
