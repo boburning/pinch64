@@ -2071,6 +2071,16 @@ the run applies that read to the RDRAM rows only at its end.
 `block_fills_inside_an_alternate_span` puts a missing load first on a guard's
 cold side, which a block holds as an alternate span, and compares the same
 way; passing word indexes instead of exit positions to the handler fails it.
+`native_fills_outside_deferred_rdp_output_proceed` runs a missing-load loop
+while a draw's output is deferred. Lines outside the draw's footprint fill in
+native blocks and, without a stop, in the reference's resident run; refusing
+every fill while output is deferred fails it on either path. Run up to the
+draw's color page, native, reference and stepping stop at the same load for
+the output; skipping the footprint check fails it.
+`native_fill_stops_for_deferred_output_on_a_dirty_victim` dirties the color line
+before the draw, then walks a hot block, and separately a resident run, up to a
+line that evicts it. Both stop for the output at that load, as stepping does,
+after filling the lines below it; dropping the victim's check fails it.
 `native_hot_branch_runs_either_side_to_its_own_backedge` and
 `native_alternate_keeps_cop1_waits_across_the_guard_and_at_its_exit` cover
 alternate runs, budget cuts at the guard and COP1 waits across it. The SW victim

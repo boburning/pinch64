@@ -16,10 +16,12 @@ mod tests;
 // On this thread, instructions retired here in runs that start at a
 // TLB-mapped PC, and loads and stores served here at mapped addresses.
 // Generated tests use them to show that mapped cases reach this path.
+// Data line fills served here, for tests that need this path to fill.
 #[cfg(test)]
 thread_local! {
     pub(super) static MAPPED_RETIRED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(super) static MAPPED_DATA: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static DATA_FILLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 struct InstructionFill {
@@ -410,22 +412,28 @@ impl Machine {
         physical: PhysicalAddress,
         access: Access,
     ) -> Option<&mut DataLine> {
-        if !address.is_kseg0()
-            || self.rdp_output_deferred()
-            || !self.rdram_map().is_identity(self.ram.len())
-            || self
-                .dcache
-                .as_ref()?
-                .dirty_at_index(address)
-                .is_some_and(|victim| victim.0 as usize >= self.ram.len())
+        let layout = self.rdram_map();
+        if !address.is_kseg0() || !layout.is_identity(self.ram.len()) {
+            return None;
+        }
+        let line = PhysicalAddress(physical.0 & !(crate::dcache::LINE_BYTES as u32 - 1));
+        let victim = self.dcache.as_ref()?.victim(address, line);
+        // Stepping would stop to publish RDP output that the line or the
+        // victim's writeback could observe or change. Check first: the
+        // ordinary fill below would make that output pending, and its
+        // error is dropped here.
+        if victim.is_some_and(|victim| victim.0 as usize >= self.ram.len())
+            || Self::data_fill_awaits_rdp(self.dp.as_ref(), layout, line, victim)
         {
             return None;
         }
+        #[cfg(test)]
+        DATA_FILLS.with(|fills| fills.set(fills.get() + 1));
         self.cached_data_line(address, physical, access).ok()
     }
 
-    /// Apply the same preconditions as a dirty fill: no deferred RDP output
-    /// to publish first and an identity RDRAM map that answers the victim's
+    /// Apply a dirty fill's preconditions, but refuse any deferred RDP
+    /// output, and require an identity RDRAM map that answers the victim's
     /// writeback. The ordinary operation then owes its usual stall clocks.
     #[inline(never)]
     fn resident_index_write_back(&mut self, word: u32) -> bool {

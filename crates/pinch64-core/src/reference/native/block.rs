@@ -1390,6 +1390,7 @@ struct Fill<'a> {
     pc: VirtualAddress,
     ram: Rdram<'a>,
     layout: RdramMap,
+    rdp: Option<&'a crate::dp::Dpc>,
     // None when untimed: the line changes, but no clocks are owed.
     timing: Option<LineTiming<'a>>,
     // Stepping times an access from the tick before its word retires.
@@ -1594,8 +1595,11 @@ impl Memory<'_> {
         let index = (position & 0xffff) as usize;
         let line = PhysicalAddress(physical.0 & !(crate::dcache::LINE_BYTES as u32 - 1));
         let victim = self.cache.victim(address, physical);
+        // Stepping would stop to publish RDP output that the line or the
+        // victim's writeback could observe or change.
         if ri::in_register_aperture(line)
             || victim.is_some_and(|v| v.0 as usize >= fill.ram.data.len())
+            || Machine::data_fill_awaits_rdp(fill.rdp, fill.layout, line, victim)
         {
             return None;
         }
