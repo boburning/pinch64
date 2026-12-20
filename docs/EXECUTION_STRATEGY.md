@@ -991,7 +991,8 @@ contract limit native execution, and authorized isolated, declared
 alternative contracts. The
 [outcome](https://github.com/boburning/pinch64/issues/3#issuecomment-7884361989)
 was reviewed independently (supported with changes, all applied), then
-[corrected and extended](https://github.com/boburning/pinch64/issues/3#issuecomment-7885056604). The
+[corrected and extended](https://github.com/boburning/pinch64/issues/3#issuecomment-7885056604),
+and [re-measured solo](https://github.com/boburning/pinch64/issues/3#issuecomment-7885697430). The
 reference CPU stays the default and native CPU speed stays parked.
 
 - **Experiment.** A research-only runtime ("contract R") runs relaxed
@@ -1009,36 +1010,41 @@ reference CPU stays the default and native CPU speed stays parked.
   returns link straight to the next trace within the same budget. R2 output
   was also deterministic and reached the same scenes.
 - **Measured.** These are emulation-thread CPU ratios to reference on
-  Ocarina of Time, window from field 1800 to 2999. Each arm ran alone, one
-  after another, two or three runs each. For the relaxed arms, trace
+  Ocarina of Time, window from field 1800 to 2999, against the mean of
+  three reference runs (18.6 s). Each arm ran alone, one after another, two
+  or three runs each. For the relaxed arms, trace
   formation was frozen at field 1800 and the existing traces kept running.
   The native arm compiled on demand, which costs about 1% when warm.
 
   | Arm | Ratio to reference |
   |---|---|
-  | Exact native, compiling on demand | 1.03–1.04 |
+  | Exact native, compiling on demand | 1.02–1.04 |
   | R, prepared | 1.09–1.10 |
-  | R2, prepared | 0.87–0.92 |
-  | R2 with each guest word compiled once, prepared | 0.87–0.91 |
+  | R2, prepared | 0.88–0.92 |
+  | R2 with each guest word compiled once, prepared | 0.88–0.91 |
 
   With compilation on demand, R cost 1.46–1.69 on the development set and
   3.3 on the Paper Mario holdout (concurrent runs). All runs were in a
   4-vCPU cloud container, not on the owner's PC or a handheld.
-  [Earlier figures](https://github.com/boburning/pinch64/issues/3#issuecomment-7885697430)
-  came from arms run concurrently and are superseded. Sharing the host
-  biased them, and the gap was larger for the compiled arms.
+  [Re-measured solo](https://github.com/boburning/pinch64/issues/3#issuecomment-7885697430);
+  earlier figures came from arms run concurrently and are superseded.
+  Sharing the host biased them, and it inflated the compiled arms' ratios
+  more.
 - **Interpretation.** Relaxing timing alone does not help: R is slower than
-  exact native. R2's advantage of about 12–15% over exact native comes from
-  unit coverage it added, which an exact-contract compiler could add too.
+  exact native. R2's advantage over exact native, about 13% (10–16% across
+  runs), comes from what it added inside units (COP1 in traces, linked
+  calls and returns, per-fill budget), which an exact-contract compiler
+  could add too.
   - R's units averaged about 10 instructions per entry. They ended mostly
     at calls and returns and at COP1, CACHE and COP0 words.
-  - R2 moved most non-idle work into traces. Its compiled path cost about
-    27 ns per guest instruction including entry, close to the interpreter's
-    33 ns. The generated code alone cost about 16 ns.
+  - R2 moved most non-idle work into traces. In profiled runs its compiled
+    path cost about 27 ns per guest instruction including entry (16 ns in
+    generated code), against the interpreter's 33 ns.
   - Compiling each guest word only once cut live code from 99 MB to 12 MB.
-    Run alone, that was not faster. The compiled path still cost about
-    18–21 ns per guest instruction, about 8 ns of it in entry glue (about
-    110 ns per entry).
+    A profiled run put its compiled path at about 18–21 ns per guest
+    instruction, about 8 ns of it in entry glue (about 110 ns per entry).
+    Run alone without the profiler, it was no faster than R2, so the
+    difference between the two profiles is within run-to-run variation.
   - Overshooting a scheduler deadline livelocked the run loop, so every
     budget check must stay exact.
 
