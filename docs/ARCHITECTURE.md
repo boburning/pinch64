@@ -1806,9 +1806,12 @@ takes the disk out at any point, as ares's `dd.cpp` `disconnect` does:
 the drive reports no disk, a command in progress completes with a
 mechanic error, a running buffer manager stops with an error and the
 motor stops. The disk-change flag stays as it was until a disk is
-inserted, which sets it. The ejected disk comes back as an NDD dump with
-its writes, and the drive forgets them, so a host that keeps the disk
-inserts that dump again. A swapped disk stays across a console reset.
+inserted, which sets it. `Machine::eject_disk` returns the ejected disk
+as an NDD dump with its writes, and the drive forgets them.
+`Machine::take_disk` takes it out the same way but returns the unchanged
+image and its `DiskWrites`, which `insert_disk_with_writes` puts back under
+the same identity; the headless runner and the libretro core keep disks
+this way. A swapped disk stays across a console reset.
 `DiskImage::from_dump` also reads a MAME dump (`0x435B0C0` bytes, every
 physical track zone by zone, two blocks per track) and an SDK D64 image (a
 0x200-byte header holding the system record and, at 0x100, the disk ID,

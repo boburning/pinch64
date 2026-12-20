@@ -58,7 +58,7 @@ struct DriveMediaArgs {
     /// out (`none`), even while the guest is using it, or insert a copy of
     /// the disk image FILE into the empty drive. A disk of an image taken
     /// out earlier in the run, from any file of that image, goes back in as
-    /// the guest left it. Changes
+    /// the same disk, with what the guest wrote to it. Changes
     /// for one N apply in the given order, so `N:none` then `N:FILE` swaps
     /// disks. Repeatable; N must be less than --fields. Each change is
     /// reported; a refused change, or one not made by the end, fails the
