@@ -3695,10 +3695,11 @@ The [current poll tests](../crates/pinch64-core/src/rsp/current_poll_tests.rs)
 run DPC_CURRENT poll loops through local windows of several sizes against
 the RSP clocked one tick at a time, while CURRENT steps, jumps and holds.
 Compare the state at every window boundary and the issued words. Cover
-both poll shapes, either compare order, a read in a delay slot, a
-CURRENT that shows the same address again after a change point, and
-load-use waits before the first lap, including one for the LW's base
-that only the pipeline comparison catches. Check that loops that leave every lap, through the compare or
+both poll shapes, either compare order, a read in a delay slot before
+an ordinary one and reads only in slots, a CURRENT that shows the same
+address again after a change point, and load-use waits before the first
+lap, including one for the LW's base that only the pipeline comparison
+catches. Check that loops that leave every lap, through the compare or
 the loaded word, skip nothing even when the registers after each read repeat.
 For PI and SI busy polls, compare against stepped integer IR across
 DMA completion in an uncached load stall. Check the sampled register,

@@ -97,7 +97,7 @@ fn compare(name: &str, poll: &[u32], dmem: u32, window: u64, end: u64) -> u64 {
 #[test]
 fn skipped_current_poll_laps_match_ticked_issue() {
     // Each program, its DMEM word at 0x40 and whether laps repeat.
-    let programs: [(&str, Vec<u32>, u32, bool); 8] = [
+    let programs: [(&str, Vec<u32>, u32, bool); 9] = [
         (
             "read and compare",
             vec![
@@ -192,6 +192,19 @@ fn skipped_current_poll_laps_match_ticked_issue() {
             ],
             0,
             true,
+        ),
+        (
+            // Every read is in the slot of a jump that skips the compare.
+            "reads only in a slot",
+            vec![
+                0x4009_5000, // mfc0 t1, DPC_CURRENT
+                0x0800_0003, // j .
+                READ,
+                0x1109_fffe, // beq t0, t1, -2
+                NOP,
+            ],
+            0,
+            false,
         ),
         (
             // Every lap leaves, with the same registers after each read.
