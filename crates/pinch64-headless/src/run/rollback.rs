@@ -16,9 +16,11 @@
 //!
 //! The guest's effects are held as a rollback session must hold them: a
 //! request's audio and the save bytes after it are published once, in
-//! request order, when it and every request before it are confirmed. A
-//! request published this way can never run again, so a replay never
-//! publishes twice and a prediction never reaches the published save.
+//! request order, when it and every request before it are confirmed, so a
+//! prediction never reaches what is published. A published request can
+//! only run again when a repair has to start from an older checkpoint;
+//! its effects are then checked against what was published, never
+//! published again.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -46,6 +48,8 @@ pub struct RollbackOptions<'a> {
     pub save: Option<&'a Path>,
     /// Write the published save here after the session.
     pub save_out: Option<&'a Path>,
+    /// Take a checkpoint only before every this many requests.
+    pub checkpoint_every: u32,
     pub expansion_pak: bool,
     pub render: bool,
     pub format: Format,
@@ -100,6 +104,24 @@ struct Published {
     /// Published requests after which the save differed from the one
     /// published before them.
     save_changes: u32,
+    /// Each published request's effects, to check a later execution
+    /// against.
+    digests: Vec<[u8; 32]>,
+    /// Executions of published requests whose effects matched.
+    rechecked: u32,
+    /// The first execution of a published request whose effects differed.
+    mismatch: Option<String>,
+}
+
+impl Effects {
+    fn digest(&self) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        digest.update((self.pcm.len() as u64).to_le_bytes());
+        digest.update(&self.pcm);
+        digest.update([u8::from(self.incomplete), u8::from(self.save.is_some())]);
+        digest.update(self.save.as_deref().unwrap_or_default());
+        digest.finalize().into()
+    }
 }
 
 /// Elapsed host times of one kind of step.
@@ -162,6 +184,7 @@ struct Rollback<'a> {
     request: Times,
     replay: Times,
     published: Published,
+    checkpoint_every: u32,
 }
 
 impl Rollback<'_> {
@@ -191,7 +214,9 @@ impl Rollback<'_> {
     /// checkpoint before it, and record its result. Returns false on a halt.
     fn run(&mut self, request: u32, frontier: u32, replay: bool) -> bool {
         let index = request as usize;
-        if !self.checkpoints.iter().any(|(at, _)| *at == request) {
+        if request.is_multiple_of(self.checkpoint_every)
+            && !self.checkpoints.iter().any(|(at, _)| *at == request)
+        {
             match self.capture.time(|| self.session.snapshot()) {
                 Some(snapshot) => self.checkpoints.push_back((request, snapshot)),
                 None => self.unavailable += 1,
@@ -220,20 +245,32 @@ impl Rollback<'_> {
             .flat_map(|batch| super::pcm_be(&batch.samples))
             .collect();
         let incomplete = batches.iter().any(|batch| batch.incomplete);
+        let effects = Effects {
+            pcm,
+            incomplete,
+            save: self.session.save().map(Box::from),
+        };
+        // A repair from an older checkpoint runs published requests again.
+        let held = if let Some(digest) = self.published.digests.get(index) {
+            if effects.digest() == *digest {
+                self.published.rechecked += 1;
+            } else {
+                self.published.mismatch.get_or_insert_with(|| {
+                    format!(
+                        "request {request} ran again with other audio or save bytes than it published"
+                    )
+                });
+            }
+            None
+        } else {
+            Some(effects)
+        };
         let record = Record {
             outcome,
             ticks: self.session.machine().observe_cpu().time.ticks(),
             trace: super::replay_trace(request, &self.session, image.as_ref(), &batches),
-            held: Some(Effects {
-                pcm,
-                incomplete,
-                save: self.session.save().map(Box::from),
-            }),
+            held,
         };
-        debug_assert!(
-            index >= self.published.requests,
-            "a published request ran again"
-        );
         self.ran.truncate(index);
         self.ran.push(ports);
         self.records.truncate(index);
@@ -303,12 +340,14 @@ impl Rollback<'_> {
     /// Publish the effects of the requests that are now confirmed together
     /// with every request before them.
     fn publish(&mut self) {
-        while self.published.requests < self.records.len()
+        while self.published.mismatch.is_none()
+            && self.published.requests < self.records.len()
             && self.confirmed(self.published.requests as u32, self.known)
         {
             let published = &mut self.published;
             let record = &mut self.records[published.requests];
             let effects = record.held.take().expect("held until published");
+            published.digests.push(effects.digest());
             published.pcm.update(&effects.pcm);
             published.audio_frames += effects.pcm.len() / 4;
             published.audio_incomplete |= effects.incomplete;
@@ -351,7 +390,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         .map_err(|error| error.to_string())?;
     let save_id = save.as_deref().map(pinch64_host::sha256_hex);
     let inputs: Vec<_> = [
-        Some(("image", options.image)),
+        Some(("cartridge image", options.image)),
         Some(("--input", options.input)),
         options.save.map(|path| ("--save", path)),
     ]
@@ -474,7 +513,11 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             audio_incomplete: false,
             save: boot_save,
             save_changes: 0,
+            digests: Vec::new(),
+            rechecked: 0,
+            mismatch: None,
         },
+        checkpoint_every: options.checkpoint_every,
     };
     let mut problem = None;
     let mut ran = true;
@@ -510,22 +553,25 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     if problem.is_none() {
         rollback.publish();
     }
+    let complete = complete && rollback.published.mismatch.is_none();
+    if problem.is_none() {
+        problem = rollback.published.mismatch.clone();
+    }
     let published = &rollback.published;
     let mut save_written = false;
     if let Some(path) = options.save_out {
         match &published.save {
             Some(bytes) => match super::write_save(path, bytes) {
                 Ok(()) => save_written = true,
-                Err(error) => {
-                    problem.get_or_insert(error);
-                }
+                Err(error) => add_problem(&mut problem, error),
             },
-            None => {
-                problem.get_or_insert(format!(
+            None => add_problem(
+                &mut problem,
+                format!(
                     "--save-out: the image has no recognized save board, so {} was not written",
                     path.display()
-                ));
-            }
+                ),
+            ),
         }
     }
     // A halt on a prediction may not be in the confirmed timeline.
@@ -570,12 +616,14 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
                 "sha256": pinch64_host::sha256_hex(save),
                 "changes": published.save_changes,
             })),
+            "rechecked_requests": published.rechecked,
         },
         "save_written": save_written,
         "rollback": {
             "rollbacks": rollback.rollbacks,
             "replayed_requests": rollback.replayed,
             "longest_replay": rollback.longest,
+            "checkpoint_every": rollback.checkpoint_every,
             "checkpoints_unavailable": rollback.unavailable,
             "checkpoint_bytes": checkpoint_bytes,
             "capture": rollback.capture.json(),
@@ -614,4 +662,12 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// Keep every problem, as `cartridge run` does.
+fn add_problem(problem: &mut Option<String>, another: String) {
+    *problem = Some(match problem.take() {
+        Some(first) => format!("{first}; {another}"),
+        None => another,
+    });
 }

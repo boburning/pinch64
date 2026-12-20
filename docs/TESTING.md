@@ -3663,11 +3663,17 @@ that request and every earlier one are confirmed, then publishes them once,
 in request order. `published` gives the number of published requests, the
 frames and digest of the published PCM (the plain run's `audio` for a
 complete session), and the digest of the published save with the number of
-published requests that changed it. `--save-out` writes that save, so a
-halt on a prediction writes the save as of the last confirmed request. A
-failed repair publishes nothing after it. Transport, peers, rumble and live
-audio delivery are not part of it; see
-[Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
+published requests that changed it. The save is the board's committed
+bytes; a pending flash or EEPROM operation is not shown. `--save-out` writes
+that save, so a halt on a prediction writes the save as of the last
+confirmed request, and a failed write exits 1 even when the session is
+`complete`. A failed repair publishes nothing after it.
+`--checkpoint-every N` keeps a checkpoint before every Nth request only, so a
+repair may start before published requests and run them again. Their
+effects are compared with what was published (`rechecked_requests`) and
+never published twice; a difference stops publication and fails the
+session. Transport, peers, rumble and live audio delivery are not part of
+it; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
 
 Authored tests compare four lateness layouts, including several seats for
 one participant, with the plain run on a guest that folds every poll reply
@@ -3678,8 +3684,11 @@ input combination, to check speculative and confirmed halts. Each layout's
 published audio must equal the plain run's. A guest that writes its digest
 to SRAM after every poll must publish the plain run's save, and the halting
 guest, which writes its poll replies to SRAM, must publish the save of the
-plain run up to its last confirmed request. The tests do not cover RDP work
-that depends on input, unavailable checkpoints or rumble.
+plain run up to its last confirmed request, and a confirmed halt must
+publish the plain run's effects including its own. With a checkpoint before
+every fourth request, published requests run again and must match. The
+tests do not cover RDP work that depends on input, a repair that fails, a
+published request that runs again differently, or rumble.
 
 ### Focused regression cases
 

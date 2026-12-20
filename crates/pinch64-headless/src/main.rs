@@ -338,6 +338,11 @@ enum CartridgeAction {
         /// request before it. Fails for an image without a save board.
         #[arg(long, value_name = "FILE")]
         save_out: Option<PathBuf>,
+        /// Take a checkpoint only before every Nth request. Fewer
+        /// checkpoints make repairs start earlier, so a repair can run
+        /// requests whose effects were already published; it checks them.
+        #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
+        checkpoint_every: u32,
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
@@ -743,6 +748,7 @@ fn main() -> ExitCode {
                     late,
                     save,
                     save_out,
+                    checkpoint_every,
                     expansion_pak,
                     render,
                     format,
@@ -753,6 +759,7 @@ fn main() -> ExitCode {
                     late: &late,
                     save: save.as_deref(),
                     save_out: save_out.as_deref(),
+                    checkpoint_every,
                     expansion_pak,
                     render,
                     format,

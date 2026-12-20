@@ -267,7 +267,15 @@ fn a_halt_on_a_prediction_is_marked_speculative() {
     let common = ["--fields", "8", "--input", input.to_str().unwrap()];
     let (output, plain) = run_json(&rom, &[&common[..], &["--replay-trace"]].concat());
     assert!(output.status.success(), "{plain}");
-    let (output, report) = rollback_json(&rom, &[&common[..], &["--late", "2=2"]].concat());
+    let published = scratch.0.join("published.sav");
+    let (output, report) = rollback_json(
+        &rom,
+        &[
+            &common[..],
+            &["--late", "2=2", "--save-out", published.to_str().unwrap()],
+        ]
+        .concat(),
+    );
     assert_eq!(output.status.code(), Some(1), "{report}");
     assert_eq!(report["complete"], false);
     assert_eq!(report["halt"]["kind"], "unsupported_address", "{report}");
@@ -297,16 +305,6 @@ fn a_halt_on_a_prediction_is_marked_speculative() {
         ],
     );
     assert!(output.status.success(), "{four}");
-    let published = scratch.0.join("published.sav");
-    let (output, report) = rollback_json(
-        &rom,
-        &[
-            &common[..],
-            &["--late", "2=2", "--save-out", published.to_str().unwrap()],
-        ]
-        .concat(),
-    );
-    assert_eq!(output.status.code(), Some(1), "{report}");
     assert_eq!(report["save_written"], true);
     assert_eq!(
         report["published"]["save"]["sha256"],
@@ -325,6 +323,13 @@ fn a_halt_on_a_prediction_is_marked_speculative() {
     assert_eq!(output.status.code(), Some(1), "{report}");
     assert_eq!(report["halt"]["speculative"], false, "{report}");
     assert_eq!(traces(&report), traces(&plain));
+    // The halting request is confirmed, so its effects are published too.
+    assert_eq!(report["published"]["requests"], 6);
+    assert_eq!(report["published"]["audio"], plain["audio"]);
+    assert_eq!(
+        report["published"]["save"]["sha256"],
+        plain["save"]["final_sha256"]
+    );
     assert!(
         report["fields"]
             .as_array()
@@ -360,6 +365,34 @@ fn a_rollback_session_publishes_the_confirmed_save() {
         assert!(save["changes"].as_u64().unwrap() > 1, "{late:?}: {report}");
         assert!(std::fs::read(&out).unwrap() == std::fs::read(&plain_save).unwrap());
     }
+    // With a checkpoint before every fourth request only, repairs start
+    // from older checkpoints and run published requests again. They must
+    // reproduce what was published, which is not published twice.
+    let out = scratch.0.join("sparse.sav");
+    let (output, report) = rollback_json(
+        &rom,
+        &[
+            &common[..],
+            LAYOUTS[3],
+            &[
+                "--checkpoint-every",
+                "4",
+                "--save-out",
+                out.to_str().unwrap(),
+            ],
+        ]
+        .concat(),
+    );
+    assert!(output.status.success(), "{report}");
+    let published = &report["published"];
+    assert!(
+        published["rechecked_requests"].as_u64().unwrap() > 0,
+        "{report}"
+    );
+    assert_eq!(published["audio"], plain["audio"]);
+    assert_eq!(published["save"]["sha256"], plain["save"]["final_sha256"]);
+    assert!(std::fs::read(&out).unwrap() == std::fs::read(&plain_save).unwrap());
+
     // Without a save board there is nothing to write.
     let other = scratch.file("plain.z64", &history_image(false));
     let missing = scratch.0.join("missing.sav");
