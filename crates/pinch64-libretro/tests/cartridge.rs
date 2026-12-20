@@ -6537,6 +6537,17 @@ fn sd_card_writes_are_kept_in_the_save_directory_between_sessions() {
     drop(core);
     assert_eq!(std::fs::read(&file).unwrap(), written);
 
+    // The state from before the first write, refused under protection
+    // above, loads with rollback allowed, and the empty card is saved: the
+    // SD card check is what refused it.
+    let core = load(&first, &card, Some(c"allow rollback")).unwrap();
+    assert!(core.load_state(&unwritten));
+    drop(core);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        sd_card_writes_file(&card, None)
+    );
+
     // A file for another card is left as it is, and nothing is saved.
     let other = sd_card_writes_file(&vec![0x22; 512], Some(b"ONE!"));
     std::fs::write(&file, &other).unwrap();

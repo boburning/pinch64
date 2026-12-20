@@ -234,6 +234,10 @@ pub struct SdCardWrites {
 
 /// The first bytes of an [`SdCardWrites`] file, with its format version.
 const WRITES_MAGIC: [u8; 8] = *b"P64SDW\x00\x01";
+/// The magic, the image's SHA-256 and the sector count.
+const WRITES_HEADER_BYTES: usize = 8 + 32 + 4;
+/// A sector's number and its bytes.
+const WRITES_ENTRY_BYTES: usize = 4 + SECTOR_BYTES;
 
 /// Rejection of an [`SdCardWrites`] file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -274,11 +278,24 @@ impl SdCardWrites {
             .map(|(&sector, bytes)| (sector, &**bytes))
     }
 
+    /// The size of a [`to_file`](Self::to_file) file for `card` with every
+    /// sector written, the most a host needs to read.
+    pub fn max_file_bytes(card: &SdCardImage) -> usize {
+        WRITES_HEADER_BYTES + card.sectors() as usize * WRITES_ENTRY_BYTES
+    }
+
+    /// Whether these are the sectors the guest has written to the SD card
+    /// in `machine`, compared without copying them.
+    pub fn matches(&self, machine: &crate::Machine) -> bool {
+        self.sectors().eq(machine.sd_card_written_sectors())
+    }
+
     /// A file holding these writes to `card`: [`WRITES_MAGIC`], the
     /// image's SHA-256, the sector count as a big-endian `u32`, then each
     /// sector as its big-endian `u32` number and its 512 bytes, in order.
     pub fn to_file(&self, card: &SdCardImage) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(44 + self.sectors.len() * (4 + SECTOR_BYTES));
+        let mut bytes =
+            Vec::with_capacity(WRITES_HEADER_BYTES + self.sectors.len() * WRITES_ENTRY_BYTES);
         bytes.extend(WRITES_MAGIC);
         bytes.extend(card.sha256);
         bytes.extend(

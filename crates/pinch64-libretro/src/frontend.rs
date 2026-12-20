@@ -3702,9 +3702,14 @@ fn load(
                         "a booted board holds the card its saved writes were read for"
                     );
                     info_text(&format!(
-                        "Pinch64: SummerCart64 with an SD card of {} sectors, {} written sectors restored\n",
+                        "Pinch64: SummerCart64 with an SD card of {} sectors, {} written sectors restored{}\n",
                         card.image().sectors(),
-                        card.saved().len()
+                        card.saved().len(),
+                        if card.saves() {
+                            ""
+                        } else {
+                            "; its writes are not saved"
+                        }
                     ));
                 }
                 if debug_boards {

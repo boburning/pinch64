@@ -331,9 +331,13 @@ temporary file and a rename. Loading the card again puts the writes back
 before the console runs, so the card keeps its identity and states saved
 in an earlier session still load. A file that holds writes to another
 image, or that cannot be read, is left as it is, and the card's writes are
-not saved; the player is told on screen. Without a save directory nothing
-is saved. To take the card's contents elsewhere, the headless player's
-`--sd-card-out` writes a new image with the writes applied.
+not saved; the player is told on screen. A card image changed outside the
+core, for example with mtools, has a new SHA-256, so move or delete its old
+`.pinch64-sd` file to start saving again. Without a save directory or a
+content path nothing is saved, as the log says. No tool applies a
+`.pinch64-sd` file to an image yet: the file is the format of
+`pinch64_core::SdCardWrites::to_file`, the image's SHA-256 followed by
+each written sector's big-endian number and its 512 bytes.
 
 The board and card are launch hardware: reset keeps them and the card's
 contents, and a state loads only with the same card image. With
@@ -341,7 +345,8 @@ contents, and a state loads only with the same card image. With
 contents differ from the current ones is refused. The whole image is held
 in memory, and a state carries the written sectors, so a guest that writes
 more than about 1 MiB to the card can outgrow the state size measured at
-load; such saves are refused and logged.
+load; such saves are refused and logged. Loading a card takes about twice
+its size in memory, so prefer cards of tens of megabytes to whole SD cards.
 
 ### 64DD
 

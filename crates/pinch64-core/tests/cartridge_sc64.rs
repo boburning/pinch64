@@ -587,6 +587,20 @@ fn saved_card_writes_resume_in_a_new_session_under_the_same_card() {
     let mut empty_slot = machine(&read, None);
     assert!(!empty_slot.set_sd_card_writes(writes.clone()));
     assert_eq!(empty_slot.sd_card_writes(), None);
+    // A missing board counts as no writes; board mismatches are
+    // matches_sd_card's to report.
+    assert!(
+        bare_machine(&read)
+            .snapshot()
+            .matches_sd_card_writes(&empty_slot)
+    );
+    assert!(!bare_machine(&read).snapshot().matches_sd_card(&empty_slot));
+    assert!(writes.matches(&second) && !writes.matches(&empty_slot));
+    assert_eq!(
+        SdCardWrites::max_file_bytes(&image),
+        44 + 4 * (4 + 512),
+        "the header and four numbered sectors"
+    );
 }
 
 #[test]

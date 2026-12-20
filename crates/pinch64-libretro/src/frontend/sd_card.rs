@@ -27,12 +27,6 @@ use super::{environment, notify_warning, warn_text};
 /// The extension of a card's save file.
 const SAVE_EXTENSION: &str = "pinch64-sd";
 
-/// The size of a writes file for `image` with every sector written: the
-/// header, then a number and 512 bytes for each sector.
-fn save_max_bytes(image: &SdCardImage) -> usize {
-    44 + image.sectors() as usize * (4 + 512)
-}
-
 /// The card, where its writes are saved, and what was saved there.
 pub(super) struct SdCard {
     image: SdCardImage,
@@ -71,6 +65,11 @@ impl SdCard {
         ))
     }
 
+    /// Whether the card's writes go to a save file.
+    pub(super) fn saves(&self) -> bool {
+        self.file.is_some()
+    }
+
     pub(super) fn image(&self) -> &SdCardImage {
         &self.image
     }
@@ -84,10 +83,12 @@ impl SdCard {
     /// they were not saved.
     pub(super) fn save(&mut self, session: &CartridgeSession) -> Option<String> {
         let file = self.file.as_ref()?;
-        let writes = session.machine().sd_card_writes()?;
-        if writes == self.saved {
+        // Compare in place: copying a large card's writes on every check
+        // would stall the run.
+        if self.saved.matches(session.machine()) {
             return None;
         }
+        let writes = session.machine().sd_card_writes()?;
         match replace_file(file, &writes.to_file(&self.image)) {
             Ok(()) => {
                 self.saved = writes;
@@ -129,7 +130,7 @@ fn open(
     name.push(".");
     name.push(SAVE_EXTENSION);
     let file = directory.join(name);
-    let read = match read_bounded(&file, save_max_bytes(image)) {
+    let read = match read_bounded(&file, SdCardWrites::max_file_bytes(image)) {
         Ok(bytes) => SdCardWrites::from_file(image, &bytes).map_err(|error| error.to_string()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(SdCardWrites::default()),
         Err(error) => Err(error.to_string()),
