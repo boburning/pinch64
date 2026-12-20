@@ -36,7 +36,9 @@ export component SessionPanel inherits FocusScope {
     callback request(Intent);
     callback confirm(string);
     callback copy-saves(Intent, string);
-    private property <bool> idle: !screen.waiting && !screen.modal;
+    // Resume can clear waiting before Slint removes this panel. Keep
+    // its preferred button from taking focus back from the game.
+    private property <bool> idle: (screen.paused || screen.interrupted) && !screen.waiting && !screen.modal;
     private property <bool> asking: progress.question != Question.none;
     private property <bool> alert: !root.asking && !root.progress.showing && root.screen.save-alert;
     private property <string> session-title: root.screen.interrupted ? @tr("Game stopped") : @tr("Paused");
