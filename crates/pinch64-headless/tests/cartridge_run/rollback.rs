@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `pinch64 cartridge rollback` against plain `cartridge run` of the same
+//! confirmed script. The plain run is the independent expectation: a
+//! correct rollback session reports its replay trace exactly, whatever it
+//! predicted on the way.
+
+use super::*;
+
+/// Where the guest keeps its running digest of every poll reply.
+const DIGEST: u32 = 0xb80;
+
+/// Poll all four ports continuously. After each poll, fold the 28 reply
+/// bytes into a rotating sum at `DIGEST`, and store the sum into the
+/// framebuffer at an offset it picks, so that RDRAM and the picture both
+/// depend on the whole input history.
+fn history_image() -> Vec<u8> {
+    let mut code = poll_four_ports();
+    code.extend(video());
+    let top = code.len();
+    code.extend(poll_four_ports());
+    code.extend([
+        0x3c0c_a000,          // t4 = uncached RDRAM
+        0x8d8d_0000 | DIGEST, // t5 = the sum
+    ]);
+    for word in 0..7 {
+        code.extend([
+            0x8d8e_0000 | (REPLY + 4 * word), // t6 = a reply word
+            0x000d_7840,                      // t7 = t5 << 1
+            0x000d_c7c2,                      // t8 = t5 >> 31
+            0x01f8_6825,                      // t5 = t7 | t8
+            0x01ae_6821,                      // t5 += t6
+        ]);
+    }
+    code.extend([
+        0xad8d_0000 | DIGEST, // store the sum
+        0x31ae_0ffc,          // t6 = sum & 0xffc
+        0x3c0f_a010,          // t7 = uncached FB
+        0x01ee_7821,          // t7 += t6
+        0xaded_0000,          // sw t5, 0(t7)
+    ]);
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    image(&code, &poll_frame())
+}
+
+/// Four connected ports whose states change at different rates, so that
+/// repeating a late port's last state mispredicts often.
+fn history_script(fields: u32) -> String {
+    let mut script = String::new();
+    for field in 0..fields {
+        script.push_str(&format!("{field} {:#06x} 0 0\n", (field % 4) << 12));
+        for (port, every) in [(2, 3), (3, 5), (4, 2)] {
+            if field % every == 0 {
+                let step = field / every;
+                script.push_str(&format!(
+                    "{field} port {port} {:#06x} {} {}\n",
+                    0x8000 >> (step % 8),
+                    (step * 7 % 50) as i32 - 25,
+                    port * 3
+                ));
+            }
+        }
+    }
+    script.push_str(&format!("end {fields}\n"));
+    script
+}
+
+fn rollback_json(image: &Path, extra: &[&str]) -> (Output, Value) {
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "rollback", "--format", "json"])
+        .args(extra)
+        .arg(image)
+        .output()
+        .unwrap();
+    let json = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "no JSON ({error}); stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (output, json)
+}
+
+fn traces(report: &Value) -> Vec<String> {
+    report["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field["replay_trace"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Compare rollback sessions with several lateness layouts to the plain
+/// run, with `extra` options on both.
+fn check_layouts(name: &str, fields: u32, extra: &[&str]) {
+    let scratch = Scratch::new(name);
+    let rom = scratch.file("history.z64", &history_image());
+    let input = scratch.file("history.script", history_script(fields).as_bytes());
+    let input = input.to_str().unwrap();
+    let count = fields.to_string();
+    let common = [&["--fields", count.as_str(), "--input", input][..], extra].concat();
+    let (output, plain) = run_json(&rom, &[&common[..], &["--replay-trace"]].concat());
+    assert!(output.status.success(), "{plain}");
+    let expected = traces(&plain);
+    assert_eq!(expected.len(), fields as usize);
+    for late in [
+        // One remote seat on each of three ports, each with its own delay.
+        &["--late", "2=2", "--late", "3=3", "--late", "4=5"][..],
+        // One remote participant with three seats.
+        &["--late", "2=4", "--late", "3=4", "--late", "4=4"],
+        // The first port remote, the others local.
+        &["--late", "1=1"],
+        // Every port remote.
+        &[
+            "--late", "1=6", "--late", "2=6", "--late", "3=6", "--late", "4=6",
+        ],
+    ] {
+        let (output, report) = rollback_json(&rom, &[&common[..], late].concat());
+        assert!(output.status.success(), "{late:?}: {report}");
+        assert_eq!(report["complete"], true, "{late:?}");
+        assert_eq!(traces(&report), expected, "{late:?}");
+        let rollbacks = report["rollback"]["rollbacks"].as_u64().unwrap();
+        assert!(rollbacks > 0, "{late:?}: {report}");
+        assert!(
+            report["rollback"]["replayed_requests"].as_u64().unwrap() >= rollbacks,
+            "{late:?}"
+        );
+    }
+}
+
+#[test]
+fn a_rollback_session_reports_the_plain_runs_trace() {
+    check_layouts("rollback", 16, &[]);
+}
+
+#[cfg(feature = "rdp")]
+#[test]
+fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
+    check_layouts("rollback-rendered", 12, &["--render"]);
+}
+
+#[test]
+fn the_trace_shows_where_another_confirmed_input_diverges() {
+    let scratch = Scratch::new("rollback-divergence");
+    let rom = scratch.file("history.z64", &history_image());
+    let script = history_script(20);
+    let input = scratch.file("history.script", script.as_bytes());
+    // Another confirmed entry for port 3 at request 10 only.
+    let other = script.replace("10 port 3 0x2000 -11 9\n", "10 port 3 0x0001 -11 9\n");
+    assert_ne!(other, script);
+    let other = scratch.file("other.script", other.as_bytes());
+    let late = ["--late", "3=4", "--fields", "20"];
+    let (output, report) = rollback_json(
+        &rom,
+        &[&late[..], &["--input", input.to_str().unwrap()]].concat(),
+    );
+    assert!(output.status.success(), "{report}");
+    let (output, other) = rollback_json(
+        &rom,
+        &[&late[..], &["--input", other.to_str().unwrap()]].concat(),
+    );
+    assert!(output.status.success(), "{other}");
+    let (report, other) = (traces(&report), traces(&other));
+    let first = (0..20).find(|&index| report[index] != other[index]);
+    assert_eq!(first, Some(10));
+}
+
+#[test]
+fn a_rollback_session_refuses_what_it_cannot_predict() {
+    let scratch = Scratch::new("rollback-refusals");
+    let rom = scratch.file("history.z64", &history_image());
+    let input = scratch.file("history.script", history_script(10).as_bytes());
+    // Port 2 unplugs at request 7, after its other entries for that request.
+    let unplugged = history_script(10).replace("8 0x0000", "7 port 2 none\n8 0x0000");
+    let unplugged = scratch.file("unplugged.script", unplugged.as_bytes());
+    let rom_path = rom.to_str().unwrap();
+    for (extra, code, reason) in [
+        (
+            vec!["--input", input.to_str().unwrap(), "--late", "5=1"],
+            2,
+            "expected 1 to 4",
+        ),
+        (
+            vec!["--input", input.to_str().unwrap(), "--late", "2=16"],
+            2,
+            "expected 1 to 15",
+        ),
+        (vec!["--input", input.to_str().unwrap()], 2, "--late"),
+        (
+            vec![
+                "--input",
+                input.to_str().unwrap(),
+                "--late",
+                "2=1",
+                "--late",
+                "2=3",
+            ],
+            1,
+            "port 2 is given twice",
+        ),
+        (
+            vec!["--input", unplugged.to_str().unwrap(), "--late", "2=1"],
+            1,
+            "port 2 is late, so it must stay connected",
+        ),
+    ] {
+        let output = pinch64(
+            &[
+                &["cartridge", "rollback", "--fields", "10"][..],
+                &extra,
+                &[rom_path],
+            ]
+            .concat(),
+        );
+        assert_eq!(output.status.code(), Some(code), "{reason}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{reason}: {stderr}");
+    }
+}

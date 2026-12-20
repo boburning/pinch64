@@ -16,6 +16,7 @@ pub use cpu_interval::{CpuInterval, parse_cpu_interval};
 mod mouse;
 mod paks;
 mod poll_input;
+pub mod rollback;
 #[cfg(feature = "native-rsp")]
 mod rsp_spans;
 mod snap_station;
