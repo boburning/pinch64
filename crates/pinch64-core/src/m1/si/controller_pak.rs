@@ -231,7 +231,7 @@ impl ControllerPak {
 }
 
 // The aligned address and its five-bit suffix form one polynomial codeword.
-fn valid_address_crc(mut codeword: u16) -> bool {
+pub(super) fn valid_address_crc(mut codeword: u16) -> bool {
     for shift in (0..11).rev() {
         if codeword & (0x20 << shift) != 0 {
             codeword ^= 0x35 << shift;
@@ -240,7 +240,7 @@ fn valid_address_crc(mut codeword: u16) -> bool {
     codeword == 0
 }
 
-fn data_crc(bytes: &[u8]) -> u8 {
+pub(super) fn data_crc(bytes: &[u8]) -> u8 {
     let mut crc = 0;
     for byte in bytes {
         crc ^= byte;

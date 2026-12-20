@@ -1057,6 +1057,22 @@ impl CartridgeSession {
         self.machine.set_extra_pak(port, accessory.map(Into::into))
     }
 
+    /// Plug a Voice Recognition Unit into port 2, 3 or 4 (`port` 1–3) at
+    /// the boundary between requests. It stays plugged in across resets,
+    /// powering up with an empty dictionary. Every later request must leave
+    /// that port's controller input `None`. Returns `false`, changing
+    /// nothing, under the conditions `Machine::attach_voice_unit` names or
+    /// after a halt.
+    pub fn attach_voice_unit(&mut self, port: usize) -> bool {
+        self.halted.is_none() && self.machine.attach_voice_unit(port)
+    }
+
+    /// Tell the Voice Recognition Unit what the player said, between
+    /// requests. See `Machine::say`.
+    pub fn say(&mut self, utterance: crate::Utterance) -> bool {
+        self.halted.is_none() && self.machine.say(utterance)
+    }
+
     /// Committed bytes of the Controller Pak in port 2, 3 or 4 (`port` 1–3),
     /// for the adapter to store. `None` without one.
     pub fn extra_controller_pak(&self, port: usize) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
@@ -1137,6 +1153,7 @@ impl CartridgeSession {
     ) -> Result<(), CartridgeLoadError> {
         let save = save.or_else(|| self.save().map(Box::from));
         let extras = self.extra_copies();
+        let voice = self.machine.voice_unit_port();
         // The battery-backed clock keeps counting across a reset.
         let clock = self.machine.cartridge_clock();
         let image = Arc::clone(self.image());
@@ -1158,6 +1175,10 @@ impl CartridgeSession {
             if accessory.is_some() {
                 assert!(self.set_extra_accessory(port, accessory));
             }
+        }
+        // A Voice Recognition Unit stays plugged in and powers up empty.
+        if let Some(port) = voice {
+            assert!(self.machine.attach_voice_unit(port));
         }
         self.halted = None;
         #[cfg(feature = "rdp")]
@@ -1275,6 +1296,7 @@ impl CartridgeSession {
             return CartridgeField::Halted(halt.clone());
         }
         // Every request ends at a finished tick, where input is accepted.
+        // A Voice Recognition Unit's port refuses a controller.
         for (port, input) in ports.into_iter().enumerate() {
             assert!(self.machine.set_cartridge_controller(port, input));
         }

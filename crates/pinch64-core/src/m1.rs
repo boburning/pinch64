@@ -13,7 +13,7 @@ pub use si::{
     Accessory, CONTROLLER_PAK_BYTES, CartridgeClock, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
     GameBoyCartridgeError, GameBoyClock, GameBoyMapper, PakChange, PakChangeError,
 };
-pub use si::{ControllerPolls, ControllerState};
+pub use si::{ControllerPolls, ControllerState, Utterance};
 pub use vi::{VideoError, VideoFrame};
 
 use crate::{GuestTime, Machine, RunReport, RunRequest, ri::RdramMap};
@@ -219,6 +219,55 @@ impl Machine {
         self.cartridge_si
             .as_mut()
             .is_some_and(|si| si.set_extra_pak(port, accessory, self.cpu.time))
+    }
+
+    /// Plug a Voice Recognition Unit, reset and with an empty dictionary,
+    /// into port 2, 3 or 4 (`port` 1–3), numbered as in
+    /// [`Self::set_extra_controller`]. The port then answers as the unit and
+    /// refuses a controller. Returns `false`, changing nothing, for another
+    /// port, without cartridge SI, inside an unfinished tick, with a unit
+    /// already plugged in, or while that port has a controller.
+    pub fn attach_voice_unit(&mut self, port: usize) -> bool {
+        if self.input_closed() {
+            return false;
+        }
+        self.cartridge_si
+            .as_mut()
+            .is_some_and(|si| si.attach_voice(port))
+    }
+
+    /// Tell the Voice Recognition Unit what the player said. It answers the
+    /// guest's next result request with that dictionary word, or with no
+    /// match. Returns `false`, changing nothing, without a unit, inside an
+    /// unfinished tick, when the unit is not listening or already heard
+    /// something, or for a word index outside its dictionary.
+    pub fn say(&mut self, utterance: Utterance) -> bool {
+        if self.input_closed() {
+            return false;
+        }
+        self.cartridge_si
+            .as_mut()
+            .is_some_and(|si| si.hear(utterance))
+    }
+
+    /// The Voice Recognition Unit's dictionary words in loading order, as
+    /// the guest passed them, or `None` without a unit.
+    pub fn voice_words(&self) -> Option<&[Box<[u8]>]> {
+        self.cartridge_si.as_ref()?.voice_words()
+    }
+
+    /// The port of the Voice Recognition Unit, numbered as in
+    /// [`Self::attach_voice_unit`], or `None` without one.
+    pub fn voice_unit_port(&self) -> Option<usize> {
+        self.cartridge_si.as_ref()?.voice_port()
+    }
+
+    /// Whether the Voice Recognition Unit is listening and has heard
+    /// nothing yet.
+    pub fn voice_listening(&self) -> bool {
+        self.cartridge_si
+            .as_ref()
+            .is_some_and(|si| si.voice_listening())
     }
 
     /// Committed contents of the Controller Pak in port 2, 3 or 4 (`port`
