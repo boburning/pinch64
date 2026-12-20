@@ -924,7 +924,7 @@ fn disk_drive_boots_refuse_an_ipl_no_drive_cic_authenticates() {
 }
 
 #[test]
-fn a_disk_needs_the_drive_and_an_ndd_sized_image() {
+fn a_disk_needs_the_drive_and_a_disk_image() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-drive-disk");
     std::fs::create_dir_all(&dir).unwrap();
     let mut ipl = vec![0; 4 << 20];
@@ -961,7 +961,7 @@ fn a_disk_needs_the_drive_and_an_ndd_sized_image() {
         assert_eq!(output.status.code(), Some(1), "{action:?} {output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains("NDD disk image is 64931840 bytes, not 64"),
+            stderr.contains("64 bytes is not a 64DD NDD (64931840 bytes), MAME"),
             "{action:?}: {stderr}"
         );
     }
@@ -997,7 +997,7 @@ fn a_cartridge_run_attaches_a_disk_drive_beside_the_cartridge() {
 
     // The fixture stops at the same word with or without the drive, under
     // the cartridge's identity; only the state digest, which covers the
-    // drive, differs.
+    // drive, differs, and the report names the drive's IPL last.
     let lines = |output: &std::process::Output| {
         String::from_utf8_lossy(&output.stdout)
             .lines()
@@ -1009,7 +1009,18 @@ fn a_cartridge_run_attaches_a_disk_drive_beside_the_cartridge() {
     let beside = run(&["--disk-drive-ipl".as_ref(), ipl_path.as_os_str()]);
     assert_eq!(beside.status.code(), alone.status.code(), "{beside:?}");
     assert!(lines(&alone)[0].starts_with("Cartridge SHA-256"));
-    assert_eq!(lines(&beside), lines(&alone));
+    let mut beside_lines = lines(&beside);
+    assert_eq!(
+        beside_lines.pop().unwrap(),
+        format!(
+            "Disk drive IPL SHA-256 {}",
+            Sha256::digest(&ipl)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        )
+    );
+    assert_eq!(beside_lines, lines(&alone));
     let digest = |output: &std::process::Output| {
         String::from_utf8_lossy(&output.stdout)
             .lines()
@@ -1077,7 +1088,7 @@ fn a_cartridge_run_attaches_a_disk_drive_beside_the_cartridge() {
         ),
         (
             ["--disk".as_ref(), disk.as_os_str()],
-            "NDD disk image is 64931840 bytes, not 64",
+            "64 bytes is not a 64DD NDD (64931840 bytes), MAME",
         ),
     ] {
         let mut args = args.to_vec();
@@ -1272,10 +1283,33 @@ fn disk_changes_swap_disks_between_requests() {
     assert_eq!(report["disk"]["written"], true);
     assert_eq!(std::fs::read(&out).unwrap(), first);
 
-    // A disk inserted into an empty drive at the start.
+    // A disk inserted into an empty drive at the start. Reports name the
+    // drive's IPL.
     let (_, report) = run(&[&at(&second_path)]);
     assert_eq!(report["disk_changes"][0]["outcome"], "done");
     assert_eq!(report["disk"]["sha256"], second_sha.as_str());
+    assert_eq!(report["disk_drive"]["ipl_sha256"], hex(&ipl).as_str());
+
+    // A D64 image goes in as its NDD form, which --disk-out writes: a
+    // development disk with ROM LBAs 24–25 and no RAM area.
+    let mut d64 = vec![0; 0x200];
+    d64[0x1c] = 0x80;
+    d64[0xe0..0xe2].copy_from_slice(&1u16.to_be_bytes());
+    d64[0xe2..0xe6].fill(0xff);
+    d64.extend(vec![0x5a; 2 * BLOCK]);
+    let d64_path = dir.join("disk.d64");
+    std::fs::write(&d64_path, &d64).unwrap();
+    let d64_out = dir.join("d64.ndd");
+    let (_, report) = run(&[
+        "--disk".as_ref(),
+        d64_path.as_os_str(),
+        "--disk-out".as_ref(),
+        d64_out.as_os_str(),
+    ]);
+    let ndd = std::fs::read(&d64_out).unwrap();
+    assert_eq!(ndd.len(), 0x3dec800);
+    assert_eq!(ndd[24 * BLOCK..26 * BLOCK], d64[0x200..]);
+    assert_eq!(report["disk"]["sha256"], hex(&ndd).as_str());
 
     // A full drive refuses another disk, an empty one has nothing to eject,
     // and an empty drive at the end writes nothing; each fails the run.

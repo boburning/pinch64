@@ -1809,7 +1809,22 @@ motor stops. The disk-change flag stays as it was until a disk is
 inserted, which sets it. The ejected disk comes back as an NDD dump with
 its writes, and the drive forgets them, so a host that keeps the disk
 inserts that dump again. A swapped disk stays across a console reset.
-A host-set clock and D64 and other dump formats are not modeled. With the retail Japanese
+`DiskImage::from_dump` also reads a MAME dump (`0x435B0C0` bytes, every
+physical track zone by zone, two blocks per track) and an SDK D64 image (a
+0x200-byte header holding the system record and, at 0x100, the disk ID,
+then the ROM area's blocks from LBA 24 and the header's RAM area blocks)
+and converts each to the NDD dump of the same disk, following ares's
+importer; snapshots, reports and `--disk-out` then use the NDD form. As in
+ares, a D64 becomes a development disk: its header's first 0xC0 bytes,
+with the format byte 0x10 and the disk type's 0x10 flag, repeat in the
+development system blocks, and both disk ID blocks repeat its ID. Pinch64
+also sets the record's reserved word at 0x18 to `0xFFFFFFFF`, as an NDD
+system record holds it. The guest sees that word, where ares and
+mupen64plus show the header's zero, but the NDD form must load again
+after an eject or from `--disk-out`, and an NDD system record without it
+is refused. ares's
+rule that no LBA past the RAM area is stored also applies. A MAME dump
+whose defect lists outgrow a zone's spare tracks is refused. A host-set clock is not modeled. With the retail Japanese
 IPL and a retail disk-only title, a private check boots the disk to the
 title's title screen; headless `cartridge run --disk-drive IPL --disk
 IMAGE` inserts a disk.

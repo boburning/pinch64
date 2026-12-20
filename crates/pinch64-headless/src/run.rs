@@ -1360,6 +1360,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         (options.disk.is_some() || disk_changes.is_some() || options.disk_out.is_some())
             .then(|| crate::disk::report(session.machine(), options.disk_out));
     let cartridge_sha256 = boot_sha256;
+    let drive_ipl_sha256 = session
+        .machine()
+        .disk_drive_ipl()
+        .map(|ipl| lower_hex(&ipl.sha256()));
     #[cfg(feature = "native-rsp")]
     let rsp_blocks = track_rsp.then(|| {
         let stats = session.machine().rsp_block_stats();
@@ -1699,6 +1703,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(card) = &sd_card_report {
                 card.print();
             }
+            if let Some(sha256) = &drive_ipl_sha256 {
+                println!("Disk drive IPL SHA-256 {sha256}");
+            }
             for change in &disk_change_reports {
                 change.print();
             }
@@ -1839,6 +1846,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if !pak_changes.is_empty() {
                 json["pak_changes"] = serde_json::json!(pak_changes);
+            }
+            if let Some(sha256) = &drive_ipl_sha256 {
+                json["disk_drive"] = serde_json::json!({ "ipl_sha256": sha256 });
             }
             if !disk_change_reports.is_empty() {
                 json["disk_changes"] = serde_json::json!(disk_change_reports);
@@ -2026,16 +2036,7 @@ fn boot_cartridge(
     let drive = options
         .disk_drive_ipl
         .map(|path| {
-            let ipl = crate::case::read_bounded(
-                path,
-                pinch64_core::DISK_DRIVE_IPL_BYTES as u64,
-                "64DD IPL",
-            )
-            .inspect_err(|_| options.format.startup_failure(StartupStage::ReadImage))
-            .map_err(|error| error.to_string())?;
-            let ipl = pinch64_core::DiskDriveIpl::new(ipl.into())
-                .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
-                .map_err(|error| format!("{}: 64DD IPL: {error}", path.display()))?;
+            let ipl = crate::read_disk_drive_ipl(path, options.format)?;
             let disk = options
                 .disk
                 .map(|path| crate::read_disk_image(path, options.format))
