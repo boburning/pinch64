@@ -13,7 +13,7 @@ pub use si::{
     Accessory, CONTROLLER_PAK_BYTES, CartridgeClock, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
     GameBoyCartridgeError, GameBoyClock, GameBoyMapper, PakChange, PakChangeError,
 };
-pub use si::{ControllerPolls, ControllerState, Utterance};
+pub use si::{ControllerPolls, ControllerState, Utterance, VoiceOutcomes};
 pub use vi::{VideoError, VideoFrame};
 
 use crate::{GuestTime, Machine, RunReport, RunRequest, ri::RdramMap};
@@ -226,7 +226,8 @@ impl Machine {
     /// [`Self::set_extra_controller`]. The port then answers as the unit and
     /// refuses a controller. Returns `false`, changing nothing, for another
     /// port, without cartridge SI, inside an unfinished tick, with a unit
-    /// already plugged in, or while that port has a controller.
+    /// already plugged in, or while that port has a controller or a Pak.
+    /// The port's Pak slot then refuses accessories.
     pub fn attach_voice_unit(&mut self, port: usize) -> bool {
         if self.input_closed() {
             return false;
@@ -254,6 +255,13 @@ impl Machine {
     /// the guest passed them, or `None` without a unit.
     pub fn voice_words(&self) -> Option<&[Box<[u8]>]> {
         self.cartridge_si.as_ref()?.voice_words()
+    }
+
+    /// How many utterances the Voice Recognition Unit delivered to the
+    /// guest and how many init, start, stop or a reset discarded before the
+    /// guest read them, or `None` without a unit.
+    pub fn voice_outcomes(&self) -> Option<VoiceOutcomes> {
+        self.cartridge_si.as_ref()?.voice_outcomes()
     }
 
     /// The port of the Voice Recognition Unit, numbered as in

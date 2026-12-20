@@ -1063,6 +1063,10 @@ impl CartridgeSession {
     /// that port's controller input `None`. Returns `false`, changing
     /// nothing, under the conditions `Machine::attach_voice_unit` names or
     /// after a halt.
+    ///
+    /// # Panics
+    ///
+    /// A later request panics if it gives that port controller input.
     pub fn attach_voice_unit(&mut self, port: usize) -> bool {
         self.halted.is_none() && self.machine.attach_voice_unit(port)
     }
@@ -1296,7 +1300,13 @@ impl CartridgeSession {
             return CartridgeField::Halted(halt.clone());
         }
         // Every request ends at a finished tick, where input is accepted.
-        // A Voice Recognition Unit's port refuses a controller.
+        if let Some(port) = self.machine.voice_unit_port() {
+            assert!(
+                ports[port].is_none(),
+                "controller input for port {}, which holds the Voice Recognition Unit",
+                port + 1
+            );
+        }
         for (port, input) in ports.into_iter().enumerate() {
             assert!(self.machine.set_cartridge_controller(port, input));
         }

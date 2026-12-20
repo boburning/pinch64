@@ -88,6 +88,20 @@ pub(super) struct Voice {
     answer: Option<Utterance>,
     /// The last byte written to the A/D converter.
     converter: u8,
+    /// Utterances READ36 delivered, and utterances a command or reset
+    /// discarded before that, since the unit was plugged in.
+    delivered: u32,
+    discarded: u32,
+}
+
+/// What became of the utterances the unit heard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VoiceOutcomes {
+    /// Answers the guest read.
+    pub delivered: u32,
+    /// Utterances init, start, stop or a reset discarded before the guest
+    /// read them.
+    pub discarded: u32,
 }
 
 /// Whether the unit answers this packet. `data` holds the transmitted
@@ -131,7 +145,13 @@ impl Voice {
             READ => packet[1] |= 0x80,
             RESET_INFO | 0 => {
                 if command == RESET_INFO {
-                    *self = Self::default();
+                    let discarded =
+                        self.discarded + u32::from(self.heard.is_some() || self.answer.is_some());
+                    *self = Self {
+                        delivered: self.delivered,
+                        discarded,
+                        ..Self::default()
+                    };
                 }
                 joybus::receive(packet, &[IDENTITY[0], IDENTITY[1], 0]);
             }
@@ -143,6 +163,7 @@ impl Voice {
                 if self.answer.take().is_some() {
                     // The unit listens again once its answer is read.
                     self.status = LISTENING;
+                    self.delivered += 1;
                 }
             }
             WRITE20 => {
@@ -150,7 +171,6 @@ impl Voice {
                 self.block.extend_from_slice(payload);
                 let excess = self.block.len().saturating_sub(BLOCK_BYTES);
                 self.block.drain(..excess);
-                self.error = 0;
                 joybus::receive(packet, &[data_crc(payload)]);
             }
             READ2 => {
@@ -178,12 +198,11 @@ impl Voice {
         match payload {
             STOP => {
                 self.status = READY;
-                self.heard = None;
+                self.discard();
             }
             INIT | START => {
                 self.status = LISTENING;
-                self.heard = None;
-                self.answer = None;
+                self.discard();
             }
             RESULT => {
                 self.answer = self.heard.take();
@@ -261,6 +280,20 @@ impl Voice {
         bytes
     }
 
+    /// Drop anything heard and not yet read: recognition starts over.
+    fn discard(&mut self) {
+        let heard = self.heard.take().is_some();
+        let answer = self.answer.take().is_some();
+        self.discarded += u32::from(heard || answer);
+    }
+
+    pub(super) fn outcomes(&self) -> VoiceOutcomes {
+        VoiceOutcomes {
+            delivered: self.delivered,
+            discarded: self.discarded,
+        }
+    }
+
     /// Hear `utterance` while listening. Returns `false`, changing
     /// nothing, when the unit is not listening, it has already heard
     /// something, or the word index is outside the dictionary.
@@ -287,6 +320,8 @@ impl Voice {
 
     pub(super) fn encode(&self, output: &mut Vec<u8>) {
         output.extend([self.status, self.error, self.capacity, self.converter]);
+        output.extend(self.delivered.to_be_bytes());
+        output.extend(self.discarded.to_be_bytes());
         output.extend((self.words.len() as u16).to_be_bytes());
         for word in &self.words {
             output.push(word.len() as u8);

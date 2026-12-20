@@ -149,12 +149,16 @@ fn check_result(si: &mut Si) -> u8 {
 /// `osVoiceInit` with its five converter bytes.
 fn init(si: &mut Si) {
     assert_eq!(status(si), [0, 1, 0]);
+    // __osContChannelReset: a line reset on the unit's channel.
+    let reset = transfer(si, &[0, 0, 0, 0xfd, 0xfe]);
+    assert_eq!(&reset[..5], &[0, 0, 0, 0xfd, 0xfe]);
     for byte in [0x1e, 0x6e, 0x08, 0x56, 0x03] {
         assert_eq!(
             set_converter(si, byte, library_address_crc(u16::from(byte) << 3)),
             0
         );
     }
+    assert_eq!(status(si)[2] & 2, 0);
     write4(si, [0, 0, 1, 0]);
     assert_eq!(check_result(si), 0);
 }
@@ -196,6 +200,8 @@ fn read_data(si: &mut Si) -> Result {
     let temp = read36(si);
     let field = |at: usize| u16::from_le_bytes([temp[at], temp[at + 1]]);
     assert_eq!(field(4), 0, "no warnings");
+    // Nominal level, signal-to-noise and duration, little-endian.
+    assert_eq!([field(8), field(10), field(12)], [3_000, 3_000, 800]);
     Result {
         answer_num: temp[6],
         answers: std::array::from_fn(|i| field(14 + 4 * i)),
@@ -405,4 +411,91 @@ fn timed_voice_transfers_take_their_wire_time() {
         let due = read_at + 2 * (19_500 + 1_500 * bytes - 1_500 * 5);
         assert_eq!(si.next_due(), Some(due));
     }
+}
+
+#[test]
+fn long_entries_clear_and_a_restart_discards_what_was_heard() {
+    let mut si = unit();
+    init(&mut si);
+    write4(&mut si, [2, 0, 3, 0]);
+    assert_eq!(check_result(&mut si), 0);
+    // An 80-byte entry in four blocks, its marker in the first: zero,
+    // marker 3, zero, 36 nonzero halfwords and the final zero.
+    let mut entry = vec![0, 0, 3, 0, 0, 0];
+    let word: Vec<u8> = (0..72).map(|i| 0x10 + i as u8).collect();
+    for pair in word.chunks(2) {
+        entry.extend([pair[1], pair[0]]);
+    }
+    entry.extend([0, 0]);
+    assert_eq!(entry.len(), 80);
+    for block in entry.chunks(20) {
+        write20(&mut si, block);
+    }
+    assert_eq!(check_result(&mut si), 0);
+    assert_eq!(&*si.voice_words().unwrap()[0], word.as_slice());
+    // A new clear empties the dictionary.
+    write4(&mut si, [2, 0, 1, 0]);
+    assert_eq!(check_result(&mut si), 0);
+    assert_eq!(si.voice_words().unwrap().len(), 0);
+    assert_eq!(set_word(&mut si, HELLO), 0);
+    assert_eq!(set_word(&mut si, HELLO), 1, "capacity one");
+
+    // Start, stop and init drop an unread utterance; a read delivers one.
+    assert!(si.hear(Utterance::Word(0)));
+    write4(&mut si, [5, 0, 0, 0]);
+    assert_eq!(read2(&mut si)[0] & 7, 1);
+    assert!(si.voice_listening());
+    let outcomes = si.voice_outcomes().unwrap();
+    assert_eq!((outcomes.delivered, outcomes.discarded), (0, 1));
+    assert!(si.hear(Utterance::Word(0)));
+    let _ = read_data(&mut si);
+    let outcomes = si.voice_outcomes().unwrap();
+    assert_eq!((outcomes.delivered, outcomes.discarded), (1, 1));
+}
+
+#[test]
+fn the_unit_has_no_pak_slot() {
+    let mut si = Si::cartridge(None);
+    let time = super::GuestTime::from_ticks(0);
+    assert!(si.set_extra_pak(CHANNEL, Some(super::Accessory::RumblePak), time));
+    assert!(!si.attach_voice(CHANNEL));
+    assert!(si.set_extra_pak(CHANNEL, None, time));
+    assert!(si.attach_voice(CHANNEL));
+    assert!(!si.set_extra_pak(CHANNEL, Some(super::Accessory::RumblePak), time));
+    assert_eq!(
+        si.change_pak(CHANNEL, super::PakChange::InsertRumble),
+        Err(super::PakChangeError::InvalidPort)
+    );
+    assert!(si.set_extra_pak(1, Some(super::Accessory::RumblePak), time));
+}
+
+#[test]
+fn the_unit_follows_snapshots_and_fingerprints() {
+    let fingerprint = |si: &Si| {
+        let mut bytes = Vec::new();
+        si.encode_cartridge(&mut bytes);
+        bytes
+    };
+    let plain = Si::cartridge(None);
+    let mut si = unit();
+    let empty = fingerprint(&si);
+    assert_ne!(empty, fingerprint(&plain));
+    assert!(!si.same_cartridge_paks(&plain));
+    init(&mut si);
+    write4(&mut si, [2, 0, 2, 0]);
+    assert_eq!(set_word(&mut si, HELLO), 0);
+    // Hearing changes only the unit, which the fingerprint includes.
+    let unheard = fingerprint(&si);
+    assert!(si.hear(Utterance::Word(0)));
+    let loaded = fingerprint(&si);
+    assert_ne!(loaded, unheard);
+
+    let bytes = postcard::to_allocvec(&si).unwrap();
+    let mut restored: Si = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(fingerprint(&restored), loaded);
+    assert!(restored.same_cartridge_paks(&si));
+    assert_eq!(restored.voice_words().unwrap().len(), 1);
+    let result = read_data(&mut restored);
+    assert_eq!(result.answer_num, 1);
+    assert_eq!(result.answers[0], 0);
 }
