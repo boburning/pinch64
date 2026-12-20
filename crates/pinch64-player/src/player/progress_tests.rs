@@ -701,76 +701,97 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     assert_eq!(fs::read(&toggles).unwrap(), b"P64TGL\x02\0\0\0\0\0\0\0\0");
 }
 
-#[test]
-fn frame_advance_holds_play_and_runs_one_request_with_held_controls_per_step() {
-    let scratch = Scratch::new("advance");
+/// A worker playing an idle guest that waits for interrupts. With `video`
+/// the guest starts the VI, so every request reaches a field. Without it
+/// every request ends at its budget.
+fn advancing_player(label: &str, video: bool) -> (Scratch, Player) {
+    let scratch = Scratch::new(label);
     let profile = scratch.0.clone();
-    let timeout = Duration::from_secs(10);
     let (start, held) = mpsc::channel();
     // The session belongs to the worker thread.
     let mut player = Player::spawn(move |exchange, requests| {
-        let mut code = guest::vi_ntsc(0x2000);
+        let mut code = if video {
+            guest::vi_ntsc(0x2000)
+        } else {
+            Vec::new()
+        };
         code.extend([0x1000_ffff, 0]); // wait for interrupts
         let mut active = boot(&profile, "idle.z64", guest::rom(code));
         active.presence[0] = Presence::Connected;
-        held.recv_timeout(timeout).unwrap();
+        held.recv_timeout(ADVANCE_TIMEOUT).unwrap();
         run(exchange, requests, &|| {}, Some(active))
     })
     .unwrap();
-    let wait = |player: &mut Player, done: &dyn Fn(&Observation) -> bool| {
-        let end = Instant::now() + timeout;
-        loop {
-            let view = player.observe(false);
-            if done(&view) {
-                return view;
-            }
-            assert!(
-                Instant::now() < end,
-                "frame advance did not settle: {:?} {:?} {:?} field {}",
-                view.phase,
-                view.pending,
-                view.problem,
-                view.revision.field
-            );
-            thread::sleep(Duration::from_millis(2));
-        }
-    };
-
     // Home and a stopped game have no timed play to hold.
     assert!(!player.request(Action::Advance));
     player.exchange.observation().phase = Phase::Paused;
     assert!(!player.request(Action::Advance));
     player.exchange.observation().phase = Phase::Playing;
     start.send(()).unwrap();
-    wait(&mut player, &|view| view.revision.field >= 2);
+    (scratch, player)
+}
+
+const ADVANCE_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn wait_for(player: &mut Player, done: &dyn Fn(&Observation) -> bool) -> Observation {
+    let end = Instant::now() + ADVANCE_TIMEOUT;
+    loop {
+        let view = player.observe(false);
+        if done(&view) {
+            return view;
+        }
+        assert!(
+            Instant::now() < end,
+            "frame advance did not settle: {:?} {:?} {:?} field {}",
+            view.phase,
+            view.pending,
+            view.problem,
+            view.revision.field
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn advance(player: &mut Player, steps: u64) -> Observation {
+    assert!(player.request(Action::Advance));
+    wait_for(player, &|view| {
+        view.hold.is_some_and(|hold| hold.steps == steps)
+    })
+}
+
+#[test]
+fn frame_advance_holds_play_and_runs_one_request_with_held_controls_per_step() {
+    let (_scratch, mut player) = advancing_player("advance", true);
+    wait_for(&mut player, &|view| view.revision.field >= 2);
+
+    // A run toward a Pak change ends in its own pause and is never held.
+    player.exchange.observation().pak_run = true;
+    assert!(!player.request(Action::Advance));
+    player.exchange.observation().pak_run = false;
 
     // The first request only holds. Timed play stops.
     assert!(player.request(Action::Advance));
-    let holding = wait(&mut player, &|view| view.hold.is_some());
+    let holding = wait_for(&mut player, &|view| view.hold.is_some());
     assert_eq!(holding.hold, Some(Hold::default()));
-    thread::sleep(Duration::from_millis(100));
-    let still = player.observe(false);
-    assert_eq!(still.guest_ticks, holding.guest_ticks);
-    assert_eq!(still.revision.field, holding.revision.field);
 
-    // Each later request runs one guest request with the controls held now.
+    // Each later request runs one guest request with the controls held now:
+    // keyboard X is A on controller 1 by default.
     player.exchange.observation().input_digest = Some(pinch64_host::InputDigest::default());
     let mut expected = pinch64_host::InputDigest::default();
-    let presence = [
-        Presence::Connected,
-        Presence::Empty,
-        Presence::Empty,
-        Presence::Empty,
-    ];
+    let a = ControllerState {
+        buttons: 0x8000,
+        x: 0,
+        y: 0,
+    };
     let mut ticks = holding.guest_ticks;
-    for (step, keys) in [(1, 1 << 8), (2, 1 << 8), (3, 0)] {
+    for (step, keys, state) in [
+        (1, 1 << 8, a),
+        (2, 1 << 8, a),
+        (3, 0, ControllerState::default()),
+    ] {
         player.set_keys(keys, true, true);
-        let sample = *player.exchange.input.lock().unwrap();
-        expected.record(&sample.gameplay(presence));
-        assert!(player.request(Action::Advance));
-        let view = wait(&mut player, &|view| {
-            view.hold.is_some_and(|hold| hold.steps == step)
-        });
+        expected.record(&[Some(state), None, None, None]);
+        let view = advance(&mut player, step);
         assert_eq!(
             view.hold,
             Some(Hold {
@@ -779,34 +800,61 @@ fn frame_advance_holds_play_and_runs_one_request_with_held_controls_per_step() {
                 blank: false
             })
         );
+        // Exactly one field per step: no timed field ran while held.
         assert_eq!(view.revision.field, holding.revision.field + step);
         assert!(view.guest_ticks > ticks);
         ticks = view.guest_ticks;
         assert_eq!(view.input_digest, Some(expected.clone().finish()));
-        assert_eq!(view.phase, Phase::Playing);
-        assert_eq!(view.pending, Pending::None);
+        assert_eq!((view.phase, view.pending), (Phase::Playing, Pending::None));
+        // Held steps stay out of pacing and input-sampling totals.
+        assert_eq!(view.pacing_health.requests, holding.pacing_health.requests);
+        assert_eq!(
+            view.keyboard_sampling.samples,
+            holding.keyboard_sampling.samples
+        );
     }
-    assert_ne!(
-        expected.clone().finish(),
-        {
-            let mut released = pinch64_host::InputDigest::default();
-            for _ in 0..3 {
-                released.record(&[Some(ControllerState::default()), None, None, None]);
-            }
-            released.finish()
-        },
-        "the held key reached the stepped requests"
-    );
 
-    // A pause ends the hold. Resume returns to timed play.
-    assert!(player.request(Action::Pause));
-    let paused = wait(&mut player, &|view| view.pending == Pending::None);
+    // A step queued before a pause never runs after it.
+    {
+        let mut output = player.exchange.observation();
+        let requests = player.requests.as_ref().unwrap();
+        requests.send(Action::Advance).unwrap();
+        output.pending = Pending::Pausing;
+        requests.send(Action::Pause).unwrap();
+    }
+    let paused = wait_for(&mut player, &|view| view.pending == Pending::None);
     assert_eq!((paused.phase, paused.hold), (Phase::Paused, None));
+    assert_eq!(paused.guest_ticks, ticks);
+    assert_eq!(paused.revision.field, holding.revision.field + 3);
     assert!(!player.request(Action::Advance));
+
+    // Resume returns to timed play.
     assert!(player.request(Action::Resume));
-    let resumed = wait(&mut player, &|view| {
+    let resumed = wait_for(&mut player, &|view| {
         view.pending == Pending::None && view.revision.field > paused.revision.field + 2
     });
     assert_eq!((resumed.phase, resumed.hold), (Phase::Playing, None));
+    player.finish().unwrap();
+}
+
+#[test]
+fn a_frame_advance_step_without_a_field_ends_at_the_request_budget() {
+    let (_scratch, mut player) = advancing_player("advance-blank", false);
+    wait_for(&mut player, &|view| view.guest_ticks > 0);
+    assert!(player.request(Action::Advance));
+    let holding = wait_for(&mut player, &|view| view.hold.is_some());
+    let view = advance(&mut player, 1);
+    assert_eq!(
+        view.hold,
+        Some(Hold {
+            steps: 1,
+            fields: 0,
+            blank: true
+        })
+    );
+    assert_eq!(view.revision.field, holding.revision.field);
+    assert_eq!(view.revision.field, 0);
+    assert!(view.guest_ticks > holding.guest_ticks);
+    assert_eq!((view.phase, view.problem), (Phase::Playing, Problem::None));
     player.finish().unwrap();
 }

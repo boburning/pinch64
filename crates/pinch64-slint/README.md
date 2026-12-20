@@ -92,13 +92,17 @@ Release the button before using it in the game.
 
 Press F9 during play to hold the game for frame advance. The picture
 stays and no menu opens. Each later F9 runs the game to its next video
-field with the controls you hold at that moment, then holds again. The
-notice at the top counts the fields. A field is one N64 video field, and
+field with the controls you hold at that moment, then holds again.
+Controls reach the game only while it has keyboard focus. Click the
+picture first if a header button has focus. The header counts the fields
+in place of the game name. In fullscreen, a small notice in the top-left
+corner counts them. A field is one N64 video field, and
 the game may not draw a new picture in every field. When the video is
 blank, a step can end without a field, and the notice says so. Stepping
 is silent and rumble stays off. Saves are written as in play. Press
 Escape to pause, and choose **Resume** to return to normal play. F9 has
-no gamepad button and can't be assigned to a game control.
+no gamepad button and can't be assigned to a game control. While the game
+runs on toward a Pak change, F9 is unavailable.
 
 Open **Keyboard…** while paused to see all current bindings. Choose a
 control and press an unmodified key. Using an assigned key swaps the two

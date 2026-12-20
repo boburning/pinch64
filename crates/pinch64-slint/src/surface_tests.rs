@@ -1597,7 +1597,7 @@ fn frame_advance_key_and_status() {
             .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
         seen.take()
     };
-    let held = "Frame advance: 0 fields advanced. F9 steps, Esc pauses.";
+    let held = "Frame advance: 0 fields. F9 steps, Esc pauses.";
     let shown = |ui: &AppWindow, text: &str| {
         ElementHandle::find_by_accessible_label(ui, text)
             .next()
@@ -1646,33 +1646,48 @@ fn frame_advance_key_and_status() {
         text: Key::F9.into(),
     });
     assert_eq!(seen.take(), [Intent::Advance]);
-    for (fields, blank, text) in [
+    for (fields, blank, full, text) in [
         (
             0,
             false,
-            "Frame advance: 0 fields advanced. F9 steps, Esc pauses.",
+            false,
+            "Frame advance: 0 fields. F9 steps, Esc pauses.",
         ),
         (
             1,
             false,
-            "Frame advance: 1 field advanced. F9 steps, Esc pauses.",
+            false,
+            "Frame advance: 1 field. F9 steps, Esc pauses.",
         ),
         (
             3,
             true,
-            "Frame advance: 3 fields advanced. The last step reached no field. F9 steps, Esc pauses.",
+            false,
+            "Frame advance: 3 fields. Last step reached no field. F9 steps, Esc pauses.",
+        ),
+        (
+            2,
+            false,
+            true,
+            "Frame advance: 2 fields. F9 steps, Esc pauses.",
         ),
     ] {
         ui.set_screen(Screen {
             holding: true,
             held_fields: fields,
             held_blank: blank,
+            full,
             ..playing.clone()
         });
         settle();
         assert!(shown(&ui, text), "{text}");
         assert!(ui.get_game_focused());
     }
+    ui.set_screen(Screen {
+        holding: true,
+        ..playing.clone()
+    });
+    settle();
     assert_eq!(tap(Key::F9), [Intent::Advance]);
     assert_eq!(tap(Key::Escape), [Intent::Pause]);
     ui.hide().unwrap();

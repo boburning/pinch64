@@ -132,6 +132,9 @@ export component AppWindow inherits Window {
     callback observe(bool);
     private property <image> brand: Theme.dark ? root.dark-wordmark : root.light-wordmark;
     private property <bool> busy: root.screen.waiting || root.screen.modal;
+    private property <string> hold-text: root.screen.held-blank
+        ? @tr("Frame advance: {n} field. Last step reached no field. F9 steps, Esc pauses." | "Frame advance: {n} fields. Last step reached no field. F9 steps, Esc pauses." % root.screen.held-fields)
+        : @tr("Frame advance: {n} field. F9 steps, Esc pauses." | "Frame advance: {n} fields. F9 steps, Esc pauses." % root.screen.held-fields);
 
     title: screen.home ? "Pinch64" : @tr("{} — Pinch64", game-name);
     icon: app-icon;
@@ -236,7 +239,18 @@ export component AppWindow inherits Window {
                         font-weight: 700;
                         font-size: 21px;
                     }
-                    Text {
+                    // Frame advance replaces the name, above the picture.
+                    if root.screen.playing && root.screen.holding : Text {
+                        horizontal-alignment: Theme.reading;
+                        text: root.hold-text;
+                        color: Theme.text;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+                    if !(root.screen.playing && root.screen.holding) : Text {
                         horizontal-alignment: Theme.reading;
                         text: root.screen.home ? "" : root.game-name;
                         // Keep both controls readable when only an ellipsis would fit.
@@ -279,19 +293,20 @@ export component AppWindow inherits Window {
                         clicked => { game-scope.focus(); }
                     }
                 }
-                if root.screen.playing && root.screen.holding : Rectangle {
-                    height: hold-text.preferred-height + 16px;
-                    y: 0px;
+                // Fullscreen hides the header. Keep the badge in a corner,
+                // clear of most of the picture that frame advance inspects.
+                if root.screen.playing && root.screen.holding && root.screen.full : Rectangle {
+                    x: 8px;
+                    y: 8px;
+                    width: min(badge.preferred-width + 16px, stage.width - 16px);
+                    height: badge.preferred-height + 8px;
                     background: #18151ce6;
-                    hold-text := Text {
+                    badge := Text {
                         x: 8px;
                         width: parent.width - 16px;
-                        text: root.screen.held-blank
-                            ? @tr("Frame advance: {n} field advanced. The last step reached no field. F9 steps, Esc pauses." | "Frame advance: {n} fields advanced. The last step reached no field. F9 steps, Esc pauses." % root.screen.held-fields)
-                            : @tr("Frame advance: {n} field advanced. F9 steps, Esc pauses." | "Frame advance: {n} fields advanced. F9 steps, Esc pauses." % root.screen.held-fields);
+                        text: root.hold-text;
                         wrap: word-wrap;
                         color: #f7ecdf;
-                        horizontal-alignment: center;
                         accessible-role: text;
                         accessible-label: self.text;
                     }

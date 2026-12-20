@@ -777,6 +777,8 @@ struct Output {
     archive_labels: Arc<[String]>,
     /// Frame advance, only meaningful while [`Phase::Playing`].
     hold: Option<Hold>,
+    /// Play resumed only to reach a Pak change, which ends in its own pause.
+    pak_run: bool,
 }
 
 /// Whether the current run has started a picture.
@@ -1578,6 +1580,7 @@ impl Player {
             // request is reserved, so a pause still wins over a queued step.
             return output.phase == Phase::Playing
                 && output.pending == Pending::None
+                && !output.pak_run
                 && self.requests.as_ref().unwrap().send(action).is_ok();
         }
         let pending = match (&action, output.phase, output.pending) {
@@ -3166,6 +3169,7 @@ fn run(
                     output.phase = Phase::Paused;
                 }
                 output.hold = None;
+                output.pak_run = false;
                 output.rumble_motors.fill(false);
                 output.pending = Pending::None;
             }
@@ -3210,6 +3214,7 @@ fn run(
                 output.notes = Default::default();
                 output.phase = Phase::Playing;
                 output.hold = None;
+                output.pak_run = matches!(action, Action::ResumeForPaks);
                 output.problem = Problem::None;
                 output.state_result = StateResult::Idle;
                 output.pak_result = PakResult::Idle;
@@ -3337,6 +3342,7 @@ fn run(
                     if output.phase == Phase::Playing {
                         output.phase = Phase::Paused;
                     }
+                    output.hold = None;
                     let game = active.as_ref().unwrap();
                     output.inspect_progress(&game.session, None);
                     output.audio_health = game.mixer.health;
