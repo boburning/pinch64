@@ -512,8 +512,8 @@ other guests link to the standby guest that takes over, under a new
 epoch, and pool what they hold of every seat that is gone, the host's and
 any guest's that did not link; the room stops where those inputs end, as
 for a guest's departure. A guest or the host can ask for a pause: the
-host picks a request no peer can have passed and
-withholds later entries from each guest until it has heard of the pause.
+host picks a request no peer can have passed and withholds later entries
+from each guest until it has heard of the pause.
 Every peer waits there, and the host resumes them together once all wait.
 Every peer then matched a plain run at every field, also at delay 1 under
 30% loss. A guest whose link drops can link again with its pinned key within a

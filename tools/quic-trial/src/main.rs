@@ -3303,11 +3303,11 @@ impl Peer<'_> {
     /// On a standby guest once the host is gone: accept the other guests
     /// for up to `window`, but not the earlier standby guests on `passed`,
     /// which did not answer and so do not link either, each holding the
-    /// seat its key
-    /// holds, and relay between them from now on. The lost host's entries
-    /// end at the most any guest holds, so the room stops there; every
-    /// guest that holds more sends them, as each link carries the host's
-    /// ports both ways. A guest that does not link is gone as well.
+    /// seat its key holds, and relay between them from now on. The lost
+    /// host's entries end at the most any guest holds, so the room stops
+    /// there; every guest that holds more sends them, as each link carries
+    /// the host's ports both ways. A guest that does not link is gone as
+    /// well.
     async fn take_over(&mut self, window: Duration, passed: &[Vec<usize>]) {
         let Some((since, cause)) = self.host_lost.take() else {
             return;
@@ -3558,7 +3558,7 @@ impl Peer<'_> {
     }
 
     /// One try at linking to standby guest `rank`, waiting up to `wait`
-    /// in all; an error says whether it refused this peer.
+    /// for the handshake; an error says whether it refused this peer.
     async fn link_successor(
         &self,
         rank: usize,
@@ -3635,7 +3635,9 @@ impl Peer<'_> {
             .map_err(|error| refuse(format!("the peer closed the link: {error}")))?;
         send.finish()
             .map_err(|error| refuse(format!("the peer closed the link: {error}")))?;
-        let answer = tokio::time::timeout(left(), recv.read_to_end(SETUP_LIMIT))
+        // Once the hello is sent the standby guest may count this peer as
+        // linked: its answer gets the full `--timeout-ms`.
+        let answer = tokio::time::timeout(options.timeout, recv.read_to_end(SETUP_LIMIT))
             .await
             .map_err(|_| refuse("no answer in time".into()))?
             .map_err(|error| refuse(format!("reading the answer: {error}")))?;
