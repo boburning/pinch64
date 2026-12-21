@@ -16,12 +16,16 @@ See README.md.
 
 Usage:
   release.py plan --event EVENT --ref REF --commit SHA [--tags FILE] [--cargo-toml FILE]
-  release.py assemble --commit SHA --tag TAG --out DIR INPUT...
+  release.py changes --commit SHA --tag TAG > changes.json
+  release.py assemble --commit SHA --tag TAG --changes changes.json --out DIR INPUT...
+  release.py inventory --tag TAG
 Exit status: 0 on success, 1 when a step fails, 2 for a usage error.
 """
 
 import argparse
+import ast
 import hashlib
+import html
 import json
 import re
 import shutil
@@ -39,6 +43,11 @@ from package_inputs import Failure
 
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "https://github.com/boburning/pinch64"
+# Workflow commands and source handoff must agree with the chosen commit's tools.
+# Advance this identifier when those interfaces become incompatible.
+RELEASE_CONTRACT = "pinch64-release/v2"
+PREVIEW = r"v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*"
+REVISION = r"[0-9a-f]{40}"
 
 
 def workspace_version(cargo_toml):
@@ -102,6 +111,19 @@ def plan(event, ref, commit, version, tags):
     return tag, True
 
 
+def compatible_tools(source):
+    """Inspect the selected revision's declaration without executing its code."""
+    try:
+        module = ast.parse(source)
+    except SyntaxError:
+        return False
+    declarations = [node.value.value if isinstance(node.value, ast.Constant) else None
+                    for node in module.body if isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "RELEASE_CONTRACT"
+                            for target in node.targets)]
+    return declarations == [RELEASE_CONTRACT]
+
+
 # Built name, public name, target and manifest format, in publication order.
 WINDOWS = "x86_64-pc-windows-msvc"
 LINUX = "x86_64-unknown-linux-gnu"
@@ -119,6 +141,7 @@ PACKAGES = (
 )
 SOURCE = "pinch64-{c12}-source.tar.gz"
 SOURCE_NAME = "Pinch64-{v}-source.tar.gz"
+RUNTIME_SOURCE_NAME = appimage.SOURCE_BUNDLE
 # The core symbols archives, merged into one archive under these folders.
 SYMBOLS = (
     ("pinch64_libretro-{c12}-linux-x86_64-symbols.zip", "linux-x64", LINUX),
@@ -128,14 +151,14 @@ SYMBOLS_NAME = "Pinch64-{v}-debug-symbols.zip"
 
 
 def asset_names(c12):
-    """Files copied unchanged, in publication order. Core symbols merge separately."""
-    built = [name for name, *_ in PACKAGES] + [SOURCE, IMAGE, *appimage.PUBLISHED]
+    """Files copied unchanged. Runtime sources and core symbols merge separately."""
+    built = [name for name, *_ in PACKAGES] + [SOURCE, IMAGE]
     return [name.format(c12=c12) for name in built]
 
 
 def public_names(tag):
     """The published release asset names for `tag`, without SHA256SUMS."""
-    names = [name for _, name, *_ in PACKAGES] + [SOURCE_NAME, IMAGE_NAME, *appimage.PUBLISHED, SYMBOLS_NAME]
+    names = [name for _, name, *_ in PACKAGES] + [SOURCE_NAME, IMAGE_NAME, RUNTIME_SOURCE_NAME, SYMBOLS_NAME]
     return [name.format(v=tag.removeprefix("v")) for name in names]
 
 
@@ -267,61 +290,214 @@ def sha256sums(paths):
     return "".join(lines)
 
 
-def notes(tag, commit, slint):
+def gh_pages(endpoint):
+    """Read all pages with the release job's existing GitHub CLI credentials."""
+    return json.loads(subprocess.run(
+        ["gh", "api", "--paginate", "--slurp", f"repos/boburning/pinch64/{endpoint}"],
+        check=True, capture_output=True, text=True,
+    ).stdout)
+
+
+def collect_changes(tag, commit):
+    """Compare with the newest published application preview ancestral to commit.
+
+    Tags without releases, drafts, stable releases and source-only releases are
+    not prior previews. A newer preview can exist when an older tag is rebuilt.
+    Read every comparison page; never silently summarize an incomplete interval.
+    """
+    releases = [item for page in gh_pages("releases?per_page=100") for item in page]
+    candidates = []
+    for item in releases:
+        previous = item.get("tag_name", "")
+        if (not re.fullmatch(PREVIEW, previous) or previous == tag
+                or item.get("draft") is not False or item.get("prerelease") is not True
+                or not item.get("published_at")):
+            continue
+        names = {name.format(v=previous.removeprefix("v")) for _, name, *_ in PACKAGES}
+        names.add(IMAGE_NAME.format(v=previous.removeprefix("v")))
+        if any(asset.get("name") in names and asset.get("state") == "uploaded"
+               and asset.get("size", 0) > 0 for asset in item.get("assets", [])):
+            candidates.append(item)
+    candidates.sort(key=lambda item: item["published_at"], reverse=True)
+    result = {"format": "pinch64-release-changes/v1", "tag": tag, "commit": commit,
+              "previous": None, "previous_commit": None, "commits": []}
+    for item in candidates:
+        previous = item["tag_name"]
+        pages = gh_pages(f"compare/{previous}...{commit}?per_page=100")
+        if not pages:
+            raise Failure("empty release comparison")
+        first = pages[0]
+        if first.get("status") in ("behind", "diverged"):
+            continue
+        if first.get("status") not in ("ahead", "identical"):
+            raise Failure("unexpected release comparison status")
+        base = first.get("base_commit", {}).get("sha")
+        rows = []
+        for page in pages:
+            if (page.get("status") != first["status"]
+                    or page.get("base_commit", {}).get("sha") != base
+                    or page.get("total_commits") != first.get("total_commits")):
+                raise Failure("release comparison changed between pages")
+            rows.extend(page.get("commits", []))
+        if len(rows) != first.get("total_commits"):
+            raise Failure("incomplete release comparison")
+        result.update(previous=previous, previous_commit=base)
+        break
+    else:
+        # A first preview has no interval to summarize. Identify its exact build
+        # without describing all repository history as newly delivered changes.
+        rows = gh_pages(f"commits/{commit}")
+        if len(rows) != 1 or rows[0].get("sha") != commit:
+            raise Failure("missing first-preview commit")
+    result["commits"] = [{"sha": row.get("sha"), "message": row.get("commit", {}).get("message")}
+                         for row in rows]
+    check_changes(result, tag, commit)
+    return result
+
+
+def check_changes(changes, tag, commit):
+    """Bind the prepared change list to this tag and exact built revision."""
+    if (not isinstance(changes, dict) or changes.get("format") != "pinch64-release-changes/v1"
+            or changes.get("tag") != tag or changes.get("commit") != commit):
+        raise Failure("release changes do not match the tag and commit")
+    previous, base = changes.get("previous"), changes.get("previous_commit")
+    if previous is None:
+        if base is not None:
+            raise Failure("first-preview changes have a comparison base")
+    elif (not isinstance(previous, str) or not re.fullmatch(PREVIEW, previous) or previous == tag
+          or not isinstance(base, str) or not re.fullmatch(REVISION, base)):
+        raise Failure("invalid previous application preview")
+    rows = changes.get("commits")
+    if not isinstance(rows, list):
+        raise Failure("missing release change list")
+    seen = set()
+    for row in rows:
+        if (not isinstance(row, dict) or not isinstance(row.get("sha"), str)
+                or not re.fullmatch(REVISION, row["sha"]) or row["sha"] in seen
+                or not isinstance(row.get("message"), str) or not row["message"].strip()):
+            raise Failure("invalid or duplicate release change")
+        seen.add(row["sha"])
+    if (rows and commit not in seen) or (not rows and base != commit):
+        raise Failure("release change list does not reach the built commit")
+    if previous is None and len(rows) != 1:
+        raise Failure("first-preview changes must identify only the built commit")
+
+
+def markdown_text(text):
+    """Commit messages are plain text, not trusted release-page markup."""
+    return re.sub(r"([\\`*_{}\[\]()#!|])", r"\\\1", html.escape(text, quote=False))
+
+
+def change_notes(changes):
+    rows = changes["commits"]
+    previous = changes["previous"]
+    if previous is None:
+        introduction = "First application preview; the build revision is listed below."
+        comparison = f"[Build source]({REPOSITORY}/tree/{changes['commit']})"
+    else:
+        introduction = f"Changes since [{previous}]({REPOSITORY}/releases/tag/{previous})."
+        comparison = (f"[Full change comparison]({REPOSITORY}/compare/"
+                      f"{changes['previous_commit']}...{changes['commit']})")
+    if not rows:
+        return f"{introduction}\n\nNo source changes; this preview rebuilds the same commit.\n\n{comparison}", ""
+    highlights = []
+    all_changes = []
+    for row in rows:
+        link = f"[{row['sha'][:12]}]({REPOSITORY}/commit/{row['sha']})"
+        all_changes.append(f"- {markdown_text(row['message'].splitlines()[0])} ({link})")
+        # A short plain-text Release-note line can be reviewed in the normal PR
+        # description and retained in its squash commit; no nightly approval.
+        for line in row["message"].splitlines():
+            if line.startswith("Release-note: ") and line.removeprefix("Release-note: ").strip():
+                highlights.append(f"- {markdown_text(line.removeprefix('Release-note: ').strip())} ({link})")
+    selected = highlights if highlights else all_changes
+    summary = "\n".join(selected[-6:])
+    if len(selected) > 6:
+        summary += f"\n\n{len(selected) - 6} more entries are available in the full comparison."
+    expanded = "\n".join(all_changes[-30:])
+    if len(all_changes) > 30:
+        expanded = f"Showing the last 30 of {len(all_changes)} commits; see the full comparison.\n\n" + expanded
+    return f"{introduction}\n\n{summary}\n\n{comparison}", expanded
+
+
+def notes(tag, commit, slint, changes):
+    check_changes(changes, tag, commit)
     c12 = commit[:12]
     v = tag.removeprefix("v")
 
     def get(name):
         return f"[`{name}`]({REPOSITORY}/releases/download/{tag}/{name})"
 
-    runtime_sources = ", ".join(get(name) for name in appimage.PUBLISHED)
-    return f"""Preview build of Pinch64 from `main`. Previews pass automated checks. Expect bugs and missing features, and back up your saves.
+    summary, expanded = change_notes(changes)
+    return f"""**Pinch64 {v} — Preview**
 
-### Which download do I need?
+Preview build from `main`, qualified by the automated [release checks]({REPOSITORY}/blob/{commit}/docs/DEVELOPMENT.md#preview-releases). Expect bugs and missing features. Back up your saves before upgrading.
+
+### What changed
+
+{summary}
+
+### Get Pinch64
 
 | To play on | Download |
 | --- | --- |
 | Windows (64-bit) | {get(f"Pinch64-{v}-Windows-x64.zip")} |
-| Linux (64-bit) with FUSE | {get(IMAGE_NAME.format(v=v))} |
-| Linux (64-bit) archive | {get(f"Pinch64-{v}-Linux-x64.tar.gz")} |
-| RetroArch or another libretro frontend, with its video driver set to Vulkan | {get(f"Pinch64-RetroArch-core-{v}-Windows-x64.zip")} or {get(f"Pinch64-RetroArch-core-{v}-Linux-x64.zip")} |
+| Linux (64-bit) | {get(IMAGE_NAME.format(v=v))} |
 
-You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS.
+- **Windows:** extract the whole ZIP into a new folder and run `pinch64.exe`.
+- **Linux AppImage:** run `chmod +x Pinch64-{v}-Linux-x64.AppImage`, then `./Pinch64-{v}-Linux-x64.AppImage --profile "$HOME/Pinch64 test"`. AppImages normally mount through FUSE; this runtime needs host FUSE support and `fusermount3`.
+- **Linux without FUSE:** download {get(f"Pinch64-{v}-Linux-x64.tar.gz")}, extract it and run `./bin/pinch64`. It contains the same player. The runtime source download is for rebuilding, not a FUSE installation package.
 
-- **AppImage** — Run `chmod +x Pinch64-{v}-Linux-x64.AppImage` and then `./Pinch64-{v}-Linux-x64.AppImage --profile "$HOME/Pinch64 test"`. If FUSE is unavailable, use the Linux archive.
-- **Player archives** — Extract the whole archive into a new folder. Run `pinch64.exe` on Windows or `./bin/pinch64` on Linux. Use `--profile` with a new writable folder to try the preview separately. Keep using that path to see the same progress. The [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) covers setup, controls, saves and display troubleshooting.
-- **RetroArch core** — See the [libretro core guide]({REPOSITORY}/blob/{commit}/crates/pinch64-libretro/README.md) for setup, options and limits.
+You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS. Use `--profile` with a new writable folder to try the preview separately, and keep using that path to see the same progress. The version-matched [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) covers host requirements, setup, controls, saves and display troubleshooting.
 
-### For developers
+### Using RetroArch or another libretro frontend?
 
-- Preview `{tag}` passed the [release gates]({REPOSITORY}/blob/{commit}/docs/DEVELOPMENT.md#preview-releases) at commit [{c12}]({REPOSITORY}/commit/{commit}). The release checks built each player and core twice with the same host toolchain and compared the archives byte for byte.
-- {get(f"Pinch64-{v}-source.tar.gz")} contains the corresponding source for both players and cores, including vendored crates and the paraLLEl-RDP export. Follow `SOURCE.md` inside it for offline builds and see the [packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md) for host requirements.
-- The AppImage contains the same Linux player. The runtime and its linked libraries use these additional sources and patches, also listed in `licenses/AppImage-runtime/` inside the image. Download {runtime_sources}.
+- Windows core: {get(f"Pinch64-RetroArch-core-{v}-Windows-x64.zip")}
+- Linux core: {get(f"Pinch64-RetroArch-core-{v}-Linux-x64.zip")}
+
+Set the frontend's video driver to Vulkan and follow the [libretro core guide]({REPOSITORY}/blob/{commit}/crates/pinch64-libretro/README.md) for setup, options and limits.
+
+### Source and download verification
+
+- **Application and core source:** {get(SOURCE_NAME.format(v=v))}. Includes vendored crates and the paraLLEl-RDP export; follow its `SOURCE.md` for offline builds with the required host toolchain.
+- **AppImage runtime source:** {get(RUNTIME_SOURCE_NAME.format(v=v))}. Includes the runtime and five linked-library/packaging source archives, original filenames, revision markers and reconstruction instructions. These are additional sources for the AppImage runtime.
+- **Checksums:** {get("SHA256SUMS")}. On Linux run `sha256sum -c --ignore-missing SHA256SUMS` beside your download, or compare `Get-FileHash FILE` in PowerShell.
+
+<details>
+<summary>Build details, core debug symbols and change list</summary>
+
+- Built from [{c12}]({REPOSITORY}/commit/{commit}). The release checks built each player and core twice with the same host toolchain and compared the archives byte for byte. See the matching [packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md) for reconstruction and host requirements.
 - Pinch64 source uses GPL-3.0-or-later. The combined player with Slint {slint} uses GPL-3.0-only. Each binary package includes licenses, notices and an SBOM. The Windows player includes the Microsoft Visual C++ runtime DLLs.
 - {get(f"Pinch64-{v}-debug-symbols.zip")} holds both cores' symbols under `linux-x64/` and `windows-x64/` for crash reports, matched by build ID or link stamp.
-- To check a download against {get("SHA256SUMS")}, run `sha256sum -c --ignore-missing SHA256SUMS` beside it on Linux, or compare `Get-FileHash FILE` in PowerShell.
+- Runtime source details are also listed in `licenses/AppImage-runtime/` inside the image. Runtime reconstruction obtains Alpine build packages; the offline player/core rebuild claim does not apply to that step.
+
+{expanded}
+
+</details>
 """
 
 
-def assemble(commit, tag, out, inputs):
+def assemble(commit, tag, out, inputs, changes):
     """Write the release and return its asset paths, SHA256SUMS last."""
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+    if not re.fullmatch(REVISION, commit):
         raise Failure(f"not a full commit id: {commit}")
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*", tag):
+    if not re.fullmatch(PREVIEW, tag):
         raise Failure(f"not a preview tag: {tag}")
+    check_changes(changes, tag, commit)
     c12 = commit[:12]
     chosen = find_assets(c12, inputs)
     slint = check_inputs(commit, chosen)
     release_dir = Path(out) / "release"
-    release_dir.mkdir(parents=True, exist_ok=True)
+    release_dir.mkdir(parents=True)
     paths = [release_dir / name for name in public_names(tag)]
-    for built, target in zip(asset_names(c12), paths[:-1], strict=True):
+    for built, target in zip(asset_names(c12), paths[:-2], strict=True):
         shutil.copyfile(chosen[built], target)
+    appimage.bundle_sources({name: chosen[name] for name in appimage.PUBLISHED}, paths[-2], tag, commit)
     parts = [(chosen[built.format(c12=c12)], folder) for built, folder, _ in SYMBOLS]
     merge_symbols(parts, paths[-1])
     sums = release_dir / "SHA256SUMS"
     sums.write_text(sha256sums(paths), encoding="utf-8", newline="\n")
-    (release_dir / "NOTES.md").write_text(notes(tag, commit, slint), encoding="utf-8", newline="\n")
+    (release_dir / "NOTES.md").write_text(notes(tag, commit, slint, changes), encoding="utf-8", newline="\n")
     return [*paths, sums]
 
 
@@ -334,11 +510,18 @@ def main():
     planning.add_argument("--commit", required=True)
     planning.add_argument("--tags", help="`git ls-remote --tags` output; default: ask origin")
     planning.add_argument("--cargo-toml", help="the released commit's Cargo.toml; default: this checkout's")
+    planning.add_argument("--release-tools", help="the selected commit's release.py; default: this script")
     assembling = commands.add_parser("assemble")
     assembling.add_argument("--commit", required=True)
     assembling.add_argument("--tag", required=True)
+    assembling.add_argument("--changes", required=True, help="JSON from the changes command")
     assembling.add_argument("--out", required=True)
     assembling.add_argument("inputs", nargs="+", help="artifact folders, Linux core first")
+    changing = commands.add_parser("changes")
+    changing.add_argument("--commit", required=True)
+    changing.add_argument("--tag", required=True)
+    inventory = commands.add_parser("inventory")
+    inventory.add_argument("--tag", required=True)
     args = parser.parse_args()
     try:
         if args.command == "plan":
@@ -358,14 +541,33 @@ def main():
                 ).stdout
             tags = remote_tags(listing)
             tag, build = plan(args.event, args.ref, args.commit, version, tags)
+            selected_tools = Path(args.release_tools) if args.release_tools else Path(__file__)
+            compatible = compatible_tools(selected_tools.read_text(encoding="utf-8"))
+            if not compatible:
+                if args.event != "schedule":
+                    raise Failure(f"selected commit lacks release-tool contract {RELEASE_CONTRACT}; "
+                                  "wait for Required on a compatible main commit")
+                build = False
             found = previews(version, tags)
             print(f"tag={tag}")
             print(f"build={'true' if build else 'false'}")
             print(f"latest={found[max(found)] if found else ''}")
-        else:
-            for path in assemble(args.commit, args.tag, args.out, args.inputs):
+            if not compatible:
+                print("reason=release-tools")
+        elif args.command == "assemble":
+            changes = json.loads(Path(args.changes).read_text(encoding="utf-8"))
+            for path in assemble(args.commit, args.tag, args.out, args.inputs, changes):
                 print(path.relative_to(Path(args.out)).as_posix())
-    except (Failure, OSError, ValueError, EOFError, tarfile.TarError, zipfile.BadZipFile,
+        else:
+            if not re.fullmatch(PREVIEW, args.tag):
+                raise Failure(f"not a preview tag: {args.tag}")
+            if args.command == "inventory":
+                print("\n".join([*public_names(args.tag), "SHA256SUMS"]))
+            else:
+                if not re.fullmatch(REVISION, args.commit):
+                    raise Failure(f"not a full commit id: {args.commit}")
+                print(json.dumps(collect_changes(args.tag, args.commit), sort_keys=True))
+    except (Failure, appimage.Failure, OSError, ValueError, EOFError, tarfile.TarError, zipfile.BadZipFile,
             subprocess.CalledProcessError) as error:
         print(f"release: {error}", file=sys.stderr)
         return 1

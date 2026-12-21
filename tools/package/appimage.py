@@ -13,6 +13,7 @@ See README.md.
 
 Usage:
   appimage.py fetch DIR
+  appimage.py prepare-sources DIR
   appimage.py runtime SOURCES OUT
   appimage.py pack PLAYER.tar.gz RUNTIME SOURCES OUT [--verify]
   appimage.py published      names of the source archives a release must offer
@@ -22,8 +23,10 @@ import argparse
 import datetime
 import gzip
 import hashlib
+import io
 import json
 import os
+import re
 import shutil
 import stat
 import struct
@@ -76,11 +79,12 @@ SOURCES = {
         "musl", "1.2.5", "MIT", "COPYRIGHT",
     ),
 }
-# What a release must offer beside the AppImage: the runtime's own source,
-# everything above and Alpine's musl patches. libfuse's LGPL needs the
+# Source archive members a release must offer with the AppImage: the runtime's
+# own source, everything above and Alpine's musl patches. libfuse's LGPL needs the
 # runtime, libfuse and the C library it is linked with; the rest is for
 # convenience.
 PUBLISHED = (RUNTIME_SOURCE, *SOURCES, MUSL_PACKAGING)
+SOURCE_BUNDLE = "Pinch64-{v}-AppImage-runtime-source.tar.gz"
 IMAGE = "pinch64-appimage-build:3.21.10"
 SQUASHFS = (
     "-comp", "zstd", "-b", "1M", "-all-root", "-no-xattrs", "-noappend", "-reproducible",
@@ -153,6 +157,191 @@ def check_sources(sources):
     for name in PUBLISHED:
         if not (sources / name).is_file():
             raise Failure(f"missing {name}")
+
+
+def source_index(tag, commit, digests):
+    """The release identity and pinned build inputs accompanying the six archives."""
+    if not isinstance(tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-preview\.[1-9][0-9]*)?", tag):
+        raise Failure("invalid runtime-source release tag")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise Failure("invalid runtime-source release commit")
+    if not isinstance(digests, dict) or set(digests) != set(PUBLISHED):
+        raise Failure("runtime-source index must name exactly the six source archives")
+    if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in digests.values()):
+        raise Failure("invalid runtime-source member digest")
+    return {
+        "release": tag, "pinch64": commit, "runtime": RUNTIME_COMMIT,
+        "aports": APORTS_COMMIT, "musl_dev": MUSL_DEV,
+        "alpine": {"name": ALPINE[0], "url": ALPINE[1], "sha256": ALPINE[2]},
+        "sources": dict(sorted(digests.items())),
+    }
+
+
+def source_guide(tag, commit):
+    version = tag.removeprefix("v")
+    folder = SOURCE_BUNDLE.format(v=version).removesuffix(".tar.gz")
+    return f"""# AppImage runtime sources for Pinch64 {version}
+
+These are developer sources, not packages needed to run Pinch64.
+The six component archives retain their original filenames and bytes.
+SOURCES.json records their SHA-256 digests and the release/build revisions.
+Check this collection against the release's SHA256SUMS before extracting it.
+
+## Rebuild the runtime
+
+Also obtain Pinch64-{version}-source.tar.gz from the same release.
+Its Pinch64 source is commit {commit}. Extract it separately and run the
+following from its pinch64-{commit[:12]} directory. Replace RUNTIME_SOURCES
+with the absolute path to this extracted {folder} directory, and choose a
+new output directory.
+
+    python3 -I -B tools/package/appimage.py prepare-sources RUNTIME_SOURCES
+    python3 -I -B tools/package/appimage.py runtime RUNTIME_SOURCES NEW_RUNTIME
+
+The first command checks this collection, then downloads only the pinned
+Alpine minirootfs if it is absent. An existing minirootfs must match its pin.
+It does not replace or fetch the six component archives. Do not run the
+fetch command on this directory: that command creates a new full input set.
+The two .commit files are the revision markers used by the runtime builder.
+
+Use a Linux x86-64 host with Python 3.11+, curl and Docker. Runtime building
+downloads Alpine build packages, so this procedure is not entirely offline.
+The runtime command builds twice and checks that its outputs are identical.
+Alpine's musl-dev pin and packaging revision must remain available; the
+matching packaging guide explains how to update them together if necessary.
+
+## Repack the player or modify a library
+
+Obtain the matching Pinch64-{version}-Linux-x64.tar.gz player archive.
+With squashfs-tools installed, use the matching source scripts to pack it:
+
+    python3 -I -B tools/package/appimage.py pack PLAYER.tar.gz NEW_RUNTIME RUNTIME_SOURCES NEW.AppImage --verify
+
+Alternatively, rebuild the player using SOURCE.md in the separate application
+source archive. This runtime collection alone does not contain the player.
+
+To use a modified libfuse or another component, first prepare the original
+inputs as above. Then edit the component archive and the matching source
+pins/build script to describe the change, and run runtime and pack again.
+Keep the original source collection unchanged as a reference. Review the
+library's license and preserve its notices. The application can also run
+from its tar archive or extracted AppImage without this runtime.
+
+## Provenance and notices
+
+Runtime: {RUNTIME_REPOSITORY}/tree/{RUNTIME_COMMIT}
+Alpine musl packaging: {APORTS_REPOSITORY}/tree/{APORTS_COMMIT}/main/musl
+Linked musl package: {MUSL_DEV}
+
+The runtime archive includes its MIT license and the libfuse mount patch.
+libfuse uses LGPL-2.1-only; squashfuse and zstd use their BSD licenses;
+musl and the Alpine musl packaging retain their upstream license notices.
+The component archives contain their source and license texts. The matching
+AppImage retains licenses/AppImage-runtime/ with notices, its SBOM, runtime
+digest, package list and link-input record.
+"""
+
+
+def source_metadata(tag, commit, digests):
+    index = source_index(tag, commit, digests)
+    return {
+        "type2-runtime.commit": (RUNTIME_COMMIT + "\n").encode(),
+        "aports.commit": (APORTS_COMMIT + "\n").encode(),
+        "SOURCES.json": (json.dumps(index, sort_keys=True, indent=2) + "\n").encode(),
+        "README.md": source_guide(tag, commit).encode(),
+    }
+
+
+def source_members(sources, tag, commit):
+    """Read only the already-verified inputs supplied by release assembly."""
+    if set(sources) != set(PUBLISHED):
+        raise Failure("runtime-source bundle needs exactly the six source archives")
+    contents = {}
+    for name in PUBLISHED:
+        path = Path(sources[name])
+        if path.is_symlink() or not path.is_file():
+            raise Failure(f"missing regular runtime source {name}")
+        contents[name] = path.read_bytes()
+    digests = {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}
+    return {**contents, **source_metadata(tag, commit, digests)}
+
+
+def check_source_bundle(bundle, sources, tag, commit):
+    """Compare the complete archive with its verified inputs without extracting it."""
+    expected = source_members(sources, tag, commit)
+    prefix = SOURCE_BUNDLE.format(v=tag.removeprefix("v")).removesuffix(".tar.gz") + "/"
+    seen = set()
+    with tarfile.open(bundle, "r:gz") as tar:
+        for entry in tar:
+            name = entry.name.removeprefix(prefix)
+            if name == entry.name or name not in expected or name in seen or not entry.isfile():
+                raise Failure(f"unexpected or duplicate runtime-source member {entry.name}")
+            seen.add(name)
+            if (entry.mode, entry.uid, entry.gid, entry.mtime) != (0o644, 0, 0, 0):
+                raise Failure(f"unexpected runtime-source metadata for {name}")
+            if entry.size != len(expected[name]) or tar.extractfile(entry).read() != expected[name]:
+                raise Failure(f"runtime-source contents differ for {name}")
+    if seen != set(expected):
+        raise Failure(f"missing runtime-source members: {sorted(set(expected) - seen)}")
+
+
+def bundle_sources(sources, out, tag, commit):
+    """Group verified archives after release.check_inputs; retain all inner bytes."""
+    contents = source_members(sources, tag, commit)
+    prefix = SOURCE_BUNDLE.format(v=tag.removeprefix("v")).removesuffix(".tar.gz") + "/"
+    with tempfile.TemporaryDirectory(dir=out.parent) as temp:
+        staged = Path(temp) / out.name
+        with staged.open("xb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+            with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
+                for name, data in sorted(contents.items()):
+                    entry = tarfile.TarInfo(prefix + name)
+                    entry.size = len(data)
+                    entry.mode = 0o644
+                    tar.addfile(entry, io.BytesIO(data))
+        check_source_bundle(staged, sources, tag, commit)
+        staged.replace(out)
+    return out
+
+
+def check_extracted_sources(directory):
+    """Validate an unchanged extracted release collection before preparing a build."""
+    index_path = directory / "SOURCES.json"
+    if index_path.is_symlink() or not index_path.is_file():
+        raise Failure("missing regular runtime-source index")
+    index = json.loads(index_path.read_bytes())
+    if not isinstance(index, dict):
+        raise Failure("invalid runtime-source index")
+    expected = source_index(index.get("release"), index.get("pinch64"), index.get("sources"))
+    if index != expected:
+        raise Failure("runtime-source index does not match the pinned build inputs")
+    metadata = source_metadata(index["release"], index["pinch64"], index["sources"])
+    names = {path.name for path in directory.iterdir()}
+    required = set(PUBLISHED) | set(metadata)
+    if names - {ALPINE[0]} != required:
+        raise Failure("extracted runtime-source inventory differs from the release collection")
+    for name in required | (names & {ALPINE[0]}):
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise Failure(f"runtime-source member is not a regular file: {name}")
+    for name, data in metadata.items():
+        if (directory / name).read_bytes() != data:
+            raise Failure(f"runtime-source contents differ for {name}")
+    for name, digest in index["sources"].items():
+        if sha256(directory / name) != digest:
+            raise Failure(f"runtime-source contents differ for {name}")
+    check_sources(directory)
+    return index
+
+
+def prepare_sources(directory):
+    """Use the supplied source archives; fetch only the separate build root."""
+    check_extracted_sources(directory)
+    root = directory / ALPINE[0]
+    if not root.exists():
+        download(ALPINE[1], ALPINE[2], root)
+    if sha256(root) != ALPINE[2]:
+        raise Failure(f"{root.name}: unexpected SHA-256")
+    print(f"Verified runtime sources and {root.name}; ready for the runtime command.")
 
 
 def fetch(directory):
@@ -294,8 +483,13 @@ def notices(appdir, runtime_dir, sources):
         f"{MUSL_PACKAGING} (main/musl of {APORTS_REPOSITORY} at {APORTS_COMMIT}).",
         f"The runtime's SHA-256 is {sha256(runtime)}.",
         "",
-        "A release that distributes this AppImage also offers every source archive",
-        "above. To use a modified libfuse, change it in the runtime sources and",
+        "This release offers the archives above in its versioned",
+        "Pinch64-<version>-AppImage-runtime-source.tar.gz source collection.",
+        "It contains the revision markers, member hashes and reconstruction guide.",
+        "Use the matching Pinch64 application source for the packaging scripts.",
+        "The prepare-sources command checks the extracted collection and fetches",
+        "only its pinned Alpine build root. To use a modified libfuse, prepare",
+        "the original inputs first, then change the runtime sources and",
         "rebuild with build-runtime.sh, whose archive names and appimage.py's",
         "digests you edit to match (and its musl-dev pin and aports commit, together,",
         "once Alpine has a newer musl-dev), then run `appimage.py pack` on the release's",
@@ -474,6 +668,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("fetch").add_argument("dir", type=Path)
+    commands.add_parser("prepare-sources").add_argument("dir", type=Path)
     commands.add_parser("published")
     runtime = commands.add_parser("runtime")
     runtime.add_argument("sources", type=Path)
@@ -490,6 +685,8 @@ def main():
             print("\n".join(PUBLISHED))
         elif args.command == "fetch":
             fetch(args.dir.resolve())
+        elif args.command == "prepare-sources":
+            prepare_sources(args.dir.resolve())
         elif args.command == "runtime":
             build_runtime(args.sources.resolve(), args.out.resolve())
         else:

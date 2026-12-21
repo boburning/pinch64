@@ -76,6 +76,21 @@ off source, symbols, logs and checksum files. In the release notes provide
 or link to source, notices, requirements, limitations, trusted digests and
 version-matched [player guidance](../package/PLAYER.md).
 
+Within an eligible release, Windows ZIP and Linux AppImage lead the
+standalone choices. The Linux archive stays visible as the option that
+runs without FUSE. Libretro cores have their own section for frontend
+users. Labels and filenames organize packages only after approval; familiar
+filenames never supply approval. Historical labels and names remain usable,
+and other approved formats remain in a secondary group. Clearly named source,
+runtime-source, symbol, log and checksum files cannot become application
+downloads, even if they receive a package label by mistake.
+
+Missing platform downloads are stated explicitly. Never fill a missing
+platform with an asset from a different release. File details retain the
+exact name and available digest without crowding the initial choice.
+Release notes and their source links stay accessible through **All releases
+on GitHub**, including when no application package is approved.
+
 Each channel shows its newest published `v`-tagged release with an eligible
 uploaded, nonempty package. Other releases, such as the players' Qt sources,
 are ignored. Stable leads and preview remains separate. Drafts and
@@ -196,6 +211,11 @@ local links and unique IDs. For interface changes, exercise these cases.
   Fit two short written verdicts at 390 × 664 and 1440 × 900 before scrolling.
   Read the complete reasons on scroll. Try expanded evidence and a long
   query at 320 px and across the wide layout breakpoint.
+- In Downloads, use an approved fixture with both standalone players, the
+  Linux archive and both cores. Check the two primary choices, visible
+  FUSE-free archive, separate core links and expandable file details at
+  desktop and mobile widths. Repeat with an unlabelled preview, a missing
+  platform and a withdrawal that leaves only an older approved release.
 
 Output is disposable and belongs under `target/` or outside the checkout.
 The generator refuses source directories and unowned existing output. It
