@@ -596,7 +596,7 @@ extern "C" int e20_runtime_main(const uint8_t* rom, size_t rom_len, uint32_t mem
         load_overlays(0x1000, e20_entry, 0x100000);
         context.f_odd = &context.f0.u32h;
         context.mips3_float_mode = false;
-        MEM_W(0x80000318, 0) = mem_size;  // osMemSize: the game is told 4 MiB
+        MEM_W((int32_t)0x80000318, 0) = mem_size;  // osMemSize: the game is told 4 MiB
         try {
             recomp_entrypoint(rdram, &context);
         } catch (ultramodern::thread_terminated&) {

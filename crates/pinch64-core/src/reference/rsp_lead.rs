@@ -29,7 +29,12 @@
 use crate::{GuestTime, PhysicalAddress, machine::Machine, rsp::Rsp};
 
 /// The longest lead, in CPU ticks.
+#[cfg(not(feature = "e20-research"))]
 const MAX_TICKS: u64 = 1536;
+/// E20 tuning: with the CPU parked, nothing observes a lead before the
+/// request's event, so leads may run longer (host scheduling only).
+#[cfg(feature = "e20-research")]
+const MAX_TICKS: u64 = 1 << 16;
 /// The shortest lead after the CPU observed a previous one.
 const MIN_TICKS: u64 = 24;
 /// A lead shorter than this waits as long again before the next attempt,
