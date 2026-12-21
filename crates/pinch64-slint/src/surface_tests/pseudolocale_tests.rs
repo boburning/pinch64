@@ -239,7 +239,12 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         showing: true,
         readable: true,
         key: "2".into(),
-        keys: ModelRc::new(VecModel::from(vec!["A".into(); 20])),
+        keys: ModelRc::new(VecModel::from(
+            std::iter::repeat_n("A", 18)
+                .chain(["Tab", "F8", "F2", "F1", "F9", "F10", "F11"])
+                .map(slint::SharedString::from)
+                .collect::<Vec<_>>(),
+        )),
         ..Default::default()
     });
     draw(ui);

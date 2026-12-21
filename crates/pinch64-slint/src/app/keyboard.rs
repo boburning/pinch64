@@ -2,10 +2,11 @@
 
 use pinch64_player::speed::{Control, HOTKEYS};
 use pinch64_player::{EditResult, Observation, Pending, Phase, Player, Problem, SpeedSettings};
-use slint::winit_030::winit::keyboard::{KeyCode, PhysicalKey};
+use slint::winit_030::winit::event::KeyEvent;
+use slint::winit_030::winit::keyboard::{Key, KeyCode, PhysicalKey};
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::input::{portable, speed_code, speed_label};
+use crate::input::{player_key, portable, speed_code, speed_label};
 use crate::{AppWindow, KeyboardAction, KeyboardStatus as Status, KeyboardView};
 
 pub(super) struct Editor {
@@ -26,10 +27,12 @@ fn control(row: usize) -> Option<Control> {
 }
 
 /// The stored code a key press gives the row being captured.
-fn row_code(row: usize, key: KeyCode) -> Option<u8> {
+fn row_code(row: usize, physical: KeyCode, logical: &Key) -> Option<u8> {
     match control(row) {
-        Some(control) => speed_code(key).filter(|&code| control.accepts(code)),
-        None => portable(key),
+        Some(control) => {
+            speed_code(player_key(physical, logical)?).filter(|&code| control.accepts(code))
+        }
+        None => portable(physical),
     }
 }
 
@@ -250,16 +253,10 @@ impl super::Desktop {
 
     /// Winit supplies physical positions, including the keypad. Slint also
     /// receives synthesized navigation from the controller, never bindings.
-    pub(super) fn capture_key(
-        &mut self,
-        ui: &AppWindow,
-        key: PhysicalKey,
-        repeat: bool,
-        synthetic: bool,
-    ) {
-        let code = match key {
+    pub(super) fn capture_key(&mut self, ui: &AppWindow, event: &KeyEvent, synthetic: bool) {
+        let code = match event.physical_key {
             PhysicalKey::Code(k) => {
-                if !self.keys.capture(k, repeat, synthetic) {
+                if !self.keys.capture(k, event.repeat, synthetic) {
                     return;
                 }
                 if k == KeyCode::Escape {
@@ -267,9 +264,10 @@ impl super::Desktop {
                     self.observe(ui, false);
                     return;
                 }
-                row_code((self.keyboard.view.capture - 1) as usize, k)
+                let row = (self.keyboard.view.capture - 1) as usize;
+                row_code(row, k, &event.logical_key)
             }
-            _ if repeat || synthetic => return,
+            _ if event.repeat || synthetic => return,
             _ => None,
         };
         if self.modifiers.is_empty()
@@ -289,20 +287,48 @@ impl super::Desktop {
 mod tests {
     use super::*;
     use pinch64_player::speed::{Hotkey, key};
+    use slint::winit_030::winit::keyboard::NamedKey;
+
+    #[test]
+    fn shortcuts_and_speed_keys_capture_the_function_name_shown_by_the_desktop() {
+        assert_eq!(row_code(23, KeyCode::F10, &NamedKey::F6.into()), Some(0xF6));
+        assert_eq!(
+            row_code(19, KeyCode::F10, &NamedKey::F8.into()),
+            Some(key::F8)
+        );
+        assert_eq!(
+            row_code(23, KeyCode::F10, &NamedKey::AudioVolumeUp.into()),
+            None
+        );
+        assert_eq!(
+            row_code(8, KeyCode::KeyX, &Key::Character("v".into())),
+            Some(b'X')
+        );
+        assert_eq!(
+            row_code(18, KeyCode::Minus, &Key::Character("ß".into())),
+            Some(b'-')
+        );
+    }
 
     #[test]
     fn player_rows_take_their_keys_and_game_rows_take_game_keys() {
-        assert_eq!(row_code(0, KeyCode::KeyX), Some(b'X'));
-        assert_eq!(row_code(17, KeyCode::F3), None);
+        let x = Key::Character("x".into());
+        let f3 = NamedKey::F3.into();
+        let tab = NamedKey::Tab.into();
+        assert_eq!(row_code(0, KeyCode::KeyX, &x), Some(b'X'));
+        assert_eq!(row_code(17, KeyCode::F3, &f3), None);
         for row in PLAYER_ROWS {
-            assert_eq!(row_code(row, KeyCode::F3), Some(0xF3));
-            assert_eq!(row_code(row, KeyCode::KeyX), None);
+            assert_eq!(row_code(row, KeyCode::F3, &f3), Some(0xF3));
+            assert_eq!(row_code(row, KeyCode::KeyX, &x), None);
         }
         // Speed rows also take Tab; hotkey rows take only function keys.
-        assert_eq!(row_code(18, KeyCode::Tab), Some(key::TAB));
-        assert_eq!(row_code(20, KeyCode::Tab), None);
-        assert_eq!(row_code(24, KeyCode::Backquote), None);
-        assert_eq!(row_code(25, KeyCode::F3), None);
+        assert_eq!(row_code(18, KeyCode::Tab, &tab), Some(key::TAB));
+        assert_eq!(row_code(20, KeyCode::Tab, &tab), None);
+        assert_eq!(
+            row_code(24, KeyCode::Backquote, &Key::Character("`".into())),
+            None
+        );
+        assert_eq!(row_code(25, KeyCode::F3, &f3), None);
     }
 
     #[test]

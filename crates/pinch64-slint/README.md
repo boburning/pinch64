@@ -203,8 +203,11 @@ a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
 Tab, F8 and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
-Open **Keyboard…** while paused to see all current bindings. Choose a
-control and press an unmodified key. Using an assigned key swaps the two
+Open **Keyboard…** while paused to see all current bindings. Game controls,
+Tab and punctuation use physical US keyboard positions. For F1 to F12,
+the player and editor use the function key your desktop sends, including
+when you bind one to a speed control. Choose a control and press an
+unmodified key. Using an assigned key swaps the two
 controls. Changes save immediately. **Reset all keys** restores the defaults.
 
 Use Back on controller 1 to pause. In the pause menu, use the D-pad to

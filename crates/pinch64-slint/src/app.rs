@@ -18,7 +18,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
-use crate::input::{Context, Keys, Mods, speed_key};
+use crate::input::{Context, Keys, Mods, player_key, speed_key};
 use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
@@ -448,7 +448,7 @@ impl Desktop {
                 if self.context() == Context::Menu {
                     self.menu.invalidate();
                     if self.keyboard.capturing() && event.state == ElementState::Pressed {
-                        self.capture_key(ui, event.physical_key, event.repeat, *is_synthetic);
+                        self.capture_key(ui, event, *is_synthetic);
                         return EventResult::PreventDefault;
                     }
                 }
@@ -493,8 +493,9 @@ impl Desktop {
                         self.keys.set_speed_keys(fast, slow);
                     }
                     let used = match event.state {
-                        ElementState::Pressed => self.keys.press(
+                        ElementState::Pressed => self.keys.press_mapped(
                             key,
+                            player_key(key, &event.logical_key),
                             if self.modifiers.is_empty() {
                                 Mods::None
                             } else if self.modifiers == ModifiersState::SHIFT {

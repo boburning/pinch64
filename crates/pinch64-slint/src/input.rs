@@ -3,7 +3,7 @@
 //! Physical gameplay input. Menu shortcuts and text stay with Slint.
 use std::collections::HashMap;
 
-use slint::winit_030::winit::keyboard::KeyCode;
+use slint::winit_030::winit::keyboard::{Key, KeyCode, NamedKey};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Context {
@@ -110,9 +110,10 @@ impl Keys {
     }
 
     /// True when the event belongs to the player instead of a Slint control.
-    pub fn press(
+    pub fn press_mapped(
         &mut self,
         key: KeyCode,
+        player_key: Option<KeyCode>,
         mods: Mods,
         repeat: bool,
         synthetic: bool,
@@ -144,9 +145,9 @@ impl Keys {
             return true;
         }
         if self.context == Context::Game
-            && let Some((latch, held)) = if key == fast_key {
+            && let Some((latch, held)) = if player_key == Some(fast_key) {
                 Some((&mut self.fast_latch, Held::FastForward))
-            } else if key == slow_key {
+            } else if player_key == Some(slow_key) {
                 Some((&mut self.slow_latch, Held::SlowMotion))
             } else {
                 None
@@ -237,6 +238,19 @@ impl Keys {
             _ => mask,
         })
     }
+}
+
+/// Match the function key Slint receives for a shortcut, both when
+/// assigning it and when checking whether a speed key consumes it first.
+/// Keep physical identity for gameplay, held keys, Tab and punctuation.
+pub fn player_key(physical: KeyCode, logical: &Key) -> Option<KeyCode> {
+    use NamedKey::*;
+    const FUNCTIONS: [NamedKey; 12] = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12];
+    if !speed_code(physical).is_some_and(pinch64_player::speed::key::function) {
+        return Some(physical);
+    }
+    let index = FUNCTIONS.iter().position(|name| logical == name)?;
+    speed_key(pinch64_player::speed::key::F1 + index as u8)
 }
 
 /// The stored code of a key a speed control or hotkey can use. See
@@ -371,6 +385,43 @@ mod tests {
     use KeyCode::*;
 
     const DEFAULT: &[u8; 18] = b"<>v^TGFHXCASZIKJL\r";
+
+    impl Keys {
+        fn press(
+            &mut self,
+            key: KeyCode,
+            mods: Mods,
+            repeat: bool,
+            synthetic: bool,
+            bindings: &[u8; 18],
+        ) -> bool {
+            self.press_mapped(key, Some(key), mods, repeat, synthetic, bindings)
+        }
+    }
+
+    #[test]
+    fn function_keys_follow_the_layout_but_the_original_press_owns_release() {
+        let mut keys = Keys::default();
+        keys.context(Context::Game);
+        let screenshot = player_key(F8, &NamedKey::F10.into());
+        let slow = player_key(F10, &NamedKey::F8.into());
+        assert_eq!(screenshot, Some(F10));
+        assert_eq!(slow, Some(F8));
+        assert!(!keys.press_mapped(F8, screenshot, Mods::None, false, false, DEFAULT));
+        assert!(!keys.slow_motion());
+        assert!(keys.press_mapped(F10, slow, Mods::None, false, false, DEFAULT));
+        assert!(keys.slow_motion());
+        assert!(!keys.release(F8));
+        assert!(keys.slow_motion());
+        assert!(keys.release(F10));
+        assert!(!keys.slow_motion());
+
+        let x = player_key(KeyX, &Key::Character("v".into()));
+        assert!(keys.press_mapped(KeyX, x, Mods::None, false, false, DEFAULT));
+        assert_eq!(keys.mask(), 1 << 8);
+        assert!(keys.release(KeyX));
+        assert_eq!(keys.mask(), 0);
+    }
 
     #[test]
     fn a_captured_key_cannot_reactivate_the_editor_or_become_game_input() {
