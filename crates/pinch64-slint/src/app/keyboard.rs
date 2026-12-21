@@ -118,14 +118,17 @@ impl Editor {
                 self.view.keys = labels(player);
             }
             // The game keys are reset. Now the speed keys, in their own file.
-            if std::mem::take(&mut self.reset_speed)
-                && result == EditResult::Saved
-                && player.change_speed(profile, player.speed().default_keys())
-            {
-                self.resetting_speed = true;
+            // An unconfirmed game-key save stops there and says so.
+            let second = std::mem::take(&mut self.resetting_speed);
+            if std::mem::take(&mut self.reset_speed) && result == EditResult::Saved {
+                if player.change_speed(profile, player.speed().default_keys()) {
+                    self.resetting_speed = true;
+                } else {
+                    // The game keys are restored; the speed keys never queued.
+                    self.view.status = Status::SpeedFailed;
+                }
                 return;
             }
-            let second = std::mem::take(&mut self.resetting_speed);
             self.view.status = match result {
                 // The game keys were already restored.
                 EditResult::Invalid | EditResult::Failed if second => Status::SpeedFailed,
