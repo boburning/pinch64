@@ -17,6 +17,7 @@
 //! - a byte matching the latest PI copy past the image end;
 //! - a byte written by a CPU store inside the range;
 //! - otherwise an external byte, kept with its value and segment.
+//!
 //! Only the first load of each byte in a segment can supply an entry
 //! input. A later load through a stale alias can fail to replay, but
 //! cannot change an earlier load by replacing its entry input.
