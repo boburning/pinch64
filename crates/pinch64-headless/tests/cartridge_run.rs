@@ -5268,6 +5268,77 @@ fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
 }
 
 #[test]
+fn code_replay_counts_a_rom_copy_before_the_fill_even_without_reentry() {
+    let scratch = Scratch::new("replay-pi-order");
+    let base = 0x8000_0000 | SEGMENT;
+    let word = 0x2402_0042; // addiu v0, zero, 66
+    for bytes in [8, 32] {
+        // The producer stores a line, then calls a routine outside the
+        // range. The routine replaces part or all of it with identical
+        // cartridge bytes. The line is first filled after the call.
+        let mut code = vec![0x3c10_a000, 0x3c09_2402, 0x3529_0042]; // s0 = KSEG1, t1 = word
+        code.extend((0..32).step_by(4).map(|off| 0xae09_0000 | (BUILT + off)));
+        let call = code.len();
+        code.extend([0, 0]);
+        let back = base + 4 * code.len() as u32;
+        code.extend([0, 0xbe14_0000 | BUILT]); // nop; cache Fill I, BUILT(s0)
+        code.extend(video());
+        code.extend(IDLE);
+        code[call] = jal(base + 4 * code.len() as u32);
+        code.push(0x3c08_a460); // t0 = PI
+        code.extend(store(0, BUILT));
+        code.extend(store(4, 0x1000_1000 + RDP_LIST - SEGMENT));
+        code.extend(store(12, bytes - 1));
+        code.extend(pi_wait());
+        code.extend([0x03e0_0008, 0]); // jr ra; nop
+        let rom = scratch.file(&format!("copy-{bytes}.z64"), &image(&code, &[word; 8]));
+
+        let capture = |end: u32| {
+            let record = scratch.0.join(format!("{bytes}-{end}.jsonl"));
+            let out = record.with_extension("json");
+            let (output, mut json) = run_json(
+                &rom,
+                &[
+                    "--fields",
+                    "1",
+                    "--code-record",
+                    record.to_str().unwrap(),
+                    "--code-stores",
+                    "--code-replay",
+                    &format!("{base:x}:{end:x}"),
+                    "--code-replay-out",
+                    out.to_str().unwrap(),
+                ],
+            );
+            assert!(output.status.success(), "{json}");
+            let replay = json["code_replay"].take();
+            assert_eq!(replay["segments"], if end == back { 1 } else { 2 });
+            assert_eq!(replay["captured_steps"], (end - base) / 4);
+            assert_eq!(replay["replayed_steps"], replay["captured_steps"]);
+            for key in ["register_mismatches", "exit_mismatches", "dropped"] {
+                assert_eq!(replay[key], 0);
+            }
+            assert_eq!(replay["words_checked"], 8);
+            assert_eq!(replay["words_matched"], 8 - bytes / 4, "{replay}");
+            let file: Value = serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+            let listed = file["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|line| hex_u32(&line["physical"]) == BUILT);
+            if bytes == 32 {
+                assert_eq!(listed.unwrap()["verified_by"], "image");
+            } else {
+                assert!(listed.is_none());
+            }
+            (json, std::fs::read(record).unwrap())
+        };
+        // Including the NOP on return cannot change the evidence.
+        assert_eq!(capture(back), capture(back + 4));
+    }
+}
+
+#[test]
 fn code_replay_needs_a_store_even_when_the_word_is_zero() {
     let scratch = Scratch::new("code-replay-sc");
     // Build an idle loop. LL reads its zero delay slot, SC writes it back.
