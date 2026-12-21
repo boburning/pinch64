@@ -245,13 +245,10 @@ impl Progress {
         let review = self.review.as_ref();
         let focus = match self.focus {
             Intent::SaveDetails if view.save_failures().next().is_none() => Intent::Progress,
-            // A hotkey from the menu keeps focus on its row unless a save
-            // problem or an interruption needs the same row as Resume.
-            Intent::Resume | Intent::QuickSave | Intent::QuickLoad
-                if view.save_failures().next().is_some() =>
-            {
-                Intent::SaveDetails
-            }
+            Intent::Resume if view.save_failures().next().is_some() => Intent::SaveDetails,
+            // A hotkey from the menu keeps focus on its row, even beside a
+            // save problem the player already passed. Only a stopped game,
+            // which removes Resume, moves it.
             Intent::Resume | Intent::QuickSave | Intent::QuickLoad
                 if view.phase == Phase::Interrupted =>
             {
@@ -426,6 +423,9 @@ mod tests {
                 ..Progress::default()
             };
             view.phase = Phase::Paused;
+            view.conflicts = 0;
+            assert_eq!(progress.project(&view).focus, intent);
+            view.conflicts = 1;
             assert_eq!(progress.project(&view).focus, intent);
             view.phase = Phase::Interrupted;
             assert_eq!(progress.project(&view).focus, Intent::Progress);
