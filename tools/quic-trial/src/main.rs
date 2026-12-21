@@ -2567,8 +2567,9 @@ struct Peer<'a> {
     states: std::sync::mpsc::Receiver<Vec<u8>>,
     /// The machine is running a request, so it has no state to give.
     running: bool,
-    /// Requests the machine has run.
+    /// Requests the machine has run, and the first it ran.
     done: u32,
+    start: u32,
     /// Guests without state that linked while the machine ran.
     deferred: Vec<(quinn::Connection, quinn::SendStream, Vec<u8>)>,
     /// On a guest, the host's seat, and when and how its link ended for
@@ -2723,11 +2724,13 @@ impl Peer<'_> {
         };
         let options = self.options;
         let host = self.host_seat.clone();
+        // A seat already at rest is not waited for: it stays at rest.
         let mut waiting: Vec<Vec<usize>> = options
             .pins
             .iter()
             .map(|(_, seat)| seat.clone())
             .filter(|seat| *seat != host)
+            .filter(|seat| !seat.iter().all(|&port| self.rest_from(port).is_some()))
             .collect();
         let mut links = Vec::new();
         // Per port, the most entries this peer or any linked guest holds.
@@ -2767,6 +2770,10 @@ impl Peer<'_> {
         self.relay = true;
         self.down = links.iter().map(|_| None).collect();
         self.waiting = vec![false; links.len()];
+        // Every guest learns of each seat at rest from the new host too.
+        for link in &links {
+            self.send_rests(link);
+        }
         self.links = links;
         // Each lost seat's entries end at the most anyone holds: a peer
         // that ran a request held its entry `request - DELAY`.
@@ -3213,6 +3220,13 @@ impl Peer<'_> {
 
     fn control(&mut self, from: usize, message: Control) -> Result<(), String> {
         match message {
+            // A stop comes from what the host holds, so no peer can have run
+            // past it.
+            Control::Stop(stop) if stop < self.done => {
+                return Err(format!(
+                    "the stop at {stop} arrived after this peer ran past it"
+                ));
+            }
             Control::Stop(stop) => {
                 self.stop = Some(self.stop.map_or(stop, |earlier| earlier.min(stop)));
             }
@@ -3255,16 +3269,27 @@ impl Peer<'_> {
             // The host holds back no entry this peer needs before the
             // switch, and none after it arrives: a peer that ran the
             // request already got entries the departed seat never made.
-            Control::Rest(at, _) if at < self.done => {
-                return Err(format!(
-                    "the switch to rest at {at} arrived after this peer ran past it"
-                ));
-            }
             Control::Rest(at, set) => {
                 let ports: Vec<usize> = (0..4).filter(|port| set & (1 << port) != 0).collect();
-                if !self.rests.contains(&(at, ports.clone())) {
-                    self.rests.push((at, ports));
+                // A guest that links again is told every switch again.
+                if self.rests.contains(&(at, ports.clone())) {
+                    return Ok(());
                 }
+                if at > self.options.fields
+                    || ports.iter().any(|port| self.options.ports.contains(port))
+                {
+                    return Err(format!(
+                        "a switch to rest at {at} of this peer's own or no ports"
+                    ));
+                }
+                // A guest that resumed past the switch took it with the
+                // host's state; one that ran past it did not.
+                if self.start <= at && at < self.done {
+                    return Err(format!(
+                        "the switch to rest at {at} arrived after this peer ran past it"
+                    ));
+                }
+                self.rests.push((at, ports));
             }
             _ => {}
         }
@@ -3638,6 +3663,7 @@ impl Peer<'_> {
         // A host keeps a link open until its guest has the latest stop and
         // every switch to rest.
         let told = !self.relay
+            || link.closed == Some(true)
             || (self.stop.is_none_or(|stop| {
                 link.stop_acked.load(std::sync::atomic::Ordering::Relaxed) == stop
             }) && link.rest_acked.load(std::sync::atomic::Ordering::Relaxed)
@@ -3854,6 +3880,7 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         states,
         running: false,
         done: start,
+        start,
         deferred: Vec::new(),
         host_seat,
         host_lost: None,
