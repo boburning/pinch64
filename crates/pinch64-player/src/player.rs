@@ -22,11 +22,12 @@ use pinch64_host::{
 };
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
+use pinch64_sdl::speed::Settings as SpeedSettings;
 use pinch64_sdl::stick_settings::Settings as StickSettings;
 use pinch64_sdl::toggles::Settings as Toggles;
 use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
 use sdl3::event::Event;
-use sdl3::gamepad::{Button, Gamepad};
+use sdl3::gamepad::{Axis, Button, Gamepad};
 use sdl3::joystick::JoystickId;
 use sdl3::keyboard::Scancode;
 use sdl3::{EventPump, Sdl};
@@ -76,9 +77,10 @@ pub struct Hold {
     pub blank: bool,
 }
 
-/// Uncapped play while [`Player::set_fast_forward`] holds it on. The guest
-/// runs exactly as at 1x. The host stops waiting, mutes audio and produces at
-/// most about one picture per 60 Hz host period.
+/// Fast-forward while [`Player::set_fast_forward`] or the primary gamepad's
+/// Back and right trigger chord holds it on. The guest runs exactly as at
+/// 1x. The host stops waiting unless the profile sets a limit, mutes audio
+/// and produces at most about one picture per 60 Hz host period.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FastForward {
     /// Guest time over host time in the latest complete measurement window.
@@ -399,6 +401,8 @@ pub struct Observation {
     pub hold: Option<Hold>,
     /// Fast-forward while playing. See [`FastForward`].
     pub fast_forward: Option<FastForward>,
+    /// Slow motion while playing. See [`Player::set_slow_motion`].
+    pub slow_motion: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -666,6 +670,8 @@ pub struct PacingHealth {
     pub requests: u64,
     /// Fast-forward steps. They advance guest time outside `requests`.
     pub uncapped_requests: u64,
+    /// Slow-motion steps, also outside `requests`.
+    pub slow_requests: u64,
     pub late_requests: u64,
     pub rebases: u64,
     pub max_late_ns: u64,
@@ -813,6 +819,8 @@ struct Output {
     hold: Option<Hold>,
     /// Fast-forward, only meaningful while [`Phase::Playing`].
     fast_forward: Option<FastForward>,
+    /// Slow motion, only meaningful while [`Phase::Playing`].
+    slow_motion: bool,
     /// Play resumed only to reach a Pak change, which ends in its own pause.
     /// Read only while [`Phase::Playing`]. A halt can leave it set until the
     /// next resume.
@@ -951,8 +959,12 @@ struct Exchange {
     input: Mutex<InputSample>,
     audio: Arc<AudioBuffer>,
     cancel_open: AtomicBool,
-    /// Requested by the event thread. Timed steps read it as they start.
+    /// Requested by the event thread. Timed steps read both as they start.
+    /// Fast-forward takes precedence.
     fast_forward: AtomicBool,
+    slow_motion: AtomicBool,
+    /// The profile's fast-forward limit and slow-motion speed.
+    speed: Mutex<SpeedSettings>,
 }
 
 impl Output {
@@ -1156,6 +1168,10 @@ pub struct Player {
     requested_paks: [PakPreference; gamepad::PORTS],
     game_boys: [Option<PathBuf>; gamepad::PORTS],
     input_active: bool,
+    keyboard_fast: bool,
+    keyboard_slow: bool,
+    /// Speed held on the primary gamepad at the latest service poll.
+    pad_speed: PadSpeed,
     window_focused: bool,
     sampled_menu: Option<ControllerMenu>,
     reserve_menu_buttons: bool,
@@ -1207,6 +1223,9 @@ impl Player {
             requested_paks: [PakPreference::Manual(PakChoice::NoPak); gamepad::PORTS],
             game_boys: Default::default(),
             input_active: false,
+            keyboard_fast: false,
+            keyboard_slow: false,
+            pad_speed: PadSpeed::default(),
             window_focused: false,
             sampled_menu: None,
             reserve_menu_buttons: false,
@@ -1304,6 +1323,15 @@ impl Player {
 
     pub(crate) fn set_sticks(&mut self, settings: StickSettings) {
         self.exchange.input.lock().unwrap().sticks = settings;
+    }
+
+    /// The profile's fast-forward limit and slow-motion speed.
+    pub fn speed(&self) -> SpeedSettings {
+        *self.exchange.speed.lock().unwrap()
+    }
+
+    pub(crate) fn set_speed(&mut self, speed: SpeedSettings) {
+        *self.exchange.speed.lock().unwrap() = speed;
     }
 
     pub(crate) fn toggles(&self) -> Toggles {
@@ -1835,6 +1863,10 @@ impl Player {
         }
         self.input_active = active;
         self.window_focused = window_focused;
+        if !active {
+            self.pad_speed = PadSpeed::default();
+            self.publish_speed();
+        }
         if !window_focused {
             self.sampled_menu = None;
             self.moving_gamepad_sticks = 0;
@@ -1887,10 +1919,38 @@ impl Player {
         (settled.filter(|_| ready), reserve_buttons)
     }
 
-    /// Run timed play uncapped while `on`. The event thread turns this off
-    /// whenever the game loses its keys, so a release is never missed.
+    /// Fast-forward while `on` from the keyboard, uncapped unless the
+    /// profile sets a limit. The event
+    /// thread turns this off whenever the game loses its keys, so a release
+    /// is never missed. Holding Back and the right trigger on the primary
+    /// gamepad also fast-forwards while the game has the controls.
     pub fn set_fast_forward(&mut self, on: bool) {
-        self.exchange.fast_forward.store(on, Ordering::Relaxed);
+        self.keyboard_fast = on;
+        self.publish_speed();
+    }
+
+    /// Run timed play at the profile's slow-motion speed while `on`, with
+    /// audio muted. Like
+    /// fast-forward, the event thread turns it off whenever the game
+    /// loses its keys, and Back with the left trigger also holds it.
+    /// Fast-forward takes precedence while both are on.
+    pub fn set_slow_motion(&mut self, on: bool) {
+        self.keyboard_slow = on;
+        self.publish_speed();
+    }
+
+    fn publish_speed(&self) {
+        let pad = if self.input_active {
+            self.pad_speed
+        } else {
+            PadSpeed::default()
+        };
+        self.exchange
+            .fast_forward
+            .store(self.keyboard_fast || pad.fast, Ordering::Relaxed);
+        self.exchange
+            .slow_motion
+            .store(self.keyboard_slow || pad.slow, Ordering::Relaxed);
     }
 
     pub fn audio_queue(&self) -> QueueHealth {
@@ -1936,6 +1996,7 @@ impl Player {
                         Change::Toggles { next, .. } => {
                             self.exchange.input.lock().unwrap().set_toggles(next)
                         }
+                        Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
                     }
                 }
                 result
@@ -2058,6 +2119,7 @@ impl Player {
                     fast_forward: output
                         .fast_forward
                         .filter(|_| output.phase == Phase::Playing),
+                    slow_motion: output.slow_motion && output.phase == Phase::Playing,
                 },
                 output.rumble_motors,
             )
@@ -2104,6 +2166,12 @@ impl Player {
             } else {
                 0
             };
+            // Back held with a trigger on the primary gamepad changes speed.
+            self.pad_speed = match &self.sdl {
+                Some(io) if active => io.pad_speed(),
+                _ => PadSpeed::default(),
+            };
+            self.publish_speed();
             self.controller_pause_available = can_pause;
             view.controller_pause_available = can_pause;
             view.quit_requested = self
@@ -2224,7 +2292,57 @@ struct DesktopIo {
     unassigned: Vec<UnassignedPad>,
     reconnect_port: Option<usize>,
     rumble_tick: Option<u64>,
+    /// The primary gamepad's Back button doubles as the speed hotkey.
+    back: BackPress,
+    /// The primary gamepad's triggers in event order. SDL's live state can
+    /// run ahead of the events still queued in one drain.
+    primary_triggers: PadSpeed,
+    /// Triggers that started a speed. They stay hidden from the game until
+    /// released, even after Back.
+    speed_triggers: PadSpeed,
     sdl: Sdl,
+}
+
+/// A Back press on the primary gamepad during play. A trigger pressed
+/// while it is held changes speed. Released without one it pauses.
+#[derive(Clone, Copy, Default)]
+struct BackPress {
+    armed: bool,
+    used: bool,
+    /// Triggers pressed since Back went down, which change speed. A trigger
+    /// already held, such as Z, stays a game control until released.
+    speed: PadSpeed,
+    /// Triggers not held, or released, since Back went down.
+    ready: PadSpeed,
+}
+
+/// Speed held on the primary gamepad: Back with the right trigger
+/// fast-forwards, and Back with the left trigger plays in slow motion.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct PadSpeed {
+    fast: bool,
+    slow: bool,
+}
+
+impl PadSpeed {
+    /// The right trigger's flag, which is fast-forward, or the left's.
+    fn trigger(&mut self, right: bool) -> &mut bool {
+        if right {
+            &mut self.fast
+        } else {
+            &mut self.slow
+        }
+    }
+}
+
+/// Trigger travel past which a trigger counts as pressed, as for Z.
+const TRIGGER_PRESSED: i16 = 0x4000;
+
+fn held_triggers(pad: &Gamepad) -> PadSpeed {
+    PadSpeed {
+        fast: pad.axis(Axis::TriggerRight) > TRIGGER_PRESSED,
+        slow: pad.axis(Axis::TriggerLeft) > TRIGGER_PRESSED,
+    }
 }
 
 struct UnassignedPad {
@@ -2261,6 +2379,9 @@ impl DesktopIo {
             unassigned: Vec::new(),
             reconnect_port: None,
             rumble_tick: None,
+            back: BackPress::default(),
+            primary_triggers: PadSpeed::default(),
+            speed_triggers: PadSpeed::default(),
             sdl,
         })
     }
@@ -2312,6 +2433,9 @@ impl DesktopIo {
             for candidate in &mut self.unassigned {
                 candidate.primary_armed = false;
             }
+        }
+        if menu != Some(ControllerMenu::Game) {
+            self.back = BackPress::default();
         }
         let mut commands = Vec::new();
         let mut menu_acted = false;
@@ -2377,6 +2501,8 @@ impl DesktopIo {
                             // had a chance to see its assignment.
                             recovered_primary = port == 0;
                             if recovered_primary {
+                                self.back = BackPress::default();
+                                self.speed_triggers = PadSpeed::default();
                                 for candidate in &mut self.unassigned {
                                     candidate.primary_armed = false;
                                 }
@@ -2386,6 +2512,55 @@ impl DesktopIo {
                             self.reconnect_port = None;
                             self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
                             self.menu_buttons_held[port] = guest_button(Button::South).unwrap();
+                        }
+                    }
+                    // During play Back pauses on release, unless a trigger
+                    // pressed while it was held changed speed.
+                    Event::GamepadButtonDown {
+                        which,
+                        button: Button::Back,
+                        ..
+                    } if !recovered_primary
+                        && menu == Some(ControllerMenu::Game)
+                        && gamepads.port_of(which) == Some(0) =>
+                    {
+                        self.back = BackPress {
+                            armed: true,
+                            ready: PadSpeed {
+                                fast: !self.primary_triggers.fast,
+                                slow: !self.primary_triggers.slow,
+                            },
+                            ..BackPress::default()
+                        };
+                    }
+                    Event::GamepadAxisMotion {
+                        which,
+                        axis: axis @ (Axis::TriggerLeft | Axis::TriggerRight),
+                        value,
+                        ..
+                    } if gamepads.port_of(which) == Some(0) => {
+                        let right = axis == Axis::TriggerRight;
+                        let pressed = value > TRIGGER_PRESSED;
+                        *self.primary_triggers.trigger(right) = pressed;
+                        if !pressed {
+                            *self.speed_triggers.trigger(right) = false;
+                            *self.back.ready.trigger(right) = true;
+                            *self.back.speed.trigger(right) = false;
+                        } else if self.back.armed && *self.back.ready.trigger(right) {
+                            *self.back.speed.trigger(right) = true;
+                            *self.speed_triggers.trigger(right) = true;
+                            self.back.used = true;
+                        }
+                    }
+                    Event::GamepadButtonUp {
+                        which,
+                        button: Button::Back,
+                        ..
+                    } if self.back.armed && gamepads.port_of(which) == Some(0) => {
+                        let back = std::mem::take(&mut self.back);
+                        if !back.used && !recovered_primary {
+                            menu_acted = true;
+                            commands.push(MenuCommand::TogglePause);
                         }
                     }
                     Event::GamepadButtonDown { which, button, .. }
@@ -2432,6 +2607,9 @@ impl DesktopIo {
                             self.menu_buttons_held[port] = 0;
                             if port == 0 {
                                 commands.clear();
+                                self.back = BackPress::default();
+                                self.primary_triggers = PadSpeed::default();
+                                self.speed_triggers = PadSpeed::default();
                             }
                         }
                     }
@@ -2442,6 +2620,17 @@ impl DesktopIo {
                 }
             }
         }
+        // The queue is drained, so the live state matches the last event.
+        // This also follows a pad that was attached or swapped.
+        let held = self
+            .gamepads
+            .as_ref()
+            .and_then(|pads| pads.pad(0))
+            .map(held_triggers)
+            .unwrap_or_default();
+        self.primary_triggers = held;
+        self.speed_triggers.fast &= held.fast;
+        self.speed_triggers.slow &= held.slow;
         if self.missing == 0 && !self.unassigned.is_empty() {
             self.assign_unclaimed();
         }
@@ -2484,10 +2673,18 @@ impl DesktopIo {
                 continue;
             }
             self.calibration.correct(pad, state);
+            // Triggers that changed speed stay out of the game until released.
+            let speed = if port == 0 {
+                self.speed_triggers
+            } else {
+                PadSpeed::default()
+            };
             let pressed = |source: u8| match source {
+                2 if speed.slow => false,
+                16 if speed.fast => false,
                 14 => pad.button(Button::East),
                 15 => pad.button(Button::North),
-                16 => pad.axis(sdl3::gamepad::Axis::TriggerRight) > 0x4000,
+                16 => pad.axis(Axis::TriggerRight) > TRIGGER_PRESSED,
                 _ => state.buttons & BITS[usize::from(source)] != 0,
             };
             state.buttons = bindings.0[port]
@@ -2495,6 +2692,21 @@ impl DesktopIo {
                 .zip(BITS)
                 .filter(|(source, _)| pressed(*source))
                 .fold(0, |held, (_, bit)| held | bit);
+        }
+    }
+
+    /// Speed held on the primary gamepad: a trigger pressed while Back is
+    /// held.
+    fn pad_speed(&self) -> PadSpeed {
+        let present = self.missing & 1 == 0
+            && self
+                .gamepads
+                .as_ref()
+                .is_some_and(|pads| pads.pad(0).is_some());
+        if present {
+            self.back.speed
+        } else {
+            PadSpeed::default()
         }
     }
 
@@ -2559,13 +2771,17 @@ struct Active {
     )>,
     pacer: Pacer,
     fast: Option<FastRun>,
+    slow: bool,
+    /// The deadline from the latest timed step is a slow-motion or limited
+    /// fast-forward one, so its wait stays out of paced health.
+    unpaced_deadline: bool,
     save_blocked: bool,
     conflicts: u32,
     writes: WriteStatus,
     mixer: Mixer,
 }
 
-/// Host side of an uncapped run. Guest work is never changed by it.
+/// Host side of a fast-forward run. Guest work is never changed by it.
 struct FastRun {
     window_start: Instant,
     window_ticks: u64,
@@ -2698,6 +2914,8 @@ impl Active {
                 state: None,
                 pacer: Pacer::new(60.0),
                 fast: None,
+                slow: false,
+                unpaced_deadline: false,
                 save_blocked: false,
                 conflicts: 0,
                 writes: WriteStatus::default(),
@@ -2707,7 +2925,7 @@ impl Active {
         ))
     }
 
-    /// Enter or leave uncapped play before a step. Leaving re-anchors the
+    /// Enter or leave fast-forward before a step. Leaving re-anchors the
     /// 1x schedule at the current host time so no catch-up burst follows,
     /// and paced health restarts with an empty audio queue.
     fn set_fast(&mut self, fast: bool, exchange: &Exchange, now: Instant, ticks: u64) {
@@ -2719,10 +2937,37 @@ impl Active {
         output.reset_worker_run();
         if fast {
             self.fast = Some(FastRun::new(now, ticks));
+            // A fast-forward limit paces from here.
+            self.pacer = Pacer::new(60.0);
             output.fast_forward = Some(FastForward::default());
         } else {
             self.end_fast(&mut output);
         }
+    }
+
+    /// Enter or leave slow motion before a step. Either way the schedule
+    /// restarts from now, audio restarts from an empty queue and paced
+    /// health restarts.
+    fn set_slow(&mut self, slow: bool, exchange: &Exchange) {
+        if slow == self.slow {
+            return;
+        }
+        self.mixer.clear(&exchange.audio);
+        let mut output = exchange.output.lock().unwrap();
+        output.reset_worker_run();
+        if slow {
+            self.slow = true;
+            self.pacer = Pacer::new(60.0);
+            output.slow_motion = true;
+        } else {
+            self.end_slow(&mut output);
+        }
+    }
+
+    fn end_slow(&mut self, output: &mut Output) {
+        self.slow = false;
+        self.pacer = Pacer::new(60.0);
+        output.slow_motion = false;
     }
 
     fn end_fast(&mut self, output: &mut Output) {
@@ -2847,13 +3092,16 @@ impl Active {
     /// drops the request's audio, leaves rumble off and records no pacing,
     /// sampling or worker-run health, since its wait was the player's.
     fn step(&mut self, exchange: &Exchange, wake: &Wake, timed: bool) -> Instant {
+        self.unpaced_deadline = false;
         let start = Instant::now();
         let before = self.session.machine().observe_cpu().time.ticks();
         let fast = timed && exchange.fast_forward.load(Ordering::Relaxed);
+        let slow = timed && !fast && exchange.slow_motion.load(Ordering::Relaxed);
         self.set_fast(fast, exchange, start, before);
+        self.set_slow(slow, exchange);
         let picture = self.fast.as_ref().is_none_or(|run| run.picture_due(start));
         self.session.set_pictures(picture);
-        let paced = timed && !fast;
+        let paced = timed && !fast && !slow;
         if paced {
             self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
         }
@@ -2950,13 +3198,38 @@ impl Active {
             if halted {
                 self.end_fast(&mut output);
             }
-            // Paced health describes 1x play only. Uncapped steps never wait.
+            // Paced health describes 1x play only.
             output.pacing_health.uncapped_requests += 1;
             drop(output);
             if delivered_field || halted {
                 wake();
             }
-            return end;
+            // An unlimited fast-forward never waits. A limit paces each step
+            // at its share of the guest period.
+            let limit = exchange.speed.lock().unwrap().fast_limit;
+            if limit == 0 || halted {
+                return end;
+            }
+            let period = pace_for(ticks - before) * 100 / u32::from(limit);
+            self.unpaced_deadline = true;
+            return end + self.pacer.advance_at(period, end).delay;
+        }
+        if self.slow {
+            // The guest period stretched to the chosen speed. Paced health
+            // describes 1x play only.
+            let speed = exchange.speed.lock().unwrap().slow_speed;
+            let period = pace_for(ticks - before) * 100 / u32::from(speed);
+            let decision = self.pacer.advance_at(period, end);
+            output.pacing_health.slow_requests += 1;
+            self.unpaced_deadline = true;
+            if halted {
+                self.end_slow(&mut output);
+            }
+            drop(output);
+            if delivered_field || halted {
+                wake();
+            }
+            return end + decision.delay;
         }
         let period = pace_for(ticks - before);
         let decision = self.pacer.advance_at(period, end);
@@ -3134,7 +3407,9 @@ fn run(
             let start = Instant::now();
             let wait = deadline.saturating_duration_since(start);
             let received = requests.recv_timeout(wait);
-            if !wait.is_zero() {
+            // Account the wait by the mode that set its deadline. Paced
+            // health describes 1x play only.
+            if !wait.is_zero() && !active.as_ref().is_some_and(|game| game.unpaced_deadline) {
                 let elapsed = start.elapsed();
                 exchange
                     .output
@@ -3362,6 +3637,7 @@ fn run(
                 if let Some(active) = &mut active {
                     let ticks = active.session.machine().observe_cpu().time.ticks();
                     active.set_fast(false, exchange, Instant::now(), ticks);
+                    active.set_slow(false, exchange);
                     active.session.set_pictures(true);
                     active.mixer.clear(&exchange.audio);
                 }
@@ -3388,10 +3664,13 @@ fn run(
                 if output.hold.is_none() {
                     output.hold = Some(Hold::default());
                     output.rumble_motors.fill(false);
+                    // A held game does no timed work, so the 1x run and its
+                    // window end here even if no step follows before Pause.
+                    output.reset_worker_run();
                     // Publish the hold and the end of fast-forward together.
-                    if game.fast.is_some() {
-                        output.reset_worker_run();
+                    if game.fast.is_some() || game.slow {
                         game.end_fast(&mut output);
+                        game.end_slow(&mut output);
                     }
                     drop(output);
                     game.mixer.clear(&exchange.audio);
@@ -3564,9 +3843,10 @@ fn run(
                     }
                     output.hold = None;
                     let game = active.as_mut().unwrap();
-                    if game.fast.is_some() {
+                    if game.fast.is_some() || game.slow {
                         output.reset_worker_run();
                         game.end_fast(&mut output);
+                        game.end_slow(&mut output);
                     }
                     game.session.set_pictures(true);
                     output.inspect_progress(&game.session, None);
@@ -4434,6 +4714,131 @@ mod tests {
         assert_eq!(io.pump(None, false, None, false).0, [None; gamepad::PORTS]);
     }
 
+    fn check_speed_hotkeys(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let connection = joysticks
+            .attach_virtual_joystick(
+                // SDL keys virtual pad mappings on the first few bytes of
+                // the name, so this name must not start as another check's.
+                VirtualJoystickDescription::new()
+                    .name("Speed hotkey test")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([Button::Back])
+                    .with_axes([Axis::TriggerLeft, Axis::TriggerRight]),
+            )
+            .unwrap();
+        let pad = joysticks.open(connection.id()).unwrap();
+        // SDL packs the selected virtual buttons and axes in order.
+        const BACK: u32 = 0;
+        const LEFT: u32 = 0;
+        const RIGHT: u32 = 1;
+        let game = Some(ControllerMenu::Game);
+        let fast = PadSpeed {
+            fast: true,
+            slow: false,
+        };
+        let slow = PadSpeed {
+            fast: false,
+            slow: true,
+        };
+        // The right trigger also drives a remapped C right here.
+        let bindings = PadBindings::default().bind(0, 13, 16).unwrap();
+        let play = |io: &mut DesktopIo| {
+            let (mut ports, commands, _) = io.pump(game, false, None, true);
+            io.map_gamepad(&mut ports, &bindings);
+            (ports[0].unwrap().buttons, commands, io.pad_speed())
+        };
+        play(io);
+
+        // Triggers alone stay game controls.
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0x2001, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        play(io);
+
+        // Back with a trigger changes speed and hides that trigger from the
+        // game. Releasing Back afterwards does not pause.
+        pad.set_virtual_button(BACK, true).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0, vec![], fast));
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+
+        // A trigger pressed just after Back, with both events in one drain,
+        // still counts. SDL's live state is ahead of the queued Back press.
+        pad.set_virtual_button(BACK, true).unwrap();
+        io.events.pump_events();
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0, vec![], fast));
+        // A speed trigger stays out of the game until it is released, even
+        // after Back.
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        play(io);
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io), (1, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        play(io);
+
+        // A trigger already held when Back goes down, such as Z, stays a
+        // game control, and releasing Back still pauses.
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        play(io);
+        pad.set_virtual_button(BACK, true).unwrap();
+        assert_eq!(play(io), (0x2000, vec![], PadSpeed::default()));
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(
+            play(io),
+            (0x2000, vec![MenuCommand::TogglePause], PadSpeed::default())
+        );
+        // Pressed again while Back is held, it changes speed.
+        pad.set_virtual_button(BACK, true).unwrap();
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        play(io);
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0, vec![], slow));
+        pad.set_virtual_button(BACK, false).unwrap();
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+
+        // Back alone pauses when released.
+        pad.set_virtual_button(BACK, true).unwrap();
+        assert!(play(io).1.is_empty());
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io).1, [MenuCommand::TogglePause]);
+
+        // Back that resumed from the pause menu does not pause again when
+        // it is released in play.
+        pad.set_virtual_button(BACK, true).unwrap();
+        let pause = Some(ControllerMenu::Pause);
+        assert_eq!(
+            io.pump(pause, true, None, true).1,
+            [MenuCommand::TogglePause]
+        );
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert!(play(io).1.is_empty());
+
+        // Removing the pad mid-chord forgets it, so the next primary's
+        // Back release cannot pause.
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io).2, fast);
+        drop(pad);
+        drop(connection);
+        io.pump(game, false, None, true);
+        assert!(!io.back.armed);
+        assert_eq!(io.pad_speed(), PadSpeed::default());
+        io.pump(None, false, None, false);
+    }
+
     fn check_primary_reconnect(io: &mut DesktopIo) {
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
@@ -4496,7 +4901,10 @@ mod tests {
             io.pump(game, false, None, true).0[0].unwrap().buttons,
             0x8000
         );
+        // During play Back pauses when released.
         primary.set_virtual_button(BACK, true).unwrap();
+        assert!(io.pump(game, false, None, true).1.is_empty());
+        primary.set_virtual_button(BACK, false).unwrap();
         assert_eq!(
             io.pump(game, false, None, true).1,
             [MenuCommand::TogglePause]
@@ -4894,6 +5302,7 @@ mod tests {
         let io = center_tests::check_center(DesktopIo::new().unwrap());
         let mut io = check_disconnect_pause(io);
         check_gameplay_stick_range(&mut io);
+        check_speed_hotkeys(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);
         let io = rumble_tests::check_launch_presence(io);

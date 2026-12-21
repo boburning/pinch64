@@ -2,7 +2,7 @@
 
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
     progress, save-details, back, capture, load, restart, gamepads, keyboard, setup, paks,
-    copy, copy-end, mupen, project, retroarch, advance }
+    copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed }
 export enum Question { none, restart, replace, end, copy-end, card }
 export enum PointStatus {
     idle, capturing, loading, restarting, captured, loaded, unavailable, save-pending,
@@ -68,10 +68,18 @@ export struct Screen {
     holding: bool,
     held-fields: int,
     held-blank: bool,
-    // Uncapped play while the fast-forward key is held. The speed is
+    // Fast-forward while held or toggled on, capped by fast-limit when
+    // set. The speed is
     // guest time over host time, empty until the first measurement.
     fast-forward: bool,
     speed: string,
+    // Slower play while slow motion is held or toggled on.
+    slow-motion: bool,
+    // Speed settings: the fast-forward limit in percent, zero when
+    // unlimited, and the slow-motion speed in percent.
+    fast-limit: int,
+    slow-speed: int,
+    speed-editable: bool,
     status: string,
     copied-folder: string,
 }

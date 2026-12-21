@@ -12,6 +12,7 @@ pub mod keyboard;
 pub mod pad_bindings;
 pub mod setup;
 mod sound;
+pub mod speed;
 pub mod stick_settings;
 pub mod toggles;
 

@@ -18,7 +18,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
-use crate::input::{Context, Keys};
+use crate::input::{Context, Keys, Mods};
 use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
@@ -85,6 +85,10 @@ pub struct Desktop {
     recovery: Option<recovery::Import>,
     gamepads: gamepad::Editor,
     keyboard: keyboard::Editor,
+    /// Speed settings could be read, so they can be edited.
+    speed_readable: bool,
+    /// A speed setting is being saved.
+    speed_saving: bool,
     setup: setup::Editor,
     diagnostics: diagnostics::Diagnostics,
 }
@@ -154,6 +158,8 @@ impl Desktop {
             recovery: None,
             gamepads: gamepad::Editor::new(&settings),
             keyboard: keyboard::Editor::new(settings.keyboard),
+            speed_readable: settings.speed,
+            speed_saving: false,
             setup: setup::Editor::new(settings.hardware),
             diagnostics: diagnostics::Diagnostics::default(),
         }));
@@ -162,6 +168,7 @@ impl Desktop {
             && settings.pads
             && settings.sticks
             && settings.toggles
+            && settings.speed
             && settings.hardware)
         {
             ui.set_settings_warning(ui.global::<crate::PlayerMessages>().get_read_settings());
@@ -354,8 +361,10 @@ impl Desktop {
             context == Context::Game,
             context != Context::Blocked,
         );
+        let game = context == Context::Game;
         self.player
-            .set_fast_forward(context == Context::Game && self.keys.fast_forward());
+            .set_fast_forward(game && self.keys.fast_forward());
+        self.player.set_slow_motion(game && self.keys.slow_motion());
     }
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
@@ -411,7 +420,13 @@ impl Desktop {
                     let used = match event.state {
                         ElementState::Pressed => self.keys.press(
                             key,
-                            !self.modifiers.is_empty(),
+                            if self.modifiers.is_empty() {
+                                Mods::None
+                            } else if self.modifiers == ModifiersState::SHIFT {
+                                Mods::Shift
+                            } else {
+                                Mods::Other
+                            },
                             event.repeat,
                             *is_synthetic,
                             self.player.keys(),
@@ -482,6 +497,16 @@ impl Desktop {
             Intent::Setup => self.setup.open(&self.view),
             Intent::Paks => self.setup.open_paks(&self.view),
             Intent::Keyboard => self.keyboard.open(&self.player, &self.view),
+            Intent::FastLimit | Intent::SlowSpeed if self.speed_readable && !self.speed_saving => {
+                let speed = self.player.speed();
+                let next = if intent == Intent::FastLimit {
+                    speed.next_fast_limit()
+                } else {
+                    speed.next_slow_speed()
+                };
+                self.speed_saving = self.player.change_speed(&self.profile, next);
+                self.speed_saving
+            }
             Intent::Gamepads if self.gamepads.open(&self.view) => {
                 self.ensure_timer(ui);
                 true
@@ -692,6 +717,20 @@ impl Desktop {
         }
         self.keyboard.reconcile(&self.player, &next, self.closing);
         self.progress.reconcile(&next, self.closing);
+        if self.speed_saving && next.pending != Pending::SavingSettings {
+            self.speed_saving = false;
+            let messages = ui.global::<crate::PlayerMessages>();
+            match next.edit_result {
+                Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
+                    self.message = messages.get_speed_not_saved();
+                }
+                Some(pinch64_player::EditResult::Unsynced) => {
+                    self.message = messages.get_speed_unsynced();
+                }
+                // A worker failure explains itself.
+                _ => {}
+            }
+        }
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
@@ -747,6 +786,7 @@ impl Desktop {
         } else {
             problem_message(ui, view.problem)
         };
+        let speed = self.player.speed();
         let screen = Screen {
             home: view.phase == Phase::Home,
             copied_folder: if view.phase == Phase::Home && view.problem == Problem::None {
@@ -784,6 +824,10 @@ impl Desktop {
                 .map_or(0, |hold| hold.fields.min(i32::MAX as u64) as i32),
             held_blank: view.hold.is_some_and(|hold| hold.blank),
             fast_forward: view.fast_forward.is_some(),
+            slow_motion: view.slow_motion && view.fast_forward.is_none(),
+            fast_limit: i32::from(speed.fast_limit),
+            slow_speed: i32::from(speed.slow_speed),
+            speed_editable: self.speed_readable && !self.speed_saving,
             speed: view
                 .fast_forward
                 .and_then(|fast| fast.speed)

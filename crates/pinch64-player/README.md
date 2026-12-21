@@ -66,6 +66,7 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
+| `speed.bin` | Fast-forward limit and slow-motion speed. |
 
 ### Resolving settings
 
@@ -294,17 +295,26 @@ These counters begin again on a new session, restart or successful load.
 Pause, cancellation and load refusal preserve them. Ending the game
 drops the in-memory code cache.
 
-### Fast-forward
+### Fast-forward and slow motion
 
-`Player::set_fast_forward` asks for uncapped timed play. The event thread
-must turn it off whenever the game loses its keys. Each timed step reads it
+`Player::set_fast_forward` asks for fast-forward from the keyboard, uncapped
+unless the profile sets a limit.
+Holding Back with the right trigger on the primary gamepad asks for it as
+well, only while the game has the controls. Only a trigger pressed after
+Back goes down changes speed, and it does not reach the game until it is
+released, even after Back. A trigger already held, such as Z, stays a game
+control. During play Back pauses when released unless a trigger changed
+speed while it was held. Removing the pad forgets the chord. The
+event thread must turn the keyboard request off whenever the game loses
+its keys. Each timed step reads it
 as the step starts. The guest runs exactly as at 1x: the same requests,
 inputs and guest clocks. Only host behavior changes:
 
-- Steps start without waiting. Audio is muted: each step drops its guest
+- Steps start without waiting unless a limit is set. Audio is muted: each step drops its guest
   audio and clears the output queue.
 - Pictures follow a 60 Hz host schedule: a field produces one only when
-  its step starts nearest the next due time, and slower hosts picture every
+  its step starts nearest the next due time (with a limit, the first step
+  at or after it), and slower hosts picture every
   field. Other fields use `CartridgeSession::set_pictures(false)`, so they
   skip the scanout wait and readback, and the previous picture stays on
   screen.
@@ -319,6 +329,23 @@ The top speed depends on the host and the game. It is bounded by the cost
 of emulation and of the RDP commands the guest submits, which are never
 skipped.
 
+`Player::change_speed` saves the profile's `speed.bin`: a fast-forward
+limit (unlimited, or 150 to 500 percent) and a slow-motion speed (25, 50 or
+75 percent). With a limit, each fast-forward step waits its guest period
+divided by the limit on a schedule that restarts on entry; those waits,
+like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.
+
+`Player::set_slow_motion` asks for slower timed play, at the profile's
+slow-motion speed, under the same
+event-thread rule. Back with the left trigger asks for it from the pad.
+Each step waits its guest time divided by that speed on a schedule that
+restarts on entry and exit, with audio muted as in fast-forward and every
+picture shown. Fast-forward takes precedence while both are on.
+`Observation::slow_motion` reports it while playing. Its steps count in
+`worker_pacing.slow_requests` and stay out of paced health like
+fast-forward's, including their waits, which never enter
+`requested_wait_ns` or `elapsed_wait_ns`. The same exits end it.
+
 ### Timing boundaries
 
 Use [worker observations](src/player.rs) with the
@@ -332,11 +359,13 @@ cost and completion relative to a deadline separate.
 | `worker_window` | Most recent complete interval of at least one guest second in that run. Omitted until then. |
 
 Pause retains the run and window. Resume, restart, a successful load, a
-halt, a request without guest progress or a frame-advance step clears them.
-Fast-forward also clears them as it starts and ends. Its uncapped steps stay
+halt, a request without guest progress, entering a frame-advance hold or a
+frame-advance step clears them.
+Fast-forward also clears them as it starts and ends. Its steps stay
 out of the paced `worker_pacing` totals, the run, the window and input
 sampling, which all describe 1x play. `worker_pacing.uncapped_requests`
-counts them, so a paced interval must see it unchanged. See [fast-forward](#fast-forward).
+counts them, so a paced interval must see it unchanged. Slow motion does the
+same with `slow_requests`. See [fast-forward](#fast-forward-and-slow-motion).
 A refused load preserves them. Slint reports `worker_pacing.timeline`, a
 counter local to the open session. Restart and a successful state load
 change it. Pause, resume and a refused load leave it alone.
@@ -411,7 +440,8 @@ time before publication, guest polling and display.
 For a deliberate comparison, set `PINCH64_INPUT_DIGEST=1` before opening.
 `input_sha256` fingerprints the effective four-port inputs at worker
 requests. It spans the paced `worker_pacing.requests`, the
-`uncapped_requests` of fast-forward and frame-advance steps, including
+`uncapped_requests` and `slow_requests` of fast-forward and slow motion,
+and frame-advance steps, including
 across restarts and loads. UI events and paused idle time add no requests.
 Reopen for a fresh sequence. The digest can identify a known sequence.
 Keep it off for ordinary reports. See [headless comparisons](../../docs/TESTING.md)
