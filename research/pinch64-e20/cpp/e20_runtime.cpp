@@ -36,8 +36,12 @@ uint32_t e20_wait_event(uint32_t mask, uint64_t deadline, uint32_t has_deadline)
 uint32_t e20_next_input(uint16_t* buttons, int8_t* x, int8_t* y);
 void e20_vi_field();
 void e20_attach(void* runtime);
-void recomp_entrypoint(uint8_t* rdram, recomp_context* ctx);
+void osInitialize_recomp(uint8_t* rdram, recomp_context* ctx);
+__attribute__((weak)) void recomp_entrypoint(uint8_t* rdram, recomp_context* ctx);
 void e20_register_sections();
+void e20_synthetic_register();
+bool e20_synthetic();
+void e20_synthetic_attach(uint8_t* rdram);
 char* e20_save_buffer(size_t size);
 }
 
@@ -459,6 +463,7 @@ void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t ar
 recomp::SaveType recomp::get_save_type() { return recomp::SaveType::Eep4k; }
 bool recomp::eeprom_allowed() { return true; }
 bool recomp::sram_allowed() { return false; }
+bool recomp::flashram_allowed() { return false; }
 
 // Refused and reported under N1: guest TLB use, breaks, bad jump tables.
 // ---- TLB: guest pages aliased onto game memory ----
@@ -590,15 +595,25 @@ extern "C" int e20_runtime_main(const uint8_t* rom, size_t rom_len, uint32_t mem
                 ultramodern::input::Pak::None};
         };
         ultramodern::input::set_callbacks(input);
+        // Links librecomp's OS initialize services, which a build with no
+        // generated call to them would otherwise leave out.
+        static recomp_func_t* volatile keep = osInitialize_recomp;
+        (void)keep;
         e20_register_sections();
         recomp::overlays::init_overlays();
-        // The main segment IPL3 loaded (ROM 0x1000, 1 MiB at the entry point).
-        load_overlays(0x1000, e20_entry, 0x100000);
+        if (e20_synthetic()) {
+            // Every learned function is a candidate, used once its words match.
+            e20_synthetic_attach(rdram);
+            e20_synthetic_register();
+        } else {
+            // The main segment IPL3 loaded (ROM 0x1000, 1 MiB at the entry point).
+            load_overlays(0x1000, e20_entry, 0x100000);
+        }
         context.f_odd = &context.f0.u32h;
         context.mips3_float_mode = false;
         MEM_W((int32_t)0x80000318, 0) = mem_size;  // osMemSize: the game is told 4 MiB
         try {
-            if (getenv("E20_ZERO_CODE")) {
+            if (getenv("E20_ZERO_CODE") || e20_synthetic()) {
                 get_function((int32_t)e20_entry)(rdram, &context);
             } else {
                 recomp_entrypoint(rdram, &context);

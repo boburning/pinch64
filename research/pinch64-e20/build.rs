@@ -89,7 +89,11 @@ fn main() {
              extern \"C\" void e20_register_sections() {{\n\
              recomp::overlays::register_overlays(\
              {{section_table, sizeof(section_table) / sizeof(section_table[0]), num_sections}},\
-             {{overlay_sections_by_index, sizeof(overlay_sections_by_index) / sizeof(int)}});\n}}\n",
+             {{overlay_sections_by_index, sizeof(overlay_sections_by_index) / sizeof(int)}});\n}}\n\
+             extern \"C\" void e20_synthetic_add(uint32_t, recomp_func_t*, uint32_t, uint32_t);\n\
+             extern \"C\" void e20_synthetic_register() {{\n\
+             for (const auto& s : section_table) for (size_t i = 0; i < s.num_funcs; i++)\n\
+             e20_synthetic_add(s.ram_addr + s.funcs[i].offset, s.funcs[i].func, s.rom_addr + s.funcs[i].offset, s.funcs[i].rom_size);\n}}\n",
             generated.join("funcs/recomp_overlays.inl").display()
         ),
     )

@@ -660,6 +660,10 @@ fn finish() -> ! {
             "e20 audio: frames {} starved_handoffs {} first_starved_reads {:?}",
             s.audio_frames, st.ai_idle, st.ai_idle_reads
         );
+        // SAFETY: the guest has stopped; writes E20_LEARN if set.
+        unsafe { e20_learn_write() };
+        // SAFETY: as above; prints the synthetic image counts if one is used.
+        unsafe { e20_synthetic_report() };
         if let Ok(path) = std::env::var("E20_INTERP_CALLS") {
             let path = std::ffi::CString::new(path).expect("E20_INTERP_CALLS");
             // SAFETY: a valid C string; the guest has stopped.
@@ -741,6 +745,8 @@ unsafe extern "C" {
     static e20_counts: [u64; 5];
     static e20_interp_counts: [u64; 3];
     fn e20_interp_write_calls(path: *const std::ffi::c_char);
+    fn e20_learn_write();
+    fn e20_synthetic_report();
 }
 
 unsafe extern "C" {

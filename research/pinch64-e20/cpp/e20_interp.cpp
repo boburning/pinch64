@@ -17,6 +17,8 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <set>
+#include <vector>
 
 #include "recomp.h"
 
@@ -24,6 +26,8 @@ extern "C" uint64_t e20_interp_counts[3] = {};  // entries, instructions, prepar
 extern "C" recomp_func_t* e20_prepared_function(int32_t vram);
 struct E20Service { const char* name; recomp_func_t* func; };
 extern "C" const E20Service e20_services[];
+
+extern "C" uint8_t e20_code[1 << 19] = {};  // lines of used synthetic functions
 
 namespace {
 
@@ -52,11 +56,55 @@ void load_bindings() {
     char name[128];
     while (fscanf(f, "%x %127s", &vram, name) == 2) {
         for (const E20Service* s = e20_services; s->name; s++) {
-            if (strcmp(s->name, name) == 0) bound[vram] = s;
+            // A name with no implementation here (an SDK internal that only
+            // other services call) stays with the interpreter.
+            if (strcmp(s->name, name) == 0 && s->func) bound[vram] = s;
         }
     }
     fclose(f);
     fprintf(stderr, "e20 interp: %zu services bound\n", bound.size());
+}
+
+// Learning run (E20_LEARN=path): code pages as first executed (a new version
+// when an executed word no longer matches), function starts, and jr targets.
+const bool learning = getenv("E20_LEARN") != nullptr;
+std::mutex learn_mutex;
+std::unordered_map<uint32_t, std::vector<std::vector<uint32_t>>> pages;
+std::set<uint32_t> starts;
+std::set<std::pair<uint32_t, uint32_t>> jumps;
+std::unordered_map<uint32_t, std::vector<uint32_t>> data_pages;
+uint64_t learn_conflicts = 0;
+thread_local uint32_t last_load[32];
+
+uint64_t kseg0(uint32_t vram) { return (uint64_t)(int64_t)(int32_t)vram - 0xFFFFFFFF80000000ull; }
+
+// The page holding a jump table entry (and the next, for tables that cross),
+// as it is when the jr uses it.
+void learn_table(uint8_t* rdram, uint32_t entry) {
+    if (entry < 0x80000000u || kseg0(entry) >= (8u << 20)) return;
+    for (uint32_t page = entry & ~0xFFFu; page <= (entry & ~0xFFFu) + 0x1000 && kseg0(page) < (8u << 20); page += 0x1000) {
+        if (data_pages.contains(page)) continue;
+        std::vector<uint32_t> copy(1024);
+        memcpy(copy.data(), rdram + kseg0(page), 4096);
+        data_pages.emplace(page, std::move(copy));
+    }
+}
+
+void learn_word(uint8_t* rdram, uint32_t pc, uint32_t word) {
+    uint32_t page = pc & ~0xFFFu;
+    if (page < 0x80000000u || kseg0(page) >= (8u << 20)) return;  // KSEG0 code only
+    std::lock_guard lock{learn_mutex};
+    auto& versions = pages[page];
+    if (!versions.empty() && versions.back()[(pc - page) / 4] == word) return;
+    if (!versions.empty()) learn_conflicts++;
+    std::vector<uint32_t> copy(1024);
+    memcpy(copy.data(), rdram + kseg0(page), 4096);
+    versions.push_back(std::move(copy));
+}
+
+void learn_start(uint32_t vram) {
+    std::lock_guard lock{learn_mutex};
+    starts.insert(vram);
 }
 
 // The generator's poll-loop rule, for interpreted code: a backward branch
@@ -95,6 +143,75 @@ bool poll_loop(uint8_t* rdram, uint32_t target, uint32_t branch) {
 }
 
 // The function to call for `target`, or nullptr to interpret it.
+// Synthetic image (E20_SYNTH_IMAGE=path): prepared functions generated from
+// a learning run. A function is used only after its words in memory equal
+// the words it was generated from; a DMA or CPU store over a used function
+// drops it until it is checked again.
+struct Candidate { recomp_func_t* func; uint32_t rom; uint32_t size; bool valid; };
+const char* synth_path = getenv("E20_SYNTH_IMAGE");
+std::vector<uint8_t> synth_image;
+std::unordered_map<uint32_t, Candidate> candidates;
+std::mutex synth_mutex;
+uint64_t synth_counts[4] = {};  // checked, matched, mismatched, dropped
+
+
+void synthetic_add(uint32_t vram, recomp_func_t* func, uint32_t rom, uint32_t size) {
+    if (synth_image.empty()) {
+        FILE* f = fopen(synth_path, "rb");
+        if (!f) fail("cannot open E20_SYNTH_IMAGE", 0, 0);
+        fseek(f, 0, SEEK_END);
+        synth_image.resize(ftell(f));
+        fseek(f, 0, SEEK_SET);
+        if (fread(synth_image.data(), 1, synth_image.size(), f) != synth_image.size()) fail("short synthetic image", 0, 0);
+        fclose(f);
+    }
+    candidates[vram] = Candidate{func, rom, size, false};
+}
+
+uint8_t* synth_rdram = nullptr;
+
+recomp_func_t* e20_synthetic_function(uint32_t vram) {
+    uint8_t* rdram = synth_rdram;
+    std::lock_guard lock{synth_mutex};
+    auto it = candidates.find(vram);
+    if (it == candidates.end()) return nullptr;
+    Candidate& c = it->second;
+    if (c.valid) return c.func;
+    synth_counts[0]++;
+    for (uint32_t i = 0; i < c.size; i += 4) {
+        const uint8_t* w = synth_image.data() + c.rom + i;
+        uint32_t expected = (uint32_t)w[0] << 24 | w[1] << 16 | w[2] << 8 | w[3];
+        if (*(uint32_t*)(rdram + kseg0(vram + i)) != expected) {
+            synth_counts[2]++;
+            return nullptr;
+        }
+    }
+    for (uint32_t line = kseg0(vram) >> 4; line <= (kseg0(vram) + (c.size ? c.size - 1 : 0)) >> 4; line++) e20_code[line] = 1;
+    synth_counts[1]++;
+    c.valid = true;
+    return c.func;
+}
+
+// A store or DMA reached a line of a used function.
+void code_store(uint64_t offset, uint64_t size) {
+    std::lock_guard lock{synth_mutex};
+    for (auto& [vram, c] : candidates) {
+        if (c.valid && kseg0(vram) < offset + size && offset < kseg0(vram) + c.size) {
+            c.valid = false;
+            synth_counts[3]++;
+            for (uint32_t line = kseg0(vram) >> 4; line <= (kseg0(vram) + (c.size ? c.size - 1 : 0)) >> 4; line++) e20_code[line] = 0;
+        }
+    }
+}
+
+void synthetic_report() {
+    if (synth_path) {
+        fprintf(stderr, "e20 synthetic: functions %zu checked %llu matched %llu mismatched %llu dropped %llu\n",
+                candidates.size(), (unsigned long long)synth_counts[0], (unsigned long long)synth_counts[1],
+                (unsigned long long)synth_counts[2], (unsigned long long)synth_counts[3]);
+    }
+}
+
 recomp_func_t* lookup(uint32_t target) {
     std::call_once(bind_once, load_bindings);
     auto it = bound.find(target);
@@ -102,8 +219,11 @@ recomp_func_t* lookup(uint32_t target) {
         if (!it->second->func) fail("bound service not implemented", target, 0);
         return it->second->func;
     }
+    if (synth_path) return e20_synthetic_function(target);
     return e20_prepared_function((int32_t)target);
 }
+
+
 
 [[noreturn]] void fail(const char* what, uint32_t pc, uint32_t word) {
     fprintf(stderr, "e20 interp: %s at %08X (word %08X)\n", what, pc, word);
@@ -205,6 +325,7 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
     e20_interp_counts[0]++;
     for (;;) {
         uint32_t word = c.lw(pc);
+        if (learning) learn_word(rdram, pc, word);
         uint32_t cur = pc;
         pc = npc;
         npc += 4;
@@ -250,6 +371,11 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
                     case 0x06: c.w32(rd, (uint32_t)c.r(rt) >> (c.r(rs) & 31)); break;
                     case 0x07: c.w32(rd, (uint32_t)((int32_t)c.r(rt) >> (c.r(rs) & 31))); break;
                     case 0x08:  // jr: return, switch table or tail jump
+                        if (learning && rs != 31) {
+                            std::lock_guard lock{learn_mutex};
+                            jumps.insert({cur, (uint32_t)c.r(rs)});
+                            learn_table(rdram, last_load[rs]);
+                        }
                         armed = JUMP;
                         armed_target = (uint32_t)c.r(rs);
                         countdown = 2;
@@ -473,7 +599,10 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
                 c.w32(rt, (uint32_t)bytes[0] << 24 | bytes[1] << 16 | bytes[2] << 8 | bytes[3]);
                 break;
             }
-            case 0x23: c.w32(rt, c.lw(addr)); break;
+            case 0x23:
+                c.w32(rt, c.lw(addr));
+                if (learning) last_load[rt] = addr;
+                break;
             case 0x27: c.w(rt, (int64_t)(uint64_t)c.lw(addr)); break;
             case 0x37: c.w(rt, (int64_t)((uint64_t)c.lw(addr) << 32 | c.lw(addr + 4))); break;
             case 0x3F:
@@ -519,6 +648,7 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
                 if (target == SENTINEL) return;
                 recomp_func_t* prepared = lookup(target);
                 if (prepared == nullptr) {
+                    if (learning && next) learn_start(target);
                     pc = target;
                     npc = target + 4;
                     break;
@@ -540,12 +670,22 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
 
 }  // namespace
 
+extern "C" recomp_func_t* e20_lookup(uint32_t target) { return lookup(target); }
+extern "C" bool e20_synthetic() { return synth_path != nullptr; }
+extern "C" void e20_synthetic_attach(uint8_t* rdram) { synth_rdram = rdram; }
+extern "C" void e20_synthetic_add(uint32_t vram, recomp_func_t* func, uint32_t rom, uint32_t size) {
+    synthetic_add(vram, func, rom, size);
+}
+extern "C" void e20_code_store(uint64_t offset, uint64_t size) { code_store(offset, size); }
+extern "C" void e20_synthetic_report() { synthetic_report(); }
+
 extern "C" void e20_interp_entry(uint8_t* rdram, recomp_context* ctx) {
     run(rdram, ctx, pending_target);
 }
 
 // Called by `get_function` for a target with no prepared function.
 extern "C" recomp_func_t* e20_interp_function(uint32_t target) {
+    if (learning) learn_start(target);
     pending_target = target;
     return e20_interp_entry;
 }
@@ -562,5 +702,30 @@ extern "C" void e20_interp_write_calls(const char* path) {
         if (specials[i]) fprintf(f, "special %02X %llu\n", i, (unsigned long long)specials[i]);
     for (int i = 0; i < 32; i++)
         if (cop1[i]) fprintf(f, "cop1 %02X %llu\n", i, (unsigned long long)cop1[i]);
+    fclose(f);
+}
+
+// Learning output: "start V", "jump SITE TARGET", then "page V N" and 1024
+// hex words for each version N of each executed page.
+extern "C" void e20_learn_write() {
+    const char* path = getenv("E20_LEARN");
+    if (!path) return;
+    std::lock_guard lock{learn_mutex};
+    FILE* f = fopen(path, "w");
+    if (!f) return;
+    for (uint32_t v : starts) fprintf(f, "start %08X\n", v);
+    for (auto& [site, target] : jumps) fprintf(f, "jump %08X %08X\n", site, target);
+    for (auto& [page, versions] : pages) {
+        for (size_t n = 0; n < versions.size(); n++) {
+            fprintf(f, "page %08X %zu\n", page, n);
+            for (int i = 0; i < 1024; i++) fprintf(f, "%08X%c", versions[n][i], i % 16 == 15 ? '\n' : ' ');
+        }
+    }
+    for (auto& [page, words] : data_pages) {
+        fprintf(f, "data %08X\n", page);
+        for (int i = 0; i < 1024; i++) fprintf(f, "%08X%c", words[i], i % 16 == 15 ? '\n' : ' ');
+    }
+    fprintf(stderr, "e20 learn: starts %zu jumps %zu code_pages %zu data_pages %zu conflicts %llu\n",
+            starts.size(), jumps.size(), pages.size(), data_pages.size(), (unsigned long long)learn_conflicts);
     fclose(f);
 }
