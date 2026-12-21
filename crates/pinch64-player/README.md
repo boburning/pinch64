@@ -349,8 +349,10 @@ inputs and guest clocks. Only host behavior changes:
   through `pinch64_host::TimeStretch`, which shortens it at the same pitch
   by the guest's audio rate over real time (decayed sums with a 250 ms
   time constant, capped at 4), trimmed by 0.8 to 1.25 times by the
-  queue's fill. Entering clears the queue, and its 50 ms startup silence
-  covers the stretcher's first sequence. A device reset restarts the
+  queue's fill. A delivery counts at most 250 ms of real time, so a host
+  stall can't hold the speed down for long. Entering clears the queue,
+  and its startup silence lasts 55 ms, as long as the stretcher's first
+  sequence even at 1 times. A device reset restarts the
   stretch but keeps the speed. Past about 5 times, the queue keeps only
   the newest audio, so it plays in pieces. The
   producer's `AudioHealth` and the device's `PullHealth` requests,

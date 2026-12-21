@@ -689,7 +689,9 @@ fn fast_forward_entry_starts_with_silence_then_shortened_sound() {
     mixer.deliver_uncounted(&buffer, &[tone(0, 1_600)], start);
     assert_eq!(mixer.fast.unwrap().speed(), None);
     let first = pull_frames(&buffer, Sound::MAX_QUEUE as usize);
-    let silence = Sound::TARGET_QUEUE as usize;
+    // The silence lasts as long as the stretcher's first sequence.
+    let silence = mixer.stretch.latency();
+    assert!(silence > Sound::TARGET_QUEUE as usize);
     assert!(first[..silence].iter().all(|&frame| frame == [0, 0]));
     // The stretcher holds the rest of its first sequence back.
     assert!(first.len() < silence + 1_600, "{} frames", first.len());
@@ -753,4 +755,64 @@ fn assert_stretch_is_fresh(mixer: &mut Mixer) {
     mixer.stretch.process(&input, 2.0, &mut used);
     assert_eq!(fresh, used);
     mixer.stretch.reset();
+}
+
+#[test]
+fn fast_forward_entry_at_1x_plays_without_a_shortage() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    fast_forward(&mut mixer, &buffer, 800, &[16_667], 120, 1);
+}
+
+#[test]
+fn fast_forward_speed_counts_deliveries_at_the_same_instant() {
+    // Two fields delivered together every 16.667 ms: 2x.
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    mixer.clear(&buffer);
+    let start = Instant::now();
+    for step in 0..120 {
+        let now = start + Duration::from_micros(16_667) * step;
+        let first = step as usize * 1_600;
+        mixer.deliver_uncounted(&buffer, &[tone(first, 800)], now);
+        mixer.deliver_uncounted(&buffer, &[tone(first + 800, 800)], now);
+        pull_frames(&buffer, 800);
+    }
+    let speed = mixer.fast.unwrap().speed().unwrap();
+    assert!((speed - 2.0).abs() < 0.05, "measured speed {speed}");
+}
+
+#[test]
+fn fast_forward_speed_recovers_soon_after_a_host_stall() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    fast_forward(&mut mixer, &buffer, 1_600, &[16_667], 60, 0);
+    let mut now = mixer.fast.unwrap().last + Duration::from_secs(10);
+    mixer.deliver_uncounted(&buffer, &[tone(0, 1_600)], now);
+    for step in 0..30 {
+        now += Duration::from_micros(16_667);
+        mixer.deliver_uncounted(&buffer, &[tone(step * 1_600, 1_600)], now);
+    }
+    // Half a second later the estimate is most of the way back.
+    let speed = mixer.fast.unwrap().speed().unwrap();
+    assert!(speed > 1.6, "measured speed {speed}");
+}
+
+#[test]
+fn a_device_reset_restarts_the_fast_forward_stretch() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    fast_forward(&mut mixer, &buffer, 1_600, &[16_667], 30, 0);
+    let speed = mixer.fast.unwrap().speed().unwrap();
+    // A reopened device starts empty.
+    buffer.clear();
+    buffer.queue.lock().unwrap().reset = true;
+    let later = mixer.fast.unwrap().last + Duration::from_micros(16_667);
+    // Just under one sequence: a fresh stretcher emits none of it.
+    let held = mixer.stretch.latency() - 40;
+    mixer.deliver_uncounted(&buffer, &[tone(0, held)], later);
+    let queued = pull_frames(&buffer, Sound::MAX_QUEUE as usize);
+    assert_eq!(queued, vec![[0, 0]; mixer.stretch.latency()]);
+    let measured = mixer.fast.unwrap().speed().unwrap();
+    assert!((measured - speed).abs() < 0.2, "{measured} after {speed}");
 }

@@ -14,8 +14,8 @@
 //! It acts only on the host's copy of output-rate PCM, never on guest PCM
 //! or guest time.
 
-/// Sequence, seek window and overlap lengths, in milliseconds, as in
-/// SoundTouch's defaults for speech and music.
+/// Sequence, seek window and overlap lengths, in milliseconds, as
+/// SoundTouch chooses them at tempo 2 and above.
 const SEQUENCE_MS: u32 = 40;
 const SEEK_MS: u32 = 15;
 const OVERLAP_MS: u32 = 8;

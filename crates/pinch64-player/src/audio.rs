@@ -217,6 +217,8 @@ const MAX_STRETCH: f64 = 4.0;
 const FILL_TRIM: std::ops::RangeInclusive<f64> = 0.8..=1.25;
 /// Time constant, in seconds, of the guest speed estimate.
 const SPEED_SMOOTHING: f64 = 0.25;
+/// The most real time, in seconds, one fast-forward delivery counts.
+const MAX_GAP: f64 = SPEED_SMOOTHING;
 
 impl Default for Mixer {
     fn default() -> Self {
@@ -234,7 +236,7 @@ impl Default for Mixer {
 
 impl Mixer {
     /// Restart conversion after a gap. A fast-forward stretch restarts
-    /// too but keeps its speed. The startup silence that follows covers
+    /// too but keeps its speed, and its startup silence lasts as long as
     /// the stretcher's first sequence.
     fn guest_silent(&mut self) {
         self.resampler.reset();
@@ -245,9 +247,9 @@ impl Mixer {
     /// The tempo for fast-forward audio delivered at `now`: the guest's
     /// audio rate over real time, at most [`MAX_STRETCH`], then trimmed by
     /// the queue's fill so it returns to its target. Real time is measured
-    /// from the previous delivery, so the first delivery plays at 1. Fast
-    /// sound starts after `clear`, so its startup silence covers the
-    /// stretcher's first sequence.
+    /// from the previous delivery, so the first delivery plays at 1. A gap
+    /// counts as at most [`MAX_GAP`], so a host stall can't hold the speed
+    /// down for long.
     fn fast_tempo(&mut self, batches: &[AudioBatch], queued: usize, now: Instant) -> f64 {
         let guest: f64 = batches
             .iter()
@@ -266,7 +268,10 @@ impl Mixer {
             });
             return 1.0;
         };
-        let elapsed = now.saturating_duration_since(clock.last).as_secs_f64();
+        let elapsed = now
+            .saturating_duration_since(clock.last)
+            .as_secs_f64()
+            .min(MAX_GAP);
         let decay = (-elapsed / SPEED_SMOOTHING).exp();
         clock.guest = clock.guest * decay + guest;
         clock.real = clock.real * decay + elapsed;
@@ -288,9 +293,9 @@ impl Mixer {
 
     /// Deliver fast-forward sound at `now`, shortened to the guest's speed
     /// at the same pitch, up to [`MAX_STRETCH`] (5 with the fill trim).
-    /// Faster, only the newest audio fits the queue, so it plays in pieces. Neither the producer's
-    /// health nor the device's requests, shortages and trims count it
-    /// until `clear` discards the queue.
+    /// Faster, only the newest audio fits the queue, so it plays in
+    /// pieces. Neither the producer's health nor the device's requests,
+    /// shortages and trims count it until `clear` discards the queue.
     pub(crate) fn deliver_uncounted(
         &mut self,
         buffer: &AudioBuffer,
@@ -346,7 +351,15 @@ impl Mixer {
             let plan = QueuePlan::new(Some(queued), self.started, steering);
             self.output.clear();
             if !self.started {
-                self.output.resize(plan.silence as usize, [0, 0]);
+                // The stretcher holds back its first sequence's input. Even
+                // at 1x, this silence lasts until that sequence is ready.
+                let silence = match tempo {
+                    Some(_) => plan
+                        .silence
+                        .max((self.stretch.latency() as u32).saturating_sub(queued)),
+                    None => plan.silence,
+                };
+                self.output.resize(silence as usize, [0, 0]);
             }
             let startup_silence = self.output.len();
             self.resampler.process(batch, plan.ratio, &mut self.output);
