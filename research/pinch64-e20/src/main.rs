@@ -609,6 +609,20 @@ fn finish() -> ! {
             st.reg_ticks,
             s.session.machine().observe_cpu().time.ticks()
         );
+        {
+            use sha2::Digest as _;
+            let save = save_buffer();
+            eprintln!(
+                "e20 save: eeprom final_sha256 {}",
+                sha2::Sha256::digest(&*save)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            );
+            if let Some(path) = std::env::var_os("E20_SAVE_OUT") {
+                std::fs::write(path, &*save).expect("E20_SAVE_OUT");
+            }
+        }
         // SAFETY: read after the guest stopped.
         let c = unsafe { e20_counts };
         eprintln!(
@@ -682,6 +696,35 @@ unsafe extern "C" {
 unsafe extern "C" {
     /// The C++ runtime: maps game memory, calls `e20_attach`, runs the game.
     fn e20_runtime_main(rom: *const u8, rom_len: usize, mem_size: u32) -> i32;
+    /// The runtime's save buffer (one persistence owner), allocated on the
+    /// first call and kept by later calls of the same size.
+    fn e20_save_buffer(size: usize) -> *mut u8;
+}
+
+const EEPROM_BYTES: usize = 512;
+
+fn save_buffer() -> &'static mut [u8] {
+    // SAFETY: the buffer lives as long as the runtime and keeps its size;
+    // the host touches it only before entry and after the guest stopped.
+    unsafe { std::slice::from_raw_parts_mut(e20_save_buffer(EEPROM_BYTES), EEPROM_BYTES) }
+}
+
+/// Before entry: an erased 4 Kbit EEPROM as Pinch64 boots it (0xFF), or the
+/// bytes of `E20_SAVE_IN`, in Pinch64's save layout.
+fn load_save() {
+    let save = save_buffer();
+    match std::env::var_os("E20_SAVE_IN") {
+        Some(path) => {
+            let bytes = std::fs::read(&path).expect("E20_SAVE_IN");
+            assert_eq!(
+                bytes.len(),
+                EEPROM_BYTES,
+                "E20_SAVE_IN must be a 4 Kbit EEPROM"
+            );
+            save.copy_from_slice(&bytes);
+        }
+        None => save.fill(0xFF),
+    }
 }
 
 /// Called by the runtime once its memory is mapped: copy the machine's
@@ -816,6 +859,7 @@ fn main() {
     drop(scratch);
 
     // SAFETY: the runtime copies the image before returning or exits.
+    load_save();
     let code = unsafe { e20_runtime_main(image.as_ptr(), image.len(), 4 << 20) };
     eprintln!("e20: runtime returned {code}");
     finish();
