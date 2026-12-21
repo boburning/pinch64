@@ -877,8 +877,8 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   creating them took about 46 ms of each restore, and freeing the retired
   ones took most of the 65 ms that Granite's idle wait spent destroying
   objects. The [instance patch](../crates/pinch64-rdp/native/instance-reuse.patch)
-  hands them to the rebuilt renderer with the scratch buffers, under the
-  same size, domain and usage match. There it cut the median rollback
+  hands them to the rebuilt renderer with the scratch buffers when size,
+  domain and usage match. There it cut the median rollback
   restore from about 160 ms to 89 ms ([#411](https://github.com/boburning/pinch64/issues/411)). Upstream never clears the primitive
   buffers: each pass uploads the ranges it reads, and a running renderer
   already cycles through the same 32 sets with older contents. Nothing

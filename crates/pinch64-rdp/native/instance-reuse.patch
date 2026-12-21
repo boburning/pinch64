@@ -88,11 +88,17 @@
  
  	if (const char *env = getenv("RDP_DEBUG"))
  		debug_channel = strtoul(env, nullptr, 0) != 0;
-@@ -324,6 +341,13 @@
+@@ -324,6 +341,19 @@
  	buffers.per_tile_shaded_depth = std::move(per_tile_shaded_depth);
  	buffers.per_tile_shaded_coverage = std::move(per_tile_shaded_coverage);
  	buffers.per_tile_shaded_shaded_alpha = std::move(per_tile_shaded_shaded_alpha);
 +	buffers.blender_divider_lut = std::move(blender_divider_lut_buffer);
++	size_t count = 0;
++	auto count_buffer = [&](MappedBuffer &) { count++; };
++	buffer_instances[0].gpu.for_each_buffer(count_buffer);
++	buffer_instances[0].cpu.for_each_buffer(count_buffer);
++	// Reserve first so a failed allocation moves nothing.
++	buffers.instance_buffers.reserve(count * Limits::NumSyncStates);
 +	auto give = [&](MappedBuffer &mapped) { buffers.instance_buffers.push_back(std::move(mapped.buffer)); };
 +	for (auto &instance : buffer_instances)
 +	{
@@ -102,20 +108,26 @@
  	return buffers;
  }
  
-@@ -416,7 +440,11 @@
+@@ -416,7 +446,17 @@
  	info.domain = Vulkan::BufferDomain::Device;
  	info.usage = VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
  
 -	blender_divider_lut_buffer = device->create_buffer(info, blender_lut);
-+	blender_divider_lut_buffer = std::move(retained_scratch.blender_divider_lut);
-+	if (blender_divider_lut_buffer && blender_divider_lut_buffer->get_create_info().size == info.size)
++	auto &previous = retained_scratch.blender_divider_lut;
++	if (previous && previous->get_create_info().size == info.size &&
++	    (previous->get_create_info().usage & info.usage) == info.usage &&
++	    previous->get_create_info().domain == info.domain)
++	{
++		// Pinch64: constant contents, so the retired table needs no upload.
++		blender_divider_lut_buffer = std::move(previous);
 +		reused_scratch++;
++	}
 +	else
 +		blender_divider_lut_buffer = device->create_buffer(info, blender_lut);
  	device->set_name(*blender_divider_lut_buffer, "blender-divider-lut-buffer");
  
  	Vulkan::BufferViewCreateInfo view = {};
-@@ -525,56 +553,66 @@
+@@ -525,56 +565,66 @@
  }
  
  void Renderer::RenderBuffers::init(Vulkan::Device &device, Vulkan::BufferDomain domain,
@@ -193,7 +205,7 @@
  	device.set_name(*span_info_jobs.buffer, "span-info-jobs");
  
  	if (!borrow)
-@@ -589,7 +627,7 @@
+@@ -589,7 +639,7 @@
  
  Renderer::MappedBuffer Renderer::RenderBuffers::create_buffer(
  		Vulkan::Device &device, Vulkan::BufferDomain domain, VkDeviceSize size,
@@ -202,7 +214,7 @@
  {
  	Vulkan::BufferCreateInfo info = {};
  	info.domain = domain;
-@@ -612,15 +650,26 @@
+@@ -612,15 +662,26 @@
  
  	info.size = size;
  	Renderer::MappedBuffer buffer;
