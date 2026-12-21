@@ -1701,7 +1701,9 @@ impl Player {
                 Pending::None,
             ) if !(*end_after_copy && export.is_some())
                 && (!end_after_copy
-                    || (output.problem == Problem::WriteSave && output.save_blocked))
+                    || (output.problem == Problem::WriteSave
+                        && output.save_blocked
+                        && output.game_boy_saves.iter().all(Option::is_none)))
                 && (output.save_board.is_some()
                     || output.installed_paks.contains(&PakChoice::Controller)) =>
             {

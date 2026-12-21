@@ -155,9 +155,12 @@ local time and runs without saving.
 A Game Boy save follows the cartridge rules. A RAM change is written at
 the next field. A timer change alone is written as the session ends, and
 the footer's write time is never compared, so a session that changed
-nothing rewrites nothing. A new save waits for the guest's first change.
-A file another emulator wrote, with a 44-byte footer or RAM alone, is
-read and then written back in the 48-byte form. One cartridge can be in
+nothing rewrites nothing. A cartridge without a file gets one at the
+guest's first RAM change, or as the session ends if a timer is all it
+keeps. A file another emulator wrote, with a 44-byte footer, RAM alone
+or MBC2 cells with their unused high bits set, is compared in Pinch64's
+form and written back in it, as 48-byte footers and clear high bits,
+only when progress changes. One cartridge can be in
 one Transfer Pak at a time, and a Transfer Pak cannot be inserted or
 removed during play. A temporary state loads only when every Transfer
 Pak cartridge's RAM matches, and a cartridge with a timer must also be
@@ -193,8 +196,8 @@ the source, active files, owner records and history.
   Temporary states, game images, the separate clock file and Game Boy
   saves are excluded. A copy alone leaves a blocked write unresolved. When
   concluding a session by copy, a still-pending cartridge operation can be
-  lost. Concluding by copy is refused while a Game Boy cartridge, its
-  timer included, holds progress that its file does not.
+  lost. Concluding by copy is not offered while a Transfer Pak holds a
+  cartridge with a save.
 - **Receipt.** [The receipt reader and writer](src/progress/receipt.rs)
   use `complete.sha256`. The ASCII first line is `Pinch64 copy 2`. Each
   entry has a lowercase SHA-256, two spaces and the original filename.

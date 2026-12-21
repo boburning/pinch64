@@ -244,3 +244,75 @@ fn a_cartridge_has_one_writer_and_stays_for_the_session() {
         Err(Problem::ReadSave)
     ));
 }
+
+#[test]
+fn a_file_differing_only_in_form_is_not_rewritten_until_progress_changes() {
+    let scratch = scratch("game-boy-form");
+    let game = counter_game(&scratch, 1);
+    // MBC2 keeps four bits a cell; another emulator may store the high bits set.
+    let cells = game_boy_rom(&scratch, "cells.gb", 0x06, 0);
+    // An older 44-byte footer: halted on day 3 at 01:02:03, 32-bit time.
+    let timer = game_boy_rom(&scratch, "timer.gb", 0x10, 2);
+    let fresh = game_boy_rom(&scratch, "fresh.gb", 0x0f, 0);
+    let profile = scratch.0.join("profile");
+    fs::create_dir_all(profile.join("gameboy")).unwrap();
+    let cells_file = vec![0xf5; 512];
+    fs::write(save_of(&profile, &cells), &cells_file).unwrap();
+    let mut short = vec![0; RAM];
+    for register in [3u8, 2, 1, 3, 0x40, 3, 2, 1, 3, 0x40] {
+        short.extend(u32::from(register).to_le_bytes());
+    }
+    short.extend(7u32.to_le_bytes());
+    fs::write(save_of(&profile, &timer), &short).unwrap();
+
+    let roms = [
+        Some(fresh.as_path()),
+        Some(cells.as_path()),
+        Some(timer.as_path()),
+        None,
+    ];
+    let (mut session, mut owner) = boot_transfer(&game, &profile, roms).unwrap();
+    assert_eq!(session.game_boy_save_file(1, 0).unwrap(), vec![0x05; 512]);
+    owner.sync_closing(&session).unwrap();
+    assert_eq!(fs::read(save_of(&profile, &cells)).unwrap(), cells_file);
+    let neutral = pinch64_core::ControllerState::default();
+    for _ in 0..70 {
+        session.run_field_with_controllers(neutral, [Some(neutral); 3]);
+    }
+    // The guest wrote its 32-cell block, cell 0 counted and the rest
+    // zero; the timers ran a guest second.
+    owner.sync(&session).unwrap();
+    let mut counted = vec![0x05; 512];
+    counted[..32].fill(0);
+    counted[0] = 0x06;
+    assert_eq!(fs::read(save_of(&profile, &cells)).unwrap(), counted);
+    assert_eq!(fs::read(save_of(&profile, &timer)).unwrap(), short);
+    // A halted timer did not move, so ending writes nothing for it, and
+    // a timer that was never saved and keeps no RAM gets its file.
+    assert!(owner.game_boy_unsaved(&session));
+    owner.sync_closing(&session).unwrap();
+    assert_eq!(fs::read(save_of(&profile, &timer)).unwrap(), short);
+    assert_eq!(
+        fs::read(save_of(&profile, &fresh)).unwrap().len(),
+        CLOCK_FOOTER_BYTES
+    );
+    assert!(!owner.game_boy_unsaved(&session));
+}
+
+#[test]
+fn a_new_timer_cartridge_with_ram_gets_its_file_only_from_a_ram_change() {
+    let scratch = scratch("game-boy-new-timer");
+    // The counter addresses controller 4; controller 1's cartridge is untouched.
+    let game = counter_game(&scratch, 3);
+    let rom = game_boy_rom(&scratch, "timer.gb", 0x10, 2);
+    let profile = scratch.0.join("profile");
+    let (mut session, mut owner) =
+        boot_transfer(&game, &profile, [Some(&rom), None, None, None]).unwrap();
+    let neutral = pinch64_core::ControllerState::default();
+    for _ in 0..70 {
+        session.run_field_with_controllers(neutral, [Some(neutral); 3]);
+    }
+    assert!(!owner.game_boy_unsaved(&session));
+    owner.sync_closing(&session).unwrap();
+    assert!(!save_of(&profile, &rom).exists());
+}
