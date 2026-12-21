@@ -1078,9 +1078,6 @@ enum Arrival {
     Migrate([u32; 4]),
 }
 
-/// The connecting peer's setup message: one line of words, then its
-/// contract. `you` is the seat its invitation binds to the accepting
-/// peer's key.
 /// What a guest's hello shows beyond its seat and session: an invitation's
 /// secret, and where it offers to stand by.
 #[derive(Clone, Copy, Default)]
@@ -1089,6 +1086,9 @@ struct Shows<'a> {
     offer: Option<SocketAddr>,
 }
 
+/// The connecting peer's setup message: one line of words, then its
+/// contract. `you` is the seat its invitation binds to the accepting
+/// peer's key.
 fn hello(
     contract: &str,
     ports: &[usize],
@@ -1142,12 +1142,29 @@ fn arrival(message: &[u8]) -> Arrival {
 }
 
 /// Where a guest that offers to stand by listens, as its hello says.
-fn standby_offer(message: &[u8]) -> Option<SocketAddr> {
-    let first = message.split(|&byte| byte == b'\n').next()?;
-    let first = std::str::from_utf8(first).ok()?;
+/// `Err` for an offer whose address does not read.
+fn standby_offer(message: &[u8]) -> Result<Option<SocketAddr>, ()> {
+    let first = message.split(|&byte| byte == b'\n').next().unwrap_or(&[]);
+    let first = std::str::from_utf8(first).map_err(|_| ())?;
     let words: Vec<&str> = first.split(' ').collect();
-    let at = words.iter().position(|&word| word == "standby")?;
-    words.get(at + 1)?.parse().ok()
+    let Some(at) = words.iter().position(|&word| word == "standby") else {
+        return Ok(None);
+    };
+    words
+        .get(at + 1)
+        .and_then(|address| address.parse().ok())
+        .map(Some)
+        .ok_or(())
+}
+
+/// Where a host tells guests to find an offering guest: an unspecified
+/// address is taken as the one that guest linked from.
+fn reachable_offer(offer: SocketAddr, linked_from: SocketAddr) -> SocketAddr {
+    if offer.ip().is_unspecified() {
+        SocketAddr::new(linked_from.ip(), offer.port())
+    } else {
+        offer
+    }
 }
 
 /// Whether a hello comes from a peer that lost its state: it can only
@@ -1642,9 +1659,8 @@ impl Resume {
     }
 }
 
-/// Link to every peer, agree on the session, or say why not.
-/// How this peer accepts links: TLS 1.3 with its own certificate, and the
-/// client certificates `verifier` takes.
+/// How this peer links out: TLS 1.3 with its own certificate, to the
+/// server certificates `verifier` takes.
 fn client_config(
     verifier: Arc<Pinned>,
     certificate: &CertificateDer<'static>,
@@ -1667,6 +1683,8 @@ fn client_config(
     Ok(client)
 }
 
+/// How this peer accepts links: TLS 1.3 with its own certificate, and the
+/// client certificates `verifier` takes.
 fn server_config(
     verifier: Pinned,
     certificate: &CertificateDer<'static>,
@@ -2053,20 +2071,18 @@ async fn admit(
             Err(problem) => return refuse(&all, problem),
             Ok(standby) => standby,
         };
-        let seats: Vec<&[usize]> = match &standby {
-            None => Vec::new(),
-            Some(Standby::Me(guests)) => guests.iter().map(|(_, seat)| &seat[..]).collect(),
-            Some(Standby::Other { seat, .. }) => vec![&seat[..]],
-        };
-        if matches!(standby, Some(Standby::Me(_))) && options.standby.is_none()
-            || seats
-                .iter()
-                .any(|seat| overlap(seat, &options.ports) || overlap(seat, &own))
+        let follows = options.connect.len() == 1 && options.accept == 0;
+        if let Some(standby) = &standby
+            && let Some(problem) = standby_problem(
+                standby,
+                follows,
+                options.standby.is_some(),
+                &options.ports,
+                &own,
+                &options.pins,
+            )
         {
-            return refuse(
-                &all,
-                format!("the peer at {target} agreed a standby guest this peer cannot take"),
-            );
+            return refuse(&all, format!("the peer at {target}: {problem}"));
         }
         *agreed_standby = standby;
         match (options.delay_auto, chosen) {
@@ -2211,17 +2227,20 @@ async fn admit(
         });
         // Only a host-routed host agrees a standby guest, and its room
         // keeps no seat for a rejoin, as a lost host's seat is not kept.
-        let offer = standby_offer(&message);
-        let verdict = verdict.and_then(|theirs| {
-            if offer.is_some() && (!options.relay || !options.rejoin.is_zero()) {
-                Err(vec![
-                    "only a host-routed host that keeps no seat for a rejoin agrees a standby"
-                        .into(),
-                ])
-            } else {
-                Ok(theirs)
-            }
+        // An offer of an unspecified address is taken as one of the
+        // address the guest linked from, which the other guests can more
+        // likely reach.
+        let offer = standby_offer(&message).map(|offer| {
+            offer.map(|address| reachable_offer(address, connection.remote_address()))
         });
+        let verdict = verdict.and_then(|theirs| match offer {
+            Err(()) => Err(vec!["the hello's standby address is malformed".into()]),
+            Ok(Some(_)) if !options.relay || !options.rejoin.is_zero() => Err(vec![
+                "only a host-routed host that keeps no seat for a rejoin agrees a standby".into(),
+            ]),
+            Ok(_) => Ok(theirs),
+        });
+        let offer = offer.ok().flatten();
         offered.push(offer);
         hellos.push((connection, send, verdict));
     }
@@ -2406,6 +2425,47 @@ fn standby_lines(
         let (pin, seat) = members[chosen].as_ref().expect("an accepted guest");
         format!("standby {address} {} {}\n", hex(pin), port_list(seat))
     }
+}
+
+/// Why a guest cannot take the standby guest its host agreed: only a
+/// guest with one link takes one, it is this guest only if it offered,
+/// no seat it names is this guest's or the host's, and a key it names
+/// for a seat this guest pinned must be the pinned one.
+fn standby_problem(
+    standby: &Standby,
+    follows: bool,
+    offered: bool,
+    own: &[usize],
+    host: &[usize],
+    pins: &[Member],
+) -> Option<String> {
+    let members = match standby {
+        Standby::Me(guests) => guests.clone(),
+        Standby::Other { pin, seat, .. } => vec![(*pin, seat.clone())],
+    };
+    if !follows {
+        return Some("only a guest with one link takes a standby guest".into());
+    }
+    if matches!(standby, Standby::Me(_)) && !offered {
+        return Some("it made this guest the standby guest, which did not offer".into());
+    }
+    for member in &members {
+        let (_, seat) = member;
+        if overlap(seat, own) || overlap(seat, host) {
+            return Some(format!(
+                "it names a guest on ports {}, this guest's or the host's",
+                port_list(seat)
+            ));
+        }
+        let pinned = pins.iter().any(|(_, held)| overlap(held, seat));
+        if pinned && !pins.contains(member) {
+            return Some(format!(
+                "it names another key for ports {} than this guest pinned",
+                port_list(seat)
+            ));
+        }
+    }
+    None
 }
 
 /// The standby lines of a welcome, after its first line.
@@ -6540,7 +6600,7 @@ timeline delay 2
         for (invite, way) in [
             (None, Arrival::Setup),
             (Some(&secret), Arrival::Setup),
-            (None, Arrival::Migrate([1, 2, 3, 4])),
+            (None, Arrival::Fresh),
         ] {
             let offered = hello(
                 CONTRACT,
@@ -6554,7 +6614,7 @@ timeline delay 2
                 },
                 way,
             );
-            assert_eq!(standby_offer(&offered), Some(address));
+            assert_eq!(standby_offer(&offered), Ok(Some(address)));
             assert_eq!(check_hello(&offered, &ours, &[0], "2", 240), Ok(vec![1]));
             assert_eq!(hello_secret(&offered), invite.copied());
             assert_eq!(arrival(&offered), way);
@@ -6570,7 +6630,75 @@ timeline delay 2
                 },
                 way,
             );
-            assert_eq!(standby_offer(&plain), None);
+            assert_eq!(standby_offer(&plain), Ok(None));
+        }
+        let mut garbled = hello(
+            CONTRACT,
+            &[1],
+            &[0],
+            "2",
+            240,
+            Shows::default(),
+            Arrival::Setup,
+        );
+        let line = garbled.iter().position(|&byte| byte == b'\n').unwrap();
+        garbled.splice(line..line, b" standby nowhere".iter().copied());
+        assert_eq!(standby_offer(&garbled), Err(()));
+        let from: SocketAddr = "192.0.2.7:5555".parse().unwrap();
+        for (offer, taken) in [
+            ("0.0.0.0:4000", "192.0.2.7:4000"),
+            ("[::]:4000", "192.0.2.7:4000"),
+            ("198.51.100.1:4000", "198.51.100.1:4000"),
+        ] {
+            assert_eq!(
+                reachable_offer(offer.parse().unwrap(), from),
+                taken.parse::<SocketAddr>().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn a_guest_takes_only_a_standby_it_can() {
+        let other = |pin: u8, seat: Vec<usize>| Standby::Other {
+            address: "127.0.0.1:4000".parse().unwrap(),
+            pin: [pin; 32],
+            seat,
+        };
+        let pins: Vec<Member> = vec![([9; 32], vec![0]), ([2; 32], vec![2, 3])];
+        let check = |standby: &Standby, follows, offered, pins: &[Member]| {
+            standby_problem(standby, follows, offered, &[1], &[0], pins)
+        };
+        // Pinned or invited, a guest follows the standby guest it is told.
+        assert_eq!(check(&other(2, vec![2, 3]), true, false, &pins), None);
+        assert_eq!(check(&other(5, vec![2, 3]), true, false, &pins[..1]), None);
+        assert_eq!(
+            check(
+                &Standby::Me(vec![([3; 32], vec![2])]),
+                true,
+                true,
+                &pins[..1]
+            ),
+            None
+        );
+        assert_eq!(check(&Standby::Me(Vec::new()), true, true, &pins), None);
+        for (standby, follows, offered) in [
+            // Only a guest with one link takes one.
+            (other(2, vec![2, 3]), false, false),
+            // Standing by needs an offer.
+            (Standby::Me(Vec::new()), true, false),
+            // Never on this guest's or the host's ports.
+            (other(2, vec![1]), true, false),
+            (other(2, vec![0]), true, false),
+            (Standby::Me(vec![([3; 32], vec![1, 2])]), true, true),
+            // A pinned seat keeps its pinned key.
+            (other(5, vec![2, 3]), true, false),
+            (other(2, vec![2]), true, false),
+            (Standby::Me(vec![([5; 32], vec![3])]), true, true),
+        ] {
+            assert!(
+                check(&standby, follows, offered, &pins).is_some(),
+                "{standby:?}"
+            );
         }
     }
 

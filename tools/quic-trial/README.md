@@ -223,10 +223,15 @@ A peer accepts links from some peers and connects to others:
   other guest's key pin and seat (`guest PIN PORTS`); every other guest is
   told `standby ADDR PIN PORTS`, the standby guest's address, key pin and
   seat. A guest takes those keys into its TLS pins, so a room of invited
-  guests, who pin only the host, can survive the host's loss too. A guest
-  refuses a welcome that makes it the standby guest when it did not offer,
-  or puts the standby guest on its own or the host's ports. A direct room's
-  peer, and a host given `--rejoin-ms`, refuse a hello that offers. With
+  guests, who pin only the host, can survive the host's loss too. A host
+  takes an offer of an unspecified address (`0.0.0.0` or `::`) as one of
+  the address the guest linked from. A guest refuses standby lines unless
+  it has one link and none it accepts, a welcome that makes it the
+  standby guest when it did not offer, one that names a guest on its own
+  or the host's ports, and one that names another key for a seat it
+  pinned. A direct room's peer, and a host given `--rejoin-ms`, refuse a
+  hello that offers, and a host refuses an offer whose address does not
+  read. With
   no offer the room has no standby guest, as before. A host given
   `--leave-at N` waits until every guest holds its entries before request
   N, then closes its links with code 3; one given `--vanish-at N` goes
@@ -249,9 +254,11 @@ A peer accepts links from some peers and connects to others:
   timeout later. Only one takeover happens. A host lost during a pause
   makes the guests fail, as nobody would end the pause. So does a link to
   the standby guest that ends in any way but complete (`DONE`), since
-  only that guest may hold some pooled entries. These options do not mix with
-  `--rejoin-ms`, `--leave-at` or `--vanish-at`, and a setup or rejoin
-  hello with ` migrate` is refused. The standby guest sends each guest
+  only that guest may hold some pooled entries. `--standby` does not mix
+  with `--rejoin-ms`, `--leave-at` or `--vanish-at`. Every other guest of
+  the room follows the agreed standby guest, whatever its options; a
+  follower with `--rollback` matched in review. A setup or rejoin hello
+  with ` migrate` is refused. The standby guest sends each guest
   only the entries past the counts it reported. A peer waits up to four
   times `--timeout-ms` for an entry instead of two, so that it outlasts
   finding the loss and the new links.
@@ -865,10 +872,10 @@ The standby guest is agreed at setup rather than named on each guest's
 command line. With every guest offering, host-routed rooms of two, three
 and four peers (seats `1/2,3,4`, `1/2,3/4` and `1/2/3/4`) ran `host-leaves`
 and `host-vanishes` pinned and invited, the four-peer `host-vanishes` also
-with 30% loss and reordering, and `host-vanishes-unevenly`, twice: 32 of 32
-rooms matched on the final build (the first round's four invited rooms
-whose host vanished failed only the driver's invitation check, which read
-the first report as the host's). Every peer that reported named the
+with 30% loss and reordering, and `host-vanishes-unevenly`. On the final
+build 32 of 32 rooms matched in two rounds. On an earlier build four
+invited rooms whose host vanished failed only the driver's invitation
+check, which read the first report as the host's. Every peer that reported named the
 second peer, the standby guest on the lowest port, and the stops were
 those of the named standby before. Invited rooms, which could not survive
 the host's loss before, now do: their guests linked to the standby guest
@@ -877,10 +884,13 @@ with the keys from the welcome.
 A build whose standby guest did not take the other guests' keys still
 matched pinned rooms, where every guest pins every key, but its invited
 guests could not link to it. A build whose host agreed the offer on the
-highest port made the driver report no match, pinned and invited. The
-regression rooms, drops, restarts, the earlier host-loss cases and 37
-invitation rooms matched or were refused as before; a host-loss room with
+highest port made the driver report no match, pinned and invited. Unit
+tests check the offer in every hello, the welcome's lines both ways, an
+unspecified offered address, and each refusal of a guest. The
+regression rooms, drops, restarts, the earlier host-loss cases and 38
+invitation rooms matched or were refused as before on the final build; a host-loss room with
 `--invited`, refused before, now matches.
+
 ### Invitations
 
 Host-routed rooms of two, three and four peers (seats as above), 240
@@ -1215,7 +1225,9 @@ is why an IPv6 link now binds `[::]`.
   seat and stops the room, and a guest that got it and ran past fails. The
   host agrees the offering guest on the lowest port at setup, without
   weighing the guests' links or checking that its address is reachable
-  from every guest, and agrees no second standby guest; and the room's state,
+  from every guest (an unspecified address becomes the one the guest
+  linked from, which behind a NAT is not one the others can reach), and
+  agrees no second standby guest; and the room's state,
   saves and Paks stay with each peer. If the standby guest is lost too, or
   the host is lost during a pause, the guests fail. A late guest usually
   finds the room already ended. If only the standby guest's own link to
