@@ -250,7 +250,8 @@ A peer accepts links from some peers and connects to others:
   invitations, unexpired, for exactly the ports in its hello, and not
   already bound to another key. The host binds the key to that seat for
   the rest of the room, so a guest that drops or restarts links again with
-  its key alone. A malformed invitation is refused without being
+  its key alone. After setup the host's listener takes only the pinned and
+  bound keys again. A malformed invitation is refused without being
   repeated, and no refusal or report holds a secret; the host's report
   counts the keys it bound (`invited`).
 
@@ -733,8 +734,9 @@ Host-routed rooms of two, three and four peers (seats as above), 240
 requests at 60 Hz with delay 2 and `--timeout-ms 2000`, with `--invited`:
 each room ran clean and with 30% loss and reordering, and with a guest
 that left, vanished, paused, made the host pause, dropped and rejoined,
-dropped past the window and restarted, twice: 54 of 54 rooms matched,
-with every guest's key bound. The rejoining
+dropped past the window and restarted: nine cases at three sizes, run
+twice, 54 of 54 rooms matched, with every guest's key bound, and 27 of
+27 again, with every refusal case, after the review's fixes. The rejoining
 and restarted guests linked again with their bound key, and the late
 guest was refused as before.
 
@@ -746,7 +748,9 @@ guest refuses the host's certificate, so the host sees a failed handshake.
 A build whose host took any secret ran the expired, wrong and reused
 cases and failed them (`invite-reused` was refused only because two
 guests claimed one seat, without the reason). A build that repeated the
-shown secret in its refusal was reported as `leaked` and failed.
+shown secret in its refusal was reported as `leaked` and failed in the
+expired case, and after review also in the wrong-secret case, whose
+altered secret the driver now checks too.
 
 On the same code normal rooms of every size in both topologies, the
 pinned-key refusal cases, guest departures, pauses, drops, late drops,
@@ -845,10 +849,12 @@ is why an IPv6 link now binds `[::]`.
 - Short human-entered codes, which need a rendezvous service with
   server-side rate limits, and a way to share an invitation. Here the
   host prints its invitations and the room driver passes them on the
-  command line. An invitation cannot be revoked while the host runs, and
-  a guest can use it only at setup, not to join a running room. A failed
-  secret is refused at once, but nothing limits how often a guest may
-  try again. Invitations name the host's bound address, so a host that
+  command line, where other local users can read it. An invitation
+  cannot be revoked while the host runs, and a guest can use it only at
+  setup, not to join a running room. Any refused hello at setup, a
+  missing or wrong secret included, ends the room for everyone, as an
+  unpinned key did before; after setup the host takes only pinned and
+  bound keys again. Invitations name the host's bound address, so a host that
   listens on an unspecified address gives one that no guest can reach.
   The host trusts its own clock for expiry. Direct rooms and host loss
   still need every key pinned: the standby guest does not learn the

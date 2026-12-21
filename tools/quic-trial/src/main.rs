@@ -136,7 +136,7 @@ fn parse_pin(text: &str) -> Result<[u8; 32], String> {
 
 /// `N` bytes from exactly `2 * N` hexadecimal digits.
 fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
-    if text.len() != 2 * N {
+    if text.len() != 2 * N || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let bytes: Vec<u8> = (0..text.len())
@@ -173,7 +173,7 @@ const INVITE_PREFIX: &str = "pinch64-invite/1/";
 /// secret. The guest pins the host's key from it and shows the secret
 /// only inside the pinned TLS session; the host then binds the guest's
 /// key to the seat.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Invite {
     address: SocketAddr,
     host: [u8; 32],
@@ -182,6 +182,20 @@ struct Invite {
     /// Milliseconds since 1970.
     expires_ms: u64,
     secret: [u8; 16],
+}
+
+/// Everything but the secret.
+impl std::fmt::Debug for Invite {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Invite")
+            .field("address", &self.address)
+            .field("host", &hex(&self.host))
+            .field("host_seat", &self.host_seat)
+            .field("seat", &self.seat)
+            .field("expires_ms", &self.expires_ms)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Invite {
@@ -627,8 +641,17 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
                 }
                 options.issue.push((seat, ttl));
             }
-            "--invite" => options.invite = Some(Invite::parse(value(&mut args, name)?)?),
-            _ if name.starts_with("--") => return Err(format!("unknown option {name}")),
+            "--invite" => {
+                let invite = Invite::parse(value(&mut args, name)?)?;
+                if options.invite.replace(invite).is_some() {
+                    return Err("--invite: one invitation".into());
+                }
+            }
+            _ if name.starts_with("--") => {
+                // An option given as --name=value may hold a secret.
+                let name = name.split('=').next().unwrap_or(name);
+                return Err(format!("unknown option {name}"));
+            }
             _ => positional.push(arg.clone()),
         }
     }
@@ -1239,6 +1262,29 @@ impl Resume {
 }
 
 /// Link to every peer, agree on the session, or say why not.
+/// How this peer accepts links: TLS 1.3 with its own certificate, and the
+/// client certificates `verifier` takes.
+fn server_config(
+    verifier: Pinned,
+    certificate: &CertificateDer<'static>,
+    key: &PrivateKeyDer<'static>,
+    timeout: Duration,
+) -> Result<quinn::ServerConfig, String> {
+    let provider = verifier.provider.clone();
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|error| error.to_string())?
+        .with_client_cert_verifier(Arc::new(verifier))
+        .with_single_cert(vec![certificate.clone()], key.clone_key())
+        .map_err(|error| error.to_string())?;
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    let mut server = quinn::ServerConfig::with_crypto(Arc::new(
+        QuicServerConfig::try_from(tls).map_err(|error| error.to_string())?,
+    ));
+    server.transport_config(transport(timeout));
+    Ok(server)
+}
+
 async fn setup(
     options: &PeerOptions,
     contract_text: &str,
@@ -1272,21 +1318,16 @@ async fn setup(
     // where to link if the host is lost.
     let mut endpoint = match options.listen.or(options.standby) {
         Some(listen) => {
-            let mut tls = rustls::ServerConfig::builder_with_provider(provider)
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .map_err(|error| error.to_string())?
-                .with_client_cert_verifier(Arc::new(Pinned {
+            let server = server_config(
+                Pinned {
                     pins: pinned.pins.clone(),
                     open: !options.issue.is_empty(),
-                    provider: pinned.provider.clone(),
-                }))
-                .with_single_cert(vec![certificate], key)
-                .map_err(|error| error.to_string())?;
-            tls.alpn_protocols = vec![ALPN.to_vec()];
-            let mut server = quinn::ServerConfig::with_crypto(Arc::new(
-                QuicServerConfig::try_from(tls).map_err(|error| error.to_string())?,
-            ));
-            server.transport_config(transport(options.timeout));
+                    provider: provider.clone(),
+                },
+                &certificate,
+                &key,
+                options.timeout,
+            )?;
             let endpoint =
                 quinn::Endpoint::server(server, listen).map_err(|error| error.to_string())?;
             // The room driver reads the bound address from the first line.
@@ -1380,15 +1421,34 @@ async fn setup(
         }
     }
     match admitted {
-        Ok(links) => Ok(Ok(Room {
-            endpoint,
-            links,
-            resume,
-            bound: offers
+        Ok(links) => {
+            let bound: Vec<([u8; 32], Vec<usize>)> = offers
                 .into_iter()
                 .filter_map(|offer| Some((offer.key?, offer.seat)))
-                .collect(),
-        })),
+                .collect();
+            // Once its invitations are bound, a host takes only the pinned
+            // and bound keys again, as one without invitations does.
+            if !options.issue.is_empty() {
+                let mut pins = pinned.pins.clone();
+                pins.extend(bound.iter().map(|(key, _)| *key));
+                endpoint.set_server_config(Some(server_config(
+                    Pinned {
+                        pins,
+                        open: false,
+                        provider: pinned.provider.clone(),
+                    },
+                    &certificate,
+                    &key,
+                    options.timeout,
+                )?));
+            }
+            Ok(Ok(Room {
+                endpoint,
+                links,
+                resume,
+                bound,
+            }))
+        }
         Err(refusal) => {
             // Turn away peers still waiting to link, and let the closes
             // reach the other peers before this one exits.
@@ -3624,7 +3684,11 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "--noise" => noise = true,
             "--invited" => invited = true,
             "--ipv6" => listen = "[::1]:0",
-            _ if name.starts_with("--") => return Err(format!("unknown option {name}")),
+            _ if name.starts_with("--") => {
+                // An option given as --name=value may hold a secret.
+                let name = name.split('=').next().unwrap_or(name);
+                return Err(format!("unknown option {name}"));
+            }
             _ => positional.push(arg.clone()),
         }
     }
@@ -3751,6 +3815,8 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         return Err("room: invite-reused needs three or more peers".into());
     }
     let mut codes: Vec<String> = Vec::new();
+    // The secrets guests show, some of them altered.
+    let mut presented: Vec<String> = Vec::new();
     let me = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut pins = Vec::new();
     let names: Vec<String> = (0..peers)
@@ -3857,6 +3923,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
                     _ => code,
                 };
             }
+            presented.extend(code.rsplit('/').next().map(str::to_owned));
             command.args(["--invite", &code]);
         } else {
             command.args(["--ports", ports]);
@@ -4029,11 +4096,12 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         let (out, error) = child.output.join().map_err(|_| "a reader thread failed")?;
         outputs.push((status.code(), out, error.trim().to_owned()));
     }
-    // No peer repeats an invitation's secret, except the host as it gives
-    // the invitation.
+    // No peer repeats an invitation's secret, issued or shown, except the
+    // host as it gives the invitation.
     let secrets: Vec<&str> = codes
         .iter()
         .filter_map(|code| code.rsplit('/').next())
+        .chain(presented.iter().map(String::as_str))
         .collect();
     let leaked = outputs.iter().enumerate().any(|(index, (_, out, error))| {
         out.lines()
@@ -4608,6 +4676,7 @@ timeline delay 2
             secret: [0xab; 16],
         };
         let code = invite.encode();
+        assert!(!format!("{invite:?}").contains("171"));
         assert_eq!(Invite::parse(&code), Ok(invite));
         let secret = hex(&[0xab; 16]);
         for bad in [
@@ -4615,6 +4684,7 @@ timeline delay 2
             code.replace(&secret, &secret[1..]),
             code.replace("/2,3/", "/1,2/"),
             format!("{code}/1"),
+            code.replace(&secret, &format!("+{}", &secret[1..])),
         ] {
             let error = Invite::parse(&bad).unwrap_err();
             assert!(!error.contains(&secret[1..]), "{error}");
