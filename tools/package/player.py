@@ -280,9 +280,11 @@ def train(source, work, env, offline):
     profiles = []
     for image in inputs:
         profile = raw / (image.stem + ".profraw")
+        # Argument parsing counts follow the path length, so pass the image by
+        # name from its directory: the build and verify trees differ.
         run([str(headless), "cartridge", "run", "--format", "json",
-             "--fields", str(TRAINING_FIELDS), "--memory", "0:4194304", str(image)],
-            source, dict(clean, LLVM_PROFILE_FILE=str(profile)))
+             "--fields", str(TRAINING_FIELDS), "--memory", "0:4194304", image.name],
+            images, dict(clean, LLVM_PROFILE_FILE=str(profile)))
         if not profile.is_file():
             raise Failure(f"training wrote no profile for {image.name}")
         profiles.append(str(profile))

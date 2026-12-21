@@ -392,10 +392,12 @@ class ProfileGuided(TemporaryFiles):
         self.env = {"CARGO_ENCODED_RUSTFLAGS": "--remap-path-prefix=/a=/b", "PATH": "x",
                     "PINCH64_NATIVE_RSP": "0", "llvm_profile_file": "elsewhere"}
         self.commands = []
+        self.directories = {}
 
     def fake_run(self, images=("b", "a"), profiles=True, combined=None):
         def run(cmd, cwd=None, env=None):
             self.commands.append((cmd, env))
+            self.directories[tuple(cmd)] = cwd
             if cmd[:2] == ["cargo", "tree"]:
                 if "pinch64-headless" in cmd:
                     return combined if combined is not None else (
@@ -439,7 +441,11 @@ class ProfileGuided(TemporaryFiles):
         self.assertEqual(Path(build_env["CARGO_TARGET_DIR"]), self.root / "pgo-target")
         self.assertNotIn("LLVM_PROFILE_FILE", self.env)
         runs = [(c, e) for c, e in self.commands if c[1:3] == ["cartridge", "run"]]
-        self.assertEqual([Path(c[-1]).name for c, _ in runs], ["a.z64", "b.z64"])
+        # A bare name from the image directory: argument parsing counts follow
+        # the path length, which differs between the build and verify trees.
+        self.assertEqual([c[-1] for c, _ in runs], ["a.z64", "b.z64"])
+        for cmd, _ in runs:
+            self.assertEqual(self.directories[tuple(cmd)], self.root / "pgo-images")
         for cmd, env in runs:
             self.assertIn("pinch64-headless", cmd[0])
             self.assertNotIn("--render", cmd)
