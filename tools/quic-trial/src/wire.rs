@@ -1,24 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The input datagram and the store of the other peer's entries.
+//! The input datagram and the store of every port's entries.
 //!
 //! ```text
-//! 0      version, 1
-//! 1..9   session epoch, little-endian
-//! 9..13  index of the first entry carried
-//! 13..17 holding: the sender holds every entry of the receiver's before it
-//! 17     count of entries carried, 0 to WINDOW
-//! 18..   count entries, each one pad per sender port in port order:
-//!        buttons (u16, little-endian), stick x (i8), stick y (i8)
+//! 0      version, 2
+//! 1..9   link epoch, little-endian
+//! then, for each port the receiver sends on this link, in port order:
+//!        holding (u32): the sender holds every entry of it before this
+//! then, for each port the sender sends on this link, in port order:
+//!        first (u32): index of the first entry carried
+//!        count (u8): entries carried, 0 to WINDOW
+//!        count pads: buttons (u16, little-endian), stick x (i8), stick y (i8)
 //! ```
+//!
+//! Each port has its own window, so an entry that has arrived is passed on
+//! without waiting for the other ports' entries of the same request.
 
 use pinch64_core::ControllerState;
 
-/// The most entries one datagram carries.
+/// The most entries of one port that one datagram carries.
 pub const WINDOW: u32 = 32;
-const HEADER: usize = 18;
+const HEADER: usize = 9;
 const PAD: usize = 4;
-const VERSION: u8 = 1;
+const SECTION: usize = 5;
+const VERSION: u8 = 2;
 
 /// One controller's state as it travels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,16 +53,32 @@ impl From<Pad> for ControllerState {
     }
 }
 
-pub fn encode(epoch: u64, first: u32, holding: u32, entries: &[Vec<Pad>]) -> Vec<u8> {
-    assert!(entries.len() <= WINDOW as usize, "a window of entries");
-    let mut datagram = Vec::with_capacity(HEADER + entries.len() * 4 * PAD);
+/// One port's run of consecutive entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Section {
+    pub first: u32,
+    pub pads: Vec<Pad>,
+}
+
+pub fn encode(epoch: u64, holding: &[u32], sections: &[Section]) -> Vec<u8> {
+    let mut datagram = Vec::with_capacity(
+        HEADER
+            + holding.len() * 4
+            + sections
+                .iter()
+                .map(|section| SECTION + section.pads.len() * PAD)
+                .sum::<usize>(),
+    );
     datagram.push(VERSION);
     datagram.extend(epoch.to_le_bytes());
-    datagram.extend(first.to_le_bytes());
-    datagram.extend(holding.to_le_bytes());
-    datagram.push(entries.len() as u8);
-    for pads in entries {
-        for pad in pads {
+    for held in holding {
+        datagram.extend(held.to_le_bytes());
+    }
+    for section in sections {
+        assert!(section.pads.len() <= WINDOW as usize, "a window of entries");
+        datagram.extend(section.first.to_le_bytes());
+        datagram.push(section.pads.len() as u8);
+        for pad in &section.pads {
             datagram.extend(pad.buttons.to_le_bytes());
             datagram.push(pad.x as u8);
             datagram.push(pad.y as u8);
@@ -68,107 +89,125 @@ pub fn encode(epoch: u64, first: u32, holding: u32, entries: &[Vec<Pad>]) -> Vec
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Received {
-    pub first: u32,
-    pub holding: u32,
-    pub entries: Vec<Vec<Pad>>,
+    /// Per port the receiver sends on the link.
+    pub holding: Vec<u32>,
+    /// Per port the sender sends on the link.
+    pub sections: Vec<Section>,
 }
 
-/// Read a datagram from the other peer, which owns `ports` ports, in a
-/// session of `fields` requests.
+/// Read a datagram from a link on which this peer sends `sends` ports and
+/// the other peer `hears` ports, in a session of `fields` requests.
 pub fn decode(
     datagram: &[u8],
     epoch: u64,
-    ports: usize,
+    sends: usize,
+    hears: usize,
     fields: u32,
 ) -> Result<Received, &'static str> {
-    if datagram.len() < HEADER {
+    if datagram.len() < HEADER + sends * 4 {
         return Err("short");
     }
-    let word = |at: usize| u32::from_le_bytes(datagram[at..at + 4].try_into().expect("4 bytes"));
     if datagram[0] != VERSION {
         return Err("version");
     }
     if u64::from_le_bytes(datagram[1..9].try_into().expect("8 bytes")) != epoch {
         return Err("epoch");
     }
-    let (first, holding, count) = (word(9), word(13), u32::from(datagram[17]));
-    if count > WINDOW {
-        return Err("count");
-    }
-    if datagram.len() != HEADER + count as usize * ports * PAD {
-        return Err("length");
-    }
-    if first.checked_add(count).is_none_or(|end| end > fields) || holding > fields {
+    let word = |at: usize| u32::from_le_bytes(datagram[at..at + 4].try_into().expect("4 bytes"));
+    let holding: Vec<u32> = (0..sends).map(|index| word(HEADER + index * 4)).collect();
+    if holding.iter().any(|&held| held > fields) {
         return Err("range");
     }
-    let entries = datagram[HEADER..]
-        .chunks_exact(ports * PAD)
-        .map(|entry| {
-            entry
-                .as_chunks::<PAD>()
-                .0
-                .iter()
-                .map(|pad| Pad {
-                    buttons: u16::from_le_bytes([pad[0], pad[1]]),
-                    x: pad[2] as i8,
-                    y: pad[3] as i8,
-                })
-                .collect()
-        })
-        .collect();
-    Ok(Received {
-        first,
-        holding,
-        entries,
-    })
+    let mut at = HEADER + sends * 4;
+    let mut sections = Vec::with_capacity(hears);
+    for _ in 0..hears {
+        if datagram.len() < at + SECTION {
+            return Err("length");
+        }
+        let (first, count) = (word(at), u32::from(datagram[at + 4]));
+        at += SECTION;
+        if count > WINDOW {
+            return Err("count");
+        }
+        if first.checked_add(count).is_none_or(|end| end > fields) {
+            return Err("range");
+        }
+        let end = at + count as usize * PAD;
+        if datagram.len() < end {
+            return Err("length");
+        }
+        let pads = datagram[at..end]
+            .as_chunks::<PAD>()
+            .0
+            .iter()
+            .map(|pad| Pad {
+                buttons: u16::from_le_bytes([pad[0], pad[1]]),
+                x: pad[2] as i8,
+                y: pad[3] as i8,
+            })
+            .collect();
+        sections.push(Section { first, pads });
+        at = end;
+    }
+    if at != datagram.len() {
+        return Err("length");
+    }
+    Ok(Received { holding, sections })
 }
 
-/// The other peer's entries, each held once it arrives.
-pub struct Entries {
-    held: Vec<Option<Vec<Pad>>>,
-    ports: usize,
-    /// Every entry before this is held.
-    contiguous: u32,
+/// Every port's entries this peer holds, its own and those that arrived,
+/// each held once.
+pub struct Store {
+    held: [Vec<Option<Pad>>; 4],
+    /// Per port, every entry before this is held.
+    contiguous: [u32; 4],
 }
 
-impl Entries {
-    pub fn new(fields: u32, ports: usize) -> Self {
+impl Store {
+    pub fn new(fields: u32) -> Self {
         Self {
-            held: vec![None; fields as usize],
-            ports,
-            contiguous: 0,
+            held: std::array::from_fn(|_| vec![None; fields as usize]),
+            contiguous: [0; 4],
         }
     }
 
     pub fn len(&self) -> u32 {
-        self.held.len() as u32
+        self.held[0].len() as u32
     }
 
-    pub fn contiguous(&self) -> u32 {
-        self.contiguous
+    /// Every entry of these ports before this is held: the session's
+    /// length for no ports.
+    pub fn contiguous(&self, ports: &[usize]) -> u32 {
+        ports
+            .iter()
+            .map(|&port| self.contiguous[port])
+            .min()
+            .unwrap_or(self.len())
     }
 
-    pub fn get(&self, entry: u32) -> Option<&[Pad]> {
-        self.held.get(entry as usize)?.as_deref()
+    pub fn get(&self, port: usize, entry: u32) -> Option<Pad> {
+        *self.held[port].get(entry as usize)?
     }
 
     /// Hold an entry: `true` when new, `false` when the same entry is
-    /// already held. A different entry for the same request means the
-    /// peer's history changed, which ends the session.
-    pub fn insert(&mut self, entry: u32, pads: Vec<Pad>) -> Result<bool, String> {
-        assert_eq!(pads.len(), self.ports, "decoded for this peer's ports");
-        let slot = &mut self.held[entry as usize];
+    /// already held. A different entry for the same port and request means
+    /// a peer's history changed, which ends the session.
+    pub fn insert(&mut self, port: usize, entry: u32, pad: Pad) -> Result<bool, String> {
+        let slot = &mut self.held[port][entry as usize];
         match slot {
-            Some(held) if *held == pads => return Ok(false),
-            Some(_) => return Err(format!("the peer sent two different entries {entry}")),
-            None => *slot = Some(pads),
+            Some(held) if *held == pad => return Ok(false),
+            Some(_) => {
+                return Err(format!(
+                    "two different entries {entry} for port {}",
+                    port + 1
+                ));
+            }
+            None => *slot = Some(pad),
         }
-        while self
-            .held
-            .get(self.contiguous as usize)
-            .is_some_and(Option::is_some)
-        {
-            self.contiguous += 1;
+        let held = &self.held[port];
+        let contiguous = &mut self.contiguous[port];
+        while held.get(*contiguous as usize).is_some_and(Option::is_some) {
+            *contiguous += 1;
         }
         Ok(true)
     }
@@ -199,70 +238,85 @@ mod tests {
             .collect()
     }
 
+    fn section(first: u32, seed: u16, count: usize) -> Section {
+        Section {
+            first,
+            pads: (seed..seed + count as u16)
+                .flat_map(|seed| pads(seed, 1))
+                .collect(),
+        }
+    }
+
     #[test]
     fn a_datagram_reads_back_as_written() {
-        let entries: Vec<_> = (0..3).map(|seed| pads(seed, 2)).collect();
-        let datagram = encode(9, 5, 4, &entries);
-        assert_eq!(datagram.len(), HEADER + 3 * 2 * PAD);
-        let read = decode(&datagram, 9, 2, 8).unwrap();
+        // Two ports with windows of their own, one of them empty.
+        let sections = vec![section(5, 1, 3), section(8, 0, 0)];
+        let datagram = encode(9, &[4], &sections);
+        assert_eq!(datagram.len(), HEADER + 4 + 2 * SECTION + 3 * PAD);
+        let read = decode(&datagram, 9, 1, 2, 8).unwrap();
         assert_eq!(
             read,
             Received {
-                first: 5,
-                holding: 4,
-                entries
+                holding: vec![4],
+                sections
             }
-        );
-        // An acknowledgement alone carries no entries.
-        assert_eq!(
-            decode(&encode(9, 8, 8, &[]), 9, 2, 8)
-                .unwrap()
-                .entries
-                .len(),
-            0
         );
     }
 
     #[test]
     fn malformed_and_foreign_datagrams_are_rejected() {
-        let datagram = encode(9, 5, 4, &[pads(1, 2), pads(2, 2)]);
+        let datagram = encode(9, &[4], &[section(5, 1, 2), section(0, 3, 1)]);
         let rejected =
-            |bytes: &[u8], epoch, ports, fields| decode(bytes, epoch, ports, fields).unwrap_err();
-        assert_eq!(rejected(&datagram[..10], 9, 2, 8), "short");
-        assert_eq!(rejected(&datagram, 8, 2, 8), "epoch");
+            |bytes: &[u8], epoch, fields| decode(bytes, epoch, 1, 2, fields).unwrap_err();
+        assert_eq!(rejected(&datagram[..10], 9, 8), "short");
+        assert_eq!(rejected(&datagram, 8, 8), "epoch");
         let mut version = datagram.clone();
-        version[0] = 2;
-        assert_eq!(rejected(&version, 9, 2, 8), "version");
-        // The sender owns another number of ports than agreed.
-        assert_eq!(rejected(&datagram, 9, 1, 8), "length");
-        assert_eq!(rejected(&[&datagram[..], &[0]].concat(), 9, 2, 8), "length");
+        version[0] = 1;
+        assert_eq!(rejected(&version, 9, 8), "version");
+        // Another number of ports than the link carries, a byte too many.
+        assert_eq!(decode(&datagram, 9, 1, 1, 8).unwrap_err(), "length");
+        assert_eq!(decode(&datagram, 9, 1, 3, 8).unwrap_err(), "length");
+        assert_eq!(rejected(&[&datagram[..], &[0]].concat(), 9, 8), "length");
+        assert_eq!(rejected(&datagram[..datagram.len() - 1], 9, 8), "length");
         // Entries past the session's end, an acknowledgement past it.
-        assert_eq!(rejected(&datagram, 9, 2, 6), "range");
-        assert_eq!(rejected(&encode(9, 0, 9, &[]), 9, 2, 8), "range");
-        let mut count = encode(9, 0, 0, &[]);
-        count[17] = WINDOW as u8 + 1;
-        assert_eq!(rejected(&count, 9, 2, 64), "count");
-        let mut wrapped = encode(9, 0, 0, &[pads(1, 2)]);
-        wrapped[9..13].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert_eq!(rejected(&wrapped, 9, 2, 8), "range");
+        assert_eq!(rejected(&datagram, 9, 6), "range");
+        assert_eq!(
+            rejected(
+                &encode(9, &[9], &[section(0, 0, 0), section(0, 0, 0)]),
+                9,
+                8
+            ),
+            "range"
+        );
+        let mut count = encode(9, &[0], &[section(0, 0, 0), section(0, 0, 0)]);
+        count[HEADER + 4 + 4] = WINDOW as u8 + 1;
+        assert_eq!(rejected(&count, 9, 64), "count");
+        let mut wrapped = encode(9, &[0], &[section(0, 1, 1), section(0, 0, 0)]);
+        wrapped[HEADER + 4..HEADER + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(rejected(&wrapped, 9, 8), "range");
     }
 
     #[test]
     fn entries_are_held_once_and_never_changed() {
-        let mut entries = Entries::new(4, 1);
-        assert_eq!(entries.insert(1, pads(1, 1)), Ok(true));
-        assert_eq!(entries.contiguous(), 0);
-        assert_eq!(entries.insert(0, pads(0, 1)), Ok(true));
-        assert_eq!(entries.contiguous(), 2);
-        assert_eq!(entries.insert(1, pads(1, 1)), Ok(false));
+        let pad = |seed| pads(seed, 1)[0];
+        let mut store = Store::new(4);
+        assert_eq!(store.insert(2, 1, pad(1)), Ok(true));
+        assert_eq!(store.contiguous(&[2]), 0);
+        assert_eq!(store.insert(2, 0, pad(0)), Ok(true));
+        assert_eq!(store.contiguous(&[2]), 2);
+        // The slowest of several ports, and the session's end for none.
+        assert_eq!(store.contiguous(&[0, 2]), 0);
+        assert_eq!(store.contiguous(&[]), 4);
+        assert_eq!(store.insert(2, 1, pad(1)), Ok(false));
         assert!(
-            entries
-                .insert(1, pads(2, 1))
+            store
+                .insert(2, 1, pad(2))
                 .unwrap_err()
-                .contains("two different")
+                .contains("two different entries 1 for port 3")
         );
-        assert_eq!(entries.get(1), Some(&pads(1, 1)[..]));
-        assert_eq!(entries.get(2), None);
+        assert_eq!(store.get(2, 1), Some(pad(1)));
+        assert_eq!(store.get(2, 2), None);
+        assert_eq!(store.get(0, 1), None);
     }
 
     #[test]
