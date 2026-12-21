@@ -43,10 +43,10 @@ use launch::{GameOpen, Launch};
 use progress::Progress;
 use quick::QuickRun;
 
-/// The callback runs on the session worker. Only one wakeup may be waiting
+/// The callback runs on the session worker or a file check. Only one wakeup may be waiting
 /// on the event loop. Rearm before the UI pulls, so a racing publish cannot
 /// be stranded even if the UI is stalled.
-fn wakeup(ui: slint::Weak<AppWindow>) -> impl Fn() + Send + 'static {
+fn wakeup(ui: slint::Weak<AppWindow>) -> impl Fn() + Send + Sync + 'static {
     let posted = Arc::new(AtomicBool::new(false));
     move || {
         if posted.swap(true, Ordering::AcqRel) {
@@ -173,7 +173,7 @@ impl Desktop {
         let view = player.observe(false);
         let window = window::Placement::load(&launch.profile);
         let window_readable = window.readable();
-        let recents = recent::Recents::load(&launch.profile);
+        let recents = recent::Recents::load(&launch.profile, wakeup(ui.as_weak()));
         let desktop = Rc::new(RefCell::new(Self {
             player,
             view,
@@ -421,16 +421,9 @@ impl Desktop {
         let Some(game) = self.recents.games().get(row).cloned() else {
             return;
         };
-        // A missing game may be back, or a listed one gone.
-        if self.recents.refresh() {
-            self.show_recents();
-        }
-        if self.recents.found(row) {
-            self.open(ui, game, GameOpen::Recent);
-        } else {
-            self.message = ui.global::<crate::PlayerMessages>().get_recent_missing();
-            self.observe(ui, false);
-        }
+        // A missing game may be back. The worker finds out, as it does for a
+        // picked file, and a failure looks for the file again.
+        self.open(ui, game, GameOpen::Recent);
     }
 
     fn forget_recent(&mut self, ui: &AppWindow, row: usize) {
@@ -907,12 +900,12 @@ impl Desktop {
                 _ => {}
             }
         }
-        let mut recents = self
+        let recents = self
             .recents
             .observe(&self.profile, next.phase, next.pending);
         // A drive may have returned during play.
         if next.phase == Phase::Home && self.view.phase != Phase::Home {
-            recents |= self.recents.refresh();
+            self.recents.look();
         }
         if recents {
             self.show_recents();

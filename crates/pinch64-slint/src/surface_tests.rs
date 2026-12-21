@@ -3468,27 +3468,43 @@ fn recent_games_on_home() {
             .map(|game| (game.label.to_string(), game.found))
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        rows(&ui),
-        [("Gone.z64".into(), false), ("Kept.z64".into(), true)]
-    );
-    // A missing game is not opened, and Home says so.
+    // Files are checked, and games opened, away from the event thread.
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..1000 {
+            ui.invoke_observe(false);
+            if done() && !ui.get_screen().waiting {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("{what} never happened: {:?}", rows(&ui));
+    };
+    until("the missing game shows", &|| {
+        rows(&ui) == [("Gone.z64".into(), false), ("Kept.z64".into(), true)]
+    });
+    // Choosing a missing game tries it, and says why it did not open.
     ui.invoke_open_recent(0);
+    until("the open fails", &|| !ui.get_screen().status.is_empty());
     let screen = ui.get_screen();
-    assert!(screen.home && !screen.waiting);
-    assert!(screen.status.contains("wasn’t found"), "{}", screen.status);
-    // A game that went missing since Home looked is found out on choosing it.
+    assert!(screen.home);
+    assert!(
+        screen.status.contains("Couldn’t read this game"),
+        "{}",
+        screen.status
+    );
+    // A game that went missing since Home looked is found out by its open.
     std::fs::rename(&kept, directory.path().join("away")).unwrap();
     ui.invoke_open_recent(1);
-    assert!(!ui.get_screen().waiting);
-    assert_eq!(
-        rows(&ui),
-        [("Gone.z64".into(), false), ("Kept.z64".into(), false)]
-    );
-    // It is back, and the same row reflects that.
+    until("the vanished game shows as missing", &|| {
+        rows(&ui) == [("Gone.z64".into(), false), ("Kept.z64".into(), false)]
+    });
+    // It is back. This file is empty, so it still can't play, but its row
+    // no longer says it is missing.
     std::fs::rename(directory.path().join("away"), &kept).unwrap();
-    ui.invoke_open_recent(0);
-    assert_eq!(rows(&ui)[1], ("Kept.z64".into(), true));
+    ui.invoke_open_recent(1);
+    until("the returned game shows", &|| {
+        rows(&ui) == [("Gone.z64".into(), false), ("Kept.z64".into(), true)]
+    });
     ui.invoke_forget_recent(0);
     assert_eq!(rows(&ui), [("Kept.z64".into(), true)]);
     settle();
