@@ -185,6 +185,21 @@ A peer accepts links from some peers and connects to others:
   the outage past the idle timeout. The host's accept loop answers any
   number of handshakes, each for up to three times `--timeout-ms`; a
   product would bound it.
+- **Resume** (host-routed rooms). A guest given `--resume` has lost its
+  machine and links as a rejoining guest would, with ` fresh` after its
+  hello's first line; the host refuses such a hello at setup. When the
+  seat is waiting, the host takes its machine's state between two
+  requests (`CartridgeSnapshot`, about 6.3 MB here) and answers with it,
+  the request it runs next, and every entry of the guest's own ports that
+  it holds. The guest refuses an answer that reaches past the session,
+  and own entries that differ from its script, closing its link with
+  code 1. It restores the state, keeps its own entries, makes the rest
+  from its script up to that request and runs on from there. Only its
+  first link is fresh: a later rejoin is a plain one. A
+  guest given `--restart-at N` closes its link with code 4 before request
+  N and exits, as a guest that crashed would. The host refuses a fresh
+  guest once its own machine has ended. A resuming guest reads answers of
+  up to 64 MiB.
 
 The expectation does not come from the transport. `room` runs one plain
 session that applies the script with the same delay, records the SHA-256 of
@@ -269,7 +284,16 @@ rejoins. With
 `guest-drops-late` the default `--drop-ms` is the window plus 100 ms. The
 dropped peer must fail to link again, refused or finding the room already
 ended, and the rest must match as for `guest-vanishes`, with cause
-`dropped`. In every other case nobody may rejoin.
+`dropped`. With `guest-restarts` the last peer exits at `--depart-at`
+instead, and the driver starts it again with `--resume` after
+`--drop-ms`. `matched` is then true as for `guest-drops`, except that the
+restarted peer is compared from the request it started at, which must be
+after request 0 and no later than its exit plus the delay, its restored
+state must match the plain session's before that request, the host's
+rejoin must name that request, and the restarted peer reports no rejoin.
+Latency leaves out the restarted peer's entries before its start, both
+those it took with the state and those it made before it exited.
+Every other peer must start at 0. In every other case nobody may rejoin.
 
 ## Results
 
@@ -516,10 +540,42 @@ On the same code normal rooms of every size in both topologies, departures
 and pauses matched, and the refusal cases were refused. The driver refuses
 a dropping case in a direct room.
 
-The trial's own checks: `cargo test --release` (10 tests: the datagram
+### Resume
+
+The same rooms as for rejoin, with `--case guest-restarts`: the last guest
+exited before request 120 and was started again 333 ms later with
+`--resume`. With no faults and with 30% loss and reordering, twice each,
+12 of 12 rooms matched: every peer matched the plain session to the end,
+the restarted guest from the request it started at. The host kept the
+seat for 432 to 472 ms and sent about 6.35 MB of state. The guest's setup,
+state included, took 34 to 53 ms, and it started at request 122, or 121
+when the host held only 119 of its entries. The other peers waited up to
+about 480 ms.
+
+Restarts at requests 1, 2 and 3 (started at 3, 4 and 5) and at 238 and
+239 (started at 240) matched, and so did unpaced lossy four-peer rooms at
+delay 1 and delay 0. At 240 the restarted guest runs no request, so only
+its restored state is compared. A build that skipped the restore failed
+at its restored state, for restarts at 120 and 239.
+
+Review found that a resumed guest that later dropped linked again as a
+fresh guest and was sent the state again, that the guest did not check
+the answer's bounds before using them, that a restart at the end showed
+nothing about the state, and that the room's latency counted the
+restarted guest's missing production times. The restarted guest now
+reports its restored state's digest. With 30% loss and reordering,
+restarts at 1, 120 and 239 then matched, with a one-link latency p95 of
+18 to 20 ms. A resumed guest that dropped again at 180 came
+back as a plain rejoin.
+
+On the same code normal rooms, refusals, departures, pauses, drops and late
+drops matched as before.
+
+The trial's own checks: `cargo test --release` (12 tests: the datagram
 format and its rejections, the entry store, the drop choice, ports,
 seats, a room's coverage, the agreed stop with the control messages and
-which link ends allow a rejoin, and the hello check), `cargo clippy --release --all-targets` and `cargo fmt --check`.
+which link ends allow a rejoin, the hello check, a fresh hello, and the
+state in a resuming guest's answer and its bounds), `cargo clippy --release --all-targets` and `cargo fmt --check`.
 
 `cargo deny --config ../../deny.toml check` (cargo-deny 0.22.3) found no
 advisories. It reports four license errors, because these licenses are not
@@ -596,8 +652,10 @@ is why an IPv6 link now binds `[::]`.
 - More than one room per process, and late joiners.
 - Rollback over the transport. The trial runs delay sessions only.
 - Rendering, native engines, macOS and Android.
-- A guest that restarts and has lost its state: a rejoining guest
-  continues with the machine it kept, and nothing transfers state. A
+- A resumed guest's own entries come from its script, as a replay
+  would; a product would take them from the host or start that seat
+  idle. No room had a save or a Pak, and the state is sent
+  whole and unchecked over the reliable stream. A
   silent loss, two seats down at once, and a rejoin combined with a pause
   or a departure were run only in review, with separate builds. A link
   that closed without a code and a direct room were not run. The window
