@@ -1225,8 +1225,8 @@ producer store PCs and links producer routines to the cartridge bytes read
 near them.
 Add `--code-replay START:END` (hex virtual PCs, END exclusive) to capture
 execution in that range and, after the run, replay it on a bare machine that
-starts from the range's fetched code and copies every PI ROM buffer from the
-image, taking bytes past the image end from the capture; the [replay
+starts from the range's fetched code. Replay supplies PI ROM buffers from
+the image and takes bytes past the image end from the capture. The [replay
 notes](../crates/pinch64-core/src/code_replay.rs) give the rules and
 premises. The summary's `code_replay` reports `segments`, `captured_steps`
 and `replayed_steps`, the `external_bytes` (once per segment) and
@@ -1242,9 +1242,18 @@ replay must stop where the CPU took it), `exit_mismatches`, and
 inside the range and how many the replay reproduced. Check a fill inside
 a segment after the same number of producer instructions have retired.
 A later store must neither supply a missing word nor erase an earlier
-match. Fills between segments and at entry precede the next segment's
-inputs. If replay stops early in a segment, its remaining in-segment
+match. If replay stops early in a segment, its remaining in-segment
 fills count as unmatched. The exit mismatch prevents replay export.
+
+For fills between segments, at entry and after the last segment, replay
+applies preceding PI ROM buffers in recorded order, even when a copy and
+fill share a tick. The next segment's external inputs come after these
+checks. For example, a routine outside the range can copy two identical
+words over a line the producer wrote. A subsequent fill loses replay
+credit for those two words even if the producer never runs again.
+A full-line copy can still verify the version against the image. Replay
+assumes PI buffers do not arrive in the middle of a producer segment.
+
 All four bytes must agree with both the last replay CPU stores and replay
 RAM. The values can differ if code enables caching. Placed code, PI buffers
 and external bytes clear store evidence for the bytes they supply. Only
