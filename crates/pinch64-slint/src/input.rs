@@ -24,10 +24,15 @@ pub struct Keys {
 #[derive(Clone, Copy)]
 enum Held {
     Game(u32),
+    /// Holding the fast-forward key while the game has the keys.
+    FastForward,
     Ui,
     Modified,
     Suppress,
 }
+
+/// Held for uncapped play. No game control can be assigned to it.
+pub const FAST_FORWARD: KeyCode = KeyCode::Backquote;
 
 fn activation(key: KeyCode) -> bool {
     matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
@@ -42,7 +47,7 @@ impl Keys {
         // Releases from the previous context still belong to it. No repeat
         // may activate a menu action or republish a key after a resume.
         for (key, held) in &mut self.down {
-            if activation(*key) || matches!(held, Held::Game(_)) {
+            if activation(*key) || matches!(held, Held::Game(_) | Held::FastForward) {
                 *held = Held::Suppress;
             }
         }
@@ -101,6 +106,14 @@ impl Keys {
             });
             return true;
         }
+        if self.context == Context::Game && !modified && key == FAST_FORWARD {
+            slot.insert(if repeat {
+                Held::Suppress
+            } else {
+                Held::FastForward
+            });
+            return true;
+        }
         if let Some(held) = other {
             slot.insert(held);
             return true;
@@ -128,10 +141,17 @@ impl Keys {
 
     pub fn release(&mut self, key: KeyCode) -> bool {
         match self.down.remove(&key) {
-            Some(Held::Game(_) | Held::Modified | Held::Suppress) => true,
+            Some(Held::Game(_) | Held::FastForward | Held::Modified | Held::Suppress) => true,
             Some(Held::Ui) => self.other_menu_enter(key).is_some(),
             None => self.context == Context::Blocked || activation(key),
         }
+    }
+
+    /// Whether a fast-forward press from the current game context is held.
+    pub fn fast_forward(&self) -> bool {
+        self.down
+            .values()
+            .any(|held| matches!(held, Held::FastForward))
     }
 
     pub fn mask(&self) -> u32 {
@@ -331,6 +351,43 @@ mod tests {
         keys.release(KeyX);
         keys.press(KeyX, false, false, false, DEFAULT);
         assert_eq!(keys.mask(), 1 << 8);
+    }
+
+    #[test]
+    fn fast_forward_lasts_only_while_its_key_stays_down_in_the_game() {
+        assert_eq!(portable(FAST_FORWARD), None, "no game control can use it");
+        let mut keys = Keys::default();
+        // Menus and modified presses leave it to Slint or ignore it.
+        keys.context(Context::Menu);
+        assert!(!keys.press(FAST_FORWARD, false, false, false, DEFAULT));
+        assert!(!keys.fast_forward());
+        assert!(!keys.release(FAST_FORWARD));
+        keys.context(Context::Game);
+        assert!(!keys.press(FAST_FORWARD, true, false, false, DEFAULT));
+        assert!(!keys.fast_forward());
+        assert!(!keys.release(FAST_FORWARD));
+        // A repeat of a press made elsewhere never starts it.
+        assert!(keys.press(FAST_FORWARD, false, true, false, DEFAULT));
+        assert!(!keys.fast_forward());
+        assert!(keys.release(FAST_FORWARD));
+        assert!(keys.press(FAST_FORWARD, false, false, false, DEFAULT));
+        assert!(keys.press(KeyX, false, false, false, DEFAULT));
+        assert!(keys.fast_forward());
+        assert_eq!(keys.mask(), 1 << 8, "game controls still work");
+        assert!(keys.release(FAST_FORWARD));
+        assert!(!keys.fast_forward());
+        // Pausing ends it, and returning needs a fresh press.
+        assert!(keys.press(FAST_FORWARD, false, false, false, DEFAULT));
+        keys.context(Context::Menu);
+        assert!(!keys.fast_forward());
+        keys.context(Context::Game);
+        assert!(keys.press(FAST_FORWARD, false, true, false, DEFAULT));
+        assert!(!keys.fast_forward());
+        assert!(keys.release(FAST_FORWARD));
+        // So does losing window focus.
+        assert!(keys.press(FAST_FORWARD, false, false, false, DEFAULT));
+        keys.clear();
+        assert!(!keys.fast_forward());
     }
 
     #[test]

@@ -68,6 +68,10 @@ export struct Screen {
     holding: bool,
     held-fields: int,
     held-blank: bool,
+    // Uncapped play while the fast-forward key is held. The speed is
+    // guest time over host time, empty until the first measurement.
+    fast-forward: bool,
+    speed: string,
     status: string,
     copied-folder: string,
 }

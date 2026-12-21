@@ -354,6 +354,8 @@ impl Desktop {
             context == Context::Game,
             context != Context::Blocked,
         );
+        self.player
+            .set_fast_forward(context == Context::Game && self.keys.fast_forward());
     }
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
@@ -781,6 +783,11 @@ impl Desktop {
                 .hold
                 .map_or(0, |hold| hold.fields.min(i32::MAX as u64) as i32),
             held_blank: view.hold.is_some_and(|hold| hold.blank),
+            fast_forward: view.fast_forward.is_some(),
+            speed: view
+                .fast_forward
+                .and_then(|fast| fast.speed)
+                .map_or_else(SharedString::default, |speed| format!("{speed:.1}").into()),
             status,
         };
         let recovery = self

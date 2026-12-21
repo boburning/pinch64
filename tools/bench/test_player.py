@@ -166,6 +166,21 @@ class PlayerComparison(unittest.TestCase):
         end["guest_ticks"] -= 1_562_500
         self.compare(before, after, qpc=QPC, error="timeline")
 
+    def test_slint_interval_cannot_include_fast_forward(self):
+        # An uncapped step advances guest time without a paced request,
+        # even before the first paced request after Resume.
+        before, after = map(slint, markers())
+        start, end = (r["session"]["worker_pacing"] for r in (before, after))
+        legacy = self.compare(before, after, qpc=QPC)
+        start["uncapped_requests"] = end["uncapped_requests"] = 5
+        self.assertEqual(self.compare(before, after, qpc=QPC), legacy)
+        end["uncapped_requests"] += 1
+        self.compare(before, after, qpc=QPC, error="fast-forward")
+        del end["uncapped_requests"]
+        self.compare(before, after, qpc=QPC, error="fast-forward")
+        start["uncapped_requests"] = end["uncapped_requests"] = -1
+        self.compare(before, after, qpc=QPC, error="uncapped_requests")
+
     def test_slint_interval_requires_consistent_timeline_evidence(self):
         for i in (0, 1):
             pair = list(map(slint, markers()))
