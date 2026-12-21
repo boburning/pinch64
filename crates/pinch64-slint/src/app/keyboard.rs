@@ -267,9 +267,9 @@ mod tests {
     #[test]
     fn speed_rows_take_speed_keys_and_game_rows_take_game_keys() {
         assert_eq!(row_code(0, KeyCode::KeyX), Some(b'X'));
-        assert_eq!(row_code(17, KeyCode::F2), None);
+        assert_eq!(row_code(17, KeyCode::F3), None);
         for row in SPEED_ROWS {
-            assert_eq!(row_code(row, KeyCode::F2), Some(0xF2));
+            assert_eq!(row_code(row, KeyCode::F3), Some(0xF3));
             assert_eq!(row_code(row, KeyCode::KeyX), None);
         }
     }
