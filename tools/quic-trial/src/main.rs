@@ -131,15 +131,157 @@ fn parse_pin(text: &str) -> Result<[u8; 32], String> {
     if text.len() != 64 {
         return Err("--peer-pin: not 64 hexadecimal digits".into());
     }
-    let bytes: Vec<u8> = (0..64)
+    unhex(text).ok_or_else(|| "--peer-pin: not hexadecimal".into())
+}
+
+/// `N` bytes from exactly `2 * N` hexadecimal digits.
+fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != 2 * N {
+        return None;
+    }
+    let bytes: Vec<u8> = (0..text.len())
         .step_by(2)
         .map(|at| {
             text.get(at..at + 2)
                 .and_then(|pair| u8::from_str_radix(pair, 16).ok())
         })
-        .collect::<Option<_>>()
-        .ok_or("--peer-pin: not hexadecimal")?;
-    Ok(bytes.try_into().expect("32 bytes"))
+        .collect::<Option<_>>()?;
+    bytes.try_into().ok()
+}
+
+/// Milliseconds since 1970 on this host's clock, for invitation expiry.
+fn now_ms() -> u64 {
+    now_us() / 1000
+}
+
+/// Fill `bytes` from the TLS provider's secure random source.
+fn provider_random(bytes: &mut [u8]) -> Result<(), String> {
+    // See `setup` on the provider choice.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    provider
+        .secure_random
+        .fill(bytes)
+        .map_err(|_| "no secure random source".to_owned())
+}
+
+/// What starts every invitation, with its version.
+const INVITE_PREFIX: &str = "pinch64-invite/1/";
+
+/// A host's invitation for one guest seat: where the host listens, its
+/// key's pin and seat, the guest's seat, when the invitation expires and a
+/// secret. The guest pins the host's key from it and shows the secret
+/// only inside the pinned TLS session; the host then binds the guest's
+/// key to the seat.
+#[derive(Clone, Debug, PartialEq)]
+struct Invite {
+    address: SocketAddr,
+    host: [u8; 32],
+    host_seat: Vec<usize>,
+    seat: Vec<usize>,
+    /// Milliseconds since 1970.
+    expires_ms: u64,
+    secret: [u8; 16],
+}
+
+impl Invite {
+    fn encode(&self) -> String {
+        format!(
+            "{INVITE_PREFIX}{}/{}/{}/{}/{}/{}",
+            self.address,
+            hex(&self.host),
+            port_list(&self.host_seat),
+            port_list(&self.seat),
+            self.expires_ms,
+            hex(&self.secret)
+        )
+    }
+
+    /// Read an invitation. A malformed one is refused without repeating
+    /// it, since it holds a secret.
+    fn parse(text: &str) -> Result<Self, String> {
+        let malformed = || String::from("--invite: not an invitation from a host");
+        let fields: Vec<&str> = text
+            .strip_prefix(INVITE_PREFIX)
+            .ok_or_else(malformed)?
+            .split('/')
+            .collect();
+        let [address, host, host_seat, seat, expires_ms, secret] = fields[..] else {
+            return Err(malformed());
+        };
+        let invite = Self {
+            address: address.parse().map_err(|_| malformed())?,
+            host: unhex(host).ok_or_else(malformed)?,
+            host_seat: parse_ports(host_seat).ok_or_else(malformed)?,
+            seat: parse_ports(seat).ok_or_else(malformed)?,
+            expires_ms: expires_ms.parse().map_err(|_| malformed())?,
+            secret: unhex(secret).ok_or_else(malformed)?,
+        };
+        if overlap(&invite.host_seat, &invite.seat) {
+            return Err(malformed());
+        }
+        Ok(invite)
+    }
+}
+
+/// An invitation a host issued, and the key it was bound to on first use.
+struct Offer {
+    seat: Vec<usize>,
+    expires_ms: u64,
+    secret: [u8; 16],
+    key: Option<[u8; 32]>,
+}
+
+/// Whether two secrets are equal, comparing every byte whatever differs.
+fn same_secret(ours: &[u8; 16], theirs: &[u8; 16]) -> bool {
+    ours.iter()
+        .zip(theirs)
+        .fold(0u8, |differs, (a, b)| differs | (a ^ b))
+        == 0
+}
+
+/// Bind a key that holds no seat to the seat of the invitation whose
+/// secret it shows, or say why not. A bound invitation takes only its own
+/// key again. No reason repeats the secret.
+fn redeem(
+    offers: &mut [Offer],
+    secret: Option<[u8; 16]>,
+    key: Option<[u8; 32]>,
+    ports: &[usize],
+    now_ms: u64,
+) -> Result<(), String> {
+    let (Some(secret), Some(key)) = (secret, key) else {
+        return Err("the peer's key holds no seat, and it shows no invitation".into());
+    };
+    let Some(offer) = offers
+        .iter_mut()
+        .find(|offer| same_secret(&offer.secret, &secret))
+    else {
+        return Err("the peer's invitation matches none this host issued".into());
+    };
+    if offer.key.is_some_and(|bound| bound != key) {
+        return Err("the peer's invitation is already bound to another key".into());
+    }
+    if offer.key.is_none() && now_ms > offer.expires_ms {
+        return Err("the peer's invitation expired".into());
+    }
+    if offer.seat != ports {
+        return Err(format!(
+            "the peer's invitation is for ports {}, not {}",
+            port_list(&offer.seat),
+            port_list(ports)
+        ));
+    }
+    offer.key = Some(key);
+    Ok(())
+}
+
+/// The secret a guest's hello shows, if any.
+fn hello_secret(message: &[u8]) -> Option<[u8; 16]> {
+    let first = message.split(|&byte| byte == b'\n').next()?;
+    let words: Vec<&[u8]> = first.split(|&byte| byte == b' ').collect();
+    let at = words.iter().position(|&word| word == b"invite")?;
+    unhex(std::str::from_utf8(words.get(at + 1)?).ok()?)
 }
 
 fn keygen(args: &[String]) -> Result<ExitCode, String> {
@@ -164,12 +306,16 @@ fn keygen(args: &[String]) -> Result<ExitCode, String> {
 #[derive(Debug)]
 struct Pinned {
     pins: Vec<[u8; 32]>,
+    /// Accept any client's certificate: a host with invitations to give
+    /// binds a key that shows one after the handshake, and refuses the
+    /// others then.
+    open: bool,
     provider: Arc<CryptoProvider>,
 }
 
 impl Pinned {
     fn check(&self, certificate: &CertificateDer<'_>) -> Result<(), rustls::Error> {
-        if self.pins.contains(&pin_of(certificate)) {
+        if self.open || self.pins.contains(&pin_of(certificate)) {
             Ok(())
         } else {
             Err(rustls::Error::General(String::from(
@@ -352,6 +498,12 @@ struct PeerOptions {
     /// On a host, send the guest on these ports no entry from this one
     /// on, so that the guests hold different counts when the host is lost.
     withhold: Option<(Vec<usize>, u32)>,
+    /// On a host, give an invitation for each of these seats, each valid
+    /// for its milliseconds, in place of a pinned guest key.
+    issue: Vec<(Vec<usize>, u64)>,
+    /// On a guest, the host's invitation: it names the host, its key and
+    /// both seats in place of `connect`, `pins` and `ports`.
+    invite: Option<Invite>,
     image: PathBuf,
     script: PathBuf,
 }
@@ -407,6 +559,8 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
         standby: None,
         successor: None,
         withhold: None,
+        issue: Vec::new(),
+        invite: None,
         image: PathBuf::new(),
         script: PathBuf::new(),
     };
@@ -463,12 +617,56 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             "--timeout-ms" => {
                 options.timeout = Duration::from_millis(number(value(&mut args, name)?, name)?)
             }
+            "--issue" => {
+                let text = value(&mut args, name)?;
+                let (seat, ttl) = text.split_once('@').unwrap_or((text, "600000"));
+                let seat = parse_ports(seat).ok_or("--issue: a seat of ports 1 to 4")?;
+                let ttl: u64 = number(ttl, name)?;
+                if !(1..=86_400_000).contains(&ttl) {
+                    return Err("--issue: SEAT@MS, valid for 1 ms to a day".into());
+                }
+                options.issue.push((seat, ttl));
+            }
+            "--invite" => options.invite = Some(Invite::parse(value(&mut args, name)?)?),
             _ if name.starts_with("--") => return Err(format!("unknown option {name}")),
             _ => positional.push(arg.clone()),
         }
     }
     let [image, script] =
         <[String; 2]>::try_from(positional).map_err(|_| "peer: IMAGE SCRIPT after the options")?;
+    // An invited guest links to its host alone, as the invitation says.
+    if let Some(invite) = &options.invite {
+        if !options.connect.is_empty()
+            || !options.pins.is_empty()
+            || options.accept > 0
+            || options.relay
+            || !options.issue.is_empty()
+            || options.standby.is_some()
+            || options.successor.is_some()
+            || !(options.ports.is_empty() || options.ports == invite.seat)
+        {
+            return Err(
+                "peer: --invite in place of --connect and --peer-pin, with no --ports but its seat, on a guest that neither accepts, relays, stands by nor follows a standby"
+                    .into(),
+            );
+        }
+        options.connect = vec![invite.address];
+        options.pins = vec![(invite.host, invite.host_seat.clone())];
+        options.ports = invite.seat.clone();
+    }
+    // A host's invitations are for seats no other key holds.
+    if !options.issue.is_empty() {
+        let mut seats: Vec<&[usize]> = vec![&options.ports];
+        seats.extend(options.pins.iter().map(|(_, seat)| &seat[..]));
+        for (seat, _) in &options.issue {
+            if !options.relay || seats.iter().any(|other| overlap(other, seat)) {
+                return Err(
+                    "peer: --issue on a relaying host, for seats that overlap no other".into(),
+                );
+            }
+            seats.push(seat);
+        }
+    }
     if options.listen.is_some() != (options.accept > 0)
         || options.accept + options.connect.len() == 0
         || options.accept + options.connect.len() > 3
@@ -480,14 +678,14 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
     if options.relay && !options.connect.is_empty() {
         return Err("peer: a relaying peer only accepts links".into());
     }
-    if options.pins.is_empty()
+    if (options.pins.is_empty() && options.issue.is_empty())
         || options.ports.is_empty()
         || options.fields == 0
         || options.drop > 90
         || options.pace > 1000
     {
         return Err(
-            "peer: --peer-pin, --ports and --fields are required; --drop is 0 to 90, --pace-hz 0 to 1000"
+            "peer: --peer-pin or --issue, --ports and --fields are required; --drop is 0 to 90, --pace-hz 0 to 1000"
                 .into(),
         );
     }
@@ -662,8 +860,10 @@ fn hello(
     you: &[usize],
     delay: u32,
     fields: u32,
+    secret: Option<&[u8; 16]>,
     arrival: Arrival,
 ) -> Vec<u8> {
+    let invite = secret.map_or_else(String::new, |secret| format!(" invite {}", hex(secret)));
     let tail = match arrival {
         Arrival::Setup => String::new(),
         Arrival::Fresh => " fresh".into(),
@@ -672,7 +872,7 @@ fn hello(
         }
     };
     format!(
-        "hello ports {} you {} delay {delay} fields {fields}{tail}\n{contract}",
+        "hello ports {} you {} delay {delay} fields {fields}{invite}{tail}\n{contract}",
         port_list(ports),
         port_list(you),
     )
@@ -731,6 +931,10 @@ fn check_hello(
         Arrival::Migrate(_) => {
             words.truncate(words.len() - 2);
         }
+    }
+    // An invited guest shows its secret; the host checks it on its own.
+    if words.len() == 11 && words[9] == "invite" {
+        words.truncate(9);
     }
     let (remote, you, their_delay, their_fields) = match words[..] {
         [
@@ -933,6 +1137,8 @@ struct Room {
     links: Vec<Link>,
     /// For a resuming peer, the host's state to continue from.
     resume: Option<Resume>,
+    /// The guest keys this host bound to seats by their invitations.
+    bound: Vec<([u8; 32], Vec<usize>)>,
 }
 
 /// The state a host gives a guest that lost its own: the host's machine
@@ -1046,8 +1252,10 @@ async fn setup(
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let pinned = Arc::new(Pinned {
         pins: options.pins.iter().map(|(pin, _)| *pin).collect(),
+        open: false,
         provider: provider.clone(),
     });
+    let host_pin = pin_of(&certificate);
     let mut client_tls = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|error| error.to_string())?
@@ -1067,7 +1275,11 @@ async fn setup(
             let mut tls = rustls::ServerConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&rustls::version::TLS13])
                 .map_err(|error| error.to_string())?
-                .with_client_cert_verifier(pinned)
+                .with_client_cert_verifier(Arc::new(Pinned {
+                    pins: pinned.pins.clone(),
+                    open: !options.issue.is_empty(),
+                    provider: pinned.provider.clone(),
+                }))
                 .with_single_cert(vec![certificate], key)
                 .map_err(|error| error.to_string())?;
             tls.alpn_protocols = vec![ALPN.to_vec()];
@@ -1091,6 +1303,30 @@ async fn setup(
             .map_err(|error| error.to_string())?,
     };
     endpoint.set_default_client_config(client);
+    // The host gives its invitations once it knows where it listens.
+    let mut offers = Vec::new();
+    if !options.issue.is_empty() {
+        let address = endpoint.local_addr().map_err(|error| error.to_string())?;
+        for (seat, ttl) in &options.issue {
+            let mut secret = [0u8; 16];
+            provider_random(&mut secret)?;
+            let invite = Invite {
+                address,
+                host: host_pin,
+                host_seat: options.ports.clone(),
+                seat: seat.clone(),
+                expires_ms: now_ms() + ttl,
+                secret,
+            };
+            println!("invitation {}", invite.encode());
+            offers.push(Offer {
+                seat: seat.clone(),
+                expires_ms: invite.expires_ms,
+                secret,
+                key: None,
+            });
+        }
+    }
     let mut resume = None;
     let mut admitted = admit(
         &endpoint,
@@ -1099,6 +1335,7 @@ async fn setup(
         contract,
         connected,
         options.resume.then_some(&mut resume),
+        &mut offers,
     )
     .await?;
     // A resuming peer keeps trying while the host may still keep its seat,
@@ -1119,6 +1356,7 @@ async fn setup(
             contract,
             connected,
             options.resume.then_some(&mut resume),
+            &mut [],
         )
         .await?;
     }
@@ -1146,6 +1384,10 @@ async fn setup(
             endpoint,
             links,
             resume,
+            bound: offers
+                .into_iter()
+                .filter_map(|offer| Some((offer.key?, offer.seat)))
+                .collect(),
         })),
         Err(refusal) => {
             // Turn away peers still waiting to link, and let the closes
@@ -1185,6 +1427,7 @@ async fn admit(
     contract: &Contract,
     connected: [bool; 4],
     mut resume: Option<&mut Option<Resume>>,
+    offers: &mut [Offer],
 ) -> Result<Result<Vec<Link>, String>, String> {
     let mut links: Vec<Link> = Vec::new();
     let opened = |links: &[Link]| -> Vec<quinn::Connection> {
@@ -1228,6 +1471,7 @@ async fn admit(
             you,
             options.delay,
             options.fields,
+            options.invite.as_ref().map(|invite| &invite.secret),
             if resume.is_some() {
                 Arrival::Fresh
             } else {
@@ -1372,16 +1616,25 @@ async fn admit(
                 }
                 Arrival::Setup => {}
             }
-            // A key links once, and only for its own seat.
+            // A key links once, and only for its own seat: the one pinned
+            // for it, or the one of the invitation it shows.
             let twice = links
                 .iter()
                 .map(|link| identity(&link.connection))
                 .chain(hellos.iter().map(|(connection, _, _)| identity(connection)))
                 .any(|other| other.is_some() && other == pin);
-            match seat_problem(&options.pins, pin, &theirs) {
-                _ if twice => Err(vec!["the peer's key is already linked".into()]),
-                Some(problem) => Err(vec![problem]),
-                None => Ok(theirs),
+            let pinned = options.pins.iter().any(|(held, _)| Some(*held) == pin);
+            if twice {
+                Err(vec!["the peer's key is already linked".into()])
+            } else if !pinned && !offers.is_empty() {
+                redeem(offers, hello_secret(&message), pin, &theirs, now_ms())
+                    .map(|()| theirs)
+                    .map_err(|problem| vec![problem])
+            } else {
+                match seat_problem(&options.pins, pin, &theirs) {
+                    Some(problem) => Err(vec![problem]),
+                    None => Ok(theirs),
+                }
             }
         });
         hellos.push((connection, send, verdict));
@@ -2211,6 +2464,7 @@ impl Peer<'_> {
             &you,
             options.delay,
             options.fields,
+            None,
             Arrival::Migrate(held),
         );
         send.write_all(&message)
@@ -2276,6 +2530,7 @@ impl Peer<'_> {
                 self.contract,
                 self.ports_connected,
                 None,
+                &mut [],
             )
             .await?
             {
@@ -2775,7 +3030,7 @@ impl Peer<'_> {
     }
 }
 
-async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
+async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
     let bytes = std::fs::read(&options.image).map_err(|error| error.to_string())?;
     let script_text = std::fs::read_to_string(&options.script).map_err(|e| e.to_string())?;
     let script = Script::parse(&script_text)
@@ -2822,6 +3077,7 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         endpoint,
         links,
         mut resume,
+        bound,
     } = match setup(&options, &contract_text, &contract, connected).await? {
         Ok(room) => room,
         Err(refusal) => {
@@ -2829,6 +3085,10 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
             return Ok(ExitCode::from(1));
         }
     };
+    // A key bound by its invitation holds its seat from now on, as a
+    // pinned one does: a guest that rejoins needs no invitation.
+    let invited = bound.len();
+    options.pins.extend(bound);
     let setup_ns = started.elapsed().as_nanos();
     // The room driver tells a refusal from a later failure by this line.
     println!("booted");
@@ -3225,6 +3485,7 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         "took_over": peer.took_over,
         "migrated": peer.migrated,
         "rejoins": peer.rejoins,
+        "invited": invited,
         "rejoined": peer.rejoined.iter().map(|rejoin| serde_json::json!({
             "ports": rejoin.ports.iter().map(|port| port + 1).collect::<Vec<_>>(),
             "held": rejoin.held,
@@ -3272,8 +3533,13 @@ struct Child {
     output: std::thread::JoinHandle<(String, String)>,
 }
 
-/// Start one peer; for a listening peer, read the address it bound.
-fn start(command: &mut Command, listens: bool) -> Result<(Child, Option<String>), String> {
+/// Start one peer; for a listening peer, read the address it bound and
+/// then the invitations it gives.
+fn start(
+    command: &mut Command,
+    listens: bool,
+    invitations: usize,
+) -> Result<(Child, Option<String>, Vec<String>), String> {
     let mut process = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -3291,13 +3557,22 @@ fn start(command: &mut Command, listens: bool) -> Result<(Child, Option<String>)
             .or_else(|| line.strip_prefix("standby "))
             .map(str::to_owned);
     }
+    let mut codes = Vec::new();
+    for _ in 0..invitations {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut stdout, &mut line).map_err(|e| e.to_string())?;
+        match line.trim().strip_prefix("invitation ") {
+            Some(code) => codes.push(code.to_owned()),
+            None => break,
+        }
+    }
     let output = std::thread::spawn(move || {
         let (mut out, mut error) = (String::new(), String::new());
         let _ = std::io::Read::read_to_string(&mut stdout, &mut out);
         let _ = std::io::Read::read_to_string(&mut stderr, &mut error);
         (out, error)
     });
-    Ok((Child { process, output }, address))
+    Ok((Child { process, output }, address, codes))
 }
 
 /// A seat's ports as a report lists them, from 1.
@@ -3326,6 +3601,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut pause_ms = 300u32;
     let mut rejoin_ms = 1000u32;
     let mut drop_ms: Option<u32> = None;
+    let mut invited = false;
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         let name = arg.as_str();
@@ -3346,6 +3622,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             }
             "--reorder" => extra.push(arg.clone()),
             "--noise" => noise = true,
+            "--invited" => invited = true,
             "--ipv6" => listen = "[::1]:0",
             _ if name.starts_with("--") => return Err(format!("unknown option {name}")),
             _ => positional.push(arg.clone()),
@@ -3385,6 +3662,10 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         "host-leaves",
         "host-vanishes",
         "host-vanishes-unevenly",
+        "invite-expired",
+        "invite-wrong",
+        "invite-reused",
+        "invite-forged",
     ];
     if !cases.contains(&case.as_str()) {
         return Err(format!("room: --case is one of {cases:?}"));
@@ -3443,6 +3724,33 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
                 .into(),
         );
     }
+    // Invited guests show the host's invitations in place of pinned keys.
+    // A faulty guest's invitation expired, has another secret, is another
+    // guest's or names another host's key.
+    let invite_case = case.starts_with("invite-");
+    let invited = invited || invite_case;
+    if invited
+        && (!routed
+            || host_loss
+            || matches!(
+                case.as_str(),
+                "guest-key"
+                    | "host-key"
+                    | "other-contract"
+                    | "other-delay"
+                    | "port-overlap"
+                    | "seat-swap"
+            ))
+    {
+        return Err(
+            "room: --invited needs --topology routed, and a case without a host's loss or a pinned key's refusal"
+                .into(),
+        );
+    }
+    if case == "invite-reused" && peers < 3 {
+        return Err("room: invite-reused needs three or more peers".into());
+    }
+    let mut codes: Vec<String> = Vec::new();
     let me = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut pins = Vec::new();
     let names: Vec<String> = (0..peers)
@@ -3513,7 +3821,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         } else {
             &claimed
         };
-        for other in (0..peers).filter(|&other| other != index) {
+        for other in (0..peers).filter(|&other| other != index && !invited) {
             // The faulty peer pins a stranger in place of the first peer.
             let pin = if is_faulty && case == "host-key" && other == 0 {
                 &pins[peers]
@@ -3533,9 +3841,37 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         } else {
             delay
         };
+        if invited && index > 0 {
+            let mut code = codes[index - 1].clone();
+            if is_faulty {
+                code = match case.as_str() {
+                    "invite-reused" => codes[0].clone(),
+                    // The last digit of the secret.
+                    "invite-wrong" => {
+                        let last = if code.ends_with('0') { '1' } else { '0' };
+                        code.pop();
+                        code.push(last);
+                        code
+                    }
+                    "invite-forged" => code.replace(&pins[0], &pins[peers]),
+                    _ => code,
+                };
+            }
+            command.args(["--invite", &code]);
+        } else {
+            command.args(["--ports", ports]);
+        }
+        if invited && index == 0 {
+            for (guest, seat) in seats.iter().enumerate().skip(1) {
+                let ttl = if guest == faulty && case == "invite-expired" {
+                    "@1"
+                } else {
+                    ""
+                };
+                command.args(["--issue", &format!("{seat}{ttl}")]);
+            }
+        }
         command.args([
-            "--ports",
-            ports,
             "--fields",
             &fields.to_string(),
             "--delay",
@@ -3605,7 +3941,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         if routed && index == 0 {
             command.arg("--relay");
         }
-        for address in &addresses[..connect] {
+        for address in &addresses[..if invited { 0 } else { connect }] {
             command.args(["--connect", address]);
         }
         command.args([&image, &script_path]);
@@ -3613,8 +3949,23 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             faulty_args = command.get_args().map(ToOwned::to_owned).collect();
         }
         let stands_by = host_loss && index == standby;
-        let (child, address) = start(&mut command, accept > 0 || stands_by)?;
+        let issues = if invited && index == 0 { peers - 1 } else { 0 };
+        let (child, address, issued) = start(&mut command, accept > 0 || stands_by, issues)?;
         children.push(child);
+        // A host that does not listen is reported below.
+        if address.is_some() && issued.len() != issues {
+            for mut child in children {
+                let _ = child.process.kill();
+                let _ = child.process.wait();
+            }
+            return Err("the host did not give its invitations".into());
+        }
+        codes.extend(issued);
+        // An invitation that expires at once has expired before its guest
+        // links.
+        if invited && index == 0 && case == "invite-expired" {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         if stands_by {
             standby_address = address.clone();
             if standby_address.is_none() {
@@ -3669,7 +4020,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             }
         }
         command.arg("--resume");
-        let (child, _) = start(&mut command, false)?;
+        let (child, _, _) = start(&mut command, false, 0)?;
         children.insert(faulty, child);
     }
     let mut outputs = Vec::new();
@@ -3678,20 +4029,46 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         let (out, error) = child.output.join().map_err(|_| "a reader thread failed")?;
         outputs.push((status.code(), out, error.trim().to_owned()));
     }
+    // No peer repeats an invitation's secret, except the host as it gives
+    // the invitation.
+    let secrets: Vec<&str> = codes
+        .iter()
+        .filter_map(|code| code.rsplit('/').next())
+        .collect();
+    let leaked = outputs.iter().enumerate().any(|(index, (_, out, error))| {
+        out.lines()
+            .filter(|line| !(index == 0 && line.starts_with("invitation ")))
+            .chain(error.lines())
+            .any(|line| secrets.iter().any(|secret| line.contains(secret)))
+    });
     if case != "ok" && !departing && !pausing && !dropping {
         // Every peer must stop before the session: none reports one.
         let refused = outputs.iter().all(|(code, out, _)| {
-            *code == Some(1) && out.lines().all(|line| line.starts_with("listening "))
+            *code == Some(1)
+                && out
+                    .lines()
+                    .all(|line| line.starts_with("listening ") || line.starts_with("invitation "))
         });
+        // Who refuses an invitation, and why.
+        let (refuser, reason) = match case.as_str() {
+            "invite-expired" => (0, "the peer's invitation expired"),
+            "invite-wrong" => (0, "the peer's invitation matches none this host issued"),
+            "invite-reused" => (0, "the peer's invitation is already bound to another key"),
+            "invite-forged" => (faulty, "the peer's certificate is not a pinned one"),
+            _ => (0, ""),
+        };
+        let reason_seen = outputs[refuser].2.contains(reason);
         let report = serde_json::json!({
             "case": case,
             "topology": topology,
             "refused": refused,
+            "reason_seen": reason_seen,
+            "leaked": leaked,
             "exits": outputs.iter().map(|(code, _, _)| *code).collect::<Vec<_>>(),
             "stderr": outputs.iter().map(|(_, _, error)| error.clone()).collect::<Vec<_>>(),
         });
         println!("{report}");
-        return Ok(if refused {
+        return Ok(if refused && reason_seen && !leaked {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
@@ -4002,7 +4379,15 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             took_over.is_null() && migrated.is_object()
         }
     });
-    let mut matched = agreed.is_some() && pause_ok && rejoin_ok && starts_ok && migration_ok;
+    // The host bound each invited guest's key.
+    let invites_ok = !invited || reports[0]["invited"] == peers - 1;
+    let mut matched = agreed.is_some()
+        && pause_ok
+        && rejoin_ok
+        && starts_ok
+        && migration_ok
+        && invites_ok
+        && !leaked;
     let mut peers_out = Vec::new();
     for mut report in reports {
         let digests: Vec<String> =
@@ -4044,6 +4429,8 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "case": case,
             "topology": topology,
             "matched": matched,
+            "invited": invited,
+            "leaked": leaked,
             "stop": agreed,
             "pause": paused,
             "late_guest": (case == "guest-drops-late").then(|| outputs[faulty].2.clone()),
@@ -4194,7 +4581,7 @@ timeline delay 2
     #[test]
     fn a_fresh_hello_is_marked_and_still_checked() {
         let ours = Contract::parse(CONTRACT).unwrap();
-        let fresh = hello(CONTRACT, &[1, 3], &[0], 2, 240, Arrival::Fresh);
+        let fresh = hello(CONTRACT, &[1, 3], &[0], 2, 240, None, Arrival::Fresh);
         assert!(hello_is_fresh(&fresh));
         assert!(!hello_is_fresh(&hello(
             CONTRACT,
@@ -4202,22 +4589,101 @@ timeline delay 2
             &[0],
             2,
             240,
+            None,
             Arrival::Setup
         )));
         assert_eq!(check_hello(&fresh, &ours, &[0], 2, 240), Ok(vec![1, 3]));
-        let late = hello(CONTRACT, &[1], &[0], 3, 240, Arrival::Fresh);
+        let late = hello(CONTRACT, &[1], &[0], 3, 240, None, Arrival::Fresh);
         assert!(check_hello(&late, &ours, &[0], 2, 240).is_err());
+    }
+
+    #[test]
+    fn an_invitation_reads_back_and_keeps_its_secret_out_of_errors() {
+        let invite = Invite {
+            address: "[::1]:4000".parse().unwrap(),
+            host: [7; 32],
+            host_seat: vec![0],
+            seat: vec![1, 2],
+            expires_ms: 1_000,
+            secret: [0xab; 16],
+        };
+        let code = invite.encode();
+        assert_eq!(Invite::parse(&code), Ok(invite));
+        let secret = hex(&[0xab; 16]);
+        for bad in [
+            code.replacen("pinch64-invite/1/", "pinch64-invite/2/", 1),
+            code.replace(&secret, &secret[1..]),
+            code.replace("/2,3/", "/1,2/"),
+            format!("{code}/1"),
+        ] {
+            let error = Invite::parse(&bad).unwrap_err();
+            assert!(!error.contains(&secret[1..]), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_invitation_binds_one_key_to_its_seat() {
+        let offer = |secret, expires_ms| Offer {
+            seat: vec![1],
+            expires_ms,
+            secret: [secret; 16],
+            key: None,
+        };
+        let mut offers = [offer(1, 100), offer(2, 10)];
+        let refused = |offers: &mut [Offer], secret, key, ports: &[usize], now| {
+            redeem(offers, secret, key, ports, now).unwrap_err()
+        };
+        // A key that shows no secret, or one that matches no invitation.
+        assert!(refused(&mut offers, None, Some([9; 32]), &[1], 0).contains("no invitation"));
+        assert!(refused(&mut offers, Some([3; 16]), Some([9; 32]), &[1], 0).contains("none"));
+        // Another seat, or an expired invitation, binds nothing.
+        assert!(refused(&mut offers, Some([1; 16]), Some([9; 32]), &[2], 0).contains("ports"));
+        assert!(refused(&mut offers, Some([2; 16]), Some([9; 32]), &[1], 11).contains("expired"));
+        assert_eq!(offers.iter().filter(|offer| offer.key.is_some()).count(), 0);
+        // The first key binds; another key cannot use it again.
+        assert_eq!(
+            redeem(&mut offers, Some([1; 16]), Some([9; 32]), &[1], 100),
+            Ok(())
+        );
+        assert_eq!(offers[0].key, Some([9; 32]));
+        assert!(
+            refused(&mut offers, Some([1; 16]), Some([8; 32]), &[1], 0).contains("another key")
+        );
+        assert_eq!(offers[0].key, Some([9; 32]));
+    }
+
+    #[test]
+    fn an_invited_hello_shows_its_secret_and_is_still_checked() {
+        let ours = Contract::parse(CONTRACT).unwrap();
+        let secret = [0x5a; 16];
+        for way in [Arrival::Setup, Arrival::Fresh] {
+            let invited = hello(CONTRACT, &[1], &[0], 2, 240, Some(&secret), way);
+            assert_eq!(hello_secret(&invited), Some(secret));
+            assert_eq!(arrival(&invited), way);
+            assert_eq!(check_hello(&invited, &ours, &[0], 2, 240), Ok(vec![1]));
+            assert!(check_hello(&invited, &ours, &[0], 3, 240).is_err());
+        }
+        let plain = hello(CONTRACT, &[1], &[0], 2, 240, None, Arrival::Setup);
+        assert_eq!(hello_secret(&plain), None);
     }
 
     #[test]
     fn a_migrating_hello_says_what_it_holds() {
         let ours = Contract::parse(CONTRACT).unwrap();
         let held = [120, 118, 119, 119];
-        let migrating = hello(CONTRACT, &[2, 3], &[1], 2, 240, Arrival::Migrate(held));
+        let migrating = hello(
+            CONTRACT,
+            &[2, 3],
+            &[1],
+            2,
+            240,
+            None,
+            Arrival::Migrate(held),
+        );
         assert_eq!(arrival(&migrating), Arrival::Migrate(held));
         assert!(!hello_is_fresh(&migrating));
         assert_eq!(check_hello(&migrating, &ours, &[1], 2, 240), Ok(vec![2, 3]));
-        let setup = hello(CONTRACT, &[2, 3], &[1], 2, 240, Arrival::Setup);
+        let setup = hello(CONTRACT, &[2, 3], &[1], 2, 240, None, Arrival::Setup);
         assert_eq!(arrival(&setup), Arrival::Setup);
         // Counts that are not four numbers are no migration, and no hello.
         let text = String::from_utf8(migrating).unwrap();
@@ -4294,7 +4760,7 @@ timeline delay 2
         let ours = Contract::parse(CONTRACT).unwrap();
         assert_eq!(
             check_hello(
-                &hello(CONTRACT, &[1, 3], &[0], 2, 240, Arrival::Setup),
+                &hello(CONTRACT, &[1, 3], &[0], 2, 240, None, Arrival::Setup),
                 &ours,
                 &[0],
                 2,
@@ -4303,7 +4769,7 @@ timeline delay 2
             Ok(vec![1, 3])
         );
         let reasons = check_hello(
-            &hello(CONTRACT, &[1], &[2], 3, 120, Arrival::Setup),
+            &hello(CONTRACT, &[1], &[2], 3, 120, None, Arrival::Setup),
             &ours,
             &[0],
             2,
@@ -4320,7 +4786,7 @@ timeline delay 2
         );
         let native = CONTRACT.replace("cpu reference", "cpu native");
         let reasons = check_hello(
-            &hello(&native, &[1], &[0], 2, 240, Arrival::Setup),
+            &hello(&native, &[1], &[0], 2, 240, None, Arrival::Setup),
             &ours,
             &[0],
             2,

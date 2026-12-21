@@ -502,6 +502,12 @@ A guest that restarted and lost its machine can take the seat back the same
 way: the host sends its confirmed machine state and the guest's own held
 entries, and the guest runs on from the host's next request. Every peer,
 the restarted one from there, then matched a plain run.
+A host-routed host can also give each guest seat an invitation instead of
+a pinned guest key: its address, key pin and seat, the guest's seat, an
+expiry and a secret. The guest pins the host from it and shows the secret
+only inside that TLS session, and the host binds the guest's key to the
+seat on first use. Expired, wrong, reused and forged invitations stopped
+the room before it booted, and no peer printed a secret.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and

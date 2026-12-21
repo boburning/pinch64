@@ -232,6 +232,27 @@ A peer accepts links from some peers and connects to others:
   finding the loss and the new links.
   A host given `--withhold PORTS@N` sends the guest on PORTS no entry from
   N on, so that guests hold different counts when the host is lost.
+- **Invitations** (host-routed rooms). A host given `--issue PORTS[@MS]`
+  for each guest seat needs no `--peer-pin` for those guests. Once it
+  listens it prints one `invitation CODE` line per seat:
+  `pinch64-invite/1/ADDR/PIN/HOST/SEAT/EXPIRY/SECRET`, with the address it
+  bound, its key's pin and seat, the guest's seat, the expiry in
+  milliseconds since 1970 (default 10 minutes from now) and a 128-bit
+  secret from the TLS provider's random source. A guest given
+  `--invite CODE` takes the host's address, the host's pin and seat and
+  its own ports from it, and cannot also take `--connect`, `--peer-pin` or
+  other ports. It pins the host's key as before and adds
+  ` invite SECRET` to its hello, so the secret travels only inside the
+  TLS session with the pinned host. Such a host accepts any client
+  certificate in the handshake (TLS 1.3 still checks that the guest holds
+  its key) and checks the hello as before. A key that holds no pinned
+  seat must then show a secret that matches one of the host's
+  invitations, unexpired, for exactly the ports in its hello, and not
+  already bound to another key. The host binds the key to that seat for
+  the rest of the room, so a guest that drops or restarts links again with
+  its key alone. A malformed invitation is refused without being
+  repeated, and no refusal or report holds a secret; the host's report
+  counts the keys it bound (`invited`).
 
 The expectation does not come from the transport. `room` runs one plain
 session that applies the script with the same delay, records the SHA-256 of
@@ -340,6 +361,18 @@ delay. `host-vanishes-unevenly` (four peers) makes this hold where it
 matters: the host withholds its entries from `--depart-at` - 3 on from the
 standby guest and vanishes at `--depart-at`, and so does the last guest,
 which follows no standby guest.
+With `--invited` (host-routed, with any case but a host's loss or the
+pinned-key refusals) the host issues an invitation for each guest seat
+and every guest links with its invitation instead of pins. `matched` then
+also needs the host to report every guest's key bound. With
+`--case invite-expired`, `invite-wrong`, `invite-reused` (three or more
+peers) or `invite-forged` the last guest's invitation expired 1 ms after
+it was made, has another last digit in its secret, is the first guest's,
+or names a stranger's pin in place of the host's. `refused` is then true
+only when every peer exits 1 before the session, the host (or, for
+`invite-forged`, the guest) gives that reason, and no peer prints a
+secret except the host as it gives its invitations (`leaked`). Every
+other case must also leak no secret.
 The standby guest must give up both seats, the last one as not linked,
 each with more entries than it held itself, and the room stops where the
 first of them ends. In every other case nobody may take over. Latency
@@ -675,11 +708,12 @@ On the same code normal rooms of every size in both topologies, the
 refusal cases, guest departures, pauses, drops, late drops and restarts
 matched as before. The driver refuses a host's loss in a direct room.
 
-The trial's own checks: `cargo test --release` (13 tests: the datagram
+The trial's own checks: `cargo test --release` (16 tests: the datagram
 format and its rejections, the entry store, the drop choice, ports,
 seats, a room's coverage, the agreed stop with the control messages and
 which link ends allow a rejoin, the hello check, a fresh hello, the
-state in a resuming guest's answer and its bounds, and a migrating
+state in a resuming guest's answer and its bounds, a migrating
+hello, an invitation's format, binding and refusals, and an invited
 hello), `cargo clippy --release --all-targets` and `cargo fmt --check`.
 
 `cargo deny --config ../../deny.toml check` (cargo-deny 0.22.3) found no
@@ -692,6 +726,34 @@ exchange. The trial uses it anyway, to keep the C and assembly build small.
 Its default `aws-lc-rs` provider would bring `aws-lc-sys` 0.48.0 (ISC,
 Apache-2.0, MIT and BSD-3-Clause terms), whose build needs to be measured
 on every target before it is adopted.
+
+### Invitations
+
+Host-routed rooms of two, three and four peers (seats as above), 240
+requests at 60 Hz with delay 2 and `--timeout-ms 2000`, with `--invited`:
+each room ran clean and with 30% loss and reordering, and with a guest
+that left, vanished, paused, made the host pause, dropped and rejoined,
+dropped past the window and restarted, twice: 54 of 54 rooms matched,
+with every guest's key bound. The rejoining
+and restarted guests linked again with their bound key, and the late
+guest was refused as before.
+
+`invite-expired`, `invite-wrong` and `invite-forged` at each size and
+`invite-reused` at three and four peers were refused before the session,
+each for its reason, with no secret printed. In `invite-reused` either
+guest may be refused, whichever links second. In `invite-forged` the
+guest refuses the host's certificate, so the host sees a failed handshake.
+A build whose host took any secret ran the expired, wrong and reused
+cases and failed them (`invite-reused` was refused only because two
+guests claimed one seat, without the reason). A build that repeated the
+shown secret in its refusal was reported as `leaked` and failed.
+
+On the same code normal rooms of every size in both topologies, the
+pinned-key refusal cases, guest departures, pauses, drops, late drops,
+restarts and host loss matched as before, clean and with 30% loss and
+reordering. The driver refuses `--invited` in a direct room, with a
+host's loss or with a pinned-key refusal case. IPv6 was not run: the
+container has no IPv6 loopback.
 
 ### IPv6 and Windows
 
@@ -780,6 +842,17 @@ is why an IPv6 link now binds `[::]`.
   links and then stalls holds up the guests after it until the standby
   guest's wait ends.
 - Saving the stopped session's progress.
+- Short human-entered codes, which need a rendezvous service with
+  server-side rate limits, and a way to share an invitation. Here the
+  host prints its invitations and the room driver passes them on the
+  command line. An invitation cannot be revoked while the host runs, and
+  a guest can use it only at setup, not to join a running room. A failed
+  secret is refused at once, but nothing limits how often a guest may
+  try again. Invitations name the host's bound address, so a host that
+  listens on an unspecified address gives one that no guest can reach.
+  The host trusts its own clock for expiry. Direct rooms and host loss
+  still need every key pinned: the standby guest does not learn the
+  invited guests' keys.
 - A pause in a direct room (a peer there that asks for one has its link
   closed), a second pause, a pause while a guest departs (tested with a
   separate build only), and a pause the
