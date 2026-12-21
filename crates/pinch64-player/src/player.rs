@@ -203,6 +203,10 @@ pub enum MenuCommand {
     Activate,
     ScrollUp,
     ScrollDown,
+    /// Back with the right bumper during play.
+    QuickSave,
+    /// Back with the left bumper during play.
+    QuickLoad,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,6 +403,9 @@ pub struct Observation {
     pub frame: FrameUpdate,
     /// Frame advance while playing. See [`Hold`].
     pub hold: Option<Hold>,
+    /// Play that pauses itself at a Pak change. See
+    /// [`Action::ResumeForPaks`].
+    pub pak_run: bool,
     /// Fast-forward while playing. See [`FastForward`].
     pub fast_forward: Option<FastForward>,
     /// Slow motion while playing. See [`Player::set_slow_motion`].
@@ -620,6 +627,13 @@ impl LaunchPorts {
 }
 
 type Ports = [Option<ControllerState>; gamepad::PORTS];
+
+/// Whether the game's controls, speed chords and rumble follow the host
+/// devices. A quick save during play keeps them live. A disconnect
+/// pause seen during it waits for it to finish.
+fn controls_live(phase: Phase, pending: Pending) -> bool {
+    phase == Phase::Playing && matches!(pending, Pending::None | Pending::CapturingState)
+}
 
 fn release_controls(ports: &mut Ports) {
     // A focus change releases controls without unplugging their guest ports.
@@ -1154,6 +1168,8 @@ pub struct Player {
     request: u64,
     saved_setup: Option<Setup>,
     pause_on_disconnect: bool,
+    /// The primary pad was lost during a quick save; pause once it ends.
+    disconnect_pause_due: bool,
     exchange: Arc<Exchange>,
     requests: Option<Sender<Action>>,
     startup: Option<Sender<()>>,
@@ -1210,6 +1226,7 @@ impl Player {
             request: 0,
             saved_setup: None,
             pause_on_disconnect: false,
+            disconnect_pause_due: false,
             requests: Some(send),
             startup: None,
             worker: Some(worker),
@@ -1765,6 +1782,13 @@ impl Player {
                 Pending::Restarting
             }
             (Action::CaptureState, Phase::Paused, Pending::None) => Pending::CapturingState,
+            // A quick save keeps playing. Frame advance holds and runs
+            // toward a Pak change, which pause themselves, take none.
+            (Action::CaptureState, Phase::Playing, Pending::None)
+                if output.hold.is_none() && !output.pak_run =>
+            {
+                Pending::CapturingState
+            }
             (Action::LoadState, Phase::Paused, Pending::None) if output.has_state => {
                 Pending::LoadingState
             }
@@ -1898,7 +1922,10 @@ impl Player {
 
     fn sample_menu(&mut self, phase: Phase, pending: Pending) -> (Option<ControllerMenu>, bool) {
         let context = match (phase, pending) {
-            (Phase::Playing, Pending::None) if self.input_active => Some(ControllerMenu::Game),
+            // A quick save keeps the game's controls, including a Back chord.
+            (Phase::Playing, Pending::None | Pending::CapturingState) if self.input_active => {
+                Some(ControllerMenu::Game)
+            }
             (Phase::Paused | Phase::Interrupted, Pending::None) => Some(ControllerMenu::Pause),
             (Phase::Home, Pending::Choosing) => Some(ControllerMenu::Archive),
             (Phase::Home, Pending::ConfirmingRecovery) => Some(ControllerMenu::Recovery),
@@ -2116,6 +2143,7 @@ impl Player {
                     picture: output.picture(),
                     frame,
                     hold: output.hold.filter(|_| output.phase == Phase::Playing),
+                    pak_run: output.pak_run && output.phase == Phase::Playing,
                     fast_forward: output
                         .fast_forward
                         .filter(|_| output.phase == Phase::Playing),
@@ -2132,11 +2160,12 @@ impl Player {
             io.audio = None;
         }
         let playing = phase == Phase::Playing && pending == Pending::None;
+        let live = controls_live(phase, pending);
         let identifying = self.window_focused
             && pending == Pending::None
             && matches!(phase, Phase::Paused | Phase::Interrupted);
         if service_io {
-            let active = playing && self.input_active;
+            let active = live && self.input_active;
             let rumble_tick = active.then_some((view.guest_ticks, rumble_motors));
             let (menu, reserve_buttons) = self.sample_menu(phase, pending);
             let primary_missing = self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0);
@@ -2193,14 +2222,20 @@ impl Player {
             // Only a new loss can pause. Resume with the keyboard must
             // work while the pad is still missing. A missing second pad
             // remains a reserved multiplayer seat until explicitly reassigned.
-            if playing
+            // A loss during a quick save pauses once the capture ends.
+            let still_missing = self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0);
+            self.disconnect_pause_due &= live && still_missing;
+            if live
                 && self.pause_on_disconnect
                 && !primary_missing
-                && self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0)
+                && still_missing
                 && presence[0] != Presence::Empty
                 && (1..gamepad::PORTS).all(|port| !presence[port].present(ports[port].is_some()))
-                && self.request(Action::Pause)
             {
+                self.disconnect_pause_due = true;
+            }
+            if self.disconnect_pause_due && playing && self.request(Action::Pause) {
+                self.disconnect_pause_due = false;
                 view.pending = Pending::Pausing;
                 view.revision.request = self.request;
                 view.menu_commands.clear();
@@ -2217,7 +2252,7 @@ impl Player {
         }
         // The device stays open and can recover while the game is paused.
         view.audio_unavailable =
-            (playing || phase == Phase::Paused) && !self.exchange.audio.available();
+            (live || phase == Phase::Paused) && !self.exchange.audio.available();
         view
     }
 }
@@ -2551,6 +2586,27 @@ impl DesktopIo {
                             *self.speed_triggers.trigger(right) = true;
                             self.back.used = true;
                         }
+                    }
+                    // A bumper pressed while Back is held saves or loads the
+                    // temporary state. It stays out of the game until released.
+                    Event::GamepadButtonDown {
+                        which,
+                        button: button @ (Button::LeftShoulder | Button::RightShoulder),
+                        ..
+                    } if self.back.armed
+                        && !recovered_primary
+                        && gamepads.port_of(which) == Some(0) =>
+                    {
+                        self.back.used = true;
+                        if let Some(bit) = guest_button(button) {
+                            self.menu_buttons_held[0] |= bit;
+                        }
+                        menu_acted = true;
+                        commands.push(if button == Button::RightShoulder {
+                            MenuCommand::QuickSave
+                        } else {
+                            MenuCommand::QuickLoad
+                        });
                     }
                     Event::GamepadButtonUp {
                         which,
@@ -3191,6 +3247,10 @@ impl Active {
             CartridgeField::Halted(halt) => {
                 report_error!("session stopped: {halt:?}");
                 output.inspect_progress(&self.session, None);
+                if output.phase == Phase::Playing {
+                    // A quick save's result belongs to play.
+                    output.state_result = StateResult::Idle;
+                }
                 output.phase = Phase::Interrupted;
                 output.problem = Problem::GameStopped;
                 output.hold = None;
@@ -3671,6 +3731,9 @@ fn run(
                 }
                 if output.phase == Phase::Playing {
                     output.phase = Phase::Paused;
+                    // A quick save's result belongs to play, as Resume
+                    // clears a paused one.
+                    output.state_result = StateResult::Idle;
                 }
                 output.hold = None;
                 output.pak_run = false;
@@ -3831,7 +3894,16 @@ fn run(
             }
             Action::CaptureState | Action::LoadState => {
                 if let Some(active) = &mut active {
+                    // A step can halt the game after a capture was admitted
+                    // in play. Keep the previous state then.
+                    let stopped = {
+                        let output = exchange.output.lock().unwrap();
+                        !matches!(output.phase, Phase::Playing | Phase::Paused)
+                    };
                     let result = match action {
+                        Action::CaptureState if stopped || active.session.halted().is_some() => {
+                            StateResult::CaptureUnavailable
+                        }
                         Action::CaptureState => active.capture_state(),
                         _ => active.load_state(),
                     };
@@ -3839,6 +3911,17 @@ fn run(
                         active.mixer.clear(&exchange.audio);
                     }
                     let mut output = exchange.output.lock().unwrap();
+                    // A capture during play continues on a fresh schedule,
+                    // so the capture time is no catch-up burst, and a
+                    // fast-forward speed reading leaves it out too.
+                    if output.phase == Phase::Playing {
+                        output.reset_worker_run();
+                        active.pacer = Pacer::new(60.0);
+                        deadline = Instant::now();
+                        if let Some(fast) = &mut active.fast {
+                            *fast = FastRun::new(deadline, output.guest_ticks);
+                        }
+                    }
                     output.vulkan = VulkanDevice::attached(&active.session);
                     output.has_state = active.state.is_some();
                     output.finish_state_action(result, active.session.halted().is_some());
@@ -3863,6 +3946,7 @@ fn run(
                     let mut output = exchange.output.lock().unwrap();
                     if output.phase == Phase::Playing {
                         output.phase = Phase::Paused;
+                        output.state_result = StateResult::Idle;
                     }
                     output.hold = None;
                     let game = active.as_mut().unwrap();
@@ -4522,6 +4606,30 @@ mod tests {
             player.exchange.output.lock().unwrap().phase = Phase::Home;
             player.observe(true);
         }
+        // A loss during a quick save pauses as soon as the capture ends.
+        player.set_pause_on_disconnect(true);
+        let primary = attach();
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = Phase::Playing;
+            output.active_presence = [Auto, Auto, Auto, Auto];
+        }
+        player.observe(true);
+        player.exchange.output.lock().unwrap().pending = Pending::CapturingState;
+        drop(primary);
+        assert_eq!(player.observe(true).pending, Pending::CapturingState);
+        assert!(requests.try_recv().is_err());
+        player.exchange.output.lock().unwrap().pending = Pending::None;
+        assert_eq!(player.observe(true).pending, Pending::Pausing);
+        assert!(matches!(requests.try_recv(), Ok(Action::Pause)));
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.pending = Pending::None;
+            output.phase = Phase::Home;
+        }
+        player.observe(true);
+        player.set_pause_on_disconnect(false);
+
         // A keyboard and one pad can play together without a second
         // physical pad to swap with. Keep reserved seats out of the move.
         let pad = attach();
@@ -4735,6 +4843,88 @@ mod tests {
         drop(pads);
         drop(connections);
         assert_eq!(io.pump(None, false, None, false).0, [None; gamepad::PORTS]);
+    }
+
+    #[test]
+    fn a_quick_save_during_play_keeps_the_controls_live() {
+        assert!(controls_live(Phase::Playing, Pending::None));
+        assert!(controls_live(Phase::Playing, Pending::CapturingState));
+        assert!(!controls_live(Phase::Playing, Pending::LoadingState));
+        assert!(!controls_live(Phase::Paused, Pending::None));
+        assert!(!controls_live(Phase::Paused, Pending::CapturingState));
+    }
+
+    fn check_state_hotkeys(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let connection = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Quick state test")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([Button::Back, Button::LeftShoulder, Button::RightShoulder]),
+            )
+            .unwrap();
+        let pad = joysticks.open(connection.id()).unwrap();
+        const BACK: u32 = 0;
+        const LB: u32 = 1;
+        const RB: u32 = 2;
+        let l = guest_button(Button::LeftShoulder).unwrap();
+        let r = guest_button(Button::RightShoulder).unwrap();
+        let game = Some(ControllerMenu::Game);
+        let bindings = PadBindings::default();
+        let play = |io: &mut DesktopIo| {
+            let (mut ports, commands, _) = io.pump(game, false, None, true);
+            io.map_gamepad(&mut ports, &bindings);
+            (ports[0].unwrap().buttons, commands)
+        };
+        play(io);
+
+        // Bumpers alone stay game controls.
+        pad.set_virtual_button(RB, true).unwrap();
+        assert_eq!(play(io), (r, vec![]));
+        pad.set_virtual_button(RB, false).unwrap();
+        play(io);
+
+        // Back with the right bumper saves, and the bumper stays out of the
+        // game until released, even after Back. Back's release then does
+        // not pause.
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_button(RB, true).unwrap();
+        assert_eq!(play(io), (0, vec![MenuCommand::QuickSave]));
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
+        pad.set_virtual_button(RB, false).unwrap();
+        play(io);
+        pad.set_virtual_button(RB, true).unwrap();
+        assert_eq!(play(io), (r, vec![]));
+        pad.set_virtual_button(RB, false).unwrap();
+        play(io);
+
+        // Back with the left bumper loads.
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_button(LB, true).unwrap();
+        assert_eq!(play(io), (0, vec![MenuCommand::QuickLoad]));
+        pad.set_virtual_button(LB, false).unwrap();
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
+
+        // A bumper already held when Back goes down stays in the game, and
+        // Back still pauses on release.
+        pad.set_virtual_button(LB, true).unwrap();
+        play(io);
+        pad.set_virtual_button(BACK, true).unwrap();
+        assert_eq!(play(io), (l, vec![]));
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (l, vec![MenuCommand::TogglePause]));
+        pad.set_virtual_button(LB, false).unwrap();
+        play(io);
+        drop(pad);
+        drop(connection);
+        io.pump(None, false, None, false);
     }
 
     fn check_speed_hotkeys(io: &mut DesktopIo) {
@@ -5326,6 +5516,7 @@ mod tests {
         let mut io = check_disconnect_pause(io);
         check_gameplay_stick_range(&mut io);
         check_speed_hotkeys(&mut io);
+        check_state_hotkeys(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);
         let io = rumble_tests::check_launch_presence(io);

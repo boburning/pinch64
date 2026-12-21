@@ -83,6 +83,11 @@ export global PlayerMessages {
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
     out property <string> speed-unsynced: @tr("Speed updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> speed-not-saved: @tr("Couldn’t save the speed setting. Check the profile folder. The previous setting is unchanged.");
+    out property <string> state-saved: @tr("State saved");
+    out property <string> state-loaded: @tr("State loaded");
+    out property <string> no-state: @tr("No saved state yet");
+    out property <string> state-not-saved: @tr("Couldn’t save a state now");
+    out property <string> state-not-loaded: @tr("Couldn’t load a state now");
 }
 
 component PlayNotice inherits Text {
@@ -219,6 +224,12 @@ export component AppWindow inherits Window {
                 root.request(Intent.advance);
                 return accept;
             }
+            // Quick save and load the temporary state, as in DuckStation.
+            if ((event.text == Key.F2 || event.text == Key.F1) && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                root.request(event.text == Key.F2 ? Intent.quick-save : Intent.quick-load);
+                return accept;
+            }
+            // Alt+Enter also toggles fullscreen. The window filter sends it.
             if (event.text == Key.F11 && !root.screen.home && !root.busy) {
                 root.toggle-fullscreen();
                 return accept;
@@ -233,7 +244,7 @@ export component AppWindow inherits Window {
         VerticalLayout {
             // Reports, Home setup and archive imports can use this space.
             // None of them has interactive header controls.
-            if !root.reporting && !root.showing-controls && (!root.screen.full || !root.screen.playing)
+            if !root.reporting && !root.showing-controls && (!root.screen.full || !(root.screen.playing || root.screen.quick))
                 && !(root.screen.home && (root.configuring || (root.screen.choosing && root.recovery.importing))) : Rectangle {
                 background: Theme.header;
                 height: controls.preferred-height + (status.below ? status.height + 12px : 0px);
@@ -363,7 +374,7 @@ export component AppWindow inherits Window {
                         accessible-label: self.text;
                     }
                 }
-                if root.screen.playing && (root.screen.fast-forward || root.screen.slow-motion) : Rectangle {
+                if (root.screen.playing || root.screen.quick) && (root.screen.fast-forward || root.screen.slow-motion || root.screen.notice != "") : Rectangle {
                     x: 8px;
                     y: 8px;
                     width: min(fast.preferred-width + 16px, stage.width - 16px);
@@ -372,7 +383,8 @@ export component AppWindow inherits Window {
                     fast := Text {
                         x: 8px;
                         width: parent.width - 16px;
-                        text: !root.screen.fast-forward ? @tr("Slow motion {}×", root.screen.slow-speed / 100)
+                        text: root.screen.notice != "" ? root.screen.notice
+                            : !root.screen.fast-forward ? @tr("Slow motion {}×", root.screen.slow-speed / 100)
                             : root.screen.speed == "" ? @tr("Fast forward")
                             : @tr("Fast forward {}×", root.screen.speed);
                         wrap: word-wrap;
@@ -495,7 +507,7 @@ export component AppWindow inherits Window {
                     modal: root.screen.modal;
                     request(action, preview) => { root.report-action(action, preview); }
                 }
-                if !root.configuring && !root.keyboard.showing && !root.gamepads.showing && !root.reporting && (root.screen.paused || root.screen.interrupted) : Rectangle {
+                if !root.configuring && !root.keyboard.showing && !root.gamepads.showing && !root.reporting && !root.screen.quick && (root.screen.paused || root.screen.interrupted) : Rectangle {
                     background: #100d159e;
                     if root.progress.details != "" : SaveDetails {
                         width: min(stage.width - 32px, 600px);

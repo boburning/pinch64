@@ -246,15 +246,12 @@ pub fn speed_code(key: KeyCode) -> Option<u8> {
     let code = match key {
         Tab => b'\t',
         Backquote => b'`',
-        F1 => 0xF1,
-        F2 => 0xF2,
         F3 => 0xF3,
         F4 => 0xF4,
         F5 => 0xF5,
         F6 => 0xF6,
         F7 => 0xF7,
         F8 => 0xF8,
-        F10 => 0xFA,
         F12 => 0xFC,
         Minus => b'-',
         Equal => b'=',
@@ -278,15 +275,12 @@ pub fn speed_key(code: u8) -> Option<KeyCode> {
     [
         Tab,
         Backquote,
-        F1,
-        F2,
         F3,
         F4,
         F5,
         F6,
         F7,
         F8,
-        F10,
         F12,
         Minus,
         Equal,
@@ -583,7 +577,7 @@ mod tests {
     #[test]
     fn rebound_speed_keys_replace_the_defaults_and_never_reach_the_game() {
         let mut keys = Keys::default();
-        keys.set_speed_keys(F2, Backquote);
+        keys.set_speed_keys(F3, Backquote);
         keys.context(Context::Game);
         // The old keys do nothing now, and Tab still stays in the game
         // instead of moving focus.
@@ -595,10 +589,10 @@ mod tests {
                 keys.release(key);
             }
         }
-        assert!(keys.press(F2, Mods::None, false, false, DEFAULT));
+        assert!(keys.press(F3, Mods::None, false, false, DEFAULT));
         assert!(keys.fast_forward());
         assert_eq!(keys.mask(), 0);
-        assert!(keys.release(F2));
+        assert!(keys.release(F3));
         assert!(keys.press(Backquote, Mods::Shift, false, false, DEFAULT));
         assert!(keys.release(Backquote));
         assert!(keys.slow_motion(), "Shift toggles a rebound key too");
@@ -621,6 +615,9 @@ mod tests {
         }
         assert_eq!(speed_code(F9), None, "F9 steps frame advance");
         assert_eq!(speed_code(F11), None, "F11 toggles fullscreen");
+        for reserved in [F1, F2, F10] {
+            assert_eq!(speed_code(reserved), None, "{reserved:?} is another hotkey");
+        }
         assert_eq!(speed_label(b'\t'), "Tab");
         assert_eq!(speed_label(0xFC), "F12");
         assert_eq!(speed_label(b';'), ";");

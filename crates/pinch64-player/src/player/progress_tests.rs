@@ -772,7 +772,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     drop(reopened);
 
     // So does a current file with sound and rebound keys.
-    fs::write(&path, b"P64SPD\x02\x00\x00\x4B\x01\xF2\x60").unwrap();
+    fs::write(&path, b"P64SPD\x02\x00\x00\x4B\x01\xF3\x60").unwrap();
     let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
     assert!(status.speed);
     assert_eq!(
@@ -781,7 +781,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
             fast_limit: 0,
             slow_speed: 75,
             fast_audio: true,
-            fast_key: 0xF2,
+            fast_key: 0xF3,
             slow_key: crate::speed::key::BACKQUOTE,
         }
     );
@@ -1207,4 +1207,43 @@ fn fast_forward_sound_is_optional_and_stays_outside_audio_health() {
     assert_eq!(StepAudio::new(false, false, false, true), Mute);
     assert_eq!(StepAudio::new(true, true, false, false), Mute);
     assert_eq!(StepAudio::new(true, false, true, true), Mute);
+}
+
+#[test]
+fn a_quick_save_during_play_keeps_playing_on_a_fresh_schedule() {
+    let (_scratch, mut player) = advancing_player("quick-save", true);
+    let before = wait_for(&mut player, &|view| view.revision.field >= 30);
+    assert!(player.request(Action::CaptureState));
+    let saved = wait_for(&mut player, &|view| view.pending == Pending::None);
+    // The paced run restarts after the capture, so its time is no late
+    // step and starts no catch-up burst.
+    assert!(
+        saved.worker_run.requests < before.worker_run.requests,
+        "{} then {} paced requests",
+        before.worker_run.requests,
+        saved.worker_run.requests
+    );
+    assert_eq!(saved.phase, Phase::Playing);
+    assert_eq!(saved.state_result, StateResult::Captured);
+    assert!(saved.has_state);
+    // Play goes on after the capture.
+    let field = saved.revision.field;
+    wait_for(&mut player, &|view| view.revision.field >= field + 2);
+    // Pausing clears the result, as Resume does.
+    assert!(player.request(Action::Pause));
+    let paused = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!(paused.state_result, StateResult::Idle);
+    assert!(paused.has_state);
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| {
+        view.phase == Phase::Playing && view.pending == Pending::None
+    });
+    // A frame advance hold only captures from the pause menu.
+    advance(&mut player, 0);
+    assert!(!player.request(Action::CaptureState));
+    // So does a run toward a Pak change, which pauses itself.
+    player.exchange.observation().hold = None;
+    player.exchange.observation().pak_run = true;
+    assert!(!player.request(Action::CaptureState));
+    player.finish().unwrap();
 }
