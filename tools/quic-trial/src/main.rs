@@ -2571,7 +2571,9 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
             peer.store
                 .insert(port, request, Pad::from(own[port].unwrap_or_default()))?;
         }
-        produced.push(now_us());
+        // A resumed guest made the entries the host held before it exited.
+        let held = resume.as_ref().is_some_and(|resume| request < resume.first);
+        produced.push(if held { 0 } else { now_us() });
         for index in 0..peer.links.len() {
             peer.send(index, false);
         }
@@ -3626,6 +3628,9 @@ timeline delay 2
         assert_eq!(back.check(240), Ok(()));
         assert!(back.check(121).is_err());
         let mut late = back;
+        // The host may hold entries made ahead of its start.
+        late.first = 124;
+        assert_eq!(late.check(240), Ok(()));
         late.first = 241;
         assert!(late.check(240).is_err());
         late.first = 119;
