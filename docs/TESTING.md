@@ -4774,11 +4774,18 @@ active session wherever the adapter allows opening a new source during play.
 
 On Windows and X11, drop one local file with both Copy and Move available.
 Check that the source receives Copy and the player opens that file. Repeat
-with Move alone, two different files and the same path twice. These gestures
-must leave Home idle without starting a game or creating progress. Check
-the original files after every drop. Delay a selection reply while opening
-another ZIP and canceling its member chooser. Returning to Home must leave
-the older drop invalid.
+with Move alone, two different files and the same path twice. Each refusal
+must leave Home idle without creating progress and return no accepted action
+to the source. Check the final result separately from cursor feedback, even
+after returning from fullscreen on Windows. Check the original files after
+every drop.
+
+On X11, delay a submitted drop's selection reply. Replace it with a second
+drag and complete a valid Copy. The displaced source gets one refusal.
+Deliver its stale reply before and after the Copy and check for extra
+launches or completions. Leaving before submitting a drop gets no completion.
+Repeat the delay while opening another ZIP and canceling its member chooser.
+Returning to Home must leave the older drop invalid.
 
 For the ZIP scope, record both declared and actual expanded sizes. The maximum
 cartridge is the 252 MiB physical ROM aperture. Discovery can inspect up to two
