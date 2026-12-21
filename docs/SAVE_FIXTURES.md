@@ -95,28 +95,43 @@ in the Transfer Pak row of [Peripherals](PERIPHERALS.md).
 
 ### Game Boy Camera photo save
 
-The Game Boy Camera import run starts from a public save and adds an
-authored test photo, so it contains no one's photographs.
+The Game Boy Camera import run starts from a public save and adds one
+authored test photo. In the base save, all 30 photo image areas
+(0x2000-0x1FFFF, 0x1000 bytes per slot, first 0xE00 of each) are zero, and
+slot 1's picture-owner fields at 0x2F00-0x2F35 are zero, so the run's save
+holds no one's photographs.
 
 - **Base save.** `Universal_unlocking_save.sav` from
-  [Inject pictures in your Game Boy Camera saves](https://github.com/Raphael-Boichot/Inject-pictures-in-your-Game-Boy-Camera-saves/tree/main/Universal%20cheater%20all%20cameras)
+  [Inject pictures in your Game Boy Camera saves](https://github.com/Raphael-Boichot/Inject-pictures-in-your-Game-Boy-Camera-saves/tree/467c723c6123dc7552e0651b40513222f68aa223/Universal%20cheater%20all%20cameras)
   (128 KiB, SHA-256
   `5b5e6a4e27ad547730b878fc33d0aa3423adc926c007fb8cd083cfe036517082`).
-  Its slot table marks all 30 photo slots unused.
-- **Format.** The offsets and the checksum rule come from that repository's
-  save-format notes. The checksum at 0x11D5 is
-  `0x4E + sum` and `0x54 XOR xor` (8-bit) over 0x11B2-0x11D4, which includes
-  the "Magic" word. This reproduces the base save's stored value.
-- **Changes.** The run's save makes one change to the slot table: slot 1
-  becomes photo 1 (0x11B2 = 0x00), with its checksum and its echo at
-  0x11D7-0x11FB updated. Slot 1's image (0x2000-0x2DFF, 16 x 14 tiles,
-  2 bits per pixel) and thumbnail (0x2E00-0x2EFF) are replaced by an authored
-  test pattern. In its top half, four 32-pixel bands run from color 0 to
-  color 3; in its bottom half they run from color 3 to color 0.
+  The repository has no license file, so Pinch64 links to the save and names
+  it by SHA-256 but does not copy it. Its slot table (0x11B2-0x11CF) marks
+  all 30 photo slots unused.
+- **Format.** The offsets come from that repository's save-format notes.
+  The notes start each checksum from 0x2F, 0x15 after the "Magic" string
+  (0x4E, 0x54 with "Magic" counted as zeros). Equivalently, the byte at
+  0x11D5 is 0x4E plus the 8-bit sum of 0x11B2-0x11D4, a range that includes
+  "Magic" at 0x11D0-0x11D4, and the byte at 0x11D6 is 0x54 XOR the XOR of
+  the same bytes. This gives the base save's stored bytes and the notes'
+  example (E2 14 for a table holding 0x00-0x1D).
+- **Changes.** The slot table changes in one byte: slot 1 becomes photo 1
+  (0x11B2 = 0x00). Both checksum bytes are recomputed, and 0x11B2-0x11D6
+  is copied to its echo at 0x11D7-0x11FB. Slot 1's image (0x2000-0x2DFF,
+  16 x 14 tiles) and thumbnail (0x2E00-0x2EFF, 4 x 4 tiles) are replaced
+  by an authored pattern in the Game Boy's 2-bit tile format (16 bytes a
+  tile, two bytes a row with the low bit plane first, the leftmost pixel in
+  the high bit), tiles in row order. In the image, the top 7 tile rows hold
+  four 4-tile (32-pixel) bands of color 0, 1, 2 and 3 from left to right,
+  and the bottom 7 rows hold colors 3, 2, 1 and 0. The thumbnail uses
+  one-tile bands: its top 2 tile rows run from color 0 to 3 and its bottom
+  2 from 3 to 0. Slot 1's owner data (0x2F00-0x2FFF) and the rest of the
+  save are kept from the base save.
 - **Result.** The written file has SHA-256
   `3c0a6d77375525e82bad7873baab2c7a36a26eff4cfb69a68f298bf83ca89331`.
-  It is not published, and the rules above rebuild it from the base save.
-  Results are in the Game Boy Camera row of [Peripherals](PERIPHERALS.md).
+  It is not published. These rules rebuild it from the base save; check a
+  rebuilt file against this hash. Results are in the Game Boy Camera row of
+  [Peripherals](PERIPHERALS.md).
 
 ## Preparation findings
 
