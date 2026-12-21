@@ -99,6 +99,17 @@ impl AudioBuffer {
         self.queue.lock().unwrap().pulls = PullHealth::default();
     }
 
+    /// While the worker repays pacing lag, guest PCM arrives faster than
+    /// the device plays it. Drop the oldest frames above the steering target
+    /// and the latest pull, so a repaid burst leaves no lasting latency.
+    pub(crate) fn cap_backlog(&self) {
+        let mut queue = self.queue.lock().unwrap();
+        let keep = Sound::TARGET_QUEUE as usize + queue.last_request;
+        let trim = queue.frames.len().saturating_sub(keep);
+        queue.frames.drain(..trim);
+        queue.pulls.trimmed_frames += trim as u64;
+    }
+
     fn pull(&self, queue: &mut Queue, requested: usize, output: &mut Vec<[i16; 2]>) {
         // A device can open long before its first pull, or go silent while
         // still open. After losing a full reserve without any demand, skip

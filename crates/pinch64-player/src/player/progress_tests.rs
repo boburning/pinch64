@@ -77,6 +77,7 @@ fn boot(profile: &Path, name: &str, bytes: Vec<u8>) -> Active {
         fast: None,
         slow: false,
         unpaced_deadline: false,
+        repaying: false,
         save_blocked: false,
         conflicts: 0,
         writes: WriteStatus::default(),

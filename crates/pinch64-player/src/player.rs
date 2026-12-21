@@ -2841,6 +2841,9 @@ struct Active {
     /// The deadline from the latest timed step is a slow-motion or limited
     /// fast-forward one, so its wait stays out of paced health.
     unpaced_deadline: bool,
+    /// The latest 1x step finished late without a rebase, so this step's
+    /// PCM arrives ahead of playback.
+    repaying: bool,
     save_blocked: bool,
     conflicts: u32,
     writes: WriteStatus,
@@ -3004,6 +3007,7 @@ impl Active {
                 fast: None,
                 slow: false,
                 unpaced_deadline: false,
+                repaying: false,
                 save_blocked: false,
                 conflicts: 0,
                 writes: WriteStatus::default(),
@@ -3027,6 +3031,7 @@ impl Active {
             self.fast = Some(FastRun::new(now, ticks));
             // A fast-forward limit paces from here.
             self.pacer = Pacer::new(60.0);
+            self.repaying = false;
             output.fast_forward = Some(FastForward::default());
         } else {
             self.end_fast(&mut output);
@@ -3046,6 +3051,7 @@ impl Active {
         if slow {
             self.slow = true;
             self.pacer = Pacer::new(60.0);
+            self.repaying = false;
             output.slow_motion = true;
         } else {
             self.end_slow(&mut output);
@@ -3055,12 +3061,14 @@ impl Active {
     fn end_slow(&mut self, output: &mut Output) {
         self.slow = false;
         self.pacer = Pacer::new(60.0);
+        self.repaying = false;
         output.slow_motion = false;
     }
 
     fn end_fast(&mut self, output: &mut Output) {
         self.fast = None;
         self.pacer = Pacer::new(60.0);
+        self.repaying = false;
         output.fast_forward = None;
     }
 
@@ -3208,7 +3216,13 @@ impl Active {
         let sound = exchange.speed.lock().unwrap().fast_audio;
         match StepAudio::new(halted, paced, fast, sound) {
             StepAudio::Mute => self.mixer.clear(&exchange.audio),
-            StepAudio::Play => self.mixer.deliver(&exchange.audio, &batches),
+            StepAudio::Play => {
+                if std::mem::take(&mut self.repaying) {
+                    // Trim before this step's field so only real backlog goes.
+                    exchange.audio.cap_backlog();
+                }
+                self.mixer.deliver(&exchange.audio, &batches);
+            }
             StepAudio::PlayOutsideHealth => self.mixer.deliver_uncounted(&exchange.audio, &batches),
         }
         // A field without a picture keeps the previous frame on screen.
@@ -3326,6 +3340,8 @@ impl Active {
         }
         let period = pace_for(ticks - before);
         let decision = self.pacer.advance_at(period, end);
+        // Repaying lag delivers the next fields faster than they play.
+        self.repaying = !decision.late.is_zero() && !decision.rebased;
         let work = end.duration_since(start);
         output.pacing_health.step(decision, work);
         let request = output.pacing_health.requests;
@@ -3712,6 +3728,7 @@ fn run(
                         } else {
                             // Time spent waiting for the device is not guest lag.
                             session.pacer = Pacer::new(60.0);
+                            session.repaying = false;
                             output.phase = Phase::Playing;
                         }
                         active = Some(session);
@@ -3789,6 +3806,7 @@ fn run(
                 }
                 if let Some(active) = &mut active {
                     active.pacer = Pacer::new(60.0);
+                    active.repaying = false;
                 }
                 deadline = Instant::now();
                 let mut output = exchange.output.lock().unwrap();
@@ -3927,6 +3945,7 @@ fn run(
                     if output.phase == Phase::Playing {
                         output.reset_worker_run();
                         active.pacer = Pacer::new(60.0);
+                        active.repaying = false;
                         deadline = Instant::now();
                         if let Some(fast) = &mut active.fast {
                             *fast = FastRun::new(deadline, output.guest_ticks);
@@ -5471,17 +5490,18 @@ mod tests {
         output.worker_run.observe(1, ns(10), ns(500), startup.late);
         output.reset_worker_run();
 
-        // With 10 ns periods the deadlines are 10, 20, 30, then 81 after
-        // the rebase at 71. A short request at 25 is still late. Finishing
-        // on the deadline at 91 splits the two bursts.
+        // With 10 ns periods the deadlines are 10, 20, 30, then 201 after
+        // the rebase at 191, past the 160 ns allowance. A short request at
+        // 25 is still late. Finishing on the deadline at 211 splits the two
+        // bursts.
         for (end, work) in [
             (20, 20),
             (25, 5),
-            (71, 46),
-            (85, 14),
-            (91, 6),
-            (101, 10),
-            (141, 40),
+            (191, 166),
+            (205, 14),
+            (211, 6),
+            (221, 10),
+            (261, 40),
         ] {
             let decision = pacer.advance_at(ns(10), origin + ns(end));
             output.pacing_health.step(decision, ns(work));
@@ -5508,8 +5528,8 @@ mod tests {
             ),
             (2, 4, 1)
         );
-        assert_eq!((run.max_work_ns, run.max_work_request), (46, 4));
-        assert_eq!((run.max_late_ns, run.max_late_request), (41, 4));
+        assert_eq!((run.max_work_ns, run.max_work_request), (166, 4));
+        assert_eq!((run.max_late_ns, run.max_late_request), (161, 4));
         assert_eq!(
             (
                 run.work_over_period,

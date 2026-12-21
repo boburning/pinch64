@@ -189,6 +189,28 @@ fn unavailable_device_counts_each_batch_and_resets_playback() {
 }
 
 #[test]
+fn a_repaid_lag_keeps_the_target_and_latest_pull_of_newest_pcm() {
+    let buffer = available_buffer();
+    let target = Sound::TARGET_QUEUE as usize;
+    let mut queue = buffer.queue.lock().unwrap();
+    queue.last_request = 480;
+    queue.frames.extend((0..9_000).map(|i| [i as i16, 0]));
+    drop(queue);
+    buffer.cap_backlog();
+    let queue = buffer.queue.lock().unwrap();
+    assert_eq!(queue.frames.len(), target + 480);
+    assert_eq!(queue.frames.back(), Some(&[8_999, 0]));
+    assert_eq!(queue.pulls.trimmed_frames, (9_000 - target - 480) as u64);
+    drop(queue);
+    // Within the reserve nothing is dropped.
+    buffer.cap_backlog();
+    assert_eq!(
+        buffer.snapshot().pulls.trimmed_frames,
+        (9_000 - target - 480) as u64
+    );
+}
+
+#[test]
 fn queue_limit_counts_only_frames_that_do_not_fit() {
     let buffer = available_buffer();
     let mut mixer = Mixer::default();
