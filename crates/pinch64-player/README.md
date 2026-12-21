@@ -48,6 +48,29 @@ mounted Pak configuration can be refused. Keep both the live game and
 the state available after a refusal. Restart and a successful load start
 a new execution timeline inside the open session.
 
+`Action::CaptureState` is also accepted during play without a frame
+advance hold, for a quick save. The worker captures between steps and
+keeps playing on a fresh schedule, so the capture time is neither a
+catch-up burst nor part of the paced run. Gamepad ports, speed chords
+and rumble stay live while the capture is pending. A result reported
+during play is cleared when play ends, by a pause, halt or failed
+return. Loads still need a pause. `Observation::pak_run` reports play
+that pauses itself at a Pak change, which takes no quick action.
+On the primary gamepad during play, a bumper pressed while Back is held
+reports `MenuCommand::QuickSave` (right) or `MenuCommand::QuickLoad`
+(left) instead of reaching the game, and the top face button (Y on Xbox-style pads) reports
+`MenuCommand::Screenshot`, under the same rules as the speed triggers: a
+button already held stays a game control, a chord button stays out of the
+game until released, even when a binding gives that button a control, and Back's
+release no longer pauses.
+
+`screenshot::save` writes the picture it is given (in the Slint player,
+the game picture last shown), at
+the guest's own size without alpha, with whole lines or columns repeated
+to the shown 4:3 shape, as a PNG named
+`<game> <local date and time>.png`. It never replaces a file: a name taken
+in the same second gets a number.
+
 ## Local profile
 
 Use the SHA-256 of the normalized cartridge image as the game key.
@@ -66,7 +89,9 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
-| `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound and the two speed keys. |
+| `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys and the player hotkeys. |
+| `window.bin` | Normal desktop window size and maximized preference. |
+| `screenshots/` | PNG screenshots of the game picture (the screenshot key, F10 by default, or Back with the top face button). |
 
 ### Resolving settings
 
@@ -105,6 +130,10 @@ saved accessory, and a game's port choices cannot select it.
   until disconnection, SDL remapping or game exit.
 - [Toggle settings](../pinch64-sdl/src/toggles.rs) use `P64TGL` version 1
   and a little-endian 16-bit button mask for each of the four ports.
+- [Window settings](../pinch64-sdl/src/window.rs) use `P64WIN` version 1,
+  nonzero little-endian 16-bit client width and height in logical pixels
+  and one maximized byte (0 or 1). The desktop fits the size to the
+  available display and writes a changed preference once on clean close.
 
 Keep damaged or unsupported records intact. Defaults may still be usable.
 When an unreadable game preference could select a different numbered
@@ -337,11 +366,19 @@ skipped.
 `Player::change_speed` saves the profile's `speed.bin`: a fast-forward
 limit (unlimited, or 150 to 500 percent), a slow-motion speed (25, 50 or
 75 percent), whether fast-forward plays sound (off by default) and the
-fast-forward and slow-motion keys (Tab and F8 by default). A speed key is
-Tab, Backquote, F1 to F12 except F9 and F11, or a punctuation key, none of which can
-be a game control, and the two keys differ. Version 1 files, without sound
-or keys, still load with those defaults. A version 2 file is unreadable to
-older builds, which then use their defaults and leave it in place. With a limit, each fast-forward step waits its guest period
+fast-forward and slow-motion keys (Tab and F8 by default), then the
+hotkeys in `speed::Hotkey` order: quick save, quick load, frame advance,
+screenshot and fullscreen (F2, F1, F9, F10 and F11 by default). A speed key
+is Tab, Backquote, F1 to F12 or a punctuation key, a hotkey is F1 to F12,
+none of them can be a game control, and all seven keys differ.
+`Settings::bind` swaps keys between controls only when the other control
+can use the key it receives. Version 1 files, without sound or keys, and
+version 2 files, without hotkeys, still load with the defaults they lack.
+A version 2 speed key saved as F1, F2 or F10, which became default
+hotkeys, loads as that control's default, or the other default if that
+one is taken, until the next speed save writes it. A version 3 file is
+unreadable to older builds, which then use their defaults and leave it in
+place. With a limit, each fast-forward step waits its guest period
 divided by the limit on a schedule that restarts on entry; those waits,
 like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.
 

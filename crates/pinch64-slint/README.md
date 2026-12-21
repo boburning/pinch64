@@ -48,6 +48,11 @@ For an upgrade test, close the player, back up the whole profile and point
 `--profile` at a **separate working copy**. Keep saves, cards, history and
 settings together.
 
+Resize or maximize the window, then close normally to keep that choice
+in the profile. Closing while minimized or in fullscreen keeps the last
+windowed size and maximized state. Pinch64 fits the size to the current
+display and leaves positioning to the desktop.
+
 ## Start and finish a session
 
 1. Choose **Open game** or append the quoted game path to the launch
@@ -59,7 +64,7 @@ settings together.
    Enter to open it. Escape cancels. A ZIP containing a single game opens
    directly.
 3. Use the controls below. Press Escape to pause and choose **Resume** to
-   continue. F11 toggles fullscreen during a session.
+   continue. F11 or Alt+Enter toggles fullscreen during a session.
 4. Save inside the game. Wait for any pending writes. Choose **End game**
    from the pause menu and open the game again with the same profile.
 
@@ -80,7 +85,41 @@ Down or Up to read it before the selection moves on. On controller 1, use
 the D-pad, the bottom face button to open the selection and Back to cancel.
 Release the button before using it in the game.
 
+## Launch from another program
+
+A game launcher can start Pinch64 with one game and get control back when
+that game ends:
+
+```sh
+pinch64 --exit-after-game "/path/to/game.z64"
+```
+
+Pass the full path as one argument; spaces and non-ASCII names work. Add
+`--profile DIRECTORY` only to use another profile: without it a launched
+game uses the same profile, saves and settings as one opened from Home.
+
+When the game ends after running cleanly, by **End game** (or **End
+anyway**, which you confirm), or by closing the window during play,
+Pinch64 exits with status 0. When the game stopped with a problem and you
+end it, Pinch64 exits at once with status 3. If the game cannot be opened
+or a ZIP choice is cancelled, or you copy its saves elsewhere because they
+could not be written, Pinch64 stays on Home with the message and exits
+with status 3 when you close the window, even if you play another game
+first. If the player's worker fails, Pinch64 also stays on Home with
+the message and exits with status 3 when you close the window. Status 2 means a wrong command line, and 1 that Pinch64 itself
+could not run, for example without a display. A launcher on Windows must
+wait for the process to exit. Without `--exit-after-game`, ending a game
+returns to Home as usual. F11, Alt+Enter or **Fullscreen** in the pause menu
+switches to fullscreen; a fullscreen start option is not available yet.
+
 ## Controls
+
+Choose **Controls…** on Home or in the pause menu to check your current
+keys and shortcuts. Scroll with Up and Down. Press Escape to return. In
+the pause menu you can also use the first gamepad's D-pad, the bottom
+face button to choose and Back to return.
+
+These are the defaults.
 
 | Action | Keyboard on controller 1 |
 | --- | --- |
@@ -88,6 +127,10 @@ Release the button before using it in the game.
 | A, B, Z | X, C, Z |
 | Start | Enter |
 | Pause | Escape |
+| Quick save | F2 |
+| Quick load | F1 |
+| Screenshot | F10 |
+| Fullscreen | F11 or Alt+Enter |
 | Frame advance | F9 |
 | Fast forward while held | Tab |
 | Fast forward on or off | Shift+Tab |
@@ -96,12 +139,25 @@ Release the button before using it in the game.
 | Move between menu controls | Tab or Shift+Tab |
 
 On the first gamepad, hold Back and then press the right trigger to
-fast-forward, or the left trigger for slow motion. During play Back pauses
+fast-forward, or the left trigger for slow motion. Hold Back and press the
+right bumper to quick save, the left bumper to quick load, or the top face
+button (Y on Xbox-style pads) for a screenshot. During play Back pauses
 when you release it, unless a trigger changed the speed while you held it.
 A trigger you were already holding, such as Z, stays in the game, so you
 can still pause while holding Z. Only Shift toggles a speed; Tab or F8 with
 Ctrl, Alt or another modifier does nothing during play. The Keyboard panel
-can move fast-forward and slow motion to other keys.
+can move fast-forward and slow motion to other keys, and quick save, quick
+load, frame advance, screenshot and fullscreen to other function keys.
+Escape and Alt+Enter stay fixed. Choosing a key another control has swaps
+them, unless that control can't use the other key: a hotkey can only be
+F1 to F12, because the pause menu uses Tab, \` and punctuation for
+navigation or typing. The keys named in this guide are the defaults.
+
+Press F10 during play or on the pause menu's first page to save the game
+picture as a PNG in the profile's `screenshots` folder, named after the
+game and the local time. "Screenshot saved" confirms it. The file has the
+game's own resolution, with lines or columns repeated to the 4:3 shape the
+player shows (640x240 saves as 640x480), without the window or menus.
 
 Press F9 during play to hold the game for frame advance. The picture
 stays and no menu opens. Each later F9 runs the game to its next video
@@ -140,10 +196,11 @@ press the key again to continue. The picture left on screen when
 fast-forward ends can be a fraction of a second behind the game until the
 next field. None of these keys can be assigned to a game control. To use
 other keys, choose **Fast-forward** or **Slow motion** at the end of the
-**Keyboard** list and press Tab, `, a function key other than F9 or F11, or a
+**Keyboard** list and press Tab, `, F1 to F12, or a
 punctuation key. Shift with the new key toggles, as with Tab and F8.
-Choosing the key of the other speed control swaps them, and **Reset all
-keys** restores Tab and F8 as well. A
+Choosing the key of another speed control or hotkey swaps them, unless
+a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
+Tab, F8 and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
 Open **Keyboard…** while paused to see all current bindings. Choose a
@@ -245,7 +302,20 @@ prepared to lose those saves.
 ## Manage progress
 
 Open **Game progress…** while paused. A temporary state belongs to the
-current session. Save in the game for progress you want to keep. To load
+current session. Press F2 to quick save it during play or on the pause
+menu's first page, and F1 to quick load it, as in DuckStation. A quick
+save replaces the state without asking, and the game keeps running. A
+quick load from play pauses briefly, loads and continues. With
+**Pause on disconnect** on, if gamepad 1 disconnects during that load,
+the game stays paused instead. "State saved" or
+"State loaded" shows over the game. If a load is refused, the game stays
+paused on **Game progress…** with the reason. During frame advance, or
+while the game runs only until a Pak change, pause first: the quick keys
+show "Couldn’t save a state now" or "Couldn’t load a state now". The
+game's controls, speed and rumble stay live during a quick save, and a
+Back tap or Esc during the brief capture is not taken. On the gamepad, a
+quick save while holding Back with a trigger keeps that speed.
+Save in the game for progress you want to keep. To load
 the temporary state, use the same cards and Paks on the same controllers.
 A load can be refused if it would overwrite newer progress. For games
 with a cartridge clock, loading a state rewinds the clock too. The player

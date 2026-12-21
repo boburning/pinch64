@@ -107,6 +107,61 @@ fn within_scroll(ui: &AppWindow, panel: &str, label: &str) {
     );
 }
 
+// Use the real Home callbacks. A read-only guide shares the current
+// bindings with the editor, never its permission to change them.
+fn home_controls(ui: &AppWindow) {
+    use slint::platform::{Key, WindowEvent};
+
+    let press = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() })
+    };
+    let release = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() })
+    };
+    let status = ui.get_screen().status;
+    button(ui, "Controls…").invoke_accessible_default_action();
+    inside(ui, "Back");
+    let guide = ui.get_keyboard();
+    assert!(ui.get_showing_controls());
+    assert_eq!(guide.keys.row_data(18).unwrap(), "Tab");
+    assert_eq!(guide.keys.row_data(19).unwrap(), "F8");
+    assert!(
+        ElementHandle::find_by_accessible_label(ui, "Reset all keys")
+            .next()
+            .is_none()
+    );
+    for action in [KeyboardAction::Choose, KeyboardAction::Reset] {
+        ui.invoke_keyboard_action(action, 0, guide.key.clone());
+    }
+    ui.invoke_request(Intent::OpenGame);
+    ui.invoke_request(Intent::Keyboard);
+    ui.invoke_report_action(ReportAction::Show, "".into());
+    assert_eq!(ui.get_keyboard(), guide);
+    assert_eq!(ui.get_report().step, ReportStep::Closed);
+
+    // Esc while holding Space must not reopen the guide on release.
+    press(Key::Space);
+    press(Key::Escape);
+    release(Key::Escape);
+    inside(ui, "Controls…");
+    release(Key::Space);
+    assert!(!ui.get_keyboard().showing);
+    assert_eq!(ui.get_screen().status, status);
+    press(Key::Return);
+    assert!(!ui.get_keyboard().showing);
+    release(Key::Return);
+    inside(ui, "Back");
+    ui.invoke_keyboard_action(KeyboardAction::Back, 0, guide.key);
+    assert!(
+        ui.get_showing_controls(),
+        "stale Back dismissed a new visit"
+    );
+    button(ui, "Back").invoke_accessible_default_action();
+    inside(ui, "Controls…");
+}
+
 fn keyboard_controls(ui: &AppWindow) {
     use app::menu::navigate;
     use pinch64_player::{MenuCommand::*, Pending, Phase};
@@ -196,8 +251,22 @@ fn keyboard_controls(ui: &AppWindow) {
     ui.set_keyboard(editor.clone());
     inside(ui, "Cancel");
     let prompt = button(ui, "Cancel").accessible_description().unwrap();
-    assert!(prompt.contains("other than F9") && prompt.contains("for Fast-forward."));
+    assert!(prompt.contains("F1 to F12") && prompt.contains("for Fast-forward."));
     editor.capture = 0;
+    for (status, message) in [
+        (KeyboardStatus::SpeedFailed, "Couldn’t save the speed keys"),
+        (KeyboardStatus::SpeedUnreadable, "speed keys can’t change"),
+        (KeyboardStatus::Taken, "A hotkey has that key"),
+    ] {
+        editor.status = status;
+        ui.set_keyboard(editor.clone());
+        assert!(
+            button(ui, "Done")
+                .accessible_description()
+                .unwrap()
+                .contains(message)
+        );
+    }
     editor.readable = false;
     ui.set_keyboard(editor);
     inside(ui, "Done");
@@ -332,6 +401,7 @@ fn unreadable_defaults(profile: &std::path::Path) {
             profile: profile.into(),
             brand: None,
             game: None,
+            exit_after_game: false,
         },
     )
     .unwrap();
@@ -1871,6 +1941,180 @@ fn frame_advance_key_and_status() {
     ui.hide().unwrap();
 }
 
+// F2 and F1 quick-save and quick-load from play or the pause menu, and so
+// does Back with a bumper. The pause a load needs stays hidden.
+fn quick_state_keys_and_notice() {
+    use pinch64_player::{MenuCommand, Pending, Phase};
+    use slint::platform::{Key, WindowEvent};
+
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let ui = AppWindow::new().unwrap();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let request = seen.clone();
+    ui.on_request(move |intent| request.borrow_mut().push(intent));
+    let tap = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        seen.take()
+    };
+    let shown = |ui: &AppWindow, text: &str| {
+        ElementHandle::find_by_accessible_label(ui, text)
+            .next()
+            .is_some()
+    };
+    ui.window().set_size(LogicalSize::new(1040., 780.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    settle();
+    assert_eq!(tap(Key::F2), []);
+    assert_eq!(tap(Key::F1), []);
+    assert_eq!(tap(Key::F10), []);
+    let playing = Screen {
+        playing: true,
+        ..Default::default()
+    };
+    ui.set_screen(Screen {
+        waiting: true,
+        ..playing.clone()
+    });
+    settle();
+    assert_eq!(tap(Key::F2), [], "a busy game takes no quick keys");
+    assert_eq!(tap(Key::F10), [], "a busy game takes no screenshot key");
+    ui.set_screen(playing.clone());
+    ui.invoke_focus_game();
+    settle();
+    assert_eq!(tap(Key::F2), [Intent::QuickSave]);
+    assert_eq!(tap(Key::F1), [Intent::QuickLoad]);
+    assert_eq!(tap(Key::F10), [Intent::Screenshot]);
+    for (command, intent) in [
+        (MenuCommand::QuickSave, Intent::QuickSave),
+        (MenuCommand::QuickLoad, Intent::QuickLoad),
+        (MenuCommand::Screenshot, Intent::Screenshot),
+    ] {
+        app::menu::navigate(&ui, Phase::Playing, Pending::None, vec![command]);
+        assert_eq!(seen.take(), [intent]);
+    }
+    // A notice reads over the game.
+    ui.set_screen(Screen {
+        notice: "State saved".into(),
+        ..playing.clone()
+    });
+    settle();
+    assert!(shown(&ui, "State saved"));
+    let paused = Screen {
+        paused: true,
+        ..Default::default()
+    };
+    ui.set_screen(paused.clone());
+    settle();
+    assert!(shown(&ui, "Resume"));
+    assert_eq!(tap(Key::F2), [Intent::QuickSave]);
+    assert_eq!(tap(Key::F10), [Intent::Screenshot]);
+    // The pause before a quick load shows no menu.
+    ui.set_screen(Screen {
+        quick: true,
+        waiting: true,
+        ..paused.clone()
+    });
+    settle();
+    assert!(!shown(&ui, "Resume"));
+    assert_eq!(tap(Key::F1), []);
+    // The keys still reach the pause menu afterwards.
+    ui.set_screen(paused.clone());
+    settle();
+    assert_eq!(tap(Key::F1), [Intent::QuickLoad]);
+    // The open Controls guide blocks the quick keys.
+    let mut guide = ui.get_keyboard();
+    guide.showing = true;
+    guide.controls = true;
+    guide.keys = slint::ModelRc::new(slint::VecModel::from(
+        std::iter::repeat_n("", 20)
+            .chain(["F2", "F1", "F9", "F10", "F11"])
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>(),
+    ));
+    ui.set_keyboard(guide.clone());
+    settle();
+    assert!(ui.get_showing_controls());
+    assert!(shown(
+        &ui,
+        "F2 quick saves the temporary state and F1 quick loads it, during play or on the pause menu’s first page. A quick save replaces the earlier state without asking."
+    ));
+    assert_eq!(tap(Key::F2), []);
+    assert_eq!(tap(Key::F1), []);
+    assert_eq!(tap(Key::F10), []);
+    app::menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::QuickSave],
+    );
+    assert_eq!(seen.take(), []);
+    // Back from the guide returns focus, and the keys work again.
+    guide.showing = false;
+    guide.return_focus = true;
+    ui.set_keyboard(guide);
+    settle();
+    assert_eq!(tap(Key::F2), [Intent::QuickSave]);
+    // Rebound hotkeys follow the window's bound keys, from the keyboard and
+    // from the gamepad chords. The old keys do nothing.
+    ui.set_hotkeys(slint::ModelRc::new(slint::VecModel::from(
+        [Key::F5, Key::F6, Key::F7, Key::F3, Key::F4]
+            .map(slint::SharedString::from)
+            .to_vec(),
+    )));
+    settle();
+    assert_eq!(tap(Key::F5), [Intent::QuickSave]);
+    assert_eq!(tap(Key::F6), [Intent::QuickLoad]);
+    assert_eq!(tap(Key::F3), [Intent::Screenshot]);
+    assert_eq!(tap(Key::F4), [Intent::Fullscreen]);
+    for old in [Key::F1, Key::F2, Key::F10, Key::F11] {
+        assert_eq!(tap(old), []);
+    }
+    // Frame advance follows its key, and so does its notice.
+    let playing = Screen {
+        playing: true,
+        ..Default::default()
+    };
+    ui.set_screen(playing.clone());
+    ui.invoke_focus_game();
+    settle();
+    assert_eq!(tap(Key::F9), []);
+    // A hotkey with a modifier does nothing.
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    assert_eq!(tap(Key::F7), []);
+    assert_eq!(tap(Key::F4), []);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    assert_eq!(tap(Key::F7), [Intent::Advance]);
+    ui.set_advance_key("F7".into());
+    ui.set_screen(Screen {
+        holding: true,
+        ..playing
+    });
+    settle();
+    assert!(shown(&ui, "Frame advance: 0 fields. F7 steps, Esc pauses."));
+    ui.set_screen(paused.clone());
+    settle();
+    app::menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::QuickLoad],
+    );
+    assert_eq!(seen.take(), [Intent::QuickLoad]);
+    ui.hide().unwrap();
+}
+
 // Slint allows one testing platform per thread. Keep the successive
 // surfaces in one test, and reacquire every control after a transition.
 #[test]
@@ -1880,6 +2124,7 @@ fn desktop_controls_on_the_semantic_backend() {
     home_button_releases();
     opening_transfers_focus_to_the_game();
     frame_advance_key_and_status();
+    quick_state_keys_and_notice();
     recovery_actions();
     card_confirmation();
     mounted_card_controls();
@@ -1892,6 +2137,7 @@ fn desktop_controls_on_the_semantic_backend() {
             profile: profile.clone(),
             brand: None,
             game: None,
+            exit_after_game: false,
         },
     )
     .unwrap();
@@ -1928,6 +2174,7 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(failed.status.contains("file chooser"));
     assert!(failed.home && !failed.modal && !failed.waiting);
     assert_eq!(button(&ui, "Open game").accessible_enabled(), Some(true));
+    home_controls(&ui);
     gamepad_controls(&ui);
     report_preview(&ui);
     assert!(!profile.exists());
@@ -1949,6 +2196,7 @@ fn desktop_controls_on_the_semantic_backend() {
             profile: profile.clone(),
             brand: None,
             game: None,
+            exit_after_game: false,
         },
     )
     .unwrap();
@@ -1967,6 +2215,7 @@ fn desktop_controls_on_the_semantic_backend() {
             profile: profile.clone(),
             brand: None,
             game: None,
+            exit_after_game: false,
         },
     )
     .unwrap();

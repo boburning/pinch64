@@ -387,9 +387,9 @@ fn rapid_menu_navigation_keeps_diagnostics_in_view_after_a_full_lap() {
     use MenuCommand::{Next, Previous};
 
     testing_backend();
-    // The ninth step wraps to Resume. Give the two groups the same time
+    // The tenth step wraps to Resume. Give the two groups the same time
     // regardless of how many strokes arrive between updates.
-    for (command, first, second) in [(Next, 8, 9), (Next, 9, 8), (Previous, 1, 9)] {
+    for (command, first, second) in [(Next, 9, 10), (Next, 10, 9), (Previous, 1, 10)] {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(LogicalSize::new(1060., 690.));
         ui.set_screen(Screen {
@@ -612,6 +612,87 @@ fn keystroke(ui: &AppWindow, key: Key) {
 }
 
 #[test]
+fn a_controller_can_read_current_bindings_and_return_to_controls() {
+    use MenuCommand::{Activate, Next, ScrollDown, ScrollUp, TogglePause};
+
+    let ui = compact();
+    ui.global::<Theme>().set_high_contrast(true);
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        focus: Intent::Progress,
+        ..Default::default()
+    });
+    let weak = ui.as_weak();
+    ui.on_request(move |intent| {
+        assert_eq!(intent, Intent::Controls);
+        let keys = "<>v^TGFHCXASZIKJL\r"
+            .chars()
+            .map(|c| c.to_string())
+            .chain(["F4", "F12", "F2", "F1", "F9", "F10", "F7"].map(String::from))
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>();
+        weak.unwrap().set_keyboard(KeyboardView {
+            showing: true,
+            controls: true,
+            key: "4".into(),
+            keys: ModelRc::new(VecModel::from(keys)),
+            ..Default::default()
+        });
+    });
+    let weak = ui.as_weak();
+    ui.on_keyboard_action(move |action, _, key| {
+        assert_eq!(action, KeyboardAction::Back);
+        assert_eq!(key, "4");
+        weak.unwrap().set_keyboard(KeyboardView {
+            return_focus: true,
+            controls: true,
+            ..Default::default()
+        });
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    let route = |commands| {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, commands);
+        draw(&ui);
+    };
+    // From Game progress, pass Game setup and Paks to reach Controls.
+    route(vec![Next; 3]);
+    within_scroll(&ui, "SessionPanel", "Controls…");
+    route(vec![Activate, Activate]);
+    inside(&ui, "Back");
+    let guide = ElementHandle::find_by_element_id(&ui, "ControlsPanel::guide")
+        .next()
+        .unwrap();
+    let top = guide.absolute_position().y;
+    route(vec![ScrollDown]);
+    assert!(guide.absolute_position().y < top);
+    route(vec![ScrollUp]);
+    assert!((guide.absolute_position().y - top).abs() < 1.);
+    route(vec![ScrollDown; 128]);
+    let last = ElementHandle::find_by_accessible_label(&ui, "Fullscreen · F7")
+        .next()
+        .unwrap();
+    assert!(last.absolute_position().y > 0.);
+    assert!(
+        last.absolute_position().y + last.size().height
+            <= button(&ui, "Back").absolute_position().y
+    );
+    route(vec![TogglePause, Activate]);
+    draw(&ui);
+    within_scroll(&ui, "SessionPanel", "Controls…");
+    route(vec![Activate]);
+    inside(&ui, "Back");
+    route(vec![Activate]);
+    draw(&ui);
+    within_scroll(&ui, "SessionPanel", "Controls…");
+    ui.hide().unwrap();
+}
+
+#[test]
 fn compact_home_reveals_each_action_including_the_return_from_reports() {
     let ui = compact();
     ui.set_text_size(56.);
@@ -654,6 +735,7 @@ fn compact_home_reveals_each_action_including_the_return_from_reports() {
         "Open game",
         "Game setup…",
         "Gamepads…",
+        "Controls…",
         "Diagnostics…",
     ] {
         draw(&ui);

@@ -3805,6 +3805,7 @@ dependencies = [
  "pinch64-core",
  "pinch64-host",
  "pinch64-sdl",
+ "png",
  "sdl3",
 ]
 

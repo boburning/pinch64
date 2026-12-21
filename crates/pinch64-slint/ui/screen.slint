@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
-    progress, save-details, back, capture, load, restart, gamepads, keyboard, setup, paks,
-    copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio }
+    progress, save-details, back, capture, load, restart, gamepads, keyboard, controls, setup, paks,
+    copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio,
+    quick-save, quick-load, screenshot }
 export enum Question { none, restart, replace, end, copy-end, card }
 export enum PointStatus {
     idle, capturing, loading, restarting, captured, loaded, unavailable, save-pending,
@@ -81,6 +82,11 @@ export struct Screen {
     slow-speed: int,
     // Whether fast-forward plays sound; muted by default.
     fast-audio: bool,
+    // A quick save or load is in progress: the pause it may need stays
+    // hidden.
+    quick: bool,
+    // A short notice over the game, such as "State saved".
+    notice: string,
     speed-editable: bool,
     status: string,
     copied-folder: string,
