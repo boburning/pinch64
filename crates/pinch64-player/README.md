@@ -157,7 +157,8 @@ the next field. A timer change alone is written as the session ends, and
 the footer's write time is never compared, so a session that changed
 nothing rewrites nothing. A cartridge without a file gets one at the
 guest's first RAM change, or as the session ends if a timer is all it
-keeps. A file another emulator wrote, with a 44-byte footer, RAM alone
+keeps. Until then the timer of a cartridge that also has RAM is not
+kept: the next session starts it again at day 0. A file another emulator wrote, with a 44-byte footer, RAM alone
 or MBC2 cells with their unused high bits set, is compared in Pinch64's
 form and written back in it, as 48-byte footers and clear high bits,
 only when progress changes. One cartridge can be in

@@ -65,7 +65,8 @@ pub(crate) struct Progress {
 /// format of [`pinch64_host::game_boy_save`]. A RAM change is written at
 /// the next sync. A change of the timer alone is written as the session
 /// ends, as the desktop player does, and the footer's write time is never
-/// compared.
+/// compared. A cartridge with RAM and a timer but no file keeps no timer
+/// until the guest first changes its RAM.
 struct GameBoySave {
     digest: Arc<str>,
     ram: usize,
@@ -1591,8 +1592,8 @@ impl Progress {
         }
     }
 
-    /// Whether a Transfer Pak cartridge holds progress, its timer included,
-    /// that its file does not. [`Self::copy_saves`] does not copy Game Boy
+    /// Whether [`Self::sync_closing`] would write a Transfer Pak
+    /// cartridge's save. [`Self::copy_saves`] does not copy Game Boy
     /// saves, so a copy cannot replace this session's last write.
     pub(crate) fn game_boy_unsaved(&self, session: &CartridgeSession) -> bool {
         self.game_boys.iter().enumerate().any(|(port, game_boy)| {

@@ -3291,6 +3291,8 @@ fn run(
                 export,
             } => {
                 let game = active.as_ref().expect("open game");
+                // The request guard already withholds this with a Game Boy
+                // save; refuse here too rather than drop unsaved progress.
                 let result = if end_after_copy && game.progress.game_boy_unsaved(&game.session) {
                     Err(std::io::Error::other(
                         "a copy holds no Game Boy saves; one has unsaved progress",
