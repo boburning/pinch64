@@ -200,6 +200,27 @@ A peer accepts links from some peers and connects to others:
   N and exits, as a guest that crashed would. The host refuses a fresh
   guest once its own machine has ended. A resuming guest reads answers of
   up to 64 MiB.
+- **Host loss** (host-routed rooms). One guest is given `--standby ADDR`:
+  it listens there from setup and prints `standby ADDR`. The other guests
+  are given `--successor ADDR`. Every peer's invitation already pins
+  every other peer's key to its seat. A host given `--leave-at N` waits
+  until every guest holds its entries before request N, then closes its
+  links with code 3; one given `--vanish-at N` goes silent. When a guest's
+  link to the host ends this way (code 3, a drop, the idle timeout or a
+  reset), the standby guest takes over and the others link to it, as at
+  setup, with ` migrate H` after the hello's first line, where H is how
+  many of the host's entries they hold. The standby guest accepts each
+  remaining guest seat once, for up to `--timeout-ms`, with a new epoch,
+  and refuses any other hello. It then relays every port, like a host.
+  Each new link carries the lost host's ports both ways, so the guests
+  pool what they hold of them. The host's entries end at the most any
+  guest holds, and the standby guest stops the room there plus the delay,
+  as for a guest's departure. A guest that does not link in time departs
+  too. A guest that is refused fails at once; one that finds no standby
+  guest fails after `--timeout-ms`. Only one takeover happens, and these
+  options do not mix with `--rejoin-ms`. A peer waits up to three times
+  `--timeout-ms` for an entry instead of two, so that it outlasts finding
+  the loss and the new links.
 
 The expectation does not come from the transport. `room` runs one plain
 session that applies the script with the same delay, records the SHA-256 of
@@ -294,6 +315,16 @@ rejoin must name that request, and the restarted peer reports no rejoin.
 Latency leaves out the restarted peer's entries before its start, both
 those it took with the state and those it made before it exited.
 Every other peer must start at 0. In every other case nobody may rejoin.
+With `host-leaves` and `host-vanishes` (host-routed only) the second peer
+stands by, the others follow it, and the host leaves or vanishes at
+`--depart-at`. `matched` is then true only when the remaining peers match
+the plain session up to one shared stop, the standby guest reports the
+host's ports gone for the case's reason, with held entries that give that
+stop, nobody else reports a departure, the standby guest took over with
+every other guest linked, and each of those reports its link to it. A
+host that leaves must fix the stop at its leaving request plus the delay.
+In every other case nobody may take over. Latency counts links as the
+room was set up.
 
 ## Results
 
@@ -571,11 +602,44 @@ back as a plain rejoin.
 On the same code normal rooms, refusals, departures, pauses, drops and late
 drops matched as before.
 
-The trial's own checks: `cargo test --release` (12 tests: the datagram
+### Host loss
+
+Host-routed rooms of two, three and four peers (seats as above), 240
+requests at 60 Hz with delay 2 and `--timeout-ms 2000`. The host left or
+vanished at request 120. Each case ran with no faults and with 30% loss
+and reordering, twice: 48 of 48 rooms matched, over two builds of this
+change. Every remaining peer stopped at 122 (121 once, when the guests
+held only 119 of the host's entries), with matching state. A standby guest
+alone in a two-peer room stopped by itself. The standby guest and the
+other guests had their new links 0 to 18 ms after finding the loss. A
+host that leaves is found at once; one that vanishes only by the idle
+timeout, so the guests waited about 2 s for its entries.
+
+Departures at requests 1 and 239, with 30% loss and reordering, stopped
+at 3 and 240 and matched, and so did unpaced lossy four-peer rooms at
+delay 1 (stop 121) and delay 0 (stop 120). At 239 the other guest held
+one entry fewer than the standby guest and took it from there.
+A build whose host withheld its last two entries from the standby guest
+showed the pooling: the standby guest held 118, a guest 120, and the room
+stopped at 122 with matching state.
+
+Builds with faults: a guest that claimed the standby guest's seat, or
+sent a hello without ` migrate`, was refused and failed at once with the
+reason; the other peers went on. A guest that did not link at all, or
+only after the standby guest's wait, left its seat to depart. The rest
+stopped together. The late guest's handshake got no answer, because the
+standby guest had already finished.
+
+On the same code normal rooms of every size in both topologies, the
+refusal cases, guest departures, pauses, drops, late drops and restarts
+matched as before. The driver refuses a host's loss in a direct room.
+
+The trial's own checks: `cargo test --release` (13 tests: the datagram
 format and its rejections, the entry store, the drop choice, ports,
 seats, a room's coverage, the agreed stop with the control messages and
-which link ends allow a rejoin, the hello check, a fresh hello, and the
-state in a resuming guest's answer and its bounds), `cargo clippy --release --all-targets` and `cargo fmt --check`.
+which link ends allow a rejoin, the hello check, a fresh hello, the
+state in a resuming guest's answer and its bounds, and a migrating
+hello), `cargo clippy --release --all-targets` and `cargo fmt --check`.
 
 `cargo deny --config ../../deny.toml check` (cargo-deny 0.22.3) found no
 advisories. It reports four license errors, because these licenses are not
@@ -660,11 +724,16 @@ is why an IPv6 link now binds `[::]`.
   or a departure were run only in review, with separate builds. A link
   that closed without a code and a direct room were not run. The window
   is configured on every peer, not agreed in the hello. A rejoin from another address is
-  only a new connection from the same socket here. The host is not
-  covered either: if its link to a guest ends, that guest still drops and
-  retries, but nothing replaces a lost host.
-- A departure in a direct room, and the host's own departure, which ends
-  the room without an agreed stop (host migration is M6-05).
+  only a new connection from the same socket here. A rejoin does not
+  cover the host: with `--rejoin-ms`, a guest whose link to the host ends
+  still drops and retries.
+- A departure in a direct room.
+- After a host's loss the room stops; it does not go on with neutral
+  controls on the host's ports. The standby guest is named in every
+  invitation rather than agreed, its address is assumed reachable from
+  every guest, and the room's state, saves and Paks stay with each peer.
+  If the standby guest is lost too, or the host is lost during a pause,
+  the guests fail. A late guest usually finds the room already ended.
 - Saving the stopped session's progress.
 - A pause in a direct room (a peer there that asks for one has its link
   closed), a second pause, a pause while a guest departs (tested with a

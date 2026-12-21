@@ -483,8 +483,11 @@ bound to its seat, so a peer cannot claim another peer's ports. When a
 guest leaves or goes silent, the host stops the room before the first
 request no peer can run, the guest's held entries plus the delay, and
 tells the other guests on a stream it waits to see acknowledged. Every
-remaining peer stopped at the same request with matching state. The host's own departure
-still ends the room without an agreed stop. A guest or the host can ask
+remaining peer stopped at the same request with matching state. When the
+host itself leaves or is lost, a standby guest named in the invitation
+takes over: the other guests link to it under a new epoch, they pool what
+they hold of the host's inputs, and the room stops where those end, as for
+a guest's departure. A guest or the host can ask
 for a pause: the host picks a request no peer can have passed and
 withholds later entries from each guest until it has heard of the pause.
 Every peer waits there, and the host resumes them together once all wait.
