@@ -37,3 +37,8 @@ native-cpu = ["pinch64-core/native-cpu"]
 native-rsp = ["pinch64-core/native-rsp"]
 rdp = ["dep:pinch64-rdp", "pinch64-core/rdp-output-window"]
 e20-research = ["pinch64-core/e20-research"]
+
+[[example]]
+name = "e20_spike"
+# Research only (#4); built only with its hooks and the renderer.
+required-features = ["e20-research", "rdp", "native-rsp"]
