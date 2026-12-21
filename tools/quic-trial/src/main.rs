@@ -1149,8 +1149,8 @@ impl quinn::AsyncUdpSocket for Delayed {
             src_ip: transmit.src_ip,
             contents: transmit.contents.to_vec(),
         };
-        // Once the endpoint is gone nothing is sent, as from a closed
-        // socket.
+        // The sending task lives as long as this socket; only a runtime
+        // shutting down could refuse it.
         let _ = self.queue.send((due, held));
         Ok(())
     }
@@ -4149,11 +4149,16 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
                 .into(),
         );
     }
-    let held_back: u64 = extra
-        .windows(2)
-        .filter(|pair| pair[0] == "--latency-ms" || pair[0] == "--jitter-ms")
-        .filter_map(|pair| pair[1].parse::<u64>().ok())
-        .sum();
+    // A peer takes the last of each, as the room passes them on.
+    let last = |flag: &str| {
+        extra
+            .windows(2)
+            .filter(|pair| pair[0] == flag)
+            .filter_map(|pair| pair[1].parse::<u64>().ok())
+            .next_back()
+            .unwrap_or(0)
+    };
+    let held_back = last("--latency-ms").saturating_add(last("--jitter-ms"));
     if held_back > 500 {
         return Err("room: --latency-ms and --jitter-ms up to 500 ms together".into());
     }
