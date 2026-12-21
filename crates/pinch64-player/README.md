@@ -66,6 +66,7 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
+| `speed.bin` | Fast-forward limit and slow-motion speed. |
 
 ### Resolving settings
 
@@ -326,9 +327,16 @@ The top speed depends on the host and the game. It is bounded by the cost
 of emulation and of the RDP commands the guest submits, which are never
 skipped.
 
-`Player::set_slow_motion` asks for half-speed timed play, under the same
+`Player::change_speed` saves the profile's `speed.bin`: a fast-forward
+limit (unlimited, or 150 to 500 percent) and a slow-motion speed (25, 50 or
+75 percent). With a limit, each fast-forward step waits its guest period
+divided by the limit on a schedule that restarts on entry; those waits,
+like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.
+
+`Player::set_slow_motion` asks for slower timed play, at the profile's
+slow-motion speed, under the same
 event-thread rule. Back with the left trigger asks for it from the pad.
-Each step waits twice its guest time on a schedule that
+Each step waits its guest time divided by that speed on a schedule that
 restarts on entry and exit, with audio muted as in fast-forward and every
 picture shown. Fast-forward takes precedence while both are on.
 `Observation::slow_motion` reports it while playing. Its steps count in

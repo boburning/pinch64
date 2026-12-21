@@ -91,7 +91,7 @@ Release the button before using it in the game.
 | Frame advance | F9 |
 | Fast forward while held | Tab |
 | Fast forward on or off | Shift+Tab |
-| Slow motion (half speed) while held | F8 |
+| Slow motion while held | F8 |
 | Slow motion on or off | Shift+F8 |
 | Move between menu controls | Tab or Shift+Tab |
 
@@ -126,8 +126,13 @@ the measured speed, such as "Fast forward 3.2×". The picture updates about
 The game itself runs every field, so saves, timers and controls behave as
 in normal play, only sooner.
 
-Hold F8 to play at half speed, also muted, or press Shift+F8 to turn it
-on until you press Shift+F8 again. Fast-forward wins while both are on.
+Hold F8 to play in slow motion, also muted, or press Shift+F8 to turn it
+on until you press Shift+F8 again. In the pause menu, **Fast-forward
+limit** cycles through Unlimited (the default), 150%, 200%, 300%, 400% and
+500%, and **Slow-motion speed** through 25%, 50% (the default) and 75%.
+Each choice is saved in the profile at once and applies to every game. A
+limit only caps fast-forward; it cannot go faster than this computer
+allows. Fast-forward wins while both are on.
 Pausing, frame advance or switching to another window turns both off;
 press the key again to continue. The picture left on screen when
 fast-forward ends can be a fraction of a second behind the game until the

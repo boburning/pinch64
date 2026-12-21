@@ -209,6 +209,30 @@ fn keyboard_controls(ui: &AppWindow) {
     ui.set_keyboard(KeyboardView::default());
 }
 
+fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
+    let original = ui.get_screen();
+    ui.set_screen(Screen {
+        fast_limit: 0,
+        slow_speed: 50,
+        speed_editable: true,
+        ..original.clone()
+    });
+    button(ui, "Fast-forward limit · Unlimited").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::FastLimit);
+    button(ui, "Slow-motion speed · 50%").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::SlowSpeed);
+    ui.set_screen(Screen {
+        fast_limit: 300,
+        slow_speed: 25,
+        speed_editable: false,
+        ..original.clone()
+    });
+    for label in ["Fast-forward limit · 300%", "Slow-motion speed · 25%"] {
+        assert_eq!(button(ui, label).accessible_enabled(), Some(false));
+    }
+    ui.set_screen(original);
+}
+
 fn gamepad_controls(ui: &AppWindow) {
     use slint::platform::{Key, WindowEvent};
     let tap = |key: Key| {
@@ -2060,6 +2084,7 @@ fn desktop_controls_on_the_semantic_backend() {
     report_controls(&ui);
     keyboard_controls(&ui);
     copy_controls(&ui);
+    speed_controls(&ui, &requested);
     button(&ui, "Game progress…").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Progress);
     ui.set_progress(ProgressView {

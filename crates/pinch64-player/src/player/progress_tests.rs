@@ -76,7 +76,7 @@ fn boot(profile: &Path, name: &str, bytes: Vec<u8>) -> Active {
         pacer: Pacer::new(60.0),
         fast: None,
         slow: false,
-        slow_deadline: false,
+        unpaced_deadline: false,
         save_blocked: false,
         conflicts: 0,
         writes: WriteStatus::default(),
@@ -1046,5 +1046,60 @@ fn slow_motion_runs_at_half_speed_outside_paced_health_and_yields_to_fast_forwar
         view.pacing_health.requested_wait_ns > later.pacing_health.requested_wait_ns
     });
     assert!(paced_again.pacing_health.elapsed_wait_ns > later.pacing_health.elapsed_wait_ns);
+    player.finish().unwrap();
+}
+
+#[test]
+fn speed_settings_limit_fast_forward_and_set_the_slow_motion_speed() {
+    let (_scratch, mut player) = advancing_player("speed-settings", true);
+    wait_for(&mut player, &|view| view.revision.field >= 2);
+    let waits = |view: &Observation| {
+        (
+            view.pacing_health.requested_wait_ns,
+            view.pacing_health.elapsed_wait_ns,
+        )
+    };
+    // Each run counts fields over at least 600 ms of host time.
+    let measure = |player: &mut Player| {
+        let first = player.observe(false);
+        let since = Instant::now();
+        thread::sleep(Duration::from_millis(600));
+        let later = player.observe(false);
+        let fields = later.revision.field - first.revision.field;
+        (fields, since.elapsed().as_secs_f64(), first, later)
+    };
+
+    // A 150% limit: at most 90 fields a second, and its waits stay out of
+    // the 1x totals.
+    player.set_speed(SpeedSettings {
+        fast_limit: 150,
+        slow_speed: 25,
+    });
+    player.set_fast_forward(true);
+    wait_for(&mut player, &|view| {
+        view.fast_forward.is_some() && view.pacing_health.uncapped_requests > 0
+    });
+    let (fields, elapsed, first, later) = measure(&mut player);
+    let bound = elapsed * 90.0 + 4.0;
+    assert!(
+        fields >= 1 && fields as f64 <= bound,
+        "{fields} fields, bound {bound}"
+    );
+    assert_eq!(waits(&later), waits(&first));
+    assert_eq!(later.pacing_health.requests, first.pacing_health.requests);
+
+    // Quarter-speed slow motion: at most 15 fields a second.
+    player.set_fast_forward(false);
+    player.set_slow_motion(true);
+    wait_for(&mut player, &|view| {
+        view.slow_motion && view.fast_forward.is_none()
+    });
+    let (fields, elapsed, first, later) = measure(&mut player);
+    let bound = elapsed * 15.0 + 3.0;
+    assert!(
+        fields >= 1 && fields as f64 <= bound,
+        "{fields} fields, bound {bound}"
+    );
+    assert_eq!(waits(&later), waits(&first));
     player.finish().unwrap();
 }
