@@ -11,6 +11,17 @@ use pinch64_core::{
 use pinch64_host::{CartridgeField, CartridgeSession, RdpDevice, Renderer};
 use std::time::Instant;
 
+/// Main-thread CPU seconds (user + system), so renderer threads are excluded.
+thread_local!(static STUB_CPU: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) });
+
+fn thread_cpu() -> f64 {
+    let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: `u` is a valid rusage for the call to fill.
+    unsafe { libc::getrusage(libc::RUSAGE_THREAD, &mut u) };
+    let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 * 1e-6;
+    t(u.ru_utime) + t(u.ru_stime)
+}
+
 const SP_STATUS: u32 = 0xA404_0010;
 
 fn ports() -> [Option<ControllerState>; 4] {
@@ -241,8 +252,11 @@ fn stub_arm(s: &mut CartridgeSession, value: u32, stub: u32) -> (u64, f64, u64, 
     let m = s.e20_machine_mut();
     assert!(m.e20_store_words(PhysicalAddress(stub), &words));
     m.e20_park(VirtualAddress(0xFFFF_FFFF_8000_0000 | u64::from(stub)));
-    eprintln!("stub arm");
+    if std::env::var_os("E20_REPEAT").is_none() {
+        eprintln!("stub arm");
+    }
     let start = Instant::now();
+    let cpu0 = thread_cpu();
     let mut reached = false;
     let mut reached_secs = 0.0;
     let mut reached_status = 0;
@@ -270,6 +284,7 @@ fn stub_arm(s: &mut CartridgeSession, value: u32, stub: u32) -> (u64, f64, u64, 
                 if !reached && halted(m) && m.observe_cpu().time.ticks() > now {
                     reached = true;
                     reached_secs = start.elapsed().as_secs_f64();
+                    STUB_CPU.with(|c| c.set(c.get() + thread_cpu() - cpu0));
                     reached_status = m.e20_sp_status().unwrap_or(0);
                     reached_ram = m.e20_rdram().to_vec();
                     return Some(RunReport {
@@ -324,6 +339,21 @@ fn main() {
         s.run_field(ControllerState::default());
     }
     eprintln!("booted {fields} fields");
+    if let Some(n) = std::env::var("E20_ORDINARY")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+    {
+        // Ordinary-player main-thread cost per field after the boot window.
+        let cpu0 = thread_cpu();
+        for _ in 0..n {
+            s.run_field(ControllerState::default());
+        }
+        println!(
+            "ordinary main_thread_ms_per_field={:.3} over {n}",
+            (thread_cpu() - cpu0) * 1e3 / f64::from(n)
+        );
+        return;
+    }
     let mut store_pc = None;
     for task in 0..tasks {
         let value = run_to_task_start(&mut s, &mut store_pc);
@@ -339,6 +369,27 @@ fn main() {
             .find(|a| base[*a as usize..*a as usize + 64].iter().all(|b| *b == 0))
             .expect("a zero area for the stub");
 
+        if let Some(n) = std::env::var("E20_REPEAT")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            // Profiling aid: only the stub arm, repeated from the capture.
+            let cpu0 = thread_cpu();
+            STUB_CPU.with(|c| c.set(0.0));
+            let mut ticks = 0;
+            for _ in 0..n {
+                s.restore(&capture).expect("restore");
+                ticks = stub_arm(&mut s, value, stub).0 - t0;
+            }
+            println!(
+                "task {task}: at={t0} type={task_type} repeat={n} stub_ticks={ticks} to_halt_ms={:.3} with_restore_and_field_end_ms={:.3}",
+                STUB_CPU.with(|c| c.get()) * 1e3 / f64::from(n),
+                (thread_cpu() - cpu0) * 1e3 / f64::from(n)
+            );
+            s.restore(&capture).expect("restore");
+            s.e20_run_field_with(ports(), |m, _| m.run_to_field(1));
+            continue;
+        }
         let (ticks_a, secs_a, status_a, ordinary) = ordinary_arm(&mut s);
         s.restore(&capture).expect("restore");
         let (ticks_b, secs_b, retired_b, status_b, stubbed) = stub_arm(&mut s, value, stub);
