@@ -294,9 +294,8 @@ A peer accepts links from some peers and connects to others:
   the new delay. Requests P to P + new - old - 1 hold the last entry
   applied before P, as a held controller would: every entry already sent
   is used in order, none is skipped or replayed, and the last one before P
-  is held. The delay is
-  never lowered: a lower delay would have to skip or merge entries that
-  were already scheduled. A room raises its delay once, at its one pause,
+  is held. The delay is never lowered: a lower delay would have to skip or
+  merge entries that were already scheduled. A room raises its delay once, at its one pause,
   so the host refuses `--readapt` with `--pause-at`. It also refuses it
   with `--rejoin-ms`, since the raised delay is not the one a rejoining
   guest's hello states, and with `--leave-at` and `--vanish-at`, since a
@@ -904,7 +903,8 @@ drops, restarts, host loss and invitations matched as before.
 ### A delay raised during the session
 
 Host-routed rooms of two and four peers (seats `1/2,3,4` and `1/2/3/4`),
-240 requests at 60 Hz, `--delay-auto 30` from 2, five rounds of each row.
+240 requests at 60 Hz, `--delay-auto 30` from 2, five rooms of each row
+in one round.
 With `--readapt 30`, latency rising from 10 to 50 ms at request 60 made
 the host raise the delay from 3 to 8 at request 91 to 94, with round trips
 of about 102 ms. Rooms that kept pace (no peer late for more than half its
@@ -922,9 +922,9 @@ runs as above. All 40 rooms matched the plain session with the delays
 each ran. Without the raise the guest of a two-peer room started 185 to
 192 of 240 requests late and stalled 174 to 182 times. With it, the
 guest started 34 to 47 late, from the roughly 30 requests between the
-latency change and the raise. In the review's four reruns of that room
-the guest was 47 to 95 late, and once the host was late for 126, which
-misses the rule above. The pause starts every peer's pacing again at the
+latency change and the raise. In four reruns of that room the guest was
+47 to 95 late, and once the host was late for 126 requests, which misses
+the rule above. The pause starts every peer's pacing again at the
 resume, so lateness from before it does not carry over: the four-peer
 rooms that missed fell behind after the raise, stalling again, in one
 room about 170 times a peer. Why is not established. Delay 8 at 60 Hz
@@ -936,10 +936,11 @@ delay from 8 to 2 when latency fell. They matched too, but a lowered delay
 skipped five entries already sent and a replay applies a press twice, so
 the raise now holds the last entry and lowering was taken out.
 
-With latency rising and the delay raised, six rooms matched in each of
-the two sizes: a guest leaving and vanishing at request 120, a guest
-leaving at 96 (after the raise at 91 to 94) and vanishing at 92, an
-invited room, and a guest leaving at 101 while latency fell (no raise).
+Six case configurations matched in each of the two sizes. Five had
+latency rising and the delay raised: a guest leaving and vanishing at
+request 120, a guest leaving at 96 (after the raise at 91 to 94) and
+vanishing at 92, and an invited room. In the sixth a guest left at 101
+while latency fell, with no raise.
 The stops were the held entries plus the delay at that point, and a guest
 that vanished before the pause left the room stopped before it. The
 pinned-key, other-delay and port-overlap refusals were refused as before,

@@ -536,8 +536,8 @@ so no entry already sent is skipped or replayed. When latency rose from 10
 to 50 ms, in one round of five rooms a size, all five two-peer rooms
 that raised the delay kept pace, and none of the ten rooms without it
 did. Three of five four-peer rooms fell behind after the raise, which
-starts their pacing again, for a cause not yet established. The trial does not lower the delay, which would skip or
-merge entries already sent.
+starts their pacing again, for a cause not yet established. The trial
+does not lower the delay, which would skip or merge entries already sent.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and
