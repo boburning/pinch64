@@ -170,6 +170,12 @@ impl State {
                 let offset = index * LINE;
                 let line = self.runtime_line(offset);
                 if line[..] != self.shadow[offset..offset + LINE] {
+                    // Sticky-object writes reach here without the store hook.
+                    // SAFETY: the guest is stopped; read-only view of the counts.
+                    if unsafe { e20_code[index] } != 0 {
+                        // SAFETY: as above.
+                        unsafe { e20_code_store(offset as u64, LINE as u64) };
+                    }
                     if let Some(task) = self.task.as_mut() {
                         task.runtime_lines[index] = true;
                     }
@@ -200,6 +206,15 @@ impl State {
         for range in written {
             let range = range.start.min(GAME_BYTES)..range.end.min(GAME_BYTES);
             lines += (range.len() as u64).div_ceil(LINE as u64);
+            // RCP writes into a used synthetic function drop it too.
+            // SAFETY: the guest is stopped; read-only view of the counts.
+            if !range.is_empty()
+                && (range.start / LINE..=(range.end - 1) / LINE)
+                    .any(|l| unsafe { e20_code[l] } != 0)
+            {
+                // SAFETY: as above.
+                unsafe { e20_code_store(range.start as u64, range.len() as u64) };
+            }
             let mut i = range.start;
             while i < range.end {
                 if i % 4 == 0 && i + 4 <= range.end {
@@ -747,6 +762,9 @@ unsafe extern "C" {
     fn e20_interp_write_calls(path: *const std::ffi::c_char);
     fn e20_learn_write();
     fn e20_synthetic_report();
+    /// Used synthetic functions covering each 16-byte line.
+    static e20_code: [u8; 1 << 19];
+    fn e20_code_store(offset: u64, size: u64);
 }
 
 unsafe extern "C" {

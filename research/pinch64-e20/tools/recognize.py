@@ -17,6 +17,8 @@ import struct
 import subprocess
 import sys
 
+import numpy as np
+
 SP = 29
 MIN_WORDS = 3
 
@@ -86,18 +88,17 @@ def match(args):
     if args.length:
         data = data[: args.length]
     image = words(data)
-    # Index by first fully unmasked word to keep the scan cheap.
+    arr = np.array(image, dtype=np.uint32)
+
     def scan(sig, anchored):
-        hits = []
-        for i in range(len(image) - len(sig) + 1):
-            ok = True
-            for k, (v, m) in enumerate(sig):
-                word = image[i + k]
-                if word & m != v:
-                    ok = False
-                    break
-            if ok:
-                hits.append(i)
+        # Candidates from the first word, then each further word filters them.
+        v, m = sig[0]
+        hits = np.nonzero((arr[: len(arr) - len(sig) + 1] & m) == v)[0]
+        for k, (v, m) in enumerate(sig[1:], 1):
+            if not len(hits):
+                break
+            hits = hits[(arr[hits + k] & m) == v]
+        hits = [int(i) for i in hits]
         if anchored:
             # Keep only places whose jal targets are consistent with names
             # already found: a jal to a found function must hit it exactly.

@@ -11,7 +11,7 @@ w=$1
 mkdir -p "$w/funcs"
 clang --target=mips-linux-gnu -march=mips3 -mabi=32 -fno-pic -mno-abicalls -c "$here/ops.s" -o "$w/ops.o"
 ld.lld -m elf32btsmip -Ttext=0x80100000 --section-start=.rodata=0x80108000 -e t_alu "$w/ops.o" -o "$w/ops.elf"
-llvm-objcopy -O binary "$w/ops.elf" "$w/body.bin"
+llvm-objcopy -O binary -j .text -j .rodata "$w/ops.elf" "$w/body.bin"
 python3 - "$w" <<'PY'
 import subprocess, sys
 w = sys.argv[1]
@@ -41,3 +41,35 @@ cd "$w"
 ./optest mixed image.bin
 printf '%s test_service\n' "$(llvm-nm ops.elf | awk '$3 == "t_leaf_far" {print $1}')" > bind.txt
 E20_BIND=bind.txt ./optest bind image.bin
+
+# Overlay versions through the synthetic image (synthesize.py).
+o=$w/ovl
+mkdir -p "$o/funcs"
+for v in a b c; do
+    clang --target=mips-linux-gnu -march=mips3 -mabi=32 -fno-pic -mno-abicalls -c "$here/ovl_$v.s" -o "$o/$v.o"
+    ld.lld -m elf32btsmip -Ttext=0x80110000 --section-start=.rodata=0x80110800 -e o_main "$o/$v.o" -o "$o/$v.elf"
+    llvm-objcopy -O binary -j .text -j .rodata "$o/$v.elf" "$o/$v.bin"
+done
+python3 - "$o" <<'PY'
+import struct, sys
+o = sys.argv[1]
+out = []
+for plane, v in enumerate("ab"):
+    body = open(f"{o}/{v}.bin", "rb").read().ljust(4096, b"\0")
+    words = struct.unpack(">1024I", body)
+    out += [f"start 80110000 {plane}", f"start 80110044 {plane}"]
+    table = words[0x800 // 4 : 0x800 // 4 + 3]
+    out += [f"jump 80110018 {t:08X} {plane}" for t in table]
+    for kind in ("page", "data"):
+        out.append(f"{kind} 80110000 {plane}")
+        out += [" ".join(f"{w:08X}" for w in words[i : i + 16]) for i in range(0, 1024, 16)]
+open(f"{o}/learn.txt", "w").write("\n".join(out) + "\n")
+open(f"{o}/bind.txt", "w").write("")
+open(f"{o}/gen.toml", "w").write(f'[input]\nsymbols_file_path = "{o}/symbols.toml"\nrom_file_path = "{o}/image.bin"\noutput_func_path = "{o}/funcs"\n')
+PY
+python3 "$src/tools/synthesize.py" build "$o/learn.txt" "$o/bind.txt" "$o"
+(cd "$o" && E20_LOOKUP_ALL=1 "$gen" gen.toml > gen.log)
+python3 "$src/tools/synthesize.py" tables "$o/symbols.toml" "$o/funcs" "$o/tables.txt"
+for c in "$o"/funcs/funcs_*.c; do clang -c -O2 -fno-strict-aliasing -w $inc "$c" -o "$c.o"; done
+clang++ -std=c++20 -O2 -w $inc -I"$rt/librecomp/include" -I"$o" "$here/overlay.cpp" "$src/cpp/e20_interp.cpp" "$o"/funcs/funcs_*.c.o -o "$o/overlay"
+(cd "$o" && E20_SYNTH_IMAGE=image.bin E20_SYNTH_TABLES=tables.txt ./overlay a.bin b.bin c.bin 80110000)

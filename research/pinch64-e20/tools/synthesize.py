@@ -9,17 +9,27 @@ targets of each non-return `jr`, and the pages holding the jump tables those
 function by a static walk, names bound services, and writes the symbol file
 N64Recomp reads with `symbols_file_path` + `rom_file_path`.
 
+Overlays: a page the game reloaded with other code has several versions. Each
+version index is a plane of the image (offset = 0x1000 + plane * 8 MiB + KSEG0
+offset); starts, jump sites and jump-table pages carry the plane they were seen
+in, so every plane is generated with its own tables.
+
+`tables` mode reads the generated C and writes the jump tables each function
+baked in, so the runtime can include them in its first-entry check.
+
 Nothing here reads symbols or decompilation output: the only inputs are the
 learning run and the service bindings found in the ROM (recognize.py).
 """
 
 import argparse
+import re
 import struct
 from pathlib import Path
 
 BASE = 0x80000000
 HEADER = 0x1000
 PAGE = 0x1000
+PLANE = 0x800000
 
 
 def read_learning(path):
@@ -29,21 +39,16 @@ def read_learning(path):
     while i < len(lines):
         f = lines[i].split()
         if f[0] == "start":
-            starts.add(int(f[1], 16))
+            starts.add((int(f[1], 16), int(f[2])))
             i += 1
         elif f[0] == "jump":
-            jumps.setdefault(int(f[1], 16), set()).add(int(f[2], 16))
+            jumps.setdefault((int(f[1], 16), int(f[3])), set()).add(int(f[2], 16))
             i += 1
         elif f[0] in ("page", "data"):
             words = [int(w, 16) for l in lines[i + 1 : i + 65] for w in l.split()]
             assert len(words) == 1024, lines[i]
-            vram = int(f[1], 16)
-            if f[0] == "page":
-                if int(f[2]) != 0:
-                    raise SystemExit(f"page {vram:08X} has more than one version: not handled")
-                pages[vram] = words
-            else:
-                data[vram] = words
+            key = (int(f[1], 16), int(f[2]))
+            (pages if f[0] == "page" else data)[key] = words
             i += 65
         else:
             raise SystemExit(f"bad line {lines[i]!r}")
@@ -51,12 +56,13 @@ def read_learning(path):
 
 
 def sections_of(pages):
+    """Runs of contiguous pages within each plane: (plane, lo, hi)."""
     runs, cur = [], None
-    for vram in sorted(pages):
-        if cur and cur[1] == vram:
-            cur[1] += PAGE
+    for vram, plane in sorted(pages, key=lambda k: (k[1], k[0])):
+        if cur and cur[0] == plane and cur[2] == vram:
+            cur[2] += PAGE
         else:
-            cur = [vram, vram + PAGE]
+            cur = [plane, vram, vram + PAGE]
             runs.append(cur)
     return runs
 
@@ -102,66 +108,112 @@ def walk(word_at, start, end_limit, starts, jumps):
     return end_limit, tails
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("learning")
-    ap.add_argument("bindings", help="'vram name' lines from recognize.py")
-    ap.add_argument("out", help="output directory")
-    args = ap.parse_args()
+def offset(plane, vram):
+    return HEADER + plane * PLANE + vram - BASE
 
+
+def build(args):
     starts, jumps, pages, data = read_learning(args.learning)
     names = {}
     for line in Path(args.bindings).read_text().splitlines():
         if line.strip():
             v, n = line.split()
             names[int(v, 16)] = n
-
-    size = max(list(pages) + list(data)) + PAGE - BASE
-    image = bytearray(HEADER + size)
-    for vram, words in list(data.items()) + list(pages.items()):  # code pages win
-        image[HEADER + vram - BASE : HEADER + vram - BASE + PAGE] = struct.pack(">1024I", *words)
-
-    def word_at(v):
-        return struct.unpack_from(">I", image, HEADER + v - BASE)[0]
+    planes = 1 + max(p for _, p in pages)
+    size = offset(planes - 1, max(v for v, _ in list(pages) + list(data)) + PAGE)
+    image = bytearray(size)
+    for (vram, plane), words in list(data.items()) + list(pages.items()):  # code wins
+        image[offset(plane, vram) : offset(plane, vram) + PAGE] = struct.pack(">1024I", *words)
 
     runs = sections_of(pages)
-
-    def run_of(v):
-        return next((r for r in runs if r[0] <= v < r[1]), None)
-
-    starts = {s for s in starts if run_of(s)}
-    while True:  # tail-jump targets in learned code are functions too
-        found = set()
-        for s in starts:
-            _, tails = walk(word_at, s, run_of(s)[1], starts, jumps)
-            found |= {t for t in tails if run_of(t)}
-        if found <= starts:
-            break
-        starts |= found
-
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "image.bin").write_bytes(image)
-    toml, total = [], 0
-    for lo, hi in runs:
-        toml += [
-            "[[section]]",
-            f'name = "code_{lo:08X}"',
-            f"rom = 0x{HEADER + lo - BASE:08X}",
-            f"vram = 0x{lo:08X}",
-            f"size = 0x{hi - lo:X}",
-            "functions = [",
-        ]
-        for s in sorted(x for x in starts if lo <= x < hi):
-            end, _ = walk(word_at, s, hi, starts, jumps)
-            name = names.get(s, f"func_{s:08X}")
-            toml.append(f'    {{ name = "{name}", vram = 0x{s:08X}, size = 0x{end - s:X} }},')
-            total += 1
-        toml += ["]", ""]
+    toml, total, named = [], 0, 0
+    for plane in range(planes):
+        def word_at(v, plane=plane):
+            return struct.unpack_from(">I", image, offset(plane, v))[0]
+
+        prun = [r for r in runs if r[0] == plane]
+
+        def run_of(v):
+            return next((r for r in prun if r[1] <= v < r[2]), None)
+
+        pstarts = {v for v, p in starts if p == plane and run_of(v)}
+        pjumps = {site: t for (site, p), t in jumps.items() if p == plane}
+        while True:  # tail-jump targets in learned code are functions too
+            found = set()
+            for st in pstarts:
+                _, tails = walk(word_at, st, run_of(st)[2], pstarts, pjumps)
+                found |= {t for t in tails if run_of(t)}
+            if found <= pstarts:
+                break
+            pstarts |= found
+        for _, lo, hi in prun:
+            toml += [
+                "[[section]]",
+                f'name = "code_{lo:08X}_{plane}"',
+                f"rom = 0x{offset(plane, lo):08X}",
+                f"vram = 0x{lo:08X}",
+                f"size = 0x{hi - lo:X}",
+                "functions = [",
+            ]
+            for st in sorted(x for x in pstarts if lo <= x < hi):
+                end, _ = walk(word_at, st, hi, pstarts, pjumps)
+                name = names.get(st) if plane == 0 else None
+                named += name is not None
+                name = name or (f"func_{st:08X}" if plane == 0 else f"func_{st:08X}_{plane}")
+                toml.append(f'    {{ name = "{name}", vram = 0x{st:08X}, size = 0x{end - st:X} }},')
+                total += 1
+            toml += ["]", ""]
     (out / "symbols.toml").write_text("\n".join(toml))
-    named = sum(1 for s in starts if s in names)
-    print(f"sections {len(runs)} functions {total} named_services {named} "
+    print(f"planes {planes} sections {len(runs)} functions {total} named_services {named} "
           f"code_pages {len(pages)} data_pages {len(data)} jump_sites {len(jumps)}")
+
+
+def tables(args):
+    """Jump tables baked into generated functions: 'ROM TABLE ENTRIES'."""
+    roms, section = {}, None
+    for line in Path(args.symbols).read_text().splitlines():
+        m = re.match(r"rom = 0x([0-9A-F]+)", line)
+        if m:
+            section_rom = int(m.group(1), 16)
+        m = re.match(r"vram = 0x([0-9A-F]+)", line)
+        if m:
+            section = int(m.group(1), 16)
+        m = re.match(r'\s+\{ name = "(\w+)", vram = 0x([0-9A-F]+)', line)
+        if m:
+            roms[m.group(1)] = section_rom + int(m.group(2), 16) - section
+    rows = []
+    for c in sorted(Path(args.funcs).glob("funcs_*.c")):
+        func, cases = None, 0
+        for line in c.read_text().splitlines():
+            m = re.match(r"RECOMP_FUNC void (\w+)\(", line)
+            if m:
+                func = m.group(1)
+            if re.match(r"\s+case \d+: goto", line):
+                cases += 1
+            m = re.search(r"switch_error\(__func__, 0x([0-9A-F]+), 0x([0-9A-F]+)\)", line)
+            if m:
+                rows.append(f"{roms[func]:08X} {m.group(2)} {cases}")
+                cases = 0
+    Path(args.out).write_text("".join(r + "\n" for r in rows))
+    print(f"jump tables {len(rows)}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="mode", required=True)
+    b = sub.add_parser("build")
+    b.add_argument("learning")
+    b.add_argument("bindings", help="'vram name' lines from recognize.py")
+    b.add_argument("out", help="output directory")
+    t = sub.add_parser("tables")
+    t.add_argument("symbols")
+    t.add_argument("funcs")
+    t.add_argument("out")
+    args = ap.parse_args()
+    build(args) if args.mode == "build" else tables(args)
 
 
 if __name__ == "__main__":

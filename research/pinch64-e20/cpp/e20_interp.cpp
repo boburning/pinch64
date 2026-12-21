@@ -27,7 +27,7 @@ extern "C" recomp_func_t* e20_prepared_function(int32_t vram);
 struct E20Service { const char* name; recomp_func_t* func; };
 extern "C" const E20Service e20_services[];
 
-extern "C" uint8_t e20_code[1 << 19] = {};  // lines of used synthetic functions
+extern "C" uint8_t e20_code[1 << 19] = {};  // used synthetic functions covering each line
 
 namespace {
 
@@ -66,46 +66,61 @@ void load_bindings() {
 }
 
 // Learning run (E20_LEARN=path): code pages as first executed (a new version
-// when an executed word no longer matches), function starts, and jr targets.
+// when an executed word no longer matches), function starts, jr targets and
+// the pages holding the jump tables they used. Starts, jumps and table pages
+// carry the version of the code page they were seen in (its plane).
 const bool learning = getenv("E20_LEARN") != nullptr;
 std::mutex learn_mutex;
 std::unordered_map<uint32_t, std::vector<std::vector<uint32_t>>> pages;
-std::set<uint32_t> starts;
-std::set<std::pair<uint32_t, uint32_t>> jumps;
-std::unordered_map<uint32_t, std::vector<uint32_t>> data_pages;
+std::set<std::pair<uint32_t, uint32_t>> starts;                      // vram, plane
+std::set<std::tuple<uint32_t, uint32_t, uint32_t>> jumps;            // site, target, plane
+std::map<std::pair<uint32_t, uint32_t>, std::vector<uint32_t>> data_pages;  // page, plane
 uint64_t learn_conflicts = 0;
 thread_local uint32_t last_load[32];
+thread_local uint32_t start_pending = 0;
 
 uint64_t kseg0(uint32_t vram) { return (uint64_t)(int64_t)(int32_t)vram - 0xFFFFFFFF80000000ull; }
+bool direct(uint32_t vram) { return vram >= 0x80000000u && kseg0(vram) < (8u << 20); }
 
-// The page holding a jump table entry (and the next, for tables that cross),
-// as it is when the jr uses it.
-void learn_table(uint8_t* rdram, uint32_t entry) {
-    if (entry < 0x80000000u || kseg0(entry) >= (8u << 20)) return;
-    for (uint32_t page = entry & ~0xFFFu; page <= (entry & ~0xFFFu) + 0x1000 && kseg0(page) < (8u << 20); page += 0x1000) {
-        if (data_pages.contains(page)) continue;
+// Current version of the code page holding `pc` (learn_mutex held).
+uint32_t plane_of(uint32_t pc) {
+    auto it = pages.find(pc & ~0xFFFu);
+    return it == pages.end() || it->second.empty() ? 0 : (uint32_t)it->second.size() - 1;
+}
+
+void learn_table(uint8_t* rdram, uint32_t site, uint32_t target, uint32_t entry) {
+    std::lock_guard lock{learn_mutex};
+    uint32_t plane = plane_of(site);
+    jumps.insert({site, target, plane});
+    if (!direct(entry)) return;
+    // The entry's page and the next, for tables that cross, as the jr sees them.
+    for (uint32_t page = entry & ~0xFFFu; page <= (entry & ~0xFFFu) + 0x1000 && direct(page); page += 0x1000) {
+        if (data_pages.contains({page, plane})) continue;
         std::vector<uint32_t> copy(1024);
         memcpy(copy.data(), rdram + kseg0(page), 4096);
-        data_pages.emplace(page, std::move(copy));
+        data_pages.emplace(std::pair{page, plane}, std::move(copy));
     }
 }
 
 void learn_word(uint8_t* rdram, uint32_t pc, uint32_t word) {
     uint32_t page = pc & ~0xFFFu;
-    if (page < 0x80000000u || kseg0(page) >= (8u << 20)) return;  // KSEG0 code only
+    if (!direct(page)) return;  // KSEG0 code only
     std::lock_guard lock{learn_mutex};
     auto& versions = pages[page];
-    if (!versions.empty() && versions.back()[(pc - page) / 4] == word) return;
-    if (!versions.empty()) learn_conflicts++;
-    std::vector<uint32_t> copy(1024);
-    memcpy(copy.data(), rdram + kseg0(page), 4096);
-    versions.push_back(std::move(copy));
+    if (versions.empty() || versions.back()[(pc - page) / 4] != word) {
+        if (!versions.empty()) learn_conflicts++;
+        std::vector<uint32_t> copy(1024);
+        memcpy(copy.data(), rdram + kseg0(page), 4096);
+        versions.push_back(std::move(copy));
+    }
+    if (pc == start_pending) {
+        starts.insert({pc, (uint32_t)versions.size() - 1});
+        start_pending = 0;
+    }
 }
 
-void learn_start(uint32_t vram) {
-    std::lock_guard lock{learn_mutex};
-    starts.insert(vram);
-}
+// The next instruction fetched at `vram` starts a function.
+void learn_start(uint32_t vram) { start_pending = vram; }
 
 // The generator's poll-loop rule, for interpreted code: a backward branch
 // whose loop body (at most 16 words) has no store, call, jump or other
@@ -144,16 +159,25 @@ bool poll_loop(uint8_t* rdram, uint32_t target, uint32_t branch) {
 
 // The function to call for `target`, or nullptr to interpret it.
 // Synthetic image (E20_SYNTH_IMAGE=path): prepared functions generated from
-// a learning run. A function is used only after its words in memory equal
-// the words it was generated from; a DMA or CPU store over a used function
-// drops it until it is checked again.
-struct Candidate { recomp_func_t* func; uint32_t rom; uint32_t size; bool valid; };
+// a learning run, possibly several per vram (overlay versions). A function is
+// used only after its words, and the jump tables baked into it
+// (E20_SYNTH_TABLES), equal the image's; a store or DMA into any of those
+// lines drops it until it is checked again. e20_code counts the used
+// functions covering each line. One guest thread runs at a time and PI DMA
+// completes inside the call, so the store hook reads e20_code unlocked.
+struct Candidate {
+    recomp_func_t* func;
+    uint32_t vram, rom;
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;  // vram, bytes
+    bool valid;
+};
 const char* synth_path = getenv("E20_SYNTH_IMAGE");
 std::vector<uint8_t> synth_image;
-std::unordered_map<uint32_t, Candidate> candidates;
-std::mutex synth_mutex;
+std::unordered_map<uint32_t, std::vector<Candidate>> candidates;
+std::once_flag tables_once;
+std::recursive_mutex synth_mutex;
 uint64_t synth_counts[4] = {};  // checked, matched, mismatched, dropped
-
+uint8_t* synth_rdram = nullptr;
 
 void synthetic_add(uint32_t vram, recomp_func_t* func, uint32_t rom, uint32_t size) {
     if (synth_image.empty()) {
@@ -165,49 +189,92 @@ void synthetic_add(uint32_t vram, recomp_func_t* func, uint32_t rom, uint32_t si
         if (fread(synth_image.data(), 1, synth_image.size(), f) != synth_image.size()) fail("short synthetic image", 0, 0);
         fclose(f);
     }
-    candidates[vram] = Candidate{func, rom, size, false};
+    Candidate c{func, vram, rom, {}, false};
+    if (size) c.ranges.push_back({vram, size});
+    candidates[vram].push_back(std::move(c));
 }
 
-uint8_t* synth_rdram = nullptr;
+// "ROM TABLE_VRAM ENTRIES" per jump table, ROM naming the function's image offset.
+void load_tables() {
+    const char* path = getenv("E20_SYNTH_TABLES");
+    if (!path) return;
+    FILE* f = fopen(path, "r");
+    if (!f) fail("cannot open E20_SYNTH_TABLES", 0, 0);
+    std::unordered_map<uint32_t, Candidate*> by_rom;
+    for (auto& [vram, list] : candidates)
+        for (Candidate& c : list) by_rom[c.rom] = &c;
+    unsigned rom, table, entries;
+    while (fscanf(f, "%x %x %u", &rom, &table, &entries) == 3) {
+        auto it = by_rom.find(rom);
+        if (it == by_rom.end()) fail("jump table for an unknown function", table, rom);
+        it->second->ranges.push_back({table, entries * 4});
+    }
+    fclose(f);
+}
+
+void mark(const Candidate& c, int delta) {
+    for (auto [vram, bytes] : c.ranges)
+        for (uint64_t line = kseg0(vram) >> 4; line <= (kseg0(vram) + bytes - 1) >> 4; line++) e20_code[line] += delta;
+}
+
+bool matches(const Candidate& c) {
+    for (auto [vram, bytes] : c.ranges) {
+        if (!direct(vram) || !direct(vram + bytes - 1)) return false;
+        for (uint32_t i = 0; i < bytes; i += 4) {
+            uint64_t at = (uint64_t)c.rom + (vram + i - c.vram);
+            if (at + 4 > synth_image.size()) return false;
+            const uint8_t* w = synth_image.data() + at;
+            uint32_t expected = (uint32_t)w[0] << 24 | w[1] << 16 | w[2] << 8 | w[3];
+            if (*(uint32_t*)(synth_rdram + kseg0(vram + i)) != expected) return false;
+        }
+    }
+    return true;
+}
 
 recomp_func_t* e20_synthetic_function(uint32_t vram) {
-    uint8_t* rdram = synth_rdram;
+    std::call_once(tables_once, load_tables);
     std::lock_guard lock{synth_mutex};
     auto it = candidates.find(vram);
     if (it == candidates.end()) return nullptr;
-    Candidate& c = it->second;
-    if (c.valid) return c.func;
+    for (Candidate& c : it->second)
+        if (c.valid) return c.func;
     synth_counts[0]++;
-    for (uint32_t i = 0; i < c.size; i += 4) {
-        const uint8_t* w = synth_image.data() + c.rom + i;
-        uint32_t expected = (uint32_t)w[0] << 24 | w[1] << 16 | w[2] << 8 | w[3];
-        if (*(uint32_t*)(rdram + kseg0(vram + i)) != expected) {
-            synth_counts[2]++;
-            return nullptr;
+    for (Candidate& c : it->second) {
+        if (matches(c)) {
+            c.valid = true;
+            mark(c, 1);
+            synth_counts[1]++;
+            return c.func;
         }
     }
-    for (uint32_t line = kseg0(vram) >> 4; line <= (kseg0(vram) + (c.size ? c.size - 1 : 0)) >> 4; line++) e20_code[line] = 1;
-    synth_counts[1]++;
-    c.valid = true;
-    return c.func;
+    synth_counts[2]++;
+    return nullptr;
 }
 
-// A store or DMA reached a line of a used function.
+// A store or DMA reached a line some used function covers.
 void code_store(uint64_t offset, uint64_t size) {
     std::lock_guard lock{synth_mutex};
-    for (auto& [vram, c] : candidates) {
-        if (c.valid && kseg0(vram) < offset + size && offset < kseg0(vram) + c.size) {
-            c.valid = false;
-            synth_counts[3]++;
-            for (uint32_t line = kseg0(vram) >> 4; line <= (kseg0(vram) + (c.size ? c.size - 1 : 0)) >> 4; line++) e20_code[line] = 0;
+    for (auto& [vram, list] : candidates) {
+        for (Candidate& c : list) {
+            if (!c.valid) continue;
+            for (auto [v, bytes] : c.ranges) {
+                if (kseg0(v) < offset + size && offset < kseg0(v) + bytes) {
+                    c.valid = false;
+                    mark(c, -1);
+                    synth_counts[3]++;
+                    break;
+                }
+            }
         }
     }
 }
 
 void synthetic_report() {
     if (synth_path) {
+        size_t n = 0;
+        for (auto& [vram, list] : candidates) n += list.size();
         fprintf(stderr, "e20 synthetic: functions %zu checked %llu matched %llu mismatched %llu dropped %llu\n",
-                candidates.size(), (unsigned long long)synth_counts[0], (unsigned long long)synth_counts[1],
+                n, (unsigned long long)synth_counts[0], (unsigned long long)synth_counts[1],
                 (unsigned long long)synth_counts[2], (unsigned long long)synth_counts[3]);
     }
 }
@@ -225,8 +292,28 @@ recomp_func_t* lookup(uint32_t target) {
 
 
 
+uint8_t* dump_rdram = nullptr;
+
+// E20_RAM_DUMP=path: the 8 MiB of KSEG0 as big-endian bytes, written when the
+// interpreter stops on something it cannot run and at the end of a learning
+// run, so the recognizer can match SDK code the game inflated at run time.
+void dump_ram() {
+    const char* path = getenv("E20_RAM_DUMP");
+    if (!path || !dump_rdram) return;
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    std::vector<uint8_t> out(8u << 20);
+    for (size_t i = 0; i < out.size(); i += 4) {
+        uint32_t w = *(uint32_t*)(dump_rdram + i);
+        out[i] = w >> 24; out[i + 1] = w >> 16; out[i + 2] = w >> 8; out[i + 3] = w;
+    }
+    fwrite(out.data(), 1, out.size(), f);
+    fclose(f);
+}
+
 [[noreturn]] void fail(const char* what, uint32_t pc, uint32_t word) {
     fprintf(stderr, "e20 interp: %s at %08X (word %08X)\n", what, pc, word);
+    dump_ram();
     std::abort();
 }
 
@@ -371,11 +458,7 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
                     case 0x06: c.w32(rd, (uint32_t)c.r(rt) >> (c.r(rs) & 31)); break;
                     case 0x07: c.w32(rd, (uint32_t)((int32_t)c.r(rt) >> (c.r(rs) & 31))); break;
                     case 0x08:  // jr: return, switch table or tail jump
-                        if (learning && rs != 31) {
-                            std::lock_guard lock{learn_mutex};
-                            jumps.insert({cur, (uint32_t)c.r(rs)});
-                            learn_table(rdram, last_load[rs]);
-                        }
+                        if (learning && rs != 31) learn_table(rdram, cur, (uint32_t)c.r(rs), last_load[rs]);
                         armed = JUMP;
                         armed_target = (uint32_t)c.r(rs);
                         countdown = 2;
@@ -678,8 +761,10 @@ extern "C" void e20_synthetic_add(uint32_t vram, recomp_func_t* func, uint32_t r
 }
 extern "C" void e20_code_store(uint64_t offset, uint64_t size) { code_store(offset, size); }
 extern "C" void e20_synthetic_report() { synthetic_report(); }
+extern "C" const uint64_t* e20_synthetic_counts() { return synth_counts; }
 
 extern "C" void e20_interp_entry(uint8_t* rdram, recomp_context* ctx) {
+    dump_rdram = rdram;
     run(rdram, ctx, pending_target);
 }
 
@@ -713,19 +798,23 @@ extern "C" void e20_learn_write() {
     std::lock_guard lock{learn_mutex};
     FILE* f = fopen(path, "w");
     if (!f) return;
-    for (uint32_t v : starts) fprintf(f, "start %08X\n", v);
-    for (auto& [site, target] : jumps) fprintf(f, "jump %08X %08X\n", site, target);
+    auto words = [f](const std::vector<uint32_t>& w) {
+        for (int i = 0; i < 1024; i++) fprintf(f, "%08X%c", w[i], i % 16 == 15 ? '\n' : ' ');
+    };
+    for (auto& [v, plane] : starts) fprintf(f, "start %08X %u\n", v, plane);
+    for (auto& [site, target, plane] : jumps) fprintf(f, "jump %08X %08X %u\n", site, target, plane);
     for (auto& [page, versions] : pages) {
         for (size_t n = 0; n < versions.size(); n++) {
             fprintf(f, "page %08X %zu\n", page, n);
-            for (int i = 0; i < 1024; i++) fprintf(f, "%08X%c", versions[n][i], i % 16 == 15 ? '\n' : ' ');
+            words(versions[n]);
         }
     }
-    for (auto& [page, words] : data_pages) {
-        fprintf(f, "data %08X\n", page);
-        for (int i = 0; i < 1024; i++) fprintf(f, "%08X%c", words[i], i % 16 == 15 ? '\n' : ' ');
+    for (auto& [key, w] : data_pages) {
+        fprintf(f, "data %08X %u\n", key.first, key.second);
+        words(w);
     }
-    fprintf(stderr, "e20 learn: starts %zu jumps %zu code_pages %zu data_pages %zu conflicts %llu\n",
-            starts.size(), jumps.size(), pages.size(), data_pages.size(), (unsigned long long)learn_conflicts);
     fclose(f);
+    dump_ram();
+    fprintf(stderr, "e20 learn: starts %zu jumps %zu code_pages %zu versions %llu data_pages %zu\n",
+            starts.size(), jumps.size(), pages.size(), (unsigned long long)learn_conflicts, data_pages.size());
 }
