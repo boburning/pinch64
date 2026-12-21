@@ -1239,13 +1239,19 @@ segment as the capture saw them),
 after calls), `exception_exits` (segments that ended in an exception; the
 replay must stop where the CPU took it), `exit_mismatches`, and
 `words_checked` and `words_matched`: fetched words attributed to stores
-inside the range and how many the replay reproduced. All four bytes must
-agree with both the last replay CPU stores and replay RAM. The values can
-differ if code enables caching. Placed code, PI buffers and external bytes
-clear store evidence for the bytes they supply. Only inputs applied before
-the check affect it. For example, a capture starting at SC can omit the LL
-that made the store succeed. Its replay may retire SC without writing
-anything. Compare against a capture that includes LL.
+inside the range and how many the replay reproduced. Check a fill inside
+a segment after the same number of producer instructions have retired.
+A later store must neither supply a missing word nor erase an earlier
+match. Fills between segments and at entry precede the next segment's
+inputs. A short replay cannot verify fills beyond the point it reached.
+All four bytes must agree with both the last replay CPU stores and replay
+RAM. The values can differ if code enables caching. Placed code, PI buffers
+and external bytes clear store evidence for the bytes they supply. Only
+inputs applied before the check affect it. For example, a capture starting
+at SC can omit the LL that made the store succeed. Its replay may retire SC
+without writing anything. Compare against a capture that includes LL, even
+when both replays write the same word after an explicit instruction-cache
+fill.
 
 A restore ends the current segment. Replay checks earlier fills on their
 own path, even if guest ticks repeat. It starts again with a fresh machine.

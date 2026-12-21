@@ -5319,6 +5319,77 @@ fn code_replay_needs_a_store_even_when_the_word_is_zero() {
 }
 
 #[test]
+fn code_replay_export_requires_all_eight_words_before_the_fill() {
+    let scratch = Scratch::new("replay-before-fill");
+    let mut code = vec![0x3c08_a000, 0x3508_0000 | BUILT]; // t0 = uncached BUILT
+    let ll = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
+    code.extend([
+        0xc109_0000, // ll t1, 0(t0)
+        0xe109_0000, // sc t1, 0(t0)
+    ]);
+    code.extend((4u32..32).step_by(4).map(|offset| 0xad00_0000 | offset));
+    code.extend([
+        0xbd14_0000, // cache Fill I, 0(t0)
+        0xad00_0000, // sw zero, 0(t0) too late for the fill
+    ]);
+    let end = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
+    code.push(0xad09_0020); // store the guest SC result after the line
+    code.extend(video());
+    code.extend(IDLE);
+    let rom = scratch.file("line.z64", &image(&code, &[]));
+    let capture = |start, matched: u32| {
+        let record = scratch.0.join(format!("{start:x}.jsonl"));
+        let out = scratch.0.join(format!("{start:x}.json"));
+        let (output, mut json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "1",
+                "--memory",
+                &format!("0x{BUILT:x}:36"),
+                "--code-record",
+                record.to_str().unwrap(),
+                "--code-stores",
+                "--code-replay",
+                &format!("{start:x}:{end:x}"),
+                "--code-replay-out",
+                out.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+        let mut expected = [0; 36];
+        expected[35] = 1;
+        assert_eq!(json["memory"][0]["sha256"], sha256_hex(&expected));
+        let replay = json["code_replay"].take();
+        assert_eq!(replay["segments"], 1);
+        assert_eq!(replay["captured_steps"], (end - start) / 4);
+        assert_eq!(replay["replayed_steps"], replay["captured_steps"]);
+        for key in ["register_mismatches", "exit_mismatches", "dropped"] {
+            assert_eq!(replay[key], 0);
+        }
+        let exported: Value = serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+        let lines = exported["lines"].as_array().unwrap();
+        let listed = lines
+            .iter()
+            .find(|line| hex_u32(&line["physical"]) == BUILT);
+        assert_eq!(listed.is_some(), matched == 8, "{replay}");
+        if let Some(line) = listed {
+            assert_eq!(line["verified_by"], "replay");
+            assert_eq!(line["sha256"], sha256_hex(&expected[..32]));
+        }
+        assert_eq!(replay["words_checked"], 8);
+        assert_eq!(replay["words_matched"], matched);
+        assert_eq!(
+            json["code_replay_out"].take()["replay_versions"],
+            u32::from(listed.is_some())
+        );
+        (json, std::fs::read(record).unwrap())
+    };
+    // Without LL, replay's SC fails. The guest and its record stay identical.
+    assert_eq!(capture(ll, 8), capture(ll + 4, 7));
+}
+
+#[test]
 fn code_replay_needs_fresh_stores_to_verify_a_restored_line() {
     let scratch = Scratch::new("replay-restored-line");
     let mut code = video();
