@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+
+const RAM: usize = 0x2000;
+const FRAMES: u32 = 0xe00;
+const REPLY: u32 = 0x1000;
+
+/// A game that adds one to the first byte of the Game Boy cartridge's RAM
+/// through controller `channel + 1`'s Transfer Pak, then idles. It has no
+/// cartridge save of its own.
+fn counter_game(scratch: &Scratch, channel: u32) -> PathBuf {
+    let game = scratch.0.join(format!("counter-{channel}.z64"));
+    let mut code = guest::count_game_boy(channel, FRAMES, REPLY);
+    code.extend([0x1000_ffff, 0]);
+    assert!(0x400 + 4 * code.len() as u32 <= FRAMES);
+    code.resize(((FRAMES - 0x400) / 4) as usize, 0);
+    code.extend(guest::game_boy_counter_frames(channel as usize));
+    code.resize(((REPLY + 0x40 - 0x400) / 4) as usize, 0);
+    let mut image = guest::rom(code);
+    image[0x3f] = 0;
+    fs::write(&game, image).unwrap();
+    game
+}
+
+/// A 32 KiB Game Boy ROM with this cartridge type and RAM size code.
+fn game_boy_rom(scratch: &Scratch, name: &str, kind: u8, ram: u8) -> PathBuf {
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = kind;
+    rom[0x149] = ram;
+    let path = scratch.0.join(name);
+    fs::write(&path, rom).unwrap();
+    path
+}
+
+fn save_of(profile: &Path, rom: &Path) -> PathBuf {
+    let digest = pinch64_host::sha256_hex(&fs::read(rom).unwrap());
+    profile.join("gameboy").join(format!("{digest}.sav"))
+}
+
+fn boot_transfer(
+    game: &Path,
+    profile: &Path,
+    roms: [Option<&Path>; PORTS],
+) -> Result<(CartridgeSession, Progress), Problem> {
+    let paks = roms.map(|rom| {
+        if rom.is_some() {
+            PakChoice::Transfer
+        } else {
+            PakChoice::NoPak
+        }
+    });
+    Progress::boot(
+        open_image(game),
+        game,
+        profile,
+        LaunchHardware::default(),
+        paks,
+        [None; PORTS],
+        42,
+        &roms.map(|rom| {
+            rom.filter(|path| !path.as_os_str().is_empty())
+                .map(Path::to_owned)
+        }),
+    )
+}
+
+/// Run fields with every controller connected until `done`.
+fn run_until(session: &mut CartridgeSession, done: impl Fn(&CartridgeSession) -> bool) {
+    let neutral = pinch64_core::ControllerState::default();
+    for _ in 0..10 {
+        let field = session.run_field_with_controllers(neutral, [Some(neutral); 3]);
+        assert!(
+            !matches!(field, pinch64_host::CartridgeField::Halted(_)),
+            "{field:?}"
+        );
+        if done(session) {
+            return;
+        }
+    }
+    panic!("the guest did not finish");
+}
+
+fn first_byte(session: &CartridgeSession, port: usize) -> u8 {
+    session.game_boy_save_file(port, 0).unwrap()[0]
+}
+
+#[test]
+fn ram_is_written_as_it_changes_and_a_timer_as_the_session_ends() {
+    let scratch = scratch("game-boy-save");
+    let game = counter_game(&scratch, 0);
+    let rom = game_boy_rom(&scratch, "timer.gb", 0x10, 2);
+    let profile = scratch.0.join("profile");
+    let save = save_of(&profile, &rom);
+    let roms = [Some(rom.as_path()), None, None, None];
+    let (mut session, mut owner) = boot_transfer(&game, &profile, roms).unwrap();
+    assert!(transfer_pak(&session, 0).is_some_and(|cartridge| cartridge.is_some()));
+    assert_eq!(
+        owner.game_boy_saves()[0].as_deref(),
+        save.file_stem().unwrap().to_str()
+    );
+
+    // A new save waits for the guest's first change.
+    owner.sync(&session).unwrap();
+    assert!(!save.exists());
+    assert!(!owner.game_boy_unsaved(&session));
+    run_until(&mut session, |session| first_byte(session, 0) == 1);
+    assert!(owner.game_boy_unsaved(&session));
+    owner.sync(&session).unwrap();
+    let written = fs::read(&save).unwrap();
+    assert_eq!(written.len(), RAM + CLOCK_FOOTER_BYTES);
+    assert_eq!(written[0], 1);
+    assert!(!owner.game_boy_unsaved(&session));
+
+    // More than a guest second later, play leaves the timer to the end.
+    let neutral = pinch64_core::ControllerState::default();
+    for _ in 0..70 {
+        session.run_field_with_controllers(neutral, [Some(neutral); 3]);
+    }
+    owner.sync(&session).unwrap();
+    assert_eq!(fs::read(&save).unwrap(), written);
+    assert!(owner.game_boy_unsaved(&session));
+    owner.sync_closing(&session).unwrap();
+    let closed = fs::read(&save).unwrap();
+    assert_eq!(closed[..RAM], written[..RAM]);
+    assert_ne!(closed[RAM..RAM + 40], written[RAM..RAM + 40]);
+    assert!(!owner.game_boy_unsaved(&session));
+
+    // With nothing new, ending again leaves the file alone, even one
+    // changed outside; a recheck then reports that change and blocks.
+    fs::write(&save, b"elsewhere").unwrap();
+    owner.sync_closing(&session).unwrap();
+    owner.recheck_published();
+    let failure = owner.sync_closing(&session).unwrap_err();
+    assert_eq!(failure.conflicts, 1 << GAME_BOY_SLOT);
+    assert!(failure.blocks());
+    assert_eq!(fs::read(&save).unwrap(), b"elsewhere");
+
+    // The next session starts from the file: RAM and timer.
+    drop((session, owner));
+    fs::write(&save, &closed).unwrap();
+    let (mut session, _owner) = boot_transfer(&game, &profile, roms).unwrap();
+    assert_eq!(
+        session.game_boy_save_file(0, 0).unwrap()[RAM..RAM + 40],
+        closed[RAM..RAM + 40]
+    );
+    run_until(&mut session, |session| first_byte(session, 0) == 2);
+}
+
+#[test]
+fn each_controller_keeps_its_cartridge_and_a_file_from_another_emulator() {
+    let scratch = scratch("game-boy-ports");
+    let game = counter_game(&scratch, 2);
+    let battery = game_boy_rom(&scratch, "battery.gb", 0x03, 2);
+    let timer = game_boy_rom(&scratch, "timer.gb", 0x10, 2);
+    let profile = scratch.0.join("profile");
+    // A RAM-only file for a cartridge with a timer, as cart readers write.
+    let timer_save = save_of(&profile, &timer);
+    fs::create_dir_all(timer_save.parent().unwrap()).unwrap();
+    let mut legacy = vec![0; RAM];
+    legacy[0] = 0x41;
+    fs::write(&timer_save, &legacy).unwrap();
+
+    let roms = [None, Some(battery.as_path()), Some(timer.as_path()), None];
+    let (mut session, mut owner) = boot_transfer(&game, &profile, roms).unwrap();
+    assert_eq!(first_byte(&session, 2), 0x41);
+    run_until(&mut session, |session| first_byte(session, 2) == 0x42);
+    owner.sync(&session).unwrap();
+    // Only the cartridge the guest changed is written, in the 48-byte form.
+    assert!(!save_of(&profile, &battery).exists());
+    let written = fs::read(&timer_save).unwrap();
+    assert_eq!(written.len(), RAM + CLOCK_FOOTER_BYTES);
+    assert_eq!(written[0], 0x42);
+    owner.sync_closing(&session).unwrap();
+    assert!(!save_of(&profile, &battery).exists());
+}
+
+#[test]
+fn a_cartridge_without_a_save_or_an_empty_pak_opens_no_file() {
+    let scratch = scratch("game-boy-no-save");
+    let game = counter_game(&scratch, 0);
+    let plain = game_boy_rom(&scratch, "plain.gb", 0x00, 0);
+    let profile = scratch.0.join("profile");
+    let empty = Path::new("");
+    let (session, mut owner) =
+        boot_transfer(&game, &profile, [Some(&plain), Some(empty), None, None]).unwrap();
+    assert!(transfer_pak(&session, 0).is_some_and(|cartridge| cartridge.is_some()));
+    assert!(transfer_pak(&session, 1).is_some_and(|cartridge| cartridge.is_none()));
+    assert_eq!(owner.game_boy_saves(), [None, None, None, None]);
+    owner.sync_closing(&session).unwrap();
+    assert!(!profile.join("gameboy").exists());
+}
+
+#[test]
+fn a_cartridge_has_one_writer_and_stays_for_the_session() {
+    let scratch = scratch("game-boy-owner");
+    let game = counter_game(&scratch, 0);
+    let rom = game_boy_rom(&scratch, "battery.gb", 0x03, 2);
+    let profile = scratch.0.join("profile");
+    let save = save_of(&profile, &rom);
+
+    assert!(matches!(
+        boot_transfer(&game, &profile, [Some(&rom), Some(&rom), None, None]),
+        Err(Problem::GameBoyInUse)
+    ));
+    let (mut session, mut owner) =
+        boot_transfer(&game, &profile, [Some(&rom), None, None, None]).unwrap();
+    assert!(matches!(
+        boot_transfer(&game, &profile, [None, Some(&rom), None, None]),
+        Err(Problem::GameBoyInUse)
+    ));
+    // No live insertion, removal or replacement.
+    for (port, choice) in [
+        (0, PakChoice::NoPak),
+        (0, PakChoice::Rumble),
+        (1, PakChoice::Transfer),
+    ] {
+        assert_eq!(
+            owner.change_pak(&mut session, port, choice, port),
+            PakResult::Unavailable
+        );
+    }
+    assert!(transfer_pak(&session, 0).is_some());
+    drop((session, owner));
+
+    // A save of the wrong length, or a missing ROM, stops the launch and
+    // leaves the file as it was.
+    fs::write(&save, [7; 100]).unwrap();
+    assert!(matches!(
+        boot_transfer(&game, &profile, [Some(&rom), None, None, None]),
+        Err(Problem::ReadGameBoy)
+    ));
+    assert_eq!(fs::read(&save).unwrap(), [7; 100]);
+    let missing = scratch.0.join("missing.gb");
+    assert!(matches!(
+        boot_transfer(&game, &profile, [Some(&missing), None, None, None]),
+        Err(Problem::ReadGameBoy)
+    ));
+    // The save cannot be the ROM itself.
+    fs::remove_file(&save).unwrap();
+    fs::hard_link(&rom, &save).unwrap();
+    assert!(matches!(
+        boot_transfer(&game, &profile, [Some(&rom), None, None, None]),
+        Err(Problem::ReadSave)
+    ));
+}

@@ -11,7 +11,7 @@ export enum SetupAction {
     inspect, next-note, change-pak, remember, wait-idle,
 }
 export enum SetupChoice {
-    inherit, auto, standard, expansion, connected, empty, no-pak, controller, rumble, game-card, numbered
+    inherit, auto, standard, expansion, connected, empty, no-pak, controller, rumble, game-card, transfer, numbered
 }
 export enum SetupStatus {
     ready, saving, changed, saved-defaults, saved-game, overridden, failed, unsynced, unavailable, cleared, reset,
@@ -177,6 +177,7 @@ export component SetupPanel inherits FocusScope {
             : value == SetupChoice.controller ? @tr("Controller Pak")
             : value == SetupChoice.rumble ? @tr("Rumble Pak")
             : value == SetupChoice.game-card ? @tr("This game’s card")
+            : value == SetupChoice.transfer ? @tr("Transfer Pak")
             : @tr("Card {}", card);
     }
 

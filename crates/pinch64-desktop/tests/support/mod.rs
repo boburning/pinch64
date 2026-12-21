@@ -193,3 +193,60 @@ pub fn pak_counter_frames(channel: usize) -> Vec<u32> {
     frames.extend(pif_frame(channel, &write, 1));
     frames
 }
+
+// libdragon `joybus_accessory_calculate_addr_checksum`.
+fn pak_address(address: u16) -> [u8; 2] {
+    const XOR: [u16; 16] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x1f, 0x0b, 0x16, 0x19, 0x07, 0x0e, 0x1c, 0x0d, 0x1a,
+        0x01,
+    ];
+    let checksum = (5..16)
+        .filter(|bit| address >> bit & 1 != 0)
+        .fold(0, |checksum, bit| checksum ^ XOR[bit]);
+    (address | checksum & 0x1f).to_be_bytes()
+}
+
+fn transfer_pak_write(channel: usize, address: u16, fill: u8) -> Vec<u32> {
+    let mut packet = [fill; 37];
+    let [high, low] = pak_address(address);
+    packet[..5].copy_from_slice(&[35, 1, 3, high, low]);
+    pif_frame(channel, &packet, 1)
+}
+
+/// Run the eight [`game_boy_counter_frames`] at RDRAM `frames` for
+/// controller `channel + 1`, adding one to the first byte of the Game Boy
+/// cartridge's RAM, with the PIF's replies at `reply`.
+pub fn count_game_boy(channel: u32, frames: u32, reply: u32) -> Vec<u32> {
+    let frame = |index: u32| frames + 0x40 * index;
+    let (read, write) = (frame(6), frame(7));
+    let mut code = Vec::new();
+    for index in 0..6 {
+        code.extend(pif_exchange(frame(index), reply));
+    }
+    code.extend(pif_exchange(read, reply));
+    code.extend([
+        0x3c0d_a000,                         // t5 = uncached RDRAM
+        0x91ae_0000 | (reply + channel + 5), // lbu t6, the block's first byte
+        0x25ce_0001,                         // addiu t6, t6, 1
+        0xa1ae_0000 | (write + channel + 5), // sb t6, into the write frame
+    ]);
+    code.extend(pif_exchange(write, reply));
+    code
+}
+
+/// Transfer Pak frames for controller `channel + 1`: a status request,
+/// power on, bank 0, access mode, the MBC's RAM enable, bank 2 (Game Boy
+/// 0x8000), then a read and a write of the block at window 0xE000 (Game
+/// Boy 0xA000, the first bytes of cartridge RAM).
+pub fn game_boy_counter_frames(channel: usize) -> Vec<u32> {
+    let mut frames = pif_frame(channel, &[1, 3, 0], 3);
+    frames.extend(transfer_pak_write(channel, 0x8000, 0x84)); // power
+    frames.extend(transfer_pak_write(channel, 0xa000, 0)); // bank 0
+    frames.extend(transfer_pak_write(channel, 0xb000, 1)); // access mode
+    frames.extend(transfer_pak_write(channel, 0xc000, 0x0a)); // Game Boy 0x0000: RAM enable
+    frames.extend(transfer_pak_write(channel, 0xa000, 2)); // bank 2
+    let [high, low] = pak_address(0xe000);
+    frames.extend(pif_frame(channel, &[3, 33, 2, high, low], 33));
+    frames.extend(transfer_pak_write(channel, 0xe000, 0));
+    frames
+}

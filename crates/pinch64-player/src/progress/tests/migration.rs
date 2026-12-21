@@ -328,6 +328,7 @@ fn exports_preserve_header_case_and_place_mounted_cards_by_port() {
         devices,
         [Some(2), Some(3), None, Some(1)],
         42,
+        &Default::default(),
     )
     .unwrap();
 
