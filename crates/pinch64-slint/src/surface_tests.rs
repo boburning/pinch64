@@ -3172,11 +3172,19 @@ fn a_refused_quick_load_reason_is_on_the_focused_back_row() {
     });
     ui.show().unwrap();
     let back = button(&ui, "Back to pause menu");
-    let reason = back.accessible_description().unwrap();
-    assert!(
-        reason.starts_with("Loading would replace your cartridge progress."),
-        "{reason}"
+    assert_eq!(
+        back.accessible_description().unwrap(),
+        "Loading would replace your cartridge progress. Save a new temporary state to keep your current progress."
     );
+    ui.set_progress(ProgressView {
+        status: PointStatus::Idle,
+        ..ui.get_progress()
+    });
+    assert_eq!(back.accessible_description().unwrap(), "");
+    ui.set_progress(ProgressView {
+        status: PointStatus::ProtectProgress,
+        ..ui.get_progress()
+    });
     // A copy result still takes the row's description first.
     ui.set_progress(ProgressView {
         copy_result: CopyResult {

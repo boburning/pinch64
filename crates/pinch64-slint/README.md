@@ -390,7 +390,8 @@ the game stays paused instead. "State saved" or "State loaded" shows
 over the game. With Orca on Linux, each quick save, quick load and
 screenshot result is spoken once, and a quick save or load from the pause
 menu keeps focus on the same row. If a load is refused, the game stays
-paused on **Game progress…** with the reason. During frame advance, or
+paused on **Game progress…** with the reason, which a screen reader
+also hears on the focused **Back to pause menu**. During frame advance, or
 while the game runs only until a Pak change, pause first: the quick keys
 show "Couldn’t save a state now" or "Couldn’t load a state now". The
 game's controls, speed and rumble stay live during a quick save, and a
