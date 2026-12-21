@@ -1488,8 +1488,9 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
             );
         }
     }
-    // Recovery reruns requests as replays. Whether they waited for their
-    // pictures leaves the machine and renderer continuation the same.
+    // The recovery checkpoint follows the session's replays. Whether they
+    // waited for their pictures leaves the machine and renderer continuation
+    // the same.
     assert_eq!(
         std::fs::read(scratch.0.join("1-true.recovery")).unwrap(),
         std::fs::read(scratch.0.join("1-false.recovery")).unwrap()
