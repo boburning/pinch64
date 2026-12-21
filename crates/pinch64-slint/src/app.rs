@@ -18,7 +18,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
-use crate::input::{Context, Keys};
+use crate::input::{Context, Keys, Mods};
 use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
@@ -413,7 +413,13 @@ impl Desktop {
                     let used = match event.state {
                         ElementState::Pressed => self.keys.press(
                             key,
-                            !self.modifiers.is_empty(),
+                            if self.modifiers.is_empty() {
+                                Mods::None
+                            } else if self.modifiers == ModifiersState::SHIFT {
+                                Mods::Shift
+                            } else {
+                                Mods::Other
+                            },
                             event.repeat,
                             *is_synthetic,
                             self.player.keys(),

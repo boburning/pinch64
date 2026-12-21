@@ -95,9 +95,12 @@ Release the button before using it in the game.
 | Slow motion on or off | Shift+F8 |
 | Move between menu controls | Tab or Shift+Tab |
 
-On the first gamepad, hold Back with the right trigger to fast-forward, or
-with the left trigger for slow motion. During play Back pauses when you
-release it, unless a trigger changed the speed while you held it.
+On the first gamepad, hold Back and then press the right trigger to
+fast-forward, or the left trigger for slow motion. During play Back pauses
+when you release it, unless a trigger changed the speed while you held it.
+A trigger you were already holding, such as Z, stays in the game, so you
+can still pause while holding Z. Only Shift toggles a speed; Tab or F8 with
+Ctrl, Alt or another modifier does nothing during play.
 
 Press F9 during play to hold the game for frame advance. The picture
 stays and no menu opens. Each later F9 runs the game to its next video
@@ -129,7 +132,7 @@ Pausing, frame advance or switching to another window turns both off;
 press the key again to continue. The picture left on screen when
 fast-forward ends can be a fraction of a second behind the game until the
 next field. None of these keys can be assigned to a game control. A
-trigger held with Back never reaches the game.
+trigger that changes speed does not reach the game.
 
 Open **Keyboard…** while paused to see all current bindings. Choose a
 control and press an unmodified key. Using an assigned key swaps the two

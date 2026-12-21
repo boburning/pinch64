@@ -76,7 +76,8 @@ pub struct Hold {
     pub blank: bool,
 }
 
-/// Uncapped play while [`Player::set_fast_forward`] holds it on. The guest
+/// Uncapped play while [`Player::set_fast_forward`] or the primary gamepad's
+/// Back and right trigger chord holds it on. The guest
 /// runs exactly as at 1x. The host stops waiting, mutes audio and produces at
 /// most about one picture per 60 Hz host period.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -2281,12 +2282,18 @@ struct DesktopIo {
     sdl: Sdl,
 }
 
-/// A Back press on the primary gamepad during play. Held with a trigger it
-/// changes speed. Released without one it pauses.
+/// A Back press on the primary gamepad during play. A trigger pressed
+/// while it is held changes speed. Released without one it pauses.
 #[derive(Clone, Copy, Default)]
 struct BackPress {
     armed: bool,
     used: bool,
+    /// Triggers pressed since Back went down, which change speed and are
+    /// hidden from the game. A trigger already held, such as Z, stays a
+    /// game control until released.
+    speed: PadSpeed,
+    /// Triggers released at some point since Back went down.
+    ready: PadSpeed,
 }
 
 /// Speed held on the primary gamepad: Back with the right trigger
@@ -2300,10 +2307,10 @@ struct PadSpeed {
 /// Trigger travel past which a trigger counts as pressed, as for Z.
 const TRIGGER_PRESSED: i16 = 0x4000;
 
-fn triggers(pad: &Gamepad) -> PadSpeed {
+fn released_triggers(pad: &Gamepad) -> PadSpeed {
     PadSpeed {
-        fast: pad.axis(Axis::TriggerRight) > TRIGGER_PRESSED,
-        slow: pad.axis(Axis::TriggerLeft) > TRIGGER_PRESSED,
+        fast: pad.axis(Axis::TriggerRight) <= TRIGGER_PRESSED,
+        slow: pad.axis(Axis::TriggerLeft) <= TRIGGER_PRESSED,
     }
 }
 
@@ -2461,6 +2468,7 @@ impl DesktopIo {
                             // had a chance to see its assignment.
                             recovered_primary = port == 0;
                             if recovered_primary {
+                                self.back = BackPress::default();
                                 for candidate in &mut self.unassigned {
                                     candidate.primary_armed = false;
                                 }
@@ -2473,7 +2481,7 @@ impl DesktopIo {
                         }
                     }
                     // During play Back pauses on release, unless a trigger
-                    // changed speed while it was held.
+                    // pressed while it was held changed speed.
                     Event::GamepadButtonDown {
                         which,
                         button: Button::Back,
@@ -2484,21 +2492,29 @@ impl DesktopIo {
                     {
                         self.back = BackPress {
                             armed: true,
-                            used: gamepads
-                                .pad(0)
-                                .is_some_and(|pad| triggers(pad) != PadSpeed::default()),
+                            ready: gamepads.pad(0).map(released_triggers).unwrap_or_default(),
+                            ..BackPress::default()
                         };
                     }
                     Event::GamepadAxisMotion {
                         which,
-                        axis: Axis::TriggerLeft | Axis::TriggerRight,
+                        axis: axis @ (Axis::TriggerLeft | Axis::TriggerRight),
                         value,
                         ..
-                    } if self.back.armed
-                        && value > TRIGGER_PRESSED
-                        && gamepads.port_of(which) == Some(0) =>
-                    {
-                        self.back.used = true;
+                    } if self.back.armed && gamepads.port_of(which) == Some(0) => {
+                        let back = &mut self.back;
+                        let (ready, speed) = if axis == Axis::TriggerRight {
+                            (&mut back.ready.fast, &mut back.speed.fast)
+                        } else {
+                            (&mut back.ready.slow, &mut back.speed.slow)
+                        };
+                        if value <= TRIGGER_PRESSED {
+                            *ready = true;
+                            *speed = false;
+                        } else if *ready {
+                            *speed = true;
+                            back.used = true;
+                        }
                     }
                     Event::GamepadButtonUp {
                         which,
@@ -2555,6 +2571,7 @@ impl DesktopIo {
                             self.menu_buttons_held[port] = 0;
                             if port == 0 {
                                 commands.clear();
+                                self.back = BackPress::default();
                             }
                         }
                     }
@@ -2607,11 +2624,15 @@ impl DesktopIo {
                 continue;
             }
             self.calibration.correct(pad, state);
-            // Triggers held with the primary pad's Back change speed and
-            // never reach the game.
-            let hotkey = port == 0 && pad.button(Button::Back);
+            // Triggers that change speed never reach the game.
+            let speed = if port == 0 {
+                self.back.speed
+            } else {
+                PadSpeed::default()
+            };
             let pressed = |source: u8| match source {
-                2 | 16 if hotkey => false,
+                2 if speed.slow => false,
+                16 if speed.fast => false,
                 14 => pad.button(Button::East),
                 15 => pad.button(Button::North),
                 16 => pad.axis(Axis::TriggerRight) > TRIGGER_PRESSED,
@@ -2625,13 +2646,19 @@ impl DesktopIo {
         }
     }
 
-    /// Speed held on the primary gamepad: Back with a trigger.
+    /// Speed held on the primary gamepad: a trigger pressed while Back is
+    /// held.
     fn pad_speed(&self) -> PadSpeed {
-        self.gamepads
-            .as_ref()
-            .and_then(|pads| pads.pad(0))
-            .filter(|pad| self.missing & 1 == 0 && pad.button(Button::Back))
-            .map_or_else(PadSpeed::default, triggers)
+        let present = self.missing & 1 == 0
+            && self
+                .gamepads
+                .as_ref()
+                .is_some_and(|pads| pads.pad(0).is_some());
+        if present {
+            self.back.speed
+        } else {
+            PadSpeed::default()
+        }
     }
 
     fn pump(
@@ -4672,11 +4699,22 @@ mod tests {
         pad.set_virtual_button(BACK, false).unwrap();
         assert_eq!(play(io), (0, vec![], PadSpeed::default()));
 
-        // A trigger already held when Back goes down counts too, even when
-        // both are released before the next poll.
+        // A trigger already held when Back goes down, such as Z, stays a
+        // game control, and releasing Back still pauses.
         pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
         play(io);
         pad.set_virtual_button(BACK, true).unwrap();
+        assert_eq!(play(io), (0x2000, vec![], PadSpeed::default()));
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(
+            play(io),
+            (0x2000, vec![MenuCommand::TogglePause], PadSpeed::default())
+        );
+        // Pressed again while Back is held, it changes speed.
+        pad.set_virtual_button(BACK, true).unwrap();
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        play(io);
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
         assert_eq!(play(io), (0, vec![], slow));
         pad.set_virtual_button(BACK, false).unwrap();
         pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
@@ -4699,8 +4737,17 @@ mod tests {
         pad.set_virtual_button(BACK, false).unwrap();
         assert!(play(io).1.is_empty());
 
+        // Removing the pad mid-chord forgets it, so the next primary's
+        // Back release cannot pause.
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io).2, fast);
         drop(pad);
         drop(connection);
+        io.pump(game, false, None, true);
+        assert!(!io.back.armed);
+        assert_eq!(io.pad_speed(), PadSpeed::default());
         io.pump(None, false, None, false);
     }
 
