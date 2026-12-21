@@ -302,11 +302,7 @@ impl Mixer {
         batches: &[AudioBatch],
         now: Instant,
     ) {
-        let queued = {
-            let mut queue = buffer.queue.lock().unwrap();
-            queue.uncounted = true;
-            queue.frames.len()
-        };
+        let queued = buffer.queue.lock().unwrap().frames.len();
         let tempo = self.fast_tempo(batches, queued, now);
         let health = self.health;
         self.convert(buffer, batches, Some(tempo));
@@ -405,6 +401,9 @@ impl Mixer {
             self.health.startup_silence_frames += startup_silence.saturating_sub(skipped) as u64;
             self.health.dropped_frames += dropped as u64;
             self.health.peak_frames = self.health.peak_frames.max(queue.frames.len() as u64);
+            // A reopen can clear the queue after tempo selection or between
+            // batches. Mark fast-forward sound under the lock that adds it.
+            queue.uncounted |= tempo.is_some();
             queue.active = true;
             buffer
                 .low

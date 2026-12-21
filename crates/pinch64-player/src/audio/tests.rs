@@ -550,6 +550,47 @@ fn pull_reserve_tracks_demand_before_a_shortage_and_clears_on_refill() {
 }
 
 #[test]
+fn a_reopen_between_fast_forward_batches_keeps_pulls_out_of_paced_health() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    let capacity = Sound::MAX_QUEUE as usize;
+    let reserve = 2 * Sound::TARGET_QUEUE as usize;
+    let pulls = || {
+        let p = buffer.snapshot().pulls;
+        [
+            p.requests,
+            p.low_after_pull,
+            p.short_pulls,
+            p.missing_frames,
+            p.trimmed_frames,
+        ]
+    };
+    // The first fast delivery uses tempo 1. Simulate a device reset
+    // between its batches, after selecting the tempo. The second batch
+    // resumes conversion on an empty queue with the same tempo.
+    mixer.deliver_uncounted(&buffer, &[batch(64)], Instant::now());
+    buffer.clear();
+    mixer.convert(&buffer, &[batch(2 * capacity)], Some(1.0));
+
+    // Lose a full reserve without demand, then trim and run short.
+    // Playback still supplies the newest samples in both modes.
+    let drain = || {
+        assert_eq!(buffer.snapshot().queued_frames, capacity as u64);
+        assert_eq!(pull_frames(&buffer, 16), vec![PCM; 16]);
+        assert_eq!(pull_frames(&buffer, reserve + 1), vec![PCM; reserve]);
+        assert_eq!(buffer.snapshot().queued_frames, 0);
+    };
+    drain();
+    assert_eq!(pulls(), [0; 5]);
+
+    // Leaving fast-forward discards the queue and restores 1x accounting.
+    mixer.clear(&buffer);
+    mixer.deliver(&buffer, &[batch(2 * capacity)]);
+    drain();
+    assert_eq!(pulls(), [2, 1, 1, 1, (capacity - reserve - 16) as u64]);
+}
+
+#[test]
 fn fast_forward_sound_plays_without_counting_until_the_interval_ends() {
     let buffer = available_buffer();
     let mut mixer = Mixer::default();
