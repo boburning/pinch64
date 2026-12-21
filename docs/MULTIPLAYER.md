@@ -577,6 +577,66 @@ in one place before boot. Keep direct links as a later option for rooms
 where the extra hop matters. Measure that hop on real networks, together
 with the paced latency above, before choosing it.
 
+### Observed envelope
+
+This is what the [QUIC trial](../tools/quic-trial/README.md#results) has
+shown as of December 2026. Every room ran the trial's history guest, a
+small test program with all four ports connected, for 240 fields. No
+commercial game has run over the transport, and none of this is product
+code.
+
+| Area | Observed | Not observed |
+| --- | --- | --- |
+| Platforms | Linux x86_64 in a 4-vCPU cloud container; Windows 11 and WSL on one 8-core PC | macOS, Android, other CPUs, two separate machines |
+| Address families | IPv4 loopback; IPv6 loopback in WSL; IPv4 between WSL and Windows over the PC's LAN address | IPv6 between machines, mixed IPv4/IPv6 rooms |
+| Transport | Quinn 0.11.12 over UDP, TLS 1.3 with pinned self-signed keys or invitations | NAT traversal, restrictive or carrier-grade NAT, blocked UDP, signalling, relays |
+| Topology | 2 to 4 peers, host-routed and direct, a peer holding one or more ports | Spectators, a relay between peers |
+| Network profiles | Injected loss of 10, 30 and 50%, reordering, malformed datagrams, 10 to 50 ms one-way latency with jitter, latency rising from 10 to 50 ms | Real internet paths, Wi-Fi, network changes during a session |
+| Timing modes | Fixed delays of 1, 2 and 4, delay chosen at setup from round trips, one raise during a session, rollback with a window | Lowering the delay, rollback that keeps 60 Hz on the container's CPU |
+| Recovery | Departure with neutral controls or a stop, pause and resume, rejoin within a window, a restarted guest resuming from the host's state, host loss with up to two agreed standby guests | Saves and Paks moving with a new host, resync after a digest mismatch |
+
+Every recovery case matched a plain run of the same script, and every
+host-routed refusal stopped the room before boot. The pacing figures come
+from one 4-vCPU container, where a request takes about 11 ms of the
+16.7 ms field, and from the WSL and Windows runs above. They do not predict real networks or real-GPU hosts.
+
+### Later features: dispositions
+
+M6-05 records a disposition for each later feature. None is adopted into
+the product. Each one is reopened only on the condition given.
+
+- **Controlled resync: deferred.** The trial sends a restarted guest the
+  host's confirmed machine state and the guest runs on to match, which
+  shows the transfer. A resync after a mismatch also needs the product's
+  digest and divergence path (see the session contract above), bounded
+  bytes and time measured with a commercial game's state, and every peer
+  checking the result. Reopen when the product has room sessions under
+  #412.
+- **Spectators: deferred.** A spectator needs the state import above plus
+  a confirmed input stream for a peer that owns no port and never holds up
+  confirmation. The trial has no such role. Reopen after product rooms
+  exist and players ask for it.
+- **Late join: deferred.** Resuming a seat the host kept shows how state
+  arrives, but a new player taking a port mid-session depends on how each
+  game handles a controller appearing. Reopen with per-game evidence and a
+  reassignment flow the host approves.
+- **Host migration: trial only.** Host-routed trial rooms survive the
+  host's loss through standby guests agreed at setup, pinned or invited.
+  The product does not adopt it yet: saves, Paks and recovery copies stay
+  with each peer, a second standby guest that cannot reach a live first
+  one splits the room, and late detection of the loss is untested. Reopen
+  once product rooms exist, with those gaps closed or accepted.
+- **Confirmed replay sharing: deferred.** Headless runs already record
+  confirmed inputs (`--movie-out`), and rollback runs report a trace of
+  confirmed requests. Sharing one from a room needs negotiated setup,
+  consent and output without ROM, firmware, credentials or saves, as
+  above. No network trial was run. Reopen with the product's replay
+  format.
+- **Public matchmaking: not pursued.** It needs a hosted service,
+  moderation and an operator, which this package does not authorize.
+  Private invitations and direct endpoints remain the path. Reopen only
+  with an owner decision on hosting and its costs.
+
 ### Pacing, interruption and later features
 
 Use an externally owned, measured policy over RTT/jitter/loss/reordering,
