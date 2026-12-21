@@ -164,8 +164,8 @@ Pinch64 `<command>` line first: ES-DE uses the first command unless you
 choose another under **Other settings › Alternative emulators**. Leave
 out the extensions Pinch64 does not open, such as `.7z` and `.ndd`.
 
-On Linux, ES-DE does not see the exit status, because it starts the
-command in the background. When a game cannot be opened, Pinch64 shows
+On Linux, ES-DE waits for Pinch64 to close but does not see its exit
+status, because it runs the command as a shell background job. When a game cannot be opened, Pinch64 shows
 why; close its window with the keyboard or mouse to return to ES-DE.
 
 ## Controls
