@@ -1170,10 +1170,11 @@ impl Rdp {
         Ok(self.undelivered.then(|| image.into()))
     }
 
-    /// Scan out a field nobody sees: submit the same work as
-    /// [`Self::scanout_image`] without waiting for it or keeping an image,
-    /// so later scanouts continue exactly as if this one had been shown.
-    /// Discards an undelivered image.
+    /// Scan out a field nobody sees: submit the same VI work as
+    /// [`Self::scanout`] and [`Self::scanout_image`], but neither wait for it
+    /// as the first does nor keep an image as the second does, so later
+    /// scanouts continue exactly as if this one had been shown. Discards an
+    /// undelivered image.
     pub fn skip_scanout(&mut self) -> Result<(), RdpError> {
         self.scanout_size = None;
         self.undelivered = false;
@@ -1760,9 +1761,7 @@ mod frontend_device_tests {
             );
             // A skipped field discards an undelivered image and leaves none,
             // so even an owned device can be rebuilt.
-            if device.is_frontend() {
-                skipped.scanout_image().unwrap().unwrap();
-            }
+            skipped.scanout_image().unwrap().unwrap();
             skipped.skip_scanout().unwrap();
             assert_eq!(skipped.deliver_image(), None, "frontend {on_frontend}");
             skipped.rebuild().unwrap();

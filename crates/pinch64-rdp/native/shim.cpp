@@ -1252,7 +1252,11 @@ extern "C" int p64_rdp_skip_scanout(p64_rdp *rdp)
 		// continuation and blank-field history advance as they would there,
 		// but wait for none of it. Granite releases the image after the
 		// frame context recycles. An undelivered image is no longer the latest
-		// field's.
+		// field's. With mirrored RDRAM nothing waits for the coherency upload
+		// here: rotating marks processor work pending, so the next host access
+		// idles behind it, as after p64_rdp_scanout_image. The VI's previous
+		// image stays in a sampled layout rather than the transfer layout a
+		// readback leaves; only options off by default ever read it.
 		rdp->processor->scanout(RDP::ScanoutOptions{});
 		rdp->latest_image.reset();
 		// Resolving VI sources can overlap a failed mirror copy.

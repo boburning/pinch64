@@ -335,7 +335,8 @@ enum CartridgeAction {
     /// the last request every entry is known and the remaining predictions
     /// are repaired. Each request reports the replay trace line of its last
     /// execution, which a correct session shares with `cartridge run
-    /// --replay-trace` on the same script, and the report adds rollback
+    /// --replay-trace` on the same script (under --render, replayed fields
+    /// lack pictures unless --replay-pictures), and the report adds rollback
     /// counts and host times. Audio, the save and Rumble Pak motor states
     /// are published only from confirmed requests, and so are Controller Pak
     /// bytes, each port's to its own --pak-out. Exits 0 when every request

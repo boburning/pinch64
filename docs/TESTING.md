@@ -3812,8 +3812,9 @@ retirements over all timelines, those by blocks kept across a restart, and
 the restarts. A test with an input-dependent loop that generated code runs
 checks that such a session reports the reference engine's plain trace,
 with generated code running replays as well as first executions. In an
-`rdp` build, a rendered session on the native engine must also report the
-reference engine's plain pictures when generated code computes the colour
+`rdp` build, a rendered session on the native engine with `--replay-pictures`
+must also report the reference engine's plain pictures when generated code
+computes the colour
 each RDP list leaves for the next, so restores take back the renderer's
 predicted state and the engine's timeline together.
 

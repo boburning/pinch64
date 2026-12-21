@@ -1488,6 +1488,12 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
             );
         }
     }
+    // Recovery reruns requests as replays. Whether they waited for their
+    // pictures leaves the machine and renderer continuation the same.
+    assert_eq!(
+        std::fs::read(scratch.0.join("1-true.recovery")).unwrap(),
+        std::fs::read(scratch.0.join("1-false.recovery")).unwrap()
+    );
     // The rendering setting is part of the contract a resume checks.
     let recovery = scratch.0.join("1-true.recovery");
     let (output, report) = rollback_json(
@@ -1522,8 +1528,16 @@ fn a_rendered_native_cpu_rollback_session_reports_the_reference_runs_pictures() 
     assert!(output.status.success(), "{plain}");
     let expected = traces(&plain);
     for late in [LAYOUTS[0], LAYOUTS[2]] {
-        let (output, report) =
-            rollback_json(&rom, &[&common[..], late, &["--engine", "native"]].concat());
+        let native = [&common[..], late, &["--engine", "native"]].concat();
+        // Without replayed fields' pictures, the rest of the trace matches.
+        let (output, report) = rollback_json(&rom, &native);
+        assert!(output.status.success(), "{late:?}: {report}");
+        assert_eq!(
+            traces(&report),
+            without_replayed_pictures(&report, &expected),
+            "{late:?}"
+        );
+        let (output, report) = rollback_json(&rom, &[&native[..], &["--replay-pictures"]].concat());
         assert!(output.status.success(), "{late:?}: {report}");
         assert_eq!(report["complete"], true, "{late:?}");
         assert_eq!(report["engine"], "native");
