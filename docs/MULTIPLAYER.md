@@ -529,8 +529,13 @@ plus one. In one round with 10 to 50 ms each way, clean, with loss and
 with jitter, that kept 49 of 54 rooms on pace, where a fixed delay of 2
 left every 25 and 50 ms room late for every request. The miss rate varied
 between runs, a room that fell behind never caught up, and jitter often
-needed more margin with four peers, so a delay that changes during the
-session is the next step.
+needed more margin with four peers. The host can also raise the delay
+during the session, at a pause of no length that every peer agrees: the
+requests the raise leaves without a new entry hold the last one applied,
+so no entry already sent is skipped or replayed. When latency rose from 10
+to 50 ms, 9 of 10 rooms that raised the delay kept pace and none of 10
+that did not. The trial does not lower the delay, which would skip or
+merge entries already sent.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and

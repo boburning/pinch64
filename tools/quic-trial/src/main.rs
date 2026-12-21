@@ -522,9 +522,16 @@ struct PeerOptions {
     /// `jitter_us` more.
     latency_us: u64,
     jitter_us: u64,
+    /// From this request on, send every datagram this many microseconds
+    /// late in place of `latency_us`.
+    latency_change: Option<(u32, u64)>,
     /// Let the host choose the delay, from `delay` up to this, from the
     /// links' round-trip times at setup.
     delay_auto: Option<u32>,
+    /// On a host that chooses the delay, check the links' round trips
+    /// again every this many requests, and change the delay at an agreed
+    /// pause if they need another.
+    readapt: Option<u32>,
     image: PathBuf,
     script: PathBuf,
 }
@@ -532,7 +539,8 @@ struct PeerOptions {
 impl PeerOptions {
     /// How long a datagram this peer sends may be held back.
     fn linger(&self) -> Duration {
-        Duration::from_micros(self.latency_us + self.jitter_us)
+        let changed = self.latency_change.map_or(0, |(_, latency)| latency);
+        Duration::from_micros(self.latency_us.max(changed) + self.jitter_us)
     }
 
     /// The delay as a hello states it: the delay, or the range the host
@@ -598,7 +606,9 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
         invite: None,
         latency_us: 0,
         jitter_us: 0,
+        latency_change: None,
         delay_auto: None,
+        readapt: None,
         image: PathBuf::new(),
         script: PathBuf::new(),
     };
@@ -638,7 +648,15 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             "--jitter-ms" => {
                 options.jitter_us = number::<u64>(value(&mut args, name)?, name)?.min(1000) * 1000
             }
+            "--latency-change" => {
+                let (at, latency) = value(&mut args, name)?
+                    .split_once(':')
+                    .ok_or("--latency-change: REQUEST:MS")?;
+                let latency = number::<u64>(latency, name)?.min(1000) * 1000;
+                options.latency_change = Some((number(at, name)?, latency));
+            }
             "--delay-auto" => options.delay_auto = Some(number(value(&mut args, name)?, name)?),
+            "--readapt" => options.readapt = Some(number(value(&mut args, name)?, name)?),
             "--leave-at" => options.leave_at = Some(number(value(&mut args, name)?, name)?),
             "--vanish-at" => options.vanish_at = Some(number(value(&mut args, name)?, name)?),
             "--pause-at" => options.pause_at = Some(number(value(&mut args, name)?, name)?),
@@ -838,10 +856,33 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
                 .into(),
         );
     }
+    // A host changes the delay at its room's one pause, and the changed
+    // delay is not one a later hello could state: no other pause, and no
+    // rejoin, departure or takeover by the host.
+    if options.readapt.is_some()
+        && (options.readapt == Some(0)
+            || options.delay_auto.is_none()
+            || !options.relay
+            || options.pause_at.is_some()
+            || !options.rejoin.is_zero()
+            || leaving.is_some())
+    {
+        return Err(
+            "peer: --readapt 1 or more, with --delay-auto, on a relaying host without --pause-at, --rejoin-ms, --leave-at or --vanish-at"
+                .into(),
+        );
+    }
     // Longer injected latencies were not run; past about a second the
     // trial's waits for a peer's last datagrams no longer hold.
-    if options.latency_us + options.jitter_us > 500_000 {
-        return Err("peer: --latency-ms and --jitter-ms up to 500 ms together".into());
+    if options.latency_us + options.jitter_us > 500_000
+        || options.latency_change.is_some_and(|(at, latency)| {
+            at >= options.fields || latency + options.jitter_us > 500_000
+        })
+    {
+        return Err(
+            "peer: --latency-ms or --latency-change and --jitter-ms up to 500 ms together; --latency-change before --fields"
+                .into(),
+        );
     }
     if options.withhold.is_some() && !options.relay {
         return Err("peer: --withhold on a relaying host".into());
@@ -877,14 +918,15 @@ fn at_rest(script: &Script) -> [Option<ControllerState>; 4] {
         .map(|port| port.map(|_| ControllerState::default()))
 }
 
-/// The independent expectation: one session applying every entry `delay`
-/// requests late, with connected ports at rest before the first.
-fn plain(bytes: &[u8], script: &Script, fields: u32, delay: u32) -> Vec<[u8; 32]> {
+/// The independent expectation: one session applying every entry as many
+/// requests late as the timeline's delay, with connected ports at rest
+/// before the first.
+fn plain(bytes: &[u8], script: &Script, fields: u32, timeline: Timeline) -> Vec<[u8; 32]> {
     let mut session = boot(bytes);
     let rest = at_rest(script);
     (0..fields)
         .map(|field| {
-            let ports = match field.checked_sub(delay) {
+            let ports = match timeline.entry(field) {
                 Some(entry) => script.ports_at(u64::from(entry)),
                 None => rest,
             };
@@ -1095,15 +1137,19 @@ fn keys(directory: &Path) -> Result<(CertificateDer<'static>, PrivateKeyDer<'sta
     ))
 }
 
-/// A UDP socket that sends every datagram `latency` (plus up to `jitter`)
-/// late, as a longer network path would. QUIC sees it as such: its RTT
-/// estimate, acknowledgements and resends all include it. Datagrams keep
-/// their order, as behind a queue: one never leaves before the one sent
-/// ahead of it.
+/// The latency `Delayed` adds, in microseconds. A peer is a process of
+/// its own, so one value serves its endpoints, and the session can change
+/// it at a request.
+static LATENCY_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A UDP socket that sends every datagram `LATENCY_US` (plus up to
+/// `jitter`) late, as a longer network path would. QUIC sees it as such:
+/// its RTT estimate, acknowledgements and resends all include it.
+/// Datagrams keep their order, as behind a queue: one never leaves before
+/// the one sent ahead of it, even when the latency falls.
 #[derive(Debug)]
 struct Delayed {
     inner: Arc<dyn quinn::AsyncUdpSocket>,
-    latency: Duration,
     jitter_us: u64,
     /// The state of the jitter's xorshift generator.
     state: std::sync::atomic::AtomicU64,
@@ -1139,8 +1185,9 @@ impl quinn::AsyncUdpSocket for Delayed {
         }
         let due = {
             let mut last = self.last.lock().expect("not poisoned");
-            *last = (tokio::time::Instant::now() + self.latency + Duration::from_micros(extra))
-                .max(*last);
+            let latency = LATENCY_US.load(Ordering::Relaxed);
+            *last =
+                (tokio::time::Instant::now() + Duration::from_micros(latency + extra)).max(*last);
             *last
         };
         let held = Held {
@@ -1185,8 +1232,7 @@ fn endpoint(
     server: Option<quinn::ServerConfig>,
     options: &PeerOptions,
 ) -> Result<quinn::Endpoint, String> {
-    let latency = Duration::from_micros(options.latency_us);
-    if latency.is_zero() && options.jitter_us == 0 {
+    if options.latency_us == 0 && options.jitter_us == 0 && options.latency_change.is_none() {
         return match server {
             Some(server) => quinn::Endpoint::server(server, address),
             None => quinn::Endpoint::client(address),
@@ -1218,7 +1264,6 @@ fn endpoint(
     let delayed = Arc::new(Delayed {
         queue,
         inner,
-        latency,
         jitter_us: options.jitter_us,
         last: std::sync::Mutex::new(tokio::time::Instant::now()),
         state: std::sync::atomic::AtomicU64::new(
@@ -2274,8 +2319,9 @@ fn spawn_rejoins(
 enum Control {
     /// Run every request before this one, then end.
     Stop(u32),
-    /// Run every request before this one, then wait for `Resume`.
-    Pause(u32),
+    /// Run every request before this one, then wait for `Resume`; with a
+    /// delay, run the requests from this one on with it.
+    Pause(u32, Option<u32>),
     Resume,
     /// This guest knows of the pause before this request.
     Heard(u32),
@@ -2289,7 +2335,8 @@ impl Control {
     fn encode(self) -> Vec<u8> {
         match self {
             Self::Stop(at) => format!("stop {at}\n"),
-            Self::Pause(at) => format!("pause {at}\n"),
+            Self::Pause(at, None) => format!("pause {at}\n"),
+            Self::Pause(at, Some(delay)) => format!("pause {at} delay {delay}\n"),
             Self::Resume => "resume\n".to_owned(),
             Self::Heard(at) => format!("heard {at}\n"),
             Self::Paused(at) => format!("paused {at}\n"),
@@ -2303,11 +2350,17 @@ impl Control {
         if line == "resume" {
             return Some(Self::Resume);
         }
+        if let Some((at, delay)) = line
+            .strip_prefix("pause ")
+            .and_then(|rest| rest.split_once(" delay "))
+        {
+            return Some(Self::Pause(at.parse().ok()?, Some(delay.parse().ok()?)));
+        }
         let (word, number) = line.split_once(' ')?;
         let number: u32 = number.parse().ok()?;
         match word {
             "stop" => Some(Self::Stop(number)),
-            "pause" => Some(Self::Pause(number)),
+            "pause" => Some(Self::Pause(number, None)),
             "heard" => Some(Self::Heard(number)),
             "paused" => Some(Self::Paused(number)),
             "ask-pause" => Some(Self::AskPause(number)),
@@ -2317,7 +2370,7 @@ impl Control {
 
     /// Whether a host sends this message, rather than a guest.
     fn sent_by_host(self) -> bool {
-        matches!(self, Self::Stop(_) | Self::Pause(_) | Self::Resume)
+        matches!(self, Self::Stop(_) | Self::Pause(..) | Self::Resume)
     }
 }
 
@@ -2350,10 +2403,58 @@ fn send_acked(
     });
 }
 
-/// The last request count every peer can reach once a peer is gone: no
-/// request needs an entry of its ports past those held.
-fn agreed_stop(held: u32, delay: u32, fields: u32) -> u32 {
-    held.saturating_add(delay).min(fields)
+/// The delay each request runs with: `before`, until a raise agreed at a
+/// pause takes over from that request on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Timeline {
+    before: u32,
+    change: Option<(u32, u32)>,
+}
+
+impl Timeline {
+    fn delay(self, request: u32) -> u32 {
+        match self.change {
+            Some((at, delay)) if request >= at => delay,
+            _ => self.before,
+        }
+    }
+
+    /// The entry a request uses, if any: none while the ports are at rest.
+    /// After a raise, the requests that the new delay leaves without a
+    /// new entry hold the last entry applied before it, as a held
+    /// controller would, so every entry is applied once and in order and
+    /// none is replayed.
+    fn entry(self, request: u32) -> Option<u32> {
+        let new = request.checked_sub(self.delay(request));
+        match self.change {
+            Some((at, _)) if request >= at => new.max(at.checked_sub(self.before + 1)),
+            _ => new,
+        }
+    }
+
+    /// The last request count every peer can reach once a peer is gone:
+    /// no request needs an entry of its ports past those held.
+    fn stop(self, held: u32, fields: u32) -> u32 {
+        let before = held.saturating_add(self.before);
+        match self.change {
+            Some((at, delay)) if before >= at => held.saturating_add(delay).max(at),
+            _ => before,
+        }
+        .min(fields)
+    }
+
+    /// How many entries of each port the requests before `stop` use.
+    fn needed(self, stop: u32) -> u32 {
+        let before = match self.change {
+            Some((at, _)) => stop.min(at),
+            None => stop,
+        };
+        let after = match self.change {
+            Some((at, delay)) if stop > at => stop - delay.min(stop),
+            _ => 0,
+        };
+        before.saturating_sub(self.before).max(after)
+    }
 }
 
 /// One peer's session state across its links.
@@ -2393,6 +2494,12 @@ struct Peer<'a> {
     resumed_us: u64,
     /// The requests this peer has passed the pause check for.
     checked: u32,
+    /// The delay of each request, with any change agreed at the pause.
+    timeline: Timeline,
+    /// The range a host chooses the delay from, and a guest takes it in.
+    range: Option<(u32, u32)>,
+    /// On a host, the links' round trips when it changed the delay.
+    readapt_rtts_us: Vec<u64>,
     /// What a guest needs to link again, and where links send events.
     endpoint: quinn::Endpoint,
     contract_text: &'a str,
@@ -3061,12 +3168,23 @@ impl Peer<'_> {
             }
             // The host withholds what would let this peer pass the pause
             // until the pause has arrived, so a late one is a fault.
-            Control::Pause(at) if at < self.checked => {
+            Control::Pause(at, _) if at < self.checked => {
                 return Err(format!(
                     "the pause at {at} arrived after this peer passed it"
                 ));
             }
-            Control::Pause(at) if self.pause.is_none() && self.paused_at.is_none() => {
+            Control::Pause(at, delay) if self.pause.is_none() && self.paused_at.is_none() => {
+                // A guest takes only a raise, within the range it offered
+                // at setup.
+                if let Some(delay) = delay
+                    && (delay <= self.timeline.before
+                        || !self.range.is_some_and(|(_, most)| delay <= most))
+                {
+                    return Err(format!(
+                        "the host changed the delay to {delay}, not a raise within the range this peer offered"
+                    ));
+                }
+                self.timeline.change = delay.map(|delay| (at, delay));
                 self.pause = Some(at);
                 send_control(&self.links[0].connection, Control::Heard(at));
             }
@@ -3083,7 +3201,7 @@ impl Peer<'_> {
                     *waiting = true;
                 }
             }
-            Control::AskPause(ms) => self.agree_pause(ms),
+            Control::AskPause(ms) => self.agree_pause(ms, None),
             _ => {}
         }
         Ok(())
@@ -3101,7 +3219,7 @@ impl Peer<'_> {
     /// cannot finish request `P - 1` and pass the check for P. Every
     /// peer can reach P, since each keeps making its own entries until
     /// then.
-    fn agree_pause(&mut self, ms: u32) {
+    fn agree_pause(&mut self, ms: u32, delay: Option<u32>) {
         let options = self.options;
         if self.pause.is_some()
             || self.paused_at.is_some()
@@ -3123,18 +3241,44 @@ impl Peer<'_> {
             })
             .max()
             .unwrap_or(0)
-            .saturating_add(options.delay + 1)
+            .saturating_add(self.timeline.before + 1)
             .max(self.checked);
         if at >= options.fields {
             return;
         }
         self.pause = Some(at);
         self.pause_ms = ms;
+        self.timeline.change = delay.map(|delay| (at, delay));
         self.waiting = vec![false; self.links.len()];
-        let cap = at.saturating_sub(options.delay + 1);
+        let cap = at.saturating_sub(self.timeline.before + 1);
         for link in self.links.iter_mut().filter(|link| link.closed.is_none()) {
             link.cap = cap;
-            send_control(&link.connection, Control::Pause(at));
+            send_control(&link.connection, Control::Pause(at, delay));
+        }
+    }
+
+    /// On a host that chooses the delay, choose it again from the links'
+    /// round trips now, and agree a pause to raise it if it needs to. A
+    /// room raises its delay once, at its one pause. It does not lower
+    /// it: every entry already sent is scheduled for its request, and a
+    /// lower delay would have to skip or merge some.
+    fn readapt(&mut self) {
+        let Some((floor, most)) = self.range else {
+            return;
+        };
+        let rtts: Vec<Duration> = self
+            .links
+            .iter()
+            .filter(|link| link.closed.is_none())
+            .map(|link| link.connection.rtt())
+            .collect();
+        let delay = self.timeline.before;
+        let chosen = choose_delay(floor, most, self.options.pace, &rtts);
+        if chosen > delay {
+            self.agree_pause(0, Some(chosen));
+            if self.timeline.change.is_some() {
+                self.readapt_rtts_us = rtts.iter().map(|rtt| rtt.as_micros() as u64).collect();
+            }
         }
     }
 
@@ -3349,7 +3493,7 @@ impl Peer<'_> {
     fn end_seat(&mut self, ports: Vec<usize>, held: u32, cause: String) {
         let fields = self.options.fields;
         self.departed.push(Departure { ports, held, cause });
-        let stop = agreed_stop(held, self.options.delay, fields);
+        let stop = self.timeline.stop(held, fields);
         let stop = self.stop.map_or(stop, |earlier| earlier.min(stop));
         self.stop = Some(stop);
         // Each remaining guest acknowledges the stop's stream; its link
@@ -3374,7 +3518,7 @@ impl Peer<'_> {
     fn complete(&self, index: usize) -> bool {
         let link = &self.links[index];
         let needed = match self.stop {
-            Some(stop) => stop.saturating_sub(self.options.delay),
+            Some(stop) => self.timeline.needed(stop),
             None => self.options.fields,
         };
         // A host keeps a link open until its guest has the latest stop.
@@ -3389,6 +3533,7 @@ impl Peer<'_> {
 }
 
 async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
+    LATENCY_US.store(options.latency_us, std::sync::atomic::Ordering::Relaxed);
     let bytes = std::fs::read(&options.image).map_err(|error| error.to_string())?;
     let script_text = std::fs::read_to_string(&options.script).map_err(|e| e.to_string())?;
     let script = Script::parse(&script_text)
@@ -3451,6 +3596,7 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
     // The room runs with the delay its host chose, and so does its
     // contract; later hellos state it as a fixed delay.
     let mut delay_rtts_us = Vec::new();
+    let range = options.delay_auto.map(|most| (options.delay, most));
     if let Some(agreed) = agreed {
         contract_text = contract_text.replace(
             &format!("timeline delay {}", options.delay),
@@ -3563,6 +3709,12 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         paused_ns: 0,
         resumed_us: 0,
         checked: 0,
+        timeline: Timeline {
+            before: options.delay,
+            change: None,
+        },
+        range,
+        readapt_rtts_us: Vec::new(),
         endpoint: endpoint.clone(),
         contract_text: &contract_text,
         contract: &contract,
@@ -3622,9 +3774,23 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         if peer.stop.is_some_and(|stop| request >= stop) {
             break;
         }
+        if let Some((at, latency)) = options.latency_change
+            && at == request
+        {
+            LATENCY_US.store(latency, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(every) = options.readapt
+            && peer.relay
+            && request > 0
+            && request % every == 0
+            && peer.pause.is_none()
+            && peer.paused_at.is_none()
+        {
+            peer.readapt();
+        }
         if options.pause_at == Some(request) {
             if peer.relay {
-                peer.agree_pause(options.pause_ms);
+                peer.agree_pause(options.pause_ms, None);
             } else {
                 send_control(
                     &peer.links[0].connection,
@@ -3718,7 +3884,7 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         for index in 0..peer.links.len() {
             peer.send(index, false);
         }
-        let ports = match request.checked_sub(options.delay) {
+        let ports = match peer.timeline.entry(request) {
             None => rest,
             Some(entry) => {
                 let waited = Instant::now();
@@ -3843,6 +4009,8 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         "ports": options.ports.iter().map(|port| port + 1).collect::<Vec<_>>(),
         "links": reports,
         "delay": options.delay,
+        "delay_change": peer.timeline.change,
+        "readapt_rtts_us": peer.readapt_rtts_us,
         "fields": options.fields,
         "pace_hz": options.pace,
         "setup_ms": setup_ns as f64 / 1e6,
@@ -3988,6 +4156,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut drop_ms: Option<u32> = None;
     let mut invited = false;
     let mut delay_auto: Option<u32> = None;
+    let mut readapt: Option<u32> = None;
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         let name = arg.as_str();
@@ -4002,7 +4171,8 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "--pause-ms" => pause_ms = number(value(&mut args, name)?, name)?,
             "--rejoin-ms" => rejoin_ms = number(value(&mut args, name)?, name)?,
             "--drop-ms" => drop_ms = Some(number(value(&mut args, name)?, name)?),
-            "--drop" | "--timeout-ms" | "--pace-hz" | "--latency-ms" | "--jitter-ms" => {
+            "--drop" | "--timeout-ms" | "--pace-hz" | "--latency-ms" | "--jitter-ms"
+            | "--latency-change" => {
                 extra.push(arg.clone());
                 extra.push(value(&mut args, name)?.into());
             }
@@ -4010,6 +4180,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "--noise" => noise = true,
             "--invited" => invited = true,
             "--delay-auto" => delay_auto = Some(number(value(&mut args, name)?, name)?),
+            "--readapt" => readapt = Some(number(value(&mut args, name)?, name)?),
             "--ipv6" => listen = "[::1]:0",
             _ if name.starts_with("--") => {
                 // An option given as --name=value may hold a secret.
@@ -4158,9 +4329,27 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             .next_back()
             .unwrap_or(0)
     };
-    let held_back = last("--latency-ms").saturating_add(last("--jitter-ms"));
+    let changed = extra
+        .windows(2)
+        .filter(|pair| pair[0] == "--latency-change")
+        .filter_map(|pair| pair[1].split_once(':')?.1.parse::<u64>().ok())
+        .next_back()
+        .unwrap_or(0);
+    let held_back = last("--latency-ms")
+        .max(changed)
+        .saturating_add(last("--jitter-ms"));
     if held_back > 500 {
-        return Err("room: --latency-ms and --jitter-ms up to 500 ms together".into());
+        return Err(
+            "room: --latency-ms or --latency-change and --jitter-ms up to 500 ms together".into(),
+        );
+    }
+    // The host changes the delay at the room's one pause; it keeps no
+    // seat for a guest to rejoin, and does not leave.
+    if readapt.is_some() && (delay_auto.is_none() || pausing || dropping || host_loss) {
+        return Err(
+            "room: --readapt needs --delay-auto, and not a case where a peer pauses, drops or the host is lost"
+                .into(),
+        );
     }
     if case == "invite-reused" && peers < 3 {
         return Err("room: invite-reused needs three or more peers".into());
@@ -4300,6 +4489,11 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         command.args(&extra);
         if let Some(most) = delay_auto {
             command.args(["--delay-auto", &most.to_string()]);
+        }
+        if let Some(every) = readapt
+            && index == 0
+        {
+            command.args(["--readapt", &every.to_string()]);
         }
         if noise && index == peers - 1 {
             command.arg("--noise");
@@ -4580,7 +4774,43 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         .and_then(|chosen| u32::try_from(chosen).ok())
         .filter(|_| delay_auto.is_some())
         .unwrap_or(delay);
-    let expected: Vec<String> = plain(&bytes, &script, fields, delay)
+    // A delay the host changed at the pause, in the range, from the
+    // request it paused before; the plain session changes it there too.
+    // A guest that left, or that a stop ended, before the pause may not
+    // have heard of it.
+    let ended_before = |report: &serde_json::Value, at: u32| {
+        report["left_at"]
+            .as_u64()
+            .or(report["stopped_at"].as_u64())
+            .is_some_and(|end| end <= u64::from(at))
+    };
+    let host_report = reports.iter().find(|report| report["relay"] == true);
+    let change: Option<(u32, u32)> = host_report
+        .and_then(|report| serde_json::from_value(report["delay_change"].clone()).ok())
+        .flatten();
+    let change_ok = match (readapt, change) {
+        (_, None) => reports
+            .iter()
+            .all(|report| report["delay_change"].is_null()),
+        (None, Some(_)) => false,
+        (Some(_), Some((at, changed))) => {
+            changed > delay
+                && delay_auto.is_some_and(|most| changed <= most)
+                && reports.iter().all(|report| {
+                    let theirs: Option<(u32, u32)> =
+                        serde_json::from_value(report["delay_change"].clone())
+                            .ok()
+                            .flatten();
+                    theirs == change || (theirs.is_none() && ended_before(report, at))
+                })
+        }
+    };
+    let readapt_rtts = host_report.map(|report| report["readapt_rtts_us"].clone());
+    let timeline = Timeline {
+        before: delay,
+        change,
+    };
+    let expected: Vec<String> = plain(&bytes, &script, fields, timeline)
         .iter()
         .map(|digest| hex(digest))
         .collect();
@@ -4643,7 +4873,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         .collect();
     let agreed = if departing {
         let stop = stops[0].filter(|_| stops.iter().all(|other| *other == stops[0]));
-        let latest = u64::from(leave_at + delay).min(u64::from(fields));
+        let latest = u64::from(timeline.stop(leave_at, fields));
         // The host, or the guest that took over from it, saw exactly the
         // faulty peer go, for the case's reason, and stopped where the
         // entries it held end.
@@ -4680,7 +4910,8 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
                 .iter()
                 .filter_map(|departure| departure["held"].as_u64())
                 .min()
-                .map(|held| (held + u64::from(delay)).min(u64::from(fields)))
+                .and_then(|held| u32::try_from(held).ok())
+                .map(|held| u64::from(timeline.stop(held, fields)))
                 == stop;
         // Nobody else saw a departure.
         let only_observer = reports
@@ -4723,10 +4954,14 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     } else {
         None
     };
-    let pause_ok = if pausing {
-        paused.is_some()
-    } else {
-        pauses.iter().all(Option::is_none)
+    // A delay change pauses the room for no time: every peer that ran
+    // to it waited there.
+    let pause_ok = match change {
+        _ if pausing => paused.is_some(),
+        Some((at, _)) => reports.iter().zip(&pauses).all(|(report, pause)| {
+            *pause == Some(u64::from(at)) || (pause.is_none() && ended_before(report, at))
+        }),
+        None => pauses.iter().all(Option::is_none),
     };
     // A guest that dropped within the window linked again once, and the
     // host saw exactly that seat come back; otherwise nobody rejoined.
@@ -4830,6 +5065,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         && migration_ok
         && invites_ok
         && delay_ok
+        && change_ok
         && !leaked;
     let mut peers_out = Vec::new();
     for mut report in reports {
@@ -4876,6 +5112,8 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "leaked": leaked,
             "delay": delay,
             "delay_rtts_us": delay_rtts,
+            "delay_change": change,
+            "readapt_rtts_us": readapt_rtts,
             "stop": agreed,
             "pause": paused,
             "late_guest": (case == "guest-drops-late").then(|| outputs[faulty].2.clone()),
@@ -4978,14 +5216,67 @@ timeline delay 2
     }
 
     #[test]
+    fn a_raised_delay_holds_from_its_pause_on() {
+        let raised = Timeline {
+            before: 2,
+            change: Some((100, 5)),
+        };
+        // Requests 100 to 102 hold entry 97, the last applied; request
+        // 103 applies entry 98, three requests later than before.
+        let entries: Vec<Option<u32>> = (98..105).map(|request| raised.entry(request)).collect();
+        assert_eq!(entries, [96, 97, 97, 97, 97, 98, 99].map(Some).to_vec());
+        assert_eq!(raised.entry(1), None);
+        // A raise before any entry was applied keeps the ports at rest.
+        let early = Timeline {
+            before: 2,
+            change: Some((1, 4)),
+        };
+        assert_eq!(
+            (0..6)
+                .map(|request| early.entry(request))
+                .collect::<Vec<_>>(),
+            [None, None, None, None, Some(0), Some(1)]
+        );
+        // Held entries 0 to 89 end the room before the raise; 0 to 99
+        // after it, with the new delay.
+        assert_eq!(raised.stop(90, 240), 92);
+        assert_eq!(raised.stop(98, 240), 103);
+        assert_eq!(raised.stop(100, 240), 105);
+        assert_eq!(raised.stop(239, 240), 240);
+        // Every request before a stop finds its entries held, and the
+        // stop's own request does not; every entry is applied in order.
+        for timeline in [raised, early] {
+            assert!((1..240).all(|request| timeline.entry(request) >= timeline.entry(request - 1)));
+            for held in 0..200 {
+                let stop = timeline.stop(held, 240);
+                assert!((0..stop).all(|request| timeline.entry(request).is_none_or(|e| e < held)));
+                assert!(
+                    stop == 240 || timeline.entry(stop).is_some_and(|e| e >= held),
+                    "{timeline:?} {held} {stop}"
+                );
+                let used = (0..stop)
+                    .filter_map(|r| timeline.entry(r))
+                    .max()
+                    .map_or(0, |e| e + 1);
+                assert_eq!(timeline.needed(stop), used, "{timeline:?} {stop}");
+            }
+        }
+    }
+
+    #[test]
     fn a_departure_stops_the_room_where_its_entries_end() {
         // Entries 0 to 119 held with delay 2: requests 0 to 121 can run.
-        assert_eq!(agreed_stop(120, 2, 240), 122);
-        assert_eq!(agreed_stop(0, 2, 240), 2);
-        assert_eq!(agreed_stop(239, 2, 240), 240);
+        let fixed = Timeline {
+            before: 2,
+            change: None,
+        };
+        assert_eq!(fixed.stop(120, 240), 122);
+        assert_eq!(fixed.stop(0, 240), 2);
+        assert_eq!(fixed.stop(239, 240), 240);
         for message in [
             Control::Stop(122),
-            Control::Pause(7),
+            Control::Pause(7, None),
+            Control::Pause(7, Some(5)),
             Control::Resume,
             Control::Paused(7),
             Control::AskPause(300),
