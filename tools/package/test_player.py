@@ -471,6 +471,13 @@ class ProfileGuided(TemporaryFiles):
             with self.assertRaisesRegex(player.Failure, "changes player crate features: pinch64-core"):
                 player.train(self.source, self.root, self.env, offline=False)
             command.assert_not_called()
+        # Two copies of one crate whose features merely move between them.
+        twice = "dpi v0.1.2|default\ndpi v0.1.2|std\n"
+        moved = "dpi v0.1.2|default,std\ndpi v0.1.2|std\n"
+        with patch.object(player, "run", side_effect=lambda cmd, *a, **k: (
+                moved if "pinch64-headless" in cmd else twice)):
+            with self.assertRaisesRegex(player.Failure, "dpi"):
+                player.check_trainer_graph(self.source, self.env)
 
     def test_missing_tools_trainer_images_or_profiles_fail(self):
         cases = {

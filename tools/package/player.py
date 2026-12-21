@@ -224,17 +224,19 @@ def trainer(target):
 
 
 def graph(source, env, args):
-    """Features of every node in `cargo tree`, keyed by its full package label."""
+    """Each distinct feature set of every node in `cargo tree`, by package label."""
     nodes = {}
     tree = run(
-        ["cargo", "tree", "--frozen", *args, "-e", "normal,build", "--target", TARGET,
+        # Target crates only: host copies of a crate share its label and
+        # would mask a feature change in the copy the profile applies to.
+        ["cargo", "tree", "--frozen", *args, "-e", "normal,no-proc-macro", "--target", TARGET,
          "--prefix", "none", "-f", "{p}|{f}"],
         source, env,
     )
     for line in tree.splitlines():
         if line:
             label, features = line.removesuffix(" (*)").split("|")
-            nodes.setdefault(label, set()).update(filter(None, features.split(",")))
+            nodes.setdefault(label, set()).add(frozenset(filter(None, features.split(","))))
     return nodes
 
 
@@ -292,13 +294,15 @@ def train(source, work, env, offline):
     run([str(profdata), "merge", "-o", str(merged), str(text)], source, clean)
     # The instrumented build is a second full release tree. Keep only the profile.
     for directory in (target, raw):
-        shutil.rmtree(directory, ignore_errors=True)
+        shutil.rmtree(directory)
     return merged, {
         "inputs": [image.name for image in inputs],
         "fields": TRAINING_FIELDS,
         "excluded": PROFILE_EXCLUDE,
         "trainer": libretro.command_line(command),
-        "llvm_profdata": run([str(profdata), "--version"], source, clean).splitlines()[1].strip(),
+        "llvm_profdata": next(
+            (line.strip() for line in run([str(profdata), "--version"], source, clean).splitlines()
+             if "LLVM version" in line), "unknown"),
         "profile_text_sha256": sha256(text),
     }
 
