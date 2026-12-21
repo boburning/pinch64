@@ -450,11 +450,13 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
     }
     // Only a host-routed room agrees a pause: its host or a guest of it.
     if options.pause_at.is_some_and(|at| at >= options.fields)
-        || (options.pause_at.is_some() && !options.relay && options.connect.len() != 1)
+        || (options.pause_at.is_some()
+            && !options.relay
+            && (options.connect.len() != 1 || options.accept > 0))
         || options.pause_ms > 60_000
     {
         return Err(
-            "peer: --pause-at before --fields, on a relaying host or a peer with one link; --pause-ms up to 60000"
+            "peer: --pause-at before --fields, on a relaying host or a peer with one --connect and no --accept; --pause-ms up to 60000"
                 .into(),
         );
     }
@@ -1363,7 +1365,9 @@ impl Peer<'_> {
                 send_control(&self.links[0].connection, Control::Heard(at));
             }
             Control::Resume => self.resumed = true,
-            Control::Heard(at) if self.pause == Some(at) => {
+            // Even after a stop ended the pause, the guest needs what was
+            // withheld to reach the stop.
+            Control::Heard(_) => {
                 if let Some(link) = self.links.get_mut(from) {
                     link.cap = u32::MAX;
                 }
@@ -1430,13 +1434,21 @@ impl Peer<'_> {
     /// the wait with no resume.
     async fn hold(&mut self, at: u32) -> Result<(), String> {
         let started = Instant::now();
-        let stopped = |peer: &Self| peer.stop.is_some_and(|stop| stop <= at);
+        // Entries stay withheld from a guest until it has heard of the
+        // pause, even after a stop, so that it never passes a pause it
+        // has not heard of.
+        let stopped = |peer: &mut Self| {
+            let stopped = peer.stop.is_some_and(|stop| stop <= at);
+            if stopped {
+                peer.pause = None;
+            }
+            stopped
+        };
         if self.options.relay {
             while !(0..self.links.len())
                 .all(|index| self.waiting[index] || self.links[index].closed.is_some())
             {
                 if stopped(self) {
-                    self.pause = None;
                     return Ok(());
                 }
                 if started.elapsed() > self.options.timeout * 2 {
@@ -1448,7 +1460,6 @@ impl Peer<'_> {
             let resume = Instant::now() + Duration::from_millis(u64::from(self.pause_ms));
             while let Some(left) = resume.checked_duration_since(Instant::now()) {
                 if stopped(self) {
-                    self.pause = None;
                     return Ok(());
                 }
                 self.pump(left.min(Duration::from_millis(5))).await?;
@@ -1462,7 +1473,6 @@ impl Peer<'_> {
             send_control(&self.links[0].connection, Control::Paused(at));
             while !self.resumed {
                 if stopped(self) {
-                    self.pause = None;
                     return Ok(());
                 }
                 self.pump(Duration::from_millis(5)).await?;

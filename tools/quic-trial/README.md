@@ -136,15 +136,17 @@ A peer accepts links from some peers and connects to others:
   checks for a pause before each request. It passes the check for request
   `r` only after running request `r - 1`, which needs entry `r - 1 - DELAY`
   of every port outside its seat, and a guest gets those only from the
-  host. If the host holds entries `0..c` of such a port, that peer can be
-  at most inside request `c + DELAY`. So the host picks P, the largest
-  `c + DELAY + 1` over its own seat and each guest's seat, and no earlier
-  than its own next check. It sends `pause P` to every guest and ignores
-  another request while one is pending or after one has run. Until a guest
-  answers that it has heard, the host sends it no entry from
-  `P - 1 - DELAY` on, so the guest cannot pass the check for P before it
-  knows of the pause, however late the message arrives. A guest that gets
-  a pause it has already passed fails. Each peer stops before request P
+  host. For each seat, let `c` be the fewest entries the host holds of a
+  port outside it: that seat's peer can be at most inside request
+  `c + DELAY`. So the host picks P, the largest `c + DELAY + 1` over its own
+  seat and each guest's seat, and no earlier than its own next check. It
+  sends `pause P` to every guest and ignores another request while one is
+  pending or after one has run. From then until a guest answers that it
+  has heard, the host sends it no entry from `P - 1 - DELAY` on. The guest
+  may already hold such entries of other ports, but not of the port that
+  set its `c`, so it cannot finish request `P - 1` before it knows of the
+  pause, however late the message arrives. This holds after a stop too. A
+  guest that gets a pause it has already passed fails. Each peer stops before request P
   and keeps serving its links, and a guest tells the host it is waiting.
   Once every remaining guest waits, the host waits the pause's length and
   sends `resume`. A guest that does not reach the pause within twice
@@ -393,27 +395,34 @@ the host asked for a 300 ms pause at request 120. Each case ran with no
 faults and with 30% loss and reordering, twice: 24 of 24 rooms matched the
 plain session at every field. Every peer of a room paused before the same
 request: 123 in every room without faults, and 122 or 123 under loss. Each
-peer waited 300 to 326 ms. Without faults no peer waited for an entry;
-under loss the longest wait was 4 to 39 ms.
+peer waited 300 to 322 ms. The longest wait for an entry was under 2 ms
+without faults and 6 to 33 ms under loss.
 
 Four-peer rooms with 30% loss and reordering also matched at delay 1 and
-delay 2, paced and unpaced, three runs of each case: 24 of 24. A build that
-delayed each `pause` and `heard` message by 40 ms or 300 ms matched in 16
-of 16 such rooms of two and four peers. A build whose guests did not wait
-for the resume failed all 4 of its rooms.
+delay 2, paced and unpaced, three runs of each case: 24 of 24. On an
+earlier commit of this change, a build that delayed each `pause` and
+`heard` message by 40 ms or 300 ms matched in 16 of 16 such rooms of two
+and four peers, and a build whose guests did not wait for the resume
+failed all 4 of its rooms.
 
 Review found that the first version picked P one request too early and sent
 entries after the pause that could reach a guest before it: lossy rooms at
 delay 1 failed, and so did a two-peer room with the `pause` message delayed
-40 ms.
+40 ms. A second review found that a departure whose stop was exactly P,
+with a guest's `pause` still in flight, left that guest without the
+withheld entries. A build that reproduces it (a guest leaves at request
+121 after a 400 ms wait, the `pause` to another guest arrives 800 ms late)
+failed before the fix. After it, every peer stopped at 123 and completed,
+in 3 of 3 rooms, with no pause.
 
 The number of requests that started more than 1 ms late for their pace
-varies between runs, with or without a pause. Most peers had 3 to 26. One
-peer in a room without faults had 135, late by a few milliseconds both
-before and after the pause; a room without faults or a pause had one
-peer with 57. In one lossy four-peer room every peer was late for 212 to
-238 requests; three reruns of that case had 8 to 24, and three lossy rooms
-without a pause had 9 to 48. The peers share 4 vCPUs.
+varies between runs, with or without a pause. In the final matrix each peer
+had 2 to 16. On earlier commits of this change one peer in a room without
+faults had 135, late by a few milliseconds both before and after the
+pause, and in one lossy four-peer room every peer was late for 212 to 238
+requests; three reruns of that case had 8 to 24. A room without faults or
+a pause had one peer with 57, and lossy rooms without a pause had 9 to 48.
+At delay 1, paced rooms under loss had up to 164. The peers share 4 vCPUs.
 
 On the same code normal rooms of every size in both topologies matched,
 the refusal cases were refused, and a lossy departure of each kind

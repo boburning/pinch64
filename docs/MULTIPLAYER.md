@@ -484,7 +484,7 @@ request no peer can run, the guest's held entries plus the delay, and
 tells the other guests on a stream it waits to see acknowledged. Every
 remaining peer stopped at the same request with matching state. The host's own departure
 still ends the room without an agreed stop. A guest or the host can ask
-for a pause: the host picks a request no peer can have reached and
+for a pause: the host picks a request no peer can have passed and
 withholds later entries from each guest until it has heard of the pause.
 Every peer stops there, and the host resumes them together once all wait.
 Every peer then matched a plain run at every field, also at delay 1 under
