@@ -463,8 +463,10 @@ The APFloat and Cranelift graphs use per-crate exceptions for
 `Apache-2.0 WITH LLVM-exception` without a global allowance. These exceptions
 name the crate but no version. The license compatibility depends on the
 expression, not the release. If a later version declares a license outside
-the global allow list and its exception, cargo-deny still rejects it. Version bumps of these crates therefore do not
-need a `deny.toml` change. Add a new crate of the release family by name.
+the global allow list and its exception, cargo-deny still rejects it.
+Version bumps of these crates therefore do not need a `deny.toml` change.
+Add a new crate of the release family by name. Do not add a versioned entry
+beside a version-free one: cargo-deny uses only the first matching exception.
 Notices and corresponding source for the shipped versions are checked by the
 package notice work (M5-05), not by this exception list.
 Install the tool with
