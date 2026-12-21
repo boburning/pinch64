@@ -1,12 +1,13 @@
 --- a/vulkan/device.hpp
 +++ b/vulkan/device.hpp
-@@ -255,6 +255,10 @@
+@@ -255,6 +255,11 @@
  	void set_enable_async_thread_frame_context(bool enable);
  
  	void wait_idle();
 +	// Pinch64: wait for the device and destroy deferred objects like
 +	// wait_idle, but keep buffer pools, descriptor pools and device memory
-+	// for the next user of the device, as a frame context rotation does.
++	// for the next user of the device, which normal execution also keeps
++	// across frame context rotations.
 +	void drain_idle();
  	void end_frame_context();
  

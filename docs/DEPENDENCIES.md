@@ -887,17 +887,19 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   patch, or when upstream keeps them across a processor replacement.
 - **Rebuild device drain.** Granite's `Device::wait_idle` also frees its
   buffer and descriptor pools and returns unused device memory to the
-  driver. After a rebuild the new processor allocated all of it again. On
-  the RX 9070 XT the free took about 45 ms of each restore. The first
-  uniform allocation of the rebuilt renderer took about 45 ms more, and
-  the processor's construction 13 ms. The [drain patch](../crates/pinch64-rdp/native/drain-idle.patch)
+  driver. After a rebuild the new processor allocated all of it again. In
+  an instrumented build on the RX 9070 XT, with a median restore of about
+  100 ms, the free took about 45 ms of each restore, the rebuilt
+  renderer's first uniform allocation about 45 ms and the processor's
+  construction 13 ms. The [drain patch](../crates/pinch64-rdp/native/drain-idle.patch)
   adds `Device::drain_idle`. It ends the frame, waits for the device and
   begins every frame context, which destroys the deferred objects
-  (the RDRAM import included), but keeps those pools and that memory. A
-  frame context rotation does the same in normal execution. The shim
-  uses it when it retires a processor for a rebuild, and keeps
-  `wait_idle` for destruction. In a same-batch A/B on that GPU the median
-  rollback restore went from 31 to 51 ms to 4.2 ms
+  (the RDRAM import included). It keeps those pools, that memory, command
+  pool capacity and the framebuffer cache, which normal execution also
+  keeps across rotations. The shim uses it when it retires a processor
+  for a rebuild, and keeps `wait_idle` for destruction. Over four main and
+  three candidate runs of one uninstrumented A/B on that GPU, the median
+  rollback restore went from 31–51 ms to 4.2 ms
   ([#411](https://github.com/boburning/pinch64/issues/411)). Remove the patch
   when upstream offers an equivalent drain.
 - **Empty render-pass attachments.** The build stages Granite's Vulkan sources
