@@ -93,6 +93,31 @@ in the Transfer Pak row of [Peripherals](PERIPHERALS.md).
 | Pokémon Crystal (USA, Europe) (Rev 1) | [Twitch Plays Pokémon Crystal](https://archive.org/details/TwitchPlaysPokemonSaveFiles), `Twitch Plays Pokemon Crystal.zip`, entry `Twitch Plays Pokemon Crystal.sav` | `65b12b2560de5f8a288ea69bf067f77a281b183f2d3761b0593adce24b500b95` | 32 KiB with a 44-byte clock footer. Natural progress. The source does not state the game revision; a private run continued it on Rev 1. |
 | Pokémon Crystal (USA, Europe) (Rev 1) | [Pokémon Crystal Version save file](https://archive.org/details/pokemon-crystal-version_202508), `Pokémon Crystal Version.sav` | `d7d52267846567b65e70c65c5880395329ab899b2bb172d390a0ab9d905a3b15` | 32 KiB plus a 24-byte trailer, a length Pinch64's loader rejects. The runs use its first 32 KiB, without clock data, so the timer starts at day 0 (SHA-256 `b06dbfba60da02d1dc26fd1736bd726b619067b91b66d53b44e6b410490e885a`). Its description says all eight badges. In a private run, Stadium 2's Lab PC said it was not saved at a Pokémon Center, and GB Tower continued it outdoors. After a GB Tower run flew to a town with a Pokémon Center and saved in that Pokémon Center, the Lab PC accepted the written save (a private file, not a published fixture), which then traded with the Gold Pokémon Center save. |
 
+### Game Boy Camera photo save
+
+The Game Boy Camera import run starts from a public save and adds an
+authored test photo, so it contains no one's photographs.
+
+- **Base save.** `Universal_unlocking_save.sav` from
+  [Inject pictures in your Game Boy Camera saves](https://github.com/Raphael-Boichot/Inject-pictures-in-your-Game-Boy-Camera-saves/tree/main/Universal%20cheater%20all%20cameras)
+  (128 KiB, SHA-256
+  `5b5e6a4e27ad547730b878fc33d0aa3423adc926c007fb8cd083cfe036517082`).
+  Its slot table marks all 30 photo slots unused.
+- **Format.** The offsets and the checksum rule come from that repository's
+  save-format notes. The checksum at 0x11D5 is
+  `0x4E + sum` and `0x54 XOR xor` (8-bit) over 0x11B2-0x11D4, which includes
+  the "Magic" word. This reproduces the base save's stored value.
+- **Changes.** The run's save makes one change to the slot table: slot 1
+  becomes photo 1 (0x11B2 = 0x00), with its checksum and its echo at
+  0x11D7-0x11FB updated. Slot 1's image (0x2000-0x2DFF, 16 x 14 tiles,
+  2 bits per pixel) and thumbnail (0x2E00-0x2EFF) are replaced by an authored
+  test pattern. In its top half, four 32-pixel bands run from color 0 to
+  color 3; in its bottom half they run from color 3 to color 0.
+- **Result.** The written file has SHA-256
+  `3c0a6d77375525e82bad7873baab2c7a36a26eff4cfb69a68f298bf83ca89331`.
+  It is not published, and the rules above rebuild it from the base save.
+  Results are in the Game Boy Camera row of [Peripherals](PERIPHERALS.md).
+
 ## Preparation findings
 
 The pinned [RetroPie source](https://github.com/JagDogger2525/RetroPie-Game-Saves/tree/0570677a392178a07b3e8baf02951ab8c4eb3e3e),
