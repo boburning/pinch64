@@ -341,7 +341,8 @@ class Rebuild(TemporaryFiles):
             digest = libretro.source_archive(entries, f"pinch64-{commit[:12]}", archive, epoch)
             return archive, digest, "index"
 
-        def build(source, where, commit, renderer, epoch, offline):
+        def build(source, where, commit, renderer, epoch, offline, pgo):
+            self.assertTrue(pgo)
             self.assertEqual((commit, renderer, epoch), (COMMIT, RENDERER, EPOCH))
             self.assertEqual((source / "source").read_bytes(), b"committed")
             self.assertEqual((source / libretro.SUBMODULE / "renderer").read_bytes(), b"pinned")
@@ -355,7 +356,7 @@ class Rebuild(TemporaryFiles):
                 patch.object(libretro, "write_source", write_source), \
                 patch.object(player, "build", side_effect=build) as built, \
                 contextlib.redirect_stdout(io.StringIO()):
-            player.candidate(repo, "HEAD", work, True, True)
+            player.candidate(repo, "HEAD", work, True, True, pgo=True)
         self.assertEqual(built.call_count, 2)
         archive = work / "pinch64-0123456789ab-source.tar.gz"
         self.assertTrue(archive.is_file())
@@ -367,8 +368,8 @@ class Rebuild(TemporaryFiles):
         repo = self.root / "repo"
         self.write(repo / libretro.SUBMODULE / ".git")
 
-        def build(source, work, commit, renderer, epoch, offline):
-            self.assertFalse(offline)
+        def build(source, work, commit, renderer, epoch, offline, pgo):
+            self.assertFalse(offline or pgo)
             self.write(work / "unpacked/README", b"same")
             return self.write(work / "package", work.name.encode()), {}
 
@@ -377,6 +378,91 @@ class Rebuild(TemporaryFiles):
             with self.assertRaisesRegex(player.Failure, "second archive differs"):
                 player.candidate(repo, "HEAD", self.root / "out", False, True)
             self.assertEqual(export.call_count, 2)
+
+
+class ProfileGuided(TemporaryFiles):
+    """Training builds one feature graph and runs only generated public images."""
+
+    def setUp(self):
+        super().setUp()
+        self.source = self.root / "src"
+        self.sysroot = self.root / "toolchain"
+        name = "llvm-profdata.exe" if player.WINDOWS else "llvm-profdata"
+        self.profdata = self.write(f"toolchain/lib/rustlib/{player.TARGET}/bin/{name}")
+        self.env = {"CARGO_ENCODED_RUSTFLAGS": "--remap-path-prefix=/a=/b", "PATH": "x"}
+        self.commands = []
+
+    def fake_run(self, images=("b", "a"), profiles=True):
+        def run(cmd, cwd=None, env=None):
+            self.commands.append((cmd, env))
+            if cmd[:2] == ["rustc", "--print"]:
+                return f"{self.sysroot}\n"
+            if cmd[1:3] == ["-I", str(self.source / "tools/bench/roms.py")]:
+                for image in images:
+                    self.write(Path(cmd[3]) / f"{image}.z64")
+            elif cmd[1:3] == ["cartridge", "run"] and profiles:
+                Path(env["LLVM_PROFILE_FILE"]).write_bytes(b"raw")
+            elif cmd[1:2] == ["merge"]:
+                Path(cmd[cmd.index("-o") + 1]).write_bytes(b"merged")
+            elif cmd[1:2] == ["--version"]:
+                return "LLVM (http://llvm.org/):\n  LLVM version 23.1.5-rust\n"
+            return ""
+        return run
+
+    def built(self, cmd, cwd, env, check):
+        trainer = Path(env["CARGO_TARGET_DIR"]) / "release/build/pinch64-headless/0a/out"
+        self.write(trainer / Path(player.PLAYER).name)
+        self.commands.append((cmd, env))
+
+    def test_trainer_shares_the_player_graph_and_profile_is_ordered_and_filtered(self):
+        with patch.object(player, "run", side_effect=self.fake_run()), \
+                patch.object(subprocess, "run", side_effect=self.built):
+            merged, info = player.train(self.source, self.root, self.env, offline=True)
+        build, build_env = self.commands[1]
+        self.assertEqual(build, player.BUILD + player.TRAINER_ARGS + ["--offline"])
+        self.assertIn("-p", build[build.index("pinch64-slint") - 1:])
+        flags = build_env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
+        self.assertEqual(flags, ["--remap-path-prefix=/a=/b",
+                                 f"-Cprofile-generate={self.root / 'pgo-raw'}"])
+        self.assertEqual(Path(build_env["CARGO_TARGET_DIR"]), self.root / "pgo-target")
+        self.assertNotIn("LLVM_PROFILE_FILE", self.env)
+        runs = [(c, e) for c, e in self.commands if c[1:3] == ["cartridge", "run"]]
+        self.assertEqual([Path(c[-1]).name for c, _ in runs], ["a.z64", "b.z64"])
+        for cmd, env in runs:
+            self.assertIn("pinch64-headless", cmd[0])
+            self.assertNotIn("--render", cmd)
+            self.assertEqual(Path(env["LLVM_PROFILE_FILE"]).name, Path(cmd[-1]).stem + ".profraw")
+        merge = next(c for c, _ in self.commands if c[1:2] == ["merge"])
+        self.assertEqual(merge[0], str(self.profdata))
+        self.assertIn("--no-function=cranelift|RandomState", merge)
+        self.assertEqual([Path(f).name for f in merge[merge.index("-o") + 2:]],
+                         ["a.profraw", "b.profraw"])
+        self.assertEqual(merged, self.root / "player.profdata")
+        self.assertEqual(info["inputs"], ["a.z64", "b.z64"])
+        self.assertEqual(info["profile_sha256"], hashlib.sha256(b"merged").hexdigest())
+        self.assertEqual(info["llvm_profdata"], "LLVM version 23.1.5-rust")
+
+    def test_missing_tools_trainer_images_or_profiles_fail(self):
+        cases = {
+            "no images": dict(images=()),
+            "no profile": dict(profiles=False),
+        }
+        for name, options in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as work, \
+                    patch.object(player, "run", side_effect=self.fake_run(**options)), \
+                    patch.object(subprocess, "run", side_effect=self.built):
+                with self.assertRaises(player.Failure):
+                    player.train(self.source, Path(work), self.env, offline=False)
+        with patch.object(player, "run", side_effect=self.fake_run()), \
+                patch.object(subprocess, "run"):
+            with self.assertRaisesRegex(player.Failure, "expected one headless trainer"):
+                player.train(self.source, self.root, self.env, offline=False)
+        self.profdata.unlink()
+        with patch.object(player, "run", side_effect=self.fake_run()), \
+                patch.object(subprocess, "run") as command:
+            with self.assertRaisesRegex(player.Failure, "llvm-tools-preview"):
+                player.train(self.source, self.root / "other", self.env, offline=False)
+            command.assert_not_called()
 
 
 class Notices(TemporaryFiles):
