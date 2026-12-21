@@ -3497,7 +3497,9 @@ fn recent_games_on_home() {
     settle();
     key(Key::Tab);
     key(Key::Tab);
-    key(Key::Return);
+    // Not by Return: dispatching a key can draw Home while it opens the
+    // game, and focus must also move when that never happened.
+    ui.invoke_open_recent(0);
     until("the open fails", &|| !ui.get_screen().status.is_empty());
     let screen = ui.get_screen();
     assert!(screen.home);
