@@ -82,8 +82,9 @@ fn encode(width: u32, height: u32, rgba: &[u8]) -> io::Result<Vec<u8>> {
                 rgb.extend_from_slice(&[*r, *g, *b]);
             }
         }
+        let end = rgb.len();
         for _ in 1..rows {
-            rgb.extend_from_within(start..);
+            rgb.extend_from_within(start..end);
         }
     }
     let mut bytes = Vec::new();
@@ -207,6 +208,14 @@ mod tests {
             &pixels[..info.buffer_size()],
             [1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6]
         );
+        // Three repeats give three lines, not a doubling run.
+        let rgba = [9, 8, 7, 255].repeat(4);
+        let png = encode(4, 1, &rgba).unwrap();
+        let mut reader = png::Decoder::new(io::Cursor::new(png)).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!((info.width, info.height), (4, 3));
+        assert_eq!(&pixels[..info.buffer_size()], [9, 8, 7].repeat(12));
     }
 
     #[test]

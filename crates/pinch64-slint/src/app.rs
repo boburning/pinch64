@@ -673,9 +673,6 @@ impl Desktop {
             }
             Pending::None if self.view.phase == Phase::Home => {
                 self.timer.stop();
-                if let Some(screenshot) = self.screenshot.take() {
-                    screenshot.wait();
-                }
                 let _ = slint::quit_event_loop();
             }
             Pending::None if self.ending => {

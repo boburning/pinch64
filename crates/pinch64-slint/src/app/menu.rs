@@ -101,7 +101,7 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
             // Back with a bumper: the quick save and load keys.
             (Pending::None, Phase::Playing | Phase::Paused, MenuCommand::QuickSave) => Key::F2,
             (Pending::None, Phase::Playing | Phase::Paused, MenuCommand::QuickLoad) => Key::F1,
-            // Back with Y: the screenshot key.
+            // Back with the top face button: the screenshot key.
             (Pending::None, Phase::Playing | Phase::Paused, MenuCommand::Screenshot) => Key::F10,
             (Pending::Choosing, _, MenuCommand::Previous) => Key::UpArrow,
             (Pending::Choosing, _, MenuCommand::Next) => Key::DownArrow,

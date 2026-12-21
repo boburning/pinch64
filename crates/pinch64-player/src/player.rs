@@ -4929,9 +4929,8 @@ mod tests {
         pad.set_virtual_button(BACK, false).unwrap();
         assert_eq!(play(io), (0, vec![]));
 
-        // Back with the top face button (Y) takes a screenshot, and Y stays
-        // out of the game until
-        // released.
+        // Back with the top face button (Y) takes a screenshot, and Y stays out
+        // of the game until released.
         // Y has no default control, so bind it to Z (source 15, Z's slot).
         let y_bound = PadBindings::default().bind(0, 2, 15).unwrap();
         let play_y = |io: &mut DesktopIo| {

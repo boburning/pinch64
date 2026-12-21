@@ -13,16 +13,18 @@ use slint::ComponentHandle;
 
 use crate::{AppWindow, PlayerMessages};
 
-/// A screenshot being written.
+/// A screenshot being written. Dropping it, however the window ends, lets
+/// the write finish first.
 pub(super) struct Pending {
     result: Receiver<io::Result<PathBuf>>,
-    worker: thread::JoinHandle<()>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
-impl Pending {
-    /// Let the write finish before the process exits.
-    pub(super) fn wait(self) {
-        let _ = self.worker.join();
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -68,7 +70,7 @@ impl super::Desktop {
             Ok(worker) => {
                 self.screenshot = Some(Pending {
                     result: receive,
-                    worker,
+                    worker: Some(worker),
                 })
             }
             Err(_) => self.tell(text.get_screenshot_failed()),
@@ -87,6 +89,10 @@ impl super::Desktop {
             Err(TryRecvError::Disconnected) => false,
         };
         self.screenshot = None;
+        // A write that ends after the game has nothing left to report to.
+        if !matches!(self.view.phase, Phase::Playing | Phase::Paused) {
+            return;
+        }
         let text = ui.global::<PlayerMessages>();
         self.tell(if saved {
             text.get_screenshot_saved()

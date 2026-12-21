@@ -58,10 +58,10 @@ return. Loads still need a pause. `Observation::pak_run` reports play
 that pauses itself at a Pak change, which takes no quick action.
 On the primary gamepad during play, a bumper pressed while Back is held
 reports `MenuCommand::QuickSave` (right) or `MenuCommand::QuickLoad`
-(left) instead of reaching the game, and the top face button (Y) reports
+(left) instead of reaching the game, and the top face button (Y on Xbox-style pads) reports
 `MenuCommand::Screenshot`, under the same rules as the speed triggers: a
 button already held stays a game control, a chord button stays out of the
-game until released, even when a binding gives Y a control, and Back's
+game until released, even when a binding gives that button a control, and Back's
 release no longer pauses.
 
 `screenshot::save` writes the picture it is given (in the Slint player,
