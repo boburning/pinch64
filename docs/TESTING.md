@@ -3785,11 +3785,17 @@ the last request every entry is known, and the remaining predictions are
 repaired. Checkpoints are full `CartridgeSnapshot`s taken before each request
 in the window, or every Nth request (below), with the renderer's continuation
 under `--render`. Each field
-reports the [replay trace](#headless-cartridge-field-runs) line of its last execution, and
+reports the [replay trace](#headless-cartridge-field-runs) line of its last execution,
+`replayed` when that execution was a replay, and
 `confirmed` when the entries known at the end confirm every state it ran
 with. A complete session (`complete`, exit 0) has every field confirmed and
 reports exactly the trace of `cartridge run --replay-trace` on the same
-script. A halt stops the session; `halt.speculative` says the halting
+script, except that under `--render` a replayed field has no picture
+(`-`). Nobody sees a replayed field, so the session waits for none of its
+scanout. The renderer still publishes every RDP result the guest can
+observe and submits the scanout, so the VI history and later pictures
+continue exactly. `--replay-pictures` waits for replayed fields' pictures
+too, and the trace then matches exactly. A halt stops the session; `halt.speculative` says the halting
 request ran on a prediction, so the confirmed timeline may not reach that
 halt, and later fields are missing. `rollback` counts rollbacks and
 replayed requests, the capture attempts at boundaries without a checkpoint
@@ -3806,8 +3812,9 @@ retirements over all timelines, those by blocks kept across a restart, and
 the restarts. A test with an input-dependent loop that generated code runs
 checks that such a session reports the reference engine's plain trace,
 with generated code running replays as well as first executions. In an
-`rdp` build, a rendered session on the native engine must also report the
-reference engine's plain pictures when generated code computes the colour
+`rdp` build, a rendered session on the native engine with `--replay-pictures`
+must also report the reference engine's plain pictures when generated code
+computes the colour
 each RDP list leaves for the next, so restores take back the renderer's
 predicted state and the engine's timeline together.
 

@@ -335,7 +335,8 @@ enum CartridgeAction {
     /// the last request every entry is known and the remaining predictions
     /// are repaired. Each request reports the replay trace line of its last
     /// execution, which a correct session shares with `cartridge run
-    /// --replay-trace` on the same script, and the report adds rollback
+    /// --replay-trace` on the same script (under --render, replayed fields
+    /// lack pictures unless --replay-pictures), and the report adds rollback
     /// counts and host times. Audio, the save and Rumble Pak motor states
     /// are published only from confirmed requests, and so are Controller Pak
     /// bytes, each port's to its own --pak-out. Exits 0 when every request
@@ -434,9 +435,16 @@ enum CartridgeAction {
         resume: Option<PathBuf>,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
-        /// Checkpoints then include the renderer's continuation.
+        /// Checkpoints then include the renderer's continuation. A replayed
+        /// field publishes every RDP result the guest can observe, and its
+        /// scanout keeps later pictures continuous, but nothing waits for
+        /// its picture, so its trace line has none.
         #[arg(long)]
         render: bool,
+        /// With --render, wait for each replayed field's picture as for a
+        /// shown one, so every trace line has its picture.
+        #[arg(long, requires = "render")]
+        replay_pictures: bool,
         /// Output encoding.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -853,6 +861,7 @@ fn main() -> ExitCode {
                     recovery_out,
                     resume,
                     render,
+                    replay_pictures,
                     format,
                 } => run::rollback::run(&run::rollback::RollbackOptions {
                     image: &image,
@@ -886,6 +895,7 @@ fn main() -> ExitCode {
                     recovery_out: recovery_out.as_deref(),
                     resume: resume.as_deref(),
                     render,
+                    replay_pictures,
                     format,
                 }),
                 CartridgeAction::Gdb {

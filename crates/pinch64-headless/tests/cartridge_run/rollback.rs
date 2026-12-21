@@ -131,6 +131,26 @@ fn traces(report: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The plain run's trace lines `expected`, without the picture of each field
+/// that `report`'s session last ran as a replay: nobody sees a replayed field.
+fn without_replayed_pictures(report: &Value, expected: &[String]) -> Vec<String> {
+    report["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(expected)
+        .map(|(field, line)| {
+            if field["replayed"] == true {
+                let mut tokens: Vec<&str> = line.split(' ').collect();
+                tokens[2] = "-";
+                tokens.join(" ")
+            } else {
+                line.clone()
+            }
+        })
+        .collect()
+}
+
 /// Compare rollback sessions with `layouts` of lateness to the plain run of
 /// `rom`, with `extra` options on both.
 fn check_layouts(name: &str, rom: &[u8], fields: u32, extra: &[&str], layouts: &[&[&str]]) {
@@ -144,7 +164,16 @@ fn check_layouts(name: &str, rom: &[u8], fields: u32, extra: &[&str], layouts: &
     assert!(output.status.success(), "{plain}");
     let expected = traces(&plain);
     assert_eq!(expected.len(), fields as usize);
+    let rendered = extra.contains(&"--render");
     for &late in layouts {
+        if rendered {
+            // Waiting for every replayed field's picture shows exactly the
+            // plain run's pictures.
+            let pictures = [&common[..], late, &["--replay-pictures"]].concat();
+            let (output, report) = rollback_json(&rom, &pictures);
+            assert!(output.status.success(), "{late:?}: {report}");
+            assert_eq!(traces(&report), expected, "{late:?}");
+        }
         let (output, report) = rollback_json(&rom, &[&common[..], late].concat());
         assert!(output.status.success(), "{late:?}: {report}");
         // Replays publish no sound twice and predictions none at all.
@@ -153,7 +182,14 @@ fn check_layouts(name: &str, rom: &[u8], fields: u32, extra: &[&str], layouts: &
         assert_eq!(published["audio"], plain["audio"], "{late:?}");
         assert_eq!(report["complete"], true, "{late:?}");
         assert_eq!(report["halt"], Value::Null, "{late:?}");
-        assert_eq!(traces(&report), expected, "{late:?}");
+        assert_eq!(
+            without_replayed_pictures(&report, &expected),
+            traces(&report),
+            "{late:?}"
+        );
+        if rendered {
+            assert_ne!(traces(&report), expected, "{late:?}: replays left pictures");
+        }
         assert!(
             report["fields"]
                 .as_array()
@@ -1370,16 +1406,32 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
     assert!(output.status.success(), "{plain}");
     let plain_traces = traces(&plain);
     // Spacing 3 keeps no checkpoint at the recovery point, so recovery
-    // reruns confirmed requests on the renderer.
-    for checkpoints in ["1", "3"] {
-        let recovery = scratch.0.join(format!("{checkpoints}.recovery"));
+    // reruns confirmed requests on the renderer. Replayed fields' pictures
+    // check the rebuilt renderer at once; without them, later pictures do.
+    for (checkpoints, pictures) in [("1", true), ("3", true), ("1", false)] {
+        let recovery = scratch.0.join(format!("{checkpoints}-{pictures}.recovery"));
         let common = [
-            "--render",
-            "--input",
-            input,
-            "--checkpoint-every",
-            checkpoints,
-        ];
+            &[
+                "--render",
+                "--input",
+                input,
+                "--checkpoint-every",
+                checkpoints,
+            ][..],
+            if pictures {
+                &["--replay-pictures"][..]
+            } else {
+                &[]
+            },
+        ]
+        .concat();
+        let shown = |report: &Value, plain: &[String]| {
+            if pictures {
+                plain.to_vec()
+            } else {
+                without_replayed_pictures(report, plain)
+            }
+        };
         let (output, early) = rollback_json(
             &rom,
             &[
@@ -1395,7 +1447,7 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
         assert_eq!(early["recovery_written"], true);
         // Port 2 is four requests late, so its last four are unconfirmed.
         assert_eq!(early["published"]["requests"], 8, "{early}");
-        assert_eq!(traces(&early)[..8], plain_traces[..8]);
+        assert_eq!(traces(&early)[..8], shown(&early, &plain_traces)[..8]);
         let confirmed: Vec<_> = early["fields"]
             .as_array()
             .unwrap()
@@ -1406,7 +1458,8 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
         // The first layout predicts the first resumed request right, so its
         // picture comes from the renderer the recovery file rebuilt; in the
         // second a misprediction repairs it at once.
-        for late in [&["--late", "2=1"][..], &["--late", "1=1", "--late", "2=2"]] {
+        let layouts = [&["--late", "2=1"][..], &["--late", "1=1", "--late", "2=2"]];
+        for (layout, late) in layouts.into_iter().enumerate() {
             let (output, resumed) = rollback_json(
                 &rom,
                 &[
@@ -1422,15 +1475,28 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
             assert_eq!(resumed["fields"][0]["index"], 9);
             assert_eq!(resumed["published"]["requests"], 24);
             assert!(resumed["rollback"]["rollbacks"].as_u64().unwrap() > 0);
-            assert_eq!(
-                traces(&resumed),
-                plain_traces[8..],
+            let expected = shown(&resumed, &plain_traces[8..]);
+            assert_eq!(traces(&resumed), expected, "{checkpoints} {late:?}");
+            // The first layout's right predictions keep their pictures,
+            // which follow replays or the rebuilt renderer.
+            assert!(
+                layout > 0
+                    || expected
+                        .iter()
+                        .any(|line| line.split(' ').nth(2) != Some("-")),
                 "{checkpoints} {late:?}"
             );
         }
     }
+    // The recovery checkpoint follows the session's replays. Whether they
+    // waited for their pictures leaves the machine and renderer continuation
+    // the same.
+    assert_eq!(
+        std::fs::read(scratch.0.join("1-true.recovery")).unwrap(),
+        std::fs::read(scratch.0.join("1-false.recovery")).unwrap()
+    );
     // The rendering setting is part of the contract a resume checks.
-    let recovery = scratch.0.join("1.recovery");
+    let recovery = scratch.0.join("1-true.recovery");
     let (output, report) = rollback_json(
         &rom,
         &["--input", input, "--late", "2=1", "--fields", "24"]
@@ -1463,8 +1529,16 @@ fn a_rendered_native_cpu_rollback_session_reports_the_reference_runs_pictures() 
     assert!(output.status.success(), "{plain}");
     let expected = traces(&plain);
     for late in [LAYOUTS[0], LAYOUTS[2]] {
-        let (output, report) =
-            rollback_json(&rom, &[&common[..], late, &["--engine", "native"]].concat());
+        let native = [&common[..], late, &["--engine", "native"]].concat();
+        // Without replayed fields' pictures, the rest of the trace matches.
+        let (output, report) = rollback_json(&rom, &native);
+        assert!(output.status.success(), "{late:?}: {report}");
+        assert_eq!(
+            traces(&report),
+            without_replayed_pictures(&report, &expected),
+            "{late:?}"
+        );
+        let (output, report) = rollback_json(&rom, &[&native[..], &["--replay-pictures"]].concat());
         assert!(output.status.success(), "{late:?}: {report}");
         assert_eq!(report["complete"], true, "{late:?}");
         assert_eq!(report["engine"], "native");

@@ -207,6 +207,7 @@ unsafe extern "C" {
     ) -> i32;
     pub(crate) fn p64_rdp_scanout_image(rdp: *mut Rdp, out: *mut Image) -> i32;
     pub(crate) fn p64_rdp_deliver_image(rdp: *mut Rdp, out: *mut Image) -> i32;
+    pub(crate) fn p64_rdp_skip_scanout(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_enqueue(rdp: *mut Rdp, words: *const u32, num_words: u32) -> i32;
     pub(crate) fn p64_rdp_flush_commands(rdp: *mut Rdp, submit: u8) -> i32;
     pub(crate) fn p64_rdp_begin_host_access(rdp: *mut Rdp) -> i32;
