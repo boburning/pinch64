@@ -2294,9 +2294,8 @@ struct DesktopIo {
 struct BackPress {
     armed: bool,
     used: bool,
-    /// Triggers pressed since Back went down, which change speed and are
-    /// hidden from the game. A trigger already held, such as Z, stays a
-    /// game control until released.
+    /// Triggers pressed since Back went down, which change speed. A trigger
+    /// already held, such as Z, stays a game control until released.
     speed: PadSpeed,
     /// Triggers not held, or released, since Back went down.
     ready: PadSpeed,
@@ -2659,7 +2658,7 @@ impl DesktopIo {
                 continue;
             }
             self.calibration.correct(pad, state);
-            // Triggers that change speed never reach the game.
+            // Triggers that changed speed stay out of the game until released.
             let speed = if port == 0 {
                 self.speed_triggers
             } else {
