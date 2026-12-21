@@ -299,6 +299,49 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
                     case 0x25: c.w(rd, c.r(rs) | c.r(rt)); break;
                     case 0x26: c.w(rd, c.r(rs) ^ c.r(rt)); break;
                     case 0x27: c.w(rd, ~(c.r(rs) | c.r(rt))); break;
+                    case 0x14: c.w(rd, c.r(rt) << (c.r(rs) & 63)); break;
+                    case 0x16: c.w(rd, (int64_t)((uint64_t)c.r(rt) >> (c.r(rs) & 63))); break;
+                    case 0x17: c.w(rd, c.r(rt) >> (c.r(rs) & 63)); break;
+                    case 0x1C: {
+                        __int128 p = (__int128)c.r(rs) * c.r(rt);
+                        ctx->lo = (uint64_t)p;
+                        ctx->hi = (uint64_t)(p >> 64);
+                        break;
+                    }
+                    case 0x1D: {
+                        unsigned __int128 p = (unsigned __int128)(uint64_t)c.r(rs) * (uint64_t)c.r(rt);
+                        ctx->lo = (uint64_t)p;
+                        ctx->hi = (uint64_t)(p >> 64);
+                        break;
+                    }
+                    case 0x1E: {
+                        int64_t a = c.r(rs), b = c.r(rt);
+                        if (b == 0) {
+                            ctx->lo = a < 0 ? 1 : -1;
+                            ctx->hi = a;
+                        } else if (a == INT64_MIN && b == -1) {
+                            ctx->lo = a;
+                            ctx->hi = 0;
+                        } else {
+                            ctx->lo = a / b;
+                            ctx->hi = a % b;
+                        }
+                        break;
+                    }
+                    case 0x1F: {
+                        uint64_t a = c.r(rs), b = c.r(rt);
+                        ctx->lo = b ? a / b : ~0ull;
+                        ctx->hi = b ? a % b : a;
+                        break;
+                    }
+                    case 0x2C: case 0x2D: c.w(rd, c.r(rs) + c.r(rt)); break;
+                    case 0x2E: case 0x2F: c.w(rd, c.r(rs) - c.r(rt)); break;
+                    case 0x38: c.w(rd, c.r(rt) << sa); break;
+                    case 0x3A: c.w(rd, (int64_t)((uint64_t)c.r(rt) >> sa)); break;
+                    case 0x3B: c.w(rd, c.r(rt) >> sa); break;
+                    case 0x3C: c.w(rd, c.r(rt) << (sa + 32)); break;
+                    case 0x3E: c.w(rd, (int64_t)((uint64_t)c.r(rt) >> (sa + 32))); break;
+                    case 0x3F: c.w(rd, c.r(rt) >> (sa + 32)); break;
                     case 0x2A: c.w(rd, c.r(rs) < c.r(rt)); break;
                     case 0x2B: c.w(rd, (uint64_t)c.r(rs) < (uint64_t)c.r(rt)); break;
                     default: fail("special", cur, word);
@@ -310,6 +353,13 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
                     case 0x01: take(c.r(rs) >= 0, false); break;
                     case 0x02: take(c.r(rs) < 0, true); break;
                     case 0x03: take(c.r(rs) >= 0, true); break;
+                    case 0x10:  // bltzal
+                        if (c.r(rs) < 0) {
+                            call(branch, 31);
+                        } else {
+                            c.w32(31, cur + 8);
+                        }
+                        break;
                     case 0x11:  // bgezal; bal when rs = 0
                         if (c.r(rs) >= 0) {
                             call(branch, 31);
@@ -340,6 +390,8 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
             case 0x11: {  // COP1
                 uint32_t fs = rd, ft = rt, fdr = sa;
                 if (rs == 0x00) { c.w32(rt, c.f32(fs)); break; }
+                if (rs == 0x01) { c.w(rt, (int64_t)c.fp()[fs & ~1u].u64); break; }
+                if (rs == 0x05) { c.fp()[fs & ~1u].u64 = (uint64_t)c.r(rt); break; }
                 if (rs == 0x02) { c.w32(rt, fs == 31 ? get_cop1_cs() : 0); break; }
                 if (rs == 0x04) { c.setf32(fs, (uint32_t)c.r(rt)); break; }
                 if (rs == 0x06) { if (fs == 31) set_cop1_cs((uint32_t)c.r(rt)); break; }
@@ -360,6 +412,9 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
                         case 0x06: c.setf32(fdr, c.f32(fs)); break;
                         case 0x07: c.setfs(fdr, -a); break;
                         case 0x0D: c.setf32(fdr, (uint32_t)(int32_t)a); break;  // trunc.w
+                        case 0x0C: c.setf32(fdr, (uint32_t)(int32_t)nearbyintf(a)); break;
+                        case 0x0E: c.setf32(fdr, (uint32_t)(int32_t)ceilf(a)); break;
+                        case 0x0F: c.setf32(fdr, (uint32_t)(int32_t)floorf(a)); break;
                         case 0x21: c.setfd(fdr, (double)a); break;
                         case 0x24: c.setf32(fdr, (uint32_t)do_cvt_w_s(a)); break;
                         default:
@@ -380,6 +435,9 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
                         case 0x06: c.setfd(fdr, a); break;
                         case 0x07: c.setfd(fdr, -a); break;
                         case 0x0D: c.setf32(fdr, (uint32_t)(int32_t)a); break;
+                        case 0x0C: c.setf32(fdr, (uint32_t)(int32_t)nearbyint(a)); break;
+                        case 0x0E: c.setf32(fdr, (uint32_t)(int32_t)ceil(a)); break;
+                        case 0x0F: c.setf32(fdr, (uint32_t)(int32_t)floor(a)); break;
                         case 0x20: c.setfs(fdr, (float)a); break;
                         case 0x24: c.setf32(fdr, (uint32_t)do_cvt_w_d(a)); break;
                         default:
@@ -395,6 +453,7 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
                 }
                 fail("cop1", cur, word);
             }
+            case 0x18: case 0x19: c.w(rt, c.r(rs) + simm); break;
             case 0x14: take(c.r(rs) == c.r(rt), true); break;
             case 0x15: take(c.r(rs) != c.r(rt), true); break;
             case 0x16: take(c.r(rs) <= 0, true); break;
@@ -415,6 +474,12 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
                 break;
             }
             case 0x23: c.w32(rt, c.lw(addr)); break;
+            case 0x27: c.w(rt, (int64_t)(uint64_t)c.lw(addr)); break;
+            case 0x37: c.w(rt, (int64_t)((uint64_t)c.lw(addr) << 32 | c.lw(addr + 4))); break;
+            case 0x3F:
+                c.sw(addr, (uint32_t)((uint64_t)c.r(rt) >> 32));
+                c.sw(addr + 4, (uint32_t)c.r(rt));
+                break;
             case 0x24: c.w(rt, c.lb(addr)); break;
             case 0x25: c.w(rt, c.lh(addr)); break;
             case 0x28: c.sb(addr, (uint8_t)c.r(rt)); break;
