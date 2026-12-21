@@ -25,7 +25,7 @@
 
 mod wire;
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
@@ -781,7 +781,7 @@ async fn setup(
             println!("listening {bound}");
             endpoint
         }
-        None => quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into())
+        None => quinn::Endpoint::client(SocketAddr::new(client_address(&options.connect), 0))
             .map_err(|error| error.to_string())?,
     };
     endpoint.set_default_client_config(client);
@@ -798,6 +798,21 @@ async fn setup(
             let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
             Ok(Err(refusal))
         }
+    }
+}
+
+/// The local address for a peer that only connects. IPv4 links that all go
+/// to loopback stay on 127.0.0.1, as before. Any IPv6 link takes a
+/// dual-stack [::]: quinn makes every IPv6 socket dual-stack, which Windows
+/// refuses on [::1] (WSAEINVAL). Otherwise the peer binds 0.0.0.0, so it
+/// can reach another host's peer.
+fn client_address(connect: &[SocketAddr]) -> IpAddr {
+    if connect.iter().any(SocketAddr::is_ipv6) {
+        Ipv6Addr::UNSPECIFIED.into()
+    } else if connect.iter().all(|address| address.ip().is_loopback()) {
+        Ipv4Addr::LOCALHOST.into()
+    } else {
+        Ipv4Addr::UNSPECIFIED.into()
     }
 }
 
@@ -1753,7 +1768,8 @@ fn start(command: &mut Command, listens: bool) -> Result<(Child, Option<String>)
     Ok((Child { process, output }, address))
 }
 
-/// Run a room of peers on loopback and compare them with the plain run.
+/// Run a room of peers on IPv4 loopback, or IPv6 loopback with --ipv6, and
+/// compare them with the plain run.
 fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut args = args.iter();
     let mut directory = None;
@@ -1762,6 +1778,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut topology = String::from("routed");
     let mut case = String::from("ok");
     let mut noise = false;
+    let mut listen = "127.0.0.1:0";
     let mut fields = 0u32;
     let mut delay = 2u32;
     let mut depart_at: Option<u32> = None;
@@ -1782,6 +1799,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             }
             "--reorder" => extra.push(arg.clone()),
             "--noise" => noise = true,
+            "--ipv6" => listen = "[::1]:0",
             _ if name.starts_with("--") => return Err(format!("unknown option {name}")),
             _ => positional.push(arg.clone()),
         }
@@ -1950,7 +1968,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             (peers - 1 - index, index)
         };
         if accept > 0 {
-            command.args(["--listen", "127.0.0.1:0", "--accept", &accept.to_string()]);
+            command.args(["--listen", listen, "--accept", &accept.to_string()]);
         }
         if routed && index == 0 {
             command.arg("--relay");
@@ -2187,6 +2205,22 @@ start boot
 ports 1 2 3 4
 timeline delay 2
 ";
+
+    #[test]
+    fn a_connecting_peer_binds_what_its_links_can_reach() {
+        let bind = |links: &[&str]| {
+            let links: Vec<SocketAddr> = links.iter().map(|link| link.parse().unwrap()).collect();
+            client_address(&links).to_string()
+        };
+        assert_eq!(bind(&["127.0.0.1:5000"]), "127.0.0.1");
+        assert_eq!(bind(&["[::1]:5000", "[::1]:5001"]), "::");
+        assert_eq!(bind(&["192.168.1.3:5000"]), "0.0.0.0");
+        assert_eq!(bind(&["127.0.0.1:5000", "192.168.1.3:5000"]), "0.0.0.0");
+        assert_eq!(bind(&["[2001:db8::1]:5000"]), "::");
+        // Mixed families need one dual-stack socket.
+        assert_eq!(bind(&["127.0.0.1:5000", "[::1]:5000"]), "::");
+        assert_eq!(bind(&["192.0.2.1:5000", "[2001:db8::1]:5000"]), "::");
+    }
 
     #[test]
     fn ports_are_one_to_four_each_once() {

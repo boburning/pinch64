@@ -464,7 +464,8 @@ into the product workspace yet. Adoption still needs these checks:
   a build measured on every target;
 - allow-list entries for the ISC and BSD-3-Clause crates;
 - paced 60 Hz latency on real networks;
-- IPv6, which the cloud container cannot run;
+- IPv6 between two machines: [IPv6 loopback](../tools/quic-trial/README.md#ipv6-and-windows)
+  rooms matched on one PC, but WSL and Windows there linked over IPv4 only;
 - Android.
 
 ### Host-routed and direct rooms

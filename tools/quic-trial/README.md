@@ -164,6 +164,13 @@ CARGO_TARGET_DIR=/tmp/quic-target cargo build --release --locked
 ```
 
 `--seats` gives each peer's ports, the first peer first, separated by `/`.
+`--ipv6` makes the room listen on `[::1]` instead of `127.0.0.1`. A peer
+that only connects stays on `127.0.0.1` when all its links are IPv4
+loopback. It binds a dual-stack `[::]` when any link is IPv6 (Windows
+refuses the dual-stack socket quinn makes on `[::1]`), and `0.0.0.0`
+otherwise, so `peer` can link to another host. A peer that also listens connects
+from its `--listen` address, so for a direct room across hosts give it a
+routable or unspecified one, such as `0.0.0.0:0`.
 `room` prints one JSON line. For a session it gives `matched`, the
 one-link and two-link latency percentiles, and each peer's report: its
 datagrams and bytes sent, datagrams dropped, received and rejected, stale
@@ -369,12 +376,62 @@ Its default `aws-lc-rs` provider would bring `aws-lc-sys` 0.48.0 (ISC,
 Apache-2.0, MIT and BSD-3-Clause terms), whose build needs to be measured
 on every target before it is adopted.
 
+### IPv6 and Windows
+
+Host: Windows 11 (build 26300) on an 8-core Ryzen 7 5700X, with WSL 3.0.5
+(kernel 6.18) in mirrored networking mode. Release builds of
+commit 5cb7d51b, the same history guest and contract, 240 fields, delay 2,
+paced at 60 Hz, three runs of each row. Seats were 1 / 2 / 3,4 for three
+peers and 1 / 2 / 3 / 4 for four.
+
+IPv6 loopback in WSL (`room --ipv6`): all 48 rooms matched the plain run at
+every field: three and four peers, host-routed and direct, with no faults,
+10% loss, 30% loss with reordering, and 10% loss with noise. The median
+latency over one link was 0.1 to 0.2 ms and over two links 0.2 to 0.4 ms,
+as with IPv4 on the same host (24 of 24 rooms matched: the rows with no
+faults and with 30% loss and reordering). Every refusal case
+then in the trial (`guest-key`, `host-key`, `other-contract`, `other-delay`
+and `port-overlap`, four peers, both topologies) ended with every peer
+refused before boot. A Windows build of the same commit matched over IPv4
+loopback too, host-routed with four peers.
+
+Between WSL and Windows, peers linked through the PC's LAN address,
+192.168.1.3, with `peer` started outside `room` and listening on `0.0.0.0:0`: host-routed rooms with the host
+in WSL and with the host in Windows, and direct rooms with three peers in
+WSL and one in Windows. Every peer exited 0, completed every link and gave
+the same field digests in all 6 rooms, including one with 30% loss and
+reordering. QUIC's round-trip estimate was 0.3 to 0.4 ms on most links;
+where one end ran on Windows, the other end's estimate was often about
+3 ms instead. A Windows peer waited for an entry at nearly every request,
+about 7 ms per request, but did not when every peer ran in Windows; the
+cause is not known. The WSL clock is not the Windows clock, so one-way
+latencies across the two are not reported.
+
+IPv6 between WSL and Windows did not link at all, through `::1` or the
+PC's global IPv6 address, in either direction: every handshake timed out.
+The same global address worked between peers that all ran in WSL, or all
+in Windows. WSL's mirrored mode reached Windows over IPv4 only on this PC,
+so a cross-host IPv6 check needs a second machine.
+
+These runs bound every connect-only peer to any address of its first
+link's family. The current rule, rerun after seat-bound pins landed, on
+the commit that records this paragraph: in WSL, 16 of 16 rooms matched
+(three and four peers, both topologies, IPv4 and IPv6 loopback, no faults
+and 30% loss with reordering), and all 12 refusal cases with `--ipv6`
+(`seat-swap` included, both topologies) refused before boot. On Windows,
+four-peer rooms of both topologies matched over IPv4 and IPv6 loopback.
+Between WSL and Windows over IPv4, two host-routed rooms (the host on
+either side) and one direct room completed with the same digests in
+every peer. Binding `[::1]` on Windows had failed with WSAEINVAL, which
+is why an IPv6 link now binds `[::]`.
+
 ## Not covered
 
-- IPv6: the cloud container has no IPv6 loopback.
-- Real networks, firewalls, address changes and latency under a real
-  network profile. On loopback a relay adds little; on a real network a
-  relayed entry also crosses the host's path.
+- IPv6 between two machines: WSL and Windows on one PC did not link over
+  IPv6 (see above).
+- Real networks between machines, firewalls, address changes and latency
+  under a real network profile. On loopback a relay adds little; on a real
+  network a relayed entry also crosses the host's path.
 - Changing seats during a session.
 - Two peers that both swap seats agree with each other, so a two-peer
   room cannot see the swap.
@@ -382,7 +439,7 @@ on every target before it is adopted.
   was sent would make the sender skip entries.
 - More than one room per process, and late joiners.
 - Rollback over the transport. The trial runs delay sessions only.
-- Rendering, native engines, Windows, macOS and Android.
+- Rendering, native engines, macOS and Android.
 - Reconnection and session recovery (M6-05, #413). After a departure the
   room stops; nobody rejoins.
 - A departure in a direct room, and the host's own departure, which ends
