@@ -18,7 +18,8 @@ pub(super) enum Launch {
     Import,
     Restore,
     Cards,
-    GameBoy,
+    // The controller whose Transfer Pak receives the cartridge, from 0.
+    GameBoy(usize),
 }
 
 // A drop can precede the startup timer, or follow a failed command-line
@@ -77,9 +78,9 @@ async fn choose(
             .await?;
             return Some(Selection::Cards(file.path().to_owned()));
         }
-        Launch::GameBoy => {
+        Launch::GameBoy(port) => {
             let rom = dialog(
-                text.get_game_boy_title(),
+                text.invoke_game_boy_title(port as i32 + 1),
                 text.get_game_boy_filter(),
                 &["gb", "gbc", "cgb", "sgb"],
             )

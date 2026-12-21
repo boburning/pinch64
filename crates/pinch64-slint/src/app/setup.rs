@@ -187,7 +187,7 @@ impl Editor {
                 super::Launch::Cards
             }
             Action::GameBoy if self.view.page == Page::Accessory && !self.view.game => {
-                super::Launch::GameBoy
+                super::Launch::GameBoy(self.view.port as usize)
             }
             _ if self.view.page != Page::Overview => return None,
             Action::OpenPaused => super::Launch::Paused,
@@ -215,6 +215,7 @@ impl Editor {
             // The chosen cartridge applies to the port being edited.
             Ok(Some(_)) if self.view.page == Page::Accessory => {
                 self.view.page = Page::Overview;
+                self.view.focus = Action::Accessory;
                 Status::Ready
             }
             Ok(Some(_)) => {
@@ -230,7 +231,7 @@ impl Editor {
         self.launch_focus = match launch {
             super::Launch::Paused => Some(Action::OpenPaused),
             super::Launch::Buffered => Some(Action::OpenBuffered),
-            super::Launch::Play | super::Launch::Cards | super::Launch::GameBoy => None,
+            super::Launch::Play | super::Launch::Cards | super::Launch::GameBoy(_) => None,
             super::Launch::Import => Some(Action::ImportSave),
             super::Launch::Restore => Some(Action::RestoreCard),
         };
@@ -492,6 +493,10 @@ impl super::Desktop {
                 self.setup.scope = None;
             }
             Action::Back => {
+                // A cancelled or failed Game Boy chooser returns focus to its Pak row.
+                if panel.focus == Action::GameBoy {
+                    panel.focus = Action::Accessory;
+                }
                 if panel.page == Page::Cards {
                     panel.focus = Action::Cards;
                     panel.receipt = Default::default();
@@ -515,6 +520,9 @@ impl super::Desktop {
                 panel.receipt = Default::default();
             }
             Action::Choose if !overview && panel.available && panel.port == port => {
+                if panel.focus == Action::GameBoy {
+                    panel.focus = Action::Accessory;
+                }
                 let result = self.apply_choice(value);
                 self.setup.view.status = result;
                 self.setup.view.page = Page::Overview;

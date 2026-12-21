@@ -166,6 +166,10 @@ export component SetupPanel inherits FocusScope {
     private property <bool> defaults-unreadable: root.overview && !root.setup.game && !root.setup.readable;
     private property <bool> memory: setup.page == SetupPage.memory;
     private property <bool> connection: setup.page == SetupPage.connection;
+    // Only the Game Boy chooser started on this page reports here.
+    private property <bool> game-boy-pick: setup.page == SetupPage.accessory
+        && setup.focus == SetupAction.game-boy
+        && (setup.status == SetupStatus.choosing || setup.status == SetupStatus.picker-failed);
     private property <int> seat: root.setup.port;
 
     pure function label(value: SetupChoice, card: int) -> string {
@@ -196,6 +200,8 @@ export component SetupPanel inherits FocusScope {
     pure function feedback(status: SetupStatus) -> string {
         return status == SetupStatus.saving ? @tr("Saving settings…")
             : status == SetupStatus.changed && root.defaults-unreadable ? @tr("Changed for this window only.")
+            : status == SetupStatus.changed && root.setup.ports[root.seat].pak == SetupChoice.transfer
+                ? @tr("Changed for this window. A Transfer Pak isn’t saved as a default.")
             : status == SetupStatus.changed ? @tr("Changed for this window. Save as defaults to use these settings next time.")
             : status == SetupStatus.saved-defaults ? @tr("Defaults saved. Window overrides still take priority.")
             : (status == SetupStatus.saved-game || status == SetupStatus.overridden) && root.setup.conflict > 0
@@ -274,7 +280,7 @@ export component SetupPanel inherits FocusScope {
             font-weight: 700;
             text: root.setup.status == SetupStatus.saving
                     ? (root.cards ? @tr("Saving cards…") : @tr("Saving settings…"))
-                : (root.overview || root.cards) && root.setup.status == SetupStatus.picker-failed
+                : (root.overview || root.cards || root.game-boy-pick) && root.setup.status == SetupStatus.picker-failed
                     ? @tr("File picker unavailable")
                 : root.overview && root.setup.status == SetupStatus.changed ? @tr("Changed for this window")
                 : root.overview && root.setup.status == SetupStatus.reset ? @tr("Using built-in setup")
@@ -301,7 +307,7 @@ export component SetupPanel inherits FocusScope {
                     color: root.defaults-unreadable || (root.cards && root.setup.receipt.failed) ? Theme.error : Theme.secondary;
                     text: root.defaults-unreadable ? @tr("Couldn’t read the defaults. {}", root.feedback(root.setup.status))
                         : root.cards ? root.card-hint()
-                        : root.overview ? root.feedback(root.setup.status) : root.hint();
+                        : root.overview || root.game-boy-pick ? root.feedback(root.setup.status) : root.hint();
                 }
                 if root.cards && !root.received : Setting {
                     enabled: !root.busy && !root.setup.blocked;

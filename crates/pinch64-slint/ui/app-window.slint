@@ -37,7 +37,7 @@ export global PlayerMessages {
     out property <string> cards-title: @tr("Import Controller Paks");
     out property <string> cards-filter: @tr("Controller Paks and save sets");
     out property <string> card-filter: @tr("Controller Paks and history");
-    out property <string> game-boy-title: @tr("Choose a Game Boy cartridge for the Transfer Pak");
+    pure public function game-boy-title(controller: int) -> string { return @tr("Choose a Game Boy cartridge for controller {}’s Transfer Pak", controller); }
     out property <string> game-boy-filter: @tr("Game Boy and Game Boy Color ROMs");
     out property <string> recovery-failed: @tr("Couldn’t start recovery. Choose the copy again.");
     out property <string> open-failed: @tr("Couldn’t start opening this game.");

@@ -157,11 +157,13 @@ Left and Right on the D-pad to move between actions and Up and Down to read.
   card on controller 1.
 - A **Transfer Pak** is a Home choice for this window only. Choose
   **Transfer Pak, no cartridge**, or **Transfer Pak with a Game Boy
-  cartridge…** and pick a `.gb` or `.gbc` ROM. ZIP files are not read yet.
+  cartridge…** and pick a `.gb`, `.gbc`, `.cgb` or `.sgb` ROM. ZIP files
+  are not read yet, and the game launch reports one.
   The cartridge's save is `gameboy/<ROM SHA-256>.sav` in the profile, in
   the format BGB, SameBoy and VBA-M use. A Transfer Pak stays inserted
   until the game ends, and **Save as defaults** keeps the port's earlier
-  accessory. See the [player service](../pinch64-player/README.md#writes-copies-and-recovery)
+  accessory. **Use built-in setup** and **Clear port overrides** remove
+  it. See the [player service](../pinch64-player/README.md#writes-copies-and-recovery)
   for when the save is written.
 
 To save choices for one game, pause it and choose **Game setup…**. Check
