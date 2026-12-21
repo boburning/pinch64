@@ -1245,14 +1245,20 @@ A later store must neither supply a missing word nor erase an earlier
 match. If replay stops early in a segment, its remaining in-segment
 fills count as unmatched. The exit mismatch prevents replay export.
 
-For fills between segments, at entry and after the last segment, replay
-applies preceding PI ROM buffers in recorded order, even when a copy and
-fill share a tick. The next segment's external inputs come after these
-checks. For example, a routine outside the range can copy two identical
-words over a line the producer wrote. A subsequent fill loses replay
-credit for those two words even if the producer never runs again.
-A full-line copy can still verify the version against the image. Replay
-assumes PI buffers do not arrive in the middle of a producer segment.
+Replay applies PI ROM buffers in recorded order with instruction fills,
+even when a copy and fill share a tick. Between segments, at entry and
+after the last segment, check fills before any later segment's external
+inputs. Inside a segment, apply each PI buffer after the same number
+of completed producer instructions. A buffer that arrives on a CPU
+store's tick follows the store. A buffer that arrives while the CPU
+stalls precedes the next instruction. Replay uses these recorded inputs
+without running the PI device or reproducing its timing.
+
+For example, if PI replaces two words of a line the producer wrote,
+the next fill loses replay credit for both words even if the values
+are identical. A CPU store after that copy can earn credit again.
+Moving the end of the range across the fill must preserve the result.
+A full-line copy can still verify the version against the image.
 
 All four bytes must agree with both the last replay CPU stores and replay
 RAM. The values can differ if code enables caching. Placed code, PI buffers

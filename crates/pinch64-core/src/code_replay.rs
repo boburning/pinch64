@@ -35,8 +35,8 @@
 //! may already have been cached or held when the path began. These code
 //! inputs never count as stores.
 //! Replay supplies PI ROM copies in the order observed relative to fills
-//! between segments and after the last segment. It takes bytes past the
-//! image end from the capture. Before running a segment, it supplies any
+//! and completed producer instructions. It takes bytes past the image
+//! end from the capture. Before running a segment, it supplies any
 //! remaining copies through entry, then the external bytes and SP words.
 //! A first segment and one after a departure take every register from the
 //! capture. After a call only caller-saved registers come from the capture,
@@ -55,9 +55,9 @@
 //!
 //! The result compares each word of a recorded fetched line whose store PC
 //! lies in the range with replay RDRAM after the same number of producer
-//! instructions. Fills outside a segment see only the PI copies preceding
-//! the fill, even on the same tick. For a match, the last replay CPU
-//! store to each of the four bytes must also agree. Placed lines, ROM
+//! instructions. Fills see only the PI copies preceding the fill, even
+//! on the same tick. For a match, the last replay CPU store to each
+//! of the four bytes must also agree. Placed lines, ROM
 //! copies and external bytes revoke credit for the bytes they supply. Only
 //! inputs applied before the check affect it.
 //!
@@ -70,12 +70,10 @@
 //! is only one image for all paths. Replay compares output without
 //! checking the exact store that wrote it or how often that store ran.
 //!
-//! The premises are that RDRAM indexes equal physical addresses, that a PI
-//! transfer does not land in the middle of a segment, and that no other
-//! device rewrites a byte that the range wrote. A broken premise can show
-//! up as a mismatch; it does not make an unaffected word match. Exceptions
-//! that the replay machine cannot raise, such as interrupts, only shorten
-//! its segments.
+//! The premises are that RDRAM indexes equal physical addresses and that
+//! only the logged PI buffers and CPU stores rewrite the producer's bytes.
+//! Other device writes may show up as mismatches. Exceptions that the
+//! replay machine cannot raise, such as interrupts, only shorten its segments.
 //!
 //! An exception taken while EXL was already set saves no new PC, so its
 //! exit can show as a mismatch.
@@ -159,9 +157,17 @@ struct Segment {
     instructions: Option<[u8; 32]>,
 }
 
+/// Outside a segment the guest clock orders input against entry. Inside,
+/// replay may take a different number of ticks to reach the same store.
+#[derive(Clone, Copy)]
+enum CopyAt {
+    Between(GuestTime),
+    During { segment: usize, steps: u64 },
+}
+
 /// A PI ROM buffer the capture saw.
 struct RomCopy {
-    at: GuestTime,
+    at: CopyAt,
     /// Retained fills preceding this buffer, including drained records.
     /// A copy and a fill can share a tick.
     after_fills: u64,
@@ -210,6 +216,8 @@ pub(crate) struct Capture {
     /// The segment that last read each external address.
     external_seen: std::collections::HashMap<usize, usize>,
     copies: Vec<RomCopy>,
+    /// First possible PI completion in the current CPU step.
+    copies_before_step: usize,
     /// SP memory words that loads in the range read: segment index, offset
     /// in the SP local memory and value, once per segment and offset.
     sp_words: Vec<(usize, u16, u32)>,
@@ -240,6 +248,7 @@ impl Capture {
             external: Vec::new(),
             external_seen: std::collections::HashMap::new(),
             copies: Vec::new(),
+            copies_before_step: 0,
             sp_words: Vec::new(),
             sp_seen: std::collections::HashMap::new(),
             written: vec![false; ram],
@@ -259,6 +268,7 @@ impl Capture {
 
     /// The stepped CPU is about to run the instruction at `pc`.
     pub(crate) fn before_step(&mut self, machine_at: GuestTime, cpu: StepState) {
+        self.copies_before_step = self.copies.len();
         let inside = self.inside(cpu.pc);
         if !inside {
             self.skipping = false;
@@ -310,6 +320,14 @@ impl Capture {
             && let Some(segment) = self.segments.last_mut().filter(|s| s.exit == Exit::Open)
         {
             segment.steps += 1;
+            // The CPU executes its store, advances devices, then reports
+            // retirement. A PI completion on that tick follows the store.
+            // Copies during stalls before this step stay where they were.
+            for copy in &mut self.copies[self.copies_before_step..] {
+                if let CopyAt::During { steps, .. } = &mut copy.at {
+                    *steps = segment.steps;
+                }
+            }
             self.active.get_or_insert_default().record(pc, instruction);
             let address = VirtualAddress(pc);
             if address.is_kseg0()
@@ -330,6 +348,13 @@ impl Capture {
         self.written[ram.start.min(end)..end].fill(inside);
     }
 
+    /// Observations on the entry tick precede the first step.
+    fn segment_progress(&self, at: GuestTime) -> Option<(usize, u64)> {
+        let segment = self.segments.last()?;
+        (segment.exit == Exit::Open && segment.at < at)
+            .then(|| (self.segments.len() - 1, segment.steps))
+    }
+
     pub(crate) fn copied_from_rom(
         &mut self,
         at: GuestTime,
@@ -343,7 +368,10 @@ impl Capture {
         } else {
             let past = &written[in_image(image, cartridge, written.len())..];
             self.copies.push(RomCopy {
-                at,
+                at: match self.segment_progress(at) {
+                    Some((segment, steps)) => CopyAt::During { segment, steps },
+                    None => CopyAt::Between(at),
+                },
                 after_fills: self.next_fill,
                 ram,
                 cartridge,
@@ -413,11 +441,8 @@ impl Capture {
     /// Called once per new CodeLine, hence bounded by the same limit.
     pub(crate) fn filled(&mut self, at: GuestTime) {
         self.next_fill += 1;
-        if let Some(segment) = self.segments.last()
-            && segment.exit == Exit::Open
-            && segment.at < at
-        {
-            self.fills.push((self.segments.len() - 1, segment.steps));
+        if let Some(progress) = self.segment_progress(at) {
+            self.fills.push(progress);
         }
     }
 
@@ -625,7 +650,9 @@ fn replay(
                 }
                 check_line(Some(machine), line, range, &mut report);
             }
-            while let Some(copy) = copies.next_if(|copy| copy.at <= segment.at) {
+            while let Some(copy) =
+                copies.next_if(|copy| matches!(copy.at, CopyAt::Between(at) if at <= segment.at))
+            {
                 copy.supply(machine, image, &mut report);
             }
             while let Some(&(_, ram, byte)) = external.next_if(|(segment, ..)| *segment == index) {
@@ -645,11 +672,24 @@ fn replay(
             } else {
                 segment.instructions
             };
-            // Entry fills were checked above. The next records are exactly
-            // those retained while this segment was open.
+            // Merge the segment's two ordered streams. The fill ordinal
+            // breaks ties between copies and fills at the same step.
             let during = std::iter::from_fn(|| {
+                if let Some(&copy) = copies.peek()
+                    && let CopyAt::During { segment, steps } = copy.at
+                    && segment == index
+                    && fetched
+                        .peek()
+                        .is_none_or(|(ordinal, _)| copy.after_fills <= *ordinal)
+                {
+                    copies.next();
+                    return Some((steps, ReplayEvent::Copy(copy, image)));
+                }
                 let &(_, steps) = fills.next_if(|(owner, _)| *owner == index)?;
-                Some((steps, fetched.next().expect("recorded fill").1))
+                Some((
+                    steps,
+                    ReplayEvent::Fill(fetched.next().expect("recorded fill").1),
+                ))
             });
             replay_segment(
                 machine,
@@ -711,13 +751,18 @@ fn replay_machine(
     machine
 }
 
+enum ReplayEvent<'a> {
+    Fill(&'a CodeLine),
+    Copy(&'a RomCopy, &'a CartridgeImage),
+}
+
 fn replay_segment<'a>(
     machine: &mut Machine,
     range: &Range<u32>,
     segment: &Segment,
     previous: Exit,
     instructions: Option<[u8; 32]>,
-    fills: impl Iterator<Item = (u64, &'a CodeLine)>,
+    events: impl Iterator<Item = (u64, ReplayEvent<'a>)>,
     report: &mut CodeReplay,
 ) {
     for register in 1..32 {
@@ -745,12 +790,15 @@ fn replay_segment<'a>(
     machine.cpu.pc = VirtualAddress(segment.pc);
     machine.cpu.delay_slot = segment.delay_slot;
     let before = report.replayed_steps;
-    let mut fills = fills.peekable();
-    let exited = run_segment(machine, range, segment.steps, &mut fills, report);
-    // A short replay still owes a result for every retained fill. Never
-    // credit the partial machine or carry these checks into another segment.
-    for (_, line) in fills {
-        check_line(None, line, range, report);
+    let mut events = events.peekable();
+    let exited = run_segment(machine, range, segment.steps, &mut events, report);
+    // A short replay still owes a result for every retained fill. Supply
+    // inputs needed by later segments but never credit the partial machine.
+    for (_, event) in events {
+        match event {
+            ReplayEvent::Fill(line) => check_line(None, line, range, report),
+            ReplayEvent::Copy(copy, image) => copy.supply(machine, image, report),
+        }
     }
     let short = report.replayed_steps - before < segment.steps;
     // The replay cannot take the captured exception, so it stops after
@@ -811,12 +859,15 @@ fn run_segment<'a>(
     machine: &mut Machine,
     range: &Range<u32>,
     steps: u64,
-    fills: &mut std::iter::Peekable<impl Iterator<Item = (u64, &'a CodeLine)>>,
+    events: &mut std::iter::Peekable<impl Iterator<Item = (u64, ReplayEvent<'a>)>>,
     report: &mut CodeReplay,
 ) -> Option<u32> {
     for step in 0..=steps {
-        while let Some((_, line)) = fills.next_if(|(after, _)| *after == step) {
-            check_line(Some(machine), line, range, report);
+        while let Some((_, event)) = events.next_if(|(after, _)| *after == step) {
+            match event {
+                ReplayEvent::Fill(line) => check_line(Some(machine), line, range, report),
+                ReplayEvent::Copy(copy, image) => copy.supply(machine, image, report),
+            }
         }
         if step == steps || !range.contains(&(machine.cpu.pc.0 as u32)) {
             break;
@@ -905,7 +956,7 @@ mod tests {
     fn capture() -> (Capture, Vec<CodeLine>) {
         let mut capture = Capture::new(CODE..CODE + 8, 0x4000);
         capture.copies.push(RomCopy {
-            at: GuestTime::from_ticks(1),
+            at: CopyAt::Between(GuestTime::from_ticks(1)),
             after_fills: 0,
             ram: 0x2000..0x2004,
             cartridge: 0x1000_0800,
@@ -1087,6 +1138,19 @@ mod tests {
         assert_eq!((replay.captured_steps, replay.replayed_steps), (5, 3));
         assert_eq!(replay.exit_mismatches, 1);
         assert_eq!((replay.words_checked, replay.words_matched), (2, 0));
+
+        // A copy late in this segment is still an input even though the
+        // short replay never reaches it. It cannot rescue the earlier fill.
+        m.code_observer.as_mut().unwrap().copied_from_rom(
+            m.cpu.time,
+            0x3002..0x3004,
+            0x1000_0800,
+            &[0; 2],
+            m.cartridge.as_deref().unwrap(),
+        );
+        let late = m.replay_code_capture().unwrap();
+        assert_eq!((late.rom_bytes, late.exit_mismatches), (2, 1));
+        assert_eq!(late.lines, replay.lines);
     }
 
     #[test]
@@ -1377,6 +1441,132 @@ mod tests {
         assert_eq!((placed.words_checked, placed.words_matched), (2, 1));
     }
 
+    /// Launch PI before entering the producer. The destination is
+    /// uncached, so a producer store competes directly with the transfer.
+    fn copying_writer(destination: u64, source: u64, bytes: u64, producer: &[u32]) -> Machine {
+        let mut program = vec![
+            0xad4b_0000, // sw t3, PI_DRAM_ADDR(t2)
+            0xad4c_0004, // sw t4, PI_CART_ADDR(t2)
+            0xad4d_000c, // sw t5, PI_WR_LEN(t2)
+        ];
+        program.extend_from_slice(producer);
+        let mut m = writer(&program);
+        m.cartridge = Some(image(0x5a).into());
+        m.pi = Some(Default::default());
+        m.cpu.gpr[10] = 0xffff_ffff_a460_0000;
+        m.cpu.gpr[11] = destination;
+        m.cpu.gpr[12] = source;
+        m.cpu.gpr[13] = bytes - 1;
+        run(&mut m, 3);
+        m
+    }
+
+    #[test]
+    fn a_producer_load_can_use_the_second_pi_buffer_before_leaving_the_range() {
+        // The second buffer supplies the last four bytes at 0x3000.
+        let mut m = copying_writer(
+            0x2f80,
+            0x1000_0780,
+            132,
+            &[
+                0x340e_0400, // ori t6, zero, 1024
+                0x25ce_ffff, // addiu t6, t6, -1
+                0x15c0_fffe, // bne t6, zero, loop
+                0,
+                0x8d09_0000, // lw t1, 0(t0)
+                0xad09_0020, // sw t1, 32(t0)
+                0xbd14_0020, // cache Fill I, 32(t0)
+            ],
+        );
+        m.enable_code_capture(CODE + 12..CODE + 40);
+        run(&mut m, 1 + 3 * 1024);
+        assert!(m.pi.unwrap().dma_idle());
+        assert_eq!(m.ram[0x3000..0x3004], [0x5a; 4]);
+        let capture = m.code_observer.as_ref().unwrap().capture.as_ref().unwrap();
+        assert_eq!(capture.copies.len(), 2);
+        assert_eq!(capture.copies[1].ram, 0x3000..0x3004);
+        let saved = m.snapshot();
+        run(&mut m, 3);
+        let report = m.replay_code_capture().unwrap();
+        assert_eq!((report.segments, report.exit_mismatches), (1, 0));
+        assert_eq!((report.rom_bytes, report.external_bytes), (132, 0));
+        assert_eq!((report.words_checked, report.words_matched), (1, 1));
+
+        // Replaying the load from a restore has the same bytes, but
+        // no PI transfer supplied them on the new path.
+        m.take_code_record().unwrap();
+        m.restore_owned(saved);
+        run(&mut m, 3);
+        let restored = m.replay_code_capture().unwrap();
+        assert_eq!((restored.segments, restored.exit_mismatches), (2, 0));
+        assert_eq!((restored.rom_bytes, restored.external_bytes), (132, 4));
+        assert_eq!((restored.words_checked, restored.words_matched), (1, 1));
+    }
+
+    #[test]
+    fn a_pi_buffer_arriving_during_a_stall_precedes_the_next_fill() {
+        let mut m = copying_writer(
+            0x3000,
+            0x1000_0810,
+            4,
+            &[
+                0xad00_0000, // sw zero, 0(t0)
+                0xbd14_0000, // cache Fill I, 0(t0)
+                0xad00_0000,
+                0xbd14_0000,
+            ],
+        );
+        m.enable_code_capture(CODE + 12..CODE + 28);
+        run(&mut m, 1);
+        let due = m.pi.unwrap().next_due(None).unwrap();
+        m.cpu_stall = Some(Default::default());
+        m.cpu_stall.as_mut().unwrap().pending = (due - m.cpu.time.ticks()) as u32;
+        run(&mut m, 3);
+        let report = m.replay_code_capture().unwrap();
+        assert_eq!((report.replayed_steps, report.exit_mismatches), (4, 0));
+        assert_eq!((report.rom_bytes, report.words_checked), (4, 2));
+        // PI replaced the first store. The second store still counts.
+        assert_eq!(report.lines[0].words_matched, 0);
+        assert_eq!(report.lines[1].words_matched, 1);
+    }
+
+    #[test]
+    fn a_pi_buffer_lands_after_the_store_on_its_completion_tick() {
+        // An untimed writer retires once per tick. Start a real PI copy
+        // outside the producer and place an identical zero store just
+        // before, on, or just after completion. The fill follows both.
+        for drain in [false, true] {
+            for offset in [-1, 0, 1] {
+                let mut m = copying_writer(0x3000, 0x1000_0810, 4, &[]);
+                let due = m.pi.unwrap().next_due(None).unwrap();
+                let left = due - m.cpu.time.ticks();
+                let pc = 0x100c;
+                let store = pc + 4 * (left.checked_add_signed(offset).unwrap() as usize - 1);
+                let fill = pc + 4 * (left as usize + 1);
+                m.ram[store..store + 4].copy_from_slice(&0xad00_0000_u32.to_be_bytes());
+                m.ram[fill..fill + 4].copy_from_slice(&0xbd14_0000_u32.to_be_bytes());
+                m.enable_code_capture(CODE + 12..CODE + 0x400);
+                run(&mut m, left + 1);
+                assert_eq!(m.cpu.time.ticks(), due + 1);
+                assert!(m.pi.unwrap().dma_idle());
+                if drain {
+                    m.take_code_record().unwrap();
+                }
+                run(&mut m, 1);
+                let report = m.replay_code_capture().unwrap();
+                assert_eq!((report.segments, report.exit_mismatches), (1, 0));
+                assert_eq!(report.replayed_steps, left + 2);
+                assert_eq!(report.words_checked, 1);
+                assert_eq!(
+                    report.words_matched,
+                    u64::from(offset > 0),
+                    "offset {offset}"
+                );
+                assert_eq!(report.rom_bytes, 4);
+            }
+        }
+    }
+
     #[test]
     fn a_pi_copy_replaces_store_evidence_only_for_later_fills() {
         // The CPU stores a zero word, then leaves the producer. A PI copy
@@ -1473,7 +1663,7 @@ mod tests {
         assert_eq!(matches(&capture), 0);
         capture.external.clear();
         capture.copies.push(RomCopy {
-            at: GuestTime::from_ticks(5),
+            at: CopyAt::Between(GuestTime::from_ticks(5)),
             after_fills: 1,
             ram: 0x3002..0x3004,
             cartridge: 0x1000_0800,
