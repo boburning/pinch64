@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -213,12 +214,38 @@ def player_features(tree):
 
 def trainer(target):
     """The headless executable of a combined build. Both binaries are called
-    pinch64, so the uplifted copy can be either one."""
+    pinch64, so the uplifted copy can be either one. Cargo warns about this
+    collision (rust-lang/cargo#6313); the copy under build/ stays separate."""
     name = Path(PLAYER).name
     found = sorted((target / "release/build").glob(f"pinch64-headless/*/out/{name}"))
     if len(found) != 1:
         raise Failure(f"expected one headless trainer, found {len(found)}")
     return found[0]
+
+
+def graph(source, env, args):
+    """Features of every node in `cargo tree`, keyed by its full package label."""
+    nodes = {}
+    tree = run(
+        ["cargo", "tree", "--frozen", *args, "-e", "normal,build", "--target", TARGET,
+         "--prefix", "none", "-f", "{p}|{f}"],
+        source, env,
+    )
+    for line in tree.splitlines():
+        if line:
+            label, features = line.removesuffix(" (*)").split("|")
+            nodes.setdefault(label, set()).update(filter(None, features.split(",")))
+    return nodes
+
+
+def check_trainer_graph(source, env):
+    """A profile only applies to crates with the same features, and so the same
+    symbol names, in the player and the combined training build."""
+    alone = graph(source, env, PACKAGE_ARGS)
+    combined = graph(source, env, PACKAGE_ARGS + TRAINER_ARGS)
+    changed = sorted(label for label, features in alone.items() if combined.get(label) != features)
+    if changed:
+        raise Failure(f"training changes player crate features: {changed[0]}")
 
 
 def train(source, work, env, offline):
@@ -229,17 +256,22 @@ def train(source, work, env, offline):
         "llvm-profdata.exe" if WINDOWS else "llvm-profdata")
     if not profdata.is_file():
         raise Failure("profile-guided builds need: rustup component add llvm-tools-preview")
+    check_trainer_graph(source, env)
+    # Run-time engine overrides would change what the profile counts.
+    clean = {k: v for k, v in env.items()
+             if not k.upper().startswith("PINCH64_") and k.upper() != "LLVM_PROFILE_FILE"}
     target, raw, images = work / "pgo-target", work / "pgo-raw", work / "pgo-images"
     for directory in (raw, images):
         directory.mkdir()
-    instrumented = dict(env, CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target))
+    instrumented = dict(clean, CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target))
     instrumented["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(
         filter(None, [env.get("CARGO_ENCODED_RUSTFLAGS"), f"-Cprofile-generate={raw}"])
     )
-    command = BUILD + TRAINER_ARGS + (["--offline"] if offline else [])
-    subprocess.run(command, cwd=source, env=instrumented, check=True)
+    command = BUILD + TRAINER_ARGS
+    subprocess.run(command + (["--offline"] if offline else []), cwd=source,
+                   env=instrumented, check=True)
     headless = trainer(target)
-    run([sys.executable, "-I", str(source / "tools/bench/roms.py"), str(images)], source, env)
+    run([sys.executable, "-I", str(source / "tools/bench/roms.py"), str(images)], source, clean)
     inputs = sorted(images.glob("*.z64"))
     if not inputs:
         raise Failure("no generated training images")
@@ -248,7 +280,7 @@ def train(source, work, env, offline):
         profile = raw / (image.stem + ".profraw")
         run([str(headless), "cartridge", "run", "--format", "json",
              "--fields", str(TRAINING_FIELDS), "--memory", "0:4194304", str(image)],
-            source, dict(env, LLVM_PROFILE_FILE=str(profile)))
+            source, dict(clean, LLVM_PROFILE_FILE=str(profile)))
         if not profile.is_file():
             raise Failure(f"training wrote no profile for {image.name}")
         profiles.append(str(profile))
@@ -256,14 +288,17 @@ def train(source, work, env, offline):
     # the build path. The text form holds only names and counts: digest that.
     text, merged = work / "player.proftext", work / "player.profdata"
     run([str(profdata), "merge", "--text", f"--no-function={PROFILE_EXCLUDE}",
-         "-o", str(text), *profiles], source, env)
-    run([str(profdata), "merge", "-o", str(merged), str(text)], source, env)
+         "-o", str(text), *profiles], source, clean)
+    run([str(profdata), "merge", "-o", str(merged), str(text)], source, clean)
+    # The instrumented build is a second full release tree. Keep only the profile.
+    for directory in (target, raw):
+        shutil.rmtree(directory, ignore_errors=True)
     return merged, {
         "inputs": [image.name for image in inputs],
         "fields": TRAINING_FIELDS,
         "excluded": PROFILE_EXCLUDE,
         "trainer": libretro.command_line(command),
-        "llvm_profdata": run([str(profdata), "--version"], source, env).splitlines()[1].strip(),
+        "llvm_profdata": run([str(profdata), "--version"], source, clean).splitlines()[1].strip(),
         "profile_text_sha256": sha256(text),
     }
 

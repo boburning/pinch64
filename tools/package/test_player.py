@@ -389,12 +389,18 @@ class ProfileGuided(TemporaryFiles):
         self.sysroot = self.root / "toolchain"
         name = "llvm-profdata.exe" if player.WINDOWS else "llvm-profdata"
         self.profdata = self.write(f"toolchain/lib/rustlib/{player.TARGET}/bin/{name}")
-        self.env = {"CARGO_ENCODED_RUSTFLAGS": "--remap-path-prefix=/a=/b", "PATH": "x"}
+        self.env = {"CARGO_ENCODED_RUSTFLAGS": "--remap-path-prefix=/a=/b", "PATH": "x",
+                    "PINCH64_NATIVE_RSP": "0", "llvm_profile_file": "elsewhere"}
         self.commands = []
 
-    def fake_run(self, images=("b", "a"), profiles=True):
+    def fake_run(self, images=("b", "a"), profiles=True, combined=None):
         def run(cmd, cwd=None, env=None):
             self.commands.append((cmd, env))
+            if cmd[:2] == ["cargo", "tree"]:
+                if "pinch64-headless" in cmd:
+                    return combined if combined is not None else (
+                        TREE + "pinch64-headless v0.1.0 (/src/crates/pinch64-headless)|rdp\n")
+                return TREE
             if cmd[:2] == ["rustc", "--print"]:
                 return f"{self.sysroot}\n"
             if cmd[1:3] == ["-I", str(self.source / "tools/bench/roms.py")]:
@@ -418,9 +424,15 @@ class ProfileGuided(TemporaryFiles):
         with patch.object(player, "run", side_effect=self.fake_run()), \
                 patch.object(subprocess, "run", side_effect=self.built):
             merged, info = player.train(self.source, self.root, self.env, offline=True)
-        build, build_env = self.commands[1]
+        build, build_env = next((c, e) for c, e in self.commands if c[:2] == ["cargo", "build"])
         self.assertEqual(build, player.BUILD + player.TRAINER_ARGS + ["--offline"])
-        self.assertIn("-p", build[build.index("pinch64-slint") - 1:])
+        self.assertEqual(self.env["CARGO_ENCODED_RUSTFLAGS"], "--remap-path-prefix=/a=/b")
+        for cmd, env in self.commands:
+            if cmd[:2] not in (["rustc", "--print"], ["cargo", "tree"]):
+                self.assertNotIn("PINCH64_NATIVE_RSP", env)
+                self.assertNotEqual(env.get("llvm_profile_file"), "elsewhere")
+        self.assertFalse((self.root / "pgo-target").exists())
+        self.assertFalse((self.root / "pgo-raw").exists())
         flags = build_env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
         self.assertEqual(flags, ["--remap-path-prefix=/a=/b",
                                  f"-Cprofile-generate={self.root / 'pgo-raw'}"])
@@ -444,17 +456,32 @@ class ProfileGuided(TemporaryFiles):
         self.assertEqual(info["inputs"], ["a.z64", "b.z64"])
         self.assertEqual(info["profile_text_sha256"], hashlib.sha256(b"merged").hexdigest())
         self.assertEqual(info["llvm_profdata"], "LLVM version 23.1.5-rust")
+        # The source-archive rebuild is offline; its manifest must still match.
+        with tempfile.TemporaryDirectory() as other, \
+                patch.object(player, "run", side_effect=self.fake_run()), \
+                patch.object(subprocess, "run", side_effect=self.built):
+            self.assertEqual(player.train(self.source, Path(other), self.env, offline=False)[1],
+                             info)
+
+    def test_training_refuses_a_graph_that_changes_player_features(self):
+        changed = TREE.replace("native-rsp (*)", "native-rsp,native-cpu") + \
+            "pinch64-headless v0.1.0 (/src/crates/pinch64-headless)|rdp\n"
+        with patch.object(player, "run", side_effect=self.fake_run(combined=changed)), \
+                patch.object(subprocess, "run") as command:
+            with self.assertRaisesRegex(player.Failure, "changes player crate features: pinch64-core"):
+                player.train(self.source, self.root, self.env, offline=False)
+            command.assert_not_called()
 
     def test_missing_tools_trainer_images_or_profiles_fail(self):
         cases = {
-            "no images": dict(images=()),
-            "no profile": dict(profiles=False),
+            "no generated training images": dict(images=()),
+            "training wrote no profile": dict(profiles=False),
         }
-        for name, options in cases.items():
-            with self.subTest(name), tempfile.TemporaryDirectory() as work, \
+        for message, options in cases.items():
+            with self.subTest(message), tempfile.TemporaryDirectory() as work, \
                     patch.object(player, "run", side_effect=self.fake_run(**options)), \
                     patch.object(subprocess, "run", side_effect=self.built):
-                with self.assertRaises(player.Failure):
+                with self.assertRaisesRegex(player.Failure, message):
                     player.train(self.source, Path(work), self.env, offline=False)
         with patch.object(player, "run", side_effect=self.fake_run()), \
                 patch.object(subprocess, "run"):

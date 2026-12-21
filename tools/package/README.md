@@ -79,19 +79,22 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
 - `--pgo` optimizes the player with a host profile. Install the toolchain's
   profile tools first with `rustup component add llvm-tools-preview`. The
   script builds an instrumented player and headless diagnostic in **one**
-  Cargo command, so both use the player's feature graph and the same core
-  crates. It then runs the headless diagnostic without rendering on the
-  benchmark images that `tools/bench/roms.py` generates, 45 fields each.
-  It merges the profiles in name order and leaves out functions whose
-  counts vary between runs: those in hash-seeded tables and in Cranelift.
-  The same source and toolchain then train the same counts, and `--verify`
-  repeats the training. The indexed profile also holds the instrumented
-  build's ID, which follows the build path, so the script digests the text
-  form. No private game, recording or stored profile is an input. The
-  package `MANIFEST.json` records the images, that digest and the
-  `llvm-profdata` version under `profile_guided`. Guest results must not
-  change. A profile changes only host code generation.
-  [Measurements](https://github.com/boburning/pinch64/issues/10#issuecomment-7902427775)
+  Cargo command and fails unless every player crate keeps the same features
+  there. A profile only applies to identically built crates. It then runs the
+  headless diagnostic without rendering on the benchmark images that
+  `tools/bench/roms.py` generates, 45 fields each, with `PINCH64_*`
+  overrides removed. It merges the profiles in name order and leaves out
+  functions whose symbol names contain `cranelift` or `RandomState`, whose
+  counts vary between runs. `--verify` repeats the training and is what
+  shows the result is reproducible. The indexed profile also holds the
+  instrumented build's ID, which follows the build path, so the script
+  digests the profile's text form. No private game, recording or stored
+  profile is an input. The package `MANIFEST.json` records the images,
+  that digest and the `llvm-profdata` version under `profile_guided`.
+  The instrumented build adds a second full release build and training
+  time. The script deletes its build tree and raw profiles after merging.
+  Guest results must not change. A profile changes only host code
+  generation. [Measurements](https://github.com/boburning/pinch64/issues/10#issuecomment-7902427775)
 - The outputs are `pinch64-player-<commit12>-x86_64-pc-windows-msvc.zip`
   or `pinch64-player-<commit12>-x86_64-unknown-linux-gnu.tar.gz`, plus
   `pinch64-<commit12>-source.tar.gz` when requested. Keep build directories
