@@ -295,16 +295,17 @@ A peer accepts links from some peers and connects to others:
   applied before P, as a held controller would: every entry already sent
   is used in order, none is skipped or replayed, and the last one before P
   is held. The delay is never lowered: a lower delay would have to skip or
-  merge entries that were already scheduled. A room raises its delay once, at its one pause,
-  so the host refuses `--readapt` with `--pause-at`. It also refuses it
-  with `--rejoin-ms`, since the raised delay is not the one a rejoining
-  guest's hello states, and with `--leave-at` and `--vanish-at`, since a
-  pending pause does not survive a takeover. A stop after the raise
-  ends where the held entries end under the delay each request runs with.
-  Reports give the change (`delay_change`, `[P, D]`), and the host's the
-  round trips it chose from (`readapt_rtts_us`). `--latency-change R:M`
-  sets a peer's injected latency to M ms from request R (or from its
-  first request, for a guest that resumes later), to show it.
+  merge entries that were already scheduled. A room raises its delay once,
+  at its one pause, so the host refuses `--readapt` with `--pause-at`. It
+  also refuses it with `--rejoin-ms`, since the raised delay is not the
+  one a rejoining guest's hello states, and with `--leave-at` and
+  `--vanish-at`, since a pending pause does not survive a takeover. A stop
+  after the raise ends where the held entries end under the delay each
+  request runs with. Reports give the change (`delay_change`, `[P, D]`),
+  and the host's the round trips it chose from (`readapt_rtts_us`).
+  `--latency-change R:M` sets a peer's injected latency to M ms from
+  request R (or from its first request, for a guest that resumes later),
+  to show it.
 
 The expectation does not come from the transport. `room` runs one plain
 session that applies the script with the same delay, records the SHA-256 of
@@ -903,12 +904,11 @@ drops, restarts, host loss and invitations matched as before.
 ### A delay raised during the session
 
 Host-routed rooms of two and four peers (seats `1/2,3,4` and `1/2/3/4`),
-240 requests at 60 Hz, `--delay-auto 30` from 2, five rooms of each row
-in one round.
-With `--readapt 30`, latency rising from 10 to 50 ms at request 60 made
-the host raise the delay from 3 to 8 at request 91 to 94, with round trips
-of about 102 ms. Rooms that kept pace (no peer late for more than half its
-requests):
+240 requests at 60 Hz, `--delay-auto 30` from 2, five rooms of each row in
+one round. With `--readapt 30`, latency rising from 10 to 50 ms at request
+60 made the host raise the delay from 3 to 8 at request 91 to 94, with
+round trips of about 102 ms. Rooms that kept pace (no peer late for more
+than half its requests):
 
 | Room | Two peers | Four peers |
 | --- | --- | --- |
@@ -936,17 +936,17 @@ delay from 8 to 2 when latency fell. They matched too, but a lowered delay
 skipped five entries already sent and a replay applies a press twice, so
 the raise now holds the last entry and lowering was taken out.
 
-Six case configurations matched in each of the two sizes. Five had
-latency rising and the delay raised: a guest leaving and vanishing at
-request 120, a guest leaving at 96 (after the raise at 91 to 94) and
-vanishing at 92, and an invited room. In the sixth a guest left at 101
-while latency fell, with no raise.
-The stops were the held entries plus the delay at that point, and a guest
-that vanished before the pause left the room stopped before it. The
-pinned-key, other-delay and port-overlap refusals were refused as before,
-and the driver refused `--readapt` without `--delay-auto` and with a
-pause, a drop or a host's loss. On the same code the regression rooms,
-departures, drops, restarts, host loss and invitations matched as before.
+Six case configurations matched in each of the two sizes. Five had latency
+rising and the delay raised: a guest leaving at request 120, one vanishing
+at 120, one leaving at 96 (after the raise at 91 to 94), one vanishing at
+92, and an invited room. In the sixth a guest left at 101 while latency
+fell, with no raise. The stops were the held entries plus the delay at
+that point, and a guest that vanished before the pause left the room
+stopped before it. The pinned-key, other-delay and port-overlap refusals
+were refused as before, and the driver refused `--readapt` without
+`--delay-auto` and with a pause, a drop or a host's loss. On the same code
+the regression rooms, departures, drops, restarts, host loss and
+invitations matched as before.
 
 ### IPv6 and Windows
 
