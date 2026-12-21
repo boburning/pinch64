@@ -256,6 +256,7 @@ fn keyboard_controls(ui: &AppWindow) {
     for (status, message) in [
         (KeyboardStatus::SpeedFailed, "Couldn’t save the speed keys"),
         (KeyboardStatus::SpeedUnreadable, "speed keys can’t change"),
+        (KeyboardStatus::Taken, "A hotkey has that key"),
     ] {
         editor.status = status;
         ui.set_keyboard(editor.clone());
@@ -2071,9 +2072,29 @@ fn quick_state_keys_and_notice() {
     assert_eq!(tap(Key::F5), [Intent::QuickSave]);
     assert_eq!(tap(Key::F6), [Intent::QuickLoad]);
     assert_eq!(tap(Key::F3), [Intent::Screenshot]);
-    for old in [Key::F1, Key::F2, Key::F10] {
+    assert_eq!(tap(Key::F4), [Intent::Fullscreen]);
+    for old in [Key::F1, Key::F2, Key::F10, Key::F11] {
         assert_eq!(tap(old), []);
     }
+    // Frame advance follows its key, and so does its notice.
+    let playing = Screen {
+        playing: true,
+        ..Default::default()
+    };
+    ui.set_screen(playing.clone());
+    ui.invoke_focus_game();
+    settle();
+    assert_eq!(tap(Key::F9), []);
+    assert_eq!(tap(Key::F7), [Intent::Advance]);
+    ui.set_advance_key("F7".into());
+    ui.set_screen(Screen {
+        holding: true,
+        ..playing
+    });
+    settle();
+    assert!(shown(&ui, "Frame advance: 0 fields. F7 steps, Esc pauses."));
+    ui.set_screen(paused.clone());
+    settle();
     app::menu::navigate(
         &ui,
         Phase::Paused,

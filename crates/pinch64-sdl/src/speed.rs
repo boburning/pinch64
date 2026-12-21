@@ -476,6 +476,25 @@ mod tests {
             loaded.save(profile, loaded).unwrap();
             assert_eq!(fs::read(&path).unwrap()[11..13], [expected.0, expected.1]);
         }
+        // Version 3 records keep speed keys on F1, F2 or F10, because the
+        // hotkeys moved out of their way.
+        let mut moved = Settings::default();
+        for (control, key) in [
+            (Control::Hotkey(Hotkey::QuickSave), 0xF3),
+            (Control::Hotkey(Hotkey::QuickLoad), 0xF4),
+            (Control::Hotkey(Hotkey::Screenshot), 0xF5),
+            (Control::FastForward, key::F1),
+            (Control::SlowMotion, key::F10),
+        ] {
+            moved = moved.bind(control, key).unwrap();
+        }
+        assert_eq!((moved.fast_key, moved.slow_key), (key::F1, key::F10));
+        moved
+            .save(profile, Settings::load(profile).unwrap())
+            .unwrap();
+        let written = fs::read(&path).unwrap();
+        assert_eq!(Settings::load(profile).unwrap(), moved);
+        assert_eq!(fs::read(&path).unwrap(), written);
     }
 
     #[test]

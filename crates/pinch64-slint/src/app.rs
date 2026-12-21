@@ -934,6 +934,8 @@ impl Desktop {
         if self.hotkeys != Some(hotkeys) {
             self.hotkeys = Some(hotkeys);
             ui.set_hotkeys(keyboard::hotkey_keys(hotkeys));
+            let advance = hotkeys[pinch64_player::speed::Hotkey::FrameAdvance as usize];
+            ui.set_advance_key(crate::input::speed_label(advance).into());
         }
         if self.keyboard.project(ui) {
             self.menu.invalidate();

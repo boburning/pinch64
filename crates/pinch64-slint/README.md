@@ -122,8 +122,9 @@ Ctrl, Alt or another modifier does nothing during play. The Keyboard panel
 can move fast-forward and slow motion to other keys, and quick save, quick
 load, frame advance, screenshot and fullscreen to other function keys.
 Escape and Alt+Enter stay fixed. Choosing a key another control has swaps
-them, unless that control can't use the other key: a hotkey can't take
-Tab, \` or punctuation, which the pause menu needs for navigation.
+them, unless that control can't use the other key: a hotkey can only be
+F1 to F12, because the pause menu uses Tab, \` and punctuation for
+navigation or typing. The keys named in this guide are the defaults.
 
 Press F10 during play or on the pause menu's first page to save the game
 picture as a PNG in the profile's `screenshots` folder, named after the
@@ -168,10 +169,11 @@ press the key again to continue. The picture left on screen when
 fast-forward ends can be a fraction of a second behind the game until the
 next field. None of these keys can be assigned to a game control. To use
 other keys, choose **Fast-forward** or **Slow motion** at the end of the
-**Keyboard** list and press Tab, `, F3 to F8, F12, or a
+**Keyboard** list and press Tab, `, F1 to F12, or a
 punctuation key. Shift with the new key toggles, as with Tab and F8.
-Choosing the key of the other speed control swaps them, and **Reset all
-keys** restores Tab and F8 as well. A
+Choosing the key of another speed control or hotkey swaps them, unless
+a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
+Tab, F8 and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
 Open **Keyboard…** while paused to see all current bindings. Choose a
