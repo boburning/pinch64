@@ -694,7 +694,7 @@ A `step` reply has `stop`, `ran`, `next_field` and one entry per field run:
   sending the reply. `period_ns` follows the guest ticks for this request
   (one nominal 60 Hz interval if halted without advancing). `delay_ns` is the
   remaining time until the deadline and `late_ns` is the lag before any
-  schedule restart. `rebased` means the lag exceeded four periods. `resumed`
+  schedule restart. `rebased` means the lag exceeded sixteen periods. `resumed`
   marks a fresh schedule at startup, after the adapter waited for commands,
   or after a timeline change. Paused time does not count as overload.
   Back-to-back requests can share the schedule. Reply processing uses part

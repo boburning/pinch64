@@ -382,7 +382,7 @@ marker timing error. Count neither frames nor requests as guest time.
   shorten a wait and host scheduling can extend it. Opening and paused
   idle time fall outside these totals.
 - `late_requests` counts finishes past the cumulative guest deadline.
-  `max_late_ns` includes lag before a rebase. Lag beyond four current
+  `max_late_ns` includes lag before a rebase. Lag beyond sixteen current
   request periods resets the schedule and increments `rebases`.
 - In `worker_run`, `work_over_period`, `work_over_two_periods` and
   `work_over_four_periods` count work strictly above each multiple of

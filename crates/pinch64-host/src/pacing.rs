@@ -79,15 +79,18 @@ pub struct PaceDecision {
     pub rebased: bool,
 }
 
-/// Schedules one guest field per host period. A host that falls more than a
-/// few fields behind restarts the schedule rather than running a burst.
+/// Schedules one guest field per host period. A host that falls behind runs
+/// later requests without waiting until it is back on schedule. Past the
+/// catch-up allowance it restarts the schedule rather than running a burst.
 pub struct Pacer {
     period: Duration,
     next: Instant,
 }
 
 impl Pacer {
-    const MAX_LAG: u32 = 4;
+    /// About 267 ms at 60 fields per second, near the player's 250 ms audio
+    /// queue. Short loading bursts can be repaid instead of losing time.
+    const MAX_LAG: u32 = 16;
 
     /// Begin a schedule at the current host time.
     pub fn new(fields_per_second: f64) -> Self {
@@ -177,22 +180,23 @@ mod tests {
                 rebased: false
             }
         );
+        // Deadlines are now 40 ms and 50 ms: 160 ms late is the allowance.
         assert_eq!(
-            step(10, 80),
+            step(10, 200),
             PaceDecision {
                 delay: ms(0),
-                late: ms(40),
+                late: ms(160),
                 rebased: false
             }
         );
         assert_eq!(
-            step(10, 91),
+            step(10, 211),
             PaceDecision {
                 delay: ms(0),
-                late: ms(41),
+                late: ms(161),
                 rebased: true
             }
         );
-        assert_eq!(step(10, 93).delay, ms(8));
+        assert_eq!(step(10, 213).delay, ms(8));
     }
 }
