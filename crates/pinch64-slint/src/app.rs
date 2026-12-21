@@ -26,6 +26,7 @@ mod cards;
 mod copies;
 mod diagnostics;
 mod drop_site;
+mod exit_after;
 mod feedback;
 mod gamepad;
 mod keyboard;
@@ -104,6 +105,7 @@ pub struct Desktop {
     screenshot: Option<shot::Pending>,
     setup: setup::Editor,
     diagnostics: diagnostics::Diagnostics,
+    exit_after: exit_after::ExitAfter,
 }
 
 pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString {
@@ -141,17 +143,20 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
 }
 
 impl Desktop {
-    pub fn finish(state: Rc<RefCell<Self>>) -> std::io::Result<()> {
+    /// Join the worker. True when a game launched with
+    /// `--exit-after-game` did not run cleanly.
+    pub fn finish(state: Rc<RefCell<Self>>) -> std::io::Result<bool> {
         let desktop = Rc::into_inner(state)
             .ok_or_else(|| std::io::Error::other("Player still in use at shutdown."))?
             .into_inner();
+        let failed = desktop.exit_after.failed();
         desktop.player.finish()?;
         // A window preference is best-effort. Save once after a real close,
         // never in the resize path or while a guest write can still fail.
         if desktop.closing {
             desktop.window.save(&desktop.profile);
         }
-        Ok(())
+        Ok(failed)
     }
 
     pub fn connect(ui: &AppWindow, launch: Startup) -> std::io::Result<Rc<RefCell<Self>>> {
@@ -188,6 +193,7 @@ impl Desktop {
             screenshot: None,
             setup: setup::Editor::new(settings.hardware),
             diagnostics: diagnostics::Diagnostics::default(),
+            exit_after: exit_after::ExitAfter::new(launch.exit_after_game),
         }));
 
         if !(settings.keyboard
@@ -352,7 +358,10 @@ impl Desktop {
             let (state, window) = weak();
             Timer::single_shot(Duration::ZERO, move || {
                 if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
-                    state.borrow_mut().open(&ui, game, GameOpen::CommandLine);
+                    let mut desktop = state.borrow_mut();
+                    if !desktop.open(&ui, game, GameOpen::CommandLine) {
+                        desktop.exit_after.refused();
+                    }
                 }
             });
         }
@@ -813,6 +822,15 @@ impl Desktop {
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         self.view = next;
+        if self.exit_after.observe(exit_after::Seen {
+            phase: self.view.phase,
+            pending: self.view.pending,
+            problem: self.view.problem,
+            copied: self.view.save_copy.is_some(),
+        }) {
+            // Leave as a window close would, from Home.
+            self.closing = true;
+        }
         self.advance_quick(ui);
         self.finish_screenshot(ui);
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;

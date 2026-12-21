@@ -400,6 +400,7 @@ fn unreadable_defaults(profile: &std::path::Path) {
             profile: profile.into(),
             brand: None,
             game: None,
+            exit_after_game: false,
         },
     )
     .unwrap();
@@ -2079,6 +2080,7 @@ fn desktop_controls_on_the_semantic_backend() {
             profile: profile.clone(),
             brand: None,
             game: None,
+            exit_after_game: false,
         },
     )
     .unwrap();
@@ -2137,6 +2139,7 @@ fn desktop_controls_on_the_semantic_backend() {
             profile: profile.clone(),
             brand: None,
             game: None,
+            exit_after_game: false,
         },
     )
     .unwrap();
@@ -2155,6 +2158,7 @@ fn desktop_controls_on_the_semantic_backend() {
             profile: profile.clone(),
             brand: None,
             game: None,
+            exit_after_game: false,
         },
     )
     .unwrap();

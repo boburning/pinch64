@@ -18,6 +18,7 @@ fn save_details_distinguish_the_clock_from_blocking_progress() {
             profile: profile.path().to_owned(),
             game: None,
             brand: None,
+            exit_after_game: false,
         },
     )
     .unwrap();
@@ -219,6 +220,7 @@ fn save_details_translate_advice_and_keep_the_path() {
             profile: profile.path().to_owned(),
             game: None,
             brand: None,
+            exit_after_game: false,
         },
     )
     .unwrap();
