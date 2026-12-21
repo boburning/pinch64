@@ -18,14 +18,18 @@ The [decision register](DECISIONS.md) records accepted choices, the
 
 Pinch64 runs ordinary supported N64 cartridge images through one instance-owned Rust machine. Native compilation accelerates that machine; normal play does not require a decompilation, a recovered function map, or a separately compiled game port. Arbitrary RSP microcode runs through the modeled processor and device interfaces.
 
-[D29](DECISIONS.md#d29-delivery-boundaries) extends this foundation into shared,
-Pinch64-owned execution technology.
-Program analysis, demand and prepared compilation, qualified native routines,
-and emulation observations should improve the same machine, compiler and tools.
-[D30](DECISIONS.md#d30-delivery-boundaries) adds staged native specialization and
-service experiments, with a separate native session contract only when ordinary guest continuation cannot represent
-the needed behavior. These capabilities are planned; their individual evidence
-and delivery owners remain in the implementation plan and live issues.
+[D29](DECISIONS.md#d29-delivery-boundaries) extends this foundation into increasingly
+automatic preparation and native execution from original ROMs. Shared program
+knowledge, diagnostics, tests and suitable application services should improve
+both ordinary execution and native research. [D30](DECISIONS.md#d30-delivery-boundaries)
+permits a [prepared native runtime](#prepared-native-runtime) with a declared
+execution contract, including reuse of established translator and service
+components. It need not share the ordinary machine's live layout, helper boundary
+or scheduler. The machine-equivalence requirements below govern ordinary engines
+and substitutions claiming that contract; a separate runtime must qualify its
+own behavior and features. Ownership, code lifetime, user-data protection,
+offline operation and honest evidence apply to both. This direction selects a
+research priority, not a second production engine or a game-support claim.
 
 Windows and Linux remain the first complete standalone targets, alongside a first-class libretro core and headless tools. Routine work can use applicable native execution evidence from capable authorized local/cloud runners without access to the owner's PC. The PC remains the current hardware-specific product/performance reference; qualify each actual OS/backend configuration separately under the [host policy](TESTING.md#current-host-verification-scope). Preserve ARM64/Android portability early through suitable design, cross-builds and execution checks; additional product-device qualification is optional for now and complete Android product qualification remains later work. Unverified hosts do not block the qualified PC path. Initial host scope is 64-bit. macOS, 64DD, netplay, additional systems, and broader enhancements remain expansion work.
 
@@ -47,14 +51,18 @@ Classify a material choice as an equivalent implementation optimization, a host 
 | Power and heat | Pace ordinary play and measure sustained behavior within the current PC scope. Warmed-up handheld qualification belongs to a later claim for that host and does not gate PC delivery. Reduce optional quality or background preparation when useful; preserve guest clocks and platform thermal protection. Do not treat a short burst as sustained capacity. |
 | Saves and restore | Data safety takes priority over speed. Capture complete modeled state and unfinished operations, test continuation, and rebuild host objects/caches. Version pre-release snapshots and clearly reject incompatible ones; perpetual pre-release snapshot compatibility is not required. Rewind/runahead remain later opt-in work after ordinary restore; runahead defaults off. |
 | Auto and enhancements | Ordinary quality preferences share the guest-fidelity contract. Start new/unqualified devices conservatively using qualified native settings; raise optional quality only within measured headroom and user bounds, with slower recovery. Native fidelity takes priority over upscale. Backend capabilities, output goals, resources and user intent set eligible scales, without a universal 2×/4× ceiling. Live scaling requires state/history/lifetime and change/rollback qualification; startup-only selection is valid. Explain an unreachable target when no safe adjustment helps. Behavior-changing enhancements need a separate decision. |
-| Acceleration and ownership | Start with Cranelift demand JIT and measure it; a concrete limitation may trigger a bounded alternative experiment before qualification succeeds. D21 stages production compilation and code lifetime ahead of optional reuse/preparation. D29 shares those mechanisms with analysis and static discovery; D30 permits bounded native research when its consumed contracts exist. Extra production optimization tiers need measured benefit. D18 keeps paraLLEl-RSP as a comparator while arbitrary-microcode execution remains supported. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
+| Acceleration and ownership | Retain Cranelift as the first native CPU backend. D21 stages ordinary-machine compilation and code lifetime ahead of its optional reuse/preparation. D29 shares useful analysis and discovery; D30/E20 permits established translator/runtime components under a separately declared contract without a production-JIT speedup prerequisite. Extra production engines or optimization tiers need measured benefit and an adoption decision. D18 keeps paraLLEl-RSP as a comparator while arbitrary-microcode execution remains supported. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
 | Complexity and diagnosis | Prefer removing redundant work, improving locality, safe batching, guarded reuse/specialization, and useful host capabilities before larger mechanisms. This is a heuristic, not a mandatory checklist. Start with clear ownership and justified copies; remove measured expensive copies safely. Use concrete modules, meaningful narrow wrappers, mature dependencies, ordinary CLI diagnostics and opt-in bounded traces. A localized complex optimization can earn its cost through evidence. |
 
 The [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) defines proportional evidence and decision authority. D23 adds no work package; D21/D22 mechanism ordering and focused validation still apply within each host scope. Its [current host policy](TESTING.md#current-host-verification-scope) replaces earlier cross-host milestone gates: PC-qualified behavior can advance while other-host qualification stays pending.
 
 ## Ownership
 
-These are ownership boundaries, not a mandate for one crate per row. Start with a small workspace and split crates when dependencies or deployment justify it.
+These are ownership boundaries for the ordinary machine and its product adapters,
+not a mandate for one crate per row. Start with a small workspace and split crates
+when dependencies or deployment justify it. A D30 separate runtime declares its
+execution owners explicitly and shares the product services it can qualify;
+adapters do not acquire their own competing execution or save owners.
 
 | Component | Owns | Boundary |
 | --- | --- | --- |
@@ -6301,8 +6309,9 @@ machine. A caller can switch engines at a stop or after restoring a snapshot.
 
 ### Shared compiler and code lifetime
 
-Demand compilation, preparation from observed code, and broader static discovery
-differ in how they find and prioritize work. They consume the same qualified N64
+Within the ordinary machine contract, demand compilation, preparation from
+observed code, and broader static discovery differ in how they find and prioritize
+work. They consume the same qualified N64
 semantics, lowering, publication, dispatch and exit mechanisms. Source recovery or
 a complete function map is unnecessary for partial useful compilation. Broader
 regions must retain valid alternate exits and unknown indirect destinations.
@@ -6338,7 +6347,10 @@ depend on adopting or deciding persistence; use adopted reuse in comparisons
 when available. M6-01
 owns broader discovery; useful diagnostic analysis can begin earlier. D30's bounded
 native experiments consume their relevant contracts without waiting for all M3,
-M5, cache adoption or beta delivery. Their product qualification remains separate.
+M5, cache adoption or beta delivery. M3-08/#6 and M3-09/#7 retain this same-machine
+scope. Preparation and artifact lifetime for a separate runtime initially belong
+to M6-01/#3 and M6-02/#4, with reuse of common facilities where their actual
+consumers justify it. Their product qualification remains separate.
 
 ### Execution strategy selection
 
@@ -6365,9 +6377,10 @@ persisted snapshots retain D31's current core-build compatibility boundary.
 ### Research inputs and prepared code
 
 Use the existing loader for normalized cartridge identity, developer tooling for
-trace annotations and the execution owner for candidate preparation. Keep external
-data optional and outside the guest machine, boot requirements and serialized
-state. Header fields and revision catalogs can locate records. Exact normalized
+trace annotations and the execution owner for candidate preparation. For ordinary
+machine execution, keep external data optional and outside the guest machine,
+boot requirements and serialized state. Header fields and revision catalogs can
+locate records. Exact normalized
 identity scopes their use. Only the actual instruction view and runtime mapping
 can establish the scanned words for a translation, particularly after relocation,
 decompression, DMA, cache operations or an overlay replacement.
@@ -6395,9 +6408,19 @@ path and remain replaceable. A matching digest of untrusted native code cannot
 establish safety. Missing, stale or rejected optional information leaves the
 supported ordinary path available. See [ecosystem findings and experiments](ECOSYSTEM.md#where-research-enters-the-machine).
 
+A prepared-runtime integration may begin with validated exact-revision facts
+before demonstrating automatic discovery. Players must not need to supply source,
+symbols or manual annotations. Distinguish inferred and execution-learned facts,
+imported or shipped facts, manual descriptions and behavioral patches; record
+their provenance, applicability, acquisition effort and maintenance separately.
+Imported knowledge can establish a useful integration control without proving
+automatic preparation. Ordinary supported ROM launch remains independently
+available when optional knowledge is absent or rejected.
+
 ### Native specialization and services
 
-D30 places two distinct experiments under M6-02. E17 qualifies a bounded native
+D30 retains the E17/E18 experiments under M6-02 alongside the independently
+claimable [prepared-runtime proof](#prepared-native-runtime). E17 qualifies a bounded native
 routine against its best ordinary compiled form. Begin with a diagnostic capability
 and qualify the declared scope before production activation. Define code identity,
 calling convention, memory/aliasing requirements, faults and flags, guest-time effects,
@@ -6430,6 +6453,48 @@ achievements and libretro support do not follow automatically. D22 never selects
 or switches execution runtimes to meet a quality target. No public plugin ABI or
 process framework is needed before a real consumer requires one. See the
 [execution qualification cases](TESTING.md#shared-execution-and-native-qualification).
+
+### Prepared native runtime
+
+For E20, M6-01/#3 owns preparation and program knowledge; M6-02/#4 owns the
+integrated runtime and useful gameplay proof. Select established components by measured fit,
+provenance and maintenance cost. A research use of another translator does not
+approve a permanent additional compiler or a complete external runtime stack.
+The existing E17/E18 findings and authored receive-window evidence are inputs;
+completing or repeating those experiments is not a prerequisite for this distinct
+contract. Add only the missing semantic and ownership checks the candidate needs.
+
+Before implementation, identify the owners of authoritative execution data,
+memory, scheduling, service state, callbacks, pending work and external effects.
+Describe pause, stop, reset, failure and resume, including state left in host
+stacks or threads and the intended route to checkpointing. D31's current machine
+snapshot format does not prescribe this live layout. Native checkpoints need
+their own contract identity and restoration evidence before being offered.
+
+Compiled functions and interpreted fallback may cooperate inside the runtime's
+declared memory and scheduling contract. Exercise a transition through unprepared
+code and back without duplicating effects. A mid-session handoff to the ordinary
+machine requires separately proven state conversion; ordinary launch availability
+does not provide that conversion. Retain distinct CPU/RSP semantics and qualify
+the actual graphics/audio handoff. This experiment does not authorize broad
+service or task substitutions in the default machine.
+
+Use a bounded real-game route, then freeze the shared runtime, translator
+modifications, integration bridge, generic recognizers and preparation before a
+different engine or service-pattern workload. Qualify runtime reuse and automatic
+preparation separately, following the [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+and [gameplay and transfer evidence](TESTING.md#prepared-native-gameplay-and-transfer).
+Longer preparation can earn adoption through measured benefit; persistence is
+independent. A successful demonstration ends in an adopt, adapt, narrow or reject
+decision before product integration.
+
+An adopted path uses existing Slint and Rust session services where qualified,
+initially with explicit launch-time selection for supported content. Future
+automatic launch selection needs its own product decision; D22 quality control
+cannot choose or switch runtimes. Ordinary-save compatibility, checkpoints,
+replay, rewind, netplay, achievements, Android and libretro each need their own
+evidence. Design state ownership early; these complete feature implementations
+are not gates for the first gameplay proof or the ordinary Windows/Linux beta.
 
 ## Graphics, restore and persistence
 

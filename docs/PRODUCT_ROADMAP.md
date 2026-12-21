@@ -54,17 +54,27 @@ only when they can inform a specific decision.
 
 ## Shared execution direction — December 10, 2026
 
-D29/D30 make Pinch64-owned emulation, program analysis, recompilation and native
-technology one long-term objective. Recovered knowledge should improve common
-diagnostics and compilation; native work should return reusable behavior and
-evidence to the machine. Preserve ordinary cartridge execution, arbitrary covered
-RSP microcode, shared host services and the existing M0–M6 work-package owners.
+D29/D30 make emulation, program analysis, recompilation and native technology one
+long-term objective. The December 20 revision makes reusable preparation and
+native gameplay the next research priority under existing M6-01/#3 and M6-02/#4
+owners. Ordinary Windows/Linux player delivery continues alongside it. Preserve
+ordinary cartridge execution, arbitrary covered RSP microcode, suitable shared
+host services and the existing M0–M6 IDs.
 
-The [unified execution sequence](IMPLEMENTATION_PLAN.md#unified-execution-delivery)
-starts from current-cost evidence, useful mixed native regions and small
-program-information consumers. Optional cache and known-code preparation remain
-M3-08/09. M6-01 can begin diagnostic/offline analysis early and later qualify
-broader discovery and cross-game recognition against the ordinary compiler.
+E20's [prepared-gameplay checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+select a bounded runtime integration, demonstrate useful gameplay and fallback,
+freeze the shared implementation for a different workload, then decide whether to
+adopt it. Established translator and runtime components may be reused where they
+fit. A separate contract can use different live state, memory access and scheduling
+while sharing content identity, knowledge, diagnostics, tests and qualified product
+services. This research decision does not adopt a second production engine.
+
+Optional cache and known-code preparation remain M3-08/09 within their current
+machine contract. Preparation for the new proof initially belongs to #3/#4.
+Existing exact-revision information may bootstrap integration; distinguish it
+from automatically discovered or execution-learned facts and from title-specific
+behavior. Players must not need source, symbols, manual annotations or separate
+per-game projects. Measure how preparation and maintenance improve across games.
 
 The [fn64 comparison and experiments](IMPLEMENTATION_PLAN.md#fn64-follow-through)
 prioritize fixes that help several games, controls that respond at the right
@@ -80,25 +90,30 @@ RSP improvements. Background compilation and learned hints remain optional.
 Keep ordinary execution available for unknown or changed code and when
 the host refuses compilation.
 
-M6-02 now has three independently claimable stages: an equivalent native routine
-(E17), an early authored timer/message/yield service with translated callbacks
-(E18), and later native-game delivery followed by a second different-engine or
-service-pattern game on the same shared implementation revision. The authored
-experiment waits only for its consumed executable subset. A native service either
-proves ordinary reference/IR continuation at every exposed boundary with native
-substitutions disabled or gets a separately qualified runtime contract.
+E17's equivalent routine and E18's authored service results remain scoped evidence;
+their completion is not a prerequisite for E20. A shared-machine substitution
+must still prove ordinary reference/IR continuation at every exposed boundary
+with substitutions disabled. A separate runtime qualifies its own behavior and
+exercises interpreted fallback within that contract; transfer into an ordinary
+running machine needs its own proof.
 
-Measure reuse using withheld workloads, rejected near matches, changed game
-revisions and compiler/timing upgrades. Record common implementation, per-game
-data/adapters and maintenance, plus useful transfer in both directions between
-machine observations and native work. No production backend, native runtime or
-game support is claimed by this approval.
+The [qualification](TESTING.md#prepared-native-gameplay-and-transfer) measures real
+game progression, input, audio, ordinary save/reload, first preparation, repeat
+launch, sustained headroom and resources against the current default player.
+Longer preparation is allowed when its measured benefit earns the cost. Freeze
+the runtime, translator changes, integration bridge, recognizers and preparation
+before the second game; account separately for manual facts and behavioral patches.
+Retain negative results and distinguish runtime reuse from automated preparation.
 
-Slint integration, player controls, saves, audio/pacing, libretro and packaging
-continue in parallel through existing M4/M5 owners. This direction adds no beta
-gate, paid service, telemetry or additional-device prerequisite. D22 Auto keeps
-its host-quality scope; a future separate native session requires explicit
-content, feature and progress compatibility at launch.
+The completed Slint migration remains the product foundation. Player controls,
+saves, audio/pacing, libretro and packaging continue through existing M4/M5 owners.
+After an adoption decision, qualify an optional native path in those same services,
+initially selected explicitly at launch for supported content and features.
+Checkpoint and resumability design starts early; snapshots, rewind, replay,
+netplay, achievements, Android and libretro qualify separately before being
+offered. D22 Auto cannot change runtimes; future automatic launch-time selection
+needs a separate product decision. This work adds no beta gate, paid service,
+telemetry or additional-device prerequisite and claims no new game support.
 
 ## PPSSPP 2.0 follow-through — December 13, 2026
 
@@ -239,7 +254,7 @@ paths. Measure each pillar independently.
 | --- | --- |
 | Dependable defaults | Time clean-profile Open to usable output and first control response. Count required choices, restarts and workarounds. The declared default cohort needs zero technical per-title changes. Verify applicable memory, save hardware and per-port accessory defaults, with an intelligible recovery path when media or capabilities are missing. |
 | Intelligent performance | For the first beta, qualify fixed native 1× under actual pacing ([D32](DECISIONS.md#d32-delivery-boundaries)). Once a release enables Auto, compare it with qualified fixed native settings under actual pacing. Report 1× guest progression, deadline and audio misses, latency, effective quality, transition costs and recovery. Admit a smaller set of controls when a transition cannot preserve the guest contract. |
-| Modern execution | Run the same workload and observations through reference, IR and actual native execution. Attribute cold cost, coverage, guards/state transfer, fallback, tail stalls, memory and sustained benefit. Measure local preparation before crediting external hints. For D29/D30 expansion, demonstrate shared implementation on withheld workloads, rejected near matches, revision maintenance and feedback in both directions; scope separate-runtime product comparisons explicitly. |
+| Modern execution | Compare exact observations for shared-machine claims and equivalent game outcomes for declared separate runtimes. Attribute preparation, actual native/service work, fallback, tail stalls, memory and sustained benefit against the current default player. Keep M3-09's local-before-metadata comparison within its scope. E20 demonstrates useful native gameplay and frozen transfer, accounting separately for inferred/learned facts, imported knowledge, manual work and behavioral patches. |
 | Preservation and player progress | Interrupt ordinary save commits and verify the last durable or complete new save. Restore unfinished guest work and compare continuation. For each claimed import, show progress on the exact revision after cold reload, byte-level reversibility where claimed, and original preservation. |
 | Connected N64 ecosystem | Reproduce a hardware or homebrew issue with redistributable inputs and trace the first expected difference. Launch a supported content profile from an external frontend with the same identity/save owner. Count publicly reproducible compatibility observations by scenario and build. |
 | Accessible, consistent usability | Observe a fresh evaluator completing Open, Play, Pause, Return and recovery with supported input and assistive technology. Record task completion, interventions and unusable focus or status transitions. Qualify per platform and frontend. |
@@ -254,11 +269,13 @@ of canonical guest state. Apply file and execution trust boundaries when their
 owning paths are introduced. Existing M2/M3 and M4 packages can advance
 independently wherever their consumed contracts already hold.
 
-**Shared execution research.** Use the [early entry points](IMPLEMENTATION_PLAN.md#unified-execution-delivery)
-for diagnosis, compiler improvements and authored native-service feasibility.
-Whole-M5 closure, optional cache adoption and a production-JIT speedup are not
-blanket research prerequisites. Later native-game and separate-runtime features
-retain their applicable host, state, progress, output and distribution evidence.
+**Shared execution research.** Prioritize E20's [prepared-gameplay and transfer proof](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+through #3/#4, consuming the completed diagnostic, compiler and service evidence.
+Whole-M5 closure, optional persistence, a production-JIT speedup and completion of
+E17/E18 are not prerequisites. Keep measured default-player improvements active
+and preserve the prior CPU campaign's stop decision within its scope. Product
+adoption follows demonstrated benefit, transfer and an explicit decision; its
+features retain their host, state, progress, output and distribution evidence.
 Optional outcomes do not delay an independently qualified player release.
 
 **Agent control and testing.** [M2-07](https://github.com/boburning/pinch64/issues/454)
