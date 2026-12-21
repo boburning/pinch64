@@ -37,7 +37,8 @@ component Line inherits Text {
 }
 
 // A recovery result, also read beside Open game. Keep the strings in the
-// RecoveryFeedback context where they were first written.
+// RecoveryFeedback context where they were first written: without it they
+// would be keyed under RecoveryText and lose their translations.
 export global RecoveryText {
     pure public function feedback(data: RecoveryView) -> string {
         let card = data.media == RecoveryMedia.card;
