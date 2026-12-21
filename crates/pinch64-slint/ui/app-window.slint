@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ActionList, Activation, Button, WrappedButton } from "button.slint";
-import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryView } from "recovery-panel.slint";
+import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryText, RecoveryView } from "recovery-panel.slint";
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
@@ -185,9 +185,12 @@ export component AppWindow inherits Window {
     pure function join(first: string, second: string) -> string {
         return first == "" ? second : second == "" ? first : @tr("{} {}", first, second);
     }
-    // The startup warning, the open or copy result and the launcher hint,
-    // in on-screen order, for the screen reader once focus lands on Open game.
-    private property <string> home-result: join(join(screen.home ? settings-warning : "",
+    // The startup warning, a save recovery result, the open or copy result
+    // and the launcher hint, in on-screen order, for the screen reader once
+    // focus lands on Open game.
+    private property <string> home-result: join(join(join(screen.home ? settings-warning : "",
+                recovery.status != RecoveryStatus.idle && recovery.status != RecoveryStatus.working
+                    ? RecoveryText.feedback(recovery) : ""),
             screen.status != "" ? screen.status : copied-text),
         screen.launch-failed ? launcher-hint : "");
     title: screen.home ? "Pinch64" : @tr("{} — Pinch64", game-name);
