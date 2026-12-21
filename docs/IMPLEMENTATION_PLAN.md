@@ -908,24 +908,37 @@ positive results or a reason to repeat completed fixtures.
 
 | Checkpoint | Entry and owners | Acceptance and next decision |
 | --- | --- | --- |
-| Component and contract selection | #4 with #3/#10; a runnable original-ROM route and an identified different-engine/service holdout | Compare a small set of reusable components for the actual route. Declare memory, scheduling, service/effect ownership, fallback, loading/lifetime and early checkpoint/resumption design. Reproduce the default-player baseline and set a finite implementation budget plus numerical route-level success/stop criteria before tuning. |
-| Useful prepared-native gameplay | #4 execution, #3 preparation; implement only the consumed boundaries | Demonstrate controlled gameplay, intended game progression, audio, ordinary save/reload and stop/relaunch. Exercise native → unprepared/interpreted → native execution within the declared runtime. Report preparation, first play, repeat launch, stalls, memory and all additional inputs/manual work. State which indirect or loaded/changed-code cases are exercised. |
-| Frozen transfer | #3/#4; first route has a scoped useful result | Freeze runtime, translator changes, integration bridge, generic recognizers and preparation before the withheld different workload. Declare allowable knowledge inputs. Record automatic/learned/imported facts, manual descriptions, adapters and behavioral patches separately. A shared-code repair invalidates the frozen pass and needs a fresh holdout for another transfer claim. |
-| Adoption and player qualification | #4 and existing player owners; measured gameplay and transfer evidence | Decide reuse, adapt, narrow or reject before a production adoption decision. Then qualify an explicitly selected optional Slint path through existing #36 saves, #11 audio, #15 sustained performance and #41 packaging. Initial preparation must not require a player-installed compiler or per-game project. Advanced features and additional hosts qualify separately. |
+| Component and contract selection | #4 with #3/#10; a runnable original-ROM route and an identified different-engine/service holdout | Compare a small set of reusable components for the actual route. Name concrete memory, scheduler, callback, service/effect, input/output and save owners; verify the consumed RSP/renderer bridge. Declare fallback, loading/lifetime and early resumption design. Reproduce the default-player baseline and set a finite implementation budget plus numerical route-level success/stop criteria before tuning. |
+| Useful prepared-native gameplay | #4 execution, #3 preparation; implement only the consumed boundaries | Build a concrete headless session. Demonstrate controlled gameplay, intended game progression, audio, ordinary save/reload and stop/relaunch. Exercise native → genuinely unprepared/interpreted → native execution, including memory and pending effects, within the declared runtime. Report preparation, first play, repeat launch, stalls, memory and all additional inputs/manual work. State which indirect or loaded/changed-code cases are exercised. |
+| Native continuation before adoption | #4 with #3/#10; useful first-route gameplay | Demonstrate bounded capture → destruction/recreation of execution objects → resume, including meaningful pending work and the native/unprepared transition. Measure safe-boundary latency and capture/restore cost; prevent stale work and duplicate external effects. Use the [continuation evidence](TESTING.md#native-continuation-before-adoption); same-build runtime-specific state is sufficient. This is a production viability check, not delivery of all state features. |
+| Frozen transfer | #3/#4; first route has useful gameplay and bounded continuation evidence | Freeze runtime, translator changes, integration bridge, continuation mechanism, generic recognizers and preparation before the withheld different workload. Declare allowable knowledge inputs. Record automatic/learned/imported facts, manual descriptions, adapters and behavioral patches separately, including new continuation adaptations. A shared-code repair invalidates the frozen pass and needs a fresh holdout for another transfer claim. |
+| Adoption and player qualification | #4 and existing player owners; measured gameplay, continuation and transfer evidence | Decide reuse, adapt, narrow or reject, including maintenance cost and which engines/compiler forks coexist, converge or retire. Then qualify an explicitly selected optional Slint path through existing #36 saves, #11 audio, #15 sustained performance and #41 packaging. Declare runtime capabilities and one persistence owner; verify ordinary-save interchange separately from runtime checkpoints. Initial preparation must not require a player-installed compiler or per-game project. Advanced features and additional hosts qualify separately. |
 
 Known exact-revision information may bootstrap the first integration; report
-execution reuse separately from automatic preparation. Longer preparation is
-permitted when its measured play/launch benefit and resource cost justify it.
+execution reuse separately from automatic preparation. Separate cold preparation,
+known-information controls, learned warm execution, same-process and persisted
+reuse, withheld scenes and changed revisions/code. Count manual descriptions even
+when supplied as data. Longer preparation is permitted when its measured
+play/launch benefit and resource cost justify it. Preparation is cancellable,
+stages outputs temporarily and publishes them only after validation, without
+holding gameplay save locks during expensive work. Portable facts, prepared guest
+representations and native artifacts retain separate identities and invalidation
+rules; persistence needs a useful consumer.
 Missing knowledge preserves ordinary supported launch. A running native session
 uses its own fallback contract; transfer to the exact emulator requires separate
 state-conversion evidence. No runtime is selected automatically by D22.
 
 Share content identity, validated knowledge, diagnostics, tests and suitable
-application services; do not force a separate runtime through the current hot
-layout or helper boundaries. M3-08/09 retain their optional existing-machine
-scope. State/checkpoint ownership is designed early, but complete snapshots,
-rewind, replay, netplay, achievements and libretro do not gate the first gameplay
-proof. Each needs evidence before it is advertised on the new path.
+application services within one original-ROM product. Qualified runtimes may use
+different live layouts and scheduling; do not preselect two permanent engines or
+one universal IR. Extract narrow session/output interfaces from the concrete
+second consumer, without adding dispatch to individual instructions or memory
+accesses. M3-08/09 retain their optional existing-machine scope. State/checkpoint
+ownership is designed early and bounded reconstruction precedes adoption, but
+complete snapshots, rewind, replay, netplay, achievements and libretro do not gate
+the first gameplay proof. Each needs evidence before it is advertised on the new
+path. The ordinary player, RSP/renderer and beta work continue alongside this
+experiment.
 
 Use one integration owner and an independent reviewer within existing capacity.
 Other runners continue player, RSP, graphics and release work. Defer speculative

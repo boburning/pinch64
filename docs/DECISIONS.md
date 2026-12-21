@@ -295,6 +295,14 @@ adapt established translator/runtime components without using the current
 Cranelift hot path. Pinch64 owns the integrated contracts; the experiment does
 not select another permanent production compiler or runtime.
 
+The long-term product is one original-ROM application with shared preparation,
+program knowledge and suitable product services. Qualified execution contracts
+may use different live layouts and schedulers. Evidence must decide whether
+production implementations coexist, converge or retire; two permanent engines,
+one universal IR and a general plugin framework are not prerequisites. Earlier
+negative results constrain the measured designs, not every faithful native
+implementation.
+
 Players must not need to supply symbols, source or manual annotations, or manage
 separate per-game ports. Validated imported, shipped, inferred and
 execution-learned facts may assist preparation. Record provenance, applicability,
@@ -368,16 +376,26 @@ state cannot be represented by ordinary guest execution, record a separate
 experimental runtime contract even without host stacks or threads.
 
 For a separate runtime, assign each service, memory view, scheduler and external
-effect one owner. Record fallback/re-entry boundaries and independently qualify
+effect one owner. Demonstrate the RSP, renderer and device/output bridge consumed
+by the selected route; an available translator or raw RDP renderer alone does not
+supply that integration. Record fallback/re-entry boundaries and independently qualify
 progress, checkpoints, replay, rewind, netplay, achievements, libretro and host
 lifecycle before advertising them. Ordinary-save compatibility is a separate
 claim from checkpoint compatibility. D22 never changes runtime to reach a target.
 
 Plan state ownership and resumability before implementation, including pending
-work, callbacks and host stacks/threads. Full checkpoint and advanced-feature
-implementations are not gates for the first gameplay proof. Exercise native to
-interpreted to native execution inside the declared runtime; transferring a
-running session to the exact emulator requires separate conversion evidence.
+work, callbacks and host stacks/threads. First prove useful gameplay, then perform
+the bounded [native continuation proof](TESTING.md#native-continuation-before-adoption)
+before substantial production commitment. Capture logical state, destroy and
+recreate execution objects, and resume meaningful pending work with correct
+external effects. A same-build, runtime-specific payload is sufficient. Include
+the shared continuation mechanism in the frozen transfer experiment and count
+new title adaptations. This does not require shipping checkpoints, rewind,
+netplay or other advanced features before the first gameplay result or beta.
+Exercise native to genuinely unprepared/interpreted to native execution inside
+the declared runtime; instruction fallback does not supply missing device/service
+semantics. Transferring a running session to the exact emulator requires separate
+conversion evidence.
 
 E20 measures gameplay, input, audio, ordinary save/reload, preparation and
 fallback costs, resource bounds and manual intervention. A longer initial
@@ -386,9 +404,14 @@ uses the frozen shared implementation and the declared knowledge interface;
 separate runtime forks or uncounted behavioral patches do not prove reuse.
 Record feedback in both directions between machine observations and native work.
 Only after that evidence and an adoption decision does the existing Slint/player,
-save, audio and package ownership qualify an optional product path. D22 is
-unchanged. Broad service/task substitutions in the default machine, new beta
-gates, paid capacity and production runtime adoption are not authorized here.
+save, audio and package ownership qualify an explicitly selected optional product
+path. Record runtime identity and supported capabilities separately from compiler
+selection; retain one persistence owner and verify ordinary-save interchange.
+The adoption decision includes ongoing engine/compiler-fork maintenance,
+coexistence/convergence/retirement and measurable benefit to ordinary play or
+shared preparation. D22 is unchanged. Broad service/task substitutions in the
+default machine, new beta gates, paid capacity and production runtime adoption
+are not authorized here.
 An API stub, first frames or preparation alone cannot close the gameplay proof.
 
 ## D31 delivery boundaries

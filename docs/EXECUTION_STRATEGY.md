@@ -744,10 +744,14 @@ can share compiler utilities where useful while retaining different operations.
 E20 instead declares a [prepared runtime](ARCHITECTURE.md#prepared-native-runtime)
 and evaluates useful existing components. Shared content identity, validated
 knowledge, diagnostics, tests, saves and suitable host services do not require
-one live execution layout or scheduler. Use known exact-revision inputs as an
-integration control when useful, then measure what ROM analysis and execution
-learning supply without them. Keep manual descriptions and behavioral patches
-visible through the frozen second-workload test.
+one live execution layout or scheduler. The long-term target is one original-ROM
+application with reusable preparation and product services. Discovery method,
+compilation timing, compiler backend and execution contract are independent
+choices: more initial preparation can remove repeated analysis/compilation, but
+does not by itself remove runtime entry, memory or scheduling costs. Use known
+exact-revision inputs as an integration control when useful, then measure what
+ROM analysis and execution learning supply without them. Keep manual descriptions
+and behavioral patches visible through the frozen second-workload test.
 
 Start program knowledge with a projection needed by a real diagnostic/compiler
 consumer: content identity, executable span or loaded object, source/provenance,
@@ -758,6 +762,10 @@ are hints. Independently qualify transformations and service replacements.
 
 Separate portable analysis/profile data, prepared guest representation, and
 host-native artifacts. They have different invalidation and portability needs.
+Track original content, transformed executable, loaded instance and native artifact
+identity at the consumer boundary; a name or ROM revision alone does not validate
+code currently mapped for execution. Preserve the distinction between descriptive
+observations/hypotheses, validated executable candidates and behavioral replacements.
 Add persistence only when repeated work or multiple consumers justify it; no
 metadata server, universal knowledge graph, mandatory trace recorder or public
 compiler ABI is required. Share only provenance-cleared non-executable metadata
@@ -769,6 +777,40 @@ worker consumes immutable inputs and revalidates before publication. Profiles
 cannot authorize missing effects. Failed preparation, cancellation, memory
 pressure or a new target must preserve an available ordinary path. Deep analysis
 and expensive preparation stay opt-in until measured budgets justify automation.
+Preparation uses temporary outputs, publishes only validated results and releases
+gameplay save locks before expensive work. An ordinary launch after rejected
+preparation is distinct from fallback inside an active native session.
+
+### Long-term adoption and maintenance
+
+Prove a concrete headless prepared session before extracting common player
+interfaces. Share suitable services at session/output boundaries; keep live
+execution and memory accesses under each qualified contract's own owners. Validate
+the actual RSP/device/renderer bridge early: raw RDP support does not resolve an
+`OSTask` interface or the current machine's scheduling and visibility obligations.
+Instruction fallback must run genuinely unprepared code and return to native
+execution while preserving memory and pending effects; it cannot replace missing
+service/device semantics.
+
+After useful gameplay, require the bounded
+[continuation proof](TESTING.md#native-continuation-before-adoption) before
+substantial production commitment. Freeze reusable continuation machinery with
+the runtime and preparation for the different-workload trial. Qualify full
+checkpoint/replay/rewind/netplay and other features separately. One host persistence
+owner handles ordinary saves; runtime-specific checkpoints and save interchange
+remain separate compatibility claims.
+
+Judge generalization across reusable execution, automatic discovery/preparation,
+state reconstruction, product integration and ongoing maintenance. Report the
+manual effort in each, including title facts encoded as data and compiler/runtime
+fork upkeep. Separate cold and known-information controls, learned warm runs,
+same-process reuse, persisted reuse, withheld scenes and changed revisions. A
+frozen second workload supports the next bounded investment, not a library-wide
+support claim. The adoption decision identifies what remains shared and which
+engines or compiler forks coexist, converge or retire; it does not precommit to
+two engines, a universal IR or a plugin framework. Useful observations, fixes,
+knowledge and regressions return to the ordinary product even if a candidate is
+rejected. Default-player performance, compatibility and beta delivery continue.
 
 ### Preparation across scene changes
 
