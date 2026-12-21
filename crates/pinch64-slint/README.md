@@ -77,6 +77,10 @@ Use a standard single-volume ZIP with Store or Deflate. Split, ZIP64 and
 password-protected archives are unsupported. You can leave the ZIP intact.
 An entry and the same game in a raw cartridge file share progress.
 
+If a game can't open, Home shows the reason and focus returns to
+**Open game**, which carries the reason for screen readers. The same holds
+for the result after copying saves and ending the session.
+
 Very long names keep both ends of the path. When names match, Pinch64
 adds the header version and the first eight SHA-256 digits of the unpacked
 entry in its original byte order. The row number distinguishes entries even

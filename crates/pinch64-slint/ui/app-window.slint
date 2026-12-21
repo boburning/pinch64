@@ -179,6 +179,8 @@ export component AppWindow inherits Window {
         : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields) + " " + root.advance-steps;
     private property <string> advance-steps: @tr("{} steps, Esc pauses.", root.advance-key);
 
+    private property <string> copied-text: screen.copied-folder == "" ? ""
+        : @tr("Session ended. Your latest progress is in {} in the folder you chose. Reopening the game uses the profile saves.", screen.copied-folder);
     title: screen.home ? "Pinch64" : @tr("{} — Pinch64", game-name);
     icon: app-icon;
     min-width: 420px;
@@ -608,7 +610,7 @@ export component AppWindow inherits Window {
                                 }
                                 if root.screen.copied-folder != "" : Text {
                                     horizontal-alignment: Theme.reading;
-                                    text: @tr("Session ended. Your latest progress is in {} in the folder you chose. Reopening the game uses the profile saves.", root.screen.copied-folder);
+                                    text: root.copied-text;
                                     color: Theme.text;
                                     wrap: word-wrap;
                                     accessible-role: text;
@@ -638,6 +640,10 @@ export component AppWindow inherits Window {
                                         reveal(position, size) => { home.reveal(position, size); }
                                         width: root.width < 510px ? parent.width : (parent.width - parent.spacing) / 2;
                                         caption: @tr("Open game");
+                                        // Focus lands here after a failed open or an ended
+                                        // session, so carry that result for screen readers.
+                                        description: root.screen.status != "" ? root.screen.status
+                                            : root.copied-text;
                                         primary: true;
                                         // A picker can finish and the game can start before Slint
                                         // retires this button. Its enabled handler must only take
