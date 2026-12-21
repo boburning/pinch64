@@ -1412,9 +1412,13 @@ exact commit:
   red on purpose.
 - Both cores and both players rebuild byte-identically offline from their
   corresponding source on the same host. The player jobs run
-  `player.py --source --verify --tests`. Assembly matches both player archives
-  to the verified builds and compares every source path and file body with
-  the common source archive from the Linux core job.
+  `player.py --source --verify --tests --pgo`, so each player is
+  profile-guided
+  ([#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7905230562)),
+  and assembly rejects a player manifest without a training record. Assembly
+  matches both player archives to the verified builds and compares every
+  source path and file body with the common source archive from the Linux
+  core job.
 - Each package holds exactly the files its manifest lists, with matching
   digests. This includes the SBOM and notices, and no license text may be
   missing.

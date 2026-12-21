@@ -45,7 +45,8 @@ ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "https://github.com/boburning/pinch64"
 # Workflow commands and source handoff must agree with the chosen commit's tools.
 # Advance this identifier when those interfaces become incompatible.
-RELEASE_CONTRACT = "pinch64-release/v2"
+# v3: the player jobs pass --pgo and assembly requires a training record.
+RELEASE_CONTRACT = "pinch64-release/v3"
 PREVIEW = r"v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*"
 REVISION = r"[0-9a-f]{40}"
 
@@ -238,6 +239,10 @@ def check_inputs(commit, chosen):
             raise Failure("the player packages use different Slint versions")
         if manifest.get("license") != "GPL-3.0-only":
             raise Failure(f"{path.name} has an unexpected player license")
+        training = manifest.get("profile_guided")
+        if not isinstance(training, dict) or not training.get("inputs") or not re.fullmatch(
+                r"[0-9a-f]{64}", str(training.get("profile_text_sha256"))):
+            raise Failure(f"{path.name} is not a profile-guided build")
         slint = version
     for built, _, target in SYMBOLS:
         path = chosen[built.format(c12=c12)]
