@@ -1870,8 +1870,8 @@ async fn setup(
                 )?));
             }
             // A guest takes the agreed standby guests' keys: a standby
-            // guest accepts those of the guests that will link to it, and
-            // every guest links only to an earlier standby guest's.
+            // guest accepts those of the guests that may link to it, and a
+            // guest may link to any other standby guest.
             let (mut accepts, mut links_to) = (Vec::new(), Vec::new());
             for standby in terms.standby.iter().filter(|_| !options.relay) {
                 match standby {
@@ -2511,7 +2511,8 @@ fn standby_problem(
 
 /// The standby lines of a welcome, after its first line: at most
 /// [`STANDBYS`] standby guests, first to last, this guest at most once,
-/// and no seat named twice.
+/// no key or seat named twice, and every other standby guest among this
+/// one's guests.
 fn parse_standby(lines: &str) -> Result<Vec<Standby>, String> {
     let malformed = || "the welcome's standby lines are malformed".to_owned();
     let mut standbys = Vec::new();
@@ -2537,18 +2538,24 @@ fn parse_standby(lines: &str) -> Result<Vec<Standby>, String> {
             _ => return Err(malformed()),
         });
     }
-    let seats: Vec<&[usize]> = standbys
+    let others: Vec<Member> = standbys
         .iter()
         .filter_map(|standby| match standby {
-            Standby::Other { seat, .. } => Some(&seat[..]),
+            Standby::Other { pin, seat, .. } => Some((*pin, seat.clone())),
             Standby::Me(_) => None,
         })
         .collect();
-    let twice = seats
-        .iter()
-        .enumerate()
-        .any(|(at, seat)| seats[at + 1..].iter().any(|other| overlap(seat, other)));
-    if standbys.len() > STANDBYS || standbys.len() - seats.len() > 1 || twice {
+    let twice = others.iter().enumerate().any(|(at, (pin, seat))| {
+        others[at + 1..]
+            .iter()
+            .any(|(other, held)| other == pin || overlap(seat, held))
+    });
+    // This guest, if a standby guest, accepts every other one.
+    let unknown = standbys.iter().any(|standby| match standby {
+        Standby::Me(guests) => others.iter().any(|other| !guests.contains(other)),
+        Standby::Other { .. } => false,
+    });
+    if standbys.len() > STANDBYS || standbys.len() - others.len() > 1 || twice || unknown {
         return Err(malformed());
     }
     Ok(standbys)
@@ -3294,25 +3301,27 @@ impl Peer<'_> {
     }
 
     /// On a standby guest once the host is gone: accept the other guests
-    /// for up to `window`, each holding the seat its key
+    /// for up to `window`, but not the earlier standby guests on `passed`,
+    /// which did not answer and so do not link either, each holding the
+    /// seat its key
     /// holds, and relay between them from now on. The lost host's entries
     /// end at the most any guest holds, so the room stops there; every
     /// guest that holds more sends them, as each link carries the host's
     /// ports both ways. A guest that does not link is gone as well.
-    async fn take_over(&mut self, window: Duration) {
+    async fn take_over(&mut self, window: Duration, passed: &[Vec<usize>]) {
         let Some((since, cause)) = self.host_lost.take() else {
             return;
         };
         let options = self.options;
         let host = self.host_seat.clone();
         // A seat already at rest is not waited for: it stays at rest.
-        let mut waiting: Vec<Vec<usize>> = self
+        let (passed, mut waiting): (Vec<Vec<usize>>, Vec<Vec<usize>>) = self
             .seats
             .iter()
             .map(|(_, seat)| seat.clone())
             .filter(|seat| *seat != host)
             .filter(|seat| !seat.iter().all(|&port| self.rest_from(port).is_some()))
-            .collect();
+            .partition(|seat| passed.contains(seat));
         let mut links = Vec::new();
         // Per port, the most entries this peer or any linked guest holds.
         let mut most: [u32; 4] = std::array::from_fn(|port| self.store.contiguous(&[port]));
@@ -3361,8 +3370,9 @@ impl Peer<'_> {
         let held_of = |seat: &[usize]| seat.iter().map(|&port| most[port]).min().unwrap_or(0);
         let mut seats = vec![(host, cause)];
         seats.extend(
-            waiting
+            passed
                 .into_iter()
+                .chain(waiting)
                 .map(|seat| (seat, "did not link to the new host".to_owned())),
         );
         // A seat at rest whose entries before its switch nobody holds any
@@ -3502,8 +3512,17 @@ impl Peer<'_> {
         let mut problem = "no standby guest".to_owned();
         for rank in 0..self.standby.len() {
             if matches!(self.standby[rank], Standby::Me(_)) {
-                self.take_over(if rank == 0 { timeout } else { timeout * 2 })
-                    .await;
+                // The earlier standby guests did not answer: their seats
+                // are not waited for.
+                let passed: Vec<Vec<usize>> = self.standby[..rank]
+                    .iter()
+                    .filter_map(|standby| match standby {
+                        Standby::Other { seat, .. } => Some(seat.clone()),
+                        Standby::Me(_) => None,
+                    })
+                    .collect();
+                let window = if rank == 0 { timeout } else { timeout * 2 };
+                self.take_over(window, &passed).await;
                 return Ok(());
             }
             let deadline = Instant::now() + timeout * 2;
@@ -3539,7 +3558,7 @@ impl Peer<'_> {
     }
 
     /// One try at linking to standby guest `rank`, waiting up to `wait`
-    /// for the handshake; an error says whether it refused this peer.
+    /// in all; an error says whether it refused this peer.
     async fn link_successor(
         &self,
         rank: usize,
@@ -3570,11 +3589,13 @@ impl Peer<'_> {
             unreachable!("a guest that follows another agreed standby guest");
         };
         let target = *target;
+        let ends = Instant::now() + wait;
+        let left = || ends.saturating_duration_since(Instant::now());
         let connecting = self
             .endpoint
             .connect(target, "pinch64-peer")
             .map_err(|error| error.to_string())?;
-        let connection = tokio::time::timeout(wait, connecting)
+        let connection = tokio::time::timeout(left(), connecting)
             .await
             .map_err(|_| format!("the handshake with {target} timed out"))?
             .map_err(|error| match error {
@@ -3614,7 +3635,7 @@ impl Peer<'_> {
             .map_err(|error| refuse(format!("the peer closed the link: {error}")))?;
         send.finish()
             .map_err(|error| refuse(format!("the peer closed the link: {error}")))?;
-        let answer = tokio::time::timeout(options.timeout, recv.read_to_end(SETUP_LIMIT))
+        let answer = tokio::time::timeout(left(), recv.read_to_end(SETUP_LIMIT))
             .await
             .map_err(|_| refuse("no answer in time".into()))?
             .map_err(|error| refuse(format!("reading the answer: {error}")))?;
@@ -6893,6 +6914,10 @@ timeline delay 2
             format!("standby {first} {pin} 2\nstandby {second} {key} 3\nstandby you\n"),
             "standby you\nstandby you\n".to_owned(),
             format!("standby {first} {pin} 2,3\nstandby {second} {key} 3\n"),
+            format!("standby {first} {pin} 2\nstandby {second} {pin} 3\n"),
+            // The other standby guest must be among this one's guests.
+            format!("standby you\nguest {key} 3\nstandby {second} {pin} 2\n"),
+            format!("standby {second} {pin} 2\nstandby you\nguest {pin} 3\n"),
         ] {
             assert!(parse_standby(&malformed).is_err(), "{malformed}");
         }

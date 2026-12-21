@@ -231,7 +231,8 @@ A peer accepts links from some peers and connects to others:
   a welcome that makes it a standby guest when it did not offer, one
   that names a guest on its own or the host's ports, one that names
   another key for a seat it pinned, or another seat for a key it pinned,
-  and one with more than two standby guests, itself twice or a seat twice.
+  and one with more than two standby guests, itself twice, a key or seat
+  twice, or another standby guest missing from its own guest lines.
   A direct room's peer, and a host given `--rejoin-ms`, refuse a hello
   that offers, and a host refuses an offer whose address does not read.
   With no offer the room has no standby guest, as before. A host given
@@ -257,7 +258,8 @@ A peer accepts links from some peers and connects to others:
   The second standby guest itself first tries the first one like any
   guest, and links to it if it answers; if not, it takes over in its
   place, accepting the remaining guests for twice `--timeout-ms`, as long
-  as they try it. Each try's handshake ends with its window, so the
+  as they try it, and gives up the first one's seat at once, as not
+  linked. Each try, handshake and answer, ends with its window, so the
   guests and the second standby guest move on together. A guest that
   linked reports which standby guest it linked to (`migrated.standby`,
   0 or 1). Only one takeover happens. A host lost during a pause
@@ -480,8 +482,9 @@ Latency leaves out the restarted peer's entries before its start, both
 those it took with the state and those it made before it exited.
 Every other peer must start at 0. In every other case nobody may rejoin.
 With `host-leaves` and `host-vanishes` (host-routed only) every guest
-offers to stand by, the host must agree the second and third peers, whose
-seats have the lowest ports, in that order, and the host leaves or
+offers to stand by, the host must agree the second and (with three or
+more peers) third peers, whose seats have the lowest ports, in that
+order, and the host leaves or
 vanishes at `--depart-at`. Every peer that reports must name the agreed
 standby guests in order: a standby guest itself as `this peer`, every
 other one by its address. `standby-vanishes` (three or more peers) loses
@@ -921,21 +924,31 @@ survives losing the first one with the host. With every guest offering,
 `standby-vanishes` ran in rooms of three and four peers (seats `1/2/3/4`,
 `1/2,3/4` and `1/2/3,4`), pinned and invited, and the four-peer room also
 with 30% loss and reordering: 16 of 16 rooms matched in two rounds. The
-third peer took over in each. The other guests linked to it about 4.1 s
-after they found the host's loss, twice `--timeout-ms` on the first
-standby guest and then at once; the third peer's takeover ended about
-8.1 s after, its own window on the first standby guest and then its full
-wait for that guest's seat. Every room stopped at request 122, the
-vanishing request plus the delay, as when only the host is lost. In the three-peer rooms the second standby
+third peer took over in each. Both it and the other guests spent twice
+`--timeout-ms` on the first standby guest after finding the host's loss;
+the other guests then linked to it at once, about 4.1 s after the loss,
+and its takeover ended there too, as it does not wait for the first
+standby guest's seat. The longest stall was about 6.1 s, against the 12 s
+a guest waits with two standby guests. Rooms stopped at request 122, the
+vanishing request plus the delay, as when only the host is lost, or one
+or two earlier with loss. An earlier build whose second standby guest
+also waited out its window for the first one's seat ended its takeovers
+at about 8.1 s, with stalls of about 10.1 s. In the three-peer rooms the
+second standby
 guest took over alone. The 16 host-loss rooms of the previous section
 matched again, each guest of three- and four-peer rooms naming both
 standby guests in order, and the second one linking to the first as a
 guest. A build whose guests tried only the first standby guest failed
 every `standby-vanishes` room and still matched the others; a build whose
 second standby guest took over without trying the first failed
-`host-leaves` and `host-vanishes` too, as the room split. Unit tests check
-the host's choice of the two lowest offers and each guest's lines with
-one or two standby guests. The regression rooms, drops, restarts, the
+`host-leaves` and `host-vanishes` too, as the room split. No room makes
+the second standby guest or the guests find the host's loss late, so its
+longer window under such skew, and a first standby guest that is alive
+but slow, are not tested. Unit tests check
+the host's choice of the two lowest offers, each guest's lines with
+one or two standby guests, and the refusal of lines that name a key or
+seat twice or leave the other standby guest out of a standby guest's.
+The regression rooms, drops, restarts, the
 earlier host-loss cases and 38 invitation rooms matched or were refused
 as before.
 

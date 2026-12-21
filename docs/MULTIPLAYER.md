@@ -507,11 +507,12 @@ agrees up to two at setup from the guests that offer, first to last, and
 gives every guest their keys and seats, and each standby guest every other
 guest's, so rooms of invited guests survive the host's loss as well. If
 the first standby guest is lost with the host, the second takes over once
-it and the other guests have tried the first for a fixed window. The other guests link to
-it under a new epoch, they pool what they hold of every seat that is
-gone, the host's and any guest's that did not link, and the room stops
-where those inputs end, as for a guest's departure. A guest or the host can ask
-for a pause: the host picks a request no peer can have passed and
+it and the other guests have tried the first for a fixed window. The
+other guests link to the standby guest that takes over, under a new
+epoch, and pool what they hold of every seat that is gone, the host's and
+any guest's that did not link; the room stops where those inputs end, as
+for a guest's departure. A guest or the host can ask for a pause: the
+host picks a request no peer can have passed and
 withholds later entries from each guest until it has heard of the pause.
 Every peer waits there, and the host resumes them together once all wait.
 Every peer then matched a plain run at every field, also at delay 1 under
