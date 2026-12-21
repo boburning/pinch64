@@ -175,11 +175,41 @@ python3 -I -B tools/package/appimage.py pack --verify "$player.tar.gz" \
 
 The runtime statically links libfuse (LGPL-2.1) and musl, so a release with
 the AppImage must also offer every archive `appimage.py published` names.
+Release assembly preserves those six archives in
+`Pinch64-<version>-AppImage-runtime-source.tar.gz`, with their original filenames
+and bytes, the two revision markers, member checksums and reconstruction guide.
+The separate `Pinch64-<version>-source.tar.gz` remains the application/core source.
+Earlier releases retain their original individual runtime source downloads.
 `check_player.py` inspects a private copy without running it. It checks the
 entry point and icon links, runtime notices, build records, runtime digest
 and the same file inventory and hashes as the tarball. With `--boot`, it
 starts that copy, confirms the player runs from the mount and checks the
 guest, renderer and close as above. This requires FUSE (`fusermount3`).
+
+#### Reconstruct a released AppImage runtime
+
+Download both source archives from the same release and check them against its
+`SHA256SUMS`. Extract each into a fresh directory. From the extracted application
+source, use its matching scripts and the runtime-source directory:
+
+```sh
+# Replace this with the extracted directory for your exact release.
+runtime_sources="/path/to/Pinch64-VERSION-AppImage-runtime-source"
+python3 -I -B tools/package/appimage.py prepare-sources "$runtime_sources"
+python3 -I -B tools/package/appimage.py runtime "$runtime_sources" /path/to/new-runtime-output
+```
+
+`prepare-sources` verifies the extracted inventory, component hashes and revision
+markers, then downloads and verifies only the pinned Alpine minirootfs. It reuses
+an existing verified minirootfs. It does not replace the six released source
+archives. Do not run `fetch` over the extracted collection: that command creates
+a new source directory and obtains all inputs. Follow the collection's `README.md`
+to rebuild or modify the runtime and combine it with the player.
+
+The Docker runtime build still obtains Alpine build packages from the network.
+This is separate from the offline rebuild of the application and core from the
+common source archive. A component source collection is for rebuilding; players
+without working FUSE mounts can use the Linux player tar archive.
 
 ## Libretro core
 
@@ -248,8 +278,12 @@ the host, because without one the core delivers no VI picture.
 `release.py` plans and assembles the [preview releases](../../docs/DEVELOPMENT.md#preview-releases).
 `release.py plan` chooses the next `v<version>-preview.<n>` tag from the
 remote tags. `release.py assemble` checks the input identities for one
-commit and writes both players, both cores, the common source archive, a
-merged core symbols ZIP, `SHA256SUMS` and the notes under `OUT/release`.
+commit and writes nine public assets under a fresh `OUT/release`: the Windows
+player ZIP, Linux AppImage and tar archive, both core ZIPs, unchanged common source,
+one runtime-source collection, merged core symbols ZIP and `SHA256SUMS`.
+GitHub also supplies its own two source-code links; these do not replace the
+vendored corresponding source. `NOTES.md` becomes the release description and is
+not an uploaded asset.
 Pass the Linux core artifact folder first. Keep each player's
 `.source-sha256` beside it. Assembly checks both players against the actual
 source archive from the Linux core job, including the renderer and vendored
@@ -257,9 +291,45 @@ crates. This comparison covers file paths and bytes across hosts. Permissions
 and archive compression can differ. In the Linux player folder include
 the AppImage, its `.inputs.json` receipt and each archive named by
 `appimage.py published`. Assembly checks the receipt against the player
-tarball, image and all six archives. The release publishes those files,
-the other player and cores, common source, symbols and checksums. The
-receipts stay private. The notes become the release description.
+tarball, image and all six archives before aggregating the runtime sources.
+It reads back the deterministic source collection and compares every member with
+the verified input and generated metadata. The release-level `SHA256SUMS` covers
+the other eight assets; the collection contains its own component hashes. The
+receipts stay private. `release.py inventory --tag TAG` prints the expected public
+names, including `SHA256SUMS`; the workflow compares this exact list before publishing.
+
+#### Release changes and notes
+
+Before assembly, prepare changes with the existing authenticated GitHub CLI:
+
+```sh
+python3 -I -B tools/package/release.py changes --commit "$commit" --tag "$tag" > changes.json
+python3 -I -B tools/package/release.py assemble --commit "$commit" --tag "$tag" \
+  --changes changes.json --out /path/to/new-output \
+  /path/to/release-linux /path/to/release-player-linux \
+  /path/to/release-windows /path/to/release-player-windows
+```
+
+The changes command reads published application previews and compares the newest
+ancestor preview with the exact built commit. It skips drafts, stable versions,
+source-only releases and previews newer than or divergent from that commit, and
+checks every comparison page for completeness. The prepared JSON is bound to the
+tag and commit; stale notes fail assembly. Rebuilding the same commit is described
+as having no source changes.
+
+For a short player-facing summary, include a plain-text line such as
+`Release-note: Find the player and Linux fallback more easily.` in the normal
+reviewed PR description and retain it in the squash message. The publisher uses
+only lines from commits in this release's interval. Without such lines it lists
+the actual merged commit subjects, with a full comparison link. This optional
+handoff requires no new owner approval during an authorized nightly run. Describe
+observed effects; do not turn package checks into gameplay or performance claims.
+
+Notes show the Windows ZIP and Linux AppImage first, keep the Linux tar fallback
+visible, give RetroArch users their own section, and expose both source downloads
+and checksums before the expandable build details. Instructions and download URLs
+refer to this release's commit and tag. Debug symbols are for the libretro cores.
+This organization does not attach website approval labels or qualify an announcement.
 
 ### What the libretro command does
 

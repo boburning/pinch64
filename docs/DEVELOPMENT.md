@@ -1349,23 +1349,34 @@ theirs without knowing build targets. Each release includes these files.
   player packages from `player.yml` and `windows-player.yml`. The Windows
   ZIP has `pinch64.exe` and the Visual C++ runtime DLLs at the top
 - `Pinch64-<v>-Linux-x64.AppImage`, the same Linux player with its runtime,
-  plus the six [runtime source archives](../tools/package/README.md#linux-appimage)
-  listed by `appimage.py published`
+  with the same Linux archive available when FUSE mounts are unavailable
 - `Pinch64-RetroArch-core-<v>-Windows-x64.zip` and `-Linux-x64.zip`, the
   libretro core packages
 - `Pinch64-<v>-source.tar.gz`, the Linux build's corresponding source archive
+- `Pinch64-<v>-AppImage-runtime-source.tar.gz`, the six unchanged
+  [runtime source archives](../tools/package/README.md#reconstruct-a-released-appimage-runtime),
+  revision markers, component hashes and reconstruction instructions
 - `Pinch64-<v>-debug-symbols.zip`, both core symbols archives under
   `linux-x64/` and `windows-x64/`, public for crash reports
 
-`<v>` is the tag without its `v`. It also has `SHA256SUMS` over those files.
-The notes start with a download table and end with developer
-details. The commit is in the notes and each package's `MANIFEST.json`.
+`<v>` is the tag without its `v`. `SHA256SUMS` covers those eight files, making
+nine uploaded assets. GitHub's automatic source ZIP and tar links are additional;
+they do not replace the vendored source. The notes show changes since the previous
+comparable application preview, two primary player downloads, the Linux tar
+fallback, a separate RetroArch section, and visible source/checksum links before
+developer details. The commit is in the notes and each package's `MANIFEST.json`.
+The [packaging guide](../tools/package/README.md#release-changes-and-notes) describes
+the version-bound change list and optional reviewed `Release-note:` handoff.
 
 Assembly checks all four binary manifests against the full commit and
 platform, matches the renderer revision, both Slint versions and each
 core's symbols, and checks the Linux core job's common source archive.
 It also matches the image, runtime sources and Linux player tarball to the
 receipt from the verified AppImage build. The receipts stay out of the release.
+Only after those checks does it aggregate the six runtime archives, preserving
+their filenames and bytes and reading back the collection. The workflow compares
+the exact assembled filenames with `release.py inventory`, and checks all hashes,
+before publishing. Application/core source layout and receipts remain unchanged.
 Slint sources are vendored with the other crates. Keep published
 `qt-sources-*` releases and their original files available to everyone
 using an earlier player. Those releases still supply the corresponding

@@ -12,6 +12,10 @@ system allows FUSE mounts, or extract the tar archive with `tar -xzf`.
 For either archive, extract everything into a new folder and keep the
 files together.
 
+The AppImage needs host FUSE support and `fusermount3`. If those are unavailable,
+choose the Linux tar archive; it contains the same player. Source archives and
+debug symbols are separate downloads for developers and are not needed to play.
+
 Use an x64 desktop and a graphics driver with Vulkan support. On Linux,
 install the system Vulkan loader, fonts and Fontconfig. Use X11 or XWayland
 and a working desktop file portal for the game picker.

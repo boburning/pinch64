@@ -244,11 +244,15 @@ jobs:
           path: ${{ runner.temp }}/built
       - name: Assemble the assets, SHA256SUMS and notes
         env:
+          GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ needs.plan.outputs.commit }}
           TAG: ${{ needs.plan.outputs.tag }}
         run: |
           set -euo pipefail
+          python3 -I -B tools/package/release.py changes --commit "$COMMIT" --tag "$TAG" \
+            > "$RUNNER_TEMP/changes.json"
           python3 -I -B tools/package/release.py assemble --commit "$COMMIT" --tag "$TAG" \
+            --changes "$RUNNER_TEMP/changes.json" \
             --out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-player-linux" \
             "$RUNNER_TEMP/built/release-windows" "$RUNNER_TEMP/built/release-player-windows" \
             > "$RUNNER_TEMP/assets.txt"
@@ -262,12 +266,14 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          mapfile -t assets < <(sed -n 's|^release/||p' "$RUNNER_TEMP/assets.txt")
-          if (( ${#assets[@]} != 14 )); then
-            echo "::error::Expected fourteen release assets, found ${#assets[@]}. Nothing was published."
+          python3 -I -B tools/package/release.py inventory --tag "$TAG" > "$RUNNER_TEMP/expected-assets.txt"
+          sed -n 's|^release/||p' "$RUNNER_TEMP/assets.txt" > "$RUNNER_TEMP/publish-assets.txt"
+          if ! diff -u "$RUNNER_TEMP/expected-assets.txt" "$RUNNER_TEMP/publish-assets.txt"; then
+            echo "::error::The assembled assets do not match the release inventory. Nothing was published."
             echo "No release: unexpected assembled assets." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+          mapfile -t assets < "$RUNNER_TEMP/publish-assets.txt"
           # Gate again: an issue labelled release-blocker during the build.
           blockers=$(gh api "repos/$REPOSITORY/issues?state=open&labels=release-blocker&per_page=100" \
             --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")')

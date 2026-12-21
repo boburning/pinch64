@@ -529,6 +529,24 @@ def validate_not_tried(value, inventory):
     return value["titles"]
 
 
+def package_kind(label, filename):
+    """Organize an approved asset without treating its name as approval."""
+    description = f"{label} {filename}".lower()
+    if re.search(r"(?:^|[^a-z0-9])(?:sources?|symbols?|checksums?|sha256(?:sums?)?|sbom|logs?)(?:$|[^a-z0-9])", description):
+        return None
+    if re.match(r"(?:type2-runtime|fuse|squashfuse|musl|alpine-musl|zstd)-", filename.lower()):
+        return None
+    if "libretro" in description or "retroarch" in description:
+        return "core"
+    if filename.lower().endswith(".zip") and "windows" in description:
+        return "windows"
+    if filename.lower().endswith(".appimage"):
+        return "appimage"
+    if "linux" in description and filename.lower().endswith((".tar.gz", ".tar.xz", ".tar.zst")):
+        return "archive"
+    return "other"
+
+
 def public_releases(value):
     """Return only public metadata needed for the page, never draft content."""
     releases = []
@@ -566,6 +584,9 @@ def public_releases(value):
             if filename in filenames or "/" in filename or "\\" in filename or filename in (".", ".."):
                 fail(f"invalid or duplicate package filename: {filename}")
             filenames.add(filename)
+            kind = package_kind(display_name, filename)
+            if kind is None:
+                continue
             if type(asset.get("size")) is not int or asset["size"] < 0:
                 fail(f"{where} asset.size must be a nonnegative integer")
             text(asset.get("state"), f"{where} asset.state")
@@ -573,7 +594,7 @@ def public_releases(value):
                 asset.get("browser_download_url"), f"download/{tag}/{filename}", f"{where} asset URL"
             )
             if asset["state"] == "uploaded" and asset["size"] > 0:
-                package = {"name": filename, "label": display_name, "url": download, "size": asset["size"]}
+                package = {"name": filename, "label": display_name, "url": download, "size": asset["size"], "kind": kind}
                 if asset.get("digest") is not None:
                     digest = text(asset["digest"], f"{where} asset.digest")
                     if not digest.startswith("sha256:") or not HASH.fullmatch(digest[7:]):
@@ -1181,6 +1202,58 @@ def render_compatibility(inventory, not_tried=()):
     return "\n".join(output)
 
 
+def render_package_list(packages, primary=False):
+    output = ['<ul class="download-assets">']
+    for package in packages:
+        size = f'{package["size"] / (1024 * 1024):.1f} MiB' if package["size"] >= 1024 * 1024 else f'{package["size"]:,} bytes'
+        output.append(f'<li>{link(package["url"], package["label"], "button" if primary else "button secondary")}')
+        output.append(f'<span class="asset-meta">{size}</span><details class="download-file"><summary>File details</summary>')
+        output.append(f'<span class="asset-meta"><code>{escape(package["name"])}</code></span>')
+        if "sha256" in package:
+            output.append(f'<span class="asset-meta">SHA-256 <code>{package["sha256"]}</code></span>')
+        output.append('</details></li>')
+    output.append('</ul>')
+    return "\n".join(output)
+
+
+def render_package_choices(packages):
+    groups = {kind: [package for package in packages if package["kind"] == kind]
+              for kind in ("windows", "appimage", "archive", "core", "other")}
+    output = []
+    if groups["windows"] or groups["appimage"] or groups["archive"]:
+        output.append('<h4>Standalone player</h4><p>Download one package for your operating system.</p>')
+        output.append('<div class="download-platforms"><section class="download-platform"><h5>Windows</h5>')
+        if groups["windows"]:
+            output.append(render_package_list(groups["windows"], primary=True))
+        else:
+            output.append('<p class="download-unavailable">No Windows player package is listed for this release.</p>')
+        output.append('</section><section class="download-platform"><h5>Linux</h5>')
+        if groups["appimage"]:
+            output.append(render_package_list(groups["appimage"], primary=True))
+            output.append('<p class="download-hint">AppImage is the recommended download. It needs a system that allows FUSE mounts.</p>')
+        elif groups["archive"]:
+            output.append('<p class="download-unavailable">No Linux AppImage is listed for this release.</p>')
+        else:
+            output.append('<p class="download-unavailable">No Linux player package is listed for this release.</p>')
+        if groups["archive"]:
+            output.append('<div class="download-fallback"><p>Linux archive: extract and run without FUSE.</p>')
+            output.append(render_package_list(groups["archive"]))
+            output.append('</div>')
+        output.append('</section></div>')
+    else:
+        output.append('<p class="download-unavailable">No standalone player packages are listed for this release.</p>')
+    if groups["core"]:
+        output.append('<section class="download-cores"><h4>RetroArch and other libretro frontends</h4>')
+        output.append('<p>Choose the core for your operating system. It runs inside a libretro frontend.</p>')
+        output.append(render_package_list(groups["core"]))
+        output.append('</section>')
+    if groups["other"]:
+        output.append('<section class="download-other"><h4>Other approved packages</h4>')
+        output.append(render_package_list(groups["other"]))
+        output.append('</section>')
+    return "\n".join(output)
+
+
 def render_downloads(releases):
     """Choose the opening action and downloads together from newest-first public releases."""
     output = []
@@ -1203,14 +1276,9 @@ def render_downloads(releases):
         output.append(f'<p class="release-title">{link(selected["url"], "Release notes for " + selected["name"])}</p>')
         published = timestamp(selected["published_at"], "published_at").strftime("%Y-%m-%d")
         output.append(f'<p class="release-meta">{escape(selected["tag"])} · Published <time datetime="{escape(selected["published_at"])}">{published}</time></p>')
-        output.append('<p>Check the release notes for requirements, setup and limitations.</p><ul class="download-assets">')
-        for package in selected["packages"]:
-            size = f'{package["size"] / (1024 * 1024):.1f} MiB' if package["size"] >= 1024 * 1024 else f'{package["size"]:,} bytes'
-            output.append(f'<li>{link(package["url"], package["label"], "button")}<span class="asset-meta"><code>{escape(package["name"])}</code> · {size}</span>')
-            if "sha256" in package:
-                output.append(f'<span class="asset-meta">SHA-256 <code>{package["sha256"]}</code></span>')
-            output.append('</li>')
-        output.append('</ul></article>')
+        output.append('<p>Check the release notes for requirements, setup, limitations, source archives and checksums.</p>')
+        output.append(render_package_choices(selected["packages"]))
+        output.append('</article>')
     if output:
         output.append(f'<p>{link(f"{REPO}/blob/main/tools/package/README.md#build-the-desktop-player", "Desktop build instructions")}</p>')
         return action, "\n".join(output)
