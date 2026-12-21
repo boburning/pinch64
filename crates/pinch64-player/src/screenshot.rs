@@ -11,8 +11,9 @@ use pinch64_host::cartridge_clock::WallClock;
 
 /// The profile folder that holds screenshots.
 pub const FOLDER: &str = "screenshots";
-/// Characters kept from a game name.
-const NAME_CHARS: usize = 64;
+/// Bytes kept from a game name, well under the common 255-byte file name
+/// limit with the date and number added.
+const NAME_BYTES: usize = 150;
 /// Numbered names tried after a name that is already taken.
 const ATTEMPTS: u32 = 100;
 
@@ -98,20 +99,40 @@ fn encode(width: u32, height: u32, rgba: &[u8]) -> io::Result<Vec<u8>> {
 
 /// A game name that is a valid file name on Windows, macOS and Linux.
 fn file_name(game: &str) -> String {
-    let name: String = game
-        .chars()
-        .filter(|c| !c.is_control())
-        .map(|c| match c {
+    let mut name = String::new();
+    for c in game.chars().filter(|c| !c.is_control()) {
+        if name.len() + c.len_utf8() > NAME_BYTES {
+            break;
+        }
+        name.push(match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
             c => c,
-        })
-        .take(NAME_CHARS)
-        .collect();
+        });
+    }
     // Windows drops trailing dots and spaces, and a leading dot hides a
     // file on Unix.
     let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace());
     if name.is_empty() {
-        "Pinch64".to_owned()
+        return "Pinch64".to_owned();
+    }
+    // Windows opens a device for CON, NUL, COM1 and the like before the
+    // first dot, whatever follows.
+    let device = name.split('.').next().unwrap_or_default().trim_end();
+    let reserved = matches!(
+        device.to_ascii_uppercase().as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+    ) || device
+        .get(..3)
+        .zip(device.get(3..))
+        .is_some_and(|(stem, port)| {
+            matches!(stem.to_ascii_uppercase().as_str(), "COM" | "LPT")
+                && port.chars().count() == 1
+                && port
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³'))
+        });
+    if reserved {
+        format!("_{name}")
     } else {
         name.to_owned()
     }
@@ -157,7 +178,15 @@ mod tests {
         assert_eq!(file_name(" .hidden. "), "hidden");
         assert_eq!(file_name("..."), "Pinch64");
         assert_eq!(file_name("tab\there"), "tabhere");
-        assert_eq!(file_name(&"x".repeat(100)).len(), NAME_CHARS);
+        assert_eq!(file_name(&"x".repeat(200)).len(), NAME_BYTES);
+        // Four-byte characters stop at a character boundary.
+        assert_eq!(file_name(&"😀".repeat(64)).len(), 148);
+        for device in ["CON", "nul", "aux.v2", "Com1", "LPT9.zip", "COM¹", "prn "] {
+            assert_eq!(file_name(device), format!("_{}", device.trim_end()));
+        }
+        for ordinary in ["Console", "COM10", "Nulla", "LPT"] {
+            assert_eq!(file_name(ordinary), ordinary);
+        }
     }
 
     #[test]

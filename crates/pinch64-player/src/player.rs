@@ -207,7 +207,7 @@ pub enum MenuCommand {
     QuickSave,
     /// Back with the left bumper during play.
     QuickLoad,
-    /// Back with the top face button (Y) during play.
+    /// Back with the top face button (Y on Xbox-style pads) during play.
     Screenshot,
 }
 
@@ -4929,7 +4929,8 @@ mod tests {
         pad.set_virtual_button(BACK, false).unwrap();
         assert_eq!(play(io), (0, vec![]));
 
-        // Back with Y takes a screenshot, and Y stays out of the game until
+        // Back with the top face button (Y) takes a screenshot, and Y stays
+        // out of the game until
         // released.
         // Y has no default control, so bind it to Z (source 15, Z's slot).
         let y_bound = PadBindings::default().bind(0, 2, 15).unwrap();

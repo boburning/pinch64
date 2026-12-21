@@ -673,6 +673,9 @@ impl Desktop {
             }
             Pending::None if self.view.phase == Phase::Home => {
                 self.timer.stop();
+                if let Some(screenshot) = self.screenshot.take() {
+                    screenshot.wait();
+                }
                 let _ = slint::quit_event_loop();
             }
             Pending::None if self.ending => {
@@ -735,17 +738,17 @@ impl Desktop {
         match delivery {
             FrameUpdate::Replace(frame) if next.phase != Phase::Home => {
                 if let Some(image) = video::convert(frame) {
-                    self.keep_picture(Some(image.clone()));
+                    self.picture = Some(image.clone());
                     ui.set_game_image(Image::from_rgba8(image));
                 } else {
-                    self.keep_picture(None);
+                    self.picture = None;
                     ui.set_game_image(Image::default());
                     self.message = ui.global::<crate::PlayerMessages>().get_invalid_picture();
                 }
             }
             FrameUpdate::Unchanged if !retired || self.view.phase == Phase::Home => {}
             _ => {
-                self.keep_picture(None);
+                self.picture = None;
                 ui.set_game_image(Image::default());
             }
         }

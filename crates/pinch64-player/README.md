@@ -64,7 +64,8 @@ button already held stays a game control, a chord button stays out of the
 game until released, even when a binding gives Y a control, and Back's
 release no longer pauses.
 
-`screenshot::save` writes the game picture the frontend last showed, at
+`screenshot::save` writes the picture it is given (in the Slint player,
+the game picture last shown), at
 the guest's own size without alpha, with whole lines or columns repeated
 to the shown 4:3 shape, as a PNG named
 `<game> <local date and time>.png`. It never replaces a file: a name taken
@@ -90,7 +91,7 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `toggles.bin` | Buttons that toggle on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound and the two speed keys. |
 | `window.bin` | Normal desktop window size and maximized preference. |
-| `screenshots/` | PNG screenshots of the game picture (F10 or Back with Y). |
+| `screenshots/` | PNG screenshots of the game picture (F10 or Back with the top face button). |
 
 ### Resolving settings
 

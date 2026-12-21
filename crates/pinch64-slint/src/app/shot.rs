@@ -1,19 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Screenshots from F10 or Back with Y. The last game picture is saved on
-//! a worker thread, so a slow disk never holds the window.
+//! Screenshots from F10 or Back with the top face button. The last game
+//! picture is saved on a worker thread, so a slow disk never holds the
+//! window. Closing waits for a write in progress, so no partial file stays.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::{io, thread};
 
 use pinch64_player::{Phase, screenshot};
-use slint::{ComponentHandle, Rgba8Pixel, SharedPixelBuffer};
+use slint::ComponentHandle;
 
 use crate::{AppWindow, PlayerMessages};
 
 /// A screenshot being written.
-pub(super) type Pending = Receiver<io::Result<PathBuf>>;
+pub(super) struct Pending {
+    result: Receiver<io::Result<PathBuf>>,
+    worker: thread::JoinHandle<()>,
+}
+
+impl Pending {
+    /// Let the write finish before the process exits.
+    pub(super) fn wait(self) {
+        let _ = self.worker.join();
+    }
+}
 
 /// A file name such as `game.z64` names the game without its extension.
 fn game_name(label: &str) -> &str {
@@ -29,14 +40,13 @@ fn game_name(label: &str) -> &str {
 }
 
 impl super::Desktop {
-    /// Keep the latest game picture for a screenshot.
-    pub(super) fn keep_picture(&mut self, picture: Option<SharedPixelBuffer<Rgba8Pixel>>) {
-        self.picture = picture;
-    }
-
     pub(super) fn take_screenshot(&mut self, ui: &AppWindow) -> bool {
-        if !matches!(self.view.phase, Phase::Playing | Phase::Paused) || self.screenshot.is_some() {
+        if !matches!(self.view.phase, Phase::Playing | Phase::Paused) {
             return false;
+        }
+        // One write at a time. A quick second press is taken, not refused.
+        if self.screenshot.is_some() {
+            return true;
         }
         let text = ui.global::<PlayerMessages>();
         let Some(picture) = self.picture.clone() else {
@@ -55,7 +65,12 @@ impl super::Desktop {
                 let _ = send.send(saved);
             });
         match spawned {
-            Ok(_) => self.screenshot = Some(receive),
+            Ok(worker) => {
+                self.screenshot = Some(Pending {
+                    result: receive,
+                    worker,
+                })
+            }
             Err(_) => self.tell(text.get_screenshot_failed()),
         }
         true
@@ -66,7 +81,7 @@ impl super::Desktop {
         let Some(pending) = &self.screenshot else {
             return;
         };
-        let saved = match pending.try_recv() {
+        let saved = match pending.result.try_recv() {
             Err(TryRecvError::Empty) => return,
             Ok(saved) => saved.is_ok(),
             Err(TryRecvError::Disconnected) => false,

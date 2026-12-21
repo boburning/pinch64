@@ -113,8 +113,8 @@ These are the defaults.
 
 On the first gamepad, hold Back and then press the right trigger to
 fast-forward, or the left trigger for slow motion. Hold Back and press the
-right bumper to quick save, the left bumper to quick load, or Y for a
-screenshot. During play Back pauses
+right bumper to quick save, the left bumper to quick load, or the top face
+button (Y on Xbox-style pads) for a screenshot. During play Back pauses
 when you release it, unless a trigger changed the speed while you held it.
 A trigger you were already holding, such as Z, stays in the game, so you
 can still pause while holding Z. Only Shift toggles a speed; Tab or F8 with
