@@ -366,11 +366,7 @@ impl Desktop {
                     if fullscreen {
                         desktop.start_fullscreen = launch::StartFullscreen::Asked;
                     }
-                    if desktop.open(&ui, game, GameOpen::CommandLine) {
-                        // A failure can be published before that observation.
-                        desktop.start_fullscreen.accepted();
-                        desktop.exit_after.accepted();
-                    } else {
+                    if !desktop.open(&ui, game, GameOpen::CommandLine) {
                         desktop.start_fullscreen = launch::StartFullscreen::Off;
                         desktop.exit_after.refused();
                     }

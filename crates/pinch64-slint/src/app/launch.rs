@@ -37,8 +37,7 @@ pub(super) enum StartFullscreen {
 }
 
 impl StartFullscreen {
-    /// The command-line open was accepted. Its failure can be published
-    /// before the first observation shows it opening.
+    /// The command-line open was accepted, before its first observation.
     pub(super) fn accepted(&mut self) {
         if *self == Self::Asked {
             *self = Self::Opening;
@@ -177,6 +176,7 @@ impl Desktop {
             .to_string_lossy()
             .into_owned();
         self.message = SharedString::default();
+        let command_line = matches!(source, GameOpen::CommandLine);
         let (launch, wait) = source.plan(self.awaiting_window);
         let accepted = if wait {
             self.player.open_during_startup(path, self.profile.clone())
@@ -194,6 +194,11 @@ impl Desktop {
             self.setup.launched(launch);
             ui.set_game_name(name.into());
             self.ensure_timer(ui);
+            // Its failure can be published before the observation below.
+            if command_line {
+                self.start_fullscreen.accepted();
+                self.exit_after.accepted();
+            }
         } else {
             self.message = ui.global::<PlayerMessages>().get_open_failed();
         }
@@ -304,18 +309,13 @@ fn a_fullscreen_start_waits_for_the_command_line_session() {
             .collect();
         (entered, state)
     };
-    // The open was accepted, but failed before any observation showed it.
+    // The open was accepted, but failed before its first observation, and
+    // a dropped game follows.
     let mut state = StartFullscreen::Asked;
-    assert!(!state.observe(Home, Pending::None));
     state.accepted();
     assert!(!state.observe(Home, Pending::None));
     assert!(!state.observe(Home, Pending::Opening));
     assert!(!state.observe(Playing, Pending::None));
-    // An open that already showed itself is not set back.
-    let mut state = StartFullscreen::Asked;
-    assert!(!state.observe(Home, Pending::Opening));
-    state.accepted();
-    assert_eq!(state, StartFullscreen::Opening);
     let mut state = StartFullscreen::Off;
     state.accepted();
     assert_eq!(state, StartFullscreen::Off);

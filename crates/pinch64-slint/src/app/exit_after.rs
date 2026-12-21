@@ -60,8 +60,7 @@ impl ExitAfter {
         }
     }
 
-    /// The command-line open was accepted. Its failure can be published
-    /// before the first observation shows it opening.
+    /// The command-line open was accepted, before its first observation.
     pub(super) fn accepted(&mut self) {
         if self.stage == Stage::Waiting {
             self.stage = Stage::Running;
@@ -242,10 +241,9 @@ mod tests {
             copied: false,
         };
         let mut exit = ExitAfter::new(true);
-        assert!(!exit.observe(seen(HOME, Problem::ReadGame)));
         exit.accepted();
         assert!(!exit.observe(seen(HOME, Problem::ReadGame)));
-        // Another game that ends cleanly does not count.
+        // A dropped game that ends cleanly does not count.
         for step in [OPENING, PLAYING, HOME] {
             assert!(!exit.observe(seen(step, OK)));
         }
