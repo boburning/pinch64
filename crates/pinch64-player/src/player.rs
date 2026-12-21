@@ -3945,6 +3945,7 @@ fn run(
                     if output.phase == Phase::Playing {
                         output.reset_worker_run();
                         active.pacer = Pacer::new(60.0);
+                        active.repaying = false;
                         deadline = Instant::now();
                         if let Some(fast) = &mut active.fast {
                             *fast = FastRun::new(deadline, output.guest_ticks);
