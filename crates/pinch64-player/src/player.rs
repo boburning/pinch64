@@ -664,6 +664,8 @@ pub struct NativeActivity {
 #[derive(Default, Clone, Copy)]
 pub struct PacingHealth {
     pub requests: u64,
+    /// Fast-forward steps. They advance guest time outside `requests`.
+    pub uncapped_requests: u64,
     pub late_requests: u64,
     pub rebases: u64,
     pub max_late_ns: u64,
@@ -2949,6 +2951,7 @@ impl Active {
                 self.end_fast(&mut output);
             }
             // Paced health describes 1x play only. Uncapped steps never wait.
+            output.pacing_health.uncapped_requests += 1;
             drop(output);
             if delivered_field || halted {
                 wake();

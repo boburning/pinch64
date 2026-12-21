@@ -884,6 +884,8 @@ fn fast_forward_runs_uncapped_outside_paced_health_and_returns_to_1x() {
     assert!(fields > 30.0 && guest > 0.5, "{fields} fields, {guest} s");
     // Uncapped requests never wait, so paced health excludes them.
     assert_eq!(fast.pacing_health.requests, start.pacing_health.requests);
+    assert!(fast.pacing_health.uncapped_requests > start.pacing_health.uncapped_requests);
+    assert_eq!(paced.pacing_health.uncapped_requests, 0);
     assert_eq!(fast.worker_run.requests, 0);
 
     // Release returns to the 1x schedule from now, without a catch-up burst.

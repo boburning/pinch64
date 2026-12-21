@@ -334,8 +334,9 @@ cost and completion relative to a deadline separate.
 Pause retains the run and window. Resume, restart, a successful load, a
 halt, a request without guest progress or a frame-advance step clears them.
 Fast-forward also clears them as it starts and ends. Its uncapped steps stay
-out of `worker_pacing`, the run, the window and input sampling, which all
-describe 1x play. See [fast-forward](#fast-forward).
+out of the paced `worker_pacing` totals, the run, the window and input
+sampling, which all describe 1x play. `worker_pacing.uncapped_requests`
+counts them, so a paced interval must see it unchanged. See [fast-forward](#fast-forward).
 A refused load preserves them. Slint reports `worker_pacing.timeline`, a
 counter local to the open session. Restart and a successful state load
 change it. Pause, resume and a refused load leave it alone.
