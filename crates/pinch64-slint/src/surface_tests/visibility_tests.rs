@@ -632,7 +632,7 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
         let keys = "<>v^TGFHCXASZIKJL\r"
             .chars()
             .map(|c| c.to_string())
-            .chain(["F4".into(), "F12".into()])
+            .chain(["F4", "F12", "F2", "F1", "F9", "F10", "F7"].map(String::from))
             .map(slint::SharedString::from)
             .collect::<Vec<_>>();
         weak.unwrap().set_keyboard(KeyboardView {
@@ -673,7 +673,7 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
     route(vec![ScrollUp]);
     assert!((guide.absolute_position().y - top).abs() < 1.);
     route(vec![ScrollDown; 128]);
-    let last = ElementHandle::find_by_accessible_label(&ui, "Slow motion · F12")
+    let last = ElementHandle::find_by_accessible_label(&ui, "Fullscreen · F7")
         .next()
         .unwrap();
     assert!(last.absolute_position().y > 0.);

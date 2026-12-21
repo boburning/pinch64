@@ -251,7 +251,7 @@ fn keyboard_controls(ui: &AppWindow) {
     ui.set_keyboard(editor.clone());
     inside(ui, "Cancel");
     let prompt = button(ui, "Cancel").accessible_description().unwrap();
-    assert!(prompt.contains("F3 to F8") && prompt.contains("for Fast-forward."));
+    assert!(prompt.contains("F1 to F12") && prompt.contains("for Fast-forward."));
     editor.capture = 0;
     for (status, message) in [
         (KeyboardStatus::SpeedFailed, "Couldn’t save the speed keys"),
@@ -2031,6 +2031,12 @@ fn quick_state_keys_and_notice() {
     let mut guide = ui.get_keyboard();
     guide.showing = true;
     guide.controls = true;
+    guide.keys = slint::ModelRc::new(slint::VecModel::from(
+        std::iter::repeat_n("", 20)
+            .chain(["F2", "F1", "F9", "F10", "F11"])
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>(),
+    ));
     ui.set_keyboard(guide.clone());
     settle();
     assert!(ui.get_showing_controls());
@@ -2054,6 +2060,27 @@ fn quick_state_keys_and_notice() {
     ui.set_keyboard(guide);
     settle();
     assert_eq!(tap(Key::F2), [Intent::QuickSave]);
+    // Rebound hotkeys follow the window's bound keys, from the keyboard and
+    // from the gamepad chords. The old keys do nothing.
+    ui.set_hotkeys(slint::ModelRc::new(slint::VecModel::from(
+        [Key::F5, Key::F6, Key::F7, Key::F3, Key::F4]
+            .map(slint::SharedString::from)
+            .to_vec(),
+    )));
+    settle();
+    assert_eq!(tap(Key::F5), [Intent::QuickSave]);
+    assert_eq!(tap(Key::F6), [Intent::QuickLoad]);
+    assert_eq!(tap(Key::F3), [Intent::Screenshot]);
+    for old in [Key::F1, Key::F2, Key::F10] {
+        assert_eq!(tap(old), []);
+    }
+    app::menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::QuickLoad],
+    );
+    assert_eq!(seen.take(), [Intent::QuickLoad]);
     ui.hide().unwrap();
 }
 

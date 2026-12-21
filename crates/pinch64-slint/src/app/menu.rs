@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use pinch64_player::speed::Hotkey;
 use pinch64_player::{MenuCommand, Pending, Phase};
-use slint::ComponentHandle;
 use slint::platform::{Key, WindowEvent};
 use slint::winit_030::winit::keyboard::ModifiersState;
+use slint::{ComponentHandle, Model};
 
 use crate::{AppWindow, ProgressView, SetupPage};
 
@@ -98,11 +99,29 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                 Phase::Paused | Phase::Interrupted,
                 MenuCommand::Next | MenuCommand::ScrollDown,
             ) => Key::Tab,
-            // Back with a bumper: the quick save and load keys.
-            (Pending::None, Phase::Playing | Phase::Paused, MenuCommand::QuickSave) => Key::F2,
-            (Pending::None, Phase::Playing | Phase::Paused, MenuCommand::QuickLoad) => Key::F1,
-            // Back with the top face button: the screenshot key.
-            (Pending::None, Phase::Playing | Phase::Paused, MenuCommand::Screenshot) => Key::F10,
+            // Back with a bumper or the top face button: the bound quick
+            // save, quick load and screenshot keys, under the same guards.
+            (
+                Pending::None,
+                Phase::Playing | Phase::Paused,
+                MenuCommand::QuickSave | MenuCommand::QuickLoad | MenuCommand::Screenshot,
+            ) => {
+                let hotkey = match command {
+                    MenuCommand::QuickSave => Hotkey::QuickSave,
+                    MenuCommand::QuickLoad => Hotkey::QuickLoad,
+                    _ => Hotkey::Screenshot,
+                };
+                let Some(text) = ui.get_hotkeys().row_data(hotkey as usize) else {
+                    continue;
+                };
+                for event in [
+                    WindowEvent::KeyPressed { text: text.clone() },
+                    WindowEvent::KeyReleased { text },
+                ] {
+                    ui.window().dispatch_event(event);
+                }
+                continue;
+            }
             (Pending::Choosing, _, MenuCommand::Previous) => Key::UpArrow,
             (Pending::Choosing, _, MenuCommand::Next) => Key::DownArrow,
             (Pending::Choosing | Pending::ConfirmingRecovery, _, MenuCommand::Activate)

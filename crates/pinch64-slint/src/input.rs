@@ -239,19 +239,24 @@ impl Keys {
     }
 }
 
-/// The stored code of a key a speed control can use. See
+/// The stored code of a key a speed control or hotkey can use. See
 /// `pinch64_player::speed::key`.
 pub fn speed_code(key: KeyCode) -> Option<u8> {
     use KeyCode::*;
     let code = match key {
         Tab => b'\t',
         Backquote => b'`',
+        F1 => 0xF1,
+        F2 => 0xF2,
         F3 => 0xF3,
         F4 => 0xF4,
         F5 => 0xF5,
         F6 => 0xF6,
         F7 => 0xF7,
         F8 => 0xF8,
+        F9 => 0xF9,
+        F10 => 0xFA,
+        F11 => 0xFB,
         F12 => 0xFC,
         Minus => b'-',
         Equal => b'=',
@@ -275,12 +280,17 @@ pub fn speed_key(code: u8) -> Option<KeyCode> {
     [
         Tab,
         Backquote,
+        F1,
+        F2,
         F3,
         F4,
         F5,
         F6,
         F7,
         F8,
+        F9,
+        F10,
+        F11,
         F12,
         Minus,
         Equal,
@@ -613,10 +623,9 @@ mod tests {
                 assert_eq!(portable(key), None, "{key:?} is not a game key");
             }
         }
-        assert_eq!(speed_code(F9), None, "F9 steps frame advance");
-        assert_eq!(speed_code(F11), None, "F11 toggles fullscreen");
-        for reserved in [F1, F2, F10] {
-            assert_eq!(speed_code(reserved), None, "{reserved:?} is another hotkey");
+        // Function keys can move between speed controls and hotkeys.
+        for (key, code) in [(F1, 0xF1), (F9, 0xF9), (F10, 0xFA), (F11, 0xFB)] {
+            assert_eq!(speed_code(key), Some(code));
         }
         assert_eq!(speed_label(b'\t'), "Tab");
         assert_eq!(speed_label(0xFC), "F12");

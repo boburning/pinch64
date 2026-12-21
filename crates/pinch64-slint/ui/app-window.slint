@@ -103,6 +103,9 @@ component PlayNotice inherits Text {
 export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
     in property <Screen> screen;
+    // Bound player hotkeys: quick save, quick load, frame advance,
+    // screenshot and fullscreen. The Keyboard panel changes them.
+    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11];
     in property <ProgressView> progress;
     callback confirm(string);
     callback copy-saves(Intent, string);
@@ -223,22 +226,22 @@ export component AppWindow inherits Window {
                     return accept;
                 }
             }
-            if (event.text == Key.F9 && root.screen.playing && !root.busy) {
+            if (event.text == root.hotkeys[2] && root.screen.playing && !root.busy) {
                 root.request(Intent.advance);
                 return accept;
             }
             // Quick save and load the temporary state, as in DuckStation.
-            if ((event.text == Key.F2 || event.text == Key.F1) && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
-                root.request(event.text == Key.F2 ? Intent.quick-save : Intent.quick-load);
+            if ((event.text == root.hotkeys[0] || event.text == root.hotkeys[1]) && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                root.request(event.text == root.hotkeys[0] ? Intent.quick-save : Intent.quick-load);
                 return accept;
             }
             // Save the game picture, as in DuckStation.
-            if (event.text == Key.F10 && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+            if (event.text == root.hotkeys[3] && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
                 root.request(Intent.screenshot);
                 return accept;
             }
             // Alt+Enter also toggles fullscreen. The window filter sends it.
-            if (event.text == Key.F11 && !root.screen.home && !root.busy) {
+            if (event.text == root.hotkeys[4] && !root.screen.home && !root.busy) {
                 root.toggle-fullscreen();
                 return accept;
             }

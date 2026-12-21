@@ -119,7 +119,11 @@ when you release it, unless a trigger changed the speed while you held it.
 A trigger you were already holding, such as Z, stays in the game, so you
 can still pause while holding Z. Only Shift toggles a speed; Tab or F8 with
 Ctrl, Alt or another modifier does nothing during play. The Keyboard panel
-can move fast-forward and slow motion to other keys.
+can move fast-forward and slow motion to other keys, and quick save, quick
+load, frame advance, screenshot and fullscreen to other function keys.
+Escape and Alt+Enter stay fixed. Choosing a key another control has swaps
+them, unless that control can't use the other key: a hotkey can't take
+Tab, \` or punctuation, which the pause menu needs for navigation.
 
 Press F10 during play or on the pause menu's first page to save the game
 picture as a PNG in the profile's `screenshots` folder, named after the
