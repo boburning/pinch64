@@ -189,7 +189,7 @@ impl State {
             self.stats.ai_started = true;
         } else if self.stats.ai_started {
             self.stats.ai_idle += 1;
-            if self.stats.ai_idle_reads.len() < 8 {
+            if self.stats.ai_idle_reads.len() < 4096 {
                 self.stats.ai_idle_reads.push(self.input.reads);
             }
         }
@@ -660,6 +660,17 @@ fn finish() -> ! {
             "e20 audio: frames {} starved_handoffs {} first_starved_reads {:?}",
             s.audio_frames, st.ai_idle, st.ai_idle_reads
         );
+        if let Ok(path) = std::env::var("E20_INTERP_CALLS") {
+            let path = std::ffi::CString::new(path).expect("E20_INTERP_CALLS");
+            // SAFETY: a valid C string; the guest has stopped.
+            unsafe { e20_interp_write_calls(path.as_ptr()) };
+        }
+        // SAFETY: read after the guest stopped.
+        let i = unsafe { e20_interp_counts };
+        eprintln!(
+            "e20 interp: entries {} instructions {} prepared_calls {}",
+            i[0], i[1], i[2]
+        );
         // SAFETY: read after the guest stopped.
         let c = unsafe { e20_counts };
         eprintln!(
@@ -728,6 +739,8 @@ unsafe extern "C" {
     fn _exit(status: i32) -> !;
     fn e20_dirty_far(offset: u64);
     static e20_counts: [u64; 5];
+    static e20_interp_counts: [u64; 3];
+    fn e20_interp_write_calls(path: *const std::ffi::c_char);
 }
 
 unsafe extern "C" {

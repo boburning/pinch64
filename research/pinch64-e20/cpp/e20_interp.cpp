@@ -1,0 +1,400 @@
+// E20 (#4) research: the N1 interpreter for unprepared code.
+//
+// An indirect call whose target has no prepared function runs here, over
+// `recomp_context`, reading code from guest memory as the game loaded it.
+// Calls into other unprepared code stay in this interpreter (depth counted);
+// calls to prepared code are ordinary C calls, so prepared code may block or
+// call back. Only `jr $ra` at depth zero returns to the prepared caller.
+// Stores mark the dirty bitmap like generated stores.
+#include <cfenv>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <mutex>
+
+#include "recomp.h"
+
+extern "C" uint64_t e20_interp_counts[3] = {};  // entries, instructions, prepared calls
+extern "C" recomp_func_t* e20_prepared_function(int32_t vram);
+
+namespace {
+
+thread_local uint32_t pending_target;
+// Prepared targets the interpreter called, with counts (for the report).
+std::mutex called_mutex;
+std::map<uint32_t, uint64_t> called;
+
+[[noreturn]] void fail(const char* what, uint32_t pc, uint32_t word) {
+    fprintf(stderr, "e20 interp: %s at %08X (word %08X)\n", what, pc, word);
+    std::abort();
+}
+
+struct Cpu {
+    uint8_t* rdram;
+    recomp_context* ctx;
+
+    gpr* gp() { return &ctx->r0; }
+    fpr* fp() { return &ctx->f0; }
+    int64_t r(int i) { return i ? (int64_t)gp()[i] : 0; }
+    void w(int i, int64_t v) {
+        if (i) gp()[i] = (gpr)v;
+    }
+    void w32(int i, uint32_t v) { w(i, (int64_t)(int32_t)v); }
+
+    static uint64_t offset(uint32_t addr, uint32_t size) {
+        uint64_t off = (uint64_t)addr - 0x80000000u;
+        if (addr < 0x80000000u || off + size > (8u << 20)) {
+            fail("memory outside direct-mapped RDRAM", addr, 0);
+        }
+        return off;
+    }
+    uint8_t lb(uint32_t a) { return rdram[offset(a, 1) ^ 3]; }
+    uint16_t lh(uint32_t a) { return *(uint16_t*)(rdram + (offset(a, 2) ^ 2)); }
+    uint32_t lw(uint32_t a) { return *(uint32_t*)(rdram + offset(a, 4)); }
+    void sb(uint32_t a, uint8_t v) {
+        uint64_t o = offset(a, 1);
+        rdram[o ^ 3] = v;
+        e20_mark_range(o, 1);
+    }
+    void sh(uint32_t a, uint16_t v) {
+        uint64_t o = offset(a, 2);
+        *(uint16_t*)(rdram + (o ^ 2)) = v;
+        e20_mark_range(o, 2);
+    }
+    void sw(uint32_t a, uint32_t v) {
+        uint64_t o = offset(a, 4);
+        *(uint32_t*)(rdram + o) = v;
+        e20_mark_range(o, 4);
+    }
+
+    // FR=0: a 32-bit FPU register N lives in the low (even) or high (odd)
+    // half of the even register's 64 bits, as generated code keeps it.
+    uint32_t f32(int n) { return n & 1 ? fp()[n - 1].u32h : fp()[n].u32l; }
+    void setf32(int n, uint32_t v) {
+        if (n & 1) {
+            fp()[n - 1].u32h = v;
+        } else {
+            fp()[n].u32l = v;
+        }
+    }
+    float fs(int n) {
+        uint32_t v = f32(n);
+        float f;
+        memcpy(&f, &v, 4);
+        return f;
+    }
+    void setfs(int n, float f) {
+        uint32_t v;
+        memcpy(&v, &f, 4);
+        setf32(n, v);
+    }
+    double fd(int n) {
+        if (n & 1) fail("odd double register", 0, n);
+        return fp()[n].d;
+    }
+    void setfd(int n, double d) {
+        if (n & 1) fail("odd double register", 0, n);
+        fp()[n].d = d;
+    }
+};
+
+template <typename T>
+bool compare(T a, T b, uint32_t cond) {
+    bool unordered = std::isnan(a) || std::isnan(b);
+    bool less = !unordered && a < b;
+    bool equal = !unordered && a == b;
+    return ((cond & 1) && unordered) || ((cond & 2) && equal) || ((cond & 4) && less);
+}
+
+__attribute__((noipa, optimize("rounding-math")))
+void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
+    Cpu c{rdram, ctx};
+    uint32_t pc = entry, npc = entry + 4;
+    uint32_t depth = 0;
+    bool c1 = false;
+    // A call or return waits for its delay slot: armed at 2, acts at 0.
+    enum { NONE, CALL, RETURN } armed = NONE;
+    int countdown = 0;
+    uint32_t armed_target = 0, armed_ret = 0;
+    e20_interp_counts[0]++;
+    for (;;) {
+        uint32_t word = c.lw(pc);
+        uint32_t cur = pc;
+        pc = npc;
+        npc += 4;
+        e20_interp_counts[1]++;
+        uint32_t op = word >> 26, rs = (word >> 21) & 31, rt = (word >> 16) & 31;
+        uint32_t rd = (word >> 11) & 31, sa = (word >> 6) & 31, fn = word & 63;
+        int32_t simm = (int16_t)(word & 0xFFFF);
+        uint32_t uimm = word & 0xFFFF;
+        uint32_t addr = (uint32_t)(c.r(rs) + simm);
+        uint32_t branch = cur + 4 + (uint32_t)(simm << 2);
+        // A taken branch sets npc; a likely branch not taken skips its slot.
+        auto take = [&](bool cond, bool likely) {
+            if (cond) {
+                npc = branch;
+            } else if (likely) {
+                pc = npc;
+                npc += 4;
+            }
+        };
+        // Call `target` after the delay slot, returning to cur + 8.
+        auto call = [&](uint32_t target, int link) {
+            armed_ret = cur + 8;
+            c.w32(link, armed_ret);
+            armed = CALL;
+            armed_target = target;
+            countdown = 2;
+        };
+        switch (op) {
+            case 0x00:
+                switch (fn) {
+                    case 0x00: c.w32(rd, (uint32_t)c.r(rt) << sa); break;
+                    case 0x02: c.w32(rd, (uint32_t)c.r(rt) >> sa); break;
+                    case 0x03: c.w32(rd, (uint32_t)((int32_t)c.r(rt) >> sa)); break;
+                    case 0x04: c.w32(rd, (uint32_t)c.r(rt) << (c.r(rs) & 31)); break;
+                    case 0x06: c.w32(rd, (uint32_t)c.r(rt) >> (c.r(rs) & 31)); break;
+                    case 0x07: c.w32(rd, (uint32_t)((int32_t)c.r(rt) >> (c.r(rs) & 31))); break;
+                    case 0x08: {  // jr
+                        uint32_t target = (uint32_t)c.r(rs);
+                        if (rs == 31 && depth == 0) {
+                            armed = RETURN;
+                            countdown = 2;
+                            break;
+                        }
+                        if (rs == 31) depth--;
+                        npc = target;
+                        break;
+                    }
+                    case 0x09: call((uint32_t)c.r(rs), rd); break;  // jalr
+                    case 0x0D: fail("break", cur, word);
+                    case 0x0F: break;  // sync
+                    case 0x10: c.w(rd, (int64_t)ctx->hi); break;
+                    case 0x11: ctx->hi = c.r(rs); break;
+                    case 0x12: c.w(rd, (int64_t)ctx->lo); break;
+                    case 0x13: ctx->lo = c.r(rs); break;
+                    case 0x18: {
+                        int64_t p = (int64_t)(int32_t)c.r(rs) * (int32_t)c.r(rt);
+                        ctx->lo = (int64_t)(int32_t)p;
+                        ctx->hi = (int64_t)(int32_t)(p >> 32);
+                        break;
+                    }
+                    case 0x19: {
+                        uint64_t p = (uint64_t)(uint32_t)c.r(rs) * (uint32_t)c.r(rt);
+                        ctx->lo = (int64_t)(int32_t)p;
+                        ctx->hi = (int64_t)(int32_t)(p >> 32);
+                        break;
+                    }
+                    case 0x1A: {
+                        int32_t a = (int32_t)c.r(rs), b = (int32_t)c.r(rt);
+                        if (b == 0) {
+                            ctx->lo = a < 0 ? 1 : -1;
+                            ctx->hi = a;
+                        } else if (a == INT32_MIN && b == -1) {
+                            ctx->lo = a;
+                            ctx->hi = 0;
+                        } else {
+                            ctx->lo = a / b;
+                            ctx->hi = a % b;
+                        }
+                        break;
+                    }
+                    case 0x1B: {
+                        uint32_t a = (uint32_t)c.r(rs), b = (uint32_t)c.r(rt);
+                        ctx->lo = (int64_t)(int32_t)(b ? a / b : 0xFFFFFFFF);
+                        ctx->hi = (int64_t)(int32_t)(b ? a % b : a);
+                        break;
+                    }
+                    case 0x20: case 0x21: c.w32(rd, (uint32_t)(c.r(rs) + c.r(rt))); break;
+                    case 0x22: case 0x23: c.w32(rd, (uint32_t)(c.r(rs) - c.r(rt))); break;
+                    case 0x24: c.w(rd, c.r(rs) & c.r(rt)); break;
+                    case 0x25: c.w(rd, c.r(rs) | c.r(rt)); break;
+                    case 0x26: c.w(rd, c.r(rs) ^ c.r(rt)); break;
+                    case 0x27: c.w(rd, ~(c.r(rs) | c.r(rt))); break;
+                    case 0x2A: c.w(rd, c.r(rs) < c.r(rt)); break;
+                    case 0x2B: c.w(rd, (uint64_t)c.r(rs) < (uint64_t)c.r(rt)); break;
+                    default: fail("special", cur, word);
+                }
+                break;
+            case 0x01:
+                switch (rt) {
+                    case 0x00: take(c.r(rs) < 0, false); break;
+                    case 0x01: take(c.r(rs) >= 0, false); break;
+                    case 0x02: take(c.r(rs) < 0, true); break;
+                    case 0x03: take(c.r(rs) >= 0, true); break;
+                    case 0x11:  // bgezal; bal when rs = 0
+                        if (c.r(rs) >= 0) {
+                            call(branch, 31);
+                        } else {
+                            c.w32(31, cur + 8);
+                        }
+                        break;
+                    default: fail("regimm", cur, word);
+                }
+                break;
+            case 0x02: npc = (cur & 0xF0000000) | ((word & 0x3FFFFFF) << 2); break;
+            case 0x03: call((cur & 0xF0000000) | ((word & 0x3FFFFFF) << 2), 31); break;
+            case 0x04: take(c.r(rs) == c.r(rt), false); break;
+            case 0x05: take(c.r(rs) != c.r(rt), false); break;
+            case 0x06: take(c.r(rs) <= 0, false); break;
+            case 0x07: take(c.r(rs) > 0, false); break;
+            case 0x08: case 0x09: c.w32(rt, (uint32_t)(c.r(rs) + simm)); break;
+            case 0x0A: c.w(rt, c.r(rs) < simm); break;
+            case 0x0B: c.w(rt, (uint64_t)c.r(rs) < (uint64_t)(int64_t)simm); break;
+            case 0x0C: c.w(rt, c.r(rs) & uimm); break;
+            case 0x0D: c.w(rt, c.r(rs) | uimm); break;
+            case 0x0E: c.w(rt, c.r(rs) ^ uimm); break;
+            case 0x0F: c.w32(rt, uimm << 16); break;
+            case 0x11: {  // COP1
+                uint32_t fs = rd, ft = rt, fdr = sa;
+                if (rs == 0x00) { c.w32(rt, c.f32(fs)); break; }
+                if (rs == 0x02) { c.w32(rt, fs == 31 ? get_cop1_cs() : 0); break; }
+                if (rs == 0x04) { c.setf32(fs, (uint32_t)c.r(rt)); break; }
+                if (rs == 0x06) { if (fs == 31) set_cop1_cs((uint32_t)c.r(rt)); break; }
+                if (rs == 0x08) {
+                    bool want = rt & 1, likely = rt & 2;
+                    take(c1 == want, likely);
+                    break;
+                }
+                if (rs == 0x10) {  // S
+                    float a = c.fs(fs), b = c.fs(ft);
+                    switch (fn) {
+                        case 0x00: c.setfs(fdr, a + b); break;
+                        case 0x01: c.setfs(fdr, a - b); break;
+                        case 0x02: c.setfs(fdr, a * b); break;
+                        case 0x03: c.setfs(fdr, a / b); break;
+                        case 0x04: c.setfs(fdr, sqrtf(a)); break;
+                        case 0x05: c.setfs(fdr, fabsf(a)); break;
+                        case 0x06: c.setf32(fdr, c.f32(fs)); break;
+                        case 0x07: c.setfs(fdr, -a); break;
+                        case 0x0D: c.setf32(fdr, (uint32_t)(int32_t)a); break;  // trunc.w
+                        case 0x21: c.setfd(fdr, (double)a); break;
+                        case 0x24: c.setf32(fdr, (uint32_t)do_cvt_w_s(a)); break;
+                        default:
+                            if (fn >= 0x30) { c1 = compare(a, b, fn & 7); break; }
+                            fail("cop1.s", cur, word);
+                    }
+                    break;
+                }
+                if (rs == 0x11) {  // D
+                    double a = c.fd(fs), b = (fn >= 0x30 || fn <= 0x03) ? c.fd(ft) : 0.0;
+                    switch (fn) {
+                        case 0x00: c.setfd(fdr, a + b); break;
+                        case 0x01: c.setfd(fdr, a - b); break;
+                        case 0x02: c.setfd(fdr, a * b); break;
+                        case 0x03: c.setfd(fdr, a / b); break;
+                        case 0x04: c.setfd(fdr, sqrt(a)); break;
+                        case 0x05: c.setfd(fdr, fabs(a)); break;
+                        case 0x06: c.setfd(fdr, a); break;
+                        case 0x07: c.setfd(fdr, -a); break;
+                        case 0x0D: c.setf32(fdr, (uint32_t)(int32_t)a); break;
+                        case 0x20: c.setfs(fdr, (float)a); break;
+                        case 0x24: c.setf32(fdr, (uint32_t)do_cvt_w_d(a)); break;
+                        default:
+                            if (fn >= 0x30) { c1 = compare(a, b, fn & 7); break; }
+                            fail("cop1.d", cur, word);
+                    }
+                    break;
+                }
+                if (rs == 0x14) {  // W
+                    int32_t v = (int32_t)c.f32(fs);
+                    if (fn == 0x20) { c.setfs(fdr, (float)v); break; }
+                    if (fn == 0x21) { c.setfd(fdr, (double)v); break; }
+                }
+                fail("cop1", cur, word);
+            }
+            case 0x14: take(c.r(rs) == c.r(rt), true); break;
+            case 0x15: take(c.r(rs) != c.r(rt), true); break;
+            case 0x16: take(c.r(rs) <= 0, true); break;
+            case 0x17: take(c.r(rs) > 0, true); break;
+            case 0x20: c.w(rt, (int8_t)c.lb(addr)); break;
+            case 0x21: c.w(rt, (int16_t)c.lh(addr)); break;
+            case 0x22: case 0x26: {  // lwl, lwr: big-endian byte merge
+                uint32_t v = (uint32_t)c.r(rt);
+                uint8_t bytes[4];
+                for (int i = 0; i < 4; i++) bytes[i] = (uint8_t)(v >> (24 - 8 * i));
+                uint32_t base = addr & ~3u, k = addr & 3;
+                if (op == 0x22) {
+                    for (uint32_t i = k; i < 4; i++) bytes[i - k] = c.lb(base + i);
+                } else {
+                    for (uint32_t i = 0; i <= k; i++) bytes[3 - k + i] = c.lb(base + i);
+                }
+                c.w32(rt, (uint32_t)bytes[0] << 24 | bytes[1] << 16 | bytes[2] << 8 | bytes[3]);
+                break;
+            }
+            case 0x23: c.w32(rt, c.lw(addr)); break;
+            case 0x24: c.w(rt, c.lb(addr)); break;
+            case 0x25: c.w(rt, c.lh(addr)); break;
+            case 0x28: c.sb(addr, (uint8_t)c.r(rt)); break;
+            case 0x29: c.sh(addr, (uint16_t)c.r(rt)); break;
+            case 0x2A: case 0x2E: {  // swl, swr
+                uint32_t v = (uint32_t)c.r(rt), base = addr & ~3u, k = addr & 3;
+                if (op == 0x2A) {
+                    for (uint32_t i = k; i < 4; i++) c.sb(base + i, (uint8_t)(v >> (24 - 8 * (i - k))));
+                } else {
+                    for (uint32_t i = 0; i <= k; i++) c.sb(base + i, (uint8_t)(v >> (8 * (k - i))));
+                }
+                break;
+            }
+            case 0x2B: c.sw(addr, (uint32_t)c.r(rt)); break;
+            case 0x2F: break;  // cache
+            case 0x31: c.setf32(rt, c.lw(addr)); break;
+            case 0x35:
+                if (rt & 1) fail("odd ldc1", cur, word);
+                c.fp()[rt].u32h = c.lw(addr);
+                c.fp()[rt].u32l = c.lw(addr + 4);
+                break;
+            case 0x39: c.sw(addr, c.f32(rt)); break;
+            case 0x3D:
+                if (rt & 1) fail("odd sdc1", cur, word);
+                c.sw(addr, c.fp()[rt].u32h);
+                c.sw(addr + 4, c.fp()[rt].u32l);
+                break;
+            default: fail("opcode", cur, word);
+        }
+        if (countdown > 0 && --countdown == 0) {
+            if (armed == RETURN) {
+                return;
+            }
+            armed = NONE;
+            if (e20_prepared_function((int32_t)armed_target) == nullptr) {
+                depth++;
+                pc = armed_target;
+                npc = armed_target + 4;
+            } else {
+                e20_interp_counts[2]++;
+                {
+                    std::lock_guard lock{called_mutex};
+                    called[armed_target]++;
+                }
+                e20_prepared_function((int32_t)armed_target)(rdram, ctx);
+                pc = armed_ret;
+                npc = armed_ret + 4;
+            }
+        }
+    }
+}
+
+}  // namespace
+
+extern "C" void e20_interp_entry(uint8_t* rdram, recomp_context* ctx) {
+    run(rdram, ctx, pending_target);
+}
+
+// Called by `get_function` for a target with no prepared function.
+extern "C" recomp_func_t* e20_interp_function(uint32_t target) {
+    pending_target = target;
+    return e20_interp_entry;
+}
+
+// Write "vram count" lines for every prepared function the interpreter called.
+extern "C" void e20_interp_write_calls(const char* path) {
+    std::lock_guard lock{called_mutex};
+    FILE* f = fopen(path, "w");
+    if (!f) return;
+    for (auto& [vram, n] : called) fprintf(f, "%08X %llu\n", vram, (unsigned long long)n);
+    fclose(f);
+}
