@@ -162,7 +162,7 @@ A peer accepts links from some peers and connects to others:
   it. When a guest drops its link (close code 4), its link closes without
   a code (as Quinn does for a dropped connection), its path is lost by the
   idle timeout or the link is reset, the host keeps its seat for W instead
-  of stopping the room. A completed session, a leave, a failure (close
+  of stopping the room, unless a stop or pause is already agreed. A completed session, a leave, a failure (close
   codes 2, 3 and 1), this peer's own close, such as for a message the
   other peer may not send, and a protocol error still end the link for
   good. Meanwhile no peer can run past the guest's missing
@@ -501,7 +501,7 @@ reordering: at requests 1 and 239 in both cases, and at 3 and 238 on the
 first version of this change. The late cases stopped at 3 (5 for a drop
 at 3) and 240. Four-peer rooms at delay 1, unpaced and lossy, matched in
 both cases, and a guest that dropped with `--drop-ms 0` was back after
-3 ms.
+about 3 ms.
 
 Review found that the first version kept the seat of a guest that the
 host had closed for a message only the host may send, so it could have
@@ -509,7 +509,8 @@ come back, and that it let a rejoin in after the window. A build whose
 guest sends such a message now fails at once with the host's reason.
 In review, a guest whose UDP path was blackholed for 2.2 s with
 `--timeout-ms 2000` rejoined with `--rejoin-ms 3000` (cause `lost`) and
-every peer matched, but not with 1000.
+every peer matched; with 1000 it failed twice and rejoined once, at the
+edge of the window.
 
 On the same code normal rooms of every size in both topologies, departures
 and pauses matched, and the refusal cases were refused. The driver refuses

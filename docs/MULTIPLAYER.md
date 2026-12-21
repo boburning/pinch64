@@ -490,7 +490,8 @@ withholds later entries from each guest until it has heard of the pause.
 Every peer waits there, and the host resumes them together once all wait.
 Every peer then matched a plain run at every field, also at delay 1 under
 30% loss. A guest whose link drops can link again with its pinned key within a
-configured window. The host keeps its seat meanwhile, checks the hello as at
+configured window. Unless a stop or pause is already agreed, the host
+keeps its seat meanwhile, checks the hello as at
 setup and gives the link a new epoch. Every peer then matched a plain run
 at every field. After the window the room stops as for a departure.
 

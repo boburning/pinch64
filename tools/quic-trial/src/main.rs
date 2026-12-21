@@ -1992,8 +1992,8 @@ impl Peer<'_> {
 
     /// Both peers of the link hold every entry it carries that the
     /// session uses: all of them, or after a stop those the stop's last
-    /// request needs. A departed peer's link counts as complete, but not
-    /// one that may still rejoin.
+    /// request needs. A departed peer's link counts as complete; one that
+    /// may still rejoin only once both peers hold those entries.
     fn complete(&self, index: usize) -> bool {
         let link = &self.links[index];
         let needed = match self.stop {
