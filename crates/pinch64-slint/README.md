@@ -254,8 +254,12 @@ menu's first page, and F1 to quick load it, as in DuckStation. A quick
 save replaces the state without asking, and the game keeps running. A
 quick load from play pauses briefly, loads and continues. "State saved" or
 "State loaded" shows over the game. If a load is refused, the game stays
-paused on **Game progress…** with the reason. On the gamepad, a quick
-save while holding Back with a trigger keeps that speed.
+paused on **Game progress…** with the reason. During frame advance, or
+while the game runs only until a Pak change, pause first: the quick keys
+show "Couldn’t save a state now" or "Couldn’t load a state now". The
+game's controls, speed and rumble stay live during a quick save, and a
+Back tap or Esc during the brief capture is not taken. On the gamepad, a
+quick save while holding Back with a trigger keeps that speed.
 Save in the game for progress you want to keep. To load
 the temporary state, use the same cards and Paks on the same controllers.
 A load can be refused if it would overwrite newer progress. For games

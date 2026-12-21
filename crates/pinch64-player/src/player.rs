@@ -403,6 +403,9 @@ pub struct Observation {
     pub frame: FrameUpdate,
     /// Frame advance while playing. See [`Hold`].
     pub hold: Option<Hold>,
+    /// Play that pauses itself at a Pak change. See
+    /// [`Action::ResumeForPaks`].
+    pub pak_run: bool,
     /// Fast-forward while playing. See [`FastForward`].
     pub fast_forward: Option<FastForward>,
     /// Slow motion while playing. See [`Player::set_slow_motion`].
@@ -624,6 +627,13 @@ impl LaunchPorts {
 }
 
 type Ports = [Option<ControllerState>; gamepad::PORTS];
+
+/// Whether the game's controls, speed chords and rumble follow the host
+/// devices. A quick save during play keeps them live: only the
+/// disconnect pause waits for it to finish.
+fn controls_live(phase: Phase, pending: Pending) -> bool {
+    phase == Phase::Playing && matches!(pending, Pending::None | Pending::CapturingState)
+}
 
 fn release_controls(ports: &mut Ports) {
     // A focus change releases controls without unplugging their guest ports.
@@ -2130,6 +2140,7 @@ impl Player {
                     picture: output.picture(),
                     frame,
                     hold: output.hold.filter(|_| output.phase == Phase::Playing),
+                    pak_run: output.pak_run && output.phase == Phase::Playing,
                     fast_forward: output
                         .fast_forward
                         .filter(|_| output.phase == Phase::Playing),
@@ -2146,11 +2157,12 @@ impl Player {
             io.audio = None;
         }
         let playing = phase == Phase::Playing && pending == Pending::None;
+        let live = controls_live(phase, pending);
         let identifying = self.window_focused
             && pending == Pending::None
             && matches!(phase, Phase::Paused | Phase::Interrupted);
         if service_io {
-            let active = playing && self.input_active;
+            let active = live && self.input_active;
             let rumble_tick = active.then_some((view.guest_ticks, rumble_motors));
             let (menu, reserve_buttons) = self.sample_menu(phase, pending);
             let primary_missing = self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0);
@@ -3226,6 +3238,10 @@ impl Active {
             CartridgeField::Halted(halt) => {
                 report_error!("session stopped: {halt:?}");
                 output.inspect_progress(&self.session, None);
+                if output.phase == Phase::Playing {
+                    // A quick save's result belongs to play.
+                    output.state_result = StateResult::Idle;
+                }
                 output.phase = Phase::Interrupted;
                 output.problem = Problem::GameStopped;
                 output.hold = None;
@@ -3917,6 +3933,7 @@ fn run(
                     let mut output = exchange.output.lock().unwrap();
                     if output.phase == Phase::Playing {
                         output.phase = Phase::Paused;
+                        output.state_result = StateResult::Idle;
                     }
                     output.hold = None;
                     let game = active.as_mut().unwrap();
@@ -4789,6 +4806,15 @@ mod tests {
         drop(pads);
         drop(connections);
         assert_eq!(io.pump(None, false, None, false).0, [None; gamepad::PORTS]);
+    }
+
+    #[test]
+    fn a_quick_save_during_play_keeps_the_controls_live() {
+        assert!(controls_live(Phase::Playing, Pending::None));
+        assert!(controls_live(Phase::Playing, Pending::CapturingState));
+        assert!(!controls_live(Phase::Playing, Pending::LoadingState));
+        assert!(!controls_live(Phase::Paused, Pending::None));
+        assert!(!controls_live(Phase::Paused, Pending::CapturingState));
     }
 
     fn check_state_hotkeys(io: &mut DesktopIo) {

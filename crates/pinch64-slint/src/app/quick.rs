@@ -38,6 +38,15 @@ impl QuickRun {
     pub(super) fn hides_menu(self) -> bool {
         self.from_play
     }
+
+    /// The request that starts the run.
+    fn first_action(self) -> Action {
+        match (self.save, self.stage) {
+            (true, _) => Action::CaptureState,
+            (false, Stage::Pausing) => Action::Pause,
+            (false, _) => Action::LoadState,
+        }
+    }
 }
 
 /// The parts of an observation a quick action follows.
@@ -89,11 +98,70 @@ impl QuickRun {
             Stage::Acting => match (view.state_result, view.phase) {
                 (StateResult::Captured, Phase::Playing | Phase::Paused) if self.save => Next::Saved,
                 (StateResult::Loaded, _) if !self.save => Next::Loaded,
+                // A pause between the result and this observation cleared
+                // it, so the outcome is unknown: say nothing.
+                (StateResult::Idle, _) => Next::Stop,
                 (_, Phase::Playing) => Next::NotSaved,
                 (_, Phase::Paused | Phase::Interrupted) => Next::Explain,
                 _ => Next::Stop,
             },
         }
+    }
+}
+
+/// The parts of an observation that decide whether a quick action starts.
+#[derive(Clone, Copy)]
+struct Start {
+    phase: Phase,
+    has_state: bool,
+    /// Frame advance or a run toward a Pak change owns the next pause.
+    held: bool,
+}
+
+impl From<&Observation> for Start {
+    fn from(view: &Observation) -> Self {
+        Self {
+            phase: view.phase,
+            has_state: view.has_state,
+            held: view.hold.is_some() || view.pak_run,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Plan {
+    /// No game is playing or paused.
+    Ignore,
+    /// Frame advance or a Pak run is in progress: pause first.
+    Refuse,
+    NoState,
+    Request(QuickRun),
+}
+
+impl Start {
+    fn plan(self, save: bool) -> Plan {
+        let playing = match self.phase {
+            Phase::Playing => true,
+            Phase::Paused => false,
+            _ => return Plan::Ignore,
+        };
+        if playing && self.held {
+            return Plan::Refuse;
+        }
+        if !save && !self.has_state {
+            return Plan::NoState;
+        }
+        let from_play = playing && !save;
+        let stage = if from_play {
+            Stage::Pausing
+        } else {
+            Stage::Acting
+        };
+        Plan::Request(QuickRun {
+            save,
+            from_play,
+            stage,
+        })
     }
 }
 
@@ -104,20 +172,22 @@ impl super::Desktop {
         }
         let save = intent == Intent::QuickSave;
         let text = ui.global::<PlayerMessages>();
-        let playing = self.view.phase == Phase::Playing;
-        if !matches!(self.view.phase, Phase::Playing | Phase::Paused) {
-            return false;
-        }
-        // A refusal explains itself, so the request counts as handled.
-        if !save && !self.view.has_state {
-            self.tell(text.get_no_state());
-            return true;
-        }
-        let from_play = playing && !save;
-        let (action, stage) = match (save, from_play) {
-            (true, _) => (Action::CaptureState, Stage::Acting),
-            (false, true) => (Action::Pause, Stage::Pausing),
-            (false, false) => (Action::LoadState, Stage::Acting),
+        let (action, run) = match Start::from(&self.view).plan(save) {
+            Plan::Ignore => return false,
+            // A refusal explains itself, so the request counts as handled.
+            Plan::Refuse => {
+                self.tell(if save {
+                    text.get_state_not_saved()
+                } else {
+                    text.get_state_not_loaded()
+                });
+                return true;
+            }
+            Plan::NoState => {
+                self.tell(text.get_no_state());
+                return true;
+            }
+            Plan::Request(run) => (run.first_action(), run),
         };
         if !self.player.request(action) {
             if save {
@@ -126,11 +196,7 @@ impl super::Desktop {
             }
             return false;
         }
-        self.quick = Some(QuickRun {
-            save,
-            from_play,
-            stage,
-        });
+        self.quick = Some(run);
         true
     }
 
@@ -227,6 +293,50 @@ mod tests {
         );
         // A halt that won the race is no saved state.
         assert_eq!(save.next(view(Interrupted, None, Captured)), Next::Explain);
+        // A pause, such as a pad disconnect, cleared the result first.
+        assert_eq!(save.next(view(Paused, None, Idle)), Next::Stop);
+    }
+
+    #[test]
+    fn frame_advance_and_pak_runs_refuse_quick_actions_until_paused() {
+        let start = |phase, has_state, held| Start {
+            phase,
+            has_state,
+            held,
+        };
+        for save in [true, false] {
+            assert_eq!(start(Phase::Playing, true, true).plan(save), Plan::Refuse);
+            assert_eq!(start(Phase::Home, true, false).plan(save), Plan::Ignore);
+            assert_eq!(
+                start(Phase::Interrupted, true, false).plan(save),
+                Plan::Ignore
+            );
+        }
+        assert_eq!(
+            start(Phase::Playing, true, false).plan(true),
+            Plan::Request(run(true, false, Stage::Acting))
+        );
+        assert_eq!(
+            start(Phase::Playing, true, false).plan(false),
+            Plan::Request(run(false, true, Stage::Pausing))
+        );
+        assert_eq!(
+            start(Phase::Playing, false, false).plan(false),
+            Plan::NoState
+        );
+        assert!(matches!(
+            run(false, true, Stage::Pausing).first_action(),
+            Action::Pause
+        ));
+        assert!(matches!(
+            run(true, false, Stage::Acting).first_action(),
+            Action::CaptureState
+        ));
+        // Once paused, the hold is gone and the menu's load applies.
+        assert_eq!(
+            start(Phase::Paused, true, false).plan(false),
+            Plan::Request(run(false, false, Stage::Acting))
+        );
     }
 
     #[test]

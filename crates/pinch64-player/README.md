@@ -51,7 +51,11 @@ a new execution timeline inside the open session.
 `Action::CaptureState` is also accepted during play without a frame
 advance hold, for a quick save. The worker captures between steps and
 keeps playing on a fresh 1x schedule, so the capture time is neither a
-catch-up burst nor part of the paced run. Loads still need a pause.
+catch-up burst nor part of the paced run. Gamepad ports, speed chords
+and rumble stay live while the capture is pending. A result reported
+during play is cleared when play ends, by a pause, halt or failed
+return. Loads still need a pause. `Observation::pak_run` reports play
+that pauses itself at a Pak change, which takes no quick action.
 On the primary gamepad during play, a bumper pressed while Back is held
 reports `MenuCommand::QuickSave` (right) or `MenuCommand::QuickLoad`
 (left) instead of reaching the game, under the same rules as the speed
