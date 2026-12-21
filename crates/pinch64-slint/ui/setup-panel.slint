@@ -7,7 +7,7 @@ import { CardMessages, CardReceipt, CardStatus } from "card-receipt.slint";
 export enum SetupPage { closed, overview, memory, connection, accessory, cards, paks, slot }
 export enum SetupAction {
     back, memory, connection, accessory, choose, pause, defaults, save, clear, cards, create-card, import-cards,
-    import-save, restore-card, open-paused, open-buffered,
+    import-save, restore-card, open-paused, open-buffered, game-boy,
     inspect, next-note, change-pak, remember, wait-idle,
 }
 export enum SetupChoice {
@@ -30,6 +30,8 @@ export struct SetupPort {
     automatic: SetupChoice,
     override-mode: bool,
     override-pak: bool,
+    /// The file name of the Game Boy ROM chosen for a Transfer Pak on Home.
+    cartridge: string,
 }
 export enum Storage { unknown, eeprom, sram, flash }
 export enum PakFeedback { idle, inserted, removed, busy, unavailable, save-pending, locked, unreadable, bus-idle }
@@ -225,7 +227,8 @@ export component SetupPanel inherits FocusScope {
     pure function hint() -> string {
         return root.memory ? @tr("Auto uses 8 MB unless the game declares it does not use the Expansion Pak.")
             : root.connection ? @tr("Auto uses the keyboard on port 1 and assigned gamepads. Connected keeps the controller present. Empty disconnects the controller and its Pak.")
-            : @tr("Auto uses a verified accessory for the game or leaves the slot empty. Controller Pak uses the matching numbered card. Empty ports use no Pak.");
+            : root.setup.game ? @tr("Auto uses a verified accessory for the game or leaves the slot empty. Controller Pak uses the matching numbered card. Empty ports use no Pak.")
+            : @tr("Auto uses a verified accessory for the game or leaves the slot empty. Controller Pak uses the matching numbered card. Empty ports use no Pak. A Transfer Pak lasts for this window; its Game Boy save stays in the profile’s gameboy folder.");
     }
 
     private property <ActionViewport> viewport: scroll.bounds;
@@ -237,7 +240,8 @@ export component SetupPanel inherits FocusScope {
     private property <[SetupChoice]> options: root.memory
         ? [SetupChoice.auto,SetupChoice.standard,SetupChoice.expansion]
         : root.connection ? [SetupChoice.auto,SetupChoice.connected,SetupChoice.empty]
-        : [SetupChoice.auto,SetupChoice.no-pak,SetupChoice.controller,SetupChoice.rumble];
+        : root.setup.game ? [SetupChoice.auto,SetupChoice.no-pak,SetupChoice.controller,SetupChoice.rumble]
+        : [SetupChoice.auto,SetupChoice.no-pak,SetupChoice.controller,SetupChoice.rumble,SetupChoice.transfer];
 
     focus-on-click: false;
     focus-on-tab-navigation: false;
@@ -334,11 +338,22 @@ export component SetupPanel inherits FocusScope {
                 for value in root.overview || root.cards ? [] : root.options : Setting {
                     enabled: !root.busy;
                     text: value == SetupChoice.auto && root.setup.game && !root.connection
-                        ? root.automatic(root.setup.ports[root.seat].automatic) : root.label(value, 0);
+                        ? root.automatic(root.setup.ports[root.seat].automatic)
+                        : value == SetupChoice.transfer ? @tr("Transfer Pak, no cartridge") : root.label(value, 0);
                     viewport: root.viewport;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.choose, root.seat, value, token); }
+                }
+                if root.setup.page == SetupPage.accessory && !root.setup.game : Setting {
+                    enabled: !root.busy;
+                    text: @tr("Transfer Pak with a Game Boy cartridge…");
+                    preferred: root.focus-target == SetupAction.game-boy;
+                    viewport: root.viewport;
+                    accessible-description: @tr("Choose a Game Boy or Game Boy Color ROM for this controller’s Transfer Pak.");
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.game-boy, root.seat, SetupChoice.transfer, token); }
                 }
 
                 if root.overview && root.setup.game : Detail {
@@ -399,7 +414,9 @@ export component SetupPanel inherits FocusScope {
                     Setting {
                         text: root.setup.available
                             ? @tr("Pak {} · {}", index + 1, root.setup.game && group.seat.pak == SetupChoice.auto
-                                ? root.automatic(group.seat.automatic) : root.label(group.seat.pak, group.seat.number))
+                                ? root.automatic(group.seat.automatic)
+                                : group.seat.pak == SetupChoice.transfer && group.seat.cartridge != ""
+                                ? @tr("Transfer Pak · {}", group.seat.cartridge) : root.label(group.seat.pak, group.seat.number))
                             : @tr("Pak {} · Unavailable", index + 1);
                         enabled: !root.busy && root.setup.available && (root.setup.game || group.seat.mode != SetupChoice.empty);
                         preferred: root.focus-target == SetupAction.accessory && root.seat == index;

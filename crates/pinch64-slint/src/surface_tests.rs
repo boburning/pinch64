@@ -582,6 +582,35 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     inside(ui, "Done");
     settle();
     within_scroll(ui, "SetupPanel", "Pak 4 · Rumble Pak");
+    // A Transfer Pak is a Home choice for this window. Without a native
+    // chooser, asking for a Game Boy cartridge fails and stays on the page.
+    action(Act::Accessory, 2, Choice::Auto);
+    inside(ui, "Transfer Pak, no cartridge");
+    let cartridge = "Transfer Pak with a Game Boy cartridge…";
+    // The compact window shows it only after scrolling.
+    let compact = ui.window().size();
+    ui.window().set_size(LogicalSize::new(1100., 1030.));
+    settle();
+    assert!(
+        button(ui, cartridge)
+            .accessible_description()
+            .unwrap()
+            .contains("Game Boy Color ROM")
+    );
+    button(ui, cartridge).invoke_accessible_default_action();
+    settle();
+    ui.window().set_size(compact);
+    settle();
+    assert_eq!(ui.get_setup().status, SetupStatus::PickerFailed);
+    assert_eq!(ui.get_setup().page, Page::Accessory);
+    action(Act::Choose, 2, Choice::Transfer);
+    assert_eq!(ui.get_setup().status, SetupStatus::Changed);
+    ui.window().set_size(LogicalSize::new(1100., 1030.));
+    settle();
+    within_scroll(ui, "SetupPanel", "Pak 3 · Transfer Pak");
+    ui.window().set_size(compact);
+    settle();
+    assert_eq!(ui.get_setup().ports.row_data(2).unwrap().cartridge, "");
     action(Act::Connection, 3, Choice::Auto);
     action(Act::Choose, 3, Choice::Empty);
     let port = || ui.get_setup().ports.row_data(3).unwrap();
