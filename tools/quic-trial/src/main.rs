@@ -2621,11 +2621,15 @@ impl Peer<'_> {
         // A guest without state needs the machine's state between
         // requests.
         let fresh = hello_is_fresh(hello);
-        if fresh && self.running {
+        let pin = identity(&connection);
+        // Only a key that holds a seat waits for the machine's state. A
+        // link queued while a host's invitations were open may hold any
+        // other key; it is refused below.
+        let seated = options.pins.iter().any(|(held, _)| Some(*held) == pin);
+        if fresh && seated && self.running {
             self.deferred.push((connection, send, hello.to_vec()));
             return;
         }
-        let pin = identity(&connection);
         let verdict = check_hello(
             hello,
             self.contract,
@@ -4676,7 +4680,8 @@ timeline delay 2
             secret: [0xab; 16],
         };
         let code = invite.encode();
-        assert!(!format!("{invite:?}").contains("171"));
+        let shown = format!("{invite:?}");
+        assert!(!shown.contains("171") && !shown.contains(&hex(&invite.secret)));
         assert_eq!(Invite::parse(&code), Ok(invite));
         let secret = hex(&[0xab; 16]);
         for bad in [

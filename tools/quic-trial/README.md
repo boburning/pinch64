@@ -251,7 +251,8 @@ A peer accepts links from some peers and connects to others:
   already bound to another key. The host binds the key to that seat for
   the rest of the room, so a guest that drops or restarts links again with
   its key alone. After setup the host's listener takes only the pinned and
-  bound keys again. A malformed invitation is refused without being
+  bound keys again; a link that was already queued with another key is
+  refused at its hello, before the host would wait for its state. A malformed invitation is refused without being
   repeated, and no refusal or report holds a secret; the host's report
   counts the keys it bound (`invited`).
 
@@ -736,7 +737,7 @@ each room ran clean and with 30% loss and reordering, and with a guest
 that left, vanished, paused, made the host pause, dropped and rejoined,
 dropped past the window and restarted: nine cases at three sizes, run
 twice, 54 of 54 rooms matched, with every guest's key bound, and 27 of
-27 again, with every refusal case, after the review's fixes. The rejoining
+27 again after the review's fixes, and the refusal cases as below. The rejoining
 and restarted guests linked again with their bound key, and the late
 guest was refused as before.
 
