@@ -13,10 +13,13 @@
 //! the address after the last delay slot), an exception (the next PC is an
 //! exception vector) or a departure. Every byte that a load in the range
 //! reads is one of four kinds:
-//! - a cartridge byte, as the code record's origin shadow verifies it;
+//! - a logged image byte verified by the code record's origin shadow;
 //! - a byte matching the latest PI copy past the image end;
 //! - a byte written by a CPU store inside the range;
 //! - otherwise an external byte, kept with its value and segment.
+//! Only the first load of each byte in a segment can supply an entry
+//! input. A later load through a stale alias can fail to replay, but
+//! cannot change an earlier load by replacing its entry input.
 //!
 //! The capture also logs each RDRAM range a PI ROM buffer wrote, with the
 //! bytes it left past the image end (the PI bus values there, which the
@@ -191,12 +194,14 @@ struct Boundary {
     ram: usize,
 }
 
-/// How replay can supply a load byte that the cartridge shadow did
-/// not verify. A cached load may differ from the latest PI transfer.
+/// What can supply a byte in replay RAM. A cached load can differ
+/// from the last PI transfer. A previous segment's external input
+/// can also have displaced the transfer in replay RAM.
 #[derive(Clone, Copy)]
 enum Input {
     External,
     Producer,
+    Image,
     PiTail(u8),
 }
 
@@ -223,8 +228,9 @@ pub(crate) struct Capture {
     /// External bytes: segment index, RAM index and value, once per
     /// segment and address.
     external: Vec<(usize, usize, u8)>,
-    /// The segment that last read each external address.
-    external_seen: std::collections::HashMap<usize, usize>,
+    /// Last segment to read each group of 64 RAM bytes, and the bytes
+    /// it read. Include PI inputs without a map entry for every byte.
+    reads: std::collections::HashMap<usize, (usize, u64)>,
     copies: Vec<RomCopy>,
     /// First possible PI completion in the current CPU step.
     copies_before_step: usize,
@@ -257,7 +263,7 @@ impl Capture {
             fills: Vec::new(),
             segments: Vec::new(),
             external: Vec::new(),
-            external_seen: std::collections::HashMap::new(),
+            reads: std::collections::HashMap::new(),
             copies: Vec::new(),
             copies_before_step: 0,
             sp_words: Vec::new(),
@@ -387,7 +393,7 @@ impl Capture {
             for (i, input) in self.inputs[ram.clone()].iter_mut().enumerate() {
                 if !matches!(input, Input::Producer) {
                     *input = if i < within {
-                        Input::External
+                        Input::Image
                     } else {
                         Input::PiTail(written[i])
                     };
@@ -414,13 +420,26 @@ impl Capture {
         }
         let segment = self.segments.len() - 1;
         for ((index, &byte), &rom) in ram.zip(bytes).zip(from_rom) {
-            let supplied = match self.inputs.get(index) {
-                Some(Input::Producer) => true,
-                Some(Input::PiTail(value)) => *value == byte,
-                _ => false,
-            };
-            if rom || supplied || self.external_seen.insert(index, segment) == Some(segment) {
+            let (last, seen) = self.reads.entry(index / 64).or_default();
+            if *last != segment {
+                *last = segment;
+                *seen = 0;
+            }
+            let bit = 1 << (index % 64);
+            if *seen & bit != 0 {
                 continue;
+            }
+            *seen |= bit;
+            match self.inputs.get(index) {
+                Some(Input::Producer) => continue,
+                Some(Input::Image) if rom => continue,
+                Some(Input::PiTail(value)) if *value == byte => continue,
+                _ => {}
+            }
+            // The entry input displaces any previous PI byte in replay
+            // RAM, even if a later load sees that byte again.
+            if let Some(input) = self.inputs.get_mut(index) {
+                *input = Input::External;
             }
             if self.external.len() == LIMIT {
                 self.dropped += 1;
@@ -1621,6 +1640,74 @@ mod tests {
     }
 
     #[test]
+    fn a_later_cached_alias_cannot_replace_a_first_verified_load() {
+        for source in [0x1000_0ffc, 0x1000_07fc] {
+            let mut m = copying_writer(
+                0x3000,
+                source,
+                8,
+                &[
+                    0x8e29_0004, // load the cached alias before PI
+                    0x340f_0040,
+                    0x25ef_ffff,
+                    0x15e0_fffe,
+                    0, // wait
+                    0x8d09_0004,
+                    0xad09_0020,
+                    0xbd14_0020, // uncached
+                    0x8e29_0004,
+                    0xad09_0040,
+                    0xbd14_0040, // cached
+                ],
+            );
+            m.ram[0x3004..0x3008].fill(0x78);
+            m.enable_code_capture(CODE + 32..CODE + 56);
+            run(&mut m, 1 + 1 + 3 * 64 + 3);
+            assert_eq!(m.ram[0x3020..0x3024], m.ram[0x3004..0x3008]);
+            let first = m.replay_code_capture().unwrap();
+            assert_eq!(first.words_matched, 1);
+            run(&mut m, 3);
+            assert_eq!(m.ram[0x3040..0x3044], [0x78; 4]);
+            let both = m.replay_code_capture().unwrap();
+            // A single entry input cannot reproduce both aliases.
+            // Keep the earlier match and fail the later check.
+            assert_eq!((both.words_checked, both.words_matched), (2, 1));
+            assert_eq!(both.lines[0], first.lines[0]);
+            assert_eq!(both.lines[1].words_matched, 0);
+        }
+    }
+
+    #[test]
+    fn an_image_origin_from_before_capture_still_needs_an_input() {
+        // Store tracking sees the transfer, but the new replay has no
+        // copy of its own and must supply the producer's load.
+        let mut m = copying_writer(
+            0x3000,
+            0x1000_0800,
+            4,
+            &[
+                0x340f_0040,
+                0x25ef_ffff,
+                0x15e0_fffe,
+                0, // wait
+                0x8d09_0000,
+                0xad09_0020,
+                0xbd14_0020, // load, store, fill
+            ],
+        );
+        m.enable_code_store_record();
+        run(&mut m, 1 + 3 * 64);
+        assert_eq!(m.ram[0x3000..0x3004], [0x5a; 4]);
+        m.enable_code_capture(CODE + 28..CODE + 40);
+        run(&mut m, 3);
+        let report = m.replay_code_capture().unwrap();
+        assert_eq!((report.rom_bytes, report.external_bytes), (0, 4));
+        assert_eq!((report.words_checked, report.words_matched), (1, 1));
+        assert_eq!(report.exit_mismatches, 0);
+        assert_eq!(m.take_code_record().unwrap().reads.len(), 1);
+    }
+
+    #[test]
     fn a_pi_tail_cannot_hide_a_different_byte_read_from_cache() {
         let wait = [0x340f_0040, 0x25ef_ffff, 0x15e0_fffe, 0]; // 64 iterations
         for replace_tail in [false, true] {
@@ -1637,6 +1724,8 @@ mod tests {
             code.extend(wait);
             let start = CODE + 12 + 4 * code.len() as u32;
             code.extend([0x8e29_0004, 0xad09_0020, 0xbd14_0020]); // load, store, fill
+            // Reenter with s1 pointing to the uncached alias.
+            code.extend([0x0100_8825, 0x1000_fffb, 0]); // or s1, t0, zero; b -5; nop
             let mut m = copying_writer(0x3000, 0x1000_0ffc, 8, &code);
             m.ram[0x3004..0x3008].fill(0x5a);
             m.cpu.gpr[12] = 0x1000_07fc;
@@ -1664,6 +1753,15 @@ mod tests {
             assert_eq!((r.past_image_bytes, r.external_bytes), (4, 4));
             assert_eq!((r.words_checked, r.words_matched), (1, 1));
             assert_eq!(r.exit_mismatches, 0);
+
+            // The stale bytes supplied to the first segment displaced
+            // the PI input in replay RAM. The second needs fresh bytes.
+            run(&mut m, 6);
+            assert_eq!(m.ram[0x3020..0x3024], backing);
+            let again = m.replay_code_capture().unwrap();
+            assert_eq!((again.segments, again.exit_mismatches), (2, 0));
+            assert_eq!((again.words_checked, again.words_matched), (2, 2));
+            assert_eq!((again.external_addresses, again.external_bytes), (4, 8));
         }
     }
 

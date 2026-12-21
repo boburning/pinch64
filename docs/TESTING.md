@@ -1233,8 +1233,12 @@ and `replayed_steps`, the `external_bytes` (once per segment) and
 `external_addresses` it needed in addition to stores from the range and
 recorded PI copies, `rom_bytes` copied from the image, `past_image_bytes`
 (bytes past the image end, supplied with their PI copy). A matching
-load needs no extra input. A different value, for instance from a stale
-cache line, can still need an external byte. The summary also reports
+load needs no extra input while the copy supplies the byte in replay.
+A different value from a stale cache line can still need an external
+byte. That input replaces the earlier copy in replay RAM, so later
+segments may need a fresh input. Only the first load of a byte in a
+segment can supply its entry value. A later incompatible cached alias
+can show as a mismatch. The summary also reports
 `sp_words` (SP memory words that loads in the range read, given once per
 segment as the capture saw them),
 `register_mismatches`, `call_register_inputs` (caller-saved values taken
