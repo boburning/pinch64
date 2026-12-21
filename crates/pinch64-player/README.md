@@ -66,6 +66,7 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
+| `speed.bin` | Fast-forward limit and slow-motion speed. |
 
 ### Resolving settings
 
@@ -296,7 +297,8 @@ drops the in-memory code cache.
 
 ### Fast-forward and slow motion
 
-`Player::set_fast_forward` asks for uncapped timed play from the keyboard.
+`Player::set_fast_forward` asks for fast-forward from the keyboard, uncapped
+unless the profile sets a limit.
 Holding Back with the right trigger on the primary gamepad asks for it as
 well, only while the game has the controls. Only a trigger pressed after
 Back goes down changes speed, and it does not reach the game until it is
@@ -308,10 +310,11 @@ its keys. Each timed step reads it
 as the step starts. The guest runs exactly as at 1x: the same requests,
 inputs and guest clocks. Only host behavior changes:
 
-- Steps start without waiting. Audio is muted: each step drops its guest
+- Steps start without waiting unless a limit is set. Audio is muted: each step drops its guest
   audio and clears the output queue.
 - Pictures follow a 60 Hz host schedule: a field produces one only when
-  its step starts nearest the next due time, and slower hosts picture every
+  its step starts nearest the next due time (with a limit, the first step
+  at or after it), and slower hosts picture every
   field. Other fields use `CartridgeSession::set_pictures(false)`, so they
   skip the scanout wait and readback, and the previous picture stays on
   screen.
@@ -326,9 +329,16 @@ The top speed depends on the host and the game. It is bounded by the cost
 of emulation and of the RDP commands the guest submits, which are never
 skipped.
 
-`Player::set_slow_motion` asks for half-speed timed play, under the same
+`Player::change_speed` saves the profile's `speed.bin`: a fast-forward
+limit (unlimited, or 150 to 500 percent) and a slow-motion speed (25, 50 or
+75 percent). With a limit, each fast-forward step waits its guest period
+divided by the limit on a schedule that restarts on entry; those waits,
+like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.
+
+`Player::set_slow_motion` asks for slower timed play, at the profile's
+slow-motion speed, under the same
 event-thread rule. Back with the left trigger asks for it from the pad.
-Each step waits twice its guest time on a schedule that
+Each step waits its guest time divided by that speed on a schedule that
 restarts on entry and exit, with audio muted as in fast-forward and every
 picture shown. Fast-forward takes precedence while both are on.
 `Observation::slow_motion` reports it while playing. Its steps count in
@@ -351,7 +361,7 @@ cost and completion relative to a deadline separate.
 Pause retains the run and window. Resume, restart, a successful load, a
 halt, a request without guest progress, entering a frame-advance hold or a
 frame-advance step clears them.
-Fast-forward also clears them as it starts and ends. Its uncapped steps stay
+Fast-forward also clears them as it starts and ends. Its steps stay
 out of the paced `worker_pacing` totals, the run, the window and input
 sampling, which all describe 1x play. `worker_pacing.uncapped_requests`
 counts them, so a paced interval must see it unchanged. Slow motion does the

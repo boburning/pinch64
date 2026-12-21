@@ -76,7 +76,7 @@ fn boot(profile: &Path, name: &str, bytes: Vec<u8>) -> Active {
         pacer: Pacer::new(60.0),
         fast: None,
         slow: false,
-        slow_deadline: false,
+        unpaced_deadline: false,
         save_blocked: false,
         conflicts: 0,
         writes: WriteStatus::default(),
@@ -706,6 +706,75 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     assert_eq!(fs::read(&toggles).unwrap(), b"P64TGL\x02\0\0\0\0\0\0\0\0");
 }
 
+#[test]
+fn speed_settings_save_only_while_paused_and_apply_once_saved() {
+    use crate::EditResult;
+
+    let scratch = Scratch::new("speed");
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let timeout = Duration::from_secs(10);
+    let path = scratch.0.join("speed.bin");
+    let defaults = SpeedSettings::default();
+    let limited = defaults.next_fast_limit();
+    assert!(!player.change_speed(&scratch.0, limited));
+    assert!(!path.exists());
+
+    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    assert!(player.change_speed(&scratch.0, limited));
+    wake.recv_timeout(timeout).unwrap();
+    // Applied only once the event thread takes the result.
+    assert_eq!(player.speed(), defaults);
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
+    assert_eq!(player.speed(), limited);
+    assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x01\x96\x00\x32".to_vec());
+
+    // Another writer replaced the file: the stale write fails and the
+    // session keeps its settings.
+    let external = b"P64SPD\x01\x00\x00\x19";
+    fs::write(&path, external).unwrap();
+    assert!(player.change_speed(&scratch.0, limited.next_slow_speed()));
+    wake.recv_timeout(timeout).unwrap();
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Failed));
+    assert_eq!(player.speed(), limited);
+    assert_eq!(fs::read(&path).unwrap(), external);
+
+    for (phase, pending) in [
+        (Phase::Paused, Pending::Resuming),
+        (Phase::Playing, Pending::None),
+    ] {
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = phase;
+            output.pending = pending;
+        }
+        assert!(!player.change_speed(&scratch.0, defaults));
+        assert_eq!(fs::read(&path).unwrap(), external);
+    }
+
+    // A fresh process reads it back.
+    let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(status.speed);
+    assert_eq!(
+        reopened.speed(),
+        SpeedSettings {
+            fast_limit: 0,
+            slow_speed: 25
+        }
+    );
+    drop(reopened);
+
+    // An unreadable file warns, uses the defaults and is left in place.
+    fs::write(&path, b"P64SPD\x02\x00\x00\x32").unwrap();
+    let (fallback, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(!status.speed);
+    assert_eq!(fallback.speed(), defaults);
+    assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x02\x00\x00\x32");
+}
+
 /// A worker playing an idle guest that waits for interrupts. With `video`
 /// the guest starts the VI, so every request reaches a field. Without it
 /// every request ends at its budget.
@@ -1046,5 +1115,61 @@ fn slow_motion_runs_at_half_speed_outside_paced_health_and_yields_to_fast_forwar
         view.pacing_health.requested_wait_ns > later.pacing_health.requested_wait_ns
     });
     assert!(paced_again.pacing_health.elapsed_wait_ns > later.pacing_health.elapsed_wait_ns);
+    player.finish().unwrap();
+}
+
+#[test]
+fn speed_settings_limit_fast_forward_and_set_the_slow_motion_speed() {
+    let (_scratch, mut player) = advancing_player("speed-settings", true);
+    wait_for(&mut player, &|view| view.revision.field >= 2);
+    let waits = |view: &Observation| {
+        (
+            view.pacing_health.requested_wait_ns,
+            view.pacing_health.elapsed_wait_ns,
+        )
+    };
+    // Each run counts fields over at least one second of host time.
+    let measure = |player: &mut Player| {
+        let first = player.observe(false);
+        let since = Instant::now();
+        thread::sleep(Duration::from_secs(1));
+        let later = player.observe(false);
+        let fields = later.revision.field - first.revision.field;
+        (fields, since.elapsed().as_secs_f64(), first, later)
+    };
+
+    // A 150% limit: at most 90 fields a second, and its waits stay out of
+    // the 1x totals.
+    player.set_speed(SpeedSettings {
+        fast_limit: 150,
+        slow_speed: 25,
+    });
+    player.set_fast_forward(true);
+    wait_for(&mut player, &|view| {
+        view.fast_forward.is_some() && view.pacing_health.uncapped_requests > 0
+    });
+    let (fields, elapsed, first, later) = measure(&mut player);
+    // More than normal speed can deliver, and at most 1.5x.
+    let (low, high) = (elapsed * 60.0 + 4.0, elapsed * 90.0 + 4.0);
+    assert!(
+        (low..=high).contains(&(fields as f64)),
+        "{fields} fields, expected {low}..={high}"
+    );
+    assert_eq!(waits(&later), waits(&first));
+    assert_eq!(later.pacing_health.requests, first.pacing_health.requests);
+
+    // Quarter-speed slow motion: at most 15 fields a second.
+    player.set_fast_forward(false);
+    player.set_slow_motion(true);
+    wait_for(&mut player, &|view| {
+        view.slow_motion && view.fast_forward.is_none()
+    });
+    let (fields, elapsed, first, later) = measure(&mut player);
+    let (low, high) = (elapsed * 7.5 - 2.0, elapsed * 15.0 + 3.0);
+    assert!(
+        (low..=high).contains(&(fields as f64)),
+        "{fields} fields, expected {low}..={high}"
+    );
+    assert_eq!(waits(&later), waits(&first));
     player.finish().unwrap();
 }

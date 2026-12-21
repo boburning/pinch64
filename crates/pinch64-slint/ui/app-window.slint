@@ -81,6 +81,8 @@ export global PlayerMessages {
     out property <string> project-title: @tr("Export saves for Project64");
     out property <string> retroarch-title: @tr("Export saves for RetroArch");
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
+    out property <string> speed-unsynced: @tr("Speed updated. Storage could not confirm the save. Check your settings next time.");
+    out property <string> speed-not-saved: @tr("Couldn’t save the speed setting. Check the profile folder. The previous setting is unchanged.");
 }
 
 component PlayNotice inherits Text {
@@ -369,7 +371,7 @@ export component AppWindow inherits Window {
                     fast := Text {
                         x: 8px;
                         width: parent.width - 16px;
-                        text: !root.screen.fast-forward ? @tr("Slow motion 0.5×")
+                        text: !root.screen.fast-forward ? @tr("Slow motion {}×", root.screen.slow-speed / 100)
                             : root.screen.speed == "" ? @tr("Fast forward")
                             : @tr("Fast forward {}×", root.screen.speed);
                         wrap: word-wrap;

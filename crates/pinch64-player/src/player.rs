@@ -22,6 +22,7 @@ use pinch64_host::{
 };
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
+use pinch64_sdl::speed::Settings as SpeedSettings;
 use pinch64_sdl::stick_settings::Settings as StickSettings;
 use pinch64_sdl::toggles::Settings as Toggles;
 use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
@@ -76,10 +77,10 @@ pub struct Hold {
     pub blank: bool,
 }
 
-/// Uncapped play while [`Player::set_fast_forward`] or the primary gamepad's
-/// Back and right trigger chord holds it on. The guest
-/// runs exactly as at 1x. The host stops waiting, mutes audio and produces at
-/// most about one picture per 60 Hz host period.
+/// Fast-forward while [`Player::set_fast_forward`] or the primary gamepad's
+/// Back and right trigger chord holds it on. The guest runs exactly as at
+/// 1x. The host stops waiting unless the profile sets a limit, mutes audio
+/// and produces at most about one picture per 60 Hz host period.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FastForward {
     /// Guest time over host time in the latest complete measurement window.
@@ -962,6 +963,8 @@ struct Exchange {
     /// Fast-forward takes precedence.
     fast_forward: AtomicBool,
     slow_motion: AtomicBool,
+    /// The profile's fast-forward limit and slow-motion speed.
+    speed: Mutex<SpeedSettings>,
 }
 
 impl Output {
@@ -1320,6 +1323,15 @@ impl Player {
 
     pub(crate) fn set_sticks(&mut self, settings: StickSettings) {
         self.exchange.input.lock().unwrap().sticks = settings;
+    }
+
+    /// The profile's fast-forward limit and slow-motion speed.
+    pub fn speed(&self) -> SpeedSettings {
+        *self.exchange.speed.lock().unwrap()
+    }
+
+    pub(crate) fn set_speed(&mut self, speed: SpeedSettings) {
+        *self.exchange.speed.lock().unwrap() = speed;
     }
 
     pub(crate) fn toggles(&self) -> Toggles {
@@ -1907,7 +1919,8 @@ impl Player {
         (settled.filter(|_| ready), reserve_buttons)
     }
 
-    /// Run timed play uncapped while `on` from the keyboard. The event
+    /// Fast-forward while `on` from the keyboard, uncapped unless the
+    /// profile sets a limit. The event
     /// thread turns this off whenever the game loses its keys, so a release
     /// is never missed. Holding Back and the right trigger on the primary
     /// gamepad also fast-forwards while the game has the controls.
@@ -1916,7 +1929,8 @@ impl Player {
         self.publish_speed();
     }
 
-    /// Run timed play at half speed while `on`, with audio muted. Like
+    /// Run timed play at the profile's slow-motion speed while `on`, with
+    /// audio muted. Like
     /// fast-forward, the event thread turns it off whenever the game
     /// loses its keys, and Back with the left trigger also holds it.
     /// Fast-forward takes precedence while both are on.
@@ -1982,6 +1996,7 @@ impl Player {
                         Change::Toggles { next, .. } => {
                             self.exchange.input.lock().unwrap().set_toggles(next)
                         }
+                        Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
                     }
                 }
                 result
@@ -2757,16 +2772,16 @@ struct Active {
     pacer: Pacer,
     fast: Option<FastRun>,
     slow: bool,
-    /// The deadline from the latest timed step is a slow-motion one, so
-    /// its wait stays out of paced health.
-    slow_deadline: bool,
+    /// The deadline from the latest timed step is a slow-motion or limited
+    /// fast-forward one, so its wait stays out of paced health.
+    unpaced_deadline: bool,
     save_blocked: bool,
     conflicts: u32,
     writes: WriteStatus,
     mixer: Mixer,
 }
 
-/// Host side of an uncapped run. Guest work is never changed by it.
+/// Host side of a fast-forward run. Guest work is never changed by it.
 struct FastRun {
     window_start: Instant,
     window_ticks: u64,
@@ -2900,7 +2915,7 @@ impl Active {
                 pacer: Pacer::new(60.0),
                 fast: None,
                 slow: false,
-                slow_deadline: false,
+                unpaced_deadline: false,
                 save_blocked: false,
                 conflicts: 0,
                 writes: WriteStatus::default(),
@@ -2910,7 +2925,7 @@ impl Active {
         ))
     }
 
-    /// Enter or leave uncapped play before a step. Leaving re-anchors the
+    /// Enter or leave fast-forward before a step. Leaving re-anchors the
     /// 1x schedule at the current host time so no catch-up burst follows,
     /// and paced health restarts with an empty audio queue.
     fn set_fast(&mut self, fast: bool, exchange: &Exchange, now: Instant, ticks: u64) {
@@ -2922,6 +2937,8 @@ impl Active {
         output.reset_worker_run();
         if fast {
             self.fast = Some(FastRun::new(now, ticks));
+            // A fast-forward limit paces from here.
+            self.pacer = Pacer::new(60.0);
             output.fast_forward = Some(FastForward::default());
         } else {
             self.end_fast(&mut output);
@@ -3075,7 +3092,7 @@ impl Active {
     /// drops the request's audio, leaves rumble off and records no pacing,
     /// sampling or worker-run health, since its wait was the player's.
     fn step(&mut self, exchange: &Exchange, wake: &Wake, timed: bool) -> Instant {
-        self.slow_deadline = false;
+        self.unpaced_deadline = false;
         let start = Instant::now();
         let before = self.session.machine().observe_cpu().time.ticks();
         let fast = timed && exchange.fast_forward.load(Ordering::Relaxed);
@@ -3181,20 +3198,30 @@ impl Active {
             if halted {
                 self.end_fast(&mut output);
             }
-            // Paced health describes 1x play only. Uncapped steps never wait.
+            // Paced health describes 1x play only.
             output.pacing_health.uncapped_requests += 1;
             drop(output);
             if delivered_field || halted {
                 wake();
             }
-            return end;
+            // An unlimited fast-forward never waits. A limit paces each step
+            // at its share of the guest period.
+            let limit = exchange.speed.lock().unwrap().fast_limit;
+            if limit == 0 || halted {
+                return end;
+            }
+            let period = pace_for(ticks - before) * 100 / u32::from(limit);
+            self.unpaced_deadline = true;
+            return end + self.pacer.advance_at(period, end).delay;
         }
         if self.slow {
-            // Twice the guest period of host time. Paced health describes
-            // 1x play only.
-            let decision = self.pacer.advance_at(pace_for(ticks - before) * 2, end);
+            // The guest period stretched to the chosen speed. Paced health
+            // describes 1x play only.
+            let speed = exchange.speed.lock().unwrap().slow_speed;
+            let period = pace_for(ticks - before) * 100 / u32::from(speed);
+            let decision = self.pacer.advance_at(period, end);
             output.pacing_health.slow_requests += 1;
-            self.slow_deadline = true;
+            self.unpaced_deadline = true;
             if halted {
                 self.end_slow(&mut output);
             }
@@ -3382,7 +3409,7 @@ fn run(
             let received = requests.recv_timeout(wait);
             // Account the wait by the mode that set its deadline. Paced
             // health describes 1x play only.
-            if !wait.is_zero() && !active.as_ref().is_some_and(|game| game.slow_deadline) {
+            if !wait.is_zero() && !active.as_ref().is_some_and(|game| game.unpaced_deadline) {
                 let elapsed = start.elapsed();
                 exchange
                     .output

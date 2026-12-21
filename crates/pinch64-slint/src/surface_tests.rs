@@ -209,6 +209,30 @@ fn keyboard_controls(ui: &AppWindow) {
     ui.set_keyboard(KeyboardView::default());
 }
 
+fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
+    let original = ui.get_screen();
+    ui.set_screen(Screen {
+        fast_limit: 0,
+        slow_speed: 50,
+        speed_editable: true,
+        ..original.clone()
+    });
+    button(ui, "Fast-forward limit · Unlimited").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::FastLimit);
+    button(ui, "Slow-motion speed · 50%").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::SlowSpeed);
+    ui.set_screen(Screen {
+        fast_limit: 300,
+        slow_speed: 25,
+        speed_editable: false,
+        ..original.clone()
+    });
+    for label in ["Fast-forward limit · 300%", "Slow-motion speed · 25%"] {
+        assert_eq!(button(ui, label).accessible_enabled(), Some(false));
+    }
+    ui.set_screen(original);
+}
+
 fn gamepad_controls(ui: &AppWindow) {
     use slint::platform::{Key, WindowEvent};
     let tap = |key: Key| {
@@ -1903,6 +1927,25 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(ui.get_settings_warning().contains("could not be read"));
     app::Desktop::finish(app).unwrap();
     assert_eq!(std::fs::read(&toggles).unwrap(), b"P64TGL\x02");
+    std::fs::remove_file(&toggles).unwrap();
+
+    // So does an unreadable speed file, which also can't be edited.
+    let speed = profile.join("speed.bin");
+    std::fs::write(&speed, b"P64SPD\x02\x00\x00\x32").unwrap();
+    let ui = AppWindow::new().unwrap();
+    let app = app::Desktop::connect(
+        &ui,
+        Startup {
+            profile: profile.clone(),
+            brand: None,
+            game: None,
+        },
+    )
+    .unwrap();
+    assert!(ui.get_settings_warning().contains("could not be read"));
+    assert!(!ui.get_screen().speed_editable);
+    app::Desktop::finish(app).unwrap();
+    assert_eq!(std::fs::read(&speed).unwrap(), b"P64SPD\x02\x00\x00\x32");
     std::fs::remove_dir_all(&profile).unwrap();
 
     // Layout-only states. The native workflow checks their effects.
@@ -2060,6 +2103,7 @@ fn desktop_controls_on_the_semantic_backend() {
     report_controls(&ui);
     keyboard_controls(&ui);
     copy_controls(&ui);
+    speed_controls(&ui, &requested);
     button(&ui, "Game progress…").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Progress);
     ui.set_progress(ProgressView {

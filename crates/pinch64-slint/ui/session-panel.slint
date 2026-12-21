@@ -300,6 +300,21 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.request(Intent.keyboard); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: root.screen.fast-limit == 0 ? @tr("Fast-forward limit · Unlimited")
+                        : @tr("Fast-forward limit · {}%", root.screen.fast-limit);
+                    enabled: root.idle && root.screen.speed-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.fast-limit); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: @tr("Slow-motion speed · {}%", root.screen.slow-speed);
+                    enabled: root.idle && root.screen.speed-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.slow-speed); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: @tr("Gamepads…");
                     enabled: root.idle;
                     preferred: root.return-to-gamepads;
