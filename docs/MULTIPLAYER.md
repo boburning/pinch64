@@ -483,7 +483,7 @@ On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and
 30% loss, 30% loss with reordering, and malformed datagrams. A relayed
 entry between two guests took 0.2 to 2.6 ms at the median, against 0.1 to
-0.2 ms over one link. Under 30% loss its median rose to 5 to 6 ms, because
+0.2 ms over one link. Under 30% loss its median rose to about 5 to 6 ms, because
 it can be lost on either link. A guest sent about 20 KB over 240 fields
 whatever the room's size, and the four-peer host sent 116 to 125 KB. In a
 direct room every peer's upload grew with the room. Four machines on four

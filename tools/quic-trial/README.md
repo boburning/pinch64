@@ -238,7 +238,8 @@ Traffic over 240 fields without faults:
 
 Every refusal case ended with every peer exiting 1 before any peer booted.
 That held for two peers in the first slice and for four peers, host-routed
-and direct, in this one, each case refused within a quarter of a second.
+and direct, in this one, each case typically refused within a quarter of a second
+(a refusing peer waits up to 1 s for its closes to drain).
 The refusing peer gives the reason. In the room cases the first peer
 refuses the faulty last peer, and every other peer is told "another peer
 was refused" or that the link was lost. Peers still waiting to link when a
