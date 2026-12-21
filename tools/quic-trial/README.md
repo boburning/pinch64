@@ -963,6 +963,32 @@ were refused as before, and the driver refused `--readapt` without
 the regression rooms, departures, drops, restarts, host loss and
 invitations matched as before.
 
+### Neutral controls after a departure
+
+The owner chose that a room goes on when a guest leaves, with that seat's
+ports at rest. Host-routed rooms of two, three and four peers (seats
+`1/2,3,4`, `1/2,3/4` and `1/2/3/4`), 240 requests at 60 Hz, delay 2,
+`--timeout-ms 2000`, with the last guest leaving, vanishing or dropping
+past its rejoin window. On the final build, 59 of 59 rooms matched:
+
+- 41 rooms went on with the seat at rest. Each remaining peer reported
+  the one switch, ran all 240 requests and matched the plain session with
+  that switch: at request 120 (switch at 121 or 122), with no faults
+  and with 30% loss and reordering; at request 3 (switch 5); at 238 and
+  239 (switch 240, the end); and with invitations.
+- 18 rooms with `--end-on-leave` stopped at 122, or at 240 when the
+  guest left at 239, as before.
+
+A first build failed every four-peer room whose guest left at 239: with
+the switch at the session's end, the host still waited for every entry of
+the seat to finish its links. A guest that came back after its window was
+refused, since its seat was no longer waiting. Under a raised delay
+(`--readapt`, latency rising from 10 to 50 ms), guests leaving and
+vanishing before and after the raise matched in rooms of two and four
+peers (12 of 12), switching at the held entries plus the delay each
+request ran with. On the same code the regression rooms, drops,
+restarts, host loss and invitations matched as before.
+
 ### IPv6 and Windows
 
 Host: Windows 11 (build 26300) on an 8-core Ryzen 7 5700X, with WSL 3.0.5
@@ -1040,15 +1066,16 @@ is why an IPv6 link now binds `[::]`.
   still drops and retries.
 - A departure in a direct room.
 - After a host's loss the room stops; it does not go on with neutral
-  controls on the host's ports. The standby guest is named in every
-  invitation rather than agreed, its address is assumed reachable from
-  every guest, and the room's state, saves and Paks stay with each peer.
-  If the standby guest is lost too, or the host is lost during a pause,
-  the guests fail. A late guest usually finds the room already ended.
-  If only the standby guest's own link to the host fails, it takes over
-  alone and stops while the host goes on with the others. A guest that
-  links and then stalls holds up the guests after it until the standby
-  guest's wait ends.
+  controls on the host's ports. A guest's departure combined with a host's
+  loss, a pause or a rejoin, and two departures, were not run. The standby
+  guest is named in every invitation rather than agreed, its address is
+  assumed reachable from every guest, and the room's state, saves and Paks
+  stay with each peer. If the standby guest is lost too, or the host is
+  lost during a pause, the guests fail. A late guest usually finds the
+  room already ended. If only the standby guest's own link to the host
+  fails, it takes over alone and stops while the host goes on with the
+  others. A guest that links and then stalls holds up the guests after it
+  until the standby guest's wait ends.
 - Saving the stopped session's progress.
 - Lowering the delay during a session, which must skip or merge entries
   already sent, or take a catch-up pacing; more than one raise, or a raise
