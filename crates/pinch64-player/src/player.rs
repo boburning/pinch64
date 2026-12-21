@@ -207,6 +207,8 @@ pub enum MenuCommand {
     QuickSave,
     /// Back with the left bumper during play.
     QuickLoad,
+    /// Back with the top face button (Y on Xbox-style pads) during play.
+    Screenshot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2335,6 +2337,10 @@ struct DesktopIo {
     /// Triggers that started a speed. They stay hidden from the game until
     /// released, even after Back.
     speed_triggers: PadSpeed,
+    /// The primary pad's top face button (Y) took a screenshot with Back. It
+    /// has no default game control, but a binding can give it one, so it
+    /// stays hidden from the game until released.
+    screenshot_button: bool,
     sdl: Sdl,
 }
 
@@ -2417,6 +2423,7 @@ impl DesktopIo {
             back: BackPress::default(),
             primary_triggers: PadSpeed::default(),
             speed_triggers: PadSpeed::default(),
+            screenshot_button: false,
             sdl,
         })
     }
@@ -2538,6 +2545,7 @@ impl DesktopIo {
                             if recovered_primary {
                                 self.back = BackPress::default();
                                 self.speed_triggers = PadSpeed::default();
+                                self.screenshot_button = false;
                                 for candidate in &mut self.unassigned {
                                     candidate.primary_armed = false;
                                 }
@@ -2588,10 +2596,12 @@ impl DesktopIo {
                         }
                     }
                     // A bumper pressed while Back is held saves or loads the
-                    // temporary state. It stays out of the game until released.
+                    // temporary state, and the top face button takes a
+                    // screenshot. It stays out of the game until released.
                     Event::GamepadButtonDown {
                         which,
-                        button: button @ (Button::LeftShoulder | Button::RightShoulder),
+                        button:
+                            button @ (Button::LeftShoulder | Button::RightShoulder | Button::North),
                         ..
                     } if self.back.armed
                         && !recovered_primary
@@ -2601,11 +2611,12 @@ impl DesktopIo {
                         if let Some(bit) = guest_button(button) {
                             self.menu_buttons_held[0] |= bit;
                         }
+                        self.screenshot_button |= button == Button::North;
                         menu_acted = true;
-                        commands.push(if button == Button::RightShoulder {
-                            MenuCommand::QuickSave
-                        } else {
-                            MenuCommand::QuickLoad
+                        commands.push(match button {
+                            Button::RightShoulder => MenuCommand::QuickSave,
+                            Button::LeftShoulder => MenuCommand::QuickLoad,
+                            _ => MenuCommand::Screenshot,
                         });
                     }
                     Event::GamepadButtonUp {
@@ -2666,6 +2677,7 @@ impl DesktopIo {
                                 self.back = BackPress::default();
                                 self.primary_triggers = PadSpeed::default();
                                 self.speed_triggers = PadSpeed::default();
+                                self.screenshot_button = false;
                             }
                         }
                     }
@@ -2678,12 +2690,9 @@ impl DesktopIo {
         }
         // The queue is drained, so the live state matches the last event.
         // This also follows a pad that was attached or swapped.
-        let held = self
-            .gamepads
-            .as_ref()
-            .and_then(|pads| pads.pad(0))
-            .map(held_triggers)
-            .unwrap_or_default();
+        let primary = self.gamepads.as_ref().and_then(|pads| pads.pad(0));
+        self.screenshot_button &= primary.is_some_and(|pad| pad.button(Button::North));
+        let held = primary.map(held_triggers).unwrap_or_default();
         self.primary_triggers = held;
         self.speed_triggers.fast &= held.fast;
         self.speed_triggers.slow &= held.slow;
@@ -2739,6 +2748,7 @@ impl DesktopIo {
                 2 if speed.slow => false,
                 16 if speed.fast => false,
                 14 => pad.button(Button::East),
+                15 if port == 0 && self.screenshot_button => false,
                 15 => pad.button(Button::North),
                 16 => pad.axis(Axis::TriggerRight) > TRIGGER_PRESSED,
                 _ => state.buttons & BITS[usize::from(source)] != 0,
@@ -4863,13 +4873,20 @@ mod tests {
                 VirtualJoystickDescription::new()
                     .name("Quick state test")
                     .joystick_type(JoystickType::Gamepad)
-                    .with_buttons([Button::Back, Button::LeftShoulder, Button::RightShoulder]),
+                    .with_buttons([
+                        Button::Back,
+                        Button::LeftShoulder,
+                        Button::RightShoulder,
+                        Button::North,
+                    ]),
             )
             .unwrap();
         let pad = joysticks.open(connection.id()).unwrap();
-        const BACK: u32 = 0;
-        const LB: u32 = 1;
-        const RB: u32 = 2;
+        // Virtual buttons follow SDL's button order, not the list order.
+        const Y: u32 = 0;
+        const BACK: u32 = 1;
+        const LB: u32 = 2;
+        const RB: u32 = 3;
         let l = guest_button(Button::LeftShoulder).unwrap();
         let r = guest_button(Button::RightShoulder).unwrap();
         let game = Some(ControllerMenu::Game);
@@ -4911,6 +4928,28 @@ mod tests {
         pad.set_virtual_button(LB, false).unwrap();
         pad.set_virtual_button(BACK, false).unwrap();
         assert_eq!(play(io), (0, vec![]));
+
+        // Back with the top face button (Y) takes a screenshot, and Y stays out
+        // of the game until released.
+        // Y has no default control, so bind it to Z (source 15, Z's slot).
+        let y_bound = PadBindings::default().bind(0, 2, 15).unwrap();
+        let play_y = |io: &mut DesktopIo| {
+            let (mut ports, commands, _) = io.pump(game, false, None, true);
+            io.map_gamepad(&mut ports, &y_bound);
+            (ports[0].unwrap().buttons & 0x2000, commands)
+        };
+        pad.set_virtual_button(BACK, true).unwrap();
+        play_y(io);
+        pad.set_virtual_button(Y, true).unwrap();
+        assert_eq!(play_y(io), (0, vec![MenuCommand::Screenshot]));
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play_y(io), (0, vec![]));
+        pad.set_virtual_button(Y, false).unwrap();
+        play_y(io);
+        pad.set_virtual_button(Y, true).unwrap();
+        assert_eq!(play_y(io), (0x2000, vec![]));
+        pad.set_virtual_button(Y, false).unwrap();
+        play_y(io);
 
         // A bumper already held when Back goes down stays in the game, and
         // Back still pauses on release.
