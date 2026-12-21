@@ -255,13 +255,20 @@ A peer accepts links from some peers and connects to others:
   refused at its hello, before the host would wait for its state. A malformed invitation is refused without being
   repeated, and no refusal or report holds a secret; the host's report
   counts the keys it bound (`invited`).
-- **Latency.** A peer given `--latency-ms M` sends every UDP datagram M
-  ms late, plus up to `--jitter-ms J` more chosen per datagram (so jitter
-  reorders datagrams), through a Quinn `AsyncUdpSocket` that wraps the
-  usual one. QUIC sees it like a longer path: its round-trip estimate,
-  acknowledgements and resends include it. Such a peer binds a plain
-  socket, which is not dual-stack on IPv6.
-- **Delay chosen at setup** (host-routed rooms). Every peer given
+- **Injected latency.** A peer given `--latency-ms M` sends every UDP
+  datagram M ms late, plus up to `--jitter-ms J` more chosen per
+  datagram, through a Quinn `AsyncUdpSocket` that wraps the usual one.
+  QUIC sees it like a longer path: its round-trip estimate,
+  acknowledgements and resends include it. Datagrams keep their order, as
+  behind a queue: one never leaves before the one sent ahead of it
+  (`--reorder` reorders entries separately). A first version drew every
+  datagram's delay on its own and so reordered them; QUIC then counted
+  up to hundreds of them lost on a link, and at 150 ms with 50 ms of
+  jitter a guest's link timed out. Latency and jitter together are at
+  most 500 ms, the most that was run; a peer waits that much longer at
+  exit, so that its last datagrams still go out. Such a peer binds a
+  plain socket, which is not dual-stack on IPv6.
+- **Delay chosen at setup** (host-routed, paced rooms). Every peer given
   `--delay-auto MAX` states the range `--delay..MAX` in its hello in place
   of the delay, and the host refuses another range as it refuses another
   delay. Once every guest has said hello, the host takes each link's QUIC
@@ -743,7 +750,8 @@ seats, a room's coverage, the agreed stop with the control messages and
 which link ends allow a rejoin, the hello check, a fresh hello, the
 state in a resuming guest's answer and its bounds, a migrating
 hello, an invitation's format, binding and refusals, an invited
-hello, and the chosen delay with its stated range), `cargo clippy --release --all-targets` and `cargo fmt --check`.
+hello, and the chosen delay with its stated range),
+`cargo clippy --release --all-targets` and `cargo fmt --check`.
 
 `cargo deny --config ../../deny.toml check` (cargo-deny 0.22.3) found no
 advisories. It reports four license errors, because these licenses are not
@@ -791,24 +799,31 @@ container has no IPv6 loopback.
 
 Host-routed rooms of two, three and four peers (seats as above), 240
 requests at 60 Hz, `--timeout-ms 2000`, with every peer sending 10, 25 or
-50 ms late, run twice each: at a fixed delay of 2, and with
-`--delay-auto 30` from 2 with no other fault, with 10% loss, and with
-jitter of half the latency. The table counts rooms that kept pace: no
-peer started more than half its requests late. At no latency a room
-starts 10 to 30 requests late while it settles.
+50 ms late, each run four times: at a fixed delay of 2, and with
+`--delay-auto 30` from 2 with no other fault and with 10% loss; and
+twice with jitter of half the latency. The table counts rooms that kept
+pace: no peer started more than half its requests late. At no latency a
+room starts 10 to 40 requests late while it settles.
 
 | Latency | Fixed 2 | Chosen | Chosen, 10% loss | Chosen, jitter |
 | --- | --- | --- | --- | --- |
-| 10 ms (chose 3) | 6 of 6 | 6 of 6 | 4 of 6 | 6 of 6 |
-| 25 ms (chose 5, 6 once) | 0 of 6 | 6 of 6 | 6 of 6 | 3 of 6 |
-| 50 ms (chose 8, 9 with jitter) | 0 of 6 | 6 of 6 | 5 of 6 | 2 of 6 |
+| 10 ms (chose 3) | 10 of 12 | 12 of 12 | 10 of 12 | 5 of 6 |
+| 25 ms (chose 5, 6 once with jitter) | 0 of 12 | 11 of 12 | 11 of 12 | 6 of 6 |
+| 50 ms (chose 8, 10 with jitter) | 0 of 12 | 10 of 12 | 11 of 12 | 6 of 6 |
 
-All 72 rooms matched the plain session at the delay they ran, so the
-choice costs only time. At a fixed delay of 2 every peer of a 25 or 50 ms
-room was late for every request, and waited 1.4 to 6.8 s for entries in a
-4 s session; with the chosen delay most peers waited no more than 60 ms in
-all. The QUIC round-trip estimates at setup were about 24, 54 and 104 ms
-without jitter, and up to 30, 69 and 133 ms with it.
+All 180 rooms over three rounds matched the plain session at
+the delay they ran, so the choice costs only time. At a fixed delay of 2
+every peer of a 25 or 50 ms room was late for every request, and waited
+1.3 to 6.8 s for entries in a 4 s session; with the chosen delay most
+peers waited no more than 50 ms in all. The QUIC round-trip estimates at
+setup were about 24, 54 and 104 ms.
+
+A room that falls behind does not catch up: every peer then waits for
+the others' late entries, so the pace never returns. That is what the
+misses are. They came at every latency and size of three or four, with
+and without loss, also at a fixed delay of 2 at 10 ms, and did not
+repeat in the same configuration, which points to the 4-vCPU host, where
+four processes run their machines and pacing at once.
 
 A first rule took half the round trip of the longest path through the
 host. It chose 3 for two peers 25 ms apart, and the guest then waited for
@@ -818,22 +833,21 @@ round trip after the guest's own clock made them. A fixed-delay sweep
 agreed: two peers 50 ms apart kept pace from delay 7 (the rule chooses 8)
 and not at 5; four peers from 8 and not at 7.
 
-A room that falls behind does not catch up: every peer waits for the
-others' late entries, so the pace never returns. That is what the misses
-in the table are. Loss sometimes starts it, and jitter of half the
-latency often does in rooms of three and four, where each request waits
-for the slowest of several jittered paths; in a sweep at 25 ms with 12 ms
-of jitter four peers kept pace at delay 7, against the 5 or 6 chosen. The
-round-trip estimate at setup sees too little of the jitter for one request
-of margin to cover it.
+The jitter column is from the final socket, which keeps datagrams in
+order. With the first, which reordered them, jitter of half the latency
+left 7 of 18 rooms behind (most at 25 and 50 ms with three or four
+peers), with up to about 70 datagrams a link counted lost, while the other
+columns were as above (one earlier round, 72 rooms).
 
 Under the chosen delay, with 25 ms of latency and four peers, clean and
 with 30% loss and reordering, a guest leaving, vanishing, pausing, making
 the host pause, dropping and rejoining or dropping too late, the host
 leaving or vanishing, and the uneven host loss all matched (18 of 18
-rooms), as did an invited room. Every peer ran the chosen delay of 5,
-and each stop was the held entries plus 5. A
-peer with another delay and the same range was refused before the
+rooms, on both sockets), as did an invited room. Every peer ran the
+chosen delay of 5, and each stop was the held entries plus 5. Three
+peers at 20 Hz with a guest leaving matched at 150 ms with 50 ms of
+jitter (three times; twice the first socket lost a guest there), at
+450 ms with 50 ms (chose 21) and at 500 ms. A peer with another range (`3..30` against `2..30`) was refused before the
 session. The driver refuses `--delay-auto` for a direct room and for
 `guest-restarts`.
 

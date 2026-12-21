@@ -530,6 +530,11 @@ struct PeerOptions {
 }
 
 impl PeerOptions {
+    /// How long a datagram this peer sends may be held back.
+    fn linger(&self) -> Duration {
+        Duration::from_micros(self.latency_us + self.jitter_us)
+    }
+
     /// The delay as a hello states it: the delay, or the range the host
     /// chooses it from.
     fn delay_word(&self) -> String {
@@ -628,11 +633,10 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             "--pace-hz" => options.pace = number(value(&mut args, name)?, name)?,
             "--seed" => options.seed = number(value(&mut args, name)?, name)?,
             "--latency-ms" => {
-                options.latency_us =
-                    number::<u64>(value(&mut args, name)?, name)?.min(10_000) * 1000
+                options.latency_us = number::<u64>(value(&mut args, name)?, name)?.min(1000) * 1000
             }
             "--jitter-ms" => {
-                options.jitter_us = number::<u64>(value(&mut args, name)?, name)?.min(10_000) * 1000
+                options.jitter_us = number::<u64>(value(&mut args, name)?, name)?.min(1000) * 1000
             }
             "--delay-auto" => options.delay_auto = Some(number(value(&mut args, name)?, name)?),
             "--leave-at" => options.leave_at = Some(number(value(&mut args, name)?, name)?),
@@ -824,14 +828,20 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
     if let Some(most) = options.delay_auto
         && (most < options.delay
             || most > 60
+            || options.pace == 0
             || !(options.relay || guest)
             || options.resume
             || options.restart_at.is_some())
     {
         return Err(
-            "peer: --delay-auto from --delay up to 60, on a relaying host or a peer with one --connect and no --accept, without --resume or --restart-at"
+            "peer: --delay-auto from --delay up to 60, with --pace-hz, on a relaying host or a peer with one --connect and no --accept, without --resume or --restart-at"
                 .into(),
         );
+    }
+    // Longer injected latencies were not run; past about a second the
+    // trial's waits for a peer's last datagrams no longer hold.
+    if options.latency_us + options.jitter_us > 500_000 {
+        return Err("peer: --latency-ms and --jitter-ms up to 500 ms together".into());
     }
     if options.withhold.is_some() && !options.relay {
         return Err("peer: --withhold on a relaying host".into());
@@ -1087,8 +1097,9 @@ fn keys(directory: &Path) -> Result<(CertificateDer<'static>, PrivateKeyDer<'sta
 
 /// A UDP socket that sends every datagram `latency` (plus up to `jitter`)
 /// late, as a longer network path would. QUIC sees it as such: its RTT
-/// estimate, acknowledgements and resends all include it. Jitter can
-/// reorder datagrams.
+/// estimate, acknowledgements and resends all include it. Datagrams keep
+/// their order, as behind a queue: one never leaves before the one sent
+/// ahead of it.
 #[derive(Debug)]
 struct Delayed {
     inner: Arc<dyn quinn::AsyncUdpSocket>,
@@ -1096,6 +1107,8 @@ struct Delayed {
     jitter_us: u64,
     /// The state of the jitter's xorshift generator.
     state: std::sync::atomic::AtomicU64,
+    /// When the last datagram leaves.
+    last: std::sync::Mutex<tokio::time::Instant>,
 }
 
 impl quinn::AsyncUdpSocket for Delayed {
@@ -1114,13 +1127,18 @@ impl quinn::AsyncUdpSocket for Delayed {
             self.state.store(state, Ordering::Relaxed);
             extra = state % (self.jitter_us + 1);
         }
-        let wait = self.latency + Duration::from_micros(extra);
+        let due = {
+            let mut last = self.last.lock().expect("not poisoned");
+            *last = (tokio::time::Instant::now() + self.latency + Duration::from_micros(extra))
+                .max(*last);
+            *last
+        };
         let inner = self.inner.clone();
         let (destination, ecn, src_ip) = (transmit.destination, transmit.ecn, transmit.src_ip);
         let contents = transmit.contents.to_vec();
         // A datagram the socket cannot take then is lost, as on a network.
         tokio::spawn(async move {
-            tokio::time::sleep(wait).await;
+            tokio::time::sleep_until(due).await;
             let _ = inner.try_send(&quinn::udp::Transmit {
                 destination,
                 ecn,
@@ -1179,6 +1197,7 @@ fn endpoint(
         inner,
         latency,
         jitter_us: options.jitter_us,
+        last: std::sync::Mutex::new(tokio::time::Instant::now()),
         state: std::sync::atomic::AtomicU64::new(
             options.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
         ),
@@ -1569,7 +1588,13 @@ async fn setup(
             for link in links {
                 link.connection.close(1u32.into(), b"refused");
             }
-            let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1) + options.linger(),
+                endpoint.wait_idle(),
+            )
+            .await;
+            // Datagrams still held back by an injected latency go out too.
+            tokio::time::sleep(options.linger()).await;
             return Err(problem);
         }
     }
@@ -1612,7 +1637,13 @@ async fn setup(
             {
                 incoming.refuse();
             }
-            let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1) + options.linger(),
+                endpoint.wait_idle(),
+            )
+            .await;
+            // Datagrams still held back by an injected latency go out too.
+            tokio::time::sleep(options.linger()).await;
             Ok(Err(refusal))
         }
     }
@@ -2008,7 +2039,7 @@ struct Agreed {
 }
 
 /// The smallest delay from `floor` to `most` that the room's round trips
-/// allow at `pace` requests per second (60 when unpaced): the longest
+/// allow at `pace` requests per second: the longest
 /// round trip, in requests, and one more for the time a peer takes.
 ///
 /// A guest starts its requests when its welcome arrives, half a round trip
@@ -3597,7 +3628,13 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
             // Lose the link and the state, as a guest that crashes or
             // restarts would; the room driver starts this peer again.
             peer.links[0].connection.close(DROP.into(), b"restart");
-            let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1) + options.linger(),
+                endpoint.wait_idle(),
+            )
+            .await;
+            // Datagrams still held back by an injected latency go out too.
+            tokio::time::sleep(options.linger()).await;
             println!("restarting {request}");
             std::process::exit(0);
         }
@@ -3766,7 +3803,13 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
             link.connection.close(code.into(), b"done");
         }
     }
-    let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(1) + options.linger(),
+        endpoint.wait_idle(),
+    )
+    .await;
+    // Datagrams still held back by an injected latency go out too.
+    tokio::time::sleep(options.linger()).await;
     let stats = &peer.stats;
     let arrived: serde_json::Map<String, serde_json::Value> = (0..4)
         .filter(|&port| connected[port] && !options.ports.contains(&port))
@@ -4486,8 +4529,10 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         (None, _) => reports.iter().all(|report| report["delay"] == delay),
         (Some(_), None) => false,
     };
+    // The host reports the round trips it chose from, when it reports.
     let delay_rtts = reports
-        .first()
+        .iter()
+        .find(|report| report["relay"] == true)
         .map(|report| report["delay_rtts_us"].clone());
     let delay = chosen
         .and_then(|chosen| u32::try_from(chosen).ok())
