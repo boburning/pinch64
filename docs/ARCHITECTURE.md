@@ -6466,35 +6466,73 @@ contract. Add only the missing semantic and ownership checks the candidate needs
 
 Before implementation, identify the owners of authoritative execution data,
 memory, scheduling, service state, callbacks, pending work and external effects.
-Describe pause, stop, reset, failure and resume, including state left in host
-stacks or threads and the intended route to checkpointing. D31's current machine
-snapshot format does not prescribe this live layout. Native checkpoints need
-their own contract identity and restoration evidence before being offered.
+The current [player's `Active` state](../crates/pinch64-player/src/player.rs)
+owns a concrete [CartridgeSession](../crates/pinch64-host/src/cartridge.rs),
+progress, snapshot, pacer and mixer. `CartridgeSession` owns `Machine` and its
+renderer; [run_native](../crates/pinch64-core/src/reference.rs) still executes
+that same machine. Prototype a coarse candidate session adapter headlessly,
+then extract the product interfaces actually consumed by the gameplay proof.
+Do not make the first experiment depend on a general backend framework.
+
+| Boundary | Existing implementation and candidate responsibility |
+| --- | --- |
+| Memory and live state | `Machine` owns ordinary memory, CPU and device state. The candidate declares authoritative memory, code visibility and live-state owners, including the state its interpreted fallback consumes. Sharing content identity does not require the same live layout or two mirrored authorities. |
+| Scheduling, services and fallback | The [reference engine](../crates/pinch64-core/src/reference.rs) advances machine time and unfinished operations. The candidate owns its clock, scheduling, service state, callbacks and pending effects, and the rules for entering and leaving unprepared code. |
+| RSP | The [RSP implementation](../crates/pinch64-core/src/rsp.rs) and DMA/clock integration are machine-bound. The public [run_rsp](../crates/pinch64-core/src/diagnostic.rs) is a diagnostic entry, not a general task adapter. Identify the candidate's execution, memory, DMA and completion route for the required microcode; reuse must qualify that bridge. |
+| Rendering | The low-level [Rdp wrapper](../crates/pinch64-rdp/src/lib.rs) exposes commands, controlled RDRAM access and VI/scanout independently of `Machine`. The host [Renderer](../crates/pinch64-host/src/render.rs) synchronizes memory and publishes effects through `Machine`. A candidate bridge owns input versions, completion, memory visibility and resource generations before reusing this renderer stack. |
+| Audio and input/output | The current player drains session audio and images, samples input and paces from machine ticks. The candidate supplies its declared input boundaries, clock and output batches; shared presenters, mixer and pacing policy require the corresponding timing, cancellation and lifecycle evidence. |
+| Progress | [Progress](../crates/pinch64-player/src/progress.rs) reads saves, clocks and Paks through `CartridgeSession`. Adapt the consumed progress interface after proof, retaining exactly one persistence owner and qualified ordinary-save interchange. An imported runtime must not start a competing save writer. |
+
+Share content identity, validated knowledge, ordinary saves, input/output services
+and evidence through qualified interfaces. Keep knowledge and provenance distinct
+from a guest program representation consumed by translation, and from disposable
+host artifacts. Add representation detail for an actual consumer rather than
+requiring one universal IR. Persistence is an independent option. Preparation may
+run before play, with bounded resources, visible progress, cancellation and
+validated publication; a failed or cancelled attempt must preserve usable
+content, saves and prior prepared data. Players need no installed compiler or
+separate per-game project. Do not hold active progress ownership unnecessarily
+while preparing code.
+
+Describe pause, stop, reset, failure and resume, including state in host stacks
+or threads. D31's current machine snapshot format does not prescribe the candidate
+live layout. Native calls, reconstructible continuations or a hybrid may be
+appropriate; neither native stacks nor explicit continuations alone decide
+restorability. Before substantial production commitment, demonstrate the
+[bounded continuation contract](TESTING.md#native-continuation-before-adoption).
+Runtime-specific, same-build checkpoints are sufficient for this evidence; they
+need their own identity and qualification before being offered as a feature.
 
 Compiled functions and interpreted fallback may cooperate inside the runtime's
 declared memory and scheduling contract. Exercise a transition through unprepared
-code and back without duplicating effects. A mid-session handoff to the ordinary
-machine requires separately proven state conversion; ordinary launch availability
-does not provide that conversion. Retain distinct CPU/RSP semantics and qualify
-the actual graphics/audio handoff. This experiment does not authorize broad
-service or task substitutions in the default machine.
+code and back with the route's relevant service/device effects and callbacks,
+without lost or duplicated effects. An interpreter supplies CPU execution, not
+missing service semantics. A mid-session handoff to the ordinary machine requires
+separately proven state conversion; ordinary launch availability does not provide
+that conversion. Retain distinct CPU/RSP semantics and qualify the actual
+graphics/audio handoff. This experiment does not authorize broad service or task
+substitutions in the default machine.
 
 Use a bounded real-game route, then freeze the shared runtime, translator
-modifications, integration bridge, generic recognizers and preparation before a
-different engine or service-pattern workload. Qualify runtime reuse and automatic
-preparation separately, following the [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+modifications, integration bridge, generic recognizers, preparation and reusable
+continuation machinery before a different engine or service-pattern workload.
+Qualify runtime reuse and automatic preparation separately, following the [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
 and [gameplay and transfer evidence](TESTING.md#prepared-native-gameplay-and-transfer).
 Longer preparation can earn adoption through measured benefit; persistence is
 independent. A successful demonstration ends in an adopt, adapt, narrow or reject
-decision before product integration.
+decision before product integration, accounting for maintained runtime/compiler
+paths, upstream changes and whether those paths coexist, converge or retire.
 
 An adopted path uses existing Slint and Rust session services where qualified,
-initially with explicit launch-time selection for supported content. Future
-automatic launch selection needs its own product decision; D22 quality control
-cannot choose or switch runtimes. Ordinary-save compatibility, checkpoints,
-replay, rewind, netplay, achievements, Android and libretro each need their own
-evidence. Design state ownership early; these complete feature implementations
-are not gates for the first gameplay proof or the ordinary Windows/Linux beta.
+initially with explicit launch-time selection for supported content. Identify the
+runtime and its contract version separately from the existing native/reference
+CPU mode, and expose only qualified capabilities to launch, progress, reports and
+controls. Future automatic launch selection needs its own product decision;
+D22 quality control cannot choose or switch runtimes. Ordinary-save compatibility,
+checkpoints, replay, rewind, netplay, achievements, Android and libretro each need
+their own evidence. Design state ownership early; these complete feature
+implementations are not gates for the first gameplay proof or the ordinary
+Windows/Linux beta.
 
 ## Graphics, restore and persistence
 

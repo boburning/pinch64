@@ -75,6 +75,56 @@ fn pin_of(certificate: &[u8]) -> [u8; 32] {
     Sha256::digest(certificate).into()
 }
 
+/// The pin of the certificate the other side of a link presented.
+fn identity(connection: &quinn::Connection) -> Option<[u8; 32]> {
+    let certificates = connection
+        .peer_identity()?
+        .downcast::<Vec<CertificateDer<'static>>>()
+        .ok()?;
+    certificates.first().map(|certificate| pin_of(certificate))
+}
+
+/// Why a linked peer's ports do not match the seat its key holds.
+fn seat_problem(
+    pins: &[([u8; 32], Vec<usize>)],
+    pin: Option<[u8; 32]>,
+    ports: &[usize],
+) -> Option<String> {
+    let seat = pin.and_then(|pin| pins.iter().find(|(held, _)| *held == pin));
+    match seat {
+        None => Some("the peer's key holds no seat".into()),
+        Some((_, seat)) if seat != ports => Some(format!(
+            "the peer's key holds ports {}, not {}",
+            port_list(seat),
+            port_list(ports)
+        )),
+        Some(_) => None,
+    }
+}
+
+/// Why an invitation's seats cannot be one room: each key once, and every
+/// seat, this peer's own included, on ports of its own.
+fn invitation_problem(own: &[usize], pins: &[([u8; 32], Vec<usize>)]) -> Option<String> {
+    for (index, (pin, seat)) in pins.iter().enumerate() {
+        if pins[..index].iter().any(|(other, _)| other == pin) {
+            return Some(format!("--peer-pin: {} twice", hex(pin)));
+        }
+        if overlap(own, seat) {
+            return Some(format!(
+                "--peer-pin: seat {} overlaps this peer's --ports",
+                port_list(seat)
+            ));
+        }
+        if pins[..index].iter().any(|(_, other)| overlap(other, seat)) {
+            return Some(format!(
+                "--peer-pin: seat {} overlaps another seat",
+                port_list(seat)
+            ));
+        }
+    }
+    None
+}
+
 fn parse_pin(text: &str) -> Result<[u8; 32], String> {
     if text.len() != 64 {
         return Err("--peer-pin: not 64 hexadecimal digits".into());
@@ -246,8 +296,9 @@ struct PeerOptions {
     /// peer's own: the host of a host-routed room.
     relay: bool,
     keys: PathBuf,
-    /// The certificates of the room's other peers.
-    pins: Vec<[u8; 32]>,
+    /// The certificates of the room's other peers, each bound to its
+    /// seat: the ports that peer owns.
+    pins: Vec<([u8; 32], Vec<usize>)>,
     contract: PathBuf,
     /// This peer's ports, counted from 0.
     ports: Vec<usize>,
@@ -265,8 +316,14 @@ struct PeerOptions {
     pace: u32,
     /// Seeds this peer's choice of dropped datagrams.
     seed: u64,
-    /// Longest wait for an entry, a link or setup.
+    /// Longest wait for setup or a link; an entry may wait twice as long,
+    /// so that a lost guest is found before its entries are given up.
     timeout: Duration,
+    /// Leave the room before this request, once the links hold this
+    /// peer's entries.
+    leave_at: Option<u32>,
+    /// Stop answering before this request, as a lost peer would.
+    vanish_at: Option<u32>,
     image: PathBuf,
     script: PathBuf,
 }
@@ -300,6 +357,8 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
         pace: 0,
         seed: 0,
         timeout: Duration::from_secs(10),
+        leave_at: None,
+        vanish_at: None,
         image: PathBuf::new(),
         script: PathBuf::new(),
     };
@@ -313,7 +372,14 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             "--connect" => options.connect.push(number(value(&mut args, name)?, name)?),
             "--relay" => options.relay = true,
             "--keys" => options.keys = value(&mut args, name)?.into(),
-            "--peer-pin" => options.pins.push(parse_pin(value(&mut args, name)?)?),
+            "--peer-pin" => {
+                let text = value(&mut args, name)?;
+                let (pin, seat) = text
+                    .split_once('@')
+                    .ok_or("--peer-pin: PIN@PORTS, the pin and that peer's seat")?;
+                let seat = parse_ports(seat).ok_or("--peer-pin: a seat of ports 1 to 4")?;
+                options.pins.push((parse_pin(pin)?, seat));
+            }
             "--contract" => options.contract = value(&mut args, name)?.into(),
             "--ports" => {
                 options.ports =
@@ -326,6 +392,8 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             "--noise" => options.noise = true,
             "--pace-hz" => options.pace = number(value(&mut args, name)?, name)?,
             "--seed" => options.seed = number(value(&mut args, name)?, name)?,
+            "--leave-at" => options.leave_at = Some(number(value(&mut args, name)?, name)?),
+            "--vanish-at" => options.vanish_at = Some(number(value(&mut args, name)?, name)?),
             "--timeout-ms" => {
                 options.timeout = Duration::from_millis(number(value(&mut args, name)?, name)?)
             }
@@ -354,6 +422,22 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
     {
         return Err(
             "peer: --peer-pin, --ports and --fields are required; --drop is 0 to 90, --pace-hz 0 to 1000"
+                .into(),
+        );
+    }
+    if let Some(problem) = invitation_problem(&options.ports, &options.pins) {
+        return Err(problem);
+    }
+    // Only a host-routed host agrees a stop for the room, so only a peer
+    // with one link can leave. A peer cannot tell whether that link's
+    // other end relays: a guest of a direct room that leaves fails it.
+    let leaving = options.leave_at.or(options.vanish_at);
+    if leaving.is_some_and(|at| at == 0 || at >= options.fields)
+        || (leaving.is_some() && (options.accept > 0 || options.connect.len() != 1))
+        || (options.leave_at.is_some() && options.vanish_at.is_some())
+    {
+        return Err(
+            "peer: one of --leave-at or --vanish-at, 1 to --fields - 1, on a peer with one --connect and no --accept"
                 .into(),
         );
     }
@@ -428,11 +512,13 @@ fn port_list(ports: &[usize]) -> String {
 }
 
 /// The connecting peer's setup message: one line of words, then its
-/// contract.
-fn hello(contract: &str, ports: &[usize], delay: u32, fields: u32) -> Vec<u8> {
+/// contract. `you` is the seat its invitation binds to the accepting
+/// peer's key.
+fn hello(contract: &str, ports: &[usize], you: &[usize], delay: u32, fields: u32) -> Vec<u8> {
     format!(
-        "hello ports {} delay {delay} fields {fields}\n{contract}",
-        port_list(ports)
+        "hello ports {} you {} delay {delay} fields {fields}\n{contract}",
+        port_list(ports),
+        port_list(you)
     )
     .into_bytes()
 }
@@ -442,6 +528,7 @@ fn hello(contract: &str, ports: &[usize], delay: u32, fields: u32) -> Vec<u8> {
 fn check_hello(
     message: &[u8],
     ours: &Contract,
+    own: &[usize],
     delay: u32,
     fields: u32,
 ) -> Result<Vec<usize>, Vec<String>> {
@@ -452,22 +539,38 @@ fn check_hello(
         return Err(vec!["the hello has no contract".into()]);
     };
     let words: Vec<&str> = first.split(' ').collect();
-    let (remote, their_delay, their_fields) = match words[..] {
+    let (remote, you, their_delay, their_fields) = match words[..] {
         [
             "hello",
             "ports",
             remote,
+            "you",
+            you,
             "delay",
             their_delay,
             "fields",
             their_fields,
-        ] => (parse_ports(remote), their_delay, their_fields),
+        ] => (
+            parse_ports(remote),
+            parse_ports(you),
+            their_delay,
+            their_fields,
+        ),
         _ => return Err(vec!["the hello's first line is malformed".into()]),
     };
     let mut reasons = match Contract::parse(contract) {
         Ok(theirs) => ours.differences(&theirs),
         Err(error) => vec![format!("the peer's contract: {error}")],
     };
+    match you {
+        None => reasons.push("the peer's seat for this peer is malformed".into()),
+        Some(you) if you != own => reasons.push(format!(
+            "the peer seats this peer on ports {}, not {}",
+            port_list(&you),
+            port_list(own)
+        )),
+        Some(_) => {}
+    }
     if their_delay != delay.to_string() {
         reasons.push(format!(
             "another input delay: here {delay}, the peer {their_delay}"
@@ -526,7 +629,7 @@ fn transport(timeout: Duration) -> Arc<quinn::TransportConfig> {
         .max_idle_timeout(Some(timeout.try_into().expect("a bounded idle timeout")))
         .keep_alive_interval(Some(Duration::from_millis(500)))
         .datagram_receive_buffer_size(Some(64 * 1024))
-        .max_concurrent_uni_streams(0u8.into())
+        .max_concurrent_uni_streams(4u8.into())
         .max_concurrent_bidi_streams(1u8.into());
     Arc::new(transport)
 }
@@ -566,6 +669,9 @@ struct Link {
     held: Option<Vec<u8>>,
     /// When a datagram was last sent, for resends.
     last: Instant,
+    /// The lowest stop the other peer acknowledged receiving, or
+    /// `u32::MAX`; set by the task that sent it.
+    stop_acked: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl Link {
@@ -581,6 +687,7 @@ impl Link {
             seed: 0,
             held: None,
             last: Instant::now(),
+            stop_acked: Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX)),
         }
     }
 }
@@ -639,7 +746,7 @@ async fn setup(
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let pinned = Arc::new(Pinned {
-        pins: options.pins.clone(),
+        pins: options.pins.iter().map(|(pin, _)| *pin).collect(),
         provider: provider.clone(),
     });
     let mut client_tls = rustls::ClientConfig::builder_with_provider(provider.clone())
@@ -747,7 +854,21 @@ async fn admit(
             Ok(streams) => streams,
             Err(error) => return refuse(&all, format!("the peer closed the link: {error}")),
         };
-        let message = hello(contract_text, &options.ports, options.delay, options.fields);
+        // The invitation names the seat of the key that answered.
+        let pin = identity(&connection);
+        let Some((_, you)) = options.pins.iter().find(|(held, _)| pin == Some(*held)) else {
+            return refuse(
+                &all,
+                format!("the peer at {target}: the peer's key holds no seat"),
+            );
+        };
+        let message = hello(
+            contract_text,
+            &options.ports,
+            you,
+            options.delay,
+            options.fields,
+        );
         if let Err(error) = send.write_all(&message).await {
             return refuse(&all, format!("the peer closed the link: {error}"));
         }
@@ -774,14 +895,25 @@ async fn admit(
         }
         let words: Vec<&str> = text.trim_end().split(' ').collect();
         let welcome = match words[..] {
-            ["welcome", "ports", remote, "epoch", epoch] => {
-                parse_ports(remote).zip(epoch.parse::<u64>().ok())
-            }
+            ["welcome", "ports", remote, "own", own, "epoch", epoch] => parse_ports(remote)
+                .zip(parse_ports(own))
+                .zip(epoch.parse::<u64>().ok()),
             _ => None,
         };
-        let Some((remote, epoch)) = welcome else {
+        let Some(((remote, own), epoch)) = welcome else {
             return refuse(&all, "the answer is malformed".into());
         };
+        // The accepting peer's own ports must be its key's seat, and it
+        // sends them on the link (a relay the other ports as well).
+        if let Some(problem) = seat_problem(&options.pins, identity(&connection), &own) {
+            return refuse(&all, format!("the peer at {target}: {problem}"));
+        }
+        if !own.iter().all(|port| remote.contains(port)) {
+            return refuse(
+                &all,
+                format!("the peer at {target} does not send its own ports"),
+            );
+        }
         // What a peer sends on a link it must not own here or hear on
         // another link.
         if overlap(&options.ports, &remote) || links.iter().any(|link| overlap(&link.recv, &remote))
@@ -841,7 +973,27 @@ async fn admit(
                     );
                 }
             };
-        let verdict = check_hello(&message, contract, options.delay, options.fields);
+        let pin = identity(&connection);
+        let verdict = check_hello(
+            &message,
+            contract,
+            &options.ports,
+            options.delay,
+            options.fields,
+        )
+        .and_then(|theirs| {
+            // A key links once, and only for its own seat.
+            let twice = links
+                .iter()
+                .map(|link| identity(&link.connection))
+                .chain(hellos.iter().map(|(connection, _, _)| identity(connection)))
+                .any(|other| other.is_some() && other == pin);
+            match seat_problem(&options.pins, pin, &theirs) {
+                _ if twice => Err(vec!["the peer's key is already linked".into()]),
+                Some(problem) => Err(vec![problem]),
+                None => Ok(theirs),
+            }
+        });
         hellos.push((connection, send, verdict));
     }
     let mut owners: Vec<&[usize]> = vec![&options.ports];
@@ -884,7 +1036,11 @@ async fn admit(
                 } else {
                     options.ports.clone()
                 };
-                let text = format!("welcome ports {} epoch {epoch}\n", port_list(&sends));
+                let text = format!(
+                    "welcome ports {} own {} epoch {epoch}\n",
+                    port_list(&sends),
+                    port_list(&options.ports)
+                );
                 links.push(Link::new(connection.clone(), epoch, sends, theirs));
                 text
             }
@@ -929,6 +1085,8 @@ async fn admit(
 /// carries. It is not 0, which Quinn uses when a connection is dropped
 /// without a close.
 const DONE: u32 = 2;
+/// The close code of a peer that leaves the room before its end.
+const LEAVE: u32 = 3;
 
 /// Closes every link with code 1 unless they were taken.
 struct Closing(Vec<quinn::Connection>);
@@ -941,7 +1099,40 @@ impl Drop for Closing {
     }
 }
 
-type Event = (usize, Result<Vec<u8>, quinn::ConnectionError>);
+struct Departure {
+    ports: Vec<usize>,
+    held: u32,
+    /// `left` for close code 3, `lost` for the idle timeout, otherwise
+    /// the link's error.
+    cause: String,
+}
+
+enum Event {
+    /// A link's datagram, or its end.
+    Datagram(usize, Result<Vec<u8>, quinn::ConnectionError>),
+    /// The host's agreed stop: run every request before this one, then end.
+    Stop(u32),
+}
+
+/// The host's control message, on a stream of its own per message.
+fn stop_message(stop: u32) -> Vec<u8> {
+    format!("stop {stop}\n").into_bytes()
+}
+
+fn parse_stop(message: &[u8]) -> Option<u32> {
+    std::str::from_utf8(message)
+        .ok()?
+        .strip_prefix("stop ")?
+        .strip_suffix('\n')?
+        .parse()
+        .ok()
+}
+
+/// The last request count every peer can reach once a peer is gone: no
+/// request needs an entry of its ports past those held.
+fn agreed_stop(held: u32, delay: u32, fields: u32) -> u32 {
+    held.saturating_add(delay).min(fields)
+}
 
 /// One peer's session state across its links.
 struct Peer<'a> {
@@ -953,6 +1144,12 @@ struct Peer<'a> {
     /// clock; 0 for none.
     arrived: [Vec<u64>; 4],
     events: tokio::sync::mpsc::UnboundedReceiver<Event>,
+    /// Run every request before this one, then end: agreed by the host
+    /// when a guest left.
+    stop: Option<u32>,
+    /// Each departed guest's ports, how many of their entries this peer
+    /// held, and how the link ended.
+    departed: Vec<Departure>,
 }
 
 impl Peer<'_> {
@@ -1044,7 +1241,13 @@ impl Peer<'_> {
 
     /// Handle an event; a relaying peer passes new entries on at once.
     fn take(&mut self, event: Event) -> Result<(), String> {
-        let from = event.0;
+        let from = match event {
+            Event::Stop(stop) => {
+                self.stop = Some(self.stop.map_or(stop, |earlier| earlier.min(stop)));
+                return Ok(());
+            }
+            Event::Datagram(from, _) => from,
+        };
         if self.handle(event)? && self.options.relay {
             for index in (0..self.links.len()).filter(|&index| index != from) {
                 self.send(index, false);
@@ -1075,8 +1278,12 @@ impl Peer<'_> {
     /// Apply one datagram or a link's end. Datagrams from another epoch or
     /// that fail the format's checks are counted and dropped; an entry
     /// that contradicts one already held ends the session.
-    fn handle(&mut self, (index, read): Event) -> Result<bool, String> {
+    fn handle(&mut self, event: Event) -> Result<bool, String> {
+        let Event::Datagram(index, read) = event else {
+            return Ok(false);
+        };
         let fields = self.options.fields;
+        let relay = self.options.relay;
         let link = &mut self.links[index];
         let datagram = match read {
             Ok(datagram) => datagram,
@@ -1088,12 +1295,54 @@ impl Peer<'_> {
                 link.closed = Some(true);
                 return Ok(false);
             }
-            Err(error) => {
+            Err(error) if !relay => {
                 link.closed = Some(false);
                 return Err(format!(
                     "the link to ports {} ended: {error}",
                     port_list(&link.recv)
                 ));
+            }
+            Err(error) => {
+                // A guest left or was lost. Every other peer can run each
+                // request whose entries of its ports this host holds, and
+                // none can run further: stop the room there.
+                link.closed = Some(false);
+                let held = self.store.contiguous(&link.recv);
+                let cause = match &error {
+                    quinn::ConnectionError::ApplicationClosed(close)
+                        if close.error_code == LEAVE.into() =>
+                    {
+                        "left".to_owned()
+                    }
+                    quinn::ConnectionError::TimedOut => "lost".to_owned(),
+                    other => other.to_string(),
+                };
+                self.departed.push(Departure {
+                    ports: link.recv.clone(),
+                    held,
+                    cause,
+                });
+                let stop = agreed_stop(held, self.options.delay, fields);
+                let stop = self.stop.map_or(stop, |earlier| earlier.min(stop));
+                self.stop = Some(stop);
+                // Each remaining guest acknowledges the stop's stream; its
+                // link stays open until then.
+                for other in self.links.iter().filter(|other| other.closed.is_none()) {
+                    let connection = other.connection.clone();
+                    let acked = other.stop_acked.clone();
+                    tokio::spawn(async move {
+                        let Ok(mut stream) = connection.open_uni().await else {
+                            return;
+                        };
+                        if stream.write_all(&stop_message(stop)).await.is_ok()
+                            && stream.finish().is_ok()
+                            && matches!(stream.stopped().await, Ok(None))
+                        {
+                            acked.fetch_min(stop, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    });
+                }
+                return Ok(false);
             }
         };
         let mut arrived = false;
@@ -1129,11 +1378,24 @@ impl Peer<'_> {
         Ok(arrived)
     }
 
-    /// Both peers of the link hold every entry it carries.
+    /// Both peers of the link hold every entry it carries that the
+    /// session uses: all of them, or after a stop those the stop's last
+    /// request needs. A departed peer's link counts as complete.
     fn complete(&self, index: usize) -> bool {
         let link = &self.links[index];
-        link.acked.iter().all(|&acked| acked >= self.options.fields)
-            && self.store.contiguous(&link.recv) >= self.options.fields
+        let needed = match self.stop {
+            Some(stop) => stop.saturating_sub(self.options.delay),
+            None => self.options.fields,
+        };
+        // A host keeps a link open until its guest has the latest stop.
+        let told = self.stop.is_none_or(|stop| {
+            !self.options.relay
+                || link.stop_acked.load(std::sync::atomic::Ordering::Relaxed) == stop
+        });
+        link.closed == Some(false)
+            || (told
+                && link.acked.iter().all(|&acked| acked >= needed)
+                && self.store.contiguous(&link.recv) >= needed)
     }
 }
 
@@ -1197,16 +1459,40 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     let (tell, events) = tokio::sync::mpsc::unbounded_channel();
     for (index, link) in links.iter().enumerate() {
         let connection = link.connection.clone();
-        let tell = tell.clone();
+        let datagrams = tell.clone();
         tokio::spawn(async move {
             loop {
                 let read = connection.read_datagram().await;
                 let end = read.is_err();
-                if tell
-                    .send((index, read.map(|datagram| datagram.to_vec())))
+                if datagrams
+                    .send(Event::Datagram(
+                        index,
+                        read.map(|datagram| datagram.to_vec()),
+                    ))
                     .is_err()
                     || end
                 {
+                    break;
+                }
+            }
+        });
+        // Only a guest's link to its host carries control messages.
+        if options.relay {
+            continue;
+        }
+        let connection = link.connection.clone();
+        let control = tell.clone();
+        tokio::spawn(async move {
+            while let Ok(mut stream) = connection.accept_uni().await {
+                let Ok(message) = stream.read_to_end(64).await else {
+                    break;
+                };
+                let Some(stop) = parse_stop(&message) else {
+                    // Not a message this trial sends: end the link.
+                    connection.close(1u32.into(), b"control");
+                    break;
+                };
+                if control.send(Event::Stop(stop)).is_err() {
                     break;
                 }
             }
@@ -1220,6 +1506,8 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         stats: Stats::default(),
         arrived: std::array::from_fn(|_| vec![0; fields as usize]),
         events,
+        stop: None,
+        departed: Vec::new(),
     };
     // The machine runs on its own thread, so that this one keeps serving
     // the links during a field.
@@ -1241,7 +1529,32 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     let mut produced = Vec::with_capacity(fields as usize);
     let mut digests = Vec::with_capacity(fields as usize);
     let clock = Instant::now();
-    for request in 0..fields {
+    let mut left = None;
+    let mut left_acked = false;
+    'requests: for request in 0..fields {
+        if peer.stop.is_some_and(|stop| request >= stop) {
+            break;
+        }
+        if options.vanish_at == Some(request) {
+            // Go silent without closing, as a crashed or disconnected
+            // peer would: the host finds it by the idle timeout.
+            println!("vanished {request}");
+            std::process::exit(0);
+        }
+        if options.leave_at == Some(request) {
+            // Leave once the host holds every entry this peer made, so
+            // that the room's stop does not depend on timing.
+            let waited = Instant::now();
+            while peer.links[0].acked.iter().any(|&acked| acked < request)
+                && waited.elapsed() < options.timeout
+            {
+                peer.resend();
+                peer.pump(Duration::from_millis(5)).await?;
+            }
+            left_acked = peer.links[0].acked.iter().all(|&acked| acked >= request);
+            left = Some(request);
+            break;
+        }
         if options.pace > 0 {
             let due = clock
                 + Duration::from_nanos(
@@ -1275,7 +1588,15 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
                     .any(|&port| peer.store.get(port, entry).is_none())
                 {
                     stalled = true;
-                    if waited.elapsed() > options.timeout {
+                    if peer.stop.is_some_and(|stop| request >= stop) {
+                        // The wait for the departed peer's entry ends here.
+                        let ns = waited.elapsed().as_nanos();
+                        peer.stats.stalls += 1;
+                        peer.stats.stall_ns += ns;
+                        peer.stats.longest_stall_ns = peer.stats.longest_stall_ns.max(ns);
+                        continue 'requests;
+                    }
+                    if waited.elapsed() > options.timeout * 2 {
                         eprintln!("no entry {entry} of every port arrived in time");
                         return Ok(ExitCode::from(1));
                     }
@@ -1311,17 +1632,23 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     // lost on the way.
     let finishing = Instant::now();
     let links = peer.links.len();
-    let finished = |peer: &Peer| (0..links).all(|index| peer.complete(index));
-    while !finished(&peer) && finishing.elapsed() < options.timeout {
+    let finished = |peer: &Peer| left.is_some() || (0..links).all(|index| peer.complete(index));
+    // A departure near the end is found only by the idle timeout, so wait
+    // as long as an entry may.
+    while !finished(&peer) && finishing.elapsed() < options.timeout * 2 {
         peer.resend();
         if peer.pump(Duration::from_millis(5)).await.is_err() {
             break;
         }
     }
-    let complete = finished(&peer);
+    let complete = if left.is_some() {
+        left_acked
+    } else {
+        finished(&peer)
+    };
     // Acknowledge the end a few more times, without fault injection: the
     // other peers may still wait for it.
-    for _ in 0..3 {
+    for _ in 0..if left.is_some() { 0 } else { 3 } {
         for index in 0..links {
             peer.send(index, true);
         }
@@ -1342,8 +1669,12 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     closing.0.clear();
     for link in &peer.links {
         if link.closed.is_none() {
-            link.connection
-                .close(if complete { DONE } else { 1 }.into(), b"done");
+            let code = match left {
+                Some(_) => LEAVE,
+                None if complete => DONE,
+                None => 1,
+            };
+            link.connection.close(code.into(), b"done");
         }
     }
     let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
@@ -1372,6 +1703,13 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         "late_requests": stats.late,
         "run_ms": stats.run_ns as f64 / 1e6,
         "complete": complete,
+        "stopped_at": peer.stop,
+        "left_at": left,
+        "departed": peer.departed.iter().map(|departure| serde_json::json!({
+            "ports": departure.ports.iter().map(|port| port + 1).collect::<Vec<_>>(),
+            "held": departure.held,
+            "cause": departure.cause,
+        })).collect::<Vec<_>>(),
         "produced_us": produced,
         "arrived_us": arrived,
         "digests": digests.iter().map(|digest| hex(digest)).collect::<Vec<_>>(),
@@ -1444,6 +1782,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut listen = "127.0.0.1:0";
     let mut fields = 0u32;
     let mut delay = 2u32;
+    let mut depart_at: Option<u32> = None;
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         let name = arg.as_str();
@@ -1454,6 +1793,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "--case" => case = value(&mut args, name)?.into(),
             "--fields" => fields = number(value(&mut args, name)?, name)?,
             "--delay" => delay = number(value(&mut args, name)?, name)?,
+            "--depart-at" => depart_at = Some(number(value(&mut args, name)?, name)?),
             "--drop" | "--timeout-ms" | "--pace-hz" => {
                 extra.push(arg.clone());
                 extra.push(value(&mut args, name)?.into());
@@ -1488,9 +1828,29 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         "other-contract",
         "other-delay",
         "port-overlap",
+        "seat-swap",
+        "guest-leaves",
+        "guest-vanishes",
     ];
     if !cases.contains(&case.as_str()) {
         return Err(format!("room: --case is one of {cases:?}"));
+    }
+    // Two peers that both swap agree with each other: no peer is left to
+    // see the swap.
+    if case == "seat-swap" && peers < 3 {
+        return Err("room: seat-swap needs three or more peers".into());
+    }
+    // Only a host-routed host agrees a stop for the room.
+    let departing = matches!(case.as_str(), "guest-leaves" | "guest-vanishes");
+    if departing && !routed {
+        return Err(format!("room: {case} needs --topology routed"));
+    }
+    if depart_at.is_some() && !departing {
+        return Err("room: --depart-at needs --case guest-leaves or guest-vanishes".into());
+    }
+    let leave_at = depart_at.unwrap_or(fields / 2);
+    if departing && (leave_at == 0 || leave_at >= fields) {
+        return Err("room: --depart-at is 1 to --fields - 1".into());
     }
     let me = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut pins = Vec::new();
@@ -1524,8 +1884,22 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         _ => text,
     };
     std::fs::write(&faulty_contract, faulty_text).map_err(|error| error.to_string())?;
+    // Each key is bound to the seat the room gave it.
+    let bound = seats.clone();
     if case == "port-overlap" {
         seats[faulty] = seats[0].clone();
+    }
+    // The faulty peer and the one before it each claim the other's seat:
+    // together they still own every port once.
+    if case == "seat-swap" {
+        seats.swap(faulty, faulty - 1);
+    }
+    // A peer that claims another seat holds an invitation altered to agree
+    // with its claim, so it passes its own checks and the other peers must
+    // refuse it.
+    let mut claimed = seats.clone();
+    if case == "port-overlap" {
+        claimed[0] = bound[faulty].clone();
     }
     let mut children: Vec<Child> = Vec::new();
     let mut addresses: Vec<String> = Vec::new();
@@ -1539,6 +1913,11 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             index
         };
         command.arg("--keys").arg(directory.join(&names[keys]));
+        let view = if seats[index] == bound[index] {
+            &bound
+        } else {
+            &claimed
+        };
         for other in (0..peers).filter(|&other| other != index) {
             // The faulty peer pins a stranger in place of the first peer.
             let pin = if is_faulty && case == "host-key" && other == 0 {
@@ -1546,7 +1925,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             } else {
                 &pins[other]
             };
-            command.args(["--peer-pin", pin]);
+            command.args(["--peer-pin", &format!("{pin}@{}", view[other])]);
         }
         command.arg("--contract");
         if is_faulty {
@@ -1572,6 +1951,14 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         command.args(&extra);
         if noise && index == peers - 1 {
             command.arg("--noise");
+        }
+        if is_faulty && departing {
+            let option = if case == "guest-leaves" {
+                "--leave-at"
+            } else {
+                "--vanish-at"
+            };
+            command.args([option, &leave_at.to_string()]);
         }
         // Host-routed: the first peer relays and every other links to it.
         // Direct: each peer links to every earlier one and accepts the
@@ -1613,7 +2000,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         let (out, error) = child.output.join().map_err(|_| "a reader thread failed")?;
         outputs.push((status.code(), out, error.trim().to_owned()));
     }
-    if case != "ok" {
+    if case != "ok" && !departing {
         // Every peer must stop before the session: none reports one.
         let refused = outputs.iter().all(|(code, out, _)| {
             *code == Some(1) && out.lines().all(|line| line.starts_with("listening "))
@@ -1647,7 +2034,17 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         .map(|digest| hex(digest))
         .collect();
     let mut reports = Vec::new();
-    for (_, out, _) in &outputs {
+    for (index, (_, out, _)) in outputs.iter().enumerate() {
+        if case == "guest-vanishes" && index == faulty {
+            // A lost peer reports nothing; it went silent at `leave_at`.
+            if !out
+                .lines()
+                .any(|line| line == format!("vanished {leave_at}"))
+            {
+                return Err("the vanishing peer did not reach its request".into());
+            }
+            continue;
+        }
         let line = out
             .lines()
             .find(|line| line.starts_with('{'))
@@ -1673,7 +2070,10 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         };
         for (port, times) in arrived {
             let port: usize = port.parse().map_err(|_| "a port in a report")?;
-            let from = owner(port).ok_or("a port without an owner")?;
+            // A lost peer reports no production times.
+            let Some(from) = owner(port) else {
+                continue;
+            };
             let produced = reports[from]["produced_us"]
                 .as_array()
                 .ok_or("a report without production times")?;
@@ -1694,7 +2094,57 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             }
         }
     }
-    let mut matched = true;
+    // After a departure every remaining peer must stop at the same
+    // request, and a guest that left in order fixes it: its last entry
+    // plus the delay.
+    let stops: Vec<Option<u64>> = reports
+        .iter()
+        .filter(|report| report["left_at"].is_null())
+        .map(|report| report["stopped_at"].as_u64())
+        .collect();
+    let agreed = if departing {
+        let stop = stops[0].filter(|_| stops.iter().all(|other| *other == stops[0]));
+        let latest = u64::from(leave_at + delay).min(u64::from(fields));
+        // The host saw exactly the faulty guest go, for the case's reason,
+        // and stopped where the entries it held end.
+        let departed = reports[0]["departed"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let seat: Vec<serde_json::Value> = parse_ports(&seats[faulty])
+            .unwrap_or_default()
+            .iter()
+            .map(|port| (port + 1).into())
+            .collect();
+        let cause = if case == "guest-leaves" {
+            "left"
+        } else {
+            "lost"
+        };
+        let host_saw = match departed.as_slice() {
+            [departure] => {
+                departure["ports"].as_array() == Some(&seat)
+                    && departure["cause"] == cause
+                    && departure["held"]
+                        .as_u64()
+                        .map(|held| (held + u64::from(delay)).min(u64::from(fields)))
+                        == stop
+            }
+            _ => false,
+        };
+        let left_in_order = case != "guest-leaves"
+            || (stop == Some(latest)
+                && reports
+                    .iter()
+                    .any(|report| report["left_at"].as_u64() == Some(u64::from(leave_at))));
+        stop.filter(|&stop| host_saw && left_in_order && stop <= latest)
+    } else {
+        stops
+            .iter()
+            .all(Option::is_none)
+            .then_some(u64::from(fields))
+    };
+    let mut matched = agreed.is_some();
     let mut peers_out = Vec::new();
     for mut report in reports {
         let digests: Vec<String> =
@@ -1703,7 +2153,13 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             .iter()
             .zip(&expected)
             .position(|(ours, plain)| ours != plain);
-        let same = first.is_none() && digests.len() == expected.len();
+        // A peer that left ran to its leaving request; the others to the
+        // agreed stop.
+        let length = report["left_at"]
+            .as_u64()
+            .or(agreed)
+            .unwrap_or(u64::from(fields));
+        let same = first.is_none() && digests.len() as u64 == length;
         matched &= same && report["complete"] == true;
         report["matches_plain"] = same.into();
         report["first_difference"] = first.into();
@@ -1719,6 +2175,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "case": case,
             "topology": topology,
             "matched": matched,
+            "stop": agreed,
             "latency_one_link": summary(one_link),
             "latency_two_links": summary(two_links),
             "peers": peers_out,
@@ -1792,27 +2249,74 @@ timeline delay 2
     }
 
     #[test]
+    fn a_key_holds_one_seat() {
+        let pins = [([1; 32], vec![1]), ([2; 32], vec![2, 3])];
+        assert_eq!(seat_problem(&pins, Some([1; 32]), &[1]), None);
+        assert!(
+            seat_problem(&pins, Some([1; 32]), &[2, 3])
+                .unwrap()
+                .contains("holds ports 2, not 3,4")
+        );
+        // Part of the seat is not the seat.
+        assert!(seat_problem(&pins, Some([2; 32]), &[2]).is_some());
+        assert!(seat_problem(&pins, Some([3; 32]), &[1]).is_some());
+        assert!(seat_problem(&pins, None, &[1]).is_some());
+        // An invitation holds each key once, on seats of their own.
+        assert_eq!(invitation_problem(&[0], &pins), None);
+        assert!(invitation_problem(&[1], &pins).is_some());
+        let twice = [([1; 32], vec![1]), ([1; 32], vec![2])];
+        assert!(invitation_problem(&[0], &twice).unwrap().contains("twice"));
+        let shared = [([1; 32], vec![1, 2]), ([2; 32], vec![2, 3])];
+        assert!(
+            invitation_problem(&[0], &shared)
+                .unwrap()
+                .contains("overlaps")
+        );
+    }
+
+    #[test]
+    fn a_departure_stops_the_room_where_its_entries_end() {
+        // Entries 0 to 119 held with delay 2: requests 0 to 121 can run.
+        assert_eq!(agreed_stop(120, 2, 240), 122);
+        assert_eq!(agreed_stop(0, 2, 240), 2);
+        assert_eq!(agreed_stop(239, 2, 240), 240);
+        assert_eq!(parse_stop(&stop_message(122)), Some(122));
+        for message in [&b"stop 12"[..], b"stop x\n", b"go 1\n", b"\xff"] {
+            assert_eq!(parse_stop(message), None);
+        }
+    }
+
+    #[test]
     fn a_hello_is_checked_against_this_peers_session() {
         let ours = Contract::parse(CONTRACT).unwrap();
         assert_eq!(
-            check_hello(&hello(CONTRACT, &[1, 3], 2, 240), &ours, 2, 240),
+            check_hello(&hello(CONTRACT, &[1, 3], &[0], 2, 240), &ours, &[0], 2, 240),
             Ok(vec![1, 3])
         );
-        let reasons = check_hello(&hello(CONTRACT, &[1], 3, 120), &ours, 2, 240).unwrap_err();
+        let reasons =
+            check_hello(&hello(CONTRACT, &[1], &[2], 3, 120), &ours, &[0], 2, 240).unwrap_err();
         assert_eq!(
             reasons,
             [
+                "the peer seats this peer on ports 3, not 1",
                 "another input delay: here 2, the peer 3",
                 "another session length: here 240 requests, the peer 120",
             ]
         );
         let native = CONTRACT.replace("cpu reference", "cpu native");
-        let reasons = check_hello(&hello(&native, &[1], 2, 240), &ours, 2, 240).unwrap_err();
+        let reasons =
+            check_hello(&hello(&native, &[1], &[0], 2, 240), &ours, &[0], 2, 240).unwrap_err();
         assert!(reasons[0].contains("cpu native"), "{reasons:?}");
         for message in [&b"hello"[..], b"\xff\n", b"hi ports 2\nx"] {
-            assert!(check_hello(message, &ours, 2, 240).is_err());
+            assert!(check_hello(message, &ours, &[0], 2, 240).is_err());
         }
-        let bad_ports = check_hello(b"hello ports 9 delay 2 fields 240\n", &ours, 2, 240);
+        let bad_ports = check_hello(
+            b"hello ports 9 you 1 delay 2 fields 240\n",
+            &ours,
+            &[0],
+            2,
+            240,
+        );
         assert!(
             bad_ports
                 .unwrap_err()

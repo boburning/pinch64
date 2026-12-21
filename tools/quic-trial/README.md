@@ -35,8 +35,21 @@ A peer accepts links from some peers and connects to others:
   side of a link accepts only the certificates of the room's other peers,
   pinned by SHA-256, the way an invitation would carry them. TLS 1.3 checks
   the signatures, so a peer must also hold a pinned certificate's key. An
-  accepting peer requires a client certificate. Any pinned peer may take
-  any link: the trial does not bind a pin to a seat.
+  accepting peer requires a client certificate.
+- **Seats.** Each pin is bound to the seat the room gave that peer
+  (`--peer-pin PIN@PORTS`), as an invitation for one seat would carry it.
+  A peer first checks its own invitation and stops with exit 2 when a key
+  appears twice or two seats, its own included, share a port. The hello
+  carries the connecting peer's ports and the seat it expects the
+  accepting peer to hold. The accepting peer refuses, before it answers
+  anyone, a hello whose ports are not exactly the seat of the key that
+  sent it, a hello that expects another seat for itself, and a key that is
+  already linked. The welcome carries the accepting peer's own seat, and
+  the connecting peer checks it again. So a peer cannot take another
+  peer's ports, even when the room would still own every port once, as
+  long as a peer it links to holds the true invitation. The checks are of
+  claims at setup: guests trust the host to relay entries, and in a
+  host-routed room a guest's seats for the other guests go unchecked.
 - **Local checks.** Before connecting, each peer checks that its own
   contract file describes the session it runs: the `program` line must
   match the image, the `ports` line the script's connected ports, and the
@@ -45,18 +58,22 @@ A peer accepts links from some peers and connects to others:
   are taken from the file as written, so the trial trusts that the file came
   from the same build.
 - **Setup.** On one bidirectional stream per link, the connecting peer
-  sends its ports, its input delay, its session length and its
+  sends its ports, the seat it expects the accepting peer to hold, its
+  input delay, its session length and its
   [session contract](../../docs/MULTIPLAYER.md#deterministic-session-contract)
   (written by `pinch64 cartridge rollback --delay --contract-out`). The
   accepting peer waits for every link it accepts, checks that the room's
   ports fit, then answers them all:
-  `welcome`, with the ports it will send on that link and a link epoch, or
+  `welcome`, with the ports it will send on that link, its own seat and a
+  link epoch, or
   `refused`, with one reason per line. If one peer is refused, the others
   are told "another peer was refused". A host-routed host therefore checks
   the whole room before any peer boots. A direct room cannot promise that:
   a peer that has already been answered boots, and a link that fails later
-  between two other peers ends its session instead (see below). The connecting peer checks that
-  the welcome's ports are not its own and not heard on another link. Last,
+  between two other peers ends its session instead (see below). The
+  connecting peer checks that the welcome's own seat is the accepting
+  key's seat, and that the welcome's ports include that seat and are not
+  its own and not heard on another link. Last,
   each peer checks that its own ports and those of its links cover every
   connected port once. The setup message is read up to 64 KiB.
 - **Inputs.** Each link carries QUIC datagrams in both directions. A
@@ -74,7 +91,7 @@ A peer accepts links from some peers and connects to others:
 - **Schedule.** Request `r` runs every port's entry `r - DELAY`, and every
   connected port is at rest before the first, as with
   `pinch64 cartridge rollback --delay`. A peer that lacks an entry waits
-  for up to `--timeout-ms` (10 s by default). A peer resends on a link
+  for up to twice `--timeout-ms` (10 s by default). A peer resends on a link
   whenever it has sent nothing on it for 5 ms. With `--pace-hz 60` each peer
   starts request `r` no earlier than `r / 60` s after its setup ended;
   without it, each runs as fast as its entries arrive.
@@ -95,6 +112,24 @@ A peer accepts links from some peers and connects to others:
   close with code 2 from the other peer counts as its final
   acknowledgement on that link. A peer exits 0 only after a complete
   session.
+- **Departure** (host-routed rooms). A guest given `--leave-at N` waits
+  before request N until the host holds its entries, then closes its link
+  with code 3 and exits 0. A guest given `--vanish-at N` exits there
+  without closing, so the host finds it only by the idle timeout, which is
+  `--timeout-ms`. A wait for an entry, and the wait at the end of a
+  session, give up only after twice that. When a guest's link ends either
+  way, the host records why (`left`, `lost` or the link's error) and the
+  number of that guest's entries it holds, H. It stops the room before
+  request S = H + DELAY: no peer can run that request or a later one,
+  because it would need an entry the host does not have. The host keeps
+  relaying what it holds and sends each remaining guest `stop S` on a new
+  QUIC stream. It keeps that guest's link open until QUIC acknowledges the
+  stream's data. Every remaining peer runs exactly the requests before S,
+  finishes its links for those entries, exits 0 and reports `stopped_at`.
+  A second departure can only lower S; no run tested one. A leaving guest
+  reports `complete` false if the host had not acknowledged its entries in
+  time. A guest whose link to the host ends still fails, as does every
+  peer of a direct room.
 
 The expectation does not come from the transport. `room` runs one plain
 session that applies the script with the same delay, records the SHA-256 of
@@ -141,12 +176,25 @@ datagrams and bytes sent, datagrams dropped, received and rejected, stale
 entries, stalls (requests that waited for an entry) and their time,
 requests that started late for their pace, each link's ports and QUIC
 round-trip estimate, setup time and emulation time. With
-`--case guest-key`, `host-key`, `other-contract`, `other-delay` or
-`port-overlap` the last peer is wrong in that way (in `host-key` it pins
-a stranger in place of the first peer). `refused` is then true only when
+`--case guest-key`, `host-key`, `other-contract`, `other-delay`,
+`port-overlap` or `seat-swap` the last peer is wrong in that way. In
+`host-key` it pins a stranger in place of the first peer. In
+`port-overlap` it claims the first peer's seat, and in `seat-swap` (three
+or more peers) it and the peer before it each claim the other's seat. A
+peer that claims another seat holds an invitation altered to agree with
+its claim, so it passes its own checks. `refused` is then true only when
 every peer exits 1 before any field and reports no session. In
 `other-delay` the faulty peer's contract also carries its own delay, so it
-passes its local checks and another peer refuses it.
+passes its local checks and another peer refuses it. With
+`--case guest-leaves` or `guest-vanishes` (host-routed only) the last
+peer leaves or goes silent at request `--depart-at` (default `--fields` /
+2). `matched` is then true only when every remaining peer reports the same
+`stopped_at`, and every peer's digests match the plain session up to where
+it stopped or left. The host must also report exactly that peer's seat
+departing, for the case's cause, with the stop equal to its held entries
+plus the delay and no later than the departing request plus the delay. For
+`guest-leaves` the stop must be exactly that, and the leaving peer must
+report leaving there.
 
 ## Results
 
@@ -258,23 +306,63 @@ its link to peer 2 closed. The driver's cases put the fault in the last
 peer, which the first peer sees, so they do not show this. A host-routed
 room has no links between guests, so its host decides the whole room.
 
+Seats were 1 / 2,3,4 for two peers, 1 / 2 / 3,4 for three and
+1 / 2 / 3 / 4 for four.
+
 | Case | Reason given |
 | --- | --- |
 | guest-key | The first peer rejects the client certificate: "the peer's certificate is not a pinned one". |
 | host-key | The faulty peer rejects the first peer's server certificate with the same reason. |
 | other-contract | "another CPU engine: here `cpu reference`, the peer `cpu native`" |
 | other-delay | "another input timeline (prediction, or the input delay): here `timeline delay 2`, the peer `timeline delay 3`" and "another input delay: here 2, the peer 3" |
-| port-overlap | "the peers must own the connected ports 1,2,3,4, each once" |
+| port-overlap | "the peer seats this peer on ports 4, not 1" (four peers; "ports 3,4" with three, "ports 2,3,4" with two) |
+| seat-swap | "the peer's key holds ports 3, not 4" and "the peer's key holds ports 4, not 3" (four peers); "ports 2, not 3,4" and "ports 3,4, not 2" (three peers) |
+
+Every case refused with two, three and four peers, host-routed and
+direct (`seat-swap` with three and four): 34 of 34 rooms, every peer
+exiting 1 before any peer booted. A guest whose invitation put the host's
+key on another seat than the host and the other guests did was also
+refused by the host before any peer booted. Without the binding a seat swap
+would run, since the room still owns every port once. On the same code,
+24 sessions (two, three and four peers, both topologies, no faults and 30%
+loss with reordering, two runs each, paced at 60 Hz) matched.
 
 Each local check also refused its case before connecting, with exit 2: a
 contract whose `timeline`, `program` or `ports` line disagrees with
 `--delay`, the image or the script, and a script that unplugs a port in the
 middle of the session.
 
-The trial's own checks: `cargo test --release` (7 tests: the datagram
-format, the entry store, the drop choice, ports, a room's coverage and the
-hello check),
-`cargo clippy --release --all-targets` and `cargo fmt --check`.
+### Departure
+
+Host-routed rooms of two, three and four peers (seats as above), 240
+requests at 60 Hz with delay 2 and `--timeout-ms 2000`. The last guest left
+or went silent at request 120. Each case ran with no faults and with 30%
+loss and reordering, twice: 24 of 24 rooms matched. Every remaining peer
+stopped at the same request, and every peer's digests matched the plain
+session up to its stop.
+
+- `guest-leaves` stopped at 122 every time, as the host held entries 0 to
+  119. The longest wait on a remaining peer was 0 to 45 ms.
+- `guest-vanishes` stopped at 122, or at 121 in two lossy rooms where the
+  host held one entry fewer. The remaining peers waited about 2 s, which is
+  the idle timeout.
+
+Departures at the end also matched: three peers unpaced with
+`--timeout-ms 1000` and `--depart-at 239`, three runs of each case, and
+four peers paced with 30% loss and reordering, vanishing at 238. Each
+stopped at 240. A build that delayed the stop message by 40 ms or 300 ms,
+standing in for a lost stream packet, still matched; before the host
+waited for the acknowledgement, a 40 ms delay failed a room (found in
+review). Stream packets are not covered by the fault injection, which
+drops datagrams only.
+
+On the same code normal rooms of every size in both topologies, with and
+without 30% loss, matched to the end, and the refusal cases were refused.
+The driver refuses a departure case in a direct room.
+
+The trial's own checks: `cargo test --release` (9 tests: the datagram
+format, the entry store, the drop choice, ports, seats, a room's coverage,
+the agreed stop and the hello check), `cargo clippy --release --all-targets` and `cargo fmt --check`.
 
 `cargo deny --config ../../deny.toml check` (cargo-deny 0.22.3) found no
 advisories. It reports four license errors, because these licenses are not
@@ -337,13 +425,19 @@ and one direct room between WSL and Windows all matched again.
 - Real networks between machines, firewalls, address changes and latency
   under a real network profile. On loopback a relay adds little; on a real
   network a relayed entry also crosses the host's path.
-- A pin bound to a seat: any pinned peer may take any link. The trial
-  also trusts its peers' acknowledgements: one that claims more than was
-  sent would make the sender skip entries.
+- Changing seats during a session.
+- Two peers that both swap seats agree with each other, so a two-peer
+  room cannot see the swap.
+- The trial trusts its peers' acknowledgements: one that claims more than
+  was sent would make the sender skip entries.
 - More than one room per process, and late joiners.
 - Rollback over the transport. The trial runs delay sessions only.
 - Rendering, native engines, macOS and Android.
-- Reconnection and session recovery (M6-05, #413).
+- Reconnection and session recovery (M6-05, #413). After a departure the
+  room stops; nobody rejoins.
+- A departure in a direct room, and the host's own departure, which ends
+  the room without an agreed stop (host migration is M6-05).
+- Coordinated pause and resume, and saving the stopped session's progress.
 - A contract from another build: apart from the `program`, `ports` and
   `timeline` lines, the trial trusts its own file as written, and it always
   runs from boot with the reference engines and no patches.

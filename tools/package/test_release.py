@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import libretro
@@ -87,6 +88,51 @@ class Cli(unittest.TestCase):
             ).stdout
         self.assertEqual(out.splitlines(), ["tag=v0.2.0-preview.2", "build=true", f"latest={B}"])
 
+    def selected_tools_plan(self, event, source):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cargo, tags, script = root / "Cargo.toml", root / "tags", root / "release.py"
+            cargo.write_text('[workspace.package]\nversion = "0.1.0"\n')
+            tags.write_text(f"{B}\trefs/tags/v0.1.0-preview.3\n")
+            script.write_text(source)
+            return subprocess.run(
+                [sys.executable, "-I", "-B", release.__file__, "plan", "--event", event,
+                 "--ref", "refs/heads/main", "--commit", A, "--tags", tags, "--cargo-toml", cargo,
+                 "--release-tools", script], capture_output=True, text=True,
+            )
+
+    def test_schedule_skips_an_older_selected_tool_revision_before_building(self):
+        # Older releases provided plan/assemble but no workflow contract or new
+        # commands. The source is inspected rather than imported or executed.
+        legacy = 'import argparse\nraise RuntimeError("must not execute selected tools")\n'
+        result = self.selected_tools_plan("schedule", legacy)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "tag=v0.1.0-preview.4", "build=false", f"latest={B}", "reason=release-tools",
+        ])
+
+    def test_manual_run_explains_an_older_selected_revision_without_building(self):
+        result = self.selected_tools_plan("workflow_dispatch", "# legacy tools without a contract\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("selected commit lacks release-tool contract", result.stderr)
+        self.assertIn("wait for Required on a compatible main commit", result.stderr)
+        self.assertNotIn("build=true", result.stdout)
+
+    def test_compatible_selected_revision_keeps_scheduled_and_manual_builds(self):
+        for event in ("schedule", "workflow_dispatch"):
+            result = self.selected_tools_plan(event, Path(release.__file__).read_text())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["tag=v0.1.0-preview.4", "build=true", f"latest={B}"])
+
+    def test_contract_requires_one_literal_declaration_not_a_comment_or_dynamic_value(self):
+        for source in ('# RELEASE_CONTRACT = "pinch64-release/v2"\n',
+                       'RELEASE_CONTRACT = "pinch64-release/future"\n',
+                       'RELEASE_CONTRACT = get_contract()\n',
+                       'RELEASE_CONTRACT = "pinch64-release/v2"\n' * 2,
+                       'this is not valid Python !'):
+            with self.subTest(source=source):
+                self.assertFalse(release.compatible_tools(source))
+
 
 TAG = "v0.1.0-preview.4"
 RUNTIME_SOURCES = [
@@ -104,11 +150,16 @@ PUBLIC = [
     "Pinch64-RetroArch-core-0.1.0-preview.4-Linux-x64.zip",
     "Pinch64-0.1.0-preview.4-source.tar.gz",
     "Pinch64-0.1.0-preview.4-Linux-x64.AppImage",
-    *RUNTIME_SOURCES,
+    "Pinch64-0.1.0-preview.4-AppImage-runtime-source.tar.gz",
     "Pinch64-0.1.0-preview.4-debug-symbols.zip",
     "SHA256SUMS",
 ]
 STAMP = (2026, 12, 18, 12, 3, 48)
+CHANGES = {
+    "format": "pinch64-release-changes/v1", "tag": TAG, "commit": A,
+    "previous": "v0.1.0-preview.3", "previous_commit": B,
+    "commits": [{"sha": A, "message": "Simplify release downloads\n\nRelease-note: Find the player and Linux fallback more easily."}],
+}
 
 
 def write_archive(path, entries):
@@ -124,12 +175,121 @@ def write_archive(path, entries):
                 archive.addfile(member, io.BytesIO(data))
 
 
+class Changes(unittest.TestCase):
+    @staticmethod
+    def published(tag, **overrides):
+        return {"tag_name": tag, "published_at": "2026-12-18T12:00:00Z",
+                "draft": False, "prerelease": True,
+                "assets": [{"name": f"Pinch64-{tag.removeprefix('v')}-Windows-x64.zip",
+                            "state": "uploaded", "size": 40}], **overrides}
+
+    @staticmethod
+    def comparison(rows, status="ahead", base=B, total=None):
+        return {"status": status, "base_commit": {"sha": base},
+                "total_commits": len(rows) if total is None else total,
+                "commits": [{"sha": sha, "commit": {"message": message}} for sha, message in rows]}
+
+    def test_previous_preview_excludes_drafts_stable_source_only_and_current_release(self):
+        previous = "v0.1.0-preview.3"
+        publications = [self.published(TAG), self.published("v0.1.0-preview.9", draft=True),
+                        self.published("v0.1.0", prerelease=False),
+                        self.published("qt-sources-6.12.1"),
+                        self.published("v0.1.0-preview.8", assets=[]),
+                        self.published(previous)]
+        with mock.patch.object(release, "gh_pages", side_effect=[
+            [publications[:3], publications[3:]],
+            [self.comparison([("c" * 40, "First change")], total=2),
+             self.comparison([(A, "Second change")], total=2)],
+        ]) as api:
+            result = release.collect_changes(TAG, A)
+        self.assertEqual(result["previous"], previous)
+        self.assertEqual([row["sha"] for row in result["commits"]], ["c" * 40, A])
+        self.assertEqual(api.call_args_list, [mock.call("releases?per_page=100"),
+                         mock.call(f"compare/{previous}...{A}?per_page=100")])
+
+    def test_a_newer_or_divergent_preview_does_not_become_an_older_tags_baseline(self):
+        releases = [self.published("v0.1.0-preview.7", published_at="2026-12-20T00:00:00Z"),
+                    self.published("v0.1.0-preview.6", published_at="2026-12-19T00:00:00Z"),
+                    self.published("v0.1.0-preview.3")]
+        with mock.patch.object(release, "gh_pages", side_effect=[
+            [releases], [self.comparison([], "behind")], [self.comparison([], "diverged")],
+            [self.comparison([(A, "Correct interval")])],
+        ]):
+            result = release.collect_changes(TAG, A)
+        self.assertEqual(result["previous"], "v0.1.0-preview.3")
+
+    def test_first_preview_identifies_only_the_exact_commit(self):
+        with mock.patch.object(release, "gh_pages", side_effect=[
+            [[]], [{"sha": A, "commit": {"message": "Initial application preview"}}],
+        ]):
+            result = release.collect_changes(TAG, A)
+        summary, expanded = release.change_notes(result)
+        self.assertIsNone(result["previous"])
+        self.assertIn("First application preview", summary)
+        self.assertIn("Initial application preview", summary)
+        self.assertIn(A[:12], expanded)
+
+    def test_identical_commit_has_no_invented_changes(self):
+        with mock.patch.object(release, "gh_pages", side_effect=[
+            [[self.published("v0.1.0-preview.3")]], [self.comparison([], "identical", base=A)],
+        ]):
+            result = release.collect_changes(TAG, A)
+        self.assertEqual(result["commits"], [])
+        self.assertIn("No source changes", release.change_notes(result)[0])
+
+    def test_truncated_or_changed_comparison_pages_fail(self):
+        correct = self.comparison([(A, "Candidate")])
+        bad_pages = [[], [{**correct, "total_commits": 2}],
+                     [self.comparison([("c" * 40, "First")], total=2),
+                      self.comparison([(A, "Second")], base="d" * 40, total=2)],
+                     [self.comparison([(A, "Duplicate"), (A, "Duplicate")])]]
+        for pages in bad_pages:
+            with self.subTest(pages=pages), mock.patch.object(release, "gh_pages", side_effect=[
+                [[self.published("v0.1.0-preview.3")]], pages,
+            ]), self.assertRaises(release.Failure):
+                release.collect_changes(TAG, A)
+
+    def test_notes_use_reviewed_release_lines_and_escape_commit_markup(self):
+        changes = {**CHANGES, "commits": [
+            {"sha": "c" * 40, "message": "Routine dependency maintenance"},
+            {"sha": A, "message": "Fix launch\n\nRelease-note: Open <games> without [guessing](https://example.org)."},
+        ]}
+        summary, expanded = release.change_notes(changes)
+        self.assertNotIn("Routine dependency", summary)
+        self.assertIn("Routine dependency", expanded)
+        self.assertIn("Open &lt;games&gt; without \\[guessing\\]", summary)
+        self.assertNotIn("[guessing](https", summary)
+        self.assertIn(f"/compare/{B}...{A}", summary)
+
+    def test_ordinary_commit_subjects_are_a_concrete_fallback(self):
+        changes = {**CHANGES, "commits": [{"sha": A, "message": "Correct the AppImage filename example\n\nDetails."}]}
+        summary, _ = release.change_notes(changes)
+        self.assertIn("Correct the AppImage filename example", summary)
+        self.assertNotIn("Details.", summary)
+
+    def test_missing_duplicate_or_wrong_revision_changes_fail(self):
+        for changes in ({**CHANGES, "commits": []},
+                        {**CHANGES, "commits": CHANGES["commits"] * 2},
+                        {**CHANGES, "commits": [{"sha": B, "message": "Wrong build"}]},
+                        {**CHANGES, "previous": "qt-sources-6.12.1"},
+                        {**CHANGES, "commit": B}):
+            with self.subTest(changes=changes), self.assertRaises(release.Failure):
+                release.notes(TAG, A, "1.19.1", changes)
+
+    def test_inventory_command_reports_the_exact_public_contract(self):
+        result = subprocess.run([sys.executable, "-I", "-B", release.__file__, "inventory", "--tag", TAG],
+                                check=True, capture_output=True, text=True)
+        self.assertEqual(result.stdout.splitlines(), PUBLIC)
+
+
 class Assemble(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.out = root / "out"
+        self.changes = root / "changes.json"
+        self.changes.write_text(json.dumps(CHANGES))
         self.inputs = []
         self.players = {}
         self.cores = {}
@@ -213,16 +373,16 @@ class Assemble(unittest.TestCase):
             write_archive(path, [("MANIFEST.json", data), ("payload", path.name.encode())])
 
     def assemble(self):
-        return release.assemble(A, TAG, self.out, self.inputs)
+        return release.assemble(A, TAG, self.out, self.inputs, CHANGES)
 
-    def test_only_the_fourteen_public_files_and_notes_are_staged(self):
+    def test_only_the_nine_public_files_and_notes_are_staged(self):
         published = self.assemble()
         folder = self.out / "release"
         self.assertEqual(list(self.out.iterdir()), [folder])
         self.assertEqual(published, [folder / name for name in PUBLIC])
         self.assertCountEqual(folder.iterdir(), [*published, folder / "NOTES.md"])
         inputs = [self.players["windows"], self.players["linux"],
-                  self.cores["windows"], self.cores["linux"], self.source, self.image, *self.sources]
+                  self.cores["windows"], self.cores["linux"], self.source, self.image]
         for path, original in zip(published, inputs):
             self.assertEqual(path.read_bytes(), original.read_bytes())
         self.assertEqual(published[-1].read_text().splitlines(), [
@@ -231,7 +391,7 @@ class Assemble(unittest.TestCase):
         text = (folder / "NOTES.md").read_text(encoding="utf-8")
         self.assertIn(f"/commit/{A}", text)
         self.assertIn(f"/blob/{A}/tools/package/PLAYER.md", text)
-        self.assertIn("Which download do I need?", text)
+        self.assertIn("Get Pinch64", text)
         for name in PUBLIC:
             self.assertIn(f"[`{name}`](https://github.com/boburning/pinch64/releases/download/{TAG}/{name})", text)
         for detail in ("Slint 1.19.1", "GPL-3.0-only", "GPL-3.0-or-later", "SOURCE.md",
@@ -239,6 +399,55 @@ class Assemble(unittest.TestCase):
             self.assertIn(detail, text)
         for obsolete in ("Qt", "ICU", "qt-sources", "Pinch64 package:"):
             self.assertNotIn(obsolete, text)
+        # Public checksums cover the eight uploaded payloads, never old
+        # component names that are now nested in the runtime-source bundle.
+        self.assertEqual(len(published), 9)
+        for name in RUNTIME_SOURCES:
+            self.assertNotIn(name, published[-1].read_text())
+            self.assertNotIn(f"/download/{TAG}/{name}", text)
+        with tarfile.open(published[-3]) as bundle:
+            root = "Pinch64-0.1.0-preview.4-AppImage-runtime-source/"
+            for original in self.sources:
+                self.assertEqual(bundle.extractfile(root + original.name).read(), original.read_bytes())
+            self.assertEqual(bundle.extractfile(root + "type2-runtime.commit").read().decode().strip(),
+                             "fedfad51acc2860b2916a1eef32ba4a500ff31ef")
+            self.assertEqual(bundle.extractfile(root + "aports.commit").read().decode().strip(),
+                             "5245849e14d213abe18d589b4b80d65793327940")
+
+    def test_download_hierarchy_and_changes_are_version_bound(self):
+        self.assemble()
+        text = (self.out / "release/NOTES.md").read_text()
+        self.assertLess(text.index("### What changed"), text.index("### Get Pinch64"))
+        primary = text.split("| To play on | Download |", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(primary.count("/releases/download/"), 2)
+        self.assertIn("Find the player and Linux fallback more easily.", text)
+        self.assertIn(f"/compare/{B}...{A}", text)
+        self.assertIn("Linux without FUSE", text)
+        self.assertIn("### Using RetroArch", text)
+        self.assertLess(text.index("### Source and download verification"), text.index("<details>"))
+        self.assertNotIn("/latest", text)
+        self.assertNotIn("/blob/main/", text)
+
+    def test_runtime_bundle_is_reproducible_and_keeps_the_verified_source_bytes(self):
+        first = self.assemble()
+        self.out = self.out.parent / "second"
+        second = self.assemble()
+        self.assertEqual(first[-3].read_bytes(), second[-3].read_bytes())
+        release.appimage.check_source_bundle(first[-3], {path.name: path for path in self.sources}, TAG, A)
+
+    def test_stale_output_is_not_reused_for_a_different_asset_inventory(self):
+        (self.out / "release").mkdir(parents=True)
+        stale = self.out / "release/old-source.tar.gz"
+        stale.write_bytes(b"previous attempt")
+        with self.assertRaises(FileExistsError):
+            self.assemble()
+        self.assertEqual(list(stale.parent.iterdir()), [stale])
+
+    def test_changes_must_describe_this_exact_release_before_staging(self):
+        for changes in ({**CHANGES, "commit": B}, {**CHANGES, "tag": "v0.1.0-preview.3"}):
+            with self.assertRaisesRegex(release.Failure, "release changes"):
+                release.assemble(A, TAG, self.out, self.inputs, changes)
+        self.assertFalse(self.out.exists())
 
     def test_the_symbols_merge_into_one_reproducible_archive(self):
         first = self.assemble()
@@ -259,14 +468,14 @@ class Assemble(unittest.TestCase):
     def test_the_command_line_prints_only_release_asset_paths(self):
         out = subprocess.run(
             [sys.executable, "-I", "-B", release.__file__, "assemble",
-             "--commit", A, "--tag", TAG, "--out", self.out, *self.inputs],
+             "--commit", A, "--tag", TAG, "--changes", self.changes, "--out", self.out, *self.inputs],
             check=True, capture_output=True, text=True,
         ).stdout.splitlines()
         self.assertEqual(out, ["release/" + name for name in PUBLIC])
 
     def test_the_source_must_come_from_the_linux_core_job(self):
         with self.assertRaisesRegex(release.Failure, "missing release assets: .*linux-x86_64.zip"):
-            release.assemble(A, TAG, self.out, self.inputs[2:] + self.inputs[:2])
+            release.assemble(A, TAG, self.out, self.inputs[2:] + self.inputs[:2], CHANGES)
         self.source.unlink()
         with self.assertRaisesRegex(release.Failure, "missing release assets: .*source.tar.gz"):
             self.assemble()
@@ -382,12 +591,17 @@ class Assemble(unittest.TestCase):
     def test_requires_a_full_revision_and_preview_tag(self):
         for commit, tag in ((A[:12], TAG), (A, "v0.1.0")):
             with self.assertRaises(release.Failure):
-                release.assemble(commit, tag, self.out, self.inputs)
+                release.assemble(commit, tag, self.out, self.inputs, CHANGES)
 
 
 class ReleaseWorkflow(unittest.TestCase):
     def test_the_two_players_feed_the_same_preview_as_the_cores(self):
         workflow = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        planning = workflow.split("\n  plan:\n")[1].split("\n  linux:\n")[0]
+        self.assertIn('git show "$commit:tools/package/release.py" > "$RUNNER_TEMP/selected-release.py"', planning)
+        self.assertIn('--release-tools "$RUNNER_TEMP/selected-release.py"', planning)
+        self.assertIn('if [[ $reason == release-tools ]]', planning)
+        self.assertIn('no packages were built', planning)
         for job, filename in (("player-linux", "player.yml"), ("player-windows", "windows-player.yml")):
             block = workflow.split(f"\n  {job}:\n")[1].split("\n\n")[0]
             self.assertIn("if: needs.plan.outputs.build == 'true'", block)
@@ -406,7 +620,10 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertIn('--out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux"', publish)
         for job in ("player-linux", "windows", "player-windows"):
             self.assertIn(f'"$RUNNER_TEMP/built/release-{job}"', publish)
-        self.assertIn("${#assets[@]} != 14", publish)
+        self.assertIn('release.py inventory --tag "$TAG"', publish)
+        self.assertIn('diff -u "$RUNNER_TEMP/expected-assets.txt" "$RUNNER_TEMP/publish-assets.txt"', publish)
+        self.assertIn('release.py changes --commit "$COMMIT" --tag "$TAG"', publish)
+        self.assertIn('--changes "$RUNNER_TEMP/changes.json"', publish)
         self.assertIn("sha256sum -c SHA256SUMS", publish)
         self.assertIn("labels=release-blocker", publish)
         self.assertIn("--verify-tag", publish)

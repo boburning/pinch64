@@ -67,14 +67,21 @@ freeze the shared implementation for a different workload, then decide whether t
 adopt it. Established translator and runtime components may be reused where they
 fit. A separate contract can use different live state, memory access and scheduling
 while sharing content identity, knowledge, diagnostics, tests and qualified product
-services. This research decision does not adopt a second production engine.
+services. The target remains one original-ROM application. Prototype the candidate
+through a coarse headless session adapter, then extract the shared player interfaces
+its proof actually needs. This research decision does not adopt a second production
+engine or commit to a general rewrite.
 
 Optional cache and known-code preparation remain M3-08/09 within their current
 machine contract. Preparation for the new proof initially belongs to #3/#4.
 Existing exact-revision information may bootstrap integration; distinguish it
 from automatically discovered or execution-learned facts and from title-specific
 behavior. Players must not need source, symbols, manual annotations or separate
-per-game projects. Measure how preparation and maintenance improve across games.
+per-game projects or an installed compiler. Preparation can take longer when the
+benefit earns it, with progress, cancellation and safe publication of validated
+results. Keep knowledge, translated program representations and replaceable host
+artifacts distinct; persistent caching remains optional. Measure how preparation
+and maintenance improve across games.
 
 The [fn64 comparison and experiments](IMPLEMENTATION_PLAN.md#fn64-follow-through)
 prioritize fixes that help several games, controls that respond at the right
@@ -101,19 +108,34 @@ The [qualification](TESTING.md#prepared-native-gameplay-and-transfer) measures r
 game progression, input, audio, ordinary save/reload, first preparation, repeat
 launch, sustained headroom and resources against the current default player.
 Longer preparation is allowed when its measured benefit earns the cost. Freeze
-the runtime, translator changes, integration bridge, recognizers and preparation
-before the second game; account separately for manual facts and behavioral patches.
-Retain negative results and distinguish runtime reuse from automated preparation.
+the runtime, translator changes, integration bridge, recognizers, preparation and
+reusable continuation machinery before the second game; account separately for
+manual facts, reconstruction adaptations and behavioral patches. Retain negative
+results and distinguish runtime reuse from automated preparation.
+
+Between first gameplay and the frozen transfer trial, require the
+[bounded continuation demonstration](TESTING.md#native-continuation-before-adoption)
+before substantial production commitment:
+capture, destroy/recreate and resume with pending work and the unprepared-code
+transition, preserving effects and measuring the wait for a usable boundary and
+restoration cost. A same-build runtime-specific payload is sufficient for this
+architectural evidence. It does not require cross-runtime handoff or make full
+snapshots, rewind or netplay prerequisites for the first gameplay proof. Adoption
+must also account for maintenance owners, upstream forks and the runtime/compiler
+paths that will coexist, converge, remain diagnostic-only or retire. A permanent
+second runtime is an outcome to justify, not an assumption of the experiment.
 
 The completed Slint migration remains the product foundation. Player controls,
 saves, audio/pacing, libretro and packaging continue through existing M4/M5 owners.
 After an adoption decision, qualify an optional native path in those same services,
 initially selected explicitly at launch for supported content and features.
-Checkpoint and resumability design starts early; snapshots, rewind, replay,
-netplay, achievements, Android and libretro qualify separately before being
-offered. D22 Auto cannot change runtimes; future automatic launch-time selection
-needs a separate product decision. This work adds no beta gate, paid service,
-telemetry or additional-device prerequisite and claims no new game support.
+Expose runtime identity separately from CPU execution mode and advertise only its
+qualified capabilities. Retain one ordinary-save persistence owner with verified
+interchange, while checkpoints identify their own runtime contract. Snapshots,
+rewind, replay, netplay, achievements, Android and libretro qualify separately
+before being offered. D22 Auto cannot change runtimes; future automatic launch-time
+selection needs a separate product decision. This work adds no beta gate, paid
+service, telemetry or additional-device prerequisite and claims no new game support.
 
 ## PPSSPP 2.0 follow-through — December 13, 2026
 
