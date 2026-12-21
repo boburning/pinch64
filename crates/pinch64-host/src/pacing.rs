@@ -81,16 +81,18 @@ pub struct PaceDecision {
 
 /// Schedules one guest field per host period. A host that falls behind runs
 /// later requests without waiting until it is back on schedule. Past the
-/// catch-up allowance it restarts the schedule rather than running a burst.
+/// catch-up allowance it restarts the schedule rather than repaying the lag.
 pub struct Pacer {
     period: Duration,
     next: Instant,
 }
 
 impl Pacer {
-    /// About 267 ms at 60 fields per second, near the player's 250 ms audio
-    /// queue. Short loading bursts can be repaid instead of losing time.
+    /// Sixteen periods, so short loading bursts at 1x are repaid instead of
+    /// losing time (#1264). A slowed period still allows no more host time
+    /// than sixteen NTSC fields.
     const MAX_LAG: u32 = 16;
+    const MAX_CATCH_UP: Duration = Duration::from_millis(267);
 
     /// Begin a schedule at the current host time.
     pub fn new(fields_per_second: f64) -> Self {
@@ -126,7 +128,7 @@ impl Pacer {
         self.period = period;
         self.next += self.period;
         let late = now.saturating_duration_since(self.next);
-        let rebased = late > self.period * Self::MAX_LAG;
+        let rebased = late > (self.period * Self::MAX_LAG).min(Self::MAX_CATCH_UP);
         if rebased {
             self.next = now;
         }
@@ -198,5 +200,39 @@ mod tests {
             }
         );
         assert_eq!(step(10, 213).delay, ms(8));
+    }
+
+    #[test]
+    fn lag_under_the_allowance_is_repaid_then_waits_resume() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut pacer = Pacer {
+            period: ms(10),
+            next: start,
+        };
+        // One 100 ms step leaves 90 ms of lag; 1 ms steps then run without
+        // waiting until the schedule is reached, and waits come back.
+        let first = pacer.advance_at(ms(10), start + ms(100));
+        assert_eq!(
+            (first.late, first.rebased, first.delay),
+            (ms(90), false, ms(0))
+        );
+        let delays: Vec<_> = (1..=12)
+            .map(|i| pacer.advance_at(ms(10), start + ms(100 + i)).delay)
+            .collect();
+        assert!(delays[..10].iter().all(Duration::is_zero), "{delays:?}");
+        assert_eq!(&delays[10..], &[ms(9), ms(18)]);
+    }
+
+    #[test]
+    fn a_slowed_period_allows_at_most_sixteen_ntsc_fields() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut pacer = Pacer {
+            period: ms(67),
+            next: start,
+        };
+        assert!(!pacer.advance_at(ms(67), start + ms(67 + 267)).rebased);
+        assert!(pacer.advance_at(ms(67), start + ms(134 + 268)).rebased);
     }
 }

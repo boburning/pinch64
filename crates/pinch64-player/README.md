@@ -488,7 +488,10 @@ on a new game.
   resume after at least 2,400 frames overflowed without a positive pull.
   A full 12,000-frame queue followed by a 512-frame pull then discards
   6,688, supplies 512 and retains 4,800. A zero-length pull leaves the
-  trim pending. Clearing the queue cancels it.
+  trim pending. Clearing the queue cancels it. While the worker repays pacing lag
+  without a rebase, each such step also drops the oldest frames above the
+  2,400-frame target plus the latest pull, so a repaid burst skips audio
+  instead of leaving it delayed. Those frames count here too.
 - `failed_writes` and `failed_write_frames` count rejected submissions
   to the SDL stream and the frames offered in them, including silence.
   These counters can include the final drain. A device recovery keeps

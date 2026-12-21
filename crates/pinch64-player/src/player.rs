@@ -3233,6 +3233,10 @@ impl Active {
         }
         let period = pace_for(ticks - before);
         let decision = self.pacer.advance_at(period, end);
+        if !decision.late.is_zero() && !decision.rebased {
+            // Repaying lag delivers PCM faster than it plays.
+            exchange.audio.cap_backlog();
+        }
         let work = end.duration_since(start);
         output.pacing_health.step(decision, work);
         let request = output.pacing_health.requests;

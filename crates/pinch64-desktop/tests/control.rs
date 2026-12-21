@@ -967,7 +967,8 @@ fn control_pacing_resumes_on_the_guest_clock_and_stops_at_the_frame_limit() {
         let late = plan["late_ns"].as_u64().unwrap();
         let delay = plan["delay_ns"].as_u64().unwrap();
         assert!(late == 0 || delay == 0);
-        assert_eq!(plan["rebased"], late > 4 * period);
+        // Sixteen periods, at most 267 ms of host time.
+        assert_eq!(plan["rebased"], late > (16 * period).min(267_000_000));
         total += period;
     }
     // Two independently rounded requests at 93.75 MHz. Do not depend on
