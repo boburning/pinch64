@@ -87,6 +87,10 @@ export struct Screen {
     quick: bool,
     // A short notice over the game, such as "State saved".
     notice: string,
+    // The latest hotkey result, spoken once by a screen reader whether
+    // playing or paused. Each new result flips told-odd.
+    told: string,
+    told-odd: bool,
     speed-editable: bool,
     status: string,
     copied-folder: string,

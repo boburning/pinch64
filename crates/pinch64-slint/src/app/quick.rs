@@ -219,6 +219,11 @@ impl super::Desktop {
             return false;
         }
         self.quick = Some(run);
+        // The menu rows wait while paused. Leave focus on the row it was on
+        // instead of returning it to Resume, so the result is heard.
+        if self.view.phase == Phase::Paused {
+            self.progress.focus = intent;
+        }
         true
     }
 
@@ -260,6 +265,7 @@ impl super::Desktop {
 
     /// A notice over the game during play, or the pause menu's status.
     pub(super) fn tell(&mut self, text: SharedString) {
+        self.told = (text.clone(), !self.told.1);
         if self.view.phase == Phase::Playing {
             self.notice = Some((text, Instant::now() + NOTICE));
         } else {

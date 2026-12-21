@@ -100,6 +100,17 @@ component PlayNotice inherits Text {
     accessible-role: text;
 }
 
+// Speaks its text once through a screen reader when it appears, without
+// taking focus or drawing anything.
+component Announcement {
+    in property <string> text;
+    width: 0px;
+    height: 0px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-live-region: polite;
+}
+
 export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
     in property <Screen> screen;
@@ -690,5 +701,16 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    // A hotkey result such as "State saved" is shown over the game or on
+    // the pause menu, away from focus. A new announcer speaks it, so each
+    // result alternates between two and a repeated result is spoken again.
+    // The second sits one item deeper: the new announcer can reuse the old
+    // one's freed component id, and only a different item index then gives
+    // it a new accessibility node instead of a silent update.
+    if root.screen.told != "" && root.screen.told-odd : Announcement { text: root.screen.told; }
+    if root.screen.told != "" && !root.screen.told-odd : Rectangle {
+        Announcement { text: root.screen.told; }
     }
 }
