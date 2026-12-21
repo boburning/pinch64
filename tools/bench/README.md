@@ -1528,11 +1528,17 @@ Slint reports with `worker_pacing.timeline` must agree on that counter.
 Restart or loading a temporary state between reports invalidates the pair,
 even if the final guest clock is ahead. Fast-forward between them does too:
 `worker_pacing.uncapped_requests` and slow motion's `slow_requests` must
-agree. Older reports can omit these
-counters on both sides. Check the session and uninterrupted play yourself
-in every case. These counters can repeat in another session and cannot
-detect a hold, but a hold ends the resumed `worker_run`, which the reader
-requires.
+agree. Older reports can omit these counters on both sides.
+
+Current Slint reports include `guest_ticks`, `rebased_late_ns` and
+`remaining_late_ns` together in each `worker_run`. The reader checks the
+resumed run's ticks against the change in the guest clock. This catches
+a frame-advance step even before the first paced request. A first report
+can lack a run. Earlier Slint pairs without the group still use the run
+counts and a bound based on peak lag. Check the session and uninterrupted
+play yourself in every case. A hold can end before any step and counters
+can repeat in another session.
+
 The [earlier installed baseline](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790917686)
 has session totals alone. They cannot reconstruct that run’s bursts.
 
@@ -1615,6 +1621,11 @@ progress and session identity cannot be proven from the reports.
   measures elapsed work, including blocking. Inspect waits, cost thresholds,
   late bursts, rebases, short pulls, missing or dropped frames, trims,
   startup and recovery silence and failed writes separately.
+- In `worker`, compare `rebased_late_ns` (lag absorbed by resets) with
+  `remaining_late_ns` (lag at the last completion after any reset).
+  A final rebase counts once and leaves zero lag outstanding. A late
+  finish without a rebase can leave a short interval below 1× at Pause
+  while the worker is catching up. Keep the observed pace unchanged.
 
 Repeat a short deficit on a second crossing or a longer stretch. If no
 clear failure appears, extend each demanding route to at least a minute of

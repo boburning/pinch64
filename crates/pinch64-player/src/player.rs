@@ -723,6 +723,8 @@ impl PacingHealth {
 #[derive(Default, Clone, Copy)]
 pub struct WorkerRun {
     pub requests: u64,
+    /// Guest clock advance in just these paced requests.
+    pub guest_ticks: u64,
     pub work_over_period: u64,
     pub work_over_two_periods: u64,
     pub work_over_four_periods: u64,
@@ -734,11 +736,23 @@ pub struct WorkerRun {
     pub longest_late_burst: u64,
     pub max_late_ns: u64,
     pub max_late_request: u64,
+    /// Total lag by which rebases moved the schedule forward.
+    pub rebased_late_ns: u64,
+    /// Lag left to repay after the last completion, zero after a rebase.
+    pub remaining_late_ns: u64,
 }
 
 impl WorkerRun {
-    fn observe(&mut self, request: u64, period: Duration, work: Duration, late: Duration) {
+    fn observe(
+        &mut self,
+        request: u64,
+        ticks: u64,
+        period: Duration,
+        work: Duration,
+        decision: PaceDecision,
+    ) {
         self.requests += 1;
+        self.guest_ticks += ticks;
         self.work_over_period += u64::from(work > period);
         self.work_over_two_periods += u64::from(work > period * 2);
         self.work_over_four_periods += u64::from(work > period * 4);
@@ -747,7 +761,14 @@ impl WorkerRun {
             self.max_work_ns = work_ns;
             self.max_work_request = request;
         }
-        if late.is_zero() {
+        let late_ns = decision.late.as_nanos() as u64;
+        self.remaining_late_ns = if decision.rebased {
+            self.rebased_late_ns += late_ns;
+            0
+        } else {
+            late_ns
+        };
+        if decision.late.is_zero() {
             self.consecutive_late = 0;
             return;
         }
@@ -757,7 +778,6 @@ impl WorkerRun {
         self.late_bursts += u64::from(self.consecutive_late == 0);
         self.consecutive_late += 1;
         self.longest_late_burst = self.longest_late_burst.max(self.consecutive_late);
-        let late_ns = late.as_nanos() as u64;
         if late_ns > self.max_late_ns {
             self.max_late_ns = late_ns;
             self.max_late_request = request;
@@ -3463,7 +3483,8 @@ impl Active {
             }
             return end + decision.delay;
         }
-        let period = pace_for(ticks - before);
+        let elapsed = ticks - before;
+        let period = pace_for(elapsed);
         let decision = self.pacer.advance_at(period, end);
         // Repaying lag delivers the next fields faster than they play.
         self.repaying = !decision.late.is_zero() && !decision.rebased;
@@ -3483,7 +3504,7 @@ impl Active {
         } else {
             output
                 .worker_run
-                .observe(request, period, work, decision.late);
+                .observe(request, elapsed, period, work, decision);
             output.work_budget.observe(period, work);
         }
         drop(output);
@@ -5815,37 +5836,43 @@ mod tests {
     fn worker_run_separates_cost_from_late_bursts_and_session_peaks() {
         let mut output = Output::default();
         let mut pacer = Pacer::new(60.0);
-        let ns = Duration::from_nanos;
+        let ms = Duration::from_millis;
+        let ticks = 937_500; // 10 ms at 93.75 MHz
         let origin = Instant::now() + Duration::from_secs(1);
         // A slow start rebases the pacer on a known instant. Preserve the
         // larger session peak, but start the next observation with no debt.
-        let startup = pacer.advance_at(ns(10), origin);
+        let startup = pacer.advance_at(ms(10), origin);
         assert!(startup.rebased);
-        output.pacing_health.step(startup, ns(500));
-        output.worker_run.observe(1, ns(10), ns(500), startup.late);
+        output.pacing_health.step(startup, ms(500));
+        output
+            .worker_run
+            .observe(1, ticks, ms(10), ms(500), startup);
         output.reset_worker_run();
 
-        // With 10 ns periods the deadlines are 10, 20, 30, then 201 after
-        // the rebase at 191, past the 160 ns allowance. A short request at
+        // With 10 ms periods the deadlines are 10, 20, 30, then 201 after
+        // the rebase at 191, past the 160 ms allowance. A short request at
         // 25 is still late. Finishing on the deadline at 211 splits the two
         // bursts.
-        for (end, work) in [
-            (20, 20),
-            (25, 5),
-            (191, 166),
-            (205, 14),
-            (211, 6),
-            (221, 10),
-            (261, 40),
+        for (end, work, rebased, remaining) in [
+            (20, 20, 0, 10),
+            (25, 5, 0, 5),
+            (191, 166, 161, 0),
+            (205, 14, 161, 4),
+            (211, 6, 161, 0),
+            (221, 10, 161, 0),
+            (261, 40, 161, 30),
         ] {
-            let decision = pacer.advance_at(ns(10), origin + ns(end));
-            output.pacing_health.step(decision, ns(work));
+            let decision = pacer.advance_at(ms(10), origin + ms(end));
+            output.pacing_health.step(decision, ms(work));
             output.worker_run.observe(
                 output.pacing_health.requests,
-                ns(10),
-                ns(work),
-                decision.late,
+                ticks,
+                ms(10),
+                ms(work),
+                decision,
             );
+            assert_eq!(output.worker_run.rebased_late_ns, rebased * 1_000_000);
+            assert_eq!(output.worker_run.remaining_late_ns, remaining * 1_000_000);
         }
         let totals = output.pacing_health;
         assert_eq!(
@@ -5855,6 +5882,7 @@ mod tests {
         assert_eq!(totals.max_late_ns, startup.late.as_nanos() as u64);
         let run = output.worker_run;
         assert_eq!((run.requests, run.late_requests), (7, 5));
+        assert_eq!(run.guest_ticks, 6_562_500);
         assert_eq!(
             (
                 run.late_bursts,
@@ -5863,8 +5891,8 @@ mod tests {
             ),
             (2, 4, 1)
         );
-        assert_eq!((run.max_work_ns, run.max_work_request), (166, 4));
-        assert_eq!((run.max_late_ns, run.max_late_request), (161, 4));
+        assert_eq!((run.max_work_ns, run.max_work_request), (166_000_000, 4));
+        assert_eq!((run.max_late_ns, run.max_late_request), (161_000_000, 4));
         assert_eq!(
             (
                 run.work_over_period,
@@ -5873,18 +5901,31 @@ mod tests {
             ),
             (4, 2, 1)
         );
+        // At 461 the next deadline of 241 is missed by another 220 ms.
+        let decision = pacer.advance_at(ms(10), origin + ms(461));
+        output
+            .worker_run
+            .observe(9, ticks, ms(10), ms(200), decision);
+        assert_eq!(output.worker_run.rebased_late_ns, 381_000_000);
+        assert_eq!(output.worker_run.remaining_late_ns, 0);
     }
 
     #[test]
     fn worker_run_uses_each_guest_period_and_keeps_first_peaks() {
         let mut run = WorkerRun::default();
-        let ns = Duration::from_nanos;
-        run.observe(60, ns(20), ns(20), ns(0));
+        let ms = Duration::from_millis;
+        let decision = |late| PaceDecision {
+            delay: Duration::ZERO,
+            late: ms(late),
+            rebased: false,
+        };
+        run.observe(60, 1_875_000, ms(20), ms(20), decision(0));
         assert_eq!((run.max_late_ns, run.max_late_request), (0, 0));
-        run.observe(61, ns(5), ns(20), ns(15));
-        run.observe(62, ns(10), ns(10), ns(15));
-        assert_eq!((run.max_work_ns, run.max_work_request), (20, 60));
-        assert_eq!((run.max_late_ns, run.max_late_request), (15, 61));
+        run.observe(61, 468_750, ms(5), ms(20), decision(15));
+        run.observe(62, 937_500, ms(10), ms(10), decision(15));
+        assert_eq!(run.guest_ticks, 3_281_250);
+        assert_eq!((run.max_work_ns, run.max_work_request), (20_000_000, 60));
+        assert_eq!((run.max_late_ns, run.max_late_request), (15_000_000, 61));
         assert_eq!(run.work_over_period, 1);
         assert_eq!(run.work_over_two_periods, 1);
         assert_eq!(run.work_over_four_periods, 0);
