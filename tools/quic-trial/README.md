@@ -225,14 +225,14 @@ A peer accepts links from some peers and connects to others:
   seat. A guest takes those keys into its TLS pins, so a room of invited
   guests, who pin only the host, can survive the host's loss too. A host
   takes an offer of an unspecified address (`0.0.0.0` or `::`) as one of
-  the address the guest linked from. A guest refuses standby lines unless
-  it has one link and none it accepts, a welcome that makes it the
-  standby guest when it did not offer, one that names a guest on its own
-  or the host's ports, and one that names another key for a seat it
-  pinned. A direct room's peer, and a host given `--rejoin-ms`, refuse a
-  hello that offers, and a host refuses an offer whose address does not
-  read. With
-  no offer the room has no standby guest, as before. A host given
+  the address the guest linked from (an IPv4-mapped one as IPv4). A
+  guest refuses standby lines unless it has one link and none it accepts,
+  a welcome that makes it the standby guest when it did not offer, one
+  that names a guest on its own or the host's ports, and one that names
+  another key for a seat it pinned, or another seat for a key it pinned.
+  A direct room's peer, and a host given `--rejoin-ms`, refuse a hello
+  that offers, and a host refuses an offer whose address does not read.
+  With no offer the room has no standby guest, as before. A host given
   `--leave-at N` waits until every guest holds its entries before request
   N, then closes its links with code 3; one given `--vanish-at N` goes
   silent. When a guest's link to the host ends this way (code 3, a drop,
@@ -257,7 +257,9 @@ A peer accepts links from some peers and connects to others:
   only that guest may hold some pooled entries. `--standby` does not mix
   with `--rejoin-ms`, `--leave-at` or `--vanish-at`. Every other guest of
   the room follows the agreed standby guest, whatever its options; a
-  follower with `--rollback` matched in review. A setup or rejoin hello
+  follower with `--rollback` matched in review, with a room driver
+  changed to pass it (the driver refuses `--rollback` with host loss).
+  A setup or rejoin hello
   with ` migrate` is refused. The standby guest sends each guest
   only the entries past the counts it reported. A peer waits up to four
   times `--timeout-ms` for an entry instead of two, so that it outlasts
@@ -469,7 +471,8 @@ With `host-leaves` and `host-vanishes` (host-routed only) every guest
 offers to stand by, the host must agree the second peer, whose seat has
 the lowest port, and the host leaves or vanishes at `--depart-at`. Every
 peer that reports must name the agreed standby guest: the second peer
-itself, every other peer its address. `matched` is then true only when the remaining peers match
+itself, every other peer its address. `matched` is then true only when
+the remaining peers match
 the plain session up to one shared stop, the standby guest reports the
 host's ports gone for the case's reason, with held entries that give that
 stop, nobody else reports a departure, the standby guest took over with
@@ -875,7 +878,8 @@ and `host-vanishes` pinned and invited, the four-peer `host-vanishes` also
 with 30% loss and reordering, and `host-vanishes-unevenly`. On the final
 build 32 of 32 rooms matched in two rounds. On an earlier build four
 invited rooms whose host vanished failed only the driver's invitation
-check, which read the first report as the host's. Every peer that reported named the
+check, which read the first report as the host's. Every peer that
+reported named the
 second peer, the standby guest on the lowest port, and the stops were
 those of the named standby before. Invited rooms, which could not survive
 the host's loss before, now do: their guests linked to the standby guest
@@ -888,7 +892,8 @@ highest port made the driver report no match, pinned and invited. Unit
 tests check the offer in every hello, the welcome's lines both ways, an
 unspecified offered address, and each refusal of a guest. The
 regression rooms, drops, restarts, the earlier host-loss cases and 38
-invitation rooms matched or were refused as before on the final build; a host-loss room with
+invitation rooms matched or were refused as before on the final build; a
+host-loss room with
 `--invited`, refused before, now matches.
 
 ### Invitations

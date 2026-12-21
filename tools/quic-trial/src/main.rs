@@ -1161,7 +1161,8 @@ fn standby_offer(message: &[u8]) -> Result<Option<SocketAddr>, ()> {
 /// address is taken as the one that guest linked from.
 fn reachable_offer(offer: SocketAddr, linked_from: SocketAddr) -> SocketAddr {
     if offer.ip().is_unspecified() {
-        SocketAddr::new(linked_from.ip(), offer.port())
+        // A dual-stack host sees an IPv4 guest as IPv4-mapped IPv6.
+        SocketAddr::new(linked_from.ip().to_canonical(), offer.port())
     } else {
         offer
     }
@@ -2065,8 +2066,7 @@ async fn admit(
         let Some(((remote, own), epoch)) = welcome else {
             return refuse(&all, "the answer is malformed".into());
         };
-        // The standby guest the host agreed: this guest only if it offered,
-        // and never on this guest's or the host's ports.
+        // The standby guest the host agreed, if this guest can take it.
         let standby = match parse_standby(rest) {
             Err(problem) => return refuse(&all, problem),
             Ok(standby) => standby,
@@ -2429,8 +2429,8 @@ fn standby_lines(
 
 /// Why a guest cannot take the standby guest its host agreed: only a
 /// guest with one link takes one, it is this guest only if it offered,
-/// no seat it names is this guest's or the host's, and a key it names
-/// for a seat this guest pinned must be the pinned one.
+/// no seat it names is this guest's or the host's, and a seat or key it
+/// names that this guest pinned must be the pinned pair.
 fn standby_problem(
     standby: &Standby,
     follows: bool,
@@ -2457,7 +2457,10 @@ fn standby_problem(
                 port_list(seat)
             ));
         }
-        let pinned = pins.iter().any(|(_, held)| overlap(held, seat));
+        // A pinned seat keeps its key, and a pinned key its seat.
+        let pinned = pins
+            .iter()
+            .any(|(key, held)| overlap(held, seat) || *key == member.0);
         if pinned && !pins.contains(member) {
             return Some(format!(
                 "it names another key for ports {} than this guest pinned",
@@ -6655,6 +6658,11 @@ timeline delay 2
                 taken.parse::<SocketAddr>().unwrap()
             );
         }
+        let mapped: SocketAddr = "[::ffff:192.0.2.7]:5555".parse().unwrap();
+        assert_eq!(
+            reachable_offer("[::]:4000".parse().unwrap(), mapped),
+            "192.0.2.7:4000".parse::<SocketAddr>().unwrap()
+        );
     }
 
     #[test]
@@ -6700,6 +6708,11 @@ timeline delay 2
                 "{standby:?}"
             );
         }
+        // A pinned key keeps its pinned seat, even for a seat nobody pinned.
+        let partly: Vec<Member> = vec![([9; 32], vec![0]), ([2; 32], vec![2])];
+        assert_eq!(check(&other(4, vec![3]), true, false, &partly), None);
+        assert!(check(&other(2, vec![3]), true, false, &partly).is_some());
+        assert!(check(&Standby::Me(vec![([2; 32], vec![3])]), true, true, &partly).is_some());
     }
 
     #[test]
