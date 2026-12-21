@@ -116,15 +116,19 @@ A peer accepts links from some peers and connects to others:
   before request N until the host holds its entries, then closes its link
   with code 3 and exits 0. A guest given `--vanish-at N` exits there
   without closing, so the host finds it only by the idle timeout, which is
-  `--timeout-ms`. A wait for an entry gives up only after twice that. When
-  a guest's link ends either way, the host takes the number of that
-  guest's entries it holds, H, and stops the room after request
-  H + DELAY: no peer can run a request past that, because it would need an
-  entry the host does not have. The host keeps relaying what it holds and
-  sends each remaining guest `stop S` on a new QUIC stream. Every remaining
-  peer runs exactly the requests before S, finishes its links for those
-  entries, exits 0 and reports `stopped_at`. A second departure can only
-  lower S. A guest whose link to the host ends still fails, as does every
+  `--timeout-ms`. A wait for an entry, and the wait at the end of a
+  session, give up only after twice that. When a guest's link ends either
+  way, the host records why (`left`, `lost` or the link's error) and the
+  number of that guest's entries it holds, H. It stops the room before
+  request S = H + DELAY: no peer can run that request or a later one,
+  because it would need an entry the host does not have. The host keeps
+  relaying what it holds and sends each remaining guest `stop S` on a new
+  QUIC stream. It keeps that guest's link open until QUIC acknowledges the
+  stream's data. Every remaining peer runs exactly the requests before S,
+  finishes its links for those entries, exits 0 and reports `stopped_at`.
+  A second departure can only lower S; no run tested one. A leaving guest
+  reports `complete` false if the host had not acknowledged its entries in
+  time. A guest whose link to the host ends still fails, as does every
   peer of a direct room.
 
 The expectation does not come from the transport. `room` runs one plain
@@ -177,10 +181,14 @@ every peer exits 1 before any field and reports no session. In
 `other-delay` the faulty peer's contract also carries its own delay, so it
 passes its local checks and another peer refuses it. With
 `--case guest-leaves` or `guest-vanishes` (host-routed only) the last
-peer leaves or goes silent at request `--fields` / 2. `matched` is then
-true only when every remaining peer reports the same `stopped_at`, every
-peer's digests match the plain session up to where it stopped or left,
-and, for `guest-leaves`, the stop is the leaving request plus the delay.
+peer leaves or goes silent at request `--depart-at` (default `--fields` /
+2). `matched` is then true only when every remaining peer reports the same
+`stopped_at`, and every peer's digests match the plain session up to where
+it stopped or left. The host must also report exactly that peer's seat
+departing, for the case's cause, with the stop equal to its held entries
+plus the delay and no later than the departing request plus the delay. For
+`guest-leaves` the stop must be exactly that, and the leaving peer must
+report leaving there.
 
 ## Results
 
@@ -333,8 +341,17 @@ session up to its stop.
   host held one entry fewer. The remaining peers waited about 2 s, which is
   the idle timeout.
 
-On the same code 6 normal rooms (both topologies) matched to the end, and
-12 refusal rooms (six cases, both topologies, three peers) were refused.
+Departures at the end also matched: three peers unpaced with
+`--timeout-ms 1000` and `--depart-at 239`, three runs of each case, and
+four peers paced with 30% loss and reordering, vanishing at 238. Each
+stopped at 240. A build that delayed the stop message by 40 ms or 300 ms,
+standing in for a lost stream packet, still matched; before the host
+waited for the acknowledgement, a 40 ms delay failed a room (found in
+review). Stream packets are not covered by the fault injection, which
+drops datagrams only.
+
+On the same code normal rooms of every size in both topologies, with and
+without 30% loss, matched to the end, and the refusal cases were refused.
 The driver refuses a departure case in a direct room.
 
 The trial's own checks: `cargo test --release` (9 tests: the datagram

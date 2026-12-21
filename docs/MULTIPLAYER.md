@@ -480,8 +480,8 @@ refused the same faults in its last peer, but a fault between two later
 peers was found only after an earlier peer had booted. Each pinned key is
 bound to its seat, so a peer cannot claim another peer's ports. When a
 guest leaves or goes silent, the host stops the room after the last
-request every peer can run, the guest's last held entry plus the delay,
-and tells the other guests on a reliable stream. Every remaining peer
+request no peer can run, the guest's held entries plus the delay, and
+tells the other guests on a stream it waits to see acknowledged. Every remaining peer
 stopped at the same request with matching state. The host's own departure
 still ends the room without an agreed stop.
 

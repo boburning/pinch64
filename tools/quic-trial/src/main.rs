@@ -428,15 +428,16 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
     if let Some(problem) = invitation_problem(&options.ports, &options.pins) {
         return Err(problem);
     }
-    // Only a host-routed host agrees a stop for the room, so only its
-    // guests can leave.
+    // Only a host-routed host agrees a stop for the room, so only a peer
+    // with one link can leave. A peer cannot tell whether that link's
+    // other end relays: a guest of a direct room that leaves fails it.
     let leaving = options.leave_at.or(options.vanish_at);
     if leaving.is_some_and(|at| at == 0 || at >= options.fields)
         || (leaving.is_some() && (options.accept > 0 || options.connect.len() != 1))
         || (options.leave_at.is_some() && options.vanish_at.is_some())
     {
         return Err(
-            "peer: one of --leave-at or --vanish-at, 1 to --fields - 1, for a guest with one link"
+            "peer: one of --leave-at or --vanish-at, 1 to --fields - 1, on a peer with one --connect and no --accept"
                 .into(),
         );
     }
@@ -668,6 +669,9 @@ struct Link {
     held: Option<Vec<u8>>,
     /// When a datagram was last sent, for resends.
     last: Instant,
+    /// The lowest stop the other peer acknowledged receiving, or
+    /// `u32::MAX`; set by the task that sent it.
+    stop_acked: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl Link {
@@ -683,6 +687,7 @@ impl Link {
             seed: 0,
             held: None,
             last: Instant::now(),
+            stop_acked: Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX)),
         }
     }
 }
@@ -1078,6 +1083,14 @@ impl Drop for Closing {
     }
 }
 
+struct Departure {
+    ports: Vec<usize>,
+    held: u32,
+    /// `left` for close code 3, `lost` for the idle timeout, otherwise
+    /// the link's error.
+    cause: String,
+}
+
 enum Event {
     /// A link's datagram, or its end.
     Datagram(usize, Result<Vec<u8>, quinn::ConnectionError>),
@@ -1118,9 +1131,9 @@ struct Peer<'a> {
     /// Run every request before this one, then end: agreed by the host
     /// when a guest left.
     stop: Option<u32>,
-    /// Each departed guest's ports and how many of their entries this
-    /// peer held.
-    departed: Vec<(Vec<usize>, u32)>,
+    /// Each departed guest's ports, how many of their entries this peer
+    /// held, and how the link ended.
+    departed: Vec<Departure>,
 }
 
 impl Peer<'_> {
@@ -1273,22 +1286,43 @@ impl Peer<'_> {
                     port_list(&link.recv)
                 ));
             }
-            Err(_) => {
+            Err(error) => {
                 // A guest left or was lost. Every other peer can run each
                 // request whose entries of its ports this host holds, and
                 // none can run further: stop the room there.
                 link.closed = Some(false);
                 let held = self.store.contiguous(&link.recv);
-                self.departed.push((link.recv.clone(), held));
+                let cause = match &error {
+                    quinn::ConnectionError::ApplicationClosed(close)
+                        if close.error_code == LEAVE.into() =>
+                    {
+                        "left".to_owned()
+                    }
+                    quinn::ConnectionError::TimedOut => "lost".to_owned(),
+                    other => other.to_string(),
+                };
+                self.departed.push(Departure {
+                    ports: link.recv.clone(),
+                    held,
+                    cause,
+                });
                 let stop = agreed_stop(held, self.options.delay, fields);
                 let stop = self.stop.map_or(stop, |earlier| earlier.min(stop));
                 self.stop = Some(stop);
+                // Each remaining guest acknowledges the stop's stream; its
+                // link stays open until then.
                 for other in self.links.iter().filter(|other| other.closed.is_none()) {
                     let connection = other.connection.clone();
+                    let acked = other.stop_acked.clone();
                     tokio::spawn(async move {
-                        if let Ok(mut stream) = connection.open_uni().await {
-                            let _ = stream.write_all(&stop_message(stop)).await;
-                            let _ = stream.finish();
+                        let Ok(mut stream) = connection.open_uni().await else {
+                            return;
+                        };
+                        if stream.write_all(&stop_message(stop)).await.is_ok()
+                            && stream.finish().is_ok()
+                            && matches!(stream.stopped().await, Ok(None))
+                        {
+                            acked.fetch_min(stop, std::sync::atomic::Ordering::Relaxed);
                         }
                     });
                 }
@@ -1337,8 +1371,14 @@ impl Peer<'_> {
             Some(stop) => stop.saturating_sub(self.options.delay),
             None => self.options.fields,
         };
+        // A host keeps a link open until its guest has the latest stop.
+        let told = self.stop.is_none_or(|stop| {
+            !self.options.relay
+                || link.stop_acked.load(std::sync::atomic::Ordering::Relaxed) == stop
+        });
         link.closed == Some(false)
-            || (link.acked.iter().all(|&acked| acked >= needed)
+            || (told
+                && link.acked.iter().all(|&acked| acked >= needed)
                 && self.store.contiguous(&link.recv) >= needed)
     }
 }
@@ -1474,6 +1514,7 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     let mut digests = Vec::with_capacity(fields as usize);
     let clock = Instant::now();
     let mut left = None;
+    let mut left_acked = false;
     'requests: for request in 0..fields {
         if peer.stop.is_some_and(|stop| request >= stop) {
             break;
@@ -1494,6 +1535,7 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
                 peer.resend();
                 peer.pump(Duration::from_millis(5)).await?;
             }
+            left_acked = peer.links[0].acked.iter().all(|&acked| acked >= request);
             left = Some(request);
             break;
         }
@@ -1575,13 +1617,19 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     let finishing = Instant::now();
     let links = peer.links.len();
     let finished = |peer: &Peer| left.is_some() || (0..links).all(|index| peer.complete(index));
-    while !finished(&peer) && finishing.elapsed() < options.timeout {
+    // A departure near the end is found only by the idle timeout, so wait
+    // as long as an entry may.
+    while !finished(&peer) && finishing.elapsed() < options.timeout * 2 {
         peer.resend();
         if peer.pump(Duration::from_millis(5)).await.is_err() {
             break;
         }
     }
-    let complete = finished(&peer);
+    let complete = if left.is_some() {
+        left_acked
+    } else {
+        finished(&peer)
+    };
     // Acknowledge the end a few more times, without fault injection: the
     // other peers may still wait for it.
     for _ in 0..if left.is_some() { 0 } else { 3 } {
@@ -1641,9 +1689,10 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         "complete": complete,
         "stopped_at": peer.stop,
         "left_at": left,
-        "departed": peer.departed.iter().map(|(ports, held)| serde_json::json!({
-            "ports": ports.iter().map(|port| port + 1).collect::<Vec<_>>(),
-            "held": held,
+        "departed": peer.departed.iter().map(|departure| serde_json::json!({
+            "ports": departure.ports.iter().map(|port| port + 1).collect::<Vec<_>>(),
+            "held": departure.held,
+            "cause": departure.cause,
         })).collect::<Vec<_>>(),
         "produced_us": produced,
         "arrived_us": arrived,
@@ -1715,6 +1764,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut noise = false;
     let mut fields = 0u32;
     let mut delay = 2u32;
+    let mut depart_at: Option<u32> = None;
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         let name = arg.as_str();
@@ -1725,6 +1775,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "--case" => case = value(&mut args, name)?.into(),
             "--fields" => fields = number(value(&mut args, name)?, name)?,
             "--delay" => delay = number(value(&mut args, name)?, name)?,
+            "--depart-at" => depart_at = Some(number(value(&mut args, name)?, name)?),
             "--drop" | "--timeout-ms" | "--pace-hz" => {
                 extra.push(arg.clone());
                 extra.push(value(&mut args, name)?.into());
@@ -1775,7 +1826,10 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     if departing && !routed {
         return Err(format!("room: {case} needs --topology routed"));
     }
-    let leave_at = fields / 2;
+    let leave_at = depart_at.unwrap_or(fields / 2);
+    if departing && (leave_at == 0 || leave_at >= fields) {
+        return Err("room: --depart-at is 1 to --fields - 1".into());
+    }
     let me = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut pins = Vec::new();
     let names: Vec<String> = (0..peers)
@@ -2028,8 +2082,40 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         .collect();
     let agreed = if departing {
         let stop = stops[0].filter(|_| stops.iter().all(|other| *other == stops[0]));
-        let expected_stop = u64::from(leave_at + delay).min(u64::from(fields));
-        stop.filter(|&stop| case != "guest-leaves" || stop == expected_stop)
+        let latest = u64::from(leave_at + delay).min(u64::from(fields));
+        // The host saw exactly the faulty guest go, for the case's reason,
+        // and stopped where the entries it held end.
+        let departed = reports[0]["departed"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let seat: Vec<serde_json::Value> = parse_ports(&seats[faulty])
+            .unwrap_or_default()
+            .iter()
+            .map(|port| (port + 1).into())
+            .collect();
+        let cause = if case == "guest-leaves" {
+            "left"
+        } else {
+            "lost"
+        };
+        let host_saw = match departed.as_slice() {
+            [departure] => {
+                departure["ports"].as_array() == Some(&seat)
+                    && departure["cause"] == cause
+                    && departure["held"]
+                        .as_u64()
+                        .map(|held| (held + u64::from(delay)).min(u64::from(fields)))
+                        == stop
+            }
+            _ => false,
+        };
+        let left_in_order = case != "guest-leaves"
+            || (stop == Some(latest)
+                && reports
+                    .iter()
+                    .any(|report| report["left_at"].as_u64() == Some(u64::from(leave_at))));
+        stop.filter(|&stop| host_saw && left_in_order && stop <= latest)
     } else {
         stops
             .iter()
