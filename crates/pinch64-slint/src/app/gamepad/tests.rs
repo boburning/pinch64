@@ -460,3 +460,161 @@ fn controller_1_lists_its_back_shortcuts() {
     player.finish().unwrap();
     assert!(!profile.exists());
 }
+
+#[test]
+fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-toggle-{}", std::process::id()));
+    assert!(!profile.exists());
+    // Controller 4 already toggles A and L.
+    std::fs::create_dir_all(&profile).unwrap();
+    let mut file = b"P64TGL\x01".to_vec();
+    for mask in [0u16, 0, 0, 0x8020] {
+        file.extend(mask.to_le_bytes());
+    }
+    std::fs::write(profile.join("toggles.bin"), &file).unwrap();
+    let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+    assert!(settings.toggles);
+    let mut view = player.observe(false);
+    view.phase = Phase::Paused;
+    let mut editor = Editor::new(&settings);
+    assert!(editor.open(&view));
+    let press = |editor: &mut Editor, player: &mut Player, view: &Observation, cmd| {
+        editor.request(player, view, &profile, cmd);
+        editor.observe(player, view, true).unwrap()
+    };
+    let seats = editor.observe(&mut player, &view, true).unwrap();
+    let controls = press(
+        &mut editor,
+        &mut player,
+        &view,
+        command(&seats, Action::Edit, 3),
+    );
+    assert!(!controls.toggle_warning);
+    assert_eq!(controls.toggle_count, 2);
+    let page = press(
+        &mut editor,
+        &mut player,
+        &view,
+        command(&controls, Action::OpenToggles, 3),
+    );
+    assert_eq!(page.page, Page::Toggles);
+    // All 14 buttons, then a way to clear the two that toggle.
+    assert_eq!(
+        page.commands
+            .iter()
+            .map(|cmd| (cmd.action, cmd.index))
+            .collect::<Vec<_>>(),
+        (0..14)
+            .map(|i| (Action::Toggle, i))
+            .chain([(Action::ClearToggles, 3)])
+            .collect::<Vec<_>>()
+    );
+    let on = page.toggled.iter().collect::<Vec<_>>();
+    assert_eq!(on.len(), 14);
+    assert_eq!(
+        (0..14).filter(|&i| on[i]).collect::<Vec<_>>(),
+        [0, 8],
+        "A and L"
+    );
+    let focused = page.commands.row_data(page.focus_row as usize).unwrap();
+    assert_eq!((focused.action, focused.index), (Action::Toggle, 0));
+    // The live service is at Home, so the change is refused and focus
+    // stays on the row.
+    let refused = press(
+        &mut editor,
+        &mut player,
+        &view,
+        command(&page, Action::ClearToggles, 3),
+    );
+    assert_eq!(refused.status, Status::Unavailable);
+    assert_eq!(player.toggle_mask(3), Some(0x8020));
+    let row = refused
+        .commands
+        .row_data(refused.focus_row as usize)
+        .unwrap();
+    assert_eq!((row.action, row.index), (Action::ClearToggles, 3));
+    // A completed save stays on the page, on the row that was used.
+    editor.focus = Some((Action::Toggle, 2));
+    editor.dirty = true;
+    editor.submitted(true, Status::TogglesSaved);
+    view.revision.request += 1;
+    view.pending = Pending::SavingSettings;
+    let saving = editor.observe(&mut player, &view, false).unwrap();
+    assert_eq!(saving.status, Status::Saving);
+    view.pending = Pending::None;
+    view.edit_result = Some(EditResult::Saved);
+    let saved = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(saved.page, Page::Toggles);
+    assert_eq!(saved.status, Status::TogglesSaved);
+    let row = saved.commands.row_data(saved.focus_row as usize).unwrap();
+    assert_eq!((row.action, row.index), (Action::Toggle, 2));
+    view.edit_result = None;
+    let back = press(
+        &mut editor,
+        &mut player,
+        &view,
+        GamepadCommand {
+            key: saved.key,
+            action: Action::Back,
+            index: 0,
+        },
+    );
+    assert_eq!(back.page, Page::Controls);
+    let row = back.commands.row_data(back.focus_row as usize).unwrap();
+    assert_eq!((row.action, row.index), (Action::OpenToggles, 3));
+    player.finish().unwrap();
+
+    // An unreadable toggles.bin is reported until a toggle saves.
+    std::fs::write(profile.join("toggles.bin"), b"P64TGL\x01\0").unwrap();
+    let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+    assert!(!settings.toggles);
+    let mut view = player.observe(false);
+    view.phase = Phase::Paused;
+    let mut editor = Editor::new(&settings);
+    assert!(editor.open(&view));
+    let seats = editor.observe(&mut player, &view, true).unwrap();
+    let controls = press(
+        &mut editor,
+        &mut player,
+        &view,
+        command(&seats, Action::Edit, 3),
+    );
+    assert!(controls.toggle_warning);
+    assert_eq!(controls.toggle_count, 0);
+    editor.dirty = true;
+    editor.submitted(true, Status::TogglesSaved);
+    view.revision.request += 1;
+    view.pending = Pending::None;
+    view.edit_result = Some(EditResult::Saved);
+    assert!(
+        !editor
+            .observe(&mut player, &view, true)
+            .unwrap()
+            .toggle_warning
+    );
+    player.finish().unwrap();
+    std::fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn toggling_flips_one_button_and_clearing_releases_all() {
+    assert_eq!(toggled(0, Action::Toggle, 0), Some(0x8000));
+    assert_eq!(toggled(0x8020, Action::Toggle, 0), Some(0x0020));
+    assert_eq!(toggled(0x8020, Action::Toggle, 13), Some(0x8021));
+    assert_eq!(toggled(0x8020, Action::Toggle, 2), Some(0xA020));
+    // Clearing ignores the index, which is the port.
+    assert_eq!(toggled(0x8020, Action::ClearToggles, 3), Some(0));
+    assert_eq!(toggled(0, Action::Toggle, 14), None);
+    assert_eq!(toggled(0x8020, Action::Bind, 0), None);
+}
+
+#[test]
+fn every_n64_button_has_its_own_toggle_bit() {
+    use pinch64_player::ACTION_BUTTONS;
+    let all = ACTION_BUTTONS.iter().fold(0, |mask, &bit| {
+        assert_eq!(mask & bit, 0, "{bit:#06x} repeats");
+        mask | bit
+    });
+    // Every controller button except reset and the reserved bit.
+    assert_eq!(all, 0xFF3F);
+}

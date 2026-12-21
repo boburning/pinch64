@@ -274,6 +274,9 @@ the player and editor use the function key your desktop sends, including
 when you bind one to a speed control. Choose a control and press an
 unmodified key. Using an assigned key swaps the two
 controls. Changes save immediately. **Reset all keys** restores the defaults.
+**Left-hand keys** and **Right-hand keys** move every game control within
+reach of one hand: the stick on W A S D with Start on R, or on I J K L with
+Start on Enter, and A on Space in both. Change any key afterwards as usual.
 
 Use Back on controller 1 to pause. In the pause menu, use the D-pad to
 move focus and the bottom face button to choose an action. If you scroll
@@ -295,6 +298,14 @@ the dead zone if needed. If the stick cannot reach full tilt, measure
 its travel around the outside edge or reduce the full tilt threshold.
 Captured center and measured travel follow that gamepad until it
 disconnects, its device mapping changes or the game ends.
+
+**Toggle buttons** on a controller's controls page lists the 14 N64
+buttons. A toggle button stays pressed after one press and lets go on the
+next, so you don't have to hold it. Toggles are saved per port in
+`toggles.bin` and apply to every device on that port, including the
+keyboard on controller 1. Pausing or leaving the game picture lets go of
+every toggle, and a gamepad that disconnects lets go of its controller's
+toggles. **Hold every button again** clears the port's toggles.
 
 ## Choose the hardware
 

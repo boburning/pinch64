@@ -3,8 +3,8 @@
 import { ActionList, Button, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
 
-export enum KeyboardAction { choose, reset, back }
-export enum KeyboardStatus { ready, saving, saved, reset, canceled, unsupported, unavailable, failed, unsynced, speed-failed, speed-unreadable, taken }
+export enum KeyboardAction { choose, reset, back, left-hand, right-hand }
+export enum KeyboardStatus { ready, saving, saved, reset, left-hand, right-hand, canceled, unsupported, unavailable, failed, unsynced, speed-failed, speed-unreadable, taken }
 export struct KeyboardView {
     key: string,
     showing: bool,
@@ -14,6 +14,8 @@ export struct KeyboardView {
     readable: bool,
     // One-based while capturing. Zero leaves the keyboard in menu mode.
     capture: int,
+    // The one-handed layout saving: 1 left, 2 right, 0 none.
+    layout: int,
     keys: [string],
     status: KeyboardStatus,
 }
@@ -133,6 +135,8 @@ export component KeyboardPanel inherits Rectangle {
             : root.capturing ? @tr("Press a letter, digit, arrow, Space or Enter for {}. Esc cancels.", root.names[root.keyboard.capture - 1])
             : status == KeyboardStatus.saved ? @tr("Saved. Choosing a key already in use swaps the controls.")
             : status == KeyboardStatus.reset ? @tr("Default keys restored.")
+            : status == KeyboardStatus.left-hand ? @tr("Left-hand keys set: the stick on W A S D, A on Space and Start on R. Change any key below.")
+            : status == KeyboardStatus.right-hand ? @tr("Right-hand keys set: the stick on I J K L, A on Space and Start on Enter. Change any key below.")
             : status == KeyboardStatus.canceled ? @tr("Key change canceled.")
             : status == KeyboardStatus.unsupported ? @tr("Use a letter, digit, arrow, Space or Enter without modifiers for game controls, Tab, `, F1 to F12 or punctuation for speed keys, and F1 to F12 for hotkeys.")
             : status == KeyboardStatus.taken ? @tr("A hotkey has that key and can’t move to this one. Change the hotkey first.")
@@ -177,6 +181,28 @@ export component KeyboardPanel inherits Rectangle {
                 width: scroll.visible-width;
                 spacing: 6px;
                 alignment: start;
+                // One-handed layouts replace every game key at once. Individual keys
+                // can change after.
+                for hand[index] in [@tr("Left-hand keys"), @tr("Right-hand keys")] : Button {
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    min-height: 36px;
+                    horizontal-stretch: 1;
+                    text: hand;
+                    // Once a result is shown, announce it here as on the key rows.
+                    description: root.keyboard.status != KeyboardStatus.ready ? feedback-text.text
+                        : index == 0 ? @tr("Move every game control within reach of the left hand.")
+                        : @tr("Move every game control within reach of the right hand.");
+                    enabled: root.keyboard.readable && !root.capturing && !root.saving;
+                    // Return focus here when this layout's save ends.
+                    private property <bool> choosing: root.saving && root.keyboard.layout == index + 1;
+                    changed choosing => { if (!self.choosing && root.keyboard.showing) { self.focus(); } }
+                    changed has-focus => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
+                    revision: root.keyboard.key;
+                    clicked => {
+                        root.action(index == 0 ? KeyboardAction.left-hand : KeyboardAction.right-hand, 0, root.keyboard.key);
+                    }
+                }
                 for name[index] in root.names : Button {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
@@ -207,7 +233,7 @@ export component KeyboardPanel inherits Rectangle {
                 text: @tr("Reset all keys");
                 description: feedback-text.text;
                 enabled: root.keyboard.readable && !root.capturing && !root.saving;
-                private property <bool> restoring: root.saving && root.keyboard.capture == 0;
+                private property <bool> restoring: root.saving && root.keyboard.capture == 0 && root.keyboard.layout == 0;
                 changed restoring => { if (!self.restoring && root.keyboard.showing) { self.focus(); } }
                 min-height: 36px;
                 revision: root.keyboard.key;

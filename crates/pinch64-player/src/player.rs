@@ -2848,10 +2848,7 @@ impl DesktopIo {
     // navigation and reconnect identification keep their original meanings.
     fn map_gamepad(&self, ports: &mut Ports, bindings: &PadBindings) {
         let Some(pads) = &self.gamepads else { return };
-        const BITS: [u16; 14] = [
-            0x8000, 0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x0100, 0x0020, 0x0010, 0x0008,
-            0x0004, 0x0002, 0x0001,
-        ];
+        use pinch64_sdl::pad_bindings::ACTION_BUTTONS as BITS;
         for (port, state) in ports.iter_mut().enumerate() {
             let (Some(pad), Some(state)) = (pads.pad(port), state) else {
                 continue;
