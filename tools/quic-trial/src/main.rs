@@ -25,7 +25,7 @@
 
 mod wire;
 
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
@@ -674,15 +674,8 @@ async fn setup(
             println!("listening {bound}");
             endpoint
         }
-        // A peer that only connects binds any local address of its first
-        // link's family, so it can reach an IPv6 or another host's peer.
-        None => {
-            let any = match options.connect.first() {
-                Some(SocketAddr::V6(_)) => Ipv6Addr::UNSPECIFIED.into(),
-                _ => Ipv4Addr::UNSPECIFIED.into(),
-            };
-            quinn::Endpoint::client(SocketAddr::new(any, 0)).map_err(|error| error.to_string())?
-        }
+        None => quinn::Endpoint::client(SocketAddr::new(client_address(&options.connect), 0))
+            .map_err(|error| error.to_string())?,
     };
     endpoint.set_default_client_config(client);
     match admit(&endpoint, options, contract_text, contract, connected).await? {
@@ -698,6 +691,22 @@ async fn setup(
             let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
             Ok(Err(refusal))
         }
+    }
+}
+
+/// The local address for a peer that only connects. Links that all go to
+/// one loopback family stay on loopback, as before; otherwise the peer
+/// binds any address, IPv6 (dual-stack) when any link is IPv6, so it can
+/// reach another host's peer.
+fn client_address(connect: &[SocketAddr]) -> IpAddr {
+    let v6 = connect.iter().any(SocketAddr::is_ipv6);
+    let v4 = connect.iter().any(SocketAddr::is_ipv4);
+    let loopback = connect.iter().all(|address| address.ip().is_loopback());
+    match (v6, v4, loopback) {
+        (true, false, true) => Ipv6Addr::LOCALHOST.into(),
+        (true, _, _) => Ipv6Addr::UNSPECIFIED.into(),
+        (false, _, true) => Ipv4Addr::LOCALHOST.into(),
+        (false, _, false) => Ipv4Addr::UNSPECIFIED.into(),
     }
 }
 
@@ -1740,6 +1749,22 @@ start boot
 ports 1 2 3 4
 timeline delay 2
 ";
+
+    #[test]
+    fn a_connecting_peer_binds_what_its_links_can_reach() {
+        let bind = |links: &[&str]| {
+            let links: Vec<SocketAddr> = links.iter().map(|link| link.parse().unwrap()).collect();
+            client_address(&links).to_string()
+        };
+        assert_eq!(bind(&["127.0.0.1:5000"]), "127.0.0.1");
+        assert_eq!(bind(&["[::1]:5000", "[::1]:5001"]), "::1");
+        assert_eq!(bind(&["192.168.1.3:5000"]), "0.0.0.0");
+        assert_eq!(bind(&["127.0.0.1:5000", "192.168.1.3:5000"]), "0.0.0.0");
+        assert_eq!(bind(&["[2001:db8::1]:5000"]), "::");
+        // Mixed families need one dual-stack socket.
+        assert_eq!(bind(&["127.0.0.1:5000", "[::1]:5000"]), "::");
+        assert_eq!(bind(&["192.0.2.1:5000", "[2001:db8::1]:5000"]), "::");
+    }
 
     #[test]
     fn ports_are_one_to_four_each_once() {
