@@ -518,11 +518,32 @@ struct PeerOptions {
     /// On a guest, the host's invitation: it names the host, its key and
     /// both seats in place of `connect`, `pins` and `ports`.
     invite: Option<Invite>,
+    /// Send every datagram this many microseconds late, plus up to
+    /// `jitter_us` more.
+    latency_us: u64,
+    jitter_us: u64,
+    /// Let the host choose the delay, from `delay` up to this, from the
+    /// links' round-trip times at setup.
+    delay_auto: Option<u32>,
     image: PathBuf,
     script: PathBuf,
 }
 
 impl PeerOptions {
+    /// How long a datagram this peer sends may be held back.
+    fn linger(&self) -> Duration {
+        Duration::from_micros(self.latency_us + self.jitter_us)
+    }
+
+    /// The delay as a hello states it: the delay, or the range the host
+    /// chooses it from.
+    fn delay_word(&self) -> String {
+        match self.delay_auto {
+            Some(most) => format!("{}..{most}", self.delay),
+            None => self.delay.to_string(),
+        }
+    }
+
     /// How long a peer waits for an entry, or for its links to finish: a
     /// lost peer is found by the idle timeout, and a rejoin or a new host
     /// may take longer.
@@ -575,6 +596,9 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
         withhold: None,
         issue: Vec::new(),
         invite: None,
+        latency_us: 0,
+        jitter_us: 0,
+        delay_auto: None,
         image: PathBuf::new(),
         script: PathBuf::new(),
     };
@@ -608,6 +632,13 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             "--noise" => options.noise = true,
             "--pace-hz" => options.pace = number(value(&mut args, name)?, name)?,
             "--seed" => options.seed = number(value(&mut args, name)?, name)?,
+            "--latency-ms" => {
+                options.latency_us = number::<u64>(value(&mut args, name)?, name)?.min(1000) * 1000
+            }
+            "--jitter-ms" => {
+                options.jitter_us = number::<u64>(value(&mut args, name)?, name)?.min(1000) * 1000
+            }
+            "--delay-auto" => options.delay_auto = Some(number(value(&mut args, name)?, name)?),
             "--leave-at" => options.leave_at = Some(number(value(&mut args, name)?, name)?),
             "--vanish-at" => options.vanish_at = Some(number(value(&mut args, name)?, name)?),
             "--pause-at" => options.pause_at = Some(number(value(&mut args, name)?, name)?),
@@ -791,6 +822,27 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
                 .into(),
         );
     }
+    // Only a host-routed room's host chooses a delay, and every peer of it
+    // must take the same range. A guest that restarts would state the
+    // range again, which the host no longer takes.
+    if let Some(most) = options.delay_auto
+        && (most < options.delay
+            || most > 60
+            || options.pace == 0
+            || !(options.relay || guest)
+            || options.resume
+            || options.restart_at.is_some())
+    {
+        return Err(
+            "peer: --delay-auto from --delay up to 60, with --pace-hz, on a relaying host or a peer with one --connect and no --accept, without --resume or --restart-at"
+                .into(),
+        );
+    }
+    // Longer injected latencies were not run; past about a second the
+    // trial's waits for a peer's last datagrams no longer hold.
+    if options.latency_us + options.jitter_us > 500_000 {
+        return Err("peer: --latency-ms and --jitter-ms up to 500 ms together".into());
+    }
     if options.withhold.is_some() && !options.relay {
         return Err("peer: --withhold on a relaying host".into());
     }
@@ -881,7 +933,7 @@ fn hello(
     contract: &str,
     ports: &[usize],
     you: &[usize],
-    delay: u32,
+    delay: &str,
     fields: u32,
     secret: Option<&[u8; 16]>,
     arrival: Arrival,
@@ -936,7 +988,7 @@ fn check_hello(
     message: &[u8],
     ours: &Contract,
     own: &[usize],
-    delay: u32,
+    delay: &str,
     fields: u32,
 ) -> Result<Vec<usize>, Vec<String>> {
     let Ok(text) = std::str::from_utf8(message) else {
@@ -991,7 +1043,7 @@ fn check_hello(
         )),
         Some(_) => {}
     }
-    if their_delay != delay.to_string() {
+    if their_delay != delay {
         reasons.push(format!(
             "another input delay: here {delay}, the peer {their_delay}"
         ));
@@ -1041,6 +1093,145 @@ fn keys(directory: &Path) -> Result<(CertificateDer<'static>, PrivateKeyDer<'sta
         CertificateDer::from(read("cert.der")?),
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(read("key.der")?)),
     ))
+}
+
+/// A UDP socket that sends every datagram `latency` (plus up to `jitter`)
+/// late, as a longer network path would. QUIC sees it as such: its RTT
+/// estimate, acknowledgements and resends all include it. Datagrams keep
+/// their order, as behind a queue: one never leaves before the one sent
+/// ahead of it.
+#[derive(Debug)]
+struct Delayed {
+    inner: Arc<dyn quinn::AsyncUdpSocket>,
+    latency: Duration,
+    jitter_us: u64,
+    /// The state of the jitter's xorshift generator.
+    state: std::sync::atomic::AtomicU64,
+    /// When the last datagram leaves.
+    last: std::sync::Mutex<tokio::time::Instant>,
+    /// The datagrams held back, in order, for the one task that sends them.
+    queue: tokio::sync::mpsc::UnboundedSender<(tokio::time::Instant, Held)>,
+}
+
+/// A datagram held back by `Delayed`.
+struct Held {
+    destination: SocketAddr,
+    ecn: Option<quinn::udp::EcnCodepoint>,
+    src_ip: Option<IpAddr>,
+    contents: Vec<u8>,
+}
+
+impl quinn::AsyncUdpSocket for Delayed {
+    fn create_io_poller(self: Arc<Self>) -> std::pin::Pin<Box<dyn quinn::UdpPoller>> {
+        self.inner.clone().create_io_poller()
+    }
+
+    fn try_send(&self, transmit: &quinn::udp::Transmit) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering;
+        let mut extra = 0;
+        if self.jitter_us > 0 {
+            let mut state = self.state.load(Ordering::Relaxed);
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            self.state.store(state, Ordering::Relaxed);
+            extra = state % (self.jitter_us + 1);
+        }
+        let due = {
+            let mut last = self.last.lock().expect("not poisoned");
+            *last = (tokio::time::Instant::now() + self.latency + Duration::from_micros(extra))
+                .max(*last);
+            *last
+        };
+        let held = Held {
+            destination: transmit.destination,
+            ecn: transmit.ecn,
+            src_ip: transmit.src_ip,
+            contents: transmit.contents.to_vec(),
+        };
+        // The sending task lives as long as this socket; only a runtime
+        // shutting down could refuse it.
+        let _ = self.queue.send((due, held));
+        Ok(())
+    }
+
+    fn poll_recv(
+        &self,
+        cx: &mut std::task::Context,
+        bufs: &mut [std::io::IoSliceMut<'_>],
+        meta: &mut [quinn::udp::RecvMeta],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.inner.poll_recv(cx, bufs, meta)
+    }
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.inner.local_addr()
+    }
+
+    fn max_receive_segments(&self) -> usize {
+        self.inner.max_receive_segments()
+    }
+
+    fn may_fragment(&self) -> bool {
+        self.inner.may_fragment()
+    }
+}
+
+/// An endpoint on `address`, sending through `Delayed` when the peer is
+/// given a latency. A delayed endpoint binds a plain socket: on IPv6 it is
+/// not dual-stack.
+fn endpoint(
+    address: SocketAddr,
+    server: Option<quinn::ServerConfig>,
+    options: &PeerOptions,
+) -> Result<quinn::Endpoint, String> {
+    let latency = Duration::from_micros(options.latency_us);
+    if latency.is_zero() && options.jitter_us == 0 {
+        return match server {
+            Some(server) => quinn::Endpoint::server(server, address),
+            None => quinn::Endpoint::client(address),
+        }
+        .map_err(|error| error.to_string());
+    }
+    let runtime = quinn::default_runtime().ok_or("no async runtime")?;
+    let socket = std::net::UdpSocket::bind(address).map_err(|error| error.to_string())?;
+    let inner = runtime
+        .wrap_udp_socket(socket)
+        .map_err(|error| error.to_string())?;
+    // One task sends every held datagram in turn, so none overtakes another.
+    let (queue, mut held) = tokio::sync::mpsc::unbounded_channel::<(tokio::time::Instant, Held)>();
+    let sender = inner.clone();
+    tokio::spawn(async move {
+        while let Some((due, datagram)) = held.recv().await {
+            tokio::time::sleep_until(due).await;
+            // A datagram the socket cannot take then is lost, as on a
+            // network.
+            let _ = sender.try_send(&quinn::udp::Transmit {
+                destination: datagram.destination,
+                ecn: datagram.ecn,
+                contents: &datagram.contents,
+                segment_size: None,
+                src_ip: datagram.src_ip,
+            });
+        }
+    });
+    let delayed = Arc::new(Delayed {
+        queue,
+        inner,
+        latency,
+        jitter_us: options.jitter_us,
+        last: std::sync::Mutex::new(tokio::time::Instant::now()),
+        state: std::sync::atomic::AtomicU64::new(
+            options.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
+        ),
+    });
+    quinn::Endpoint::new_with_abstract_socket(
+        quinn::EndpointConfig::default(),
+        server,
+        delayed,
+        runtime,
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn transport(timeout: Duration) -> Arc<quinn::TransportConfig> {
@@ -1162,6 +1353,8 @@ struct Room {
     resume: Option<Resume>,
     /// The guest keys this host bound to seats by their invitations.
     bound: Vec<([u8; 32], Vec<usize>)>,
+    /// The delay the host chose, if it chose one.
+    agreed: Option<Agreed>,
 }
 
 /// The state a host gives a guest that lost its own: the host's machine
@@ -1328,8 +1521,7 @@ async fn setup(
                 &key,
                 options.timeout,
             )?;
-            let endpoint =
-                quinn::Endpoint::server(server, listen).map_err(|error| error.to_string())?;
+            let endpoint = endpoint(listen, Some(server), options)?;
             // The room driver reads the bound address from the first line.
             let bound = endpoint.local_addr().map_err(|error| error.to_string())?;
             let role = if options.standby.is_some() {
@@ -1340,12 +1532,15 @@ async fn setup(
             println!("{role} {bound}");
             endpoint
         }
-        None => quinn::Endpoint::client(SocketAddr::new(client_address(&options.connect), 0))
-            .map_err(|error| error.to_string())?,
+        None => endpoint(
+            SocketAddr::new(client_address(&options.connect), 0),
+            None,
+            options,
+        )?,
     };
     endpoint.set_default_client_config(client);
     // The host gives its invitations once it knows where it listens.
-    let mut offers = Vec::new();
+    let mut terms = Terms::default();
     if !options.issue.is_empty() {
         let address = endpoint.local_addr().map_err(|error| error.to_string())?;
         for (seat, ttl) in &options.issue {
@@ -1360,7 +1555,7 @@ async fn setup(
                 secret,
             };
             println!("invitation {}", invite.encode());
-            offers.push(Offer {
+            terms.offers.push(Offer {
                 seat: seat.clone(),
                 expires_ms: invite.expires_ms,
                 secret,
@@ -1376,7 +1571,7 @@ async fn setup(
         contract,
         connected,
         options.resume.then_some(&mut resume),
-        &mut offers,
+        &mut terms,
     )
     .await?;
     // A resuming peer keeps trying while the host may still keep its seat,
@@ -1397,7 +1592,7 @@ async fn setup(
             contract,
             connected,
             options.resume.then_some(&mut resume),
-            &mut [],
+            &mut terms,
         )
         .await?;
     }
@@ -1416,13 +1611,20 @@ async fn setup(
             for link in links {
                 link.connection.close(1u32.into(), b"refused");
             }
-            let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1) + options.linger(),
+                endpoint.wait_idle(),
+            )
+            .await;
+            // Datagrams still held back by an injected latency go out too.
+            tokio::time::sleep(options.linger()).await;
             return Err(problem);
         }
     }
     match admitted {
         Ok(links) => {
-            let bound: Vec<([u8; 32], Vec<usize>)> = offers
+            let bound: Vec<([u8; 32], Vec<usize>)> = terms
+                .offers
                 .into_iter()
                 .filter_map(|offer| Some((offer.key?, offer.seat)))
                 .collect();
@@ -1447,6 +1649,7 @@ async fn setup(
                 links,
                 resume,
                 bound,
+                agreed: terms.agreed,
             }))
         }
         Err(refusal) => {
@@ -1457,7 +1660,13 @@ async fn setup(
             {
                 incoming.refuse();
             }
-            let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1) + options.linger(),
+                endpoint.wait_idle(),
+            )
+            .await;
+            // Datagrams still held back by an injected latency go out too.
+            tokio::time::sleep(options.linger()).await;
             Ok(Err(refusal))
         }
     }
@@ -1487,8 +1696,9 @@ async fn admit(
     contract: &Contract,
     connected: [bool; 4],
     mut resume: Option<&mut Option<Resume>>,
-    offers: &mut [Offer],
+    terms: &mut Terms,
 ) -> Result<Result<Vec<Link>, String>, String> {
+    let Terms { offers, agreed } = terms;
     let mut links: Vec<Link> = Vec::new();
     let opened = |links: &[Link]| -> Vec<quinn::Connection> {
         links.iter().map(|link| link.connection.clone()).collect()
@@ -1529,7 +1739,7 @@ async fn admit(
             contract_text,
             &options.ports,
             you,
-            options.delay,
+            &options.delay_word(),
             options.fields,
             options.invite.as_ref().map(|invite| &invite.secret),
             if resume.is_some() {
@@ -1576,7 +1786,15 @@ async fn admit(
                 ),
             );
         }
-        let words: Vec<&str> = text.trim_end().split(' ').collect();
+        let mut words: Vec<&str> = text.trim_end().split(' ').collect();
+        // A host that chooses the delay names it after the epoch.
+        let chosen = match words[..] {
+            [.., "delay", chosen] if words.len() == 9 => chosen.parse::<u32>().ok(),
+            _ => None,
+        };
+        if chosen.is_some() {
+            words.truncate(7);
+        }
         let welcome = match words[..] {
             ["welcome", "ports", remote, "own", own, "epoch", epoch] => parse_ports(remote)
                 .zip(parse_ports(own))
@@ -1586,6 +1804,27 @@ async fn admit(
         let Some(((remote, own), epoch)) = welcome else {
             return refuse(&all, "the answer is malformed".into());
         };
+        match (options.delay_auto, chosen) {
+            (None, None) => {}
+            (Some(most), Some(chosen)) if (options.delay..=most).contains(&chosen) => {
+                *agreed = Some(Agreed {
+                    delay: chosen,
+                    rtts_us: Vec::new(),
+                });
+            }
+            (Some(most), _) => {
+                return refuse(
+                    &all,
+                    format!(
+                        "the peer at {target} chose no delay from {} to {most}",
+                        options.delay
+                    ),
+                );
+            }
+            (None, Some(_)) => {
+                return refuse(&all, format!("the peer at {target} chose a delay"));
+            }
+        }
         // The accepting peer's own ports must be its key's seat, and it
         // sends them on the link (a relay the other ports as well).
         if let Some(problem) = seat_problem(&options.pins, identity(&connection), &own) {
@@ -1661,7 +1900,7 @@ async fn admit(
             &message,
             contract,
             &options.ports,
-            options.delay,
+            &options.delay_word(),
             options.fields,
         )
         .and_then(|theirs| {
@@ -1687,9 +1926,15 @@ async fn admit(
             if twice {
                 Err(vec!["the peer's key is already linked".into()])
             } else if !pinned && !offers.is_empty() {
-                redeem(offers, hello_secret(&message), pin, &theirs, now_ms())
-                    .map(|()| theirs)
-                    .map_err(|problem| vec![problem])
+                redeem(
+                    &mut offers[..],
+                    hello_secret(&message),
+                    pin,
+                    &theirs,
+                    now_ms(),
+                )
+                .map(|()| theirs)
+                .map_err(|problem| vec![problem])
             } else {
                 match seat_problem(&options.pins, pin, &theirs) {
                     Some(problem) => Err(vec![problem]),
@@ -1724,6 +1969,23 @@ async fn admit(
         None
     };
     let refused = refusals.iter().any(Option::is_some) || room_problem.is_some();
+    // A host that chooses the delay does so from its links' round trips,
+    // once every guest has linked.
+    let chosen = match options.delay_auto {
+        Some(most) if options.relay && !refused => {
+            let rtts: Vec<Duration> = hellos
+                .iter()
+                .map(|(connection, _, _)| connection.rtt())
+                .collect();
+            let delay = choose_delay(options.delay, most, options.pace, &rtts);
+            *agreed = Some(Agreed {
+                delay,
+                rtts_us: rtts.iter().map(|rtt| rtt.as_micros() as u64).collect(),
+            });
+            format!(" delay {delay}")
+        }
+        _ => String::new(),
+    };
     let mut answered = Vec::new();
     for ((connection, mut send, verdict), refusal) in hellos.into_iter().zip(&refusals) {
         let text = match (refusal, &room_problem, verdict) {
@@ -1740,7 +2002,7 @@ async fn admit(
                     options.ports.clone()
                 };
                 let text = format!(
-                    "welcome ports {} own {} epoch {epoch}\n",
+                    "welcome ports {} own {} epoch {epoch}{chosen}\n",
                     port_list(&sends),
                     port_list(&options.ports)
                 );
@@ -1782,6 +2044,38 @@ async fn admit(
         link.seed = (options.seed << 40) ^ ((index as u64) << 32);
     }
     Ok(Ok(links))
+}
+
+/// What a peer agrees at setup besides its links: on a host, the
+/// invitations it gave and the keys they bound; the delay the host chose.
+#[derive(Default)]
+struct Terms {
+    offers: Vec<Offer>,
+    agreed: Option<Agreed>,
+}
+
+/// The delay a room's host chose at setup, and on a host the round trips
+/// it chose it from.
+struct Agreed {
+    delay: u32,
+    rtts_us: Vec<u64>,
+}
+
+/// The smallest delay from `floor` to `most` that the room's round trips
+/// allow at `pace` requests per second: the longest
+/// round trip, in requests, and one more for the time a peer takes.
+///
+/// A guest starts its requests when its welcome arrives, half a round trip
+/// after the host sends it; the host starts once the welcome is
+/// acknowledged, a round trip after. So a host's entry reaches a guest a
+/// round trip after the guest's own clock made it, and a guest's entry
+/// reaches another guest through the host two half round trips after it
+/// was made, plus the first guest's head start.
+fn choose_delay(floor: u32, most: u32, pace: u32, rtts: &[Duration]) -> u32 {
+    let longest = rtts.iter().map(Duration::as_micros).max().unwrap_or(0);
+    let hz = u128::from(pace);
+    let need = u32::try_from((longest * hz).div_ceil(1_000_000)).unwrap_or(u32::MAX);
+    need.saturating_add(1).clamp(floor, most)
 }
 
 /// The close code of a link once both of its peers hold every entry it
@@ -2375,7 +2669,7 @@ impl Peer<'_> {
             &hello,
             self.contract,
             &options.ports,
-            options.delay,
+            &options.delay_word(),
             options.fields,
         )
         .map_err(|reasons| reasons.join("\n"))
@@ -2522,7 +2816,7 @@ impl Peer<'_> {
             self.contract_text,
             &options.ports,
             &you,
-            options.delay,
+            &options.delay_word(),
             options.fields,
             None,
             Arrival::Migrate(held),
@@ -2590,7 +2884,7 @@ impl Peer<'_> {
                 self.contract,
                 self.ports_connected,
                 None,
-                &mut [],
+                &mut Terms::default(),
             )
             .await?
             {
@@ -2634,7 +2928,7 @@ impl Peer<'_> {
             hello,
             self.contract,
             &options.ports,
-            options.delay,
+            &options.delay_word(),
             options.fields,
         )
         .map_err(|reasons| reasons.join("\n"))
@@ -3099,9 +3393,9 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
     let script_text = std::fs::read_to_string(&options.script).map_err(|e| e.to_string())?;
     let script = Script::parse(&script_text)
         .map_err(|error| format!("{}: {error}", options.script.display()))?;
-    let contract_text =
+    let mut contract_text =
         std::fs::read_to_string(&options.contract).map_err(|error| error.to_string())?;
-    let contract = Contract::parse(&contract_text)?;
+    let mut contract = Contract::parse(&contract_text)?;
     let connected = script.ports_at(0).map(|port| port.is_some());
     // The contract file is this peer's own: its program, ports and
     // timeline lines must describe the session it runs. The core, host and
@@ -3142,6 +3436,7 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         links,
         mut resume,
         bound,
+        agreed,
     } = match setup(&options, &contract_text, &contract, connected).await? {
         Ok(room) => room,
         Err(refusal) => {
@@ -3153,6 +3448,19 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
     // pinned one does: a guest that rejoins needs no invitation.
     let invited = bound.len();
     options.pins.extend(bound);
+    // The room runs with the delay its host chose, and so does its
+    // contract; later hellos state it as a fixed delay.
+    let mut delay_rtts_us = Vec::new();
+    if let Some(agreed) = agreed {
+        contract_text = contract_text.replace(
+            &format!("timeline delay {}", options.delay),
+            &format!("timeline delay {}", agreed.delay),
+        );
+        contract = Contract::parse(&contract_text)?;
+        options.delay = agreed.delay;
+        options.delay_auto = None;
+        delay_rtts_us = agreed.rtts_us;
+    }
     let setup_ns = started.elapsed().as_nanos();
     // The room driver tells a refusal from a later failure by this line.
     println!("booted");
@@ -3343,7 +3651,13 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
             // Lose the link and the state, as a guest that crashes or
             // restarts would; the room driver starts this peer again.
             peer.links[0].connection.close(DROP.into(), b"restart");
-            let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1) + options.linger(),
+                endpoint.wait_idle(),
+            )
+            .await;
+            // Datagrams still held back by an injected latency go out too.
+            tokio::time::sleep(options.linger()).await;
             println!("restarting {request}");
             std::process::exit(0);
         }
@@ -3512,7 +3826,13 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
             link.connection.close(code.into(), b"done");
         }
     }
-    let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(1) + options.linger(),
+        endpoint.wait_idle(),
+    )
+    .await;
+    // Datagrams still held back by an injected latency go out too.
+    tokio::time::sleep(options.linger()).await;
     let stats = &peer.stats;
     let arrived: serde_json::Map<String, serde_json::Value> = (0..4)
         .filter(|&port| connected[port] && !options.ports.contains(&port))
@@ -3550,6 +3870,7 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         "migrated": peer.migrated,
         "rejoins": peer.rejoins,
         "invited": invited,
+        "delay_rtts_us": delay_rtts_us,
         "rejoined": peer.rejoined.iter().map(|rejoin| serde_json::json!({
             "ports": rejoin.ports.iter().map(|port| port + 1).collect::<Vec<_>>(),
             "held": rejoin.held,
@@ -3666,6 +3987,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut rejoin_ms = 1000u32;
     let mut drop_ms: Option<u32> = None;
     let mut invited = false;
+    let mut delay_auto: Option<u32> = None;
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         let name = arg.as_str();
@@ -3680,13 +4002,14 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "--pause-ms" => pause_ms = number(value(&mut args, name)?, name)?,
             "--rejoin-ms" => rejoin_ms = number(value(&mut args, name)?, name)?,
             "--drop-ms" => drop_ms = Some(number(value(&mut args, name)?, name)?),
-            "--drop" | "--timeout-ms" | "--pace-hz" => {
+            "--drop" | "--timeout-ms" | "--pace-hz" | "--latency-ms" | "--jitter-ms" => {
                 extra.push(arg.clone());
                 extra.push(value(&mut args, name)?.into());
             }
             "--reorder" => extra.push(arg.clone()),
             "--noise" => noise = true,
             "--invited" => invited = true,
+            "--delay-auto" => delay_auto = Some(number(value(&mut args, name)?, name)?),
             "--ipv6" => listen = "[::1]:0",
             _ if name.starts_with("--") => {
                 // An option given as --name=value may hold a secret.
@@ -3814,6 +4137,30 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "room: --invited needs --topology routed, and a case without a host's loss or a pinned key's refusal"
                 .into(),
         );
+    }
+    // Only a host-routed host chooses the delay; a restarted guest cannot
+    // follow it.
+    let paced = extra
+        .windows(2)
+        .any(|pair| pair[0] == "--pace-hz" && pair[1] != "0");
+    if delay_auto.is_some() && (!routed || !paced || case == "guest-restarts") {
+        return Err(
+            "room: --delay-auto needs --topology routed and --pace-hz, and not guest-restarts"
+                .into(),
+        );
+    }
+    // A peer takes the last of each, as the room passes them on.
+    let last = |flag: &str| {
+        extra
+            .windows(2)
+            .filter(|pair| pair[0] == flag)
+            .filter_map(|pair| pair[1].parse::<u64>().ok())
+            .next_back()
+            .unwrap_or(0)
+    };
+    let held_back = last("--latency-ms").saturating_add(last("--jitter-ms"));
+    if held_back > 500 {
+        return Err("room: --latency-ms and --jitter-ms up to 500 ms together".into());
     }
     if case == "invite-reused" && peers < 3 {
         return Err("room: invite-reused needs three or more peers".into());
@@ -3951,6 +4298,9 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             &index.to_string(),
         ]);
         command.args(&extra);
+        if let Some(most) = delay_auto {
+            command.args(["--delay-auto", &most.to_string()]);
+        }
         if noise && index == peers - 1 {
             command.arg("--noise");
         }
@@ -4182,10 +4532,6 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let bytes = std::fs::read(&image).map_err(|error| error.to_string())?;
     let script_text = std::fs::read_to_string(&script_path).map_err(|e| e.to_string())?;
     let script = Script::parse(&script_text).map_err(|error| error.to_string())?;
-    let expected: Vec<String> = plain(&bytes, &script, fields, delay)
-        .iter()
-        .map(|digest| hex(digest))
-        .collect();
     let mut reports = Vec::new();
     // The peer each report comes from.
     let mut ids = Vec::new();
@@ -4214,6 +4560,30 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         reports.push(report);
         ids.push(index);
     }
+    // With a chosen delay, every peer must run the one its host chose,
+    // within the range; the plain session runs it too.
+    let chosen = reports.first().and_then(|report| report["delay"].as_u64());
+    let delay_ok = match (delay_auto, chosen) {
+        (Some(most), Some(chosen)) => {
+            (u64::from(delay)..=u64::from(most)).contains(&chosen)
+                && reports.iter().all(|report| report["delay"] == chosen)
+        }
+        (None, _) => reports.iter().all(|report| report["delay"] == delay),
+        (Some(_), None) => false,
+    };
+    // The host reports the round trips it chose from, when it reports.
+    let delay_rtts = reports
+        .iter()
+        .find(|report| report["relay"] == true)
+        .map(|report| report["delay_rtts_us"].clone());
+    let delay = chosen
+        .and_then(|chosen| u32::try_from(chosen).ok())
+        .filter(|_| delay_auto.is_some())
+        .unwrap_or(delay);
+    let expected: Vec<String> = plain(&bytes, &script, fields, delay)
+        .iter()
+        .map(|digest| hex(digest))
+        .collect();
     // One-way latency of each entry from its owner to each other peer, on
     // the host's shared clock. In a host-routed room an entry between two
     // guests crosses two links.
@@ -4459,6 +4829,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         && starts_ok
         && migration_ok
         && invites_ok
+        && delay_ok
         && !leaked;
     let mut peers_out = Vec::new();
     for mut report in reports {
@@ -4503,6 +4874,8 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "matched": matched,
             "invited": invited,
             "leaked": leaked,
+            "delay": delay,
+            "delay_rtts_us": delay_rtts,
             "stop": agreed,
             "pause": paused,
             "late_guest": (case == "guest-drops-late").then(|| outputs[faulty].2.clone()),
@@ -4653,20 +5026,43 @@ timeline delay 2
     #[test]
     fn a_fresh_hello_is_marked_and_still_checked() {
         let ours = Contract::parse(CONTRACT).unwrap();
-        let fresh = hello(CONTRACT, &[1, 3], &[0], 2, 240, None, Arrival::Fresh);
+        let fresh = hello(CONTRACT, &[1, 3], &[0], "2", 240, None, Arrival::Fresh);
         assert!(hello_is_fresh(&fresh));
         assert!(!hello_is_fresh(&hello(
             CONTRACT,
             &[1, 3],
             &[0],
-            2,
+            "2",
             240,
             None,
             Arrival::Setup
         )));
-        assert_eq!(check_hello(&fresh, &ours, &[0], 2, 240), Ok(vec![1, 3]));
-        let late = hello(CONTRACT, &[1], &[0], 3, 240, None, Arrival::Fresh);
-        assert!(check_hello(&late, &ours, &[0], 2, 240).is_err());
+        assert_eq!(check_hello(&fresh, &ours, &[0], "2", 240), Ok(vec![1, 3]));
+        let late = hello(CONTRACT, &[1], &[0], "3", 240, None, Arrival::Fresh);
+        assert!(check_hello(&late, &ours, &[0], "2", 240).is_err());
+    }
+
+    #[test]
+    fn a_chosen_delay_covers_the_rooms_longest_round_trip() {
+        let ms = Duration::from_millis;
+        // At 60 Hz a request is 16.67 ms. A 50 ms round trip needs 3
+        // requests, and one more.
+        assert_eq!(choose_delay(1, 30, 60, &[ms(50)]), 4);
+        assert_eq!(choose_delay(1, 30, 60, &[ms(51)]), 5);
+        // The longest link counts.
+        assert_eq!(choose_delay(1, 30, 60, &[ms(40), ms(10), ms(50)]), 4);
+        // Loopback needs only the margin, which the floor may raise.
+        assert_eq!(choose_delay(1, 30, 60, &[ms(0), ms(0)]), 1);
+        assert_eq!(choose_delay(2, 30, 60, &[ms(1)]), 2);
+        // The range caps it.
+        assert_eq!(choose_delay(1, 4, 60, &[ms(500)]), 4);
+        assert_eq!(choose_delay(1, 30, 120, &[ms(50)]), 7);
+        // Every peer of a room states the same range.
+        let ours = Contract::parse(CONTRACT).unwrap();
+        let ranged = hello(CONTRACT, &[1], &[0], "2..6", 240, None, Arrival::Setup);
+        assert_eq!(check_hello(&ranged, &ours, &[0], "2..6", 240), Ok(vec![1]));
+        assert!(check_hello(&ranged, &ours, &[0], "2", 240).is_err());
+        assert!(check_hello(&ranged, &ours, &[0], "2..7", 240).is_err());
     }
 
     #[test]
@@ -4732,13 +5128,13 @@ timeline delay 2
         let ours = Contract::parse(CONTRACT).unwrap();
         let secret = [0x5a; 16];
         for way in [Arrival::Setup, Arrival::Fresh] {
-            let invited = hello(CONTRACT, &[1], &[0], 2, 240, Some(&secret), way);
+            let invited = hello(CONTRACT, &[1], &[0], "2", 240, Some(&secret), way);
             assert_eq!(hello_secret(&invited), Some(secret));
             assert_eq!(arrival(&invited), way);
-            assert_eq!(check_hello(&invited, &ours, &[0], 2, 240), Ok(vec![1]));
-            assert!(check_hello(&invited, &ours, &[0], 3, 240).is_err());
+            assert_eq!(check_hello(&invited, &ours, &[0], "2", 240), Ok(vec![1]));
+            assert!(check_hello(&invited, &ours, &[0], "3", 240).is_err());
         }
-        let plain = hello(CONTRACT, &[1], &[0], 2, 240, None, Arrival::Setup);
+        let plain = hello(CONTRACT, &[1], &[0], "2", 240, None, Arrival::Setup);
         assert_eq!(hello_secret(&plain), None);
     }
 
@@ -4750,15 +5146,18 @@ timeline delay 2
             CONTRACT,
             &[2, 3],
             &[1],
-            2,
+            "2",
             240,
             None,
             Arrival::Migrate(held),
         );
         assert_eq!(arrival(&migrating), Arrival::Migrate(held));
         assert!(!hello_is_fresh(&migrating));
-        assert_eq!(check_hello(&migrating, &ours, &[1], 2, 240), Ok(vec![2, 3]));
-        let setup = hello(CONTRACT, &[2, 3], &[1], 2, 240, None, Arrival::Setup);
+        assert_eq!(
+            check_hello(&migrating, &ours, &[1], "2", 240),
+            Ok(vec![2, 3])
+        );
+        let setup = hello(CONTRACT, &[2, 3], &[1], "2", 240, None, Arrival::Setup);
         assert_eq!(arrival(&setup), Arrival::Setup);
         // Counts that are not four numbers are no migration, and no hello.
         let text = String::from_utf8(migrating).unwrap();
@@ -4767,7 +5166,7 @@ timeline delay 2
             text.replacen(",119\n", "\n", 1),
         ] {
             assert_eq!(arrival(bad.as_bytes()), Arrival::Setup, "{bad}");
-            assert!(check_hello(bad.as_bytes(), &ours, &[1], 2, 240).is_err());
+            assert!(check_hello(bad.as_bytes(), &ours, &[1], "2", 240).is_err());
         }
     }
 
@@ -4835,19 +5234,19 @@ timeline delay 2
         let ours = Contract::parse(CONTRACT).unwrap();
         assert_eq!(
             check_hello(
-                &hello(CONTRACT, &[1, 3], &[0], 2, 240, None, Arrival::Setup),
+                &hello(CONTRACT, &[1, 3], &[0], "2", 240, None, Arrival::Setup),
                 &ours,
                 &[0],
-                2,
+                "2",
                 240
             ),
             Ok(vec![1, 3])
         );
         let reasons = check_hello(
-            &hello(CONTRACT, &[1], &[2], 3, 120, None, Arrival::Setup),
+            &hello(CONTRACT, &[1], &[2], "3", 120, None, Arrival::Setup),
             &ours,
             &[0],
-            2,
+            "2",
             240,
         )
         .unwrap_err();
@@ -4861,22 +5260,22 @@ timeline delay 2
         );
         let native = CONTRACT.replace("cpu reference", "cpu native");
         let reasons = check_hello(
-            &hello(&native, &[1], &[0], 2, 240, None, Arrival::Setup),
+            &hello(&native, &[1], &[0], "2", 240, None, Arrival::Setup),
             &ours,
             &[0],
-            2,
+            "2",
             240,
         )
         .unwrap_err();
         assert!(reasons[0].contains("cpu native"), "{reasons:?}");
         for message in [&b"hello"[..], b"\xff\n", b"hi ports 2\nx"] {
-            assert!(check_hello(message, &ours, &[0], 2, 240).is_err());
+            assert!(check_hello(message, &ours, &[0], "2", 240).is_err());
         }
         let bad_ports = check_hello(
             b"hello ports 9 you 1 delay 2 fields 240\n",
             &ours,
             &[0],
-            2,
+            "2",
             240,
         );
         assert!(
