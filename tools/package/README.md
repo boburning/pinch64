@@ -76,6 +76,20 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   Compare on the same host with the same toolchain. A successful offline
   comparison writes a `.source-sha256` file next to the player with the
   player archive digest and the digest of every source path and file body.
+- `--pgo` optimizes the player with a host profile. Install the toolchain's
+  profile tools first with `rustup component add llvm-tools-preview`. The
+  script builds an instrumented player and headless diagnostic in **one**
+  Cargo command, so both use the player's feature graph and the same core
+  crates. It then runs the headless diagnostic without rendering on the
+  benchmark images that `tools/bench/roms.py` generates. Each image runs for 45 fields.
+  It merges the profiles in name order and leaves out functions whose
+  counts vary between runs: those in hash-seeded tables and in Cranelift.
+  The same source and toolchain then train the same profile, and
+  `--verify` repeats the training. No private game, recording or stored
+  profile is an input. The package `MANIFEST.json` records the images, the
+  profile digest and the `llvm-profdata` version under `profile_guided`.
+  Guest results must not change. A profile changes only host code
+  generation. [Measurements](https://github.com/boburning/pinch64/issues/10#issuecomment-7902427775)
 - The outputs are `pinch64-player-<commit12>-x86_64-pc-windows-msvc.zip`
   or `pinch64-player-<commit12>-x86_64-unknown-linux-gnu.tar.gz`, plus
   `pinch64-<commit12>-source.tar.gz` when requested. Keep build directories

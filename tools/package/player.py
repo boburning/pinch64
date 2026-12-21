@@ -321,7 +321,6 @@ def build(source, work, commit, renderer, epoch, offline, pgo=False):
         "features": features,
         "slint": slint,
         "cargo_command": libretro.command_line(BUILD),
-        "profile_guided": training,
         "source_paths": "rustc roots remapped to /pinch64, /target, /cargo and /vendor",
         "rustc": version("rustc", "--version"),
         "cargo": version("cargo", "--version"),
@@ -330,6 +329,8 @@ def build(source, work, commit, renderer, epoch, offline, pgo=False):
         "zlib": zlib.ZLIB_RUNTIME_VERSION,
         "runtime_floor": libretro.runtime_floor(player),
     }
+    if training:
+        info["profile_guided"] = training
     stage = work / "stage"
     stage.mkdir()
 
