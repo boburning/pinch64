@@ -2487,6 +2487,7 @@ impl DesktopIo {
             for candidate in self.unassigned.drain(..) {
                 if let Some(port) = gamepads.attach_first_free(candidate.pad) {
                     self.menu_buttons_held[port] = guest_button(Button::South).unwrap();
+                    self.chords.hidden[port] = 0;
                     self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
                 }
             }
@@ -2646,6 +2647,21 @@ impl DesktopIo {
                     // A trigger counts as pressed when it crosses the Z
                     // threshold, so one already held when Back went down
                     // stays a game control.
+                    Event::GamepadAxisMotion {
+                        which,
+                        axis: axis @ (Axis::TriggerLeft | Axis::TriggerRight),
+                        value,
+                        ..
+                    } if let Some(port) = gamepads.port_of(which)
+                        && port != 0 =>
+                    {
+                        // A trigger that moved here with its gamepad returns
+                        // to the game once released.
+                        if value <= TRIGGER_PRESSED {
+                            let source = if axis == Axis::TriggerRight { 16 } else { 2 };
+                            self.chords.hidden[port] &= !(1 << source);
+                        }
+                    }
                     Event::GamepadAxisMotion {
                         which,
                         axis: axis @ (Axis::TriggerLeft | Axis::TriggerRight),
@@ -5262,6 +5278,40 @@ mod tests {
         );
         pad.set_virtual_button(BACK, false).unwrap();
         assert!(play(io).1.is_empty());
+
+        // A speed trigger moved to another port with its gamepad stays out
+        // of the game there until released.
+        let partner = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Trigger swap partner")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([Button::South]),
+            )
+            .unwrap();
+        let second = |io: &mut DesktopIo| {
+            let (mut ports, _, _) = io.pump(game, false, None, true);
+            io.map_gamepad(&mut ports, &bindings);
+            ports[1].unwrap().buttons
+        };
+        second(io);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0, vec![], slow));
+        pad.set_virtual_button(BACK, false).unwrap();
+        play(io);
+        assert!(io.move_pad(0, 1, false));
+        assert_eq!(second(io), 0);
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        second(io);
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        assert_eq!(second(io), 0x2000);
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        second(io);
+        assert!(io.move_pad(0, 1, false));
+        drop(partner);
+        play(io);
 
         // Removing the pad mid-chord forgets it, so the next primary's
         // Back release cannot pause.
