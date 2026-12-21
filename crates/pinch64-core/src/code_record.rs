@@ -367,6 +367,9 @@ impl CodeObserver {
             stores,
             rom,
         });
+        if let Some(capture) = &mut self.capture {
+            capture.filled(at);
+        }
     }
 
     pub(crate) fn tracks_stores(&self) -> bool {
