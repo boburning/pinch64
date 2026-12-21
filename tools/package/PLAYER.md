@@ -28,12 +28,14 @@ path to a game in quotes to launch it directly.
 
 **Linux AppImage**
 
-Use your downloaded filename in both commands. If mounting fails, use the
+In the folder containing the AppImage, replace `YOUR-DOWNLOADED-FILENAME.AppImage`
+with the exact name of the file you downloaded. If mounting fails, use the
 tar archive with the same profile.
 
 ```sh
-chmod +x Pinch64-0.1.0-preview.4-Linux-x64.AppImage
-./Pinch64-0.1.0-preview.4-Linux-x64.AppImage --profile "$HOME/Pinch64 test"
+appimage="./YOUR-DOWNLOADED-FILENAME.AppImage"
+chmod +x "$appimage" &&
+    "$appimage" --profile "$HOME/Pinch64 test"
 ```
 
 **Linux tar archive**
