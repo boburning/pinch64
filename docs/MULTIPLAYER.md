@@ -494,6 +494,10 @@ configured window. Unless a stop or pause is already agreed, the host
 keeps its seat meanwhile, checks the hello as at
 setup and gives the link a new epoch. Every peer then matched a plain run
 at every field. After the window the room stops as for a departure.
+A guest that restarted and lost its machine can take the seat back the same
+way: the host sends its confirmed machine state and the guest's own held
+entries, and the guest runs on from the host's next request. Every peer,
+the restarted one from there, then matched a plain run.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and

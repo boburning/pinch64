@@ -47,6 +47,8 @@ use wire::{Pad, Received, Section, Store};
 const ALPN: &[u8] = b"pinch64-quic-trial/1";
 /// The largest setup message either peer reads.
 const SETUP_LIMIT: usize = 64 * 1024;
+/// The largest answer that carries a host's state.
+const STATE_LIMIT: usize = 64 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -335,6 +337,13 @@ struct PeerOptions {
     /// and link again after `drop_ms`.
     drop_at: Option<u32>,
     drop_ms: u32,
+    /// Drop the link before this request and exit, as a guest that
+    /// restarts would; the room driver then starts it again with
+    /// `resume`.
+    restart_at: Option<u32>,
+    /// Start without state: link to a running room and continue from the
+    /// host's confirmed state.
+    resume: bool,
     image: PathBuf,
     script: PathBuf,
 }
@@ -375,6 +384,8 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
         rejoin: Duration::ZERO,
         drop_at: None,
         drop_ms: 300,
+        restart_at: None,
+        resume: false,
         image: PathBuf::new(),
         script: PathBuf::new(),
     };
@@ -417,6 +428,8 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             }
             "--drop-at" => options.drop_at = Some(number(value(&mut args, name)?, name)?),
             "--drop-ms" => options.drop_ms = number(value(&mut args, name)?, name)?,
+            "--restart-at" => options.restart_at = Some(number(value(&mut args, name)?, name)?),
+            "--resume" => options.resume = true,
             "--timeout-ms" => {
                 options.timeout = Duration::from_millis(number(value(&mut args, name)?, name)?)
             }
@@ -499,6 +512,19 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
                 .into(),
         );
     }
+    // Only a guest of a room that keeps seats restarts or resumes.
+    if options
+        .restart_at
+        .is_some_and(|at| at == 0 || at >= options.fields)
+        || ((options.restart_at.is_some() || options.resume)
+            && (!guest || options.rejoin.is_zero()))
+        || (options.restart_at.is_some() && options.resume)
+    {
+        return Err(
+            "peer: one of --restart-at (1 to --fields - 1) or --resume, with --rejoin-ms, on a peer with one --connect and no --accept"
+                .into(),
+        );
+    }
     options.image = image.into();
     options.script = script.into();
     Ok(options)
@@ -572,13 +598,30 @@ fn port_list(ports: &[usize]) -> String {
 /// The connecting peer's setup message: one line of words, then its
 /// contract. `you` is the seat its invitation binds to the accepting
 /// peer's key.
-fn hello(contract: &str, ports: &[usize], you: &[usize], delay: u32, fields: u32) -> Vec<u8> {
+fn hello(
+    contract: &str,
+    ports: &[usize],
+    you: &[usize],
+    delay: u32,
+    fields: u32,
+    fresh: bool,
+) -> Vec<u8> {
     format!(
-        "hello ports {} you {} delay {delay} fields {fields}\n{contract}",
+        "hello ports {} you {} delay {delay} fields {fields}{}\n{contract}",
         port_list(ports),
-        port_list(you)
+        port_list(you),
+        if fresh { " fresh" } else { "" }
     )
     .into_bytes()
+}
+
+/// Whether a hello comes from a peer that lost its state: it can only
+/// join a running room, from the host's state.
+fn hello_is_fresh(message: &[u8]) -> bool {
+    message
+        .split(|&byte| byte == b'\n')
+        .next()
+        .is_some_and(|first| first.ends_with(b" fresh"))
 }
 
 /// Why a hello cannot join the session, ports aside: one reason per line.
@@ -596,7 +639,10 @@ fn check_hello(
     let Some((first, contract)) = text.split_once('\n') else {
         return Err(vec!["the hello has no contract".into()]);
     };
-    let words: Vec<&str> = first.split(' ').collect();
+    let mut words: Vec<&str> = first.split(' ').collect();
+    if words.last() == Some(&"fresh") {
+        words.pop();
+    }
     let (remote, you, their_delay, their_fields) = match words[..] {
         [
             "hello",
@@ -796,6 +842,89 @@ fn refuse(
 struct Room {
     endpoint: quinn::Endpoint,
     links: Vec<Link>,
+    /// For a resuming peer, the host's state to continue from.
+    resume: Option<Resume>,
+}
+
+/// The state a host gives a guest that lost its own: the host's machine
+/// after `start` requests, and the guest's own entries the host holds,
+/// which end before `first`.
+#[derive(Debug)]
+struct Resume {
+    start: u32,
+    first: u32,
+    own: Vec<(usize, u32, ControllerState)>,
+    snapshot: Vec<u8>,
+}
+
+impl Resume {
+    /// The answer's text after its first line: `resume START FIRST`, then
+    /// `pad PORT ENTRY BUTTONS X Y` lines, then `state LENGTH` and that
+    /// many bytes of snapshot.
+    fn encode(&self) -> Vec<u8> {
+        let mut text = format!("resume {} {}\n", self.start, self.first);
+        for (port, entry, state) in &self.own {
+            text.push_str(&format!(
+                "pad {port} {entry} {} {} {}\n",
+                state.buttons, state.x, state.y
+            ));
+        }
+        text.push_str(&format!("state {}\n", self.snapshot.len()));
+        let mut bytes = text.into_bytes();
+        bytes.extend_from_slice(&self.snapshot);
+        bytes
+    }
+
+    /// Take the state out of an answer, leaving its first line.
+    fn split(message: &mut Vec<u8>) -> Result<Self, String> {
+        let first = message
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .ok_or("no first line")?;
+        let rest = message.split_off(first + 1);
+        let mut lines = rest.split(|&byte| byte == b'\n');
+        let mut offset = 0;
+        let mut next = || {
+            let line = lines.next()?;
+            offset += line.len() + 1;
+            std::str::from_utf8(line).ok()
+        };
+        let header: Vec<&str> = next().ok_or("no resume line")?.split(' ').collect();
+        let (start, first) = match header[..] {
+            ["resume", start, first] => (
+                start.parse().map_err(|_| "a bad start")?,
+                first.parse().map_err(|_| "a bad first entry")?,
+            ),
+            _ => return Err("no resume line".into()),
+        };
+        let mut own = Vec::new();
+        let length = loop {
+            let words: Vec<&str> = next().ok_or("no state")?.split(' ').collect();
+            match words[..] {
+                ["pad", port, entry, buttons, x, y] => own.push((
+                    port.parse().map_err(|_| "a bad port")?,
+                    entry.parse().map_err(|_| "a bad entry")?,
+                    ControllerState {
+                        buttons: buttons.parse().map_err(|_| "bad buttons")?,
+                        x: x.parse().map_err(|_| "a bad x")?,
+                        y: y.parse().map_err(|_| "a bad y")?,
+                    },
+                )),
+                ["state", length] => break length.parse::<usize>().map_err(|_| "a bad length")?,
+                _ => return Err("a malformed line".into()),
+            }
+        };
+        let snapshot = rest.get(offset..).ok_or("a short state")?.to_vec();
+        if snapshot.len() != length {
+            return Err(format!("{} bytes of state, not {length}", snapshot.len()));
+        }
+        Ok(Self {
+            start,
+            first,
+            own,
+            snapshot,
+        })
+    }
 }
 
 /// Link to every peer, agree on the session, or say why not.
@@ -850,8 +979,39 @@ async fn setup(
             .map_err(|error| error.to_string())?,
     };
     endpoint.set_default_client_config(client);
-    match admit(&endpoint, options, contract_text, contract, connected).await? {
-        Ok(links) => Ok(Ok(Room { endpoint, links })),
+    let mut resume = None;
+    let mut admitted = admit(
+        &endpoint,
+        options,
+        contract_text,
+        contract,
+        connected,
+        &mut resume,
+    )
+    .await?;
+    // A resuming peer keeps trying while the host may still keep its seat.
+    let started = Instant::now();
+    while options.resume && admitted.is_err() && started.elapsed() < options.rejoin {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        admitted = admit(
+            &endpoint,
+            options,
+            contract_text,
+            contract,
+            connected,
+            &mut resume,
+        )
+        .await?;
+    }
+    if options.resume && admitted.is_ok() && resume.is_none() {
+        return Err("the host answered a resuming peer without its state".into());
+    }
+    match admitted {
+        Ok(links) => Ok(Ok(Room {
+            endpoint,
+            links,
+            resume,
+        })),
         Err(refusal) => {
             // Turn away peers still waiting to link, and let the closes
             // reach the other peers before this one exits.
@@ -889,6 +1049,7 @@ async fn admit(
     contract_text: &str,
     contract: &Contract,
     connected: [bool; 4],
+    resume: &mut Option<Resume>,
 ) -> Result<Result<Vec<Link>, String>, String> {
     let mut links: Vec<Link> = Vec::new();
     let opened = |links: &[Link]| -> Vec<quinn::Connection> {
@@ -932,6 +1093,7 @@ async fn admit(
             you,
             options.delay,
             options.fields,
+            options.resume,
         );
         if let Err(error) = send.write_all(&message).await {
             return refuse(&all, format!("the peer closed the link: {error}"));
@@ -939,12 +1101,24 @@ async fn admit(
         if let Err(error) = send.finish() {
             return refuse(&all, format!("the peer closed the link: {error}"));
         }
-        let message =
-            match tokio::time::timeout(options.timeout, recv.read_to_end(SETUP_LIMIT)).await {
-                Err(_) => return refuse(&all, "no answer in time".into()),
-                Ok(Err(error)) => return refuse(&all, format!("reading the answer: {error}")),
-                Ok(Ok(message)) => message,
-            };
+        // A resuming peer's answer carries the host's state.
+        let limit = if options.resume {
+            STATE_LIMIT
+        } else {
+            SETUP_LIMIT
+        };
+        let mut message = match tokio::time::timeout(options.timeout, recv.read_to_end(limit)).await
+        {
+            Err(_) => return refuse(&all, "no answer in time".into()),
+            Ok(Err(error)) => return refuse(&all, format!("reading the answer: {error}")),
+            Ok(Ok(message)) => message,
+        };
+        if options.resume && message.starts_with(b"welcome") {
+            match Resume::split(&mut message) {
+                Ok(state) => *resume = Some(state),
+                Err(problem) => return refuse(&all, format!("the host's state: {problem}")),
+            }
+        }
         let Ok(text) = String::from_utf8(message) else {
             return refuse(&all, "the answer is not text".into());
         };
@@ -1046,6 +1220,11 @@ async fn admit(
             options.fields,
         )
         .and_then(|theirs| {
+            if hello_is_fresh(&message) {
+                return Err(vec![
+                    "the peer has no state: it can only rejoin a running room".into(),
+                ]);
+            }
             // A key links once, and only for its own seat.
             let twice = links
                 .iter()
@@ -1220,6 +1399,8 @@ struct Rejoined {
     held: u32,
     down_ms: f64,
     cause: String,
+    /// For a guest that lost its state, the request it continued from.
+    from: Option<u32>,
 }
 
 /// Read a link's datagrams and, in a host-routed room, its control
@@ -1448,6 +1629,23 @@ struct Peer<'a> {
     rejoins: u32,
     /// Closes every link with code 1 on an early return.
     closing: Closing,
+    /// The machine thread, until the last request, and its states.
+    machine: Option<std::sync::mpsc::Sender<Order>>,
+    states: std::sync::mpsc::Receiver<Vec<u8>>,
+    /// The machine is running a request, so it has no state to give.
+    running: bool,
+    /// Requests the machine has run.
+    done: u32,
+    /// Guests without state that linked while the machine ran.
+    deferred: Vec<(quinn::Connection, quinn::SendStream, Vec<u8>)>,
+}
+
+/// What the session asks of the machine thread.
+enum Order {
+    /// Run a request with these ports.
+    Run([Option<ControllerState>; 4]),
+    /// Give the state after the last request, encoded.
+    State,
 }
 
 impl Peer<'_> {
@@ -1535,6 +1733,11 @@ impl Peer<'_> {
             self.take(event)?;
             next = self.events.try_recv().ok();
         }
+        if !self.running {
+            for (connection, send, hello) in std::mem::take(&mut self.deferred) {
+                self.join(connection, send, &hello);
+            }
+        }
         self.recover().await
     }
 
@@ -1569,6 +1772,7 @@ impl Peer<'_> {
                 self.contract_text,
                 self.contract,
                 self.ports_connected,
+                &mut None,
             )
             .await?
             {
@@ -1596,6 +1800,13 @@ impl Peer<'_> {
     /// ended within the rejoin window, before any stop or pause.
     fn join(&mut self, connection: quinn::Connection, mut send: quinn::SendStream, hello: &[u8]) {
         let options = self.options;
+        // A guest without state needs the machine's state between
+        // requests.
+        let fresh = hello_is_fresh(hello);
+        if fresh && self.running {
+            self.deferred.push((connection, send, hello.to_vec()));
+            return;
+        }
         let pin = identity(&connection);
         let verdict = check_hello(
             hello,
@@ -1621,10 +1832,38 @@ impl Peer<'_> {
             if !waiting || self.stop.is_some() || self.pause.is_some() {
                 return Err("the seat is not waiting for its guest".to_owned());
             }
+            if fresh && self.machine.is_none() {
+                return Err("the room has ended".to_owned());
+            }
             Ok((index, theirs))
         });
         let text = match verdict {
             Ok((index, theirs)) => {
+                // The machine's state after its last request, and every
+                // entry of the guest's own ports held: the guest's store
+                // holds each port's entries from the first, and the
+                // requests from that state need the last DELAY of them.
+                let resume = fresh.then(|| {
+                    let machine = self.machine.as_ref().expect("checked above");
+                    machine.send(Order::State).expect("the machine runs");
+                    let snapshot = self.states.recv().expect("the machine gives its state");
+                    let start = self.done;
+                    let first = self.store.contiguous(&theirs);
+                    let own = theirs
+                        .iter()
+                        .flat_map(|&port| (0..first).map(move |entry| (port, entry)))
+                        .map(|(port, entry)| {
+                            let pad = self.store.get(port, entry).expect("contiguous");
+                            (port, entry, ControllerState::from(pad))
+                        })
+                        .collect();
+                    Resume {
+                        start,
+                        first,
+                        own,
+                        snapshot,
+                    }
+                });
                 let down = self.down[index].take().expect("down");
                 let epoch = new_epoch(&format!("{:?}", connection.remote_address()));
                 let mut link = Link::new(
@@ -1635,29 +1874,34 @@ impl Peer<'_> {
                 );
                 link.seed = self.links[index].seed;
                 link.generation = self.links[index].generation + 1;
-                let text = format!(
+                let mut text = format!(
                     "welcome ports {} own {} epoch {epoch}\n",
                     port_list(&link.send),
                     port_list(&options.ports)
-                );
+                )
+                .into_bytes();
+                if let Some(resume) = &resume {
+                    text.extend(resume.encode());
+                }
                 self.rejoined.push(Rejoined {
                     ports: link.recv.clone(),
                     held: down.held,
                     down_ms: down.since.elapsed().as_secs_f64() * 1e3,
                     cause: down.cause,
+                    from: resume.as_ref().map(|resume| resume.start),
                 });
                 spawn_readers(index, &link, &self.tell, true);
                 self.closing.0.push(connection.clone());
                 self.links[index] = link;
                 text
             }
-            Err(reason) => format!("refused\n{reason}\n"),
+            Err(reason) => format!("refused\n{reason}\n").into_bytes(),
         };
         tokio::spawn(async move {
-            if send.write_all(text.as_bytes()).await.is_ok() {
+            if send.write_all(&text).await.is_ok() {
                 let _ = send.finish();
             }
-            if text.starts_with("refused") {
+            if text.starts_with(b"refused") {
                 let _ = tokio::time::timeout(Duration::from_secs(2), send.stopped()).await;
                 connection.close(1u32.into(), b"refused");
             }
@@ -2055,14 +2299,17 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(2));
     }
     let started = Instant::now();
-    let Room { endpoint, links } =
-        match setup(&options, &contract_text, &contract, connected).await? {
-            Ok(room) => room,
-            Err(refusal) => {
-                eprintln!("{refusal}");
-                return Ok(ExitCode::from(1));
-            }
-        };
+    let Room {
+        endpoint,
+        links,
+        resume,
+    } = match setup(&options, &contract_text, &contract, connected).await? {
+        Ok(room) => room,
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            return Ok(ExitCode::from(1));
+        }
+    };
     let setup_ns = started.elapsed().as_nanos();
     // The room driver tells a refusal from a later failure by this line.
     println!("booted");
@@ -2078,6 +2325,45 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     }
     let fields = options.fields;
     let down = links.iter().map(|_| None).collect();
+    // The machine runs on its own thread, so that this one keeps serving
+    // the links during a field. Between requests it can also give its
+    // state to a guest that lost its own.
+    let (to_machine, requests) = std::sync::mpsc::channel::<Order>();
+    let (machine_done, mut done_fields) = tokio::sync::mpsc::unbounded_channel();
+    let (give_state, states) = std::sync::mpsc::channel::<Vec<u8>>();
+    let restore = resume.as_ref().map(|resume| resume.snapshot.clone());
+    let machine = std::thread::spawn(move || {
+        let mut session = boot(&bytes);
+        if let Some(bytes) = restore {
+            let snapshot = pinch64_host::CartridgeSnapshot::from_bytes(&bytes, &session)
+                .map_err(|error| format!("the host's state: {error:?}"))?;
+            session
+                .restore_owned(snapshot)
+                .map_err(|error| format!("the host's state: {error:?}"))?;
+        }
+        for command in requests {
+            match command {
+                Order::Run(ports) => {
+                    let start = Instant::now();
+                    run(&mut session, ports);
+                    let field = (digest(&session), start.elapsed().as_nanos());
+                    if machine_done.send(field).is_err() {
+                        break;
+                    }
+                }
+                Order::State => {
+                    let snapshot = session
+                        .snapshot()
+                        .expect("a request boundary without RDP output");
+                    if give_state.send(snapshot.to_bytes()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok::<(), String>(())
+    });
+    let start = resume.as_ref().map_or(0, |resume| resume.start);
     let mut peer = Peer {
         options: &options,
         links,
@@ -2106,31 +2392,40 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         lost: None,
         rejoins: 0,
         closing,
+        machine: Some(to_machine),
+        states,
+        running: false,
+        done: start,
+        deferred: Vec::new(),
     };
-    // The machine runs on its own thread, so that this one keeps serving
-    // the links during a field.
-    let (to_machine, requests) = std::sync::mpsc::channel::<[Option<ControllerState>; 4]>();
-    let (machine_done, mut done_fields) = tokio::sync::mpsc::unbounded_channel();
-    let machine = std::thread::spawn(move || {
-        let mut session = boot(&bytes);
-        for ports in requests {
-            let start = Instant::now();
-            run(&mut session, ports);
-            let field = (digest(&session), start.elapsed().as_nanos());
-            if machine_done.send(field).is_err() {
-                break;
+    let rest = at_rest(&script);
+    // A resuming guest takes its own entries the host held, and makes the
+    // ones the host lacked before its first request.
+    if let Some(resume) = &resume {
+        for &(port, entry, state) in &resume.own {
+            if !options.ports.contains(&port) {
+                return Err(format!("the host's state holds port {} entries", port + 1));
+            }
+            peer.store.insert(port, entry, Pad::from(state))?;
+        }
+        for entry in resume.first..start {
+            let own = script.ports_at(u64::from(entry));
+            for &port in &options.ports {
+                peer.store
+                    .insert(port, entry, Pad::from(own[port].unwrap_or_default()))?;
             }
         }
-    });
-    let rest = at_rest(&script);
+        peer.checked = start;
+    }
     let all: Vec<usize> = (0..4).filter(|&port| connected[port]).collect();
-    let mut produced = Vec::with_capacity(fields as usize);
+    // A resuming guest made nothing before its start.
+    let mut produced = vec![0; start as usize];
     let mut digests = Vec::with_capacity(fields as usize);
     // Pacing: request `anchor.1` is due at `anchor.0`.
-    let mut anchor = (Instant::now(), 0u32);
+    let mut anchor = (Instant::now(), start);
     let mut left = None;
     let mut left_acked = false;
-    'requests: for request in 0..fields {
+    'requests: for request in start..fields {
         if peer.stop.is_some_and(|stop| request >= stop) {
             break;
         }
@@ -2157,6 +2452,14 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
             // Go silent without closing, as a crashed or disconnected
             // peer would: the host finds it by the idle timeout.
             println!("vanished {request}");
+            std::process::exit(0);
+        }
+        if options.restart_at == Some(request) {
+            // Lose the link and the state, as a guest that crashes or
+            // restarts would; the room driver starts this peer again.
+            peer.links[0].connection.close(DROP.into(), b"restart");
+            let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+            println!("restarting {request}");
             std::process::exit(0);
         }
         if options.drop_at == Some(request) {
@@ -2242,15 +2545,18 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
                 ports
             }
         };
-        to_machine
-            .send(ports)
+        peer.machine
+            .as_ref()
+            .expect("the machine runs until the last request")
+            .send(Order::Run(ports))
             .map_err(|_| "the emulation thread stopped")?;
+        peer.running = true;
         let (digest, ns) = peer.field(&mut done_fields).await?;
+        peer.running = false;
+        peer.done = request + 1;
         digests.push(digest);
         peer.stats.run_ns += ns;
     }
-    drop(to_machine);
-    machine.join().map_err(|_| "the emulation thread failed")?;
     // Keep sending until every link's other peer holds every entry, and
     // keep acknowledging until this peer has every entry of every link. A
     // link closes with code DONE only once both of its peers hold every
@@ -2267,6 +2573,12 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
             break;
         }
     }
+    // The machine stays until here, for a guest that restarts near the
+    // end to take its state.
+    peer.machine = None;
+    machine
+        .join()
+        .map_err(|_| "the emulation thread failed")??;
     let complete = if left.is_some() {
         left_acked
     } else {
@@ -2334,11 +2646,14 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         "paused_ms": peer.paused_ns as f64 / 1e6,
         "resumed_us": peer.resumed_us,
         "left_at": left,
+        "started_at": start,
+        "state_bytes": resume.as_ref().map(|resume| resume.snapshot.len()),
         "rejoins": peer.rejoins,
         "rejoined": peer.rejoined.iter().map(|rejoin| serde_json::json!({
             "ports": rejoin.ports.iter().map(|port| port + 1).collect::<Vec<_>>(),
             "held": rejoin.held,
             "down_ms": rejoin.down_ms,
+            "from": rejoin.from,
             "cause": rejoin.cause,
         })).collect::<Vec<_>>(),
         "departed": peer.departed.iter().map(|departure| serde_json::json!({
@@ -2477,6 +2792,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         "host-pauses",
         "guest-drops",
         "guest-drops-late",
+        "guest-restarts",
     ];
     if !cases.contains(&case.as_str()) {
         return Err(format!("room: --case is one of {cases:?}"));
@@ -2494,7 +2810,10 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         "guest-leaves" | "guest-vanishes" | "guest-drops-late"
     );
     let pausing = matches!(case.as_str(), "guest-pauses" | "host-pauses");
-    let dropping = matches!(case.as_str(), "guest-drops" | "guest-drops-late");
+    let dropping = matches!(
+        case.as_str(),
+        "guest-drops" | "guest-drops-late" | "guest-restarts"
+    );
     if (departing || pausing || dropping) && !routed {
         return Err(format!("room: {case} needs --topology routed"));
     }
@@ -2570,6 +2889,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         claimed[0] = bound[faulty].clone();
     }
     let mut children: Vec<Child> = Vec::new();
+    let mut faulty_args: Vec<std::ffi::OsString> = Vec::new();
     let mut addresses: Vec<String> = Vec::new();
     for (index, ports) in seats.iter().enumerate() {
         let is_faulty = index == faulty && case != "ok";
@@ -2631,7 +2951,9 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         }
         if dropping {
             command.args(["--rejoin-ms", &rejoin_ms.to_string()]);
-            if is_faulty {
+            if is_faulty && case == "guest-restarts" {
+                command.args(["--restart-at", &leave_at.to_string()]);
+            } else if is_faulty {
                 command.args([
                     "--drop-at",
                     &leave_at.to_string(),
@@ -2665,6 +2987,9 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             command.args(["--connect", address]);
         }
         command.args([&image, &script_path]);
+        if index == faulty {
+            faulty_args = command.get_args().map(ToOwned::to_owned).collect();
+        }
         let (child, address) = start(&mut command, accept > 0)?;
         children.push(child);
         if accept > 0 {
@@ -2680,6 +3005,39 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
                 }
             }
         }
+    }
+    // A restarting guest exits at its request; after `--drop-ms` it starts
+    // again without state, with the same key and seat.
+    if case == "guest-restarts" {
+        let mut first = children.remove(faulty);
+        let status = first.process.wait().map_err(|error| error.to_string())?;
+        let (out, error) = first.output.join().map_err(|_| "a reader thread failed")?;
+        if status.code() != Some(0)
+            || !out
+                .lines()
+                .any(|line| line == format!("restarting {leave_at}"))
+        {
+            for mut child in children {
+                let _ = child.process.kill();
+                let _ = child.process.wait();
+            }
+            return Err(format!(
+                "the restarting peer did not reach its request: {error}"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(drop_ms.into()));
+        let mut command = Command::new(&me);
+        let mut args = faulty_args.iter();
+        while let Some(arg) = args.next() {
+            if arg == "--restart-at" {
+                args.next();
+            } else {
+                command.arg(arg);
+            }
+        }
+        command.arg("--resume");
+        let (child, _) = start(&mut command, false)?;
+        children.insert(faulty, child);
     }
     let mut outputs = Vec::new();
     for mut child in children {
@@ -2713,7 +3071,19 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         .enumerate()
         .find(|&(index, (code, _, _))| *code != Some(0) && !refused_late(index))
     {
-        return Err(format!("peer {index} failed with {code:?}: {error}"));
+        let others: Vec<String> = outputs
+            .iter()
+            .enumerate()
+            .filter(|&(other, (code, _, _))| other != index && *code != Some(0))
+            .map(|(other, (code, _, error))| format!("peer {other} failed with {code:?}: {error}"))
+            .collect();
+        return Err(format!(
+            "peer {index} failed with {code:?}: {error}{}",
+            others
+                .iter()
+                .map(|line| format!("\n{line}"))
+                .collect::<String>()
+        ));
     }
     // The host refuses it, or has already ended the room.
     if case == "guest-drops-late"
@@ -2880,7 +3250,23 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     // host saw exactly that seat come back; otherwise nobody rejoined.
     let rejoined =
         |report: &serde_json::Value| report["rejoined"].as_array().cloned().unwrap_or_default();
-    let rejoin_ok = if case == "guest-drops" {
+    // A restarted guest continued from where the host's machine was, after
+    // the drop and no later than the room could run without it.
+    let restart = case == "guest-restarts";
+    let resumed_from = if restart {
+        reports[faulty]["started_at"].as_u64().unwrap_or(0)
+    } else {
+        0
+    };
+    let starts_ok = reports.iter().enumerate().all(|(index, report)| {
+        let start = report["started_at"].as_u64();
+        if restart && index == faulty {
+            start.is_some_and(|start| start > 0 && start <= u64::from(leave_at + delay))
+        } else {
+            start == Some(0)
+        }
+    });
+    let rejoin_ok = if matches!(case.as_str(), "guest-drops" | "guest-restarts") {
         let seat: Vec<serde_json::Value> = parse_ports(&seats[faulty])
             .unwrap_or_default()
             .iter()
@@ -2888,9 +3274,13 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             .collect();
         let back = rejoined(&reports[0]);
         matches!(back.as_slice(), [rejoin] if rejoin["ports"].as_array() == Some(&seat)
-            && rejoin["cause"] == "dropped"
-            && rejoin["held"].as_u64().is_some_and(|held| held <= u64::from(leave_at)))
-            && reports[faulty]["rejoins"] == 1
+        && rejoin["cause"] == "dropped"
+        && rejoin["held"].as_u64().is_some_and(|held| held <= u64::from(leave_at))
+        && if restart {
+            rejoin["from"].as_u64() == Some(resumed_from)
+        } else {
+            rejoin["from"].is_null()
+        }) && reports[faulty]["rejoins"] == u64::from(!restart)
             && reports.iter().enumerate().all(|(index, report)| {
                 (index == 0 || rejoined(report).is_empty())
                     && (index == faulty || report["rejoins"] == 0)
@@ -2903,22 +3293,25 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             .iter()
             .all(|report| rejoined(report).is_empty() && report["rejoins"] == 0)
     };
-    let mut matched = agreed.is_some() && pause_ok && rejoin_ok;
+    let mut matched = agreed.is_some() && pause_ok && rejoin_ok && starts_ok;
     let mut peers_out = Vec::new();
     for mut report in reports {
         let digests: Vec<String> =
             serde_json::from_value(report["digests"].take()).map_err(|e| e.to_string())?;
+        // A peer that resumed from the host's state ran from there.
+        let from = report["started_at"].as_u64().unwrap_or(0);
         let first = digests
             .iter()
-            .zip(&expected)
-            .position(|(ours, plain)| ours != plain);
+            .zip(expected.iter().skip(from as usize))
+            .position(|(ours, plain)| ours != plain)
+            .map(|index| index as u64 + from);
         // A peer that left ran to its leaving request; the others to the
         // agreed stop.
         let length = report["left_at"]
             .as_u64()
             .or(agreed)
             .unwrap_or(u64::from(fields));
-        let same = first.is_none() && digests.len() as u64 == length;
+        let same = first.is_none() && digests.len() as u64 + from == length;
         matched &= same && report["complete"] == true;
         report["matches_plain"] = same.into();
         report["first_difference"] = first.into();
@@ -3082,14 +3475,92 @@ timeline delay 2
     }
 
     #[test]
+    fn a_fresh_hello_is_marked_and_still_checked() {
+        let ours = Contract::parse(CONTRACT).unwrap();
+        let fresh = hello(CONTRACT, &[1, 3], &[0], 2, 240, true);
+        assert!(hello_is_fresh(&fresh));
+        assert!(!hello_is_fresh(&hello(
+            CONTRACT,
+            &[1, 3],
+            &[0],
+            2,
+            240,
+            false
+        )));
+        assert_eq!(check_hello(&fresh, &ours, &[0], 2, 240), Ok(vec![1, 3]));
+        let late = hello(CONTRACT, &[1], &[0], 3, 240, true);
+        assert!(check_hello(&late, &ours, &[0], 2, 240).is_err());
+    }
+
+    #[test]
+    fn a_resume_survives_its_answer() {
+        let resume = Resume {
+            start: 122,
+            first: 120,
+            own: vec![
+                (
+                    0,
+                    0,
+                    ControllerState {
+                        buttons: 0x8000,
+                        x: -5,
+                        y: 7,
+                    },
+                ),
+                (
+                    2,
+                    119,
+                    ControllerState {
+                        buttons: 0,
+                        x: 0,
+                        y: 0,
+                    },
+                ),
+            ],
+            // Snapshot bytes may hold line breaks and spaces.
+            snapshot: b"\nstate 3\n\x00\xff pad".to_vec(),
+        };
+        let mut answer = b"welcome own 1\n".to_vec();
+        answer.extend(resume.encode());
+        let back = Resume::split(&mut answer).unwrap();
+        assert_eq!(answer, b"welcome own 1\n");
+        assert_eq!((back.start, back.first), (122, 120));
+        assert_eq!(back.own, resume.own);
+        assert_eq!(back.snapshot, resume.snapshot);
+
+        let mut short = b"welcome\n".to_vec();
+        short.extend(resume.encode());
+        short.pop();
+        assert!(
+            Resume::split(&mut short)
+                .unwrap_err()
+                .contains("bytes of state")
+        );
+        let mut none = b"welcome\n".to_vec();
+        assert!(Resume::split(&mut none).is_err());
+    }
+
+    #[test]
     fn a_hello_is_checked_against_this_peers_session() {
         let ours = Contract::parse(CONTRACT).unwrap();
         assert_eq!(
-            check_hello(&hello(CONTRACT, &[1, 3], &[0], 2, 240), &ours, &[0], 2, 240),
+            check_hello(
+                &hello(CONTRACT, &[1, 3], &[0], 2, 240, false),
+                &ours,
+                &[0],
+                2,
+                240
+            ),
             Ok(vec![1, 3])
         );
-        let reasons =
-            check_hello(&hello(CONTRACT, &[1], &[2], 3, 120), &ours, &[0], 2, 240).unwrap_err();
+        let reasons = check_hello(
+            &hello(CONTRACT, &[1], &[2], 3, 120, false),
+            &ours,
+            &[0],
+            2,
+            240,
+        )
+        .unwrap_err();
         assert_eq!(
             reasons,
             [
@@ -3099,8 +3570,14 @@ timeline delay 2
             ]
         );
         let native = CONTRACT.replace("cpu reference", "cpu native");
-        let reasons =
-            check_hello(&hello(&native, &[1], &[0], 2, 240), &ours, &[0], 2, 240).unwrap_err();
+        let reasons = check_hello(
+            &hello(&native, &[1], &[0], 2, 240, false),
+            &ours,
+            &[0],
+            2,
+            240,
+        )
+        .unwrap_err();
         assert!(reasons[0].contains("cpu native"), "{reasons:?}");
         for message in [&b"hello"[..], b"\xff\n", b"hi ports 2\nx"] {
             assert!(check_hello(message, &ours, &[0], 2, 240).is_err());
