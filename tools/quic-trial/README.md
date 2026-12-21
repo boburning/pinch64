@@ -222,13 +222,14 @@ A peer accepts links from some peers and connects to others:
   fails at once; one that gets no answer keeps trying for twice
   `--timeout-ms`, as the standby guest may find the loss up to an idle
   timeout later. Only one takeover happens. A host lost during a pause
-  makes the guests fail, as nobody would end the pause. So does a guest
-  whose link to the standby guest ends before it is complete, since only
-  that guest may hold some pooled entries. These options do not mix with
+  makes the guests fail, as nobody would end the pause. So does a link to
+  the standby guest that ends in any way but complete (`DONE`), since
+  only that guest may hold some pooled entries. These options do not mix with
   `--rejoin-ms`, `--leave-at` or `--vanish-at`, and a setup or rejoin
   hello with ` migrate` is refused. The standby guest sends each guest
-  only the entries past the counts it reported. A peer waits up to four times `--timeout-ms` for an entry
-  instead of two, so that it outlasts finding the loss and the new links.
+  only the entries past the counts it reported. A peer waits up to four
+  times `--timeout-ms` for an entry instead of two, so that it outlasts
+  finding the loss and the new links.
   A host given `--withhold PORTS@N` sends the guest on PORTS no entry from
   N on, so that guests hold different counts when the host is lost.
 
@@ -637,11 +638,10 @@ waited about 2 s for its entries.
 final code: with no faults and with 30% loss and reordering, three times
 each, and at `--depart-at` 3 and 239. The standby guest held 117 entries
 of the host's and the last guest's ports, the remaining guest 119 or 120,
-and the room stopped at 121 or 122 from the pooled counts (4 and 240 at
-the edges). A first version that withheld from `--depart-at` - 2 matched
-in every run, review included, with a margin of one entry
-under loss. The standby
-guest waited the full `--timeout-ms` for the vanished guest. Builds that
+and the room stopped at 121 or 122 from the pooled counts (4 or 5, and
+240, at the edges). A first version that withheld from `--depart-at` - 2
+matched in every run, review included, with a margin of one entry under
+loss. The standby guest waited the full `--timeout-ms` for the vanished guest. Builds that
 gave up the vanished guest's seat, or every seat, at what the standby
 guest held itself stopped at 120 while the remaining guest ran past it,
 and failed. The plain `host-vanishes` case does not tell those builds
