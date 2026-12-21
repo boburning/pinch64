@@ -9,7 +9,7 @@ use std::{
 };
 
 use windows::Win32::{
-    Foundation::{E_POINTER, HWND, POINTL},
+    Foundation::{E_POINTER, HWND, LPARAM, LRESULT, POINTL, WPARAM},
     System::{
         Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL},
         Ole::{
@@ -18,7 +18,15 @@ use windows::Win32::{
         },
         SystemServices::MODIFIERKEYS_FLAGS,
     },
-    UI::Shell::{DragQueryFileW, HDROP},
+    UI::{
+        Shell::{
+            DefSubclassProc, DragAcceptFiles, DragQueryFileW, HDROP, RemoveWindowSubclass,
+            SetWindowSubclass,
+        },
+        WindowsAndMessaging::{
+            GWL_EXSTYLE, STYLESTRUCT, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_ACCEPTFILES,
+        },
+    },
 };
 use windows_core::{Ref, Result, implement};
 
@@ -36,8 +44,33 @@ pub(super) fn install(hwnd: NonZeroIsize, target: Target) -> Result<()> {
     // WM_DESTROY, releasing the reference retained by RegisterDragDrop.
     unsafe {
         RevokeDragDrop(window)?;
+        // Otherwise Windows can fall back to WM_DROPFILES and report Copy
+        // to the source even after our OLE target has refused the files.
+        DragAcceptFiles(window, false);
+        SetWindowSubclass(window, Some(ole_only), 0, 0).ok()?;
         RegisterDragDrop(window, &handler)
     }
+}
+
+// Winit rebuilds the extended styles (including WS_EX_ACCEPTFILES) on
+// fullscreen transitions. By DragEnter, Windows has already seen the flag.
+unsafe extern "system" fn ole_only(
+    window: HWND,
+    message: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_STYLECHANGING && w.0 as i32 == GWL_EXSTYLE.0 {
+        // WM_STYLECHANGING supplies a writable proposal for this call only.
+        if let Some(styles) = unsafe { (l.0 as *mut STYLESTRUCT).as_mut() } {
+            styles.styleNew &= !WS_EX_ACCEPTFILES.0;
+        }
+    } else if message == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(window, Some(ole_only), id) };
+    }
+    unsafe { DefSubclassProc(window, message, w, l) }
 }
 
 // Callbacks use the window's single-threaded apartment. Do not marshal the
@@ -161,6 +194,58 @@ fn single_file(data: Ref<IDataObject>) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use windows::Win32::System::Ole::DROPEFFECT_MOVE;
+
+    #[test]
+    fn replacing_the_target_keeps_legacy_file_drops_off_across_style_changes() -> Result<()> {
+        use windows::Win32::{
+            System::Ole::{OleInitialize, OleUninitialize},
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, GetWindowLongW, SetWindowLongW, WS_EX_APPWINDOW,
+            },
+        };
+        use windows_core::w;
+
+        let target = Target {
+            state: Default::default(),
+            window: Default::default(),
+        };
+        let original: IDropTarget = Files {
+            target: target.clone(),
+            offer: RefCell::default(),
+        }
+        .into();
+        // A private hidden window with the two registrations Winit supplies.
+        unsafe {
+            OleInitialize(None)?;
+            let window = CreateWindowExW(
+                WS_EX_ACCEPTFILES,
+                w!("STATIC"),
+                w!(""),
+                Default::default(),
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            RegisterDragDrop(window, &original)?;
+            let styles = || GetWindowLongW(window, GWL_EXSTYLE) as u32;
+            let before = styles();
+            assert_ne!(before & WS_EX_ACCEPTFILES.0, 0);
+            install(NonZeroIsize::new(window.0 as isize).unwrap(), target)?;
+            assert_eq!(styles(), before & !WS_EX_ACCEPTFILES.0);
+            let proposed = before ^ WS_EX_APPWINDOW.0;
+            SetWindowLongW(window, GWL_EXSTYLE, proposed as i32);
+            assert_eq!(styles(), proposed & !WS_EX_ACCEPTFILES.0);
+            RevokeDragDrop(window)?;
+            DestroyWindow(window)?;
+            OleUninitialize();
+        }
+        Ok(())
+    }
 
     #[test]
     fn move_only_never_opens_and_copy_is_the_only_success_reply() {
