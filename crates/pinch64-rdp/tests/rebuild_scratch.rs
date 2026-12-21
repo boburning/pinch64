@@ -140,5 +140,13 @@ fn a_rebuilt_processor_draws_what_a_fresh_one_draws_with_the_retired_buffers() {
             "{scale:?}: {reused}"
         );
         assert!(draw(&mut rdp, &after) == fresh, "{scale:?}");
+        // Later rebuilds draw from the pools and memory the earlier
+        // processors left on the device.
+        for _ in 0..3 {
+            let mut rebuilt = rdp.rebuild().unwrap();
+            draw(&mut rebuilt, &before);
+            rdp = rebuilt.rebuild().unwrap();
+            assert!(draw(&mut rdp, &after) == fresh, "{scale:?}");
+        }
     }
 }
