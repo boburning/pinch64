@@ -21,7 +21,7 @@ const SEEK_MS: u32 = 15;
 const OVERLAP_MS: u32 = 8;
 
 /// The tempo range [`TimeStretch::process`] accepts.
-pub const TEMPOS: std::ops::RangeInclusive<f64> = 0.5..=8.0;
+const TEMPOS: std::ops::RangeInclusive<f64> = 0.5..=8.0;
 
 /// Compresses stereo output-rate PCM in time without changing its pitch.
 #[derive(Clone, Debug)]
@@ -70,7 +70,7 @@ impl TimeStretch {
     /// Append `input`, played `tempo` times faster at the same pitch, onto
     /// `output`. Each call keeps the input it can't use yet, at most
     /// [`latency`](Self::latency) frames, for the next call. The tempo is
-    /// clamped to [`TEMPOS`]; one that isn't finite is treated as 1.
+    /// clamped to 0.5 to 8; one that isn't finite is treated as 1.
     pub fn process(&mut self, input: &[[i16; 2]], tempo: f64, output: &mut Vec<[i16; 2]>) {
         let tempo = if tempo.is_finite() {
             tempo.clamp(*TEMPOS.start(), *TEMPOS.end())
