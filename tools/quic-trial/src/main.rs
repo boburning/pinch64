@@ -528,6 +528,10 @@ struct PeerOptions {
     /// Let the host choose the delay, from `delay` up to this, from the
     /// links' round-trip times at setup.
     delay_auto: Option<u32>,
+    /// On a host, end the room when a guest is gone for good, as before
+    /// the owner's choice, in place of going on with that seat's ports at
+    /// rest.
+    end_on_leave: bool,
     /// On a host that chooses the delay, check the links' round trips
     /// again every this many requests, and change the delay at an agreed
     /// pause if they need another.
@@ -609,6 +613,7 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
         latency_change: None,
         delay_auto: None,
         readapt: None,
+        end_on_leave: false,
         image: PathBuf::new(),
         script: PathBuf::new(),
     };
@@ -657,6 +662,7 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             }
             "--delay-auto" => options.delay_auto = Some(number(value(&mut args, name)?, name)?),
             "--readapt" => options.readapt = Some(number(value(&mut args, name)?, name)?),
+            "--end-on-leave" => options.end_on_leave = true,
             "--leave-at" => options.leave_at = Some(number(value(&mut args, name)?, name)?),
             "--vanish-at" => options.vanish_at = Some(number(value(&mut args, name)?, name)?),
             "--pause-at" => options.pause_at = Some(number(value(&mut args, name)?, name)?),
@@ -921,15 +927,27 @@ fn at_rest(script: &Script) -> [Option<ControllerState>; 4] {
 /// The independent expectation: one session applying every entry as many
 /// requests late as the timeline's delay, with connected ports at rest
 /// before the first.
-fn plain(bytes: &[u8], script: &Script, fields: u32, timeline: Timeline) -> Vec<[u8; 32]> {
+/// A seat gone for good has its ports at rest from its switch on.
+fn plain(
+    bytes: &[u8],
+    script: &Script,
+    fields: u32,
+    timeline: Timeline,
+    rests: &[(u32, Vec<usize>)],
+) -> Vec<[u8; 32]> {
     let mut session = boot(bytes);
     let rest = at_rest(script);
     (0..fields)
         .map(|field| {
-            let ports = match timeline.entry(field) {
+            let mut ports = match timeline.entry(field) {
                 Some(entry) => script.ports_at(u64::from(entry)),
                 None => rest,
             };
+            for (_, seat) in rests.iter().filter(|(at, _)| field >= *at) {
+                for &port in seat {
+                    ports[port] = Some(ControllerState::default());
+                }
+            }
             run(&mut session, ports);
             digest(&session)
         })
@@ -1328,6 +1346,9 @@ struct Link {
     /// The lowest stop the other peer acknowledged receiving, or
     /// `u32::MAX`; set by the task that sent it.
     stop_acked: Arc<std::sync::atomic::AtomicU32>,
+    /// How many seats' switches to rest the other peer acknowledged
+    /// receiving; set by the tasks that sent them.
+    rest_acked: Arc<std::sync::atomic::AtomicUsize>,
     /// Until the guest reports that it knows of a pause, entries from
     /// this one on are not sent, so it cannot pass the pause before then.
     cap: u32,
@@ -1349,6 +1370,7 @@ impl Link {
             held: None,
             last: Instant::now(),
             stop_acked: Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX)),
+            rest_acked: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             cap: u32::MAX,
             generation: 0,
         }
@@ -2329,6 +2351,9 @@ enum Control {
     Paused(u32),
     /// This guest asks the host to pause the room for this many ms.
     AskPause(u32),
+    /// From this request on, the ports of a seat gone for good are at
+    /// rest; up to 4 ports, as a bit set.
+    Rest(u32, u8),
 }
 
 impl Control {
@@ -2341,6 +2366,14 @@ impl Control {
             Self::Heard(at) => format!("heard {at}\n"),
             Self::Paused(at) => format!("paused {at}\n"),
             Self::AskPause(ms) => format!("ask-pause {ms}\n"),
+            Self::Rest(at, ports) => format!(
+                "rest {at} ports {}\n",
+                port_list(
+                    &(0..4)
+                        .filter(|port| ports & (1 << port) != 0)
+                        .collect::<Vec<_>>()
+                )
+            ),
         }
         .into_bytes()
     }
@@ -2349,6 +2382,15 @@ impl Control {
         let line = std::str::from_utf8(message).ok()?.strip_suffix('\n')?;
         if line == "resume" {
             return Some(Self::Resume);
+        }
+        if let Some((at, ports)) = line
+            .strip_prefix("rest ")
+            .and_then(|rest| rest.split_once(" ports "))
+        {
+            let ports = parse_ports(ports)?
+                .iter()
+                .fold(0u8, |set, port| set | 1 << port);
+            return Some(Self::Rest(at.parse().ok()?, ports));
         }
         if let Some((at, delay)) = line
             .strip_prefix("pause ")
@@ -2370,7 +2412,10 @@ impl Control {
 
     /// Whether a host sends this message, rather than a guest.
     fn sent_by_host(self) -> bool {
-        matches!(self, Self::Stop(_) | Self::Pause(..) | Self::Resume)
+        matches!(
+            self,
+            Self::Stop(_) | Self::Pause(..) | Self::Resume | Self::Rest(..)
+        )
     }
 }
 
@@ -2500,6 +2545,9 @@ struct Peer<'a> {
     range: Option<(u32, u32)>,
     /// On a host, the links' round trips when it changed the delay.
     readapt_rtts_us: Vec<u64>,
+    /// Seats gone for good whose ports are at rest from a request on, as
+    /// the host agreed them.
+    rests: Vec<(u32, Vec<usize>)>,
     /// What a guest needs to link again, and where links send events.
     endpoint: quinn::Endpoint,
     contract_text: &'a str,
@@ -3118,6 +3166,8 @@ impl Peer<'_> {
                 });
                 spawn_readers(index, &link, &self.tell, true);
                 self.closing.0.push(connection.clone());
+                // A rejoining guest learns of every seat now at rest.
+                self.send_rests(&link);
                 self.links[index] = link;
                 text
             }
@@ -3202,6 +3252,20 @@ impl Peer<'_> {
                 }
             }
             Control::AskPause(ms) => self.agree_pause(ms, None),
+            // The host holds back no entry this peer needs before the
+            // switch, and none after it arrives: a peer that ran the
+            // request already got entries the departed seat never made.
+            Control::Rest(at, _) if at < self.done => {
+                return Err(format!(
+                    "the switch to rest at {at} arrived after this peer ran past it"
+                ));
+            }
+            Control::Rest(at, set) => {
+                let ports: Vec<usize> = (0..4).filter(|port| set & (1 << port) != 0).collect();
+                if !self.rests.contains(&(at, ports.clone())) {
+                    self.rests.push((at, ports));
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -3224,6 +3288,7 @@ impl Peer<'_> {
         if self.pause.is_some()
             || self.paused_at.is_some()
             || self.stop.is_some()
+            || !self.rests.is_empty()
             || self.down.iter().any(Option::is_some)
         {
             return;
@@ -3483,9 +3548,33 @@ impl Peer<'_> {
 
     /// A guest left or was lost for good. Every other peer can run each
     /// request whose entries of its ports this host holds, and none can
-    /// run further: stop the room there.
+    /// run further with them: from there its ports are at rest, or with
+    /// `--end-on-leave` the room stops there.
     fn depart(&mut self, index: usize, held: u32, cause: String) {
-        self.end_seat(self.links[index].recv.clone(), held, cause);
+        let ports = self.links[index].recv.clone();
+        if self.options.end_on_leave {
+            self.end_seat(ports, held, cause);
+            return;
+        }
+        let at = self.timeline.stop(held, self.options.fields);
+        self.departed.push(Departure {
+            ports: ports.clone(),
+            held,
+            cause,
+        });
+        self.rests.push((at, ports.clone()));
+        let set = ports.iter().fold(0u8, |set, port| set | 1 << port);
+        for (other, down) in self.links.iter().zip(&self.down) {
+            if other.closed.is_some() || down.is_some() {
+                continue;
+            }
+            let acked = other.rest_acked.clone();
+            send_acked(&other.connection, Control::Rest(at, set), move |sent| {
+                if sent {
+                    acked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
     }
 
     /// The peer on these ports is gone for good, holding entries up to
@@ -3511,24 +3600,59 @@ impl Peer<'_> {
         }
     }
 
+    /// The request from which this port is at rest, if its seat is gone
+    /// for good and the room went on.
+    fn rest_from(&self, port: usize) -> Option<u32> {
+        self.rests
+            .iter()
+            .find(|(_, ports)| ports.contains(&port))
+            .map(|&(at, _)| at)
+    }
+
+    /// Tell a guest every switch to rest so far, on its stream each; the
+    /// guest acknowledges each.
+    fn send_rests(&self, link: &Link) {
+        for (at, ports) in &self.rests {
+            let set = ports.iter().fold(0u8, |set, port| set | 1 << port);
+            let acked = link.rest_acked.clone();
+            send_acked(&link.connection, Control::Rest(*at, set), move |sent| {
+                if sent {
+                    acked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    }
+
     /// Both peers of the link hold every entry it carries that the
     /// session uses: all of them, or after a stop those the stop's last
-    /// request needs. A departed peer's link counts as complete; one that
+    /// request needs; of a port at rest, those the requests before its
+    /// rest need. A departed peer's link counts as complete; one that
     /// may still rejoin only once both peers hold those entries.
     fn complete(&self, index: usize) -> bool {
         let link = &self.links[index];
-        let needed = match self.stop {
-            Some(stop) => self.timeline.needed(stop),
-            None => self.options.fields,
+        let needed = |port: usize| match (self.stop, self.rest_from(port)) {
+            (Some(stop), Some(rest)) => self.timeline.needed(stop.min(rest)),
+            (Some(end), None) | (None, Some(end)) => self.timeline.needed(end),
+            (None, None) => self.options.fields,
         };
-        // A host keeps a link open until its guest has the latest stop.
-        let told = self.stop.is_none_or(|stop| {
-            !self.relay || link.stop_acked.load(std::sync::atomic::Ordering::Relaxed) == stop
-        });
+        // A host keeps a link open until its guest has the latest stop and
+        // every switch to rest.
+        let told = !self.relay
+            || (self.stop.is_none_or(|stop| {
+                link.stop_acked.load(std::sync::atomic::Ordering::Relaxed) == stop
+            }) && link.rest_acked.load(std::sync::atomic::Ordering::Relaxed)
+                >= self.rests.len());
         (link.closed == Some(false) && self.down[index].is_none())
             || (told
-                && link.acked.iter().all(|&acked| acked >= needed)
-                && self.store.contiguous(&link.recv) >= needed)
+                && link
+                    .send
+                    .iter()
+                    .zip(&link.acked)
+                    .all(|(&port, &acked)| acked >= needed(port))
+                && link
+                    .recv
+                    .iter()
+                    .all(|&port| self.store.contiguous(&[port]) >= needed(port)))
     }
 }
 
@@ -3715,6 +3839,7 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         },
         range,
         readapt_rtts_us: Vec::new(),
+        rests: Vec::new(),
         endpoint: endpoint.clone(),
         contract_text: &contract_text,
         contract: &contract,
@@ -3891,9 +4016,13 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
             Some(entry) => {
                 let waited = Instant::now();
                 let mut stalled = false;
+                // A port at rest needs no entry from its rest on.
+                let live = |peer: &Peer, port: usize| {
+                    peer.rest_from(port).is_none_or(|rest| request < rest)
+                };
                 while all
                     .iter()
-                    .any(|&port| peer.store.get(port, entry).is_none())
+                    .any(|&port| live(&peer, port) && peer.store.get(port, entry).is_none())
                 {
                     stalled = true;
                     if peer.stop.is_some_and(|stop| request >= stop) {
@@ -3919,7 +4048,11 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
                 }
                 let mut ports = rest;
                 for &port in &all {
-                    ports[port] = peer.store.get(port, entry).map(ControllerState::from);
+                    ports[port] = if live(&peer, port) {
+                        peer.store.get(port, entry).map(ControllerState::from)
+                    } else {
+                        Some(ControllerState::default())
+                    };
                 }
                 ports
             }
@@ -4006,7 +4139,15 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         .filter(|&port| connected[port] && !options.ports.contains(&port))
         .map(|port| ((port + 1).to_string(), peer.arrived[port].clone().into()))
         .collect();
-    let report = serde_json::json!({
+    let rests: Vec<serde_json::Value> = peer
+        .rests
+        .iter()
+        .map(|(at, ports)| {
+            let ports: Vec<usize> = ports.iter().map(|port| port + 1).collect();
+            serde_json::json!([at, ports])
+        })
+        .collect();
+    let mut report = serde_json::json!({
         "relay": options.relay,
         "ports": options.ports.iter().map(|port| port + 1).collect::<Vec<_>>(),
         "links": reports,
@@ -4057,6 +4198,7 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         "arrived_us": arrived,
         "digests": digests.iter().map(|digest| hex(digest)).collect::<Vec<_>>(),
     });
+    report["rests"] = rests.into();
     println!("{report}");
     Ok(if complete {
         ExitCode::SUCCESS
@@ -4159,6 +4301,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut invited = false;
     let mut delay_auto: Option<u32> = None;
     let mut readapt: Option<u32> = None;
+    let mut end_on_leave = false;
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         let name = arg.as_str();
@@ -4183,6 +4326,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "--invited" => invited = true,
             "--delay-auto" => delay_auto = Some(number(value(&mut args, name)?, name)?),
             "--readapt" => readapt = Some(number(value(&mut args, name)?, name)?),
+            "--end-on-leave" => end_on_leave = true,
             "--ipv6" => listen = "[::1]:0",
             _ if name.starts_with("--") => {
                 // An option given as --name=value may hold a secret.
@@ -4506,6 +4650,9 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         {
             command.args(["--readapt", &every.to_string()]);
         }
+        if end_on_leave && index == 0 {
+            command.arg("--end-on-leave");
+        }
         if noise && index == peers - 1 {
             command.arg("--noise");
         }
@@ -4821,11 +4968,30 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         }
     };
     let readapt_rtts = host_report.map(|report| report["readapt_rtts_us"].clone());
+    let host_rests = host_report.map(|report| report["rests"].clone());
     let timeline = Timeline {
         before: delay,
         change,
     };
-    let expected: Vec<String> = plain(&bytes, &script, fields, timeline)
+    // A guest gone for good has its ports at rest from where the host
+    // switched them, unless the room ends there; a host's loss still ends
+    // it.
+    let resting = departing && !host_loss && !end_on_leave;
+    let rests: Vec<(u32, Vec<usize>)> = host_report
+        .and_then(|report| report["rests"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|rest| {
+            let at = u32::try_from(rest[0].as_u64()?).ok()?;
+            let ports = rest[1]
+                .as_array()?
+                .iter()
+                .map(|port| Some(port.as_u64()? as usize - 1))
+                .collect::<Option<Vec<usize>>>()?;
+            Some((at, ports))
+        })
+        .collect();
+    let expected: Vec<String> = plain(&bytes, &script, fields, timeline, &rests)
         .iter()
         .map(|digest| hex(digest))
         .collect();
@@ -4886,8 +5052,30 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         .filter(|report| report["left_at"].is_null())
         .map(|report| report["stopped_at"].as_u64())
         .collect();
+    // With the seat at rest every remaining peer reports the host's one
+    // switch, for that seat, and none stops.
+    let switches: Vec<Option<u64>> = reports
+        .iter()
+        .filter(|report| report["left_at"].is_null())
+        .map(|report| {
+            let rests = report["rests"].as_array()?;
+            match rests.as_slice() {
+                [rest] if rest[1].as_array() == Some(&ports_json(&seats[faulty])) => {
+                    rest[0].as_u64()
+                }
+                _ => None,
+            }
+        })
+        .collect();
     let agreed = if departing {
-        let stop = stops[0].filter(|_| stops.iter().all(|other| *other == stops[0]));
+        let (points, others) = if resting {
+            (&switches, &stops)
+        } else {
+            (&stops, &switches)
+        };
+        let stop = points[0].filter(|_| {
+            points.iter().all(|other| *other == points[0]) && others.iter().all(Option::is_none)
+        });
         let latest = u64::from(timeline.stop(leave_at, fields));
         // The host, or the guest that took over from it, saw exactly the
         // faulty peer go, for the case's reason, and stopped where the
@@ -4939,12 +5127,20 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
                 && reports
                     .iter()
                     .any(|report| report["left_at"].as_u64() == Some(u64::from(leave_at))));
-        stop.filter(|&stop| host_saw && only_observer && left_in_order && stop <= latest)
+        let point =
+            stop.filter(|&stop| host_saw && only_observer && left_in_order && stop <= latest);
+        // A room that went on runs to its end.
+        if resting {
+            point.map(|_| u64::from(fields))
+        } else {
+            point
+        }
     } else {
-        stops
-            .iter()
-            .all(Option::is_none)
-            .then_some(u64::from(fields))
+        (stops.iter().all(Option::is_none)
+            && reports
+                .iter()
+                .all(|report| report["rests"].as_array().is_some_and(Vec::is_empty)))
+        .then_some(u64::from(fields))
     };
     // A pause: every peer waited at the same request, no earlier than the
     // one where it was asked for, for at least its length, and made that
@@ -5128,6 +5324,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "delay": delay,
             "delay_rtts_us": delay_rtts,
             "delay_change": change,
+            "rests": host_rests,
             "readapt_rtts_us": readapt_rtts,
             "stop": agreed,
             "pause": paused,
@@ -5314,6 +5511,7 @@ timeline delay 2
             Control::Stop(122),
             Control::Pause(7, None),
             Control::Pause(7, Some(5)),
+            Control::Rest(122, 0b1010),
             Control::Resume,
             Control::Paused(7),
             Control::AskPause(300),
@@ -5326,6 +5524,9 @@ timeline delay 2
             b"stop x\n",
             b"go 1\n",
             b"resume 1\n",
+            b"rest 5 ports 5\n",
+            b"rest 5 ports 2,2\n",
+            b"rest 5\n",
             b"\xff",
         ] {
             assert_eq!(Control::parse(message), None);

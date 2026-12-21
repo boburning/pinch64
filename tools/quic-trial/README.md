@@ -119,14 +119,24 @@ A peer accepts links from some peers and connects to others:
   `--timeout-ms`. A wait for an entry, and the wait at the end of a
   session, give up only after twice that. When a guest's link ends either
   way, the host records why (`left`, `lost` or the link's error) and the
-  number of that guest's entries it holds, H. It stops the room before
-  request S = H + DELAY: no peer can run that request or a later one,
-  because it would need an entry the host does not have. The host keeps
-  relaying what it holds and sends each remaining guest `stop S` on a new
-  QUIC stream. It keeps that guest's link open until QUIC acknowledges the
-  stream's data. Every remaining peer runs exactly the requests before S,
-  finishes its links for those entries, exits 0 and reports `stopped_at`.
-  A second departure can only lower S; no run tested one. A leaving guest
+  number of that guest's entries it holds, H. Request S = H + DELAY (under
+  a raised delay, where H ends under the delay each request runs with) is
+  the first that would need an entry the host does not have. As the owner
+  chose, the room goes on: from S every peer runs that guest's ports at
+  rest, connected with no button pressed and the stick centred. The host
+  keeps relaying what it holds and sends each remaining guest
+  `rest S ports P` on a new QUIC stream, and a guest that rejoins later is
+  sent it again. It keeps each guest's link open until QUIC acknowledges
+  every such stream's data. A peer that reaches S waits for that message,
+  since it lacks the entries; one that has already run S when it arrives
+  fails. Every remaining peer then runs to the end, finishes its links for
+  the entries the requests before S used of that seat and all of the
+  others, exits 0 and reports `rests`. A host given `--end-on-leave` stops
+  the room before S instead, as before: it sends `stop S`, and every
+  remaining peer runs exactly the requests before S and reports
+  `stopped_at`. A second departure gives the room a second switch, or
+  with `--end-on-leave` can only lower S; no run tested one. After a seat is at rest the host agrees no
+  pause. A leaving guest
   reports `complete` false if the host had not acknowledged its entries in
   time. A guest whose link to the host ends still fails, as does every
   peer of a direct room.
@@ -366,12 +376,16 @@ passes its local checks and another peer refuses it. With
 `--case guest-leaves` or `guest-vanishes` (host-routed only) the last
 peer leaves or goes silent at request `--depart-at` (default `--fields` /
 2). `matched` is then true only when every remaining peer reports the same
-`stopped_at`, and every peer's digests match the plain session up to where
-it stopped or left. The host must also report exactly that peer's seat
-departing, for the case's cause, with the stop equal to its held entries
+one switch to rest, for that peer's seat, and no stop, and every remaining
+peer's digests match to the end a plain session that runs that seat's
+ports at rest from the host's switch; a peer that left must match it up to
+where it left. The host must also report exactly that peer's seat
+departing, for the case's cause, with the switch equal to its held entries
 plus the delay and no later than the departing request plus the delay. For
-`guest-leaves` the stop must be exactly that, and the leaving peer must
-report leaving there.
+`guest-leaves` the switch must be exactly that, and the leaving peer must
+report leaving there. With `--end-on-leave` the host gets it, and the
+same must hold of one `stopped_at` in place of the switch, with no switch,
+and digests up to the stop.
 With `--case guest-pauses` or `host-pauses` (host-routed only) the last
 peer, or the host, asks for a pause of `--pause-ms` (default 300) at
 request `--fields` / 2. `matched` is then true only when every peer
@@ -390,7 +404,8 @@ rejoins. With
 `guest-drops-late` the default `--drop-ms` is the window plus 100 ms. The
 dropped peer must fail to link again, refused or finding the room already
 ended, and the rest must match as for `guest-vanishes`, with cause
-`dropped`. With `guest-restarts` the last peer exits at `--depart-at`
+`dropped`. The host's loss still stops the room, after the standby guest
+takes over. With `guest-restarts` the last peer exits at `--depart-at`
 instead, and the driver starts it again with `--resume` after
 `--drop-ms`. `matched` is then true as for `guest-drops`, except that the
 restarted peer is compared from the request it started at, which must be

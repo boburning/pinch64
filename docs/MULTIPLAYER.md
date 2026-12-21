@@ -495,10 +495,13 @@ seat in any peer stops the whole room before any peer boots. A direct room
 refused the same faults in its last peer, but a fault between two later
 peers was found only after an earlier peer had booted. Each pinned key is
 bound to its seat, so a peer cannot claim another peer's ports. When a
-guest leaves or goes silent, the host stops the room before the first
-request no peer can run, the guest's held entries plus the delay, and
-tells the other guests on a stream it waits to see acknowledged. Every
-remaining peer stopped at the same request with matching state. When the
+guest leaves or goes silent, the host finds the first request no peer
+can run with that guest's inputs, its held entries plus the delay. As the
+owner chose, the room goes on: from there every peer runs that guest's
+ports at rest, and the host tells the other guests on a stream it waits to
+see acknowledged. Every remaining peer switched at the same request and
+matched a plain run with the same switch to the end. A host setting
+stops the room at that request instead, as the trial first did. When the
 host itself leaves or is lost, a standby guest named in the invitation
 takes over: the other guests link to it under a new epoch, they pool what
 they hold of every seat that is gone, the host's and any guest's that did
