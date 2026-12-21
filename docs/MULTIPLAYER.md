@@ -510,10 +510,12 @@ seat on first use. Expired, wrong, reused and forged invitations stopped
 the room before it booted, and no peer printed a secret.
 With latency injected under QUIC, the host can choose the delay at setup
 from its links' round-trip estimates: the longest round trip in requests,
-plus one. With 10 to 50 ms each way, with loss or jitter, that kept 49
-of 54 rooms on pace, where a fixed delay of 2 left every 25 and 50 ms room
-late for every request. A room that fell behind never caught up, so a
-delay that changes during the session is the next step.
+plus one. In one round with 10 to 50 ms each way, clean, with loss and
+with jitter, that kept 49 of 54 rooms on pace, where a fixed delay of 2
+left every 25 and 50 ms room late for every request. The miss rate varied
+between runs, a room that fell behind never caught up, and jitter often
+needed more margin with four peers, so a delay that changes during the
+session is the next step.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and

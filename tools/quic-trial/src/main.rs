@@ -1109,6 +1109,16 @@ struct Delayed {
     state: std::sync::atomic::AtomicU64,
     /// When the last datagram leaves.
     last: std::sync::Mutex<tokio::time::Instant>,
+    /// The datagrams held back, in order, for the one task that sends them.
+    queue: tokio::sync::mpsc::UnboundedSender<(tokio::time::Instant, Held)>,
+}
+
+/// A datagram held back by `Delayed`.
+struct Held {
+    destination: SocketAddr,
+    ecn: Option<quinn::udp::EcnCodepoint>,
+    src_ip: Option<IpAddr>,
+    contents: Vec<u8>,
 }
 
 impl quinn::AsyncUdpSocket for Delayed {
@@ -1133,20 +1143,15 @@ impl quinn::AsyncUdpSocket for Delayed {
                 .max(*last);
             *last
         };
-        let inner = self.inner.clone();
-        let (destination, ecn, src_ip) = (transmit.destination, transmit.ecn, transmit.src_ip);
-        let contents = transmit.contents.to_vec();
-        // A datagram the socket cannot take then is lost, as on a network.
-        tokio::spawn(async move {
-            tokio::time::sleep_until(due).await;
-            let _ = inner.try_send(&quinn::udp::Transmit {
-                destination,
-                ecn,
-                contents: &contents,
-                segment_size: None,
-                src_ip,
-            });
-        });
+        let held = Held {
+            destination: transmit.destination,
+            ecn: transmit.ecn,
+            src_ip: transmit.src_ip,
+            contents: transmit.contents.to_vec(),
+        };
+        // Once the endpoint is gone nothing is sent, as from a closed
+        // socket.
+        let _ = self.queue.send((due, held));
         Ok(())
     }
 
@@ -1193,7 +1198,25 @@ fn endpoint(
     let inner = runtime
         .wrap_udp_socket(socket)
         .map_err(|error| error.to_string())?;
+    // One task sends every held datagram in turn, so none overtakes another.
+    let (queue, mut held) = tokio::sync::mpsc::unbounded_channel::<(tokio::time::Instant, Held)>();
+    let sender = inner.clone();
+    tokio::spawn(async move {
+        while let Some((due, datagram)) = held.recv().await {
+            tokio::time::sleep_until(due).await;
+            // A datagram the socket cannot take then is lost, as on a
+            // network.
+            let _ = sender.try_send(&quinn::udp::Transmit {
+                destination: datagram.destination,
+                ecn: datagram.ecn,
+                contents: &datagram.contents,
+                segment_size: None,
+                src_ip: datagram.src_ip,
+            });
+        }
+    });
     let delayed = Arc::new(Delayed {
+        queue,
         inner,
         latency,
         jitter_us: options.jitter_us,
@@ -2050,7 +2073,7 @@ struct Agreed {
 /// was made, plus the first guest's head start.
 fn choose_delay(floor: u32, most: u32, pace: u32, rtts: &[Duration]) -> u32 {
     let longest = rtts.iter().map(Duration::as_micros).max().unwrap_or(0);
-    let hz = u128::from(if pace == 0 { 60 } else { pace });
+    let hz = u128::from(pace);
     let need = u32::try_from((longest * hz).div_ceil(1_000_000)).unwrap_or(u32::MAX);
     need.saturating_add(1).clamp(floor, most)
 }
@@ -4117,8 +4140,22 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     }
     // Only a host-routed host chooses the delay; a restarted guest cannot
     // follow it.
-    if delay_auto.is_some() && (!routed || case == "guest-restarts") {
-        return Err("room: --delay-auto needs --topology routed, and not guest-restarts".into());
+    let paced = extra
+        .windows(2)
+        .any(|pair| pair[0] == "--pace-hz" && pair[1] != "0");
+    if delay_auto.is_some() && (!routed || !paced || case == "guest-restarts") {
+        return Err(
+            "room: --delay-auto needs --topology routed and --pace-hz, and not guest-restarts"
+                .into(),
+        );
+    }
+    let held_back: u64 = extra
+        .windows(2)
+        .filter(|pair| pair[0] == "--latency-ms" || pair[0] == "--jitter-ms")
+        .filter_map(|pair| pair[1].parse::<u64>().ok())
+        .sum();
+    if held_back > 500 {
+        return Err("room: --latency-ms and --jitter-ms up to 500 ms together".into());
     }
     if case == "invite-reused" && peers < 3 {
         return Err("room: invite-reused needs three or more peers".into());
@@ -5012,9 +5049,8 @@ timeline delay 2
         // Loopback needs only the margin, which the floor may raise.
         assert_eq!(choose_delay(1, 30, 60, &[ms(0), ms(0)]), 1);
         assert_eq!(choose_delay(2, 30, 60, &[ms(1)]), 2);
-        // The range caps it, and an unpaced room counts 60 Hz.
+        // The range caps it.
         assert_eq!(choose_delay(1, 4, 60, &[ms(500)]), 4);
-        assert_eq!(choose_delay(1, 30, 0, &[ms(50)]), 4);
         assert_eq!(choose_delay(1, 30, 120, &[ms(50)]), 7);
         // Every peer of a room states the same range.
         let ours = Contract::parse(CONTRACT).unwrap();

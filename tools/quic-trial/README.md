@@ -260,8 +260,10 @@ A peer accepts links from some peers and connects to others:
   datagram, through a Quinn `AsyncUdpSocket` that wraps the usual one.
   QUIC sees it like a longer path: its round-trip estimate,
   acknowledgements and resends include it. Datagrams keep their order, as
-  behind a queue: one never leaves before the one sent ahead of it
-  (`--reorder` reorders entries separately). A first version drew every
+  behind a queue: one task sends them in turn, none before the one sent
+  ahead of it (`--reorder` reorders entries separately). So datagrams
+  sent close together, as in a session, wait nearer latency plus jitter
+  than sparse setup traffic does, whose round trips the host chooses from. A first version drew every
   datagram's delay on its own and so reordered them; QUIC then counted
   up to hundreds of them lost on a link, and at 150 ms with 50 ms of
   jitter a guest's link timed out. Latency and jitter together are at
@@ -801,7 +803,9 @@ Host-routed rooms of two, three and four peers (seats as above), 240
 requests at 60 Hz, `--timeout-ms 2000`, with every peer sending 10, 25 or
 50 ms late, each run four times: at a fixed delay of 2, and with
 `--delay-auto 30` from 2 with no other fault and with 10% loss; and
-twice with jitter of half the latency. The table counts rooms that kept
+twice with jitter of half the latency. The non-jitter columns add a first round on an earlier socket (the
+same for them) to the final one; the jitter column is the final round
+only. The table counts rooms that kept
 pace: no peer started more than half its requests late. At no latency a
 room starts 10 to 40 requests late while it settles.
 
@@ -819,11 +823,16 @@ peers waited no more than 50 ms in all. The QUIC round-trip estimates at
 setup were about 24, 54 and 104 ms.
 
 A room that falls behind does not catch up: every peer then waits for
-the others' late entries, so the pace never returns. That is what the
-misses are. They came at every latency and size of three or four, with
-and without loss, also at a fixed delay of 2 at 10 ms, and did not
-repeat in the same configuration, which points to the 4-vCPU host, where
-four processes run their machines and pacing at once.
+the others' late entries, so the pace never returns; some rooms are
+behind from the start. That is what the misses are. They came at every
+latency and size of three or four, with and without loss, and also at a
+fixed delay of 2 at 10 ms. The samples are small and the miss rate
+varies between runs: in the review, three peers at 25 ms missed twice in
+a row and then kept pace four times, and four peers at 25 ms with 12 ms
+of jitter kept pace in only 4 of 9 rooms, against 6 of 6 here. A fixed
+delay of 7 missed 1 of 3 of those too, so the 4-vCPU host, where four
+processes run their machines and pacing at once, is part of the cause,
+but one request of margin often does not cover jitter for four peers.
 
 A first rule took half the round trip of the longest path through the
 host. It chose 3 for two peers 25 ms apart, and the guest then waited for
@@ -833,8 +842,10 @@ round trip after the guest's own clock made them. A fixed-delay sweep
 agreed: two peers 50 ms apart kept pace from delay 7 (the rule chooses 8)
 and not at 5; four peers from 8 and not at 7.
 
-The jitter column is from the final socket, which keeps datagrams in
-order. With the first, which reordered them, jitter of half the latency
+The jitter column is from a socket that keeps datagrams in order by
+chaining their due times; the final socket also sends them from one
+task, and nine jittered rooms on it (2 to 4 peers, 10 to 50 ms, run
+beside other rooms) all kept pace with no datagram counted lost. With the first, which reordered them, jitter of half the latency
 left 7 of 18 rooms behind (most at 25 and 50 ms with three or four
 peers), with up to about 70 datagrams a link counted lost, while the other
 columns were as above (one earlier round, 72 rooms).
@@ -843,7 +854,11 @@ Under the chosen delay, with 25 ms of latency and four peers, clean and
 with 30% loss and reordering, a guest leaving, vanishing, pausing, making
 the host pause, dropping and rejoining or dropping too late, the host
 leaving or vanishing, and the uneven host loss all matched (18 of 18
-rooms, on both sockets), as did an invited room. Every peer ran the
+rooms, on both sockets, and 17 of 18 on the final one), as did an
+invited room. The miss was the uneven host loss with loss and
+reordering, run beside other rooms: the remaining guest held no more of
+the vanished guest's seat than the standby guest (117), so the case could
+not show pooling; the state matched, and three reruns passed. Every peer ran the
 chosen delay of 5, and each stop was the held entries plus 5. Three
 peers at 20 Hz with a guest leaving matched at 150 ms with 50 ms of
 jitter (three times; twice the first socket lost a guest there), at
