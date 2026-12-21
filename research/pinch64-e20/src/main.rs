@@ -122,19 +122,52 @@ impl State {
     }
 
     fn to_machine(&mut self) {
+        // SAFETY: only the thread holding the guest touches the bitmap.
+        let dirty = unsafe { &mut *std::ptr::addr_of_mut!(e20_dirty) };
+        for &line in &STICKY.lock().unwrap().0 {
+            dirty[line as usize] = 1;
+        }
         if self.check_sync {
             // The machine changed nothing since the last sync.
             let ram = &self.session.machine().e20_rdram()[..GAME_BYTES];
             if let Some(i) = (0..GAME_BYTES).find(|&i| ram[i] != self.shadow[i]) {
                 panic!("e20 check: machine byte {i:#x} changed outside a sync");
             }
+            // Every line the runtime changed is marked.
+            for offset in (0..GAME_BYTES).step_by(LINE) {
+                if dirty[offset / LINE] == 0
+                    && self.runtime_line(offset)[..] != self.shadow[offset..offset + LINE]
+                {
+                    panic!(
+                        "e20 check: runtime line {offset:#x} changed but not marked at hand-off {}: runtime {:02x?} shadow {:02x?}",
+                        self.stats.handoffs,
+                        self.runtime_line(offset),
+                        &self.shadow[offset..offset + LINE]
+                    );
+                }
+            }
         }
         let mut lines = 0;
-        for offset in (0..GAME_BYTES).step_by(LINE) {
+        // Eight lines per bitmap word; most words are clean.
+        let marked: Vec<usize> = dirty[..GAME_BYTES / LINE]
+            .chunks_exact_mut(8)
+            .enumerate()
+            .filter(|(_, word)| u64::from_ne_bytes((**word).try_into().unwrap()) != 0)
+            .flat_map(|(chunk, word)| {
+                let set: Vec<usize> = (0..8)
+                    .filter(|&i| word[i] != 0)
+                    .map(|i| chunk * 8 + i)
+                    .collect();
+                word.fill(0);
+                set
+            })
+            .collect();
+        for index in marked {
+            let offset = index * LINE;
             let line = self.runtime_line(offset);
             if line[..] != self.shadow[offset..offset + LINE] {
                 if let Some(task) = self.task.as_mut() {
-                    task.runtime_lines[offset / LINE] = true;
+                    task.runtime_lines[index] = true;
                 }
                 self.shadow[offset..offset + LINE].copy_from_slice(&line);
                 self.session.e20_machine_mut().e20_write_ram(offset, &line);
@@ -146,20 +179,18 @@ impl State {
     }
 
     fn from_machine(&mut self) {
+        // Only the bytes SP DMA and published RDP output wrote (B1).
+        let written = self.session.e20_machine_mut().e20_take_written();
         let ram = self.session.machine().e20_rdram();
         let mut lines = 0;
-        for offset in (0..GAME_BYTES).step_by(LINE) {
-            if ram[offset..offset + LINE] != self.shadow[offset..offset + LINE] {
-                for i in offset..offset + LINE {
-                    // SAFETY: inside the runtime's mapping of game memory.
-                    unsafe { *self.runtime.add(i ^ 3) = ram[i] };
-                }
-                lines += 1;
+        for range in written {
+            let range = range.start.min(GAME_BYTES)..range.end.min(GAME_BYTES);
+            lines += (range.len() as u64).div_ceil(LINE as u64);
+            for i in range {
+                // SAFETY: inside the runtime's mapping of game memory.
+                unsafe { *self.runtime.add(i ^ 3) = ram[i] };
+                self.shadow[i] = ram[i];
             }
-        }
-        if lines != 0 {
-            let ram = ram[..GAME_BYTES].to_vec();
-            self.shadow.copy_from_slice(&ram);
         }
         self.stats.from_machine_lines += lines;
         if self.check_sync {
@@ -573,8 +604,38 @@ fn finish() -> ! {
     unsafe { _exit(0) }
 }
 
+/// One byte per 16-byte line of the first 8 MiB, set by the runtime's
+/// stores (generated code and service accessors).
+#[unsafe(no_mangle)]
+pub static mut e20_dirty: [u8; 1 << 19] = [0; 1 << 19];
+
+/// Lines of objects that services hold pointers to; compared at every
+/// hand-off, never cleared.
+static STICKY: Mutex<(Vec<u32>, Vec<bool>)> = Mutex::new((Vec::new(), Vec::new()));
+
+#[unsafe(no_mangle)]
+pub extern "C" fn e20_sticky(offset: u64, size: u64) {
+    if offset >= GAME_BYTES as u64 || size > GAME_BYTES as u64 - offset {
+        // SAFETY: plain call into the runtime's alias translation.
+        unsafe { e20_dirty_far(offset) };
+        return;
+    }
+    let mut sticky = STICKY.lock().unwrap();
+    let (lines, seen) = &mut *sticky;
+    if seen.is_empty() {
+        seen.resize(GAME_BYTES / LINE, false);
+    }
+    let last = (offset + size.max(1) - 1) / LINE as u64;
+    for line in offset / LINE as u64..=last {
+        if !std::mem::replace(&mut seen[line as usize], true) {
+            lines.push(line as u32);
+        }
+    }
+}
+
 unsafe extern "C" {
     fn _exit(status: i32) -> !;
+    fn e20_dirty_far(offset: u64);
     static e20_counts: [u64; 5];
 }
 

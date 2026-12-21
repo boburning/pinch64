@@ -474,6 +474,7 @@ constexpr size_t rdram_file_size = 8u << 20;
 struct TlbPage {
     uint64_t offset;
     size_t size;
+    uint64_t physical;
 };
 std::vector<TlbPage> tlb_pages;
 
@@ -502,9 +503,20 @@ void tlb_map(uint32_t vaddr, uint32_t paddr, size_t size) {
         fprintf(stderr, "e20: TLB alias failed\n");
         std::exit(3);
     }
-    tlb_pages.push_back({offset, size});
+    tlb_pages.push_back({offset, size, paddr});
 }
 }  // namespace
+
+// A store through a TLB alias marks the physical line it reaches.
+extern "C" void e20_dirty_far(uint64_t offset) {
+    for (const TlbPage& p : tlb_pages) {
+        if (offset >= p.offset && offset - p.offset < p.size) {
+            e20_mark_range(p.physical + (offset - p.offset), 1);
+            return;
+        }
+    }
+    // Outside game memory and every alias: the store itself would fault.
+}
 
 // osMapTLB(index, pm, vaddr, evenpaddr, oddpaddr, asid)
 extern "C" void osMapTLB_recomp(uint8_t* rdram, recomp_context* ctx) {

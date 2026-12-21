@@ -356,6 +356,8 @@ impl SpDma {
             (Direction::ToSp, None) => sp.fill(0),
             (Direction::ToRdram, Some(range)) => {
                 written = Some(range.start);
+                #[cfg(feature = "e20-research")]
+                crate::e20::record_write(range.clone());
                 dram[range.clone()].copy_from_slice(sp);
                 crate::hidden_rdram::transfer(hidden, dram, range);
             }

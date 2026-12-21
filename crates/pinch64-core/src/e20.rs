@@ -3,7 +3,23 @@
 //! Research branch only. Nothing here is part of the player, the snapshot
 //! format or any ordinary machine contract.
 
+use std::ops::Range;
+use std::sync::Mutex;
+
 use crate::{Machine, PhysicalAddress, VirtualAddress};
+
+/// RDRAM byte ranges written by SP DMA and by published RDP output since the
+/// last [`Machine::e20_take_written`]: the machine-to-runtime sync copies
+/// exactly these (one research machine per process).
+static WRITTEN: Mutex<Vec<Range<usize>>> = Mutex::new(Vec::new());
+
+pub(crate) fn record_write(range: Range<usize>) {
+    let mut written = WRITTEN.lock().unwrap();
+    match written.last_mut() {
+        Some(last) if last.end == range.start => last.end = range.end,
+        _ => written.push(range),
+    }
+}
 
 impl Machine {
     /// SP_STATUS as the CPU would read it, or `None` without an RSP.
@@ -86,5 +102,11 @@ impl Machine {
             .as_mut()
             .is_some_and(|vi| vi.e20_field_started(at, &report.exit));
         (report, field)
+    }
+
+    /// Take the RDRAM ranges written by SP DMA and published RDP output
+    /// since the last call, in write order (ranges may overlap).
+    pub fn e20_take_written(&mut self) -> Vec<Range<usize>> {
+        std::mem::take(&mut *WRITTEN.lock().unwrap())
     }
 }

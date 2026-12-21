@@ -1532,6 +1532,8 @@ impl crate::Machine {
             })
             .collect::<Result<Vec<_>, _>>()?;
         for (write, range) in writes.iter().zip(ranges) {
+            #[cfg(feature = "e20-research")]
+            crate::e20::record_write(range.clone());
             self.ram[range].copy_from_slice(write.bytes);
         }
         if !hidden.is_empty() {
