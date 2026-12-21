@@ -34,6 +34,7 @@ mod launch;
 pub(crate) mod menu;
 mod progress;
 mod quick;
+mod recent;
 mod recovery;
 mod setup;
 mod shot;
@@ -112,6 +113,7 @@ pub struct Desktop {
     diagnostics: diagnostics::Diagnostics,
     exit_after: exit_after::ExitAfter,
     start_fullscreen: launch::StartFullscreen,
+    recents: recent::Recents,
 }
 
 pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString {
@@ -152,9 +154,10 @@ impl Desktop {
     /// Join the worker. True when a game launched with
     /// `--exit-after-game` did not run cleanly.
     pub fn finish(state: Rc<RefCell<Self>>) -> std::io::Result<bool> {
-        let desktop = Rc::into_inner(state)
+        let mut desktop = Rc::into_inner(state)
             .ok_or_else(|| std::io::Error::other("Player still in use at shutdown."))?
             .into_inner();
+        desktop.recents.finish();
         let failed = desktop.exit_after.failed();
         desktop.player.finish()?;
         // A window preference is best-effort. Save once after a real close,
@@ -170,6 +173,7 @@ impl Desktop {
         let view = player.observe(false);
         let window = window::Placement::load(&launch.profile);
         let window_readable = window.readable();
+        let recents = recent::Recents::load(&launch.profile);
         let desktop = Rc::new(RefCell::new(Self {
             player,
             view,
@@ -203,6 +207,7 @@ impl Desktop {
             diagnostics: diagnostics::Diagnostics::default(),
             exit_after: exit_after::ExitAfter::new(launch.exit_after_game),
             start_fullscreen: launch::StartFullscreen::Off,
+            recents,
         }));
 
         if !(settings.keyboard
@@ -211,7 +216,8 @@ impl Desktop {
             && settings.toggles
             && settings.speed
             && window_readable
-            && settings.hardware)
+            && settings.hardware
+            && desktop.borrow().recents.readable())
         {
             ui.set_settings_warning(ui.global::<crate::PlayerMessages>().get_read_settings());
         }
@@ -245,6 +251,22 @@ impl Desktop {
                 } else {
                     state.borrow_mut().request(&ui, intent);
                 }
+            }
+        });
+        let (state, window) = weak();
+        ui.on_open_recent(move |row| {
+            if let (Some(state), Some(ui), Ok(row)) =
+                (state.upgrade(), window.upgrade(), usize::try_from(row))
+            {
+                state.borrow_mut().open_recent(&ui, row);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_forget_recent(move |row| {
+            if let (Some(state), Some(ui), Ok(row)) =
+                (state.upgrade(), window.upgrade(), usize::try_from(row))
+            {
+                state.borrow_mut().forget_recent(&ui, row);
             }
         });
         let (state, window) = weak();
@@ -362,6 +384,8 @@ impl Desktop {
             EventResult::Propagate
         });
 
+        desktop.borrow().recents.project();
+        ui.set_recent_games(desktop.borrow().recents.model());
         desktop.borrow_mut().project(ui);
         if let Some(game) = launch.game {
             let (state, window) = weak();
@@ -383,6 +407,50 @@ impl Desktop {
             });
         }
         Ok(desktop)
+    }
+
+    fn show_recents(&mut self) {
+        self.menu.invalidate();
+        self.recents.project();
+    }
+
+    fn open_recent(&mut self, ui: &AppWindow, row: usize) {
+        if !self.idle() {
+            return;
+        }
+        let Some(game) = self.recents.games().get(row).cloned() else {
+            return;
+        };
+        // A missing game may be back, or a listed one gone.
+        if self.recents.refresh() {
+            self.show_recents();
+        }
+        if self.recents.found(row) {
+            self.open(ui, game, GameOpen::Recent);
+        } else {
+            self.message = ui.global::<crate::PlayerMessages>().get_recent_missing();
+            self.observe(ui, false);
+        }
+    }
+
+    fn forget_recent(&mut self, ui: &AppWindow, row: usize) {
+        if !self.idle() || row >= self.recents.games().len() {
+            return;
+        }
+        if self.recents.forget(&self.profile, row) {
+            // Keep keyboard focus in the list, on the row that takes this place.
+            let rows = self.recents.games().len();
+            ui.set_recent_focus(if rows == 0 {
+                -2
+            } else {
+                row.min(rows - 1) as i32
+            });
+            self.message = SharedString::default();
+            self.show_recents();
+        } else {
+            self.message = ui.global::<crate::PlayerMessages>().get_recent_not_saved();
+        }
+        self.observe(ui, false);
     }
 
     fn idle(&self) -> bool {
@@ -838,6 +906,16 @@ impl Desktop {
                 // A worker failure explains itself.
                 _ => {}
             }
+        }
+        let mut recents = self
+            .recents
+            .observe(&self.profile, next.phase, next.pending);
+        // A drive may have returned during play.
+        if next.phase == Phase::Home && self.view.phase != Phase::Home {
+            recents |= self.recents.refresh();
+        }
+        if recents {
+            self.show_recents();
         }
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None

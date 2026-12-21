@@ -2356,6 +2356,7 @@ fn desktop_controls_on_the_semantic_backend() {
     quick_state_keys_and_notice();
     a_refused_quick_load_reason_is_on_the_focused_back_row();
     open_game_carries_the_home_result();
+    recent_games_on_home();
     recovery_actions();
     card_confirmation();
     mounted_card_controls();
@@ -3317,4 +3318,207 @@ fn open_game_carries_the_home_result() {
     ui.set_recovery(RecoveryView::default());
     ui.set_settings_warning("".into());
     ui.hide().unwrap();
+}
+
+fn recent_games_on_home() {
+    use slint::platform::{Key, WindowEvent};
+
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let home = Screen {
+        home: true,
+        ..Default::default()
+    };
+    ui.set_screen(home.clone());
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    ui.on_open_recent(move |row| seen.borrow_mut().push(("open", row)));
+    let seen = calls.clone();
+    ui.on_forget_recent(move |row| seen.borrow_mut().push(("forget", row)));
+    let requested = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = requested.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let tap = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    };
+    let heading = |ui: &AppWindow| {
+        ElementHandle::find_by_accessible_label(ui, "Recent games")
+            .next()
+            .is_some()
+    };
+    let game = |label: &str, folder: &str, found| RecentGame {
+        label: label.into(),
+        folder: folder.into(),
+        found,
+    };
+    let games = |rows: Vec<RecentGame>| ModelRc::new(VecModel::from(rows));
+    ui.show().unwrap();
+    settle();
+    assert!(!heading(&ui));
+
+    ui.set_recent_games(games(vec![
+        game("Alpha.z64", "/games", true),
+        game("Beta.z64", "/media/usb", false),
+    ]));
+    settle();
+    assert!(heading(&ui));
+    inside(&ui, "Alpha.z64");
+    let alpha = button(&ui, "Alpha.z64");
+    assert_eq!(alpha.accessible_enabled(), Some(true));
+    assert_eq!(alpha.accessible_description().unwrap(), "/games");
+    // A missing game stays listed, can be looked for again, or removed.
+    let beta = button(&ui, "Beta.z64 (not found)");
+    assert_eq!(beta.accessible_enabled(), Some(true));
+    assert_eq!(
+        beta.accessible_description().unwrap(),
+        "Not found in /media/usb. Choose it to look again."
+    );
+    let forget = button(&ui, "Forget");
+    assert_eq!(
+        forget.accessible_description().unwrap(),
+        "Remove Beta.z64 from recent games"
+    );
+    alpha.invoke_accessible_default_action();
+    beta.invoke_accessible_default_action();
+    forget.invoke_accessible_default_action();
+    assert_eq!(calls.take(), [("open", 0), ("open", 1), ("forget", 1)]);
+    // Tab reaches every row, found or not, and its Forget button.
+    tap(Key::Tab);
+    tap(Key::Tab);
+    tap(Key::Return);
+    tap(Key::Tab);
+    tap(Key::Return);
+    tap(Key::Tab);
+    tap(Key::Return);
+    assert_eq!(calls.take(), [("open", 0), ("open", 1), ("forget", 1)]);
+
+    // After Forget, focus moves to the row that takes its place.
+    ui.set_recent_focus(0);
+    ui.set_recent_games(games(vec![
+        game("Gamma.z64", "/media/usb", false),
+        game("Alpha.z64", "/games", true),
+    ]));
+    settle();
+    assert_eq!(ui.get_recent_focus(), -1);
+    tap(Key::Return);
+    assert_eq!(calls.take(), [("open", 0)]);
+    ui.set_recent_focus(0);
+    ui.set_recent_games(games(vec![game("Alpha.z64", "/games", true)]));
+    settle();
+    tap(Key::Return);
+    assert_eq!(calls.take(), [("open", 0)]);
+    // A row that changes in place keeps focus.
+    ui.get_recent_games()
+        .set_row_data(0, game("Alpha.z64", "/games", false));
+    settle();
+    button(&ui, "Alpha.z64 (not found)");
+    tap(Key::Return);
+    assert_eq!(calls.take(), [("open", 0)]);
+    // After Forget, Open game takes focus when no row is left.
+    ui.set_recent_focus(-2);
+    ui.set_recent_games(games(Vec::new()));
+    settle();
+    assert_eq!(ui.get_recent_focus(), -1);
+    assert!(!heading(&ui));
+    tap(Key::Return);
+    assert_eq!(requested.take(), [Intent::OpenGame]);
+    assert!(calls.take().is_empty());
+
+    // Nothing starts while another action is under way.
+    ui.set_recent_games(games(vec![game("Alpha.z64", "/games", true)]));
+    ui.set_screen(Screen {
+        modal: true,
+        ..home
+    });
+    settle();
+    assert_eq!(button(&ui, "Alpha.z64").accessible_enabled(), Some(false));
+    ui.hide().unwrap();
+
+    // The player lists the profile's games and forgets one on request.
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let kept = directory.path().join("Kept.z64");
+    std::fs::write(&kept, b"").unwrap();
+    let gone = directory.path().join("Gone.z64");
+    pinch64_player::Recent::add(&profile, &kept).unwrap();
+    pinch64_player::Recent::add(&profile, &gone).unwrap();
+    let ui = AppWindow::new().unwrap();
+    let app = app::Desktop::connect(
+        &ui,
+        Startup {
+            profile: profile.clone(),
+            brand: None,
+            game: None,
+            exit_after_game: false,
+            fullscreen: false,
+        },
+    )
+    .unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.show().unwrap();
+    assert_eq!(ui.get_settings_warning(), "");
+    let rows = |ui: &AppWindow| {
+        ui.get_recent_games()
+            .iter()
+            .map(|game| (game.label.to_string(), game.found))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows(&ui),
+        [("Gone.z64".into(), false), ("Kept.z64".into(), true)]
+    );
+    // A missing game is not opened, and Home says so.
+    ui.invoke_open_recent(0);
+    let screen = ui.get_screen();
+    assert!(screen.home && !screen.waiting);
+    assert!(screen.status.contains("wasn’t found"), "{}", screen.status);
+    // A game that went missing since Home looked is found out on choosing it.
+    std::fs::rename(&kept, directory.path().join("away")).unwrap();
+    ui.invoke_open_recent(1);
+    assert!(!ui.get_screen().waiting);
+    assert_eq!(
+        rows(&ui),
+        [("Gone.z64".into(), false), ("Kept.z64".into(), false)]
+    );
+    // It is back, and the same row reflects that.
+    std::fs::rename(directory.path().join("away"), &kept).unwrap();
+    ui.invoke_open_recent(0);
+    assert_eq!(rows(&ui)[1], ("Kept.z64".into(), true));
+    ui.invoke_forget_recent(0);
+    assert_eq!(rows(&ui), [("Kept.z64".into(), true)]);
+    settle();
+    assert_eq!(ui.get_recent_focus(), -1, "no row took focus");
+    assert_eq!(
+        pinch64_player::Recent::load(&profile).unwrap().games(),
+        [kept]
+    );
+    app::Desktop::finish(app).unwrap();
+    ui.hide().unwrap();
+
+    // A damaged list warns like other settings, and stays as it was.
+    std::fs::write(profile.join("recent.bin"), b"damaged").unwrap();
+    let ui = AppWindow::new().unwrap();
+    let app = app::Desktop::connect(
+        &ui,
+        Startup {
+            profile: profile.clone(),
+            brand: None,
+            game: None,
+            exit_after_game: false,
+            fullscreen: false,
+        },
+    )
+    .unwrap();
+    assert_ne!(ui.get_settings_warning(), "");
+    assert_eq!(ui.get_recent_games().row_count(), 0);
+    app::Desktop::finish(app).unwrap();
+    assert_eq!(
+        std::fs::read(profile.join("recent.bin")).unwrap(),
+        b"damaged"
+    );
 }

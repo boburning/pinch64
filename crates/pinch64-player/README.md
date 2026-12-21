@@ -91,6 +91,7 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `toggles.bin` | Buttons that toggle on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys and the gamepad Back shortcuts. |
 | `window.bin` | Normal desktop window size and maximized preference. |
+| `recent.bin` | Paths of up to eight games that recently started, newest first (Slint Home). History only; deleting it loses nothing else. |
 | `screenshots/` | PNG screenshots of the game picture (the screenshot key, F10 by default, or its Back shortcut, the top face button by default). |
 
 ### Resolving settings

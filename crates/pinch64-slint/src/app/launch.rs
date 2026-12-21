@@ -68,6 +68,7 @@ impl StartFullscreen {
 pub(super) enum GameOpen {
     CommandLine,
     Drop,
+    Recent,
     Picker(Launch),
 }
 
@@ -75,7 +76,7 @@ impl GameOpen {
     fn plan(self, awaiting_window: bool) -> (Launch, bool) {
         match self {
             Self::CommandLine => (Launch::Play, awaiting_window),
-            Self::Drop => (Launch::Play, false),
+            Self::Drop | Self::Recent => (Launch::Play, false),
             Self::Picker(mode) => (mode, false),
         }
     }
@@ -178,6 +179,7 @@ impl Desktop {
         self.message = SharedString::default();
         let command_line = matches!(source, GameOpen::CommandLine);
         let (launch, wait) = source.plan(self.awaiting_window);
+        let game = path.clone();
         let accepted = if wait {
             self.player.open_during_startup(path, self.profile.clone())
         } else {
@@ -190,6 +192,9 @@ impl Desktop {
             )
         };
         if accepted {
+            // Only an ordinary start is a game to come back to.
+            self.recents
+                .opening((launch == Launch::Play).then_some(game));
             self.recovery = None;
             self.setup.launched(launch);
             ui.set_game_name(name.into());
