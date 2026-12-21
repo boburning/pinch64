@@ -1230,9 +1230,16 @@ the image and takes bytes past the image end from the capture. The [replay
 notes](../crates/pinch64-core/src/code_replay.rs) give the rules and
 premises. The summary's `code_replay` reports `segments`, `captured_steps`
 and `replayed_steps`, the `external_bytes` (once per segment) and
-`external_addresses` it had to be given because they were neither cartridge
-bytes nor written from the range, `rom_bytes` copied, `past_image_bytes`
-(bytes a ROM copy left past the image end, given as the capture saw them),
+`external_addresses` supplied at segment entry, `rom_bytes` copied from
+the image and `past_image_bytes` supplied with their PI copy. These
+counts describe the inputs replay used. They can exceed the minimum.
+A stale cached load can require an external byte in place of a PI
+byte. Replay may supply that address again on reentry, even if a PI
+transfer during the earlier segment already restored the value.
+Only the first load of a byte in a segment can supply its entry value.
+A later incompatible cached alias can show as a mismatch.
+
+The summary also reports
 `sp_words` (SP memory words that loads in the range read, given once per
 segment as the capture saw them),
 `register_mismatches`, `call_register_inputs` (caller-saved values taken
@@ -1245,14 +1252,20 @@ A later store must neither supply a missing word nor erase an earlier
 match. If replay stops early in a segment, its remaining in-segment
 fills count as unmatched. The exit mismatch prevents replay export.
 
-For fills between segments, at entry and after the last segment, replay
-applies preceding PI ROM buffers in recorded order, even when a copy and
-fill share a tick. The next segment's external inputs come after these
-checks. For example, a routine outside the range can copy two identical
-words over a line the producer wrote. A subsequent fill loses replay
-credit for those two words even if the producer never runs again.
-A full-line copy can still verify the version against the image. Replay
-assumes PI buffers do not arrive in the middle of a producer segment.
+Replay applies PI ROM buffers in recorded order with instruction fills,
+even when a copy and fill share a tick. Between segments, at entry and
+after the last segment, check fills before any later segment's external
+inputs. Inside a segment, apply each PI buffer after the same number
+of completed producer instructions. A buffer that arrives on a CPU
+store's tick follows the store. A buffer that arrives while the CPU
+stalls precedes the next instruction. Replay uses these recorded inputs
+without running the PI device or reproducing its timing.
+
+For example, if PI replaces two words of a line the producer wrote,
+the next fill loses replay credit for both words even if the values
+are identical. A CPU store after that copy can earn credit again.
+Moving the end of the range across the fill must preserve the result.
+A full-line copy can still verify the version against the image.
 
 All four bytes must agree with both the last replay CPU stores and replay
 RAM. The values can differ if code enables caching. Placed code, PI buffers

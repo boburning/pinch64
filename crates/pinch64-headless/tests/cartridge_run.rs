@@ -5267,6 +5267,134 @@ fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
     );
 }
 
+/// Check the replay and metadata for the one line written at BUILT.
+/// Return the full report and record for comparing capture boundaries.
+fn replay_pi_fill(
+    rom: &Path,
+    record: &Path,
+    start: u32,
+    end: u32,
+    matched: u32,
+    proof: Option<&str>,
+) -> (Value, Vec<u8>) {
+    let out = record.with_extension("json");
+    let (output, json) = run_json(
+        rom,
+        &[
+            "--fields",
+            "1",
+            "--code-record",
+            record.to_str().unwrap(),
+            "--code-stores",
+            "--code-replay",
+            &format!("{start:x}:{end:x}"),
+            "--code-replay-out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let replay = &json["code_replay"];
+    assert_eq!(replay["replayed_steps"], replay["captured_steps"]);
+    for key in [
+        "register_mismatches",
+        "exit_mismatches",
+        "external_bytes",
+        "dropped",
+    ] {
+        assert_eq!(replay[key], 0);
+    }
+    assert_eq!(replay["words_checked"], 8);
+    assert_eq!(replay["words_matched"], matched, "{replay}");
+    let file: Value = serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+    let listed = file["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|line| hex_u32(&line["physical"]) == BUILT);
+    assert_eq!(
+        listed.map(|line| line["verified_by"].as_str().unwrap()),
+        proof
+    );
+    assert_eq!(
+        json["code_replay_out"]["replay_versions"],
+        u64::from(proof == Some("replay"))
+    );
+    (json, std::fs::read(record).unwrap())
+}
+
+#[test]
+fn code_replay_orders_a_live_pi_copy_against_stores_inside_the_producer() {
+    let scratch = Scratch::new("replay-active-pi");
+    let word = 0x2402_0042; // addiu v0, zero, 66
+    for cpu_first in [true, false] {
+        let mut code = vec![0x3c10_a000, 0x3c08_a460]; // s0 = KSEG1, t0 = PI
+        // Leave the transfer in flight while the producer starts.
+        code.extend(store(20, 255));
+        code.extend(store(24, 255));
+        code.extend(store(0, BUILT));
+        code.extend(store(4, 0x1000_1000 + RDP_LIST - SEGMENT));
+        code.extend(store(12, 7));
+        let start = (0x8000_0000 | SEGMENT) + 4 * code.len() as u32;
+        // Wait without reading PI registers. Only the order of the
+        // producer's stores and the incoming eight bytes differs.
+        let wait = [0x340a_1000, 0x254a_ffff, 0x1540_fffe, 0];
+        if !cpu_first {
+            code.extend(wait);
+        }
+        code.extend([0x3c09_2402, 0x3529_0042]); // t1 = word
+        code.extend((0..32).step_by(4).map(|off| 0xae09_0000 | (BUILT + off)));
+        if cpu_first {
+            code.extend(wait);
+        }
+        let fill = (0x8000_0000 | SEGMENT) + 4 * code.len() as u32;
+        code.push(0xbe14_0000 | BUILT); // cache Fill I, BUILT(s0)
+        code.extend(video());
+        code.extend(IDLE);
+        let rom = scratch.file(
+            &format!("cpu-first-{cpu_first}.z64"),
+            &image(&code, &[word; 8]),
+        );
+
+        let capture = |end: u32| {
+            let record = scratch.0.join(format!("{cpu_first}-{end}.jsonl"));
+            let (matched, proof) = if cpu_first {
+                (6, None)
+            } else {
+                (8, Some("replay"))
+            };
+            let (mut json, raw) = replay_pi_fill(&rom, &record, start, end, matched, proof);
+            let replay = json["code_replay"].take();
+            assert_eq!(replay["segments"], 1);
+            assert_eq!(
+                replay["captured_steps"],
+                1 + 4096 * 3 + 10 + (end - fill) / 4
+            );
+            // Independently confirm which operation last supplied the bytes.
+            let line = std::str::from_utf8(&raw)
+                .unwrap()
+                .lines()
+                .filter_map(|row| {
+                    serde_json::from_str::<Value>(row)
+                        .unwrap()
+                        .get("line")
+                        .cloned()
+                })
+                .find(|line| hex_u32(&line["physical"]) == BUILT)
+                .unwrap();
+            let origins = line["rom"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|word| !word.is_null())
+                .count();
+            assert_eq!(origins, if cpu_first { 2 } else { 0 });
+            (json, raw)
+        };
+        // Moving the end across the fill cannot change its evidence.
+        assert_eq!(capture(fill), capture(fill + 4));
+    }
+}
+
 #[test]
 fn code_replay_counts_a_rom_copy_before_the_fill_even_without_reentry() {
     let scratch = Scratch::new("replay-pi-order");
@@ -5295,43 +5423,12 @@ fn code_replay_counts_a_rom_copy_before_the_fill_even_without_reentry() {
 
         let capture = |end: u32| {
             let record = scratch.0.join(format!("{bytes}-{end}.jsonl"));
-            let out = record.with_extension("json");
-            let (output, mut json) = run_json(
-                &rom,
-                &[
-                    "--fields",
-                    "1",
-                    "--code-record",
-                    record.to_str().unwrap(),
-                    "--code-stores",
-                    "--code-replay",
-                    &format!("{base:x}:{end:x}"),
-                    "--code-replay-out",
-                    out.to_str().unwrap(),
-                ],
-            );
-            assert!(output.status.success(), "{json}");
+            let proof = (bytes == 32).then_some("image");
+            let (mut json, raw) = replay_pi_fill(&rom, &record, base, end, 8 - bytes / 4, proof);
             let replay = json["code_replay"].take();
             assert_eq!(replay["segments"], if end == back { 1 } else { 2 });
             assert_eq!(replay["captured_steps"], (end - base) / 4);
-            assert_eq!(replay["replayed_steps"], replay["captured_steps"]);
-            for key in ["register_mismatches", "exit_mismatches", "dropped"] {
-                assert_eq!(replay[key], 0);
-            }
-            assert_eq!(replay["words_checked"], 8);
-            assert_eq!(replay["words_matched"], 8 - bytes / 4, "{replay}");
-            let file: Value = serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
-            let listed = file["lines"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|line| hex_u32(&line["physical"]) == BUILT);
-            if bytes == 32 {
-                assert_eq!(listed.unwrap()["verified_by"], "image");
-            } else {
-                assert!(listed.is_none());
-            }
-            (json, std::fs::read(record).unwrap())
+            (json, raw)
         };
         // Including the NOP on return cannot change the evidence.
         assert_eq!(capture(back), capture(back + 4));
