@@ -120,7 +120,6 @@ impl Machine {
                         0
                     };
                     let mut slot = self.cpu.delay_slot;
-                    let op = word >> 26;
                     self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
                     let writeback = self.cpu_stall.expect("timed CPU").count_writeback;
                     // The step path holds MFC0 Count after its own fill until the
@@ -130,7 +129,8 @@ impl Machine {
                         break;
                     }
                     let alu = register_alu(&mut self.cpu.gpr, word, true);
-                    if alu && slot.is_none() && writeback.is_none() && !$filled {
+                    let group = alu && slot.is_none() && writeback.is_none() && !$filled;
+                    let (pc, physical, alu) = if group {
                         // Only the first issue can consume a prior COP1 result. No
                         // operation in this group can create a new one or owe a wait.
                         self.cpu_stall.as_mut().expect("timed CPU").retire(word, 0);
@@ -143,8 +143,8 @@ impl Machine {
                         let mut n = 1;
                         while n < limit {
                             let address = PhysicalAddress(physical.0 + 4 * n as u32);
-                            let next = InstructionCache::instruction($line, address);
-                            if !register_alu(&mut self.cpu.gpr, next, true) {
+                            word = InstructionCache::instruction($line, address);
+                            if !register_alu(&mut self.cpu.gpr, word, true) {
                                 break;
                             }
                             n += 1;
@@ -152,8 +152,19 @@ impl Machine {
                         self.cpu.pc = VirtualAddress(pc.0.wrapping_add(4 * n));
                         count += n;
                         elapsed += n;
-                        continue;
-                    }
+                        if n == limit {
+                            continue;
+                        }
+
+                        // The word that ended the register run already fits within
+                        // both limits. No prefix issue changes the line or mapping.
+                        // Give this word its own PC and issue time before dispatch.
+                        self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
+                        (self.cpu.pc, PhysicalAddress(physical.0 + 4 * n as u32), false)
+                    } else {
+                        (pc, physical, alu)
+                    };
+                    let op = word >> 26;
 
                     // A declined word returns any line it filled before stepping.
                     macro_rules! decline {
