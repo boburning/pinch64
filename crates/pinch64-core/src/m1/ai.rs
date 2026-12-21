@@ -343,6 +343,13 @@ impl Ai {
         true
     }
 
+    /// E20 (#4): whether the AI has no buffer playing (starved once a
+    /// first buffer has played).
+    #[cfg(feature = "e20-research")]
+    pub(crate) fn e20_idle(&self) -> bool {
+        self.transfer.is_none()
+    }
+
     /// Whether `advance` at `tick` would take a sample or finish a buffer.
     /// Skipping it otherwise is exact.
     pub(crate) fn due(&mut self, tick: u64) -> bool {

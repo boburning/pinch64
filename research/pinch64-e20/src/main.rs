@@ -96,6 +96,11 @@ struct Stats {
     reg_batches: u64,
     reg_ticks: u64,
     checked_handoffs: u64,
+    /// Hand-offs at which the AI had no buffer playing, after its first.
+    ai_idle: u64,
+    ai_started: bool,
+    /// Reads at which a starved AI was seen (the first few).
+    ai_idle_reads: Vec<u64>,
 }
 
 // SAFETY: the state is only used by the one host thread that holds the guest.
@@ -179,6 +184,15 @@ impl State {
     }
 
     fn from_machine(&mut self) {
+        let idle = self.session.machine().e20_ai_idle();
+        if !idle {
+            self.stats.ai_started = true;
+        } else if self.stats.ai_started {
+            self.stats.ai_idle += 1;
+            if self.stats.ai_idle_reads.len() < 8 {
+                self.stats.ai_idle_reads.push(self.input.reads);
+            }
+        }
         // Only the bytes SP DMA and published RDP output wrote (B1).
         let written = self.session.e20_machine_mut().e20_take_written();
         let ram = self.session.machine().e20_rdram();
@@ -514,7 +528,26 @@ pub extern "C" fn e20_next_input(buttons: *mut u16, x: *mut i8, y: *mut i8) -> u
         let read = s.input.reads;
         s.input.reads += 1;
         // AI frames produced before this read (G1 AI check).
-        let frames: usize = s.session.take_audio().iter().map(|b| b.samples.len()).sum();
+        let batches = s.session.take_audio();
+        let frames: usize = batches.iter().map(|b| b.samples.len()).sum();
+        if let Some(path) = std::env::var_os("E20_PCM_OUT") {
+            use std::io::Write as _;
+            let bytes: Vec<u8> = batches
+                .iter()
+                .flat_map(|b| {
+                    b.samples
+                        .as_flattened()
+                        .iter()
+                        .flat_map(|v| v.to_be_bytes())
+                })
+                .collect();
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut file| file.write_all(&bytes))
+                .expect("E20_PCM_OUT");
+        }
         s.audio_frames += frames as u64;
         s.audio_at_read.push(s.audio_frames);
         // E20_DUMP_AT_READ=R: the latest presented scanout at read R.
@@ -623,6 +656,10 @@ fn finish() -> ! {
                 std::fs::write(path, &*save).expect("E20_SAVE_OUT");
             }
         }
+        eprintln!(
+            "e20 audio: frames {} starved_handoffs {} first_starved_reads {:?}",
+            s.audio_frames, st.ai_idle, st.ai_idle_reads
+        );
         // SAFETY: read after the guest stopped.
         let c = unsafe { e20_counts };
         eprintln!(

@@ -70,6 +70,11 @@ impl Machine {
         crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
     }
 
+    /// Whether the cartridge AI has no buffer playing.
+    pub fn e20_ai_idle(&self) -> bool {
+        self.cartridge_ai.as_ref().is_none_or(crate::m1::Ai::e20_idle)
+    }
+
     /// MI_INTR as the CPU would read it now.
     pub fn e20_mi_intr(&self) -> u8 {
         self.e20_mi_sources()

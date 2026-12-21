@@ -1213,6 +1213,16 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 bytes.extend(pcm_be(&batch.samples));
             }
             pcm.update(&bytes);
+            #[cfg(feature = "e20-research")]
+            if let Some(path) = std::env::var_os("E20_PCM_OUT") {
+                use std::io::Write as _;
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut file| file.write_all(&bytes))
+                    .expect("E20_PCM_OUT");
+            }
             let frames = bytes.len() / 4;
             let incomplete = batches.iter().any(|batch| batch.incomplete);
             audio_frames += frames;
