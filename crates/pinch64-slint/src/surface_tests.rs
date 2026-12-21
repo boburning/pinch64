@@ -2355,6 +2355,7 @@ fn desktop_controls_on_the_semantic_backend() {
     frame_advance_key_and_status();
     quick_state_keys_and_notice();
     a_refused_quick_load_reason_is_on_the_focused_back_row();
+    open_game_carries_the_home_result();
     recovery_actions();
     card_confirmation();
     mounted_card_controls();
@@ -3196,6 +3197,38 @@ fn a_refused_quick_load_reason_is_on_the_focused_back_row() {
     assert_eq!(
         back.accessible_description().unwrap(),
         "The native folder chooser is unavailable."
+    );
+    ui.hide().unwrap();
+}
+
+fn open_game_carries_the_home_result() {
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let home = Screen {
+        home: true,
+        ..Default::default()
+    };
+    ui.set_screen(home.clone());
+    ui.show().unwrap();
+    let open = button(&ui, "Open game");
+    assert_eq!(open.accessible_description().unwrap(), "");
+    // Focus returns here after a failed open, so the reason goes with it.
+    ui.set_screen(Screen {
+        status: "Couldn’t read this game. Check the file and try again.".into(),
+        ..home.clone()
+    });
+    assert_eq!(
+        open.accessible_description().unwrap(),
+        "Couldn’t read this game. Check the file and try again."
+    );
+    // So does the result of copying saves and ending the session.
+    ui.set_screen(Screen {
+        copied_folder: "Pinch64 saves".into(),
+        ..home
+    });
+    assert_eq!(
+        open.accessible_description().unwrap(),
+        "Session ended. Your latest progress is in Pinch64 saves in the folder you chose. Reopening the game uses the profile saves."
     );
     ui.hide().unwrap();
 }
