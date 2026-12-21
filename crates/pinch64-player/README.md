@@ -333,7 +333,8 @@ restarts on entry and exit, with audio muted as in fast-forward and every
 picture shown. Fast-forward takes precedence while both are on.
 `Observation::slow_motion` reports it while playing. Its steps count in
 `worker_pacing.slow_requests` and stay out of paced health like
-fast-forward's, and the same exits end it.
+fast-forward's, including their waits, which never enter
+`requested_wait_ns` or `elapsed_wait_ns`. The same exits end it.
 
 ### Timing boundaries
 
@@ -348,7 +349,8 @@ cost and completion relative to a deadline separate.
 | `worker_window` | Most recent complete interval of at least one guest second in that run. Omitted until then. |
 
 Pause retains the run and window. Resume, restart, a successful load, a
-halt, a request without guest progress or a frame-advance step clears them.
+halt, a request without guest progress, entering a frame-advance hold or a
+frame-advance step clears them.
 Fast-forward also clears them as it starts and ends. Its uncapped steps stay
 out of the paced `worker_pacing` totals, the run, the window and input
 sampling, which all describe 1x play. `worker_pacing.uncapped_requests`
