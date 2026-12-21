@@ -1268,13 +1268,16 @@ Moving the end of the range across the fill must preserve the result.
 A full-line copy can still verify the version against the image.
 
 All four bytes must agree with both the last replay CPU stores and replay
-RAM. The values can differ if code enables caching. Placed code, PI buffers
-and external bytes clear store evidence for the bytes they supply. Only
-inputs applied before the check affect it. For example, a capture starting
-at SC can omit the LL that made the store succeed. Its replay may retire SC
-without writing anything. Compare against a capture that includes LL, even
-when both replays write the same word after an explicit instruction-cache
-fill.
+RAM. The values can differ if code enables caching. Several stores can
+assemble a word. For the last replay store to any byte of the word, the
+low 32 bits of its PC must also match the recorded PC. Placed code, PI
+buffers and external bytes clear store evidence for the bytes they supply.
+Only inputs applied before the check affect it.
+
+For example, excluding the helper that ran LL can make replay retire SC
+without writing. An earlier SW of the same value leaves the bytes correct
+but the writer wrong. A later SW after an instruction-cache fill cannot
+fix that fill either. Compare with a capture that includes LL.
 
 A restore ends the current segment. Replay checks earlier fills on their
 own path, even if guest ticks repeat. It starts again with a fresh machine.
@@ -1290,7 +1293,9 @@ ordered retired PCs and instruction words. If data placed over code makes
 replay run a different instruction, the segment counts toward
 `exit_mismatches` even when the final PC and output agree.
 
-The output alone cannot establish the writer PC or store sequence.
+The record names one PC per word. It cannot distinguish repeated stores
+at that PC or identify each byte's writer. The exported version file omits
+writer PCs. Repeat the capture and replay to check an older result.
 Replay continues past a mismatch with captured values, so require both
 mismatch counts to be 0 and the step counts to agree. Any `dropped`
 capture or record entries prevent replay, even after a record drain.
