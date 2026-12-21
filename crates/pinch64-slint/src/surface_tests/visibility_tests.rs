@@ -1033,3 +1033,91 @@ fn check_gamepad(paging: bool) {
     assert_eq!(requests.take(), [(GamepadAction::Edit, 0)]);
     ui.hide().unwrap();
 }
+
+#[test]
+fn a_hotkey_result_is_announced_once_and_the_menu_keeps_focus() {
+    use i_slint_backend_testing::AccessibleLiveness;
+
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let paused = Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    };
+    ui.set_screen(paused.clone());
+    let menu = ProgressView {
+        focus: Intent::Resume,
+        ready: true,
+        ..Default::default()
+    };
+    ui.set_progress(menu.clone());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    let announcers = |ui: &AppWindow, text: &str| {
+        ElementHandle::find_by_accessible_label(ui, text)
+            .filter(|e| e.accessible_live_region() == Some(AccessibleLiveness::Polite))
+            .collect::<Vec<_>>()
+    };
+    keystroke(&ui, Key::Tab);
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [Intent::Fullscreen]);
+    assert!(announcers(&ui, "State saved").is_empty());
+
+    // A quick save from the menu: the rows wait, then the result arrives.
+    let result = |odd| Screen {
+        told: "State saved".into(),
+        told_odd: odd,
+        ..paused.clone()
+    };
+    for (focus, kept) in [
+        (Intent::QuickSave, Intent::Fullscreen),
+        (Intent::Resume, Intent::Resume),
+    ] {
+        ui.set_progress(ProgressView {
+            focus,
+            ..menu.clone()
+        });
+        ui.set_screen(Screen {
+            waiting: true,
+            ..result(false)
+        });
+        draw(&ui);
+        ui.set_screen(result(false));
+        draw(&ui);
+        keystroke(&ui, Key::Space);
+        // Only the Resume preference moves focus back to Resume.
+        assert_eq!(requests.take(), [kept]);
+        if kept == Intent::Resume {
+            keystroke(&ui, Key::Tab);
+        }
+    }
+
+    // One announcer speaks the result. Repeating it replaces the announcer,
+    // so a screen reader hears it again; an unchanged screen says nothing.
+    let first = announcers(&ui, "State saved");
+    assert_eq!(first.len(), 1);
+    ui.set_screen(result(false));
+    draw(&ui);
+    assert!(first[0].is_valid());
+    ui.set_screen(result(true));
+    draw(&ui);
+    let second = announcers(&ui, "State saved");
+    assert_eq!(second.len(), 1);
+    assert!(!first[0].is_valid());
+    // The result over the game is the same announcer, not a second voice.
+    ui.set_screen(Screen {
+        playing: true,
+        notice: "State saved".into(),
+        told: "State saved".into(),
+        told_odd: true,
+        ..Default::default()
+    });
+    draw(&ui);
+    assert!(second[0].is_valid());
+    assert_eq!(announcers(&ui, "State saved").len(), 1);
+}

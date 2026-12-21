@@ -99,6 +99,9 @@ pub struct Desktop {
     quick: Option<QuickRun>,
     /// A short notice over the game and when it ends.
     notice: Option<(SharedString, Instant)>,
+    /// The latest hotkey result for screen readers, and which of two
+    /// announcers speaks it.
+    told: (SharedString, bool),
     /// The latest game picture, for a screenshot.
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
     /// A screenshot being written.
@@ -192,6 +195,7 @@ impl Desktop {
             speed_saving: false,
             quick: None,
             notice: None,
+            told: (SharedString::default(), false),
             picture: None,
             screenshot: None,
             hotkeys: None,
@@ -974,6 +978,8 @@ impl Desktop {
             slow_speed: i32::from(speed.slow_speed),
             fast_audio: speed.fast_audio,
             notice,
+            told: self.told.0.clone(),
+            told_odd: self.told.1,
             speed_editable: self.speed_readable && !self.speed_saving,
             speed: view
                 .fast_forward
