@@ -3,7 +3,7 @@
 //! Physical gameplay input. Menu shortcuts and text stay with Slint.
 use std::collections::HashMap;
 
-use pinch64_player::{SpeedSettings, speed::Control};
+use pinch64_player::SpeedSettings;
 use slint::winit_030::winit::keyboard::{Key, KeyCode, NamedKey};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -95,8 +95,8 @@ impl Keys {
     /// True when the event belongs to the player instead of a Slint control.
     pub fn press_mapped(
         &mut self,
-        key: KeyCode,
-        control: Option<Control>,
+        (key, logical): (KeyCode, &Key),
+        settings: SpeedSettings,
         mods: Mods,
         repeat: bool,
         synthetic: bool,
@@ -127,9 +127,10 @@ impl Keys {
             return true;
         }
         if self.context == Context::Game
-            && let Some((latch, held)) = match control {
-                Some(Control::FastForward) => Some((&mut self.fast_latch, Held::FastForward)),
-                Some(Control::SlowMotion) => Some((&mut self.slow_latch, Held::SlowMotion)),
+            && let Some(code) = player_code(key, logical)
+            && let Some((latch, held)) = match code {
+                c if c == settings.fast_key => Some((&mut self.fast_latch, Held::FastForward)),
+                c if c == settings.slow_key => Some((&mut self.slow_latch, Held::SlowMotion)),
                 _ => None,
             }
         {
@@ -151,7 +152,7 @@ impl Keys {
         // A modifier pressed in another window can be down in Winit
         // without a press in Slint. Never forward a modified hotkey as
         // a plain quick save, load or other command after regaining focus.
-        if modified && matches!(control, Some(Control::Hotkey(_))) {
+        if modified && function_code(logical).is_some_and(|code| settings.hotkeys.contains(&code)) {
             slot.insert(Held::Suppress);
             return true;
         }
@@ -239,18 +240,10 @@ pub fn function_code(logical: &Key) -> Option<u8> {
     Some(pinch64_player::speed::key::F1 + index as u8)
 }
 
-pub fn bound_control(code: Option<u8>, settings: SpeedSettings) -> Option<Control> {
-    let code = code?;
-    SpeedSettings::controls().find(|&control| settings.key(control) == code)
-}
-
 /// Editor and runtime share the function name. Tab and punctuation
-/// still use physical positions so their labels work across layouts.
+/// keep their physical speed bindings even if remapped to a function key.
 pub fn player_code(physical: KeyCode, logical: &Key) -> Option<u8> {
     use KeyCode::*;
-    if let Some(code) = function_code(logical) {
-        return Some(code);
-    }
     let code = match physical {
         Tab => b'\t',
         Backquote => b'`',
@@ -264,7 +257,7 @@ pub fn player_code(physical: KeyCode, logical: &Key) -> Option<u8> {
         Comma => b',',
         Period => b'.',
         Slash => b'/',
-        _ => return None,
+        _ => return function_code(logical),
     };
     debug_assert!(pinch64_player::speed::key::supported(code));
     Some(code)
@@ -332,7 +325,7 @@ pub fn portable(key: KeyCode) -> Option<u8> {
 mod tests {
     use super::*;
     use KeyCode::*;
-    use pinch64_player::speed::Hotkey;
+    use pinch64_player::speed::{Control, Hotkey};
 
     const FAST_FORWARD: KeyCode = Tab;
     const SLOW_MOTION: KeyCode = F8;
@@ -353,12 +346,11 @@ mod tests {
         (F12, NamedKey::F12),
     ];
 
-    fn unremapped(key: KeyCode) -> Option<u8> {
-        let logical = FUNCTIONS
+    fn unremapped(key: KeyCode) -> Key {
+        FUNCTIONS
             .iter()
             .find(|(physical, _)| key == *physical)
-            .map_or_else(|| Key::Character("".into()), |&(_, name)| name.into());
-        player_code(key, &logical)
+            .map_or_else(|| Key::Character("".into()), |&(_, name)| name.into())
     }
 
     impl Keys {
@@ -370,8 +362,14 @@ mod tests {
             synthetic: bool,
             bindings: &[u8; 18],
         ) -> bool {
-            let control = bound_control(unremapped(key), SpeedSettings::default());
-            self.press_mapped(key, control, mods, repeat, synthetic, bindings)
+            self.press_mapped(
+                (key, &unremapped(key)),
+                SpeedSettings::default(),
+                mods,
+                repeat,
+                synthetic,
+                bindings,
+            )
         }
     }
 
@@ -380,13 +378,11 @@ mod tests {
         let mut keys = Keys::default();
         keys.context(Context::Game);
         let settings = SpeedSettings::default();
-        let screenshot = bound_control(player_code(F8, &NamedKey::F10.into()), settings);
-        let slow = bound_control(player_code(F10, &NamedKey::F8.into()), settings);
-        assert_eq!(screenshot, Some(Control::Hotkey(Hotkey::Screenshot)));
-        assert_eq!(slow, Some(Control::SlowMotion));
-        assert!(!keys.press_mapped(F8, screenshot, Mods::None, false, false, DEFAULT));
+        let screenshot = (F8, &NamedKey::F10.into());
+        let slow = (F10, &NamedKey::F8.into());
+        assert!(!keys.press_mapped(screenshot, settings, Mods::None, false, false, DEFAULT));
         assert!(!keys.slow_motion());
-        assert!(keys.press_mapped(F10, slow, Mods::None, false, false, DEFAULT));
+        assert!(keys.press_mapped(slow, settings, Mods::None, false, false, DEFAULT));
         assert!(keys.slow_motion());
         assert!(!keys.release(F8));
         assert!(keys.slow_motion());
@@ -394,48 +390,85 @@ mod tests {
         assert!(!keys.slow_motion());
 
         for active in [true, false] {
-            assert!(keys.press_mapped(F10, slow, Mods::Shift, false, false, DEFAULT));
+            assert!(keys.press_mapped(slow, settings, Mods::Shift, false, false, DEFAULT));
             assert!(keys.release(F10));
             assert_eq!(keys.slow_motion(), active);
         }
 
-        let x = bound_control(player_code(KeyX, &Key::Character("v".into())), settings);
-        assert!(keys.press_mapped(KeyX, x, Mods::None, false, false, DEFAULT));
-        assert_eq!(keys.mask(), 1 << 8);
-        assert!(keys.release(KeyX));
-        assert_eq!(keys.mask(), 0);
-        let x = bound_control(player_code(KeyX, &NamedKey::F10.into()), settings);
-        assert!(keys.press_mapped(KeyX, x, Mods::None, false, false, DEFAULT));
-        assert_eq!(keys.mask(), 1 << 8, "physical game input takes priority");
-        assert!(keys.release(KeyX));
+        for logical in [Key::Character("v".into()), NamedKey::F10.into()] {
+            assert!(keys.press_mapped(
+                (KeyX, &logical),
+                settings,
+                Mods::None,
+                false,
+                false,
+                DEFAULT
+            ));
+            assert_eq!(keys.mask(), 1 << 8, "physical game input takes priority");
+            assert!(keys.release(KeyX));
+            assert_eq!(keys.mask(), 0);
+        }
     }
 
     #[test]
     fn native_modifiers_guard_rebound_hotkeys_after_focus_returns() {
         let save = Control::Hotkey(Hotkey::QuickSave);
         let settings = SpeedSettings::default().bind(save, 0xF6).unwrap();
-        let command = bound_control(player_code(F8, &NamedKey::F6.into()), settings);
-        assert_eq!(command, Some(save));
-        assert_eq!(
-            bound_control(player_code(Insert, &NamedKey::F6.into()), settings),
-            Some(save)
-        );
         for context in [Context::Game, Context::Menu] {
             for (modifier, mods) in [(ShiftLeft, Mods::Shift), (ControlLeft, Mods::Other)] {
-                let mut keys = Keys::default();
-                keys.context(context);
-                // Slint never saw the synthetic modifier press.
-                assert!(keys.press(modifier, mods, false, true, DEFAULT));
-                assert!(keys.press_mapped(F8, command, mods, false, false, DEFAULT));
-                assert!(keys.release(modifier));
-                for repeat in [true, false] {
-                    assert!(keys.press_mapped(F8, command, Mods::None, repeat, false, DEFAULT));
+                for physical in [F8, Insert, Minus] {
+                    let command = (physical, &NamedKey::F6.into());
+                    let mut keys = Keys::default();
+                    keys.context(context);
+                    // Slint never saw the synthetic modifier press.
+                    assert!(keys.press(modifier, mods, false, true, DEFAULT));
+                    assert!(keys.press_mapped(command, settings, mods, false, false, DEFAULT));
+                    assert!(keys.release(modifier));
+                    for repeat in [true, false] {
+                        assert!(keys.press_mapped(
+                            command,
+                            settings,
+                            Mods::None,
+                            repeat,
+                            false,
+                            DEFAULT
+                        ));
+                    }
+                    assert!(keys.release(physical));
+                    assert!(!keys.slow_motion());
+                    assert!(!keys.press_mapped(
+                        command,
+                        settings,
+                        Mods::None,
+                        false,
+                        false,
+                        DEFAULT
+                    ));
+                    assert!(!keys.release(physical));
                 }
-                assert!(keys.release(F8));
-                assert!(!keys.slow_motion());
-                assert!(!keys.press_mapped(F8, command, Mods::None, false, false, DEFAULT));
-                assert!(!keys.release(F8));
             }
+        }
+    }
+
+    #[test]
+    fn physical_speed_keys_take_priority_in_play_but_still_guard_menu_shortcuts() {
+        let settings = SpeedSettings::default()
+            .bind(Control::SlowMotion, b'-')
+            .unwrap();
+        for physical in [Tab, Minus] {
+            let press = (physical, &NamedKey::F2.into());
+            let mut keys = Keys::default();
+            keys.context(Context::Game);
+            assert!(keys.press_mapped(press, settings, Mods::None, false, false, DEFAULT));
+            assert_eq!(keys.fast_forward(), physical == Tab);
+            assert_eq!(keys.slow_motion(), physical == Minus);
+            assert!(keys.release(physical));
+            assert!(!keys.fast_forward() && !keys.slow_motion());
+            keys.context(Context::Menu);
+            assert!(keys.press_mapped(press, settings, Mods::Shift, false, false, DEFAULT));
+            assert!(keys.release(physical));
+            assert!(!keys.press_mapped(press, settings, Mods::None, false, false, DEFAULT));
+            assert!(!keys.release(physical));
         }
     }
 
@@ -659,14 +692,20 @@ mod tests {
             .unwrap()
             .bind(Control::SlowMotion, b'`')
             .unwrap();
-        let custom = |key| bound_control(unremapped(key), settings);
         keys.context(Context::Game);
         // The old keys do nothing now, and Tab still stays in the game
         // instead of moving focus.
         for (key, kept) in [(FAST_FORWARD, true), (SLOW_MOTION, false)] {
             for mods in [Mods::None, Mods::Shift] {
                 assert_eq!(
-                    keys.press_mapped(key, custom(key), mods, false, false, DEFAULT),
+                    keys.press_mapped(
+                        (key, &unremapped(key)),
+                        settings,
+                        mods,
+                        false,
+                        false,
+                        DEFAULT
+                    ),
                     kept
                 );
                 assert!(!keys.fast_forward() && !keys.slow_motion());
@@ -674,13 +713,20 @@ mod tests {
                 keys.release(key);
             }
         }
-        assert!(keys.press_mapped(F3, custom(F3), Mods::None, false, false, DEFAULT));
+        assert!(keys.press_mapped(
+            (F3, &unremapped(F3)),
+            settings,
+            Mods::None,
+            false,
+            false,
+            DEFAULT
+        ));
         assert!(keys.fast_forward());
         assert_eq!(keys.mask(), 0);
         assert!(keys.release(F3));
         assert!(keys.press_mapped(
-            Backquote,
-            custom(Backquote),
+            (Backquote, &unremapped(Backquote)),
+            settings,
             Mods::Shift,
             false,
             false,
@@ -719,7 +765,7 @@ mod tests {
             Slash,
         ] {
             assert_eq!(portable(key), None);
-            codes.push(unremapped(key).unwrap());
+            codes.push(player_code(key, &unremapped(key)).unwrap());
         }
         codes.sort_unstable();
         let supported: Vec<_> = (0..=u8::MAX)

@@ -298,6 +298,10 @@ mod tests {
             Some(0xF6)
         );
         assert_eq!(row_code(23, KeyCode::KeyX, &NamedKey::F6.into()), None);
+        for (physical, code) in [(KeyCode::Tab, key::TAB), (KeyCode::Minus, b'-')] {
+            assert_eq!(row_code(23, physical, &NamedKey::F6.into()), None);
+            assert_eq!(row_code(18, physical, &NamedKey::F6.into()), Some(code));
+        }
         assert_eq!(
             row_code(19, KeyCode::F10, &NamedKey::F8.into()),
             Some(key::F8)

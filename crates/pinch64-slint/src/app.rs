@@ -18,7 +18,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
-use crate::input::{Context, Keys, Mods, bound_control, function_code, player_code};
+use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
@@ -488,11 +488,8 @@ impl Desktop {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     let used = match event.state {
                         ElementState::Pressed => self.keys.press_mapped(
-                            key,
-                            bound_control(
-                                player_code(key, &event.logical_key),
-                                self.player.speed(),
-                            ),
+                            (key, &event.logical_key),
+                            self.player.speed(),
                             if self.modifiers.is_empty() {
                                 Mods::None
                             } else if self.modifiers == ModifiersState::SHIFT {
