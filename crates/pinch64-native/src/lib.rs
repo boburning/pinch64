@@ -953,8 +953,8 @@ fn emit_line_address(
     builder.ins().iadd(line, index)
 }
 
-// Use native-endian memory operations and swap explicitly. Cranelift 0.138.1
-// cannot lower big-endian flags on I32 loads/stores for all x64 hosts.
+// Cranelift's x64 lowering expects little- or native-endian I32 loads and
+// stores. Use native-endian memory operations and swap explicitly.
 fn big_endian(builder: &mut FunctionBuilder<'_>, word: Value) -> Value {
     if cfg!(target_endian = "little") {
         builder.ins().bswap(word)
