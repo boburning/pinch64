@@ -2354,6 +2354,7 @@ fn desktop_controls_on_the_semantic_backend() {
     opening_transfers_focus_to_the_game();
     frame_advance_key_and_status();
     quick_state_keys_and_notice();
+    a_refused_quick_load_reason_is_on_the_focused_back_row();
     recovery_actions();
     card_confirmation();
     mounted_card_controls();
@@ -3151,4 +3152,42 @@ fn theme_roles() {
         theme.get_surface(),
         slint::Color::from_rgb_u8(0x26, 0x21, 0x2b)
     );
+}
+
+fn a_refused_quick_load_reason_is_on_the_focused_back_row() {
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        showing: true,
+        ready: true,
+        has_state: true,
+        focus: Intent::Back,
+        status: PointStatus::ProtectProgress,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    let back = button(&ui, "Back to pause menu");
+    let reason = back.accessible_description().unwrap();
+    assert!(
+        reason.starts_with("Loading would replace your cartridge progress."),
+        "{reason}"
+    );
+    // A copy result still takes the row's description first.
+    ui.set_progress(ProgressView {
+        copy_result: CopyResult {
+            status: CopyStatus::NoPicker,
+            ..Default::default()
+        },
+        ..ui.get_progress()
+    });
+    assert_eq!(
+        back.accessible_description().unwrap(),
+        "The native folder chooser is unavailable."
+    );
+    ui.hide().unwrap();
 }
