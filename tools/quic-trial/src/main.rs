@@ -2567,8 +2567,9 @@ struct Peer<'a> {
     states: std::sync::mpsc::Receiver<Vec<u8>>,
     /// The machine is running a request, so it has no state to give.
     running: bool,
-    /// Requests the machine has run, and the first it ran.
+    /// Requests the machine has run.
     done: u32,
+    /// The first request this peer ran: where it resumed, or 0.
     start: u32,
     /// Guests without state that linked while the machine ran.
     deferred: Vec<(quinn::Connection, quinn::SendStream, Vec<u8>)>,
@@ -2784,6 +2785,21 @@ impl Peer<'_> {
                 .into_iter()
                 .map(|seat| (seat, "did not link to the new host".to_owned())),
         );
+        // A seat at rest whose entries before its switch nobody holds any
+        // more ends where they do: no peer can have run past that.
+        let fields = options.fields;
+        let short: Vec<Vec<usize>> = self
+            .rests
+            .iter()
+            .filter(|(at, seat)| self.timeline.stop(held_of(seat), fields) < *at)
+            .map(|(_, seat)| seat.clone())
+            .collect();
+        seats.extend(short.into_iter().map(|seat| {
+            (
+                seat,
+                "its entries before the switch to rest were lost".to_owned(),
+            )
+        }));
         let mut lost = Vec::new();
         for (seat, cause) in seats {
             let own = self.store.contiguous(&seat);
@@ -3279,7 +3295,7 @@ impl Peer<'_> {
                     || ports.iter().any(|port| self.options.ports.contains(port))
                 {
                     return Err(format!(
-                        "a switch to rest at {at} of this peer's own or no ports"
+                        "a switch to rest at {at}, past the end or of this peer's own ports"
                     ));
                 }
                 // A guest that resumed past the switch took it with the
