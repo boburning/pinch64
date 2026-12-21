@@ -439,9 +439,13 @@ counter local to the open session. Restart and a successful state load
 change it. Pause, resume and a refused load leave it alone.
 
 For a paced interval on a single uninterrupted timeline, divide the
-change in `guest_ticks` by 93,750,000 and by independently
+change in `worker_pacing.guest_ticks` by 93,750,000 and by independently
 measured active wall seconds. Include stalls inside the interval. Bound
 marker timing error. Count neither frames nor requests as guest time.
+For a Resume through Pause, `worker_run.guest_ticks` must equal that
+clock change. It sums the ticks of just the run's paced steps. A held
+step before the first timed request can advance the clock without
+changing any paced request count.
 
 - `worker_pacing.requests` counts timed execution steps. `work_ns` includes
   emulation, rendering, save synchronization, output handoff and stalls
@@ -464,6 +468,12 @@ marker timing error. Count neither frames nor requests as guest time.
   alone leaves it open. `max_work_request` and `max_late_request` give
   the first one-based session request at the corresponding peak in this
   run. Lateness and its position stay zero when all requests are on time.
+- `worker_run.rebased_late_ns` sums the lag absorbed by schedule resets
+  during the run. `remaining_late_ns` is the lag left to repay at the
+  last completion. It is zero on time and after a rebase, even when the
+  burst stays open. For example, two finishes 12 ms and then 8 ms late
+  without a rebase leave 8 ms outstanding. Summing the two observations
+  would count some of the same delay twice. Neither value adjusts pace.
 - `worker_window` includes the whole step crossing the one-second
   boundary. Compare `work_ns` with that window's `guest_ns`. Three
   consecutive windows strictly above 110% set `sustained_over_budget`.
@@ -473,8 +483,8 @@ marker timing error. Count neither frames nor requests as guest time.
 
 A frame-advance hold (`Action::Advance`, see `Hold`) stops timed requests.
 Each step runs one request with the live input sample. Held steps are left
-out of `worker_pacing` and the input sampling totals, but `guest_ticks`,
-field counts and the input digest include them. Their audio is dropped and
+out of the paced request and input sampling totals, but the current
+guest clock, field counts and input digest include them. Their audio is dropped and
 rumble stays off. Saves synchronize after each step as in play, so a held
 step's effects are not isolated. Pause, resume, return and a halt end the
 hold. A run toward a Pak change refuses a hold.

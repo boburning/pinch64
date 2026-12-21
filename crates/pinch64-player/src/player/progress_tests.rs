@@ -939,6 +939,10 @@ fn frame_advance_holds_play_and_runs_one_request_with_held_controls_per_step() {
         view.pending == Pending::None && view.revision.field > paused.revision.field + 2
     });
     assert_eq!((resumed.phase, resumed.hold), (Phase::Playing, None));
+    assert_eq!(
+        resumed.worker_run.guest_ticks,
+        resumed.guest_ticks - paused.guest_ticks
+    );
     player.finish().unwrap();
 }
 
@@ -960,7 +964,18 @@ fn a_frame_advance_step_without_a_field_ends_at_the_request_budget() {
     assert_eq!(view.revision.field, holding.revision.field);
     assert_eq!(view.revision.field, 0);
     assert!(view.guest_ticks > holding.guest_ticks);
+    assert_eq!(view.worker_run.guest_ticks, 0);
     assert_eq!((view.phase, view.problem), (Phase::Playing, Problem::None));
+    assert!(player.request(Action::Pause));
+    let paused = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!(paused.guest_ticks, view.guest_ticks);
+    assert!(player.request(Action::Resume));
+    let resumed = wait_for(&mut player, &|view| view.worker_run.requests >= 2);
+    assert_eq!(resumed.revision.field, 0);
+    assert_eq!(
+        resumed.worker_run.guest_ticks,
+        resumed.guest_ticks - paused.guest_ticks
+    );
     player.finish().unwrap();
 }
 
