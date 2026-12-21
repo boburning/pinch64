@@ -372,6 +372,8 @@ impl Desktop {
                     if !desktop.open(&ui, game, GameOpen::CommandLine) {
                         desktop.start_fullscreen = launch::StartFullscreen::Off;
                         desktop.exit_after.refused();
+                        // Show the way back at once.
+                        desktop.observe(&ui, false);
                     }
                 }
             });
@@ -872,7 +874,9 @@ impl Desktop {
             || self.diagnostics.showing()
             || ui.get_showing_controls()
             || ui.get_report().step != crate::ReportStep::Closed;
-        let leave = self.exit_after.waiting_to_leave() && home && !panel;
+        let leave = self
+            .exit_after
+            .gamepad_leaves(home, panel, self.view.problem);
         self.player.set_home_activate(leave);
         if leave {
             // A refused open never started the device timer.
@@ -976,9 +980,11 @@ impl Desktop {
                 .and_then(|fast| fast.speed)
                 .map_or_else(SharedString::default, |speed| format!("{speed:.1}").into()),
             status,
-            launch_failed: self.exit_after.waiting_to_leave()
-                && view.phase == Phase::Home
-                && view.pending == Pending::None,
+            launch_failed: self.exit_after.gamepad_leaves(
+                view.phase == Phase::Home && view.pending == Pending::None,
+                false,
+                view.problem,
+            ),
         };
         let recovery = self
             .recovery

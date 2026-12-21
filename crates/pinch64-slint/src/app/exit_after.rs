@@ -106,6 +106,13 @@ impl ExitAfter {
         self.armed && self.stage == Stage::Failed
     }
 
+    /// Whether a gamepad can leave now, from an idle Home with no panel
+    /// open. A worker failure blocks every control, so only a window close
+    /// leaves it.
+    pub(super) fn gamepad_leaves(&self, idle_home: bool, panel: bool, problem: Problem) -> bool {
+        self.waiting_to_leave() && idle_home && !panel && problem != Problem::Worker
+    }
+
     /// Whether the process should report a failure when it exits.
     pub(super) fn failed(&self) -> bool {
         self.armed && self.stage != Stage::Ended
@@ -281,6 +288,24 @@ mod tests {
         let mut exit = ExitAfter::new(false);
         exit.refused();
         assert!(!exit.waiting_to_leave());
+    }
+
+    #[test]
+    fn a_gamepad_leaves_only_a_plain_home() {
+        let mut exit = ExitAfter::new(true);
+        assert!(!exit.gamepad_leaves(true, false, Problem::ReadGame));
+        exit.refused();
+        assert!(exit.gamepad_leaves(true, false, Problem::ReadGame));
+        assert!(exit.gamepad_leaves(true, false, OK));
+        assert!(
+            !exit.gamepad_leaves(false, false, OK),
+            "opening another game"
+        );
+        assert!(
+            !exit.gamepad_leaves(true, true, OK),
+            "a panel such as Gamepads"
+        );
+        assert!(!exit.gamepad_leaves(true, false, Problem::Worker));
     }
 
     #[test]
