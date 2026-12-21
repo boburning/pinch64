@@ -8,13 +8,15 @@ use std::path::Path;
 const SETTINGS: SettingsFile = SettingsFile {
     name: "speed.bin",
     kind: "speed",
-    header: *b"P64SPD\x03",
+    header: *b"P64SPD\x04",
 };
 /// Version 1 held only the limit and slow-motion speed. It still loads.
 const VERSION_1: [u8; 7] = *b"P64SPD\x01";
 /// Version 2 added fast-forward sound and the two speed keys. It still loads.
 const VERSION_2: [u8; 7] = *b"P64SPD\x02";
-const LENGTH: usize = 6 + HOTKEYS;
+/// Version 3 added the hotkeys. It still loads.
+const VERSION_3: [u8; 7] = *b"P64SPD\x03";
+const LENGTH: usize = 6 + HOTKEYS + SHORTCUTS;
 
 /// Keys the player's own controls can use. None of them can drive a game
 /// control, so they never collide with game keys. Escape always pauses and
@@ -70,6 +72,39 @@ impl Hotkey {
     pub const DEFAULTS: [u8; HOTKEYS] = [key::F2, key::F1, key::F9, key::F10, key::F11];
 }
 
+/// The primary gamepad's shortcuts: Back held with another control, in
+/// stored order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Shortcut {
+    FastForward,
+    SlowMotion,
+    QuickSave,
+    QuickLoad,
+    Screenshot,
+}
+
+/// Number of [`Shortcut`]s.
+pub const SHORTCUTS: usize = 5;
+
+impl Shortcut {
+    pub const ALL: [Self; SHORTCUTS] = [
+        Self::FastForward,
+        Self::SlowMotion,
+        Self::QuickSave,
+        Self::QuickLoad,
+        Self::Screenshot,
+    ];
+    /// Gamepad sources, as in [`crate::pad_bindings`]: the right and left
+    /// triggers, the right and left bumpers and the top face button.
+    pub const DEFAULTS: [u8; SHORTCUTS] = [16, 2, 9, 8, 15];
+
+    /// Whether a gamepad source can complete a shortcut: a button or a
+    /// trigger, but not a right-stick direction.
+    pub fn accepts(source: u8) -> bool {
+        matches!(source, 0..=9 | 14..=16)
+    }
+}
+
 /// A player control with a rebindable key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Control {
@@ -109,6 +144,9 @@ pub struct Settings {
     pub slow_key: u8,
     /// Hotkeys in [`Hotkey::ALL`] order.
     pub hotkeys: [u8; HOTKEYS],
+    /// Gamepad sources completing the shortcuts, in [`Shortcut::ALL`]
+    /// order.
+    pub shortcuts: [u8; SHORTCUTS],
 }
 
 impl Default for Settings {
@@ -120,6 +158,7 @@ impl Default for Settings {
             fast_key: key::TAB,
             slow_key: key::F8,
             hotkeys: Hotkey::DEFAULTS,
+            shortcuts: Shortcut::DEFAULTS,
         }
     }
 }
@@ -140,8 +179,11 @@ impl Settings {
         let version_2 = header == VERSION_2 && payload.len() == 6;
         if header == SETTINGS.header && payload.len() == LENGTH {
             record.copy_from_slice(payload);
-        } else if version_2 || header == VERSION_1 && payload.len() == 3 {
-            // Keep the default sound, keys and hotkeys after an older record.
+        } else if version_2
+            || header == VERSION_1 && payload.len() == 3
+            || header == VERSION_3 && payload.len() == 6 + HOTKEYS
+        {
+            // Keep the defaults for what an older record lacks.
             record[..payload.len()].copy_from_slice(payload);
         } else {
             return Err(SETTINGS.invalid());
@@ -156,7 +198,8 @@ impl Settings {
             },
             fast_key: record[4],
             slow_key: record[5],
-            hotkeys: record[6..].try_into().unwrap(),
+            hotkeys: record[6..6 + HOTKEYS].try_into().unwrap(),
+            shortcuts: record[6 + HOTKEYS..].try_into().unwrap(),
         };
         let settings = if version_2 {
             settings.release_hotkeys()
@@ -272,7 +315,21 @@ impl Settings {
         Some(self)
     }
 
-    /// Default keys, keeping the other settings.
+    /// Assign a gamepad source to a shortcut. Choosing another shortcut's
+    /// source swaps them. None if no shortcut can use the source.
+    pub fn bind_shortcut(mut self, shortcut: Shortcut, source: u8) -> Option<Self> {
+        if !Shortcut::accepts(source) {
+            return None;
+        }
+        let index = shortcut as usize;
+        if let Some(other) = self.shortcuts.iter().position(|&used| used == source) {
+            self.shortcuts[other] = self.shortcuts[index];
+        }
+        self.shortcuts[index] = source;
+        Some(self)
+    }
+
+    /// Default keys, keeping the other settings and the gamepad shortcuts.
     pub fn default_keys(self) -> Self {
         let defaults = Self::default();
         Self {
@@ -297,6 +354,11 @@ impl Settings {
             self.hotkeys[2],
             self.hotkeys[3],
             self.hotkeys[4],
+            self.shortcuts[0],
+            self.shortcuts[1],
+            self.shortcuts[2],
+            self.shortcuts[3],
+            self.shortcuts[4],
         ]
     }
 
@@ -308,6 +370,9 @@ impl Settings {
                 Self::controls()
                     .skip(index + 1)
                     .all(|other| self.key(other) != self.key(control))
+            })
+            && self.shortcuts.iter().enumerate().all(|(index, &source)| {
+                Shortcut::accepts(source) && !self.shortcuts[index + 1..].contains(&source)
             })
     }
 }
@@ -348,7 +413,7 @@ mod tests {
         changed.save(profile, defaults).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64SPD\x03\xc8\x00\x4b\x00\x09\xf8\xf2\xf1\xf9\xfa\xfb".to_vec()
+            b"P64SPD\x04\xc8\x00\x4b\x00\x09\xf8\xf2\xf1\xf9\xfa\xfb\x10\x02\x09\x08\x0f".to_vec()
         );
         assert_eq!(Settings::load(profile).unwrap(), changed);
 
@@ -385,8 +450,12 @@ mod tests {
         hotkey_tab[13] = key::TAB;
         let mut hotkeys_same = bytes.clone();
         hotkeys_same[17] = hotkeys_same[13];
+        let mut stick = bytes.clone();
+        stick[18] = 10;
+        let mut shortcuts_same = bytes.clone();
+        shortcuts_same[22] = shortcuts_same[18];
         let mut version = bytes.clone();
-        version[6] = 4;
+        version[6] = 5;
         let mut trailing = bytes.clone();
         trailing.push(0);
         for invalid in [
@@ -398,6 +467,8 @@ mod tests {
             same,
             hotkey_tab,
             hotkeys_same,
+            stick,
+            shortcuts_same,
             b"P64SPD\x01\x96\x00\x32\x00".to_vec(),
             version,
             trailing,
@@ -425,12 +496,30 @@ mod tests {
                 ..Settings::default()
             }
         );
-        // The next save writes version 3.
+        // The next save writes the current version.
         let next = loaded.toggle_fast_audio();
         next.save(profile, loaded).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64SPD\x03\x96\x00\x19\x01\x09\xf8\xf2\xf1\xf9\xfa\xfb".to_vec()
+            b"P64SPD\x04\x96\x00\x19\x01\x09\xf8\xf2\xf1\xf9\xfa\xfb\x10\x02\x09\x08\x0f".to_vec()
+        );
+        // Version 3 records load with the default gamepad shortcuts.
+        let hotkeys = Settings::default()
+            .bind(Control::Hotkey(Hotkey::QuickSave), 0xF3)
+            .unwrap();
+        fs::write(
+            &path,
+            b"P64SPD\x03\x96\x00\x19\x01\x09\xf8\xf3\xf1\xf9\xfa\xfb",
+        )
+        .unwrap();
+        assert_eq!(
+            Settings::load(profile).unwrap(),
+            Settings {
+                fast_limit: 150,
+                slow_speed: 25,
+                fast_audio: true,
+                ..hotkeys
+            }
         );
         // Version 2 records load with the default hotkeys.
         fs::write(&path, b"P64SPD\x02\x96\x00\x19\x01\x60\xf3").unwrap();
@@ -528,6 +617,17 @@ mod tests {
             assert_eq!(defaults.bind(save, *punctuation), None);
         }
         let changed = hotkeys.bind(FastForward, b'`').unwrap();
+        // Gamepad shortcuts swap among themselves and keep off the right
+        // stick. Resetting the keys leaves them alone.
+        let shortcuts = defaults.bind_shortcut(Shortcut::QuickSave, 15).unwrap();
+        assert_eq!(shortcuts.shortcuts, [16, 2, 15, 8, 9]);
+        let face = shortcuts.bind_shortcut(Shortcut::FastForward, 0).unwrap();
+        assert_eq!(face.shortcuts, [0, 2, 15, 8, 9]);
+        assert_eq!(face.bind_shortcut(Shortcut::FastForward, 0), Some(face));
+        for refused in [10, 11, 12, 13, 17, 0xFF] {
+            assert_eq!(defaults.bind_shortcut(Shortcut::Screenshot, refused), None);
+        }
+        assert_eq!(face.default_keys().shortcuts, face.shortcuts);
         assert!(changed.toggle_fast_audio().default_keys().fast_audio);
         assert_eq!(changed.default_keys(), defaults);
     }

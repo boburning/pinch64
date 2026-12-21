@@ -22,7 +22,7 @@ use pinch64_host::{
 };
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
-use pinch64_sdl::speed::Settings as SpeedSettings;
+use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
 use pinch64_sdl::stick_settings::Settings as StickSettings;
 use pinch64_sdl::toggles::Settings as Toggles;
 use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
@@ -203,11 +203,13 @@ pub enum MenuCommand {
     Activate,
     ScrollUp,
     ScrollDown,
-    /// Back with the right bumper during play.
+    /// Back with the quick save shortcut, by default the right bumper,
+    /// during play.
     QuickSave,
-    /// Back with the left bumper during play.
+    /// Back with the quick load shortcut, by default the left bumper.
     QuickLoad,
-    /// Back with the top face button (Y on Xbox-style pads) during play.
+    /// Back with the screenshot shortcut, by default the top face button
+    /// (Y on Xbox-style pads).
     Screenshot,
 }
 
@@ -2171,10 +2173,14 @@ impl Player {
             let rumble_tick = active.then_some((view.guest_ticks, rumble_motors));
             let (menu, reserve_buttons) = self.sample_menu(phase, pending);
             let primary_missing = self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0);
+            let shortcuts = self.speed().shortcuts;
             let (mut ports, commands, can_pause) = self
                 .sdl
                 .as_mut()
-                .map(|io| io.pump(menu, reserve_buttons, rumble_tick, phase != Phase::Home))
+                .map(|io| {
+                    io.set_shortcuts(shortcuts);
+                    io.pump(menu, reserve_buttons, rumble_tick, phase != Phase::Home)
+                })
                 .unwrap_or_default();
             if let Some(io) = &mut self.sdl {
                 io.sample_travel(
@@ -2197,7 +2203,8 @@ impl Player {
             } else {
                 0
             };
-            // Back held with a trigger on the primary gamepad changes speed.
+            // Back held with a speed shortcut on the primary gamepad changes
+            // speed.
             self.pad_speed = match &self.sdl {
                 Some(io) if active => io.pad_speed(),
                 _ => PadSpeed::default(),
@@ -2329,60 +2336,112 @@ struct DesktopIo {
     unassigned: Vec<UnassignedPad>,
     reconnect_port: Option<usize>,
     rumble_tick: Option<u64>,
-    /// The primary gamepad's Back button doubles as the speed hotkey.
-    back: BackPress,
+    /// The primary gamepad's shortcuts, started by Back.
+    chords: Chords,
     /// The primary gamepad's triggers in event order. SDL's live state can
     /// run ahead of the events still queued in one drain.
     primary_triggers: PadSpeed,
-    /// Triggers that started a speed. They stay hidden from the game until
-    /// released, even after Back.
-    speed_triggers: PadSpeed,
-    /// The primary pad's top face button (Y) took a screenshot with Back. It
-    /// has no default game control, but a binding can give it one, so it
-    /// stays hidden from the game until released.
-    screenshot_button: bool,
     sdl: Sdl,
 }
 
-/// A Back press on the primary gamepad during play. A trigger pressed
-/// while it is held changes speed. Released without one it pauses.
+struct Chords {
+    back: BackPress,
+    /// Gamepad sources completing the shortcuts, in [`Shortcut::ALL`] order.
+    sources: [u8; SHORTCUTS],
+    /// Primary gamepad sources, by bit, that completed a shortcut. They stay
+    /// hidden from the game until released, even after Back.
+    hidden: u32,
+}
+
+impl Chords {
+    /// Act on a shortcut source pressed while Back is held: a speed
+    /// shortcut holds its speed, the others give a command. None if no
+    /// shortcut uses the source.
+    fn press(&mut self, source: u8) -> Option<Option<MenuCommand>> {
+        let index = self.sources.iter().position(|&used| used == source)?;
+        self.back.used = true;
+        self.hidden |= 1 << source;
+        Some(match Shortcut::ALL[index] {
+            Shortcut::FastForward => {
+                self.back.speed.fast = true;
+                None
+            }
+            Shortcut::SlowMotion => {
+                self.back.speed.slow = true;
+                None
+            }
+            Shortcut::QuickSave => Some(MenuCommand::QuickSave),
+            Shortcut::QuickLoad => Some(MenuCommand::QuickLoad),
+            Shortcut::Screenshot => Some(MenuCommand::Screenshot),
+        })
+    }
+
+    fn release(&mut self, source: u8) {
+        self.hidden &= !(1 << source);
+        match self.sources.iter().position(|&used| used == source) {
+            Some(index) if Shortcut::ALL[index] == Shortcut::FastForward => {
+                self.back.speed.fast = false;
+            }
+            Some(index) if Shortcut::ALL[index] == Shortcut::SlowMotion => {
+                self.back.speed.slow = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A Back press on the primary gamepad during play. A shortcut source
+/// pressed while it is held acts. Released without one it pauses.
 #[derive(Clone, Copy, Default)]
 struct BackPress {
     armed: bool,
     used: bool,
-    /// Triggers pressed since Back went down, which change speed. A trigger
-    /// already held, such as Z, stays a game control until released.
+    /// Speed shortcuts pressed since Back went down. A source already held,
+    /// such as Z, stays a game control until released.
     speed: PadSpeed,
-    /// Triggers not held, or released, since Back went down.
-    ready: PadSpeed,
 }
 
-/// Speed held on the primary gamepad: Back with the right trigger
-/// fast-forwards, and Back with the left trigger plays in slow motion.
+/// Speed held on the primary gamepad: Back with the fast-forward shortcut,
+/// the right trigger by default, or the slow-motion one, the left trigger.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct PadSpeed {
     fast: bool,
     slow: bool,
 }
 
-impl PadSpeed {
-    /// The right trigger's flag, which is fast-forward, or the left's.
-    fn trigger(&mut self, right: bool) -> &mut bool {
-        if right {
-            &mut self.fast
-        } else {
-            &mut self.slow
-        }
-    }
-}
-
 /// Trigger travel past which a trigger counts as pressed, as for Z.
 const TRIGGER_PRESSED: i16 = 0x4000;
 
-fn held_triggers(pad: &Gamepad) -> PadSpeed {
-    PadSpeed {
-        fast: pad.axis(Axis::TriggerRight) > TRIGGER_PRESSED,
-        slow: pad.axis(Axis::TriggerLeft) > TRIGGER_PRESSED,
+/// Gamepad sources, as in [`PadBindings`], that are buttons. The triggers
+/// are sources 2 and 16; sources 10 to 13 are right-stick directions.
+const SOURCE_BUTTONS: [(u8, Button); 11] = [
+    (0, Button::South),
+    (1, Button::West),
+    (3, Button::Start),
+    (4, Button::DPadUp),
+    (5, Button::DPadDown),
+    (6, Button::DPadLeft),
+    (7, Button::DPadRight),
+    (8, Button::LeftShoulder),
+    (9, Button::RightShoulder),
+    (14, Button::East),
+    (15, Button::North),
+];
+
+fn button_source(button: Button) -> Option<u8> {
+    SOURCE_BUTTONS
+        .iter()
+        .find_map(|&(source, key)| (key == button).then_some(source))
+}
+
+/// Whether a gamepad source that can complete a shortcut is held now.
+fn source_held(pad: &Gamepad, source: u8) -> bool {
+    match source {
+        2 => pad.axis(Axis::TriggerLeft) > TRIGGER_PRESSED,
+        16 => pad.axis(Axis::TriggerRight) > TRIGGER_PRESSED,
+        _ => SOURCE_BUTTONS
+            .iter()
+            .any(|&(held, button)| held == source && pad.button(button)),
     }
 }
 
@@ -2420,10 +2479,12 @@ impl DesktopIo {
             unassigned: Vec::new(),
             reconnect_port: None,
             rumble_tick: None,
-            back: BackPress::default(),
+            chords: Chords {
+                back: BackPress::default(),
+                sources: Shortcut::DEFAULTS,
+                hidden: 0,
+            },
             primary_triggers: PadSpeed::default(),
-            speed_triggers: PadSpeed::default(),
-            screenshot_button: false,
             sdl,
         })
     }
@@ -2477,7 +2538,7 @@ impl DesktopIo {
             }
         }
         if menu != Some(ControllerMenu::Game) {
-            self.back = BackPress::default();
+            self.chords.back = BackPress::default();
         }
         let mut commands = Vec::new();
         let mut menu_acted = false;
@@ -2543,9 +2604,8 @@ impl DesktopIo {
                             // had a chance to see its assignment.
                             recovered_primary = port == 0;
                             if recovered_primary {
-                                self.back = BackPress::default();
-                                self.speed_triggers = PadSpeed::default();
-                                self.screenshot_button = false;
+                                self.chords.back = BackPress::default();
+                                self.chords.hidden = 0;
                                 for candidate in &mut self.unassigned {
                                     candidate.primary_armed = false;
                                 }
@@ -2557,8 +2617,8 @@ impl DesktopIo {
                             self.menu_buttons_held[port] = guest_button(Button::South).unwrap();
                         }
                     }
-                    // During play Back pauses on release, unless a trigger
-                    // pressed while it was held changed speed.
+                    // During play Back pauses on release, unless a shortcut
+                    // source pressed while it was held acted.
                     Event::GamepadButtonDown {
                         which,
                         button: Button::Back,
@@ -2567,64 +2627,56 @@ impl DesktopIo {
                         && menu == Some(ControllerMenu::Game)
                         && gamepads.port_of(which) == Some(0) =>
                     {
-                        self.back = BackPress {
+                        self.chords.back = BackPress {
                             armed: true,
-                            ready: PadSpeed {
-                                fast: !self.primary_triggers.fast,
-                                slow: !self.primary_triggers.slow,
-                            },
                             ..BackPress::default()
                         };
                     }
+                    // A trigger counts as pressed when it crosses the Z
+                    // threshold, so one already held when Back went down
+                    // stays a game control.
                     Event::GamepadAxisMotion {
                         which,
                         axis: axis @ (Axis::TriggerLeft | Axis::TriggerRight),
                         value,
                         ..
                     } if gamepads.port_of(which) == Some(0) => {
-                        let right = axis == Axis::TriggerRight;
+                        let (held, source) = if axis == Axis::TriggerRight {
+                            (&mut self.primary_triggers.fast, 16)
+                        } else {
+                            (&mut self.primary_triggers.slow, 2)
+                        };
                         let pressed = value > TRIGGER_PRESSED;
-                        *self.primary_triggers.trigger(right) = pressed;
+                        let was = std::mem::replace(held, pressed);
                         if !pressed {
-                            *self.speed_triggers.trigger(right) = false;
-                            *self.back.ready.trigger(right) = true;
-                            *self.back.speed.trigger(right) = false;
-                        } else if self.back.armed && *self.back.ready.trigger(right) {
-                            *self.back.speed.trigger(right) = true;
-                            *self.speed_triggers.trigger(right) = true;
-                            self.back.used = true;
+                            self.chords.release(source);
+                        } else if !was
+                            && self.chords.back.armed
+                            && !recovered_primary
+                            && let Some(command) = self.chords.press(source)
+                        {
+                            menu_acted = true;
+                            commands.extend(command);
                         }
                     }
-                    // A bumper pressed while Back is held saves or loads the
-                    // temporary state, and the top face button takes a
-                    // screenshot. It stays out of the game until released.
-                    Event::GamepadButtonDown {
-                        which,
-                        button:
-                            button @ (Button::LeftShoulder | Button::RightShoulder | Button::North),
-                        ..
-                    } if self.back.armed
-                        && !recovered_primary
-                        && gamepads.port_of(which) == Some(0) =>
+                    // A shortcut source pressed while Back is held acts, and
+                    // it stays out of the game until released.
+                    Event::GamepadButtonDown { which, button, .. }
+                        if self.chords.back.armed
+                            && !recovered_primary
+                            && gamepads.port_of(which) == Some(0)
+                            && let Some(source) = button_source(button)
+                            && self.chords.sources.contains(&source) =>
                     {
-                        self.back.used = true;
-                        if let Some(bit) = guest_button(button) {
-                            self.menu_buttons_held[0] |= bit;
-                        }
-                        self.screenshot_button |= button == Button::North;
                         menu_acted = true;
-                        commands.push(match button {
-                            Button::RightShoulder => MenuCommand::QuickSave,
-                            Button::LeftShoulder => MenuCommand::QuickLoad,
-                            _ => MenuCommand::Screenshot,
-                        });
+                        commands.extend(self.chords.press(source).flatten());
                     }
                     Event::GamepadButtonUp {
                         which,
                         button: Button::Back,
                         ..
-                    } if self.back.armed && gamepads.port_of(which) == Some(0) => {
-                        let back = std::mem::take(&mut self.back);
+                    } if self.chords.back.armed && gamepads.port_of(which) == Some(0) => {
+                        let back = std::mem::take(&mut self.chords.back);
                         if !back.used && !recovered_primary {
                             menu_acted = true;
                             commands.push(MenuCommand::TogglePause);
@@ -2646,6 +2698,11 @@ impl DesktopIo {
                             && let Some(bit) = guest_button(button)
                         {
                             self.menu_buttons_held[port] &= !bit;
+                        }
+                        if gamepads.port_of(which) == Some(0)
+                            && let Some(source) = button_source(button)
+                        {
+                            self.chords.release(source);
                         }
                         if let Some(candidate) = self
                             .unassigned
@@ -2674,10 +2731,9 @@ impl DesktopIo {
                             self.menu_buttons_held[port] = 0;
                             if port == 0 {
                                 commands.clear();
-                                self.back = BackPress::default();
+                                self.chords.back = BackPress::default();
                                 self.primary_triggers = PadSpeed::default();
-                                self.speed_triggers = PadSpeed::default();
-                                self.screenshot_button = false;
+                                self.chords.hidden = 0;
                             }
                         }
                     }
@@ -2691,11 +2747,16 @@ impl DesktopIo {
         // The queue is drained, so the live state matches the last event.
         // This also follows a pad that was attached or swapped.
         let primary = self.gamepads.as_ref().and_then(|pads| pads.pad(0));
-        self.screenshot_button &= primary.is_some_and(|pad| pad.button(Button::North));
-        let held = primary.map(held_triggers).unwrap_or_default();
-        self.primary_triggers = held;
-        self.speed_triggers.fast &= held.fast;
-        self.speed_triggers.slow &= held.slow;
+        let held = |source| primary.is_some_and(|pad| source_held(pad, source));
+        self.primary_triggers = PadSpeed {
+            fast: held(16),
+            slow: held(2),
+        };
+        for source in 0..u32::BITS as u8 {
+            if self.chords.hidden & (1 << source) != 0 && !held(source) {
+                self.chords.hidden &= !(1 << source);
+            }
+        }
         if self.missing == 0 && !self.unassigned.is_empty() {
             self.assign_unclaimed();
         }
@@ -2738,17 +2799,12 @@ impl DesktopIo {
                 continue;
             }
             self.calibration.correct(pad, state);
-            // Triggers that changed speed stay out of the game until released.
-            let speed = if port == 0 {
-                self.speed_triggers
-            } else {
-                PadSpeed::default()
-            };
+            // Sources that completed a shortcut stay out of the game until
+            // released.
+            let hidden = if port == 0 { self.chords.hidden } else { 0 };
             let pressed = |source: u8| match source {
-                2 if speed.slow => false,
-                16 if speed.fast => false,
+                _ if hidden & (1 << source) != 0 => false,
                 14 => pad.button(Button::East),
-                15 if port == 0 && self.screenshot_button => false,
                 15 => pad.button(Button::North),
                 16 => pad.axis(Axis::TriggerRight) > TRIGGER_PRESSED,
                 _ => state.buttons & BITS[usize::from(source)] != 0,
@@ -2761,8 +2817,16 @@ impl DesktopIo {
         }
     }
 
-    /// Speed held on the primary gamepad: a trigger pressed while Back is
-    /// held.
+    /// Follow the profile's shortcuts. A change ends any shortcut in use.
+    fn set_shortcuts(&mut self, shortcuts: [u8; SHORTCUTS]) {
+        if self.chords.sources != shortcuts {
+            self.chords.sources = shortcuts;
+            self.chords.back.speed = PadSpeed::default();
+        }
+    }
+
+    /// Speed held on the primary gamepad: a speed shortcut pressed while
+    /// Back is held.
     fn pad_speed(&self) -> PadSpeed {
         let present = self.missing & 1 == 0
             && self
@@ -2770,7 +2834,7 @@ impl DesktopIo {
                 .as_ref()
                 .is_some_and(|pads| pads.pad(0).is_some());
         if present {
-            self.back.speed
+            self.chords.back.speed
         } else {
             PadSpeed::default()
         }
@@ -4961,6 +5025,33 @@ mod tests {
         assert_eq!(play(io), (l, vec![MenuCommand::TogglePause]));
         pad.set_virtual_button(LB, false).unwrap();
         play(io);
+
+        // Rebound shortcuts follow their sources: the top face button saves,
+        // the right bumper takes a screenshot and the left bumper holds
+        // fast-forward until released.
+        io.set_shortcuts([8, 2, 15, 16, 9]);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_button(Y, true).unwrap();
+        assert_eq!(play(io), (0, vec![MenuCommand::QuickSave]));
+        pad.set_virtual_button(RB, true).unwrap();
+        assert_eq!(play(io), (0, vec![MenuCommand::Screenshot]));
+        pad.set_virtual_button(LB, true).unwrap();
+        assert_eq!(play(io), (0, vec![]));
+        assert!(io.pad_speed().fast);
+        pad.set_virtual_button(LB, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
+        assert_eq!(io.pad_speed(), PadSpeed::default());
+        pad.set_virtual_button(Y, false).unwrap();
+        pad.set_virtual_button(RB, false).unwrap();
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
+        // The left bumper is a game control again once released.
+        pad.set_virtual_button(LB, true).unwrap();
+        assert_eq!(play(io), (l, vec![]));
+        pad.set_virtual_button(LB, false).unwrap();
+        play(io);
+        io.set_shortcuts(Shortcut::DEFAULTS);
         drop(pad);
         drop(connection);
         io.pump(None, false, None, false);
@@ -5086,7 +5177,7 @@ mod tests {
         drop(pad);
         drop(connection);
         io.pump(game, false, None, true);
-        assert!(!io.back.armed);
+        assert!(!io.chords.back.armed);
         assert_eq!(io.pad_speed(), PadSpeed::default());
         io.pump(None, false, None, false);
     }
