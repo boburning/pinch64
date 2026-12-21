@@ -215,14 +215,24 @@ A peer accepts links from some peers and connects to others:
   N and exits, as a guest that crashed would. The host refuses a fresh
   guest once its own machine has ended. A resuming guest reads answers of
   up to 64 MiB.
-- **Host loss** (host-routed rooms). One guest is given `--standby ADDR`:
-  it listens there from setup and prints `standby ADDR`. The other guests
-  are given `--successor ADDR`. Every peer's invitation already pins
-  every other peer's key to its seat. A host given `--leave-at N` waits
-  until every guest holds its entries before request N, then closes its
-  links with code 3; one given `--vanish-at N` goes silent. When a guest's
-  link to the host ends this way (code 3, a drop, the idle timeout or a
-  reset), the standby guest takes over and the others link to it, as at
+- **Host loss** (host-routed rooms). A guest given `--standby ADDR`
+  listens there from setup, prints `standby ADDR` and offers to stand by:
+  its hello says ` standby ADDR`. Of the guests that offer, the host
+  agrees the one on the lowest port and says so in its welcome. The
+  standby guest is told `standby you` and then, on a line each, every
+  other guest's key pin and seat (`guest PIN PORTS`); every other guest is
+  told `standby ADDR PIN PORTS`, the standby guest's address, key pin and
+  seat. A guest takes those keys into its TLS pins, so a room of invited
+  guests, who pin only the host, can survive the host's loss too. A guest
+  refuses a welcome that makes it the standby guest when it did not offer,
+  or puts the standby guest on its own or the host's ports. A direct room's
+  peer, and a host given `--rejoin-ms`, refuse a hello that offers. With
+  no offer the room has no standby guest, as before. A host given
+  `--leave-at N` waits until every guest holds its entries before request
+  N, then closes its links with code 3; one given `--vanish-at N` goes
+  silent. When a guest's link to the host ends this way (code 3, a drop,
+  the idle timeout or a reset), the agreed standby guest takes over and
+  the others link to it, as at
   setup, with ` migrate A,B,C,D` after the hello's first line: how many
   entries of each port they hold. The standby guest accepts each
   remaining guest seat once, one after another, within `--timeout-ms`,
@@ -344,7 +354,7 @@ A peer accepts links from some peers and connects to others:
   contract, since it does not change what the room computes. A peer that
   runs ahead refuses `--leave-at`, `--vanish-at`, `--pause-at`,
   `--rejoin-ms`, `--drop-at`, `--restart-at`, `--resume`, `--standby`,
-  `--successor`, `--readapt` and `--end-on-leave`: it has no settled
+  `--readapt` and `--end-on-leave`: it has no settled
   state to pause at, give to a guest or hand on, and a raised delay would
   skip entries it predicted from. Reports add `rollback`: the window, the confirmed
   requests, requests first run with a prediction, rollbacks, requests run
@@ -448,9 +458,11 @@ rejoin must name that request, and the restarted peer reports no rejoin.
 Latency leaves out the restarted peer's entries before its start, both
 those it took with the state and those it made before it exited.
 Every other peer must start at 0. In every other case nobody may rejoin.
-With `host-leaves` and `host-vanishes` (host-routed only) the second peer
-stands by, the others follow it, and the host leaves or vanishes at
-`--depart-at`. `matched` is then true only when the remaining peers match
+With `host-leaves` and `host-vanishes` (host-routed only) every guest
+offers to stand by, the host must agree the second peer, whose seat has
+the lowest port, and the host leaves or vanishes at `--depart-at`. Every
+peer that reports must name the agreed standby guest: the second peer
+itself, every other peer its address. `matched` is then true only when the remaining peers match
 the plain session up to one shared stop, the standby guest reports the
 host's ports gone for the case's reason, with held entries that give that
 stop, nobody else reports a departure, the standby guest took over with
@@ -461,7 +473,8 @@ A host that leaves must fix the stop at its leaving request plus the
 delay. `host-vanishes-unevenly` (four peers) makes this hold where it
 matters: the host withholds its entries from `--depart-at` - 3 on from the
 standby guest and vanishes at `--depart-at`, and so does the last guest,
-which follows no standby guest.
+which does not offer. These cases also run with `--invited`; the host
+then has no report when it vanished.
 `--latency-ms` and `--jitter-ms` go to every peer, together up to 500
 ms. With `--delay-auto MAX` (host-routed, paced, not with
 `guest-restarts`) every peer gets the range
@@ -846,6 +859,28 @@ Its default `aws-lc-rs` provider would bring `aws-lc-sys` 0.48.0 (ISC,
 Apache-2.0, MIT and BSD-3-Clause terms), whose build needs to be measured
 on every target before it is adopted.
 
+### Agreed standby
+
+The standby guest is agreed at setup rather than named on each guest's
+command line. With every guest offering, host-routed rooms of two, three
+and four peers (seats `1/2,3,4`, `1/2,3/4` and `1/2/3/4`) ran `host-leaves`
+and `host-vanishes` pinned and invited, the four-peer `host-vanishes` also
+with 30% loss and reordering, and `host-vanishes-unevenly`, twice: 32 of 32
+rooms matched on the final build (the first round's four invited rooms
+whose host vanished failed only the driver's invitation check, which read
+the first report as the host's). Every peer that reported named the
+second peer, the standby guest on the lowest port, and the stops were
+those of the named standby before. Invited rooms, which could not survive
+the host's loss before, now do: their guests linked to the standby guest
+with the keys from the welcome.
+
+A build whose standby guest did not take the other guests' keys still
+matched pinned rooms, where every guest pins every key, but its invited
+guests could not link to it. A build whose host agreed the offer on the
+highest port made the driver report no match, pinned and invited. The
+regression rooms, drops, restarts, the earlier host-loss cases and 37
+invitation rooms matched or were refused as before; a host-loss room with
+`--invited`, refused before, now matches.
 ### Invitations
 
 Host-routed rooms of two, three and four peers (seats as above), 240
@@ -1178,8 +1213,9 @@ is why an IPv6 link now binds `[::]`.
   run only with a separate build. If the host is lost while its switch to
   rest is on the way, a standby guest that did not get it waits for that
   seat and stops the room, and a guest that got it and ran past fails. The
-  standby guest is named in every invitation rather than agreed, its
-  address is assumed reachable from every guest, and the room's state,
+  host agrees the offering guest on the lowest port at setup, without
+  weighing the guests' links or checking that its address is reachable
+  from every guest, and agrees no second standby guest; and the room's state,
   saves and Paks stay with each peer. If the standby guest is lost too, or
   the host is lost during a pause, the guests fail. A late guest usually
   finds the room already ended. If only the standby guest's own link to
@@ -1205,9 +1241,8 @@ is why an IPv6 link now binds `[::]`.
   unpinned key did before; after setup the host takes only pinned and
   bound keys again. Invitations name the host's bound address, so a host that
   listens on an unspecified address gives one that no guest can reach.
-  The host trusts its own clock for expiry. Direct rooms and host loss
-  still need every key pinned: the standby guest does not learn the
-  invited guests' keys.
+  The host trusts its own clock for expiry. Direct rooms still need every
+  key pinned.
 - A pause in a direct room (a peer there that asks for one has its link
   closed), a second pause, a pause while a guest departs (tested with a
   separate build only), and a pause the
