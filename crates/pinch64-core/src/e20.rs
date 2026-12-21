@@ -72,7 +72,9 @@ impl Machine {
 
     /// Whether the cartridge AI has no buffer playing.
     pub fn e20_ai_idle(&self) -> bool {
-        self.cartridge_ai.as_ref().is_none_or(crate::m1::Ai::e20_idle)
+        self.cartridge_ai
+            .as_ref()
+            .is_none_or(crate::m1::Ai::e20_idle)
     }
 
     /// MI_INTR as the CPU would read it now.
