@@ -598,7 +598,11 @@ extern "C" int e20_runtime_main(const uint8_t* rom, size_t rom_len, uint32_t mem
         context.mips3_float_mode = false;
         MEM_W((int32_t)0x80000318, 0) = mem_size;  // osMemSize: the game is told 4 MiB
         try {
-            recomp_entrypoint(rdram, &context);
+            if (getenv("E20_ZERO_CODE")) {
+                get_function((int32_t)e20_entry)(rdram, &context);
+            } else {
+                recomp_entrypoint(rdram, &context);
+            }
         } catch (ultramodern::thread_terminated&) {
         }
     });

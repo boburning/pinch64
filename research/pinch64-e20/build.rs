@@ -97,6 +97,7 @@ fn main() {
     cpp.file(&sections);
     cpp.file("cpp/e20_runtime.cpp");
     cpp.file("cpp/e20_interp.cpp");
+    cpp.file("cpp/e20_services.cpp");
     cpp.file(generated.join("funcs/lookup.cpp"));
     cpp.compile("e20runtime");
 

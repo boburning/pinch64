@@ -15,11 +15,15 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <string>
+#include <unordered_map>
 
 #include "recomp.h"
 
 extern "C" uint64_t e20_interp_counts[3] = {};  // entries, instructions, prepared calls
 extern "C" recomp_func_t* e20_prepared_function(int32_t vram);
+struct E20Service { const char* name; recomp_func_t* func; };
+extern "C" const E20Service e20_services[];
 
 namespace {
 
@@ -31,6 +35,75 @@ std::map<uint32_t, uint64_t> called;
 uint64_t opcodes[64], specials[64], cop1[32];
 constexpr uint32_t SENTINEL = 0xE20E20E0;  // kseg2, never game code here
 constexpr uint64_t WATCHDOG = 1ull << 28;
+
+// Services bound by address from `E20_BIND` ("vram name" lines): the
+// interpreter calls the ultramodern service, never the libultra bytes.
+// A bound name the runtime does not implement aborts when reached.
+[[noreturn]] void fail(const char* what, uint32_t pc, uint32_t word);
+std::once_flag bind_once;
+std::unordered_map<uint32_t, const E20Service*> bound;
+
+void load_bindings() {
+    const char* path = getenv("E20_BIND");
+    if (!path) return;
+    FILE* f = fopen(path, "r");
+    if (!f) fail("cannot open E20_BIND", 0, 0);
+    unsigned vram;
+    char name[128];
+    while (fscanf(f, "%x %127s", &vram, name) == 2) {
+        for (const E20Service* s = e20_services; s->name; s++) {
+            if (strcmp(s->name, name) == 0) bound[vram] = s;
+        }
+    }
+    fclose(f);
+    fprintf(stderr, "e20 interp: %zu services bound\n", bound.size());
+}
+
+// The generator's poll-loop rule, for interpreted code: a backward branch
+// whose loop body (at most 16 words) has no store, call, jump or other
+// branch and writes no load-base register yields the guest thread, so an
+// idle or polling loop lets the machine advance (v3 liveness rule).
+bool poll_loop(uint8_t* rdram, uint32_t target, uint32_t branch) {
+    thread_local std::unordered_map<uint32_t, bool> cache;
+    auto it = cache.find(branch);
+    if (it != cache.end()) return it->second;
+    bool ok = target <= branch && branch - target <= 15 * 4;
+    uint32_t bases = 0, written = 0;
+    for (uint32_t a = target; ok && a <= branch + 4; a += 4) {
+        uint32_t w = *(uint32_t*)(rdram + (a - 0x80000000u));
+        uint32_t op = w >> 26, rs = (w >> 21) & 31, rt = (w >> 16) & 31, rd = (w >> 11) & 31;
+        if (a == branch) continue;
+        if (op == 0x00) {
+            uint32_t fn = w & 63;
+            if (fn == 0x08 || fn == 0x09 || fn == 0x0C || fn == 0x0D) ok = false;
+            written |= 1u << rd;
+        } else if (op == 0x01 || op == 0x02 || op == 0x03 || (op >= 0x04 && op <= 0x07) ||
+                   (op >= 0x14 && op <= 0x17) || (op >= 0x28 && op <= 0x3F && op != 0x31 && op != 0x35 && op != 0x2F)) {
+            ok = false;
+        } else if (op == 0x11 && rs == 0x08) {
+            ok = false;
+        } else if (op >= 0x20 && op <= 0x27) {
+            bases |= 1u << rs;
+            written |= 1u << rt;
+        } else if (op != 0x11 && op != 0x31 && op != 0x35 && op != 0x2F) {
+            written |= 1u << rt;
+        }
+    }
+    ok = ok && (bases & written & ~1u) == 0;
+    cache[branch] = ok;
+    return ok;
+}
+
+// The function to call for `target`, or nullptr to interpret it.
+recomp_func_t* lookup(uint32_t target) {
+    std::call_once(bind_once, load_bindings);
+    auto it = bound.find(target);
+    if (it != bound.end()) {
+        if (!it->second->func) fail("bound service not implemented", target, 0);
+        return it->second->func;
+    }
+    return e20_prepared_function((int32_t)target);
+}
 
 [[noreturn]] void fail(const char* what, uint32_t pc, uint32_t word) {
     fprintf(stderr, "e20 interp: %s at %08X (word %08X)\n", what, pc, word);
@@ -49,9 +122,11 @@ struct Cpu {
     }
     void w32(int i, uint32_t v) { w(i, (int64_t)(int32_t)v); }
 
+    // As generated code addresses memory: KSEG0 inside RDRAM, or KUSEG
+    // through the memfd page aliases the TLB service maps past it.
     static uint64_t offset(uint32_t addr, uint32_t size) {
-        uint64_t off = (uint64_t)addr - 0x80000000u;
-        if (addr < 0x80000000u || off + size > (8u << 20)) {
+        uint64_t off = (uint64_t)(int64_t)(int32_t)addr - 0xFFFFFFFF80000000ull;
+        if (addr >= 0x80000000u && off + size > (8u << 20)) {
             fail("memory outside direct-mapped RDRAM", addr, 0);
         }
         return off;
@@ -134,7 +209,7 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
         pc = npc;
         npc += 4;
         e20_interp_counts[1]++;
-        if (++steps > WATCHDOG) fail("watchdog: 2^28 instructions in one entry", cur, word);
+        if (++steps > WATCHDOG) fail("watchdog: 2^28 instructions with no call out", cur, word);
         uint32_t op = word >> 26, rs = (word >> 21) & 31, rt = (word >> 16) & 31;
         uint32_t rd = (word >> 11) & 31, sa = (word >> 6) & 31, fn = word & 63;
         opcodes[op]++;
@@ -147,6 +222,10 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
         // A taken branch sets npc; a likely branch not taken skips its slot.
         auto take = [&](bool cond, bool likely) {
             if (cond) {
+                if (branch <= cur && poll_loop(rdram, branch, cur)) {
+                    yield_self(rdram);
+                    steps = 0;
+                }
                 npc = branch;
             } else if (likely) {
                 pc = npc;
@@ -373,7 +452,7 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
             armed = NONE;
             for (;;) {
                 if (target == SENTINEL) return;
-                recomp_func_t* prepared = e20_prepared_function((int32_t)target);
+                recomp_func_t* prepared = lookup(target);
                 if (prepared == nullptr) {
                     pc = target;
                     npc = target + 4;
@@ -386,6 +465,7 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
                     called[target]++;
                 }
                 prepared(rdram, ctx);
+                steps = 0;  // the watchdog counts instructions between calls out
                 target = after;
                 next = 0;
             }
