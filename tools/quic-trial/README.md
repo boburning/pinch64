@@ -255,6 +255,27 @@ A peer accepts links from some peers and connects to others:
   refused at its hello, before the host would wait for its state. A malformed invitation is refused without being
   repeated, and no refusal or report holds a secret; the host's report
   counts the keys it bound (`invited`).
+- **Latency.** A peer given `--latency-ms M` sends every UDP datagram M
+  ms late, plus up to `--jitter-ms J` more chosen per datagram (so jitter
+  reorders datagrams), through a Quinn `AsyncUdpSocket` that wraps the
+  usual one. QUIC sees it like a longer path: its round-trip estimate,
+  acknowledgements and resends include it. Such a peer binds a plain
+  socket, which is not dual-stack on IPv6.
+- **Delay chosen at setup** (host-routed rooms). Every peer given
+  `--delay-auto MAX` states the range `--delay..MAX` in its hello in place
+  of the delay, and the host refuses another range as it refuses another
+  delay. Once every guest has said hello, the host takes each link's QUIC
+  round-trip estimate and chooses the longest round trip in requests,
+  rounded up, plus one, within the range. That covers how this trial
+  starts: a guest starts its requests when its welcome arrives and the host
+  once the welcome is acknowledged, so an entry reaches the peer that needs
+  it about a round trip after that peer's clock made it. The welcome ends
+  with ` delay D`, which a guest checks against its range. Every peer then
+  runs with D, rewrites its contract's `timeline` line to it and states it
+  as a fixed delay in later hellos, so rejoins and a host's loss keep it.
+  The host reports the round trips (`delay_rtts_us`). A guest that
+  restarts would state the range again, so `--delay-auto` does not mix
+  with `--resume` or `--restart-at`.
 
 The expectation does not come from the transport. `room` runs one plain
 session that applies the script with the same delay, records the SHA-256 of
@@ -363,6 +384,12 @@ delay. `host-vanishes-unevenly` (four peers) makes this hold where it
 matters: the host withholds its entries from `--depart-at` - 3 on from the
 standby guest and vanishes at `--depart-at`, and so does the last guest,
 which follows no standby guest.
+`--latency-ms` and `--jitter-ms` go to every peer. With `--delay-auto
+MAX` (host-routed, not with `guest-restarts`) every peer gets the range
+from `--delay`, and `matched` also needs every peer to report one delay
+within it; the plain session and the stop checks use that delay. Each
+peer's report counts its stalls and their time and its requests that
+started late for their pace, which show what the delay costs.
 With `--invited` (host-routed, with any case but a host's loss or the
 pinned-key refusals) the host issues an invitation for each guest seat
 and every guest links with its invitation instead of pins. `matched` then
@@ -710,13 +737,13 @@ On the same code normal rooms of every size in both topologies, the
 refusal cases, guest departures, pauses, drops, late drops and restarts
 matched as before. The driver refuses a host's loss in a direct room.
 
-The trial's own checks: `cargo test --release` (16 tests: the datagram
+The trial's own checks: `cargo test --release` (17 tests: the datagram
 format and its rejections, the entry store, the drop choice, ports,
 seats, a room's coverage, the agreed stop with the control messages and
 which link ends allow a rejoin, the hello check, a fresh hello, the
 state in a resuming guest's answer and its bounds, a migrating
-hello, an invitation's format, binding and refusals, and an invited
-hello), `cargo clippy --release --all-targets` and `cargo fmt --check`.
+hello, an invitation's format, binding and refusals, an invited
+hello, and the chosen delay with its stated range), `cargo clippy --release --all-targets` and `cargo fmt --check`.
 
 `cargo deny --config ../../deny.toml check` (cargo-deny 0.22.3) found no
 advisories. It reports four license errors, because these licenses are not
@@ -759,6 +786,59 @@ restarts and host loss matched as before, clean and with 30% loss and
 reordering. The driver refuses `--invited` in a direct room, with a
 host's loss or with a pinned-key refusal case. IPv6 was not run: the
 container has no IPv6 loopback.
+
+### Latency and the chosen delay
+
+Host-routed rooms of two, three and four peers (seats as above), 240
+requests at 60 Hz, `--timeout-ms 2000`, with every peer sending 10, 25 or
+50 ms late, run twice each: at a fixed delay of 2, and with
+`--delay-auto 30` from 2 with no other fault, with 10% loss, and with
+jitter of half the latency. The table counts rooms that kept pace: no
+peer started more than half its requests late. At no latency a room
+starts 10 to 30 requests late while it settles.
+
+| Latency | Fixed 2 | Chosen | Chosen, 10% loss | Chosen, jitter |
+| --- | --- | --- | --- | --- |
+| 10 ms (chose 3) | 6 of 6 | 6 of 6 | 4 of 6 | 6 of 6 |
+| 25 ms (chose 5, 6 once) | 0 of 6 | 6 of 6 | 6 of 6 | 3 of 6 |
+| 50 ms (chose 8, 9 with jitter) | 0 of 6 | 6 of 6 | 5 of 6 | 2 of 6 |
+
+All 72 rooms matched the plain session at the delay they ran, so the
+choice costs only time. At a fixed delay of 2 every peer of a 25 or 50 ms
+room was late for every request, and waited 1.4 to 6.8 s for entries in a
+4 s session; with the chosen delay most peers waited no more than 60 ms in
+all. The QUIC round-trip estimates at setup were about 24, 54 and 104 ms
+without jitter, and up to 30, 69 and 133 ms with it.
+
+A first rule took half the round trip of the longest path through the
+host. It chose 3 for two peers 25 ms apart, and the guest then waited for
+the host's entries at almost every request: the host starts its requests
+a round trip after a guest that it welcomes, so its entries arrive a
+round trip after the guest's own clock made them. A fixed-delay sweep
+agreed: two peers 50 ms apart kept pace from delay 7 (the rule chooses 8)
+and not at 5; four peers from 8 and not at 7.
+
+A room that falls behind does not catch up: every peer waits for the
+others' late entries, so the pace never returns. That is what the misses
+in the table are. Loss sometimes starts it, and jitter of half the
+latency often does in rooms of three and four, where each request waits
+for the slowest of several jittered paths; in a sweep at 25 ms with 12 ms
+of jitter four peers kept pace at delay 7, against the 5 or 6 chosen. The
+round-trip estimate at setup sees too little of the jitter for one request
+of margin to cover it.
+
+Under the chosen delay, with 25 ms of latency and four peers, clean and
+with 30% loss and reordering, a guest leaving, vanishing, pausing, making
+the host pause, dropping and rejoining or dropping too late, the host
+leaving or vanishing, and the uneven host loss all matched (18 of 18
+rooms), as did an invited room. Every peer ran the chosen delay of 5,
+and each stop was the held entries plus 5. A
+peer with another delay and the same range was refused before the
+session. The driver refuses `--delay-auto` for a direct room and for
+`guest-restarts`.
+
+On the same code, rooms without latency, the refusal cases, departures,
+drops, restarts, host loss and invitations matched as before.
 
 ### IPv6 and Windows
 
@@ -847,6 +927,11 @@ is why an IPv6 link now binds `[::]`.
   links and then stalls holds up the guests after it until the standby
   guest's wait ends.
 - Saving the stopped session's progress.
+- Changing the delay during a session, at a boundary the peers agree,
+  which a room that falls behind or meets jitter needs; a pacing that
+  lets a room catch up; jitter measured before the choice; a restarted
+  guest under a chosen delay; and real network paths, asymmetric links
+  and latency on IPv6.
 - Short human-entered codes, which need a rendezvous service with
   server-side rate limits, and a way to share an invitation. Here the
   host prints its invitations and the room driver passes them on the
