@@ -20,6 +20,9 @@ const SEQUENCE_MS: u32 = 40;
 const SEEK_MS: u32 = 15;
 const OVERLAP_MS: u32 = 8;
 
+/// The tempo range [`TimeStretch::process`] accepts.
+pub const TEMPOS: std::ops::RangeInclusive<f64> = 0.5..=8.0;
+
 /// Compresses stereo output-rate PCM in time without changing its pitch.
 #[derive(Clone, Debug)]
 pub struct TimeStretch {
@@ -38,8 +41,9 @@ pub struct TimeStretch {
 }
 
 impl TimeStretch {
-    /// A stretcher for PCM at `rate` frames per second.
+    /// A stretcher for PCM at `rate` frames per second, at least 1 kHz.
     pub fn new(rate: u32) -> Self {
+        assert!(rate >= 1_000, "a stretcher needs at least 1 kHz");
         let frames = |ms: u32| (u64::from(rate) * u64::from(ms) / 1000).max(1) as usize;
         Self {
             sequence: frames(SEQUENCE_MS),
@@ -58,13 +62,18 @@ impl TimeStretch {
         self.tail.clear();
     }
 
+    /// The most input, in frames, a call can keep for the next one.
+    pub fn latency(&self) -> usize {
+        self.seek + self.sequence
+    }
+
     /// Append `input`, played `tempo` times faster at the same pitch, onto
-    /// `output`. Each call keeps the input it can't use yet, about
-    /// `(SEQUENCE_MS + SEEK_MS) * tempo` milliseconds, for the next call. A
-    /// tempo that isn't positive and finite is treated as 1.
+    /// `output`. Each call keeps the input it can't use yet, at most
+    /// [`latency`](Self::latency) frames, for the next call. The tempo is
+    /// clamped to [`TEMPOS`]; one that isn't finite is treated as 1.
     pub fn process(&mut self, input: &[[i16; 2]], tempo: f64, output: &mut Vec<[i16; 2]>) {
-        let tempo = if tempo.is_finite() && tempo > 0.0 {
-            tempo
+        let tempo = if tempo.is_finite() {
+            tempo.clamp(*TEMPOS.start(), *TEMPOS.end())
         } else {
             1.0
         };
@@ -101,24 +110,25 @@ impl TimeStretch {
     }
 
     /// The offset in `0..seek` from `position` whose start best continues
-    /// the last sequence, by normalized cross-correlation of the channel
-    /// sums. Zero before the first sequence.
+    /// the last sequence, by normalized cross-correlation over both
+    /// channels, so antiphase stereo still aligns. Zero before the first
+    /// sequence.
     fn best_offset(&self, position: usize) -> usize {
         if self.tail.is_empty() {
             return 0;
         }
-        let mono = |frame: &[f32; 2]| frame[0] + frame[1];
-        let tail: Vec<f32> = self.tail.iter().map(mono).collect();
         let mut best = (0, f32::NEG_INFINITY);
         for offset in 0..self.seek {
             let window = &self.input[position + offset..position + offset + self.overlap];
             let (dot, energy) =
                 window
                     .iter()
-                    .zip(&tail)
-                    .fold((0.0, 0.0), |(dot, energy), (frame, &old)| {
-                        let new = mono(frame);
-                        (dot + new * old, energy + new * new)
+                    .zip(&self.tail)
+                    .fold((0.0, 0.0), |(dot, energy), (new, old)| {
+                        (
+                            dot + new[0] * old[0] + new[1] * old[1],
+                            energy + new[0] * new[0] + new[1] * new[1],
+                        )
                     });
             let score = dot / energy.max(1.0).sqrt();
             if score > best.1 {
@@ -130,7 +140,6 @@ impl TimeStretch {
 }
 
 fn pcm([left, right]: [f32; 2]) -> [i16; 2] {
-    // `as` saturates, so a crossfade past full scale clips.
     [left.round() as i16, right.round() as i16]
 }
 
@@ -141,14 +150,29 @@ mod tests {
     const RATE: u32 = 48_000;
 
     fn sine(frequency: f64, frames: usize) -> Vec<[i16; 2]> {
+        stereo(frequency, frames, 0.5)
+    }
+
+    /// A sine at 10,000 on the left and `right` times it on the right.
+    fn stereo(frequency: f64, frames: usize, right: f64) -> Vec<[i16; 2]> {
         (0..frames)
             .map(|n| {
-                let value = (10_000.0
-                    * (2.0 * std::f64::consts::PI * frequency * n as f64 / f64::from(RATE)).sin())
-                .round() as i16;
-                [value, value / 2]
+                let value = 10_000.0
+                    * (2.0 * std::f64::consts::PI * frequency * n as f64 / f64::from(RATE)).sin();
+                [value.round() as i16, (value * right).round() as i16]
             })
             .collect()
+    }
+
+    /// The smallest left-channel peak over each whole `period`, away from
+    /// the edges. A join out of phase dips the envelope.
+    fn lowest_peak(output: &[[i16; 2]], period: usize) -> i16 {
+        let middle = &output[output.len() / 8..output.len() * 7 / 8];
+        middle
+            .chunks_exact(period)
+            .map(|cycle| cycle.iter().map(|frame| frame[0].abs()).max().unwrap())
+            .min()
+            .unwrap()
     }
 
     fn stretch(input: &[[i16; 2]], tempo: f64, chunk: usize) -> Vec<[i16; 2]> {
@@ -180,10 +204,11 @@ mod tests {
         for tempo in [1.0, 1.5, 2.0, 3.0, 4.0] {
             let output = stretch(&input, tempo, 800);
             let expected = input.len() as f64 / tempo;
-            // Input for the next sequence stays buffered.
+            // At most `held` input frames stay buffered, `held / tempo`
+            // frames of output; the last sequence may emit a hop early.
             let missing = expected - output.len() as f64;
             assert!(
-                (-hop..=held * tempo).contains(&missing),
+                (-hop..=held / tempo).contains(&missing),
                 "tempo {tempo}: {} frames for {expected}",
                 output.len()
             );
@@ -200,7 +225,9 @@ mod tests {
                 (measured - 440.0).abs() < 440.0 * 0.02,
                 "tempo {tempo}: {measured} Hz"
             );
-            // Joins land in phase: no step much larger than the sine's own.
+            // Joins land in phase: every period keeps the sine's peak.
+            assert!(lowest_peak(&output, 110) >= 9_800, "tempo {tempo}");
+            // No step much larger than the sine's own.
             let slope = 2.0 * std::f64::consts::PI * 440.0 / f64::from(RATE) * 10_000.0;
             let largest = output
                 .windows(2)
@@ -211,6 +238,15 @@ mod tests {
                 f64::from(largest) < 1.5 * slope,
                 "tempo {tempo}: step {largest}"
             );
+        }
+    }
+
+    #[test]
+    fn antiphase_stereo_still_joins_in_phase() {
+        let input = stereo(440.0, 2 * RATE as usize, -1.0);
+        for tempo in [2.0, 4.0] {
+            let output = stretch(&input, tempo, 1_024);
+            assert!(lowest_peak(&output, 110) >= 9_800, "tempo {tempo}");
         }
     }
 
@@ -240,6 +276,7 @@ mod tests {
         );
         let input = sine(440.0, RATE as usize);
         assert_eq!(stretch(&input, f64::NAN, 800), stretch(&input, 1.0, 800));
-        assert_eq!(stretch(&input, -2.0, 800), stretch(&input, 1.0, 800));
+        assert_eq!(stretch(&input, -2.0, 800), stretch(&input, 0.5, 800));
+        assert_eq!(stretch(&input, 1e300, 800), stretch(&input, 8.0, 800));
     }
 }

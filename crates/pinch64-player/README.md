@@ -347,9 +347,11 @@ inputs and guest clocks. Only host behavior changes:
   the profile turns fast-forward sound on: each step drops its guest audio
   and clears the output queue. With sound on, each step delivers its audio
   through `pinch64_host::TimeStretch`, which shortens it at the same pitch
-  by the guest's audio rate over real time, smoothed over about 250 ms and
-  nudged by the queue's fill, between 1 and 4 times. Past 4, the queue
-  keeps only the newest audio, so it plays in pieces. The
+  by the guest's audio rate over real time (decayed sums with a 250 ms
+  time constant, capped at 4), trimmed by up to 0.8-1.25 times by the
+  queue's fill. The first 70 ms pass unshortened while the stretcher
+  gathers its first sequence, so entering leaves no gap. Past 4 times, the
+  queue keeps only the newest audio, so it plays in pieces. The
   producer's `AudioHealth` and the device's `PullHealth` requests,
   shortages and trims leave it out until leaving fast-forward discards the
   queue; failed device writes still count.

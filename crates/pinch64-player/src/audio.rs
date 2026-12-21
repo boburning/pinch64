@@ -195,14 +195,29 @@ pub(crate) struct Mixer {
 #[derive(Clone, Copy)]
 struct FastClock {
     last: Instant,
-    speed: f64,
+    /// Guest seconds of audio and real seconds since fast-forward began,
+    /// each decayed by [`SPEED_SMOOTHING`]. Their ratio is the speed.
+    guest: f64,
+    real: f64,
+    /// Output frames still to pass unshortened. They play while the
+    /// stretcher gathers its first sequence, so entering costs no gap.
+    unshortened: usize,
+}
+
+impl FastClock {
+    /// The measured speed, or `None` before any real time has passed.
+    fn speed(&self) -> Option<f64> {
+        (self.real > 0.0).then(|| self.guest / self.real)
+    }
 }
 
 /// The fastest fast-forward sound is shortened to. Past it, joins come too
 /// close together to sound like the game, so the queue keeps only the
 /// newest audio as before.
 const MAX_STRETCH: f64 = 4.0;
-/// Time constant of the guest speed estimate.
+/// How far the queue's fill may raise or lower the tempo.
+const FILL_TRIM: std::ops::RangeInclusive<f64> = 0.8..=1.25;
+/// Time constant, in seconds, of the guest speed estimate.
 const SPEED_SMOOTHING: f64 = 0.25;
 
 impl Default for Mixer {
@@ -232,8 +247,9 @@ impl Mixer {
     }
 
     /// The tempo for fast-forward audio delivered at `now`: the guest's
-    /// audio rate over real time, smoothed, then nudged by the queue so it
-    /// stays near its target. Between 1 and [`MAX_STRETCH`].
+    /// audio rate over real time, at most [`MAX_STRETCH`], then trimmed by
+    /// the queue's fill so it returns to its target. Real time is measured
+    /// from the previous delivery, so the first delivery plays at 1.
     fn fast_tempo(&mut self, batches: &[AudioBatch], queued: usize, now: Instant) -> f64 {
         let guest: f64 = batches
             .iter()
@@ -243,21 +259,27 @@ impl Mixer {
                     / f64::from(batch.clock_hz)
             })
             .sum();
-        let speed = match self.fast {
-            Some(clock) => {
-                let elapsed = now.saturating_duration_since(clock.last).as_secs_f64();
-                if elapsed > 0.0 {
-                    let weight = elapsed / (elapsed + SPEED_SMOOTHING);
-                    clock.speed + weight * (guest / elapsed - clock.speed)
-                } else {
-                    clock.speed
-                }
-            }
-            None => 1.0,
+        let latency = self.stretch.latency();
+        let clock = self.fast.get_or_insert(FastClock {
+            last: now,
+            guest: 0.0,
+            real: 0.0,
+            unshortened: latency,
+        });
+        let elapsed = now.saturating_duration_since(clock.last).as_secs_f64();
+        if elapsed > 0.0 {
+            let decay = (-elapsed / SPEED_SMOOTHING).exp();
+            clock.guest = clock.guest * decay + guest;
+            clock.real = clock.real * decay + elapsed;
+            clock.last = now;
+        }
+        let Some(speed) = clock.speed() else {
+            return 1.0;
         };
-        self.fast = Some(FastClock { last: now, speed });
         let fill = queued as f64 / f64::from(Sound::TARGET_QUEUE);
-        (speed * fill.clamp(0.8, 1.25)).clamp(1.0, MAX_STRETCH)
+        let tempo =
+            speed.clamp(1.0, MAX_STRETCH) * fill.clamp(*FILL_TRIM.start(), *FILL_TRIM.end());
+        tempo.max(1.0)
     }
 
     pub(crate) fn clear(&mut self, buffer: &AudioBuffer) {
@@ -327,10 +349,14 @@ impl Mixer {
             }
             let startup_silence = self.output.len();
             self.resampler.process(batch, plan.ratio, &mut self.output);
-            if let Some(tempo) = tempo {
+            if let (Some(tempo), Some(clock)) = (tempo, self.fast.as_mut()) {
+                // Silence and the first frames pass as they are.
+                let kept = (startup_silence + clock.unshortened).min(self.output.len());
+                clock.unshortened -= kept - startup_silence;
                 self.stretched.clear();
+                self.stretched.extend_from_slice(&self.output[..kept]);
                 self.stretch
-                    .process(&self.output, tempo, &mut self.stretched);
+                    .process(&self.output[kept..], tempo, &mut self.stretched);
                 std::mem::swap(&mut self.output, &mut self.stretched);
             }
             let mut queue = buffer.queue.lock().unwrap();
