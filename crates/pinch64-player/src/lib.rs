@@ -31,6 +31,7 @@ pub use pinch64_core::{SaveBoard, SaveDevice, SaveSource};
 pub use pinch64_host::{PakNote, PakSpace, save_migration::Profile as Export};
 pub use pinch64_sdl::gamepad::PORTS;
 pub use pinch64_sdl::speed::{self, Settings as SpeedSettings};
+pub use pinch64_sdl::window::Settings as WindowSettings;
 pub use player::{
     Action, CardRisk, FastForward, Frame, FrameUpdate, GameChoice, GameSettings, InputSampling,
     MenuCommand, NativeActivity, Observation, PacingHealth, PakChoice, PakPreference, PakResult,

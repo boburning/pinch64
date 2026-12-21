@@ -107,6 +107,61 @@ fn within_scroll(ui: &AppWindow, panel: &str, label: &str) {
     );
 }
 
+// Use the real Home callbacks. A read-only guide shares the current
+// bindings with the editor, never its permission to change them.
+fn home_controls(ui: &AppWindow) {
+    use slint::platform::{Key, WindowEvent};
+
+    let press = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() })
+    };
+    let release = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() })
+    };
+    let status = ui.get_screen().status;
+    button(ui, "Controls…").invoke_accessible_default_action();
+    inside(ui, "Back");
+    let guide = ui.get_keyboard();
+    assert!(ui.get_showing_controls());
+    assert_eq!(guide.keys.row_data(18).unwrap(), "Tab");
+    assert_eq!(guide.keys.row_data(19).unwrap(), "F8");
+    assert!(
+        ElementHandle::find_by_accessible_label(ui, "Reset all keys")
+            .next()
+            .is_none()
+    );
+    for action in [KeyboardAction::Choose, KeyboardAction::Reset] {
+        ui.invoke_keyboard_action(action, 0, guide.key.clone());
+    }
+    ui.invoke_request(Intent::OpenGame);
+    ui.invoke_request(Intent::Keyboard);
+    ui.invoke_report_action(ReportAction::Show, "".into());
+    assert_eq!(ui.get_keyboard(), guide);
+    assert_eq!(ui.get_report().step, ReportStep::Closed);
+
+    // Esc while holding Space must not reopen the guide on release.
+    press(Key::Space);
+    press(Key::Escape);
+    release(Key::Escape);
+    inside(ui, "Controls…");
+    release(Key::Space);
+    assert!(!ui.get_keyboard().showing);
+    assert_eq!(ui.get_screen().status, status);
+    press(Key::Return);
+    assert!(!ui.get_keyboard().showing);
+    release(Key::Return);
+    inside(ui, "Back");
+    ui.invoke_keyboard_action(KeyboardAction::Back, 0, guide.key);
+    assert!(
+        ui.get_showing_controls(),
+        "stale Back dismissed a new visit"
+    );
+    button(ui, "Back").invoke_accessible_default_action();
+    inside(ui, "Controls…");
+}
+
 fn keyboard_controls(ui: &AppWindow) {
     use app::menu::navigate;
     use pinch64_player::{MenuCommand::*, Pending, Phase};
@@ -198,6 +253,19 @@ fn keyboard_controls(ui: &AppWindow) {
     let prompt = button(ui, "Cancel").accessible_description().unwrap();
     assert!(prompt.contains("other than F9") && prompt.contains("for Fast-forward."));
     editor.capture = 0;
+    for (status, message) in [
+        (KeyboardStatus::SpeedFailed, "Couldn’t save the speed keys"),
+        (KeyboardStatus::SpeedUnreadable, "speed keys can’t change"),
+    ] {
+        editor.status = status;
+        ui.set_keyboard(editor.clone());
+        assert!(
+            button(ui, "Done")
+                .accessible_description()
+                .unwrap()
+                .contains(message)
+        );
+    }
     editor.readable = false;
     ui.set_keyboard(editor);
     inside(ui, "Done");
@@ -1930,6 +1998,7 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(failed.status.contains("file chooser"));
     assert!(failed.home && !failed.modal && !failed.waiting);
     assert_eq!(button(&ui, "Open game").accessible_enabled(), Some(true));
+    home_controls(&ui);
     gamepad_controls(&ui);
     report_preview(&ui);
     assert!(!profile.exists());
