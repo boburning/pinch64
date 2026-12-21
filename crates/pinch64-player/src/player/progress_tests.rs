@@ -1212,9 +1212,17 @@ fn fast_forward_sound_is_optional_and_stays_outside_audio_health() {
 #[test]
 fn a_quick_save_during_play_keeps_playing_on_a_fresh_schedule() {
     let (_scratch, mut player) = advancing_player("quick-save", true);
-    wait_for(&mut player, &|view| view.revision.field >= 2);
+    let before = wait_for(&mut player, &|view| view.revision.field >= 6);
     assert!(player.request(Action::CaptureState));
     let saved = wait_for(&mut player, &|view| view.pending == Pending::None);
+    // The paced run restarts after the capture, so its time is no late
+    // step and starts no catch-up burst.
+    assert!(
+        saved.worker_run.requests < before.worker_run.requests,
+        "{} then {} paced requests",
+        before.worker_run.requests,
+        saved.worker_run.requests
+    );
     assert_eq!(saved.phase, Phase::Playing);
     assert_eq!(saved.state_result, StateResult::Captured);
     assert!(saved.has_state);

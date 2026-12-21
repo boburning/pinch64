@@ -629,8 +629,8 @@ impl LaunchPorts {
 type Ports = [Option<ControllerState>; gamepad::PORTS];
 
 /// Whether the game's controls, speed chords and rumble follow the host
-/// devices. A quick save during play keeps them live: only the
-/// disconnect pause waits for it to finish.
+/// devices. A quick save during play keeps them live. A disconnect
+/// pause seen during it waits for it to finish.
 fn controls_live(phase: Phase, pending: Pending) -> bool {
     phase == Phase::Playing && matches!(pending, Pending::None | Pending::CapturingState)
 }
@@ -1168,6 +1168,8 @@ pub struct Player {
     request: u64,
     saved_setup: Option<Setup>,
     pause_on_disconnect: bool,
+    /// The primary pad was lost during a quick save; pause once it ends.
+    disconnect_pause_due: bool,
     exchange: Arc<Exchange>,
     requests: Option<Sender<Action>>,
     startup: Option<Sender<()>>,
@@ -1224,6 +1226,7 @@ impl Player {
             request: 0,
             saved_setup: None,
             pause_on_disconnect: false,
+            disconnect_pause_due: false,
             requests: Some(send),
             startup: None,
             worker: Some(worker),
@@ -2219,14 +2222,20 @@ impl Player {
             // Only a new loss can pause. Resume with the keyboard must
             // work while the pad is still missing. A missing second pad
             // remains a reserved multiplayer seat until explicitly reassigned.
-            if playing
+            // A loss during a quick save pauses once the capture ends.
+            let still_missing = self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0);
+            self.disconnect_pause_due &= live && still_missing;
+            if live
                 && self.pause_on_disconnect
                 && !primary_missing
-                && self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0)
+                && still_missing
                 && presence[0] != Presence::Empty
                 && (1..gamepad::PORTS).all(|port| !presence[port].present(ports[port].is_some()))
-                && self.request(Action::Pause)
             {
+                self.disconnect_pause_due = true;
+            }
+            if self.disconnect_pause_due && playing && self.request(Action::Pause) {
+                self.disconnect_pause_due = false;
                 view.pending = Pending::Pausing;
                 view.revision.request = self.request;
                 view.menu_commands.clear();
@@ -2243,7 +2252,7 @@ impl Player {
         }
         // The device stays open and can recover while the game is paused.
         view.audio_unavailable =
-            (playing || phase == Phase::Paused) && !self.exchange.audio.available();
+            (live || phase == Phase::Paused) && !self.exchange.audio.available();
         view
     }
 }
@@ -3902,12 +3911,16 @@ fn run(
                         active.mixer.clear(&exchange.audio);
                     }
                     let mut output = exchange.output.lock().unwrap();
-                    // A capture during play continues on a fresh 1x
-                    // schedule, so the capture time is no catch-up burst.
+                    // A capture during play continues on a fresh schedule,
+                    // so the capture time is no catch-up burst, and a
+                    // fast-forward speed reading leaves it out too.
                     if output.phase == Phase::Playing {
                         output.reset_worker_run();
                         active.pacer = Pacer::new(60.0);
                         deadline = Instant::now();
+                        if let Some(fast) = &mut active.fast {
+                            *fast = FastRun::new(deadline, output.guest_ticks);
+                        }
                     }
                     output.vulkan = VulkanDevice::attached(&active.session);
                     output.has_state = active.state.is_some();
@@ -4593,6 +4606,30 @@ mod tests {
             player.exchange.output.lock().unwrap().phase = Phase::Home;
             player.observe(true);
         }
+        // A loss during a quick save pauses as soon as the capture ends.
+        player.set_pause_on_disconnect(true);
+        let primary = attach();
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = Phase::Playing;
+            output.active_presence = [Auto, Auto, Auto, Auto];
+        }
+        player.observe(true);
+        player.exchange.output.lock().unwrap().pending = Pending::CapturingState;
+        drop(primary);
+        assert_eq!(player.observe(true).pending, Pending::CapturingState);
+        assert!(requests.try_recv().is_err());
+        player.exchange.output.lock().unwrap().pending = Pending::None;
+        assert_eq!(player.observe(true).pending, Pending::Pausing);
+        assert!(matches!(requests.try_recv(), Ok(Action::Pause)));
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.pending = Pending::None;
+            output.phase = Phase::Home;
+        }
+        player.observe(true);
+        player.set_pause_on_disconnect(false);
+
         // A keyboard and one pad can play together without a second
         // physical pad to swap with. Keep reserved seats out of the move.
         let pad = attach();

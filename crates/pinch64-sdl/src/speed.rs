@@ -16,8 +16,8 @@ const LENGTH: usize = 6;
 
 /// Keys a speed control can use. None of them can drive a game control,
 /// so the two key sets never collide. Escape pauses, F1 and F2 load and save
-/// the temporary state, F9 steps frames, F10 takes a screenshot and F11
-/// toggles fullscreen.
+/// the temporary state, F9 steps frames, F10 is reserved for screenshots and
+/// F11 toggles fullscreen.
 pub mod key {
     pub const TAB: u8 = b'\t';
     pub const BACKQUOTE: u8 = b'`';
@@ -105,10 +105,34 @@ impl Settings {
             fast_key: record[4],
             slow_key: record[5],
         };
+        let settings = settings.release_hotkeys();
         settings
             .valid()
             .then_some(settings)
             .ok_or_else(|| SETTINGS.invalid())
+    }
+
+    /// F1, F2 and F10 became player hotkeys after version 2 shipped. A
+    /// record that binds one keeps its other settings, and that control
+    /// takes its default key, or the other default if that one is taken.
+    fn release_hotkeys(mut self) -> Self {
+        const TAKEN: [u8; 3] = [key::F1, key::F2, key::F10];
+        let defaults = Self::default();
+        if TAKEN.contains(&self.fast_key) {
+            self.fast_key = if self.slow_key == defaults.fast_key {
+                defaults.slow_key
+            } else {
+                defaults.fast_key
+            };
+        }
+        if TAKEN.contains(&self.slow_key) {
+            self.slow_key = if self.fast_key == defaults.slow_key {
+                defaults.fast_key
+            } else {
+                defaults.slow_key
+            };
+        }
+        self
     }
 
     /// Replace the settings if they still match the editor's prior settings.
@@ -309,6 +333,39 @@ mod tests {
             fs::read(&path).unwrap(),
             b"P64SPD\x02\x96\x00\x19\x01\x09\xf8".to_vec()
         );
+    }
+
+    #[test]
+    fn records_with_keys_now_reserved_load_with_default_keys() {
+        let TestProfile(profile) = &TestProfile::new();
+        let path = profile.join("speed.bin");
+        fs::create_dir_all(profile).unwrap();
+        let kept = Settings {
+            fast_limit: 300,
+            slow_speed: 75,
+            fast_audio: true,
+            ..Settings::default()
+        };
+        for ((fast, slow), expected) in [
+            ((key::F2, b'`'), (key::TAB, b'`')),
+            ((key::F1, key::TAB), (key::F8, key::TAB)),
+            ((b'`', key::F10), (b'`', key::F8)),
+            ((key::F8, key::F1), (key::F8, key::TAB)),
+            ((key::F1, key::F2), (key::TAB, key::F8)),
+        ] {
+            let mut record = b"P64SPD\x02\x2c\x01\x4b\x01".to_vec();
+            record.extend([fast, slow]);
+            fs::write(&path, &record).unwrap();
+            let loaded = Settings::load(profile).unwrap();
+            assert_eq!(
+                loaded,
+                Settings {
+                    fast_key: expected.0,
+                    slow_key: expected.1,
+                    ..kept
+                }
+            );
+        }
     }
 
     #[test]
