@@ -1526,9 +1526,11 @@ on the owner's PC. Use a named installed Windows Slint candidate and the
 It needs the resumed `worker_run` and the advance in session counters.
 Slint reports with `worker_pacing.timeline` must agree on that counter.
 Restart or loading a temporary state between reports invalidates the pair,
-even if the final guest clock is ahead. Older reports can omit the counter
-on both sides. Check the session and uninterrupted play yourself in every
-case. The counter can repeat in another session and cannot detect a hold.
+even if the final guest clock is ahead. Fast-forward between them does too:
+`worker_pacing.uncapped_requests` must agree. Older reports can omit these
+counters on both sides. Check the session and uninterrupted play yourself
+in every case. These counters can repeat in another session and cannot
+detect a hold.
 The [earlier installed baseline](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790917686)
 has session totals alone. They cannot reconstruct that run’s bursts.
 

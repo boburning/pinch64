@@ -538,6 +538,7 @@ execution.
 | cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
 | nemu64-test source, its nightly toolchain, nust64 | nemu64-test `9a8b9f7` (MIT), `nightly-2026-07-16` with `rust-src` from its `rust-toolchain.toml`, nust64 0.4.1 (`cargo +stable install --locked`) | github.com, Rustup, crates.io | Building the optional [nemu64-test baseline](../conformance/nemu64-test/README.md). Only [diagnostic walks past guest stops](../conformance/nemu64-test/README.md#diagnose-a-guest-stop) use `skip.patch`. |
+| `llvm-profdata` | LLVM tool, exercised with 23.1.5 from Rust 1.100.1 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Merging the public training profile of the [player package](../tools/package/README.md); required for player candidates and preview releases (`player.py --pgo`) |
 | `llvm-readobj` | Optional LLVM tool, exercised with 23.1.5 from Rust 1.100.1 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Reading embedded ELF headers, sections and demangled symbols for the [nemu64-test stop annotation](../conformance/nemu64-test/README.md#explain-an-unsupported-instruction) |
 | Renovate | Hosted GitHub app | Mend | Sole dependency-update PR provider. See [automation coverage](#automation-coverage) and the [Dependency Dashboard](https://github.com/boburning/pinch64/issues/43). |
 

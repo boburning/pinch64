@@ -1575,7 +1575,8 @@ choose **Open paused…** and select a cartridge. Inspect **Diagnostics…**.
 Before the first request, `session.input_sha256` is the SHA-256 of the
 empty string. After playing, compare fresh sessions with matching media,
 settings, initial state and request counts. Check the count in
-`session.worker_pacing.requests`. With only controller 1 connected and
+`session.worker_pacing.requests`, and that no fast-forward or frame advance
+added unpaced requests (`uncapped_requests` stays 0). With only controller 1 connected and
 all controls neutral, each request contributes `01` followed by nineteen
 zero bytes. A match establishes the sampled input sequence only. Check
 guest polls and outputs separately. Unset the variable for ordinary play.

@@ -84,7 +84,7 @@ jobs:
   native-workflow:
     name: Linux x64 Slint player
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       CANDIDATE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || inputs.commit != '' }}
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -132,6 +132,9 @@ jobs:
           python3 -I -B tools/package/test_appimage.py
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
+      - name: Install the profile tools for the candidate
+        if: env.CANDIDATE == 'true'
+        run: rustup component add llvm-tools-preview
       - name: Restore the Cargo dependency cache
         if: env.CANDIDATE != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -150,7 +153,7 @@ jobs:
         run: |
           cargo build --locked -p pinch64-slint --features player --bin pinch64
           xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py --executable target/debug/pinch64
-      - name: Build the Linux player twice and test the candidate source
+      - name: Build the profile-guided Linux player twice and test the candidate source
         if: env.CANDIDATE == 'true'
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: "3"
@@ -159,7 +162,7 @@ jobs:
         run: |
           cargo fetch --locked
           python3 -I -B tools/package/player.py --revision "${COMMIT:-HEAD}" \
-            --out "$RUNNER_TEMP/player" --tests --source --verify
+            --out "$RUNNER_TEMP/player" --tests --source --verify --pgo
       - name: Verify the extracted player, guest pixels and SRAM
         if: env.CANDIDATE == 'true'
         run: |

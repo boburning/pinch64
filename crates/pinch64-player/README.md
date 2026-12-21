@@ -294,6 +294,31 @@ These counters begin again on a new session, restart or successful load.
 Pause, cancellation and load refusal preserve them. Ending the game
 drops the in-memory code cache.
 
+### Fast-forward
+
+`Player::set_fast_forward` asks for uncapped timed play. The event thread
+must turn it off whenever the game loses its keys. Each timed step reads it
+as the step starts. The guest runs exactly as at 1x: the same requests,
+inputs and guest clocks. Only host behavior changes:
+
+- Steps start without waiting. Audio is muted: each step drops its guest
+  audio and clears the output queue.
+- Pictures follow a 60 Hz host schedule: a field produces one only when
+  its step starts nearest the next due time, and slower hosts picture every
+  field. Other fields use `CartridgeSession::set_pictures(false)`, so they
+  skip the scanout wait and readback, and the previous picture stays on
+  screen.
+- `Observation::fast_forward` reports it while playing, with the guest time
+  over host time of the latest 250 ms window.
+- Leaving it, by release, pause, frame advance, a return that leaves the
+  game paused or a halt, re-anchors the 1x schedule at the current host
+  time, so no catch-up burst follows, and restarts audio from an empty
+  queue.
+
+The top speed depends on the host and the game. It is bounded by the cost
+of emulation and of the RDP commands the guest submits, which are never
+skipped.
+
 ### Timing boundaries
 
 Use [worker observations](src/player.rs) with the
@@ -308,6 +333,10 @@ cost and completion relative to a deadline separate.
 
 Pause retains the run and window. Resume, restart, a successful load, a
 halt, a request without guest progress or a frame-advance step clears them.
+Fast-forward also clears them as it starts and ends. Its uncapped steps stay
+out of the paced `worker_pacing` totals, the run, the window and input
+sampling, which all describe 1x play. `worker_pacing.uncapped_requests`
+counts them, so a paced interval must see it unchanged. See [fast-forward](#fast-forward).
 A refused load preserves them. Slint reports `worker_pacing.timeline`, a
 counter local to the open session. Restart and a successful state load
 change it. Pause, resume and a refused load leave it alone.
@@ -381,8 +410,9 @@ time before publication, guest polling and display.
 
 For a deliberate comparison, set `PINCH64_INPUT_DIGEST=1` before opening.
 `input_sha256` fingerprints the effective four-port inputs at worker
-requests. It spans the same requests as `worker_pacing`, including across
-restarts and loads. UI events and paused idle time add no requests.
+requests. It spans the paced `worker_pacing.requests`, the
+`uncapped_requests` of fast-forward and frame-advance steps, including
+across restarts and loads. UI events and paused idle time add no requests.
 Reopen for a fresh sequence. The digest can identify a known sequence.
 Keep it off for ordinary reports. See [headless comparisons](../../docs/TESTING.md)
 for matching `--input-digest` observations.

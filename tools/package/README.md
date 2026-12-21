@@ -82,7 +82,8 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   Cargo command and fails unless every player crate keeps the same features
   there. A profile only applies to identically built crates. It then runs the
   headless diagnostic without rendering on the benchmark images that
-  `tools/bench/roms.py` generates, 45 fields each, with `PINCH64_*`
+  `tools/bench/roms.py` generates, 45 fields each, by name from their
+  directory so the build path cannot change the counts, with `PINCH64_*`
   overrides removed. It merges the profiles in name order and leaves out
   functions whose symbol names contain `cranelift` or `RandomState`, whose
   counts vary between runs. `--verify` repeats the training and is what
@@ -93,6 +94,7 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   that digest and the `llvm-profdata` version under `profile_guided`.
   The instrumented build adds a second full release build and training
   time. The script deletes its build tree and raw profiles after merging.
+  The candidate and release workflows build both players this way.
   Guest results must not change. A profile changes only host code
   generation. [Measurements](https://github.com/boburning/pinch64/issues/10#issuecomment-7902427775)
 - The outputs are `pinch64-player-<commit12>-x86_64-pc-windows-msvc.zip`
