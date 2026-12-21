@@ -215,14 +215,29 @@ A peer accepts links from some peers and connects to others:
   N and exits, as a guest that crashed would. The host refuses a fresh
   guest once its own machine has ended. A resuming guest reads answers of
   up to 64 MiB.
-- **Host loss** (host-routed rooms). One guest is given `--standby ADDR`:
-  it listens there from setup and prints `standby ADDR`. The other guests
-  are given `--successor ADDR`. Every peer's invitation already pins
-  every other peer's key to its seat. A host given `--leave-at N` waits
-  until every guest holds its entries before request N, then closes its
-  links with code 3; one given `--vanish-at N` goes silent. When a guest's
-  link to the host ends this way (code 3, a drop, the idle timeout or a
-  reset), the standby guest takes over and the others link to it, as at
+- **Host loss** (host-routed rooms). A guest given `--standby ADDR`
+  listens there from setup, prints `standby ADDR` and offers to stand by:
+  its hello says ` standby ADDR`. Of the guests that offer, the host
+  agrees the one on the lowest port and says so in its welcome. The
+  standby guest is told `standby you` and then, on a line each, every
+  other guest's key pin and seat (`guest PIN PORTS`); every other guest is
+  told `standby ADDR PIN PORTS`, the standby guest's address, key pin and
+  seat. A guest takes those keys into its TLS pins, so a room of invited
+  guests, who pin only the host, can survive the host's loss too. A host
+  takes an offer of an unspecified address (`0.0.0.0` or `::`) as one of
+  the address the guest linked from (an IPv4-mapped one as IPv4). A
+  guest refuses standby lines unless it has one link and none it accepts,
+  a welcome that makes it the standby guest when it did not offer, one
+  that names a guest on its own or the host's ports, and one that names
+  another key for a seat it pinned, or another seat for a key it pinned.
+  A direct room's peer, and a host given `--rejoin-ms`, refuse a hello
+  that offers, and a host refuses an offer whose address does not read.
+  With no offer the room has no standby guest, as before. A host given
+  `--leave-at N` waits until every guest holds its entries before request
+  N, then closes its links with code 3; one given `--vanish-at N` goes
+  silent. When a guest's link to the host ends this way (code 3, a drop,
+  the idle timeout or a reset), the agreed standby guest takes over and
+  the others link to it, as at
   setup, with ` migrate A,B,C,D` after the hello's first line: how many
   entries of each port they hold. The standby guest accepts each
   remaining guest seat once, one after another, within `--timeout-ms`,
@@ -239,9 +254,13 @@ A peer accepts links from some peers and connects to others:
   timeout later. Only one takeover happens. A host lost during a pause
   makes the guests fail, as nobody would end the pause. So does a link to
   the standby guest that ends in any way but complete (`DONE`), since
-  only that guest may hold some pooled entries. These options do not mix with
-  `--rejoin-ms`, `--leave-at` or `--vanish-at`, and a setup or rejoin
-  hello with ` migrate` is refused. The standby guest sends each guest
+  only that guest may hold some pooled entries. `--standby` does not mix
+  with `--rejoin-ms`, `--leave-at` or `--vanish-at`. Every other guest of
+  the room follows the agreed standby guest, whatever its options; a
+  follower with `--rollback` matched in review, with a room driver
+  changed to pass it (the driver refuses `--rollback` with host loss).
+  A setup or rejoin hello
+  with ` migrate` is refused. The standby guest sends each guest
   only the entries past the counts it reported. A peer waits up to four
   times `--timeout-ms` for an entry instead of two, so that it outlasts
   finding the loss and the new links.
@@ -321,6 +340,34 @@ A peer accepts links from some peers and connects to others:
   `--latency-change R:M` sets a peer's injected latency to M ms from
   request R (or from its first request, for a guest that resumes later),
   to show it.
+- **Rollback.** A peer given `--rollback W` (1 to 60) does not wait for a
+  remote port's entry. It runs each request on its pace with the entry it
+  knows, or else a prediction: the port's last entry held in order, or
+  rest before the first. Its machine keeps the state from before every
+  request not yet confirmed. Before each request the peer looks for the
+  first request run whose entry for some port has since arrived and
+  differs from what it applied; it restores the state from before that
+  request and runs it and every later one again with what it knows now.
+  A request is confirmed once every port's entry has arrived and was the
+  one applied; the machine then drops the states before it. A peer runs
+  at most W requests past the confirmed ones and waits there. After its
+  last request it waits until every request is confirmed, so its
+  reported digests are all confirmed ones. A switch to rest or a stop is
+  taken as long as it lands at or after the confirmed requests: a peer
+  that ran past a switch to rest runs those requests again, and one that
+  ran past a stop drops the requests after it, also when the stop arrives
+  while the peer waits for confirmation. A pause is refused. `--delay`
+  still applies, so
+  `--delay 2 --rollback 8` predicts only what is later than two requests.
+  The window is the peer's own choice and is not in the hello or the
+  contract, since it does not change what the room computes. A peer that
+  runs ahead refuses `--leave-at`, `--vanish-at`, `--pause-at`,
+  `--rejoin-ms`, `--drop-at`, `--restart-at`, `--resume`, `--standby`,
+  `--readapt` and `--end-on-leave`: it has no settled
+  state to pause at, give to a guest or hand on, and a raised delay would
+  skip entries it predicted from. Reports add `rollback`: the window, the confirmed
+  requests, requests first run with a prediction, rollbacks, requests run
+  again and their time, the deepest rollback, and waits at the window.
 
 The expectation does not come from the transport. `room` runs one plain
 session that applies the script with the same delay, records the SHA-256 of
@@ -420,9 +467,12 @@ rejoin must name that request, and the restarted peer reports no rejoin.
 Latency leaves out the restarted peer's entries before its start, both
 those it took with the state and those it made before it exited.
 Every other peer must start at 0. In every other case nobody may rejoin.
-With `host-leaves` and `host-vanishes` (host-routed only) the second peer
-stands by, the others follow it, and the host leaves or vanishes at
-`--depart-at`. `matched` is then true only when the remaining peers match
+With `host-leaves` and `host-vanishes` (host-routed only) every guest
+offers to stand by, the host must agree the second peer, whose seat has
+the lowest port, and the host leaves or vanishes at `--depart-at`. Every
+peer that reports must name the agreed standby guest: the second peer
+itself, every other peer its address. `matched` is then true only when
+the remaining peers match
 the plain session up to one shared stop, the standby guest reports the
 host's ports gone for the case's reason, with held entries that give that
 stop, nobody else reports a departure, the standby guest took over with
@@ -433,7 +483,8 @@ A host that leaves must fix the stop at its leaving request plus the
 delay. `host-vanishes-unevenly` (four peers) makes this hold where it
 matters: the host withholds its entries from `--depart-at` - 3 on from the
 standby guest and vanishes at `--depart-at`, and so does the last guest,
-which follows no standby guest.
+which does not offer. These cases also run with `--invited`; the host
+then has no report when it vanished.
 `--latency-ms` and `--jitter-ms` go to every peer, together up to 500
 ms. With `--delay-auto MAX` (host-routed, paced, not with
 `guest-restarts`) every peer gets the range
@@ -447,6 +498,9 @@ the host is not lost. A raise must then be within the range and above the
 chosen delay, every peer must report it and have waited at its request
 (except a peer that left or stopped before it), and the plain session and
 the stop checks run with it.
+`--rollback W` goes to every peer, with `ok` or a case refused at setup,
+and without `--readapt` or `--end-on-leave`; the plain session is the same
+one, since rollback changes when a peer runs a request, not what it runs.
 With `--invited` (host-routed, with any case but a host's loss or the
 pinned-key refusals) the host issues an invitation for each guest seat
 and every guest links with its invitation instead of pins. `matched` then
@@ -815,6 +869,33 @@ Its default `aws-lc-rs` provider would bring `aws-lc-sys` 0.48.0 (ISC,
 Apache-2.0, MIT and BSD-3-Clause terms), whose build needs to be measured
 on every target before it is adopted.
 
+### Agreed standby
+
+The standby guest is agreed at setup rather than named on each guest's
+command line. With every guest offering, host-routed rooms of two, three
+and four peers (seats `1/2,3,4`, `1/2,3/4` and `1/2/3/4`) ran `host-leaves`
+and `host-vanishes` pinned and invited, the four-peer `host-vanishes` also
+with 30% loss and reordering, and `host-vanishes-unevenly`. On the final
+build 32 of 32 rooms matched in two rounds. On an earlier build four
+invited rooms whose host vanished failed only the driver's invitation
+check, which read the first report as the host's. Every peer that
+reported named the
+second peer, the standby guest on the lowest port, and the stops were
+those of the named standby before. Invited rooms, which could not survive
+the host's loss before, now do: their guests linked to the standby guest
+with the keys from the welcome.
+
+A build whose standby guest did not take the other guests' keys still
+matched pinned rooms, where every guest pins every key, but its invited
+guests could not link to it. A build whose host agreed the offer on the
+highest port made the driver report no match, pinned and invited. Unit
+tests check the offer in every hello, the welcome's lines both ways, an
+unspecified offered address, and each refusal of a guest. The
+regression rooms, drops, restarts, the earlier host-loss cases and 38
+invitation rooms matched or were refused as before on the final build; a
+host-loss room with
+`--invited`, refused before, now matches.
+
 ### Invitations
 
 Host-routed rooms of two, three and four peers (seats as above), 240
@@ -1007,6 +1088,60 @@ the host leaving or vanishing afterwards: every remaining peer took both
 changes, ran to the same request and matched the plain session with them.
 The room driver's own checks do not cover two departures.
 
+### Rollback over the transport
+
+Host-routed rooms of two and four peers (seats `1/2,3,4` and `1/2/3/4`),
+240 requests at 60 Hz, `--timeout-ms 2000`, two rounds. Each round ran four
+modes, delay 2, delay 4, `--delay 0 --rollback 8` and `--delay 2
+--rollback 8`, under five profiles: no faults, 15 ms and 30 ms each way,
+30 ms with up to 10 ms jitter, and 5% loss. All 80 rooms matched the plain
+session at every request. A room kept pace here when no peer started more
+than 60 of its 240 requests late:
+
+| Mode | Two peers | Four peers |
+| --- | --- | --- |
+| delay 2 | 6 of 10 | 3 of 10 |
+| delay 4 | 7 of 10 | 6 of 10 |
+| delay 0, rollback 8 | 0 of 10 | 0 of 10 |
+| delay 2, rollback 8 | 0 of 10 | 0 of 10 |
+
+No rollback room kept pace. A request took the machine thread about 11 ms
+on this 4-vCPU container, the trial's hash of the whole state included,
+out of a 16.7 ms field, which leaves little room for running requests
+again. Even two-peer rooms at delay 2 with no faults, which made at most
+one rollback, started 70 to 162 requests late. There a request took 13 to
+15 ms against 11 to 12 ms in the delay rooms, but delay 0 rollback rooms,
+which also keep a state per request, took 11 to 13 ms on their first
+runs, and the time to drop kept states is not counted. Why those rooms
+fell behind is not established: capture, drop and restore were not timed
+apart here (the [rollback reference](../../docs/MULTIPLAYER.md#measure-rollback-before-optimizing)
+timed them for a retail game). Each rollback runs requests again at the
+cost of a request. At delay 0 a peer
+made 54 to 60 rollbacks and ran 72 to 208 requests again on average per
+profile in two-peer rooms, and 83 to 113 rollbacks and 113 to 385
+requests in four-peer rooms; no rollback went deeper than the window of
+8. Once behind, a peer's pace does not catch up, so these counts measure
+cost, not added latency: in the matrix a rollback peer waited at most
+about 0.3 s at its window (later two-peer rooms at 30 ms with jitter
+waited up to about 0.9 s there), and its wait for confirmation after its
+last request is not reported, while four-peer delay 2 rooms with jitter waited about
+4.4 s in all per peer.
+
+Making the machine skip its restore made a two-peer room at 30 ms report
+no match. Predicting rest in place of the last entry still matched, with
+more rollbacks (74 against 64 in one room). Every case refused at setup
+was still refused with `--rollback 8`. Unit tests check the kept states'
+keys, the search for the first wrong request and the requests to run
+again, and the confirmed frontier, one against a toy machine over 200
+random arrival orders; running again from one request too late, or
+keeping or dropping one state too many, fails them.
+
+This agrees with the [rollback reference](../../docs/MULTIPLAYER.md#measure-rollback-before-optimizing):
+rollback needs a request well under the field's time, and cheaper kept
+states, to run ahead. Whether it does on a real GPU host remains
+owner-only evidence; on this container delay mode with a delay that covers
+the round trip is the profile that keeps pace.
+
 ### IPv6 and Windows
 
 Host: Windows 11 (build 26300) on an 8-core Ryzen 7 5700X, with WSL 3.0.5
@@ -1069,7 +1204,11 @@ is why an IPv6 link now binds `[::]`.
 - The trial trusts its peers' acknowledgements: one that claims more than
   was sent would make the sender skip entries.
 - More than one room per process, and late joiners.
-- Rollback over the transport. The trial runs delay sessions only.
+- Rollback over the transport beyond the cases above: with a pause, a
+  rejoin, a restart, a departure on purpose or the host's loss, with a
+  window agreed in the hello, with peers that mix delay and rollback, and
+  with a cheaper kept state than a whole `CartridgeSnapshot` per request.
+  A product would keep the confirmed state for a guest that links again.
 - Rendering, native engines, macOS and Android.
 - A resumed guest's own entries come from its script, as a replay
   would; a product would take them from the host or start that seat
@@ -1089,8 +1228,11 @@ is why an IPv6 link now binds `[::]`.
   run only with a separate build. If the host is lost while its switch to
   rest is on the way, a standby guest that did not get it waits for that
   seat and stops the room, and a guest that got it and ran past fails. The
-  standby guest is named in every invitation rather than agreed, its
-  address is assumed reachable from every guest, and the room's state,
+  host agrees the offering guest on the lowest port at setup, without
+  weighing the guests' links or checking that its address is reachable
+  from every guest (an unspecified address becomes the one the guest
+  linked from, which behind a NAT is not one the others can reach), and
+  agrees no second standby guest; and the room's state,
   saves and Paks stay with each peer. If the standby guest is lost too, or
   the host is lost during a pause, the guests fail. A late guest usually
   finds the room already ended. If only the standby guest's own link to
@@ -1116,9 +1258,8 @@ is why an IPv6 link now binds `[::]`.
   unpinned key did before; after setup the host takes only pinned and
   bound keys again. Invitations name the host's bound address, so a host that
   listens on an unspecified address gives one that no guest can reach.
-  The host trusts its own clock for expiry. Direct rooms and host loss
-  still need every key pinned: the standby guest does not learn the
-  invited guests' keys.
+  The host trusts its own clock for expiry. Direct rooms still need every
+  key pinned.
 - A pause in a direct room (a peer there that asks for one has its link
   closed), a second pause, a pause while a guest departs (tested with a
   separate build only), and a pause the

@@ -100,7 +100,8 @@ fast-forward, or the left trigger for slow motion. During play Back pauses
 when you release it, unless a trigger changed the speed while you held it.
 A trigger you were already holding, such as Z, stays in the game, so you
 can still pause while holding Z. Only Shift toggles a speed; Tab or F8 with
-Ctrl, Alt or another modifier does nothing during play.
+Ctrl, Alt or another modifier does nothing during play. The Keyboard panel
+can move fast-forward and slow motion to other keys.
 
 Press F9 during play to hold the game for frame advance. The picture
 stays and no menu opens. Each later F9 runs the game to its next video
@@ -120,7 +121,7 @@ Hold Tab during play to run the game as fast as this computer allows, as
 in many other emulators. Releasing it returns to normal speed at once.
 Shift+Tab turns fast-forward on until you press it again. During play Tab
 does not move focus; press Escape to pause and use the menu. Sound is muted
-during fast-forward. A notice in the top-left corner of the picture shows
+during fast-forward unless you turn it on (see below). A notice in the top-left corner of the picture shows
 the measured speed, such as "Fast forward 3.2×". The picture updates about
 60 times a second, or every field when the computer is slower than that.
 The game itself runs every field, so saves, timers and controls behave as
@@ -130,13 +131,19 @@ Hold F8 to play in slow motion, also muted, or press Shift+F8 to turn it
 on until you press Shift+F8 again. In the pause menu, **Fast-forward
 limit** cycles through Unlimited (the default), 150%, 200%, 300%, 400% and
 500%, and **Slow-motion speed** through 25%, 50% (the default) and 75%.
-Each choice is saved in the profile at once and applies to every game. A
+**Fast-forward sound** turns on sound during fast-forward. It plays in short
+pieces, because the game makes sound faster than it can be heard. Each choice is saved in the profile at once and applies to every game. A
 limit only caps fast-forward; it cannot go faster than this computer
 allows. Fast-forward wins while both are on.
 Pausing, frame advance or switching to another window turns both off;
 press the key again to continue. The picture left on screen when
 fast-forward ends can be a fraction of a second behind the game until the
-next field. None of these keys can be assigned to a game control. A
+next field. None of these keys can be assigned to a game control. To use
+other keys, choose **Fast-forward** or **Slow motion** at the end of the
+**Keyboard** list and press Tab, `, a function key other than F9 or F11, or a
+punctuation key. Shift with the new key toggles, as with Tab and F8.
+Choosing the key of the other speed control swaps them, and **Reset all
+keys** restores Tab and F8 as well. A
 trigger that changes speed stays out of the game until you release it.
 
 Open **Keyboard…** while paused to see all current bindings. Choose a

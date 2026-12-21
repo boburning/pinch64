@@ -18,7 +18,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
-use crate::input::{Context, Keys, Mods};
+use crate::input::{Context, Keys, Mods, speed_key};
 use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
@@ -417,6 +417,12 @@ impl Desktop {
                     return EventResult::Propagate;
                 }
                 if let PhysicalKey::Code(key) = event.physical_key {
+                    let speed = self.player.speed();
+                    if let (Some(fast), Some(slow)) =
+                        (speed_key(speed.fast_key), speed_key(speed.slow_key))
+                    {
+                        self.keys.set_speed_keys(fast, slow);
+                    }
                     let used = match event.state {
                         ElementState::Pressed => self.keys.press(
                             key,
@@ -497,12 +503,14 @@ impl Desktop {
             Intent::Setup => self.setup.open(&self.view),
             Intent::Paks => self.setup.open_paks(&self.view),
             Intent::Keyboard => self.keyboard.open(&self.player, &self.view),
-            Intent::FastLimit | Intent::SlowSpeed if self.speed_readable && !self.speed_saving => {
+            Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio
+                if self.speed_readable && !self.speed_saving =>
+            {
                 let speed = self.player.speed();
-                let next = if intent == Intent::FastLimit {
-                    speed.next_fast_limit()
-                } else {
-                    speed.next_slow_speed()
+                let next = match intent {
+                    Intent::FastLimit => speed.next_fast_limit(),
+                    Intent::SlowSpeed => speed.next_slow_speed(),
+                    _ => speed.toggle_fast_audio(),
                 };
                 self.speed_saving = self.player.change_speed(&self.profile, next);
                 self.speed_saving
@@ -715,7 +723,8 @@ impl Desktop {
         if self.setup.observe(ui, &next, self.closing) {
             self.menu.invalidate();
         }
-        self.keyboard.reconcile(&self.player, &next, self.closing);
+        self.keyboard
+            .reconcile(&mut self.player, &self.profile, &next, self.closing);
         self.progress.reconcile(&next, self.closing);
         if self.speed_saving && next.pending != Pending::SavingSettings {
             self.speed_saving = false;
@@ -827,6 +836,7 @@ impl Desktop {
             slow_motion: view.slow_motion && view.fast_forward.is_none(),
             fast_limit: i32::from(speed.fast_limit),
             slow_speed: i32::from(speed.slow_speed),
+            fast_audio: speed.fast_audio,
             speed_editable: self.speed_readable && !self.speed_saving,
             speed: view
                 .fast_forward

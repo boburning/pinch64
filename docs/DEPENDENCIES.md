@@ -410,7 +410,8 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 - **Licenses.** Use the resolved Cargo graph for package licenses and
   [deny.toml](../deny.toml) for the Cargo license policy. The workspace uses
   `GPL-3.0-or-later`. APFloat and applicable Cranelift/Wasmtime packages use
-  version-scoped `Apache-2.0 WITH LLVM-exception` allowances.
+  per-crate `Apache-2.0 WITH LLVM-exception` allowances that do not name a
+  version.
   [Apache-2.0 is compatible with GPLv3](https://www.gnu.org/licenses/license-list.html#apache2).
   The [LLVM exception](https://spdx.org/licenses/LLVM-exception.html)
   grants additional permissions for embedded code and GPLv2 linking.
@@ -458,8 +459,16 @@ as the single advisory, license, source and ban check. It covers:
   keeping path dependencies inside the workspace is contributor policy.
 
 Duplicate versions warn for investigation rather than being banned by count.
-The APFloat and Cranelift graphs use package-and-version exceptions for
-`Apache-2.0 WITH LLVM-exception` without a global allowance.
+The APFloat and Cranelift graphs use per-crate exceptions for
+`Apache-2.0 WITH LLVM-exception` without a global allowance. These exceptions
+name the crate but no version. The license compatibility depends on the
+expression, not the release. If a later version declares a license outside
+the global allow list and its exception, cargo-deny still rejects it.
+Version bumps of these crates therefore do not need a `deny.toml` change.
+Add a new crate of the release family by name. Do not add a versioned entry
+beside a version-free one: cargo-deny uses only the first matching exception.
+Notices and corresponding source for the shipped versions are checked by the
+package notice work (M5-05), not by this exception list.
 Install the tool with
 `cargo install --locked cargo-deny@0.22.3` (MIT OR Apache-2.0) and run:
 
@@ -1842,8 +1851,10 @@ coverage changes.
 
 Group SDL's Rust wrapper and native binding, the exact Cranelift pins, and the
 AndroidX Lifecycle modules. On a Cranelift update, verify the resolved compiler
-family and its Wasmtime helpers, and re-evaluate the version-scoped license
-exceptions in `deny.toml`.
+family and its Wasmtime helpers, and check that each crate in the family still
+declares `Apache-2.0 WITH LLVM-exception`. Add a `deny.toml` exception by name
+for any new crate in the family, and update the exact version in the dependency
+table above.
 
 Qualify compatibility sets together when the change requires it, including SDL's
 resolved native source, AGP/Gradle/JDK/SDK/NDK, and the AndroidX coroutines runtime

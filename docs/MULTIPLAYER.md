@@ -502,11 +502,13 @@ ports at rest, and the host tells the other guests on a stream it waits to
 see acknowledged. Every remaining peer switched at the same request and
 matched a plain run with the same switch to the end. A host setting
 stops the room at that request instead, as the trial first did. When the
-host itself leaves or is lost, a standby guest named in the invitation
-takes over: the other guests link to it under a new epoch, they pool what
-they hold of every seat that is gone, the host's and any guest's that did
-not link, and the room stops where those inputs end, as for a guest's
-departure. A guest or the host can ask
+host itself leaves or is lost, a standby guest takes over. The host
+agrees it at setup from the guests that offer and gives every guest its
+key and seat, and the standby guest every other guest's, so rooms of
+invited guests survive the host's loss as well. The other guests link to
+it under a new epoch, they pool what they hold of every seat that is
+gone, the host's and any guest's that did not link, and the room stops
+where those inputs end, as for a guest's departure. A guest or the host can ask
 for a pause: the host picks a request no peer can have passed and
 withholds later entries from each guest until it has heard of the pause.
 Every peer waits there, and the host resumes them together once all wait.
@@ -541,6 +543,19 @@ that raised the delay kept pace, and none of the ten rooms without it
 did. Three of five four-peer rooms fell behind after the raise, which
 starts their pacing again, for a cause not yet established. The trial
 does not lower the delay, which would skip or merge entries already sent.
+A peer can also [run ahead with rollback](../tools/quic-trial/README.md#rollback-over-the-transport):
+it runs each request on its pace with a remote entry it lacks predicted
+as that port's last held entry, keeps the machine state from before every
+unconfirmed request, and on a different entry restores the state before
+the first wrong request and runs forward again, reporting only confirmed
+digests. All 80 rollback and delay rooms in two rounds matched a plain
+run, but no rollback room kept 60 Hz pace on the 4-vCPU container: a
+request already took about 11 ms of the 16.7 ms field there, and each
+misprediction runs requests again. Rollback rooms with almost no
+mispredictions fell behind too, for a cause not yet established. On that host
+the delay profile, with a delay that covers the round trip, is the one
+that keeps pace; real-GPU headroom for rollback is still owner-only
+evidence.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and

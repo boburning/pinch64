@@ -731,7 +731,10 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     assert_eq!(player.speed(), defaults);
     assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
     assert_eq!(player.speed(), limited);
-    assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x01\x96\x00\x32".to_vec());
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"P64SPD\x02\x96\x00\x32\x00\x09\xF8".to_vec()
+    );
 
     // Another writer replaced the file: the stale write fails and the
     // session keeps its settings.
@@ -763,17 +766,34 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
         reopened.speed(),
         SpeedSettings {
             fast_limit: 0,
-            slow_speed: 25
+            slow_speed: 25,
+            ..defaults
+        }
+    );
+    drop(reopened);
+
+    // So does a current file with sound and rebound keys.
+    fs::write(&path, b"P64SPD\x02\x00\x00\x4B\x01\xF2\x60").unwrap();
+    let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(status.speed);
+    assert_eq!(
+        reopened.speed(),
+        SpeedSettings {
+            fast_limit: 0,
+            slow_speed: 75,
+            fast_audio: true,
+            fast_key: 0xF2,
+            slow_key: crate::speed::key::BACKQUOTE,
         }
     );
     drop(reopened);
 
     // An unreadable file warns, uses the defaults and is left in place.
-    fs::write(&path, b"P64SPD\x02\x00\x00\x32").unwrap();
+    fs::write(&path, b"P64SPD\x09\x00\x00\x32").unwrap();
     let (fallback, status) = Player::connect(&scratch.0, || {}).unwrap();
     assert!(!status.speed);
     assert_eq!(fallback.speed(), defaults);
-    assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x02\x00\x00\x32");
+    assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x09\x00\x00\x32");
 }
 
 /// A worker playing an idle guest that waits for interrupts. With `video`
@@ -1144,6 +1164,7 @@ fn speed_settings_limit_fast_forward_and_set_the_slow_motion_speed() {
     player.set_speed(SpeedSettings {
         fast_limit: 150,
         slow_speed: 25,
+        ..SpeedSettings::default()
     });
     player.set_fast_forward(true);
     wait_for(&mut player, &|view| {
@@ -1173,4 +1194,18 @@ fn speed_settings_limit_fast_forward_and_set_the_slow_motion_speed() {
     );
     assert_eq!(waits(&later), waits(&first));
     player.finish().unwrap();
+}
+
+#[test]
+fn fast_forward_sound_is_optional_and_stays_outside_audio_health() {
+    use super::StepAudio::*;
+    // (halted, paced, fast-forward, fast-forward sound setting)
+    assert_eq!(StepAudio::new(false, true, false, false), Play);
+    assert_eq!(StepAudio::new(false, true, false, true), Play);
+    assert_eq!(StepAudio::new(false, false, true, false), Mute);
+    assert_eq!(StepAudio::new(false, false, true, true), PlayOutsideHealth);
+    // Slow motion stays muted whatever the setting.
+    assert_eq!(StepAudio::new(false, false, false, true), Mute);
+    assert_eq!(StepAudio::new(true, true, false, false), Mute);
+    assert_eq!(StepAudio::new(true, false, true, true), Mute);
 }

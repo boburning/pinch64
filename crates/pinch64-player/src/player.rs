@@ -2784,6 +2784,28 @@ struct Active {
     mixer: Mixer,
 }
 
+/// What a step does with its guest audio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepAudio {
+    Mute,
+    Play,
+    /// Fast-forward sound, kept out of audio health, which describes 1x play.
+    PlayOutsideHealth,
+}
+
+impl StepAudio {
+    /// `sound` is the profile's fast-forward sound setting. Slow motion
+    /// and other unpaced steps stay muted.
+    fn new(halted: bool, paced: bool, fast: bool, sound: bool) -> Self {
+        match (halted, paced, fast && sound) {
+            (true, ..) => Self::Mute,
+            (false, true, _) => Self::Play,
+            (false, false, true) => Self::PlayOutsideHealth,
+            (false, false, false) => Self::Mute,
+        }
+    }
+}
+
 /// Host side of a fast-forward run. Guest work is never changed by it.
 struct FastRun {
     window_start: Instant,
@@ -3125,14 +3147,17 @@ impl Active {
         self.sync_save();
         let batches = self.session.take_audio();
         let halted = matches!(outcome, CartridgeField::Halted(_));
-        if halted || !paced {
-            self.mixer.clear(&exchange.audio);
-        } else {
-            if std::mem::take(&mut self.repaying) {
-                // Trim before this step's field so only real backlog goes.
-                exchange.audio.cap_backlog();
+        let sound = exchange.speed.lock().unwrap().fast_audio;
+        match StepAudio::new(halted, paced, fast, sound) {
+            StepAudio::Mute => self.mixer.clear(&exchange.audio),
+            StepAudio::Play => {
+                if std::mem::take(&mut self.repaying) {
+                    // Trim before this step's field so only real backlog goes.
+                    exchange.audio.cap_backlog();
+                }
+                self.mixer.deliver(&exchange.audio, &batches);
             }
-            self.mixer.deliver(&exchange.audio, &batches);
+            StepAudio::PlayOutsideHealth => self.mixer.deliver_uncounted(&exchange.audio, &batches),
         }
         // A field without a picture keeps the previous frame on screen.
         let delivered_field = outcome == CartridgeField::Field && picture;
@@ -3708,6 +3733,7 @@ fn run(
                 }
                 if let Some(active) = &mut active {
                     active.pacer = Pacer::new(60.0);
+                    active.repaying = false;
                 }
                 deadline = Instant::now();
                 let mut output = exchange.output.lock().unwrap();

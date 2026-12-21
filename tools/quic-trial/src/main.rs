@@ -25,6 +25,7 @@
 
 mod wire;
 
+use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -504,11 +505,9 @@ struct PeerOptions {
     /// Start without state: link to a running room and continue from the
     /// host's confirmed state.
     resume: bool,
-    /// On a guest, listen here from setup and take over as the room's host
-    /// if the host is lost.
+    /// On a guest, listen here from setup and offer to take over as the
+    /// room's host if the host is lost.
     standby: Option<SocketAddr>,
-    /// On a guest, the standby guest to link to if the host is lost.
-    successor: Option<SocketAddr>,
     /// On a host, send the guest on these ports no entry from this one
     /// on, so that the guests hold different counts when the host is lost.
     withhold: Option<(Vec<usize>, u32)>,
@@ -536,6 +535,10 @@ struct PeerOptions {
     /// again every this many requests, and change the delay at an agreed
     /// pause if they need another.
     readapt: Option<u32>,
+    /// Run up to this many requests ahead of the confirmed ones, with a
+    /// remote port's missing entry predicted, and run them again from the
+    /// state before the first wrong one once its entry arrives.
+    rollback: Option<u32>,
     image: PathBuf,
     script: PathBuf,
 }
@@ -559,8 +562,7 @@ impl PeerOptions {
     /// How long a peer waits for an entry, or for its links to finish: a
     /// lost peer is found by the idle timeout, and a rejoin or a new host
     /// may take longer.
-    fn longest_wait(&self) -> Duration {
-        let migrating = self.standby.is_some() || self.successor.is_some();
+    fn longest_wait(&self, migrating: bool) -> Duration {
         self.timeout * if migrating { 4 } else { 2 } + self.rejoin
     }
 }
@@ -604,7 +606,6 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
         restart_at: None,
         resume: false,
         standby: None,
-        successor: None,
         withhold: None,
         issue: Vec::new(),
         invite: None,
@@ -614,6 +615,7 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
         delay_auto: None,
         readapt: None,
         end_on_leave: false,
+        rollback: None,
         image: PathBuf::new(),
         script: PathBuf::new(),
     };
@@ -663,6 +665,7 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             "--delay-auto" => options.delay_auto = Some(number(value(&mut args, name)?, name)?),
             "--readapt" => options.readapt = Some(number(value(&mut args, name)?, name)?),
             "--end-on-leave" => options.end_on_leave = true,
+            "--rollback" => options.rollback = Some(number(value(&mut args, name)?, name)?),
             "--leave-at" => options.leave_at = Some(number(value(&mut args, name)?, name)?),
             "--vanish-at" => options.vanish_at = Some(number(value(&mut args, name)?, name)?),
             "--pause-at" => options.pause_at = Some(number(value(&mut args, name)?, name)?),
@@ -675,7 +678,6 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             "--restart-at" => options.restart_at = Some(number(value(&mut args, name)?, name)?),
             "--resume" => options.resume = true,
             "--standby" => options.standby = Some(number(value(&mut args, name)?, name)?),
-            "--successor" => options.successor = Some(number(value(&mut args, name)?, name)?),
             "--withhold" => {
                 let (ports, from) = value(&mut args, name)?
                     .split_once('@')
@@ -719,12 +721,10 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             || options.accept > 0
             || options.relay
             || !options.issue.is_empty()
-            || options.standby.is_some()
-            || options.successor.is_some()
             || !(options.ports.is_empty() || options.ports == invite.seat)
         {
             return Err(
-                "peer: --invite in place of --connect and --peer-pin, with no --ports but its seat, on a guest that neither accepts, relays, stands by nor follows a standby"
+                "peer: --invite in place of --connect and --peer-pin, with no --ports but its seat, on a guest that neither accepts nor relays"
                     .into(),
             );
         }
@@ -832,17 +832,11 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
                 .into(),
         );
     }
-    // Only a guest of a host-routed room stands by or follows a standby
-    // guest. A lost host's seat is not kept, so the two do not mix with
-    // rejoins.
-    if (options.standby.is_some() || options.successor.is_some())
-        && (!guest
-            || !options.rejoin.is_zero()
-            || leaving.is_some()
-            || (options.standby.is_some() && options.successor.is_some()))
-    {
+    // Only a guest of a host-routed room offers to stand by. A lost host's
+    // seat is not kept, so standing by does not mix with rejoins.
+    if options.standby.is_some() && (!guest || !options.rejoin.is_zero() || leaving.is_some()) {
         return Err(
-            "peer: one of --standby or --successor, without --rejoin-ms, --leave-at or --vanish-at, on a peer with one --connect and no --accept"
+            "peer: --standby without --rejoin-ms, --leave-at or --vanish-at, on a peer with one --connect and no --accept"
                 .into(),
         );
     }
@@ -893,9 +887,107 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
     if options.withhold.is_some() && !options.relay {
         return Err("peer: --withhold on a relaying host".into());
     }
+    // A peer that runs ahead has no settled state to pause at, give a
+    // guest that links again or hand to a standby guest, and a raised
+    // delay would skip entries it predicted from.
+    if let Some(window) = options.rollback
+        && (!(1..=60).contains(&window)
+            || leaving.is_some()
+            || options.pause_at.is_some()
+            || !options.rejoin.is_zero()
+            || options.drop_at.is_some()
+            || options.restart_at.is_some()
+            || options.resume
+            || options.standby.is_some()
+            || options.readapt.is_some()
+            || options.end_on_leave)
+    {
+        return Err(
+            "peer: --rollback 1 to 60, without --leave-at, --vanish-at, --pause-at, --rejoin-ms, --drop-at, --restart-at, --resume, --standby, --readapt or --end-on-leave"
+                .into(),
+        );
+    }
     options.image = image.into();
     options.script = script.into();
     Ok(options)
+}
+
+/// The machine thread: runs requests and gives its state on order, and on
+/// a peer that runs ahead keeps and goes back to earlier states.
+fn machine_thread(
+    bytes: Vec<u8>,
+    restore: Option<Vec<u8>>,
+    give_state: std::sync::mpsc::Sender<Vec<u8>>,
+    requests: std::sync::mpsc::Receiver<Order>,
+    machine_done: tokio::sync::mpsc::UnboundedSender<([u8; 32], u128)>,
+    keep: bool,
+    first: u32,
+) -> Result<(), String> {
+    let mut session = boot(&bytes);
+    if let Some(bytes) = restore {
+        let snapshot = pinch64_host::CartridgeSnapshot::from_bytes(&bytes, &session)
+            .map_err(|error| format!("the host's state: {error:?}"))?;
+        session
+            .restore_owned(snapshot)
+            .map_err(|error| format!("the host's state: {error:?}"))?;
+        // The driver checks the restored state against the plain run.
+        if give_state.send(digest(&session).to_vec()).is_err() {
+            return Ok(());
+        }
+    }
+    // A peer that runs ahead keeps the state from before each request
+    // it may run again, by request.
+    let mut ran = first;
+    let mut kept = keep.then(|| Kept::new(ran, session.snapshot().expect("a request boundary")));
+    for command in requests {
+        match command {
+            Order::Run(ports, keep) => {
+                let start = Instant::now();
+                run(&mut session, ports);
+                ran += 1;
+                let digest = if keep && let Some(kept) = &mut kept {
+                    let snapshot = session
+                        .snapshot()
+                        .expect("a request boundary without RDP output");
+                    let digest = Sha256::digest(snapshot.to_bytes()).into();
+                    kept.keep(ran, snapshot);
+                    digest
+                } else {
+                    digest(&session)
+                };
+                if machine_done
+                    .send((digest, start.elapsed().as_nanos()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Order::Rewind(request) => {
+                let snapshot = kept
+                    .as_mut()
+                    .and_then(|kept| kept.rewind(request))
+                    .ok_or_else(|| format!("no state kept from before request {request}"))?;
+                session
+                    .restore(snapshot)
+                    .map_err(|error| format!("the state before {request}: {error:?}"))?;
+                ran = request;
+            }
+            Order::Forget(request) => {
+                if let Some(kept) = &mut kept {
+                    kept.forget(request);
+                }
+            }
+            Order::State => {
+                let snapshot = session
+                    .snapshot()
+                    .expect("a request boundary without RDP output");
+                if give_state.send(snapshot.to_bytes()).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn boot(bytes: &[u8]) -> CartridgeSession {
@@ -986,6 +1078,14 @@ enum Arrival {
     Migrate([u32; 4]),
 }
 
+/// What a guest's hello shows beyond its seat and session: an invitation's
+/// secret, and where it offers to stand by.
+#[derive(Clone, Copy, Default)]
+struct Shows<'a> {
+    secret: Option<&'a [u8; 16]>,
+    offer: Option<SocketAddr>,
+}
+
 /// The connecting peer's setup message: one line of words, then its
 /// contract. `you` is the seat its invitation binds to the accepting
 /// peer's key.
@@ -995,10 +1095,15 @@ fn hello(
     you: &[usize],
     delay: &str,
     fields: u32,
-    secret: Option<&[u8; 16]>,
+    shows: Shows<'_>,
     arrival: Arrival,
 ) -> Vec<u8> {
-    let invite = secret.map_or_else(String::new, |secret| format!(" invite {}", hex(secret)));
+    let invite = shows
+        .secret
+        .map_or_else(String::new, |secret| format!(" invite {}", hex(secret)));
+    let offer = shows
+        .offer
+        .map_or_else(String::new, |address| format!(" standby {address}"));
     let tail = match arrival {
         Arrival::Setup => String::new(),
         Arrival::Fresh => " fresh".into(),
@@ -1007,7 +1112,7 @@ fn hello(
         }
     };
     format!(
-        "hello ports {} you {} delay {delay} fields {fields}{invite}{tail}\n{contract}",
+        "hello ports {} you {} delay {delay} fields {fields}{invite}{offer}{tail}\n{contract}",
         port_list(ports),
         port_list(you),
     )
@@ -1033,6 +1138,33 @@ fn arrival(message: &[u8]) -> Arrival {
             })
             .map_or(Arrival::Setup, Arrival::Migrate),
         _ => Arrival::Setup,
+    }
+}
+
+/// Where a guest that offers to stand by listens, as its hello says.
+/// `Err` for an offer whose address does not read.
+fn standby_offer(message: &[u8]) -> Result<Option<SocketAddr>, ()> {
+    let first = message.split(|&byte| byte == b'\n').next().unwrap_or(&[]);
+    let first = std::str::from_utf8(first).map_err(|_| ())?;
+    let words: Vec<&str> = first.split(' ').collect();
+    let Some(at) = words.iter().position(|&word| word == "standby") else {
+        return Ok(None);
+    };
+    words
+        .get(at + 1)
+        .and_then(|address| address.parse().ok())
+        .map(Some)
+        .ok_or(())
+}
+
+/// Where a host tells guests to find an offering guest: an unspecified
+/// address is taken as the one that guest linked from.
+fn reachable_offer(offer: SocketAddr, linked_from: SocketAddr) -> SocketAddr {
+    if offer.ip().is_unspecified() {
+        // A dual-stack host sees an IPv4 guest as IPv4-mapped IPv6.
+        SocketAddr::new(linked_from.ip().to_canonical(), offer.port())
+    } else {
+        offer
     }
 }
 
@@ -1066,6 +1198,11 @@ fn check_hello(
         Arrival::Migrate(_) => {
             words.truncate(words.len() - 2);
         }
+    }
+    // A guest that offers to stand by says where it listens; the host
+    // checks it on its own.
+    if words.len() >= 11 && words[words.len() - 2] == "standby" {
+        words.truncate(words.len() - 2);
     }
     // An invited guest shows its secret; the host checks it on its own.
     if words.len() == 11 && words[9] == "invite" {
@@ -1422,6 +1559,8 @@ struct Room {
     bound: Vec<([u8; 32], Vec<usize>)>,
     /// The delay the host chose, if it chose one.
     agreed: Option<Agreed>,
+    /// The standby guest the host agreed, if any.
+    standby: Option<Standby>,
 }
 
 /// The state a host gives a guest that lost its own: the host's machine
@@ -1521,7 +1660,30 @@ impl Resume {
     }
 }
 
-/// Link to every peer, agree on the session, or say why not.
+/// How this peer links out: TLS 1.3 with its own certificate, to the
+/// server certificates `verifier` takes.
+fn client_config(
+    verifier: Arc<Pinned>,
+    certificate: &CertificateDer<'static>,
+    key: &PrivateKeyDer<'static>,
+    timeout: Duration,
+) -> Result<quinn::ClientConfig, String> {
+    let provider = verifier.provider.clone();
+    let mut client_tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|error| error.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_client_auth_cert(vec![certificate.clone()], key.clone_key())
+        .map_err(|error| error.to_string())?;
+    client_tls.alpn_protocols = vec![ALPN.to_vec()];
+    let mut client = quinn::ClientConfig::new(Arc::new(
+        QuicClientConfig::try_from(client_tls).map_err(|error| error.to_string())?,
+    ));
+    client.transport_config(transport(timeout));
+    Ok(client)
+}
+
 /// How this peer accepts links: TLS 1.3 with its own certificate, and the
 /// client certificates `verifier` takes.
 fn server_config(
@@ -1562,18 +1724,7 @@ async fn setup(
         provider: provider.clone(),
     });
     let host_pin = pin_of(&certificate);
-    let mut client_tls = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|error| error.to_string())?
-        .dangerous()
-        .with_custom_certificate_verifier(pinned.clone())
-        .with_client_auth_cert(vec![certificate.clone()], key.clone_key())
-        .map_err(|error| error.to_string())?;
-    client_tls.alpn_protocols = vec![ALPN.to_vec()];
-    let mut client = quinn::ClientConfig::new(Arc::new(
-        QuicClientConfig::try_from(client_tls).map_err(|error| error.to_string())?,
-    ));
-    client.transport_config(transport(options.timeout));
+    let client = client_config(pinned.clone(), &certificate, &key, options.timeout)?;
     // A standby guest listens from setup, so that the other guests know
     // where to link if the host is lost.
     let mut endpoint = match options.listen.or(options.standby) {
@@ -1711,12 +1862,47 @@ async fn setup(
                     options.timeout,
                 )?));
             }
+            // A guest takes the agreed standby's keys: the standby guest
+            // those of the guests that will link to it, and every other
+            // guest the standby guest's.
+            let learned: Vec<[u8; 32]> = match &terms.standby {
+                Some(Standby::Me(guests)) if !options.relay => {
+                    guests.iter().map(|(pin, _)| *pin).collect()
+                }
+                Some(Standby::Other { pin, .. }) if !options.relay => vec![*pin],
+                _ => Vec::new(),
+            };
+            if !learned.is_empty() {
+                let mut pins = pinned.pins.clone();
+                pins.extend(learned);
+                let verifier = Pinned {
+                    pins,
+                    open: false,
+                    provider: pinned.provider.clone(),
+                };
+                if matches!(terms.standby, Some(Standby::Me(_))) {
+                    endpoint.set_server_config(Some(server_config(
+                        verifier,
+                        &certificate,
+                        &key,
+                        options.timeout,
+                    )?));
+                } else {
+                    endpoint.set_default_client_config(client_config(
+                        Arc::new(verifier),
+                        &certificate,
+                        &key,
+                        options.timeout,
+                    )?);
+                }
+            }
             Ok(Ok(Room {
                 endpoint,
                 links,
                 resume,
                 bound,
                 agreed: terms.agreed,
+                standby: terms.standby,
             }))
         }
         Err(refusal) => {
@@ -1765,7 +1951,11 @@ async fn admit(
     mut resume: Option<&mut Option<Resume>>,
     terms: &mut Terms,
 ) -> Result<Result<Vec<Link>, String>, String> {
-    let Terms { offers, agreed } = terms;
+    let Terms {
+        offers,
+        agreed,
+        standby: agreed_standby,
+    } = terms;
     let mut links: Vec<Link> = Vec::new();
     let opened = |links: &[Link]| -> Vec<quinn::Connection> {
         links.iter().map(|link| link.connection.clone()).collect()
@@ -1808,7 +1998,11 @@ async fn admit(
             you,
             &options.delay_word(),
             options.fields,
-            options.invite.as_ref().map(|invite| &invite.secret),
+            Shows {
+                secret: options.invite.as_ref().map(|invite| &invite.secret),
+                // A standby guest's endpoint listens where it offers.
+                offer: options.standby.and(endpoint.local_addr().ok()),
+            },
             if resume.is_some() {
                 Arrival::Fresh
             } else {
@@ -1853,7 +2047,8 @@ async fn admit(
                 ),
             );
         }
-        let mut words: Vec<&str> = text.trim_end().split(' ').collect();
+        let (first, rest) = text.split_once('\n').unwrap_or((&text, ""));
+        let mut words: Vec<&str> = first.split(' ').collect();
         // A host that chooses the delay names it after the epoch.
         let chosen = match words[..] {
             [.., "delay", chosen] if words.len() == 9 => chosen.parse::<u32>().ok(),
@@ -1871,6 +2066,25 @@ async fn admit(
         let Some(((remote, own), epoch)) = welcome else {
             return refuse(&all, "the answer is malformed".into());
         };
+        // The standby guest the host agreed, if this guest can take it.
+        let standby = match parse_standby(rest) {
+            Err(problem) => return refuse(&all, problem),
+            Ok(standby) => standby,
+        };
+        let follows = options.connect.len() == 1 && options.accept == 0;
+        if let Some(standby) = &standby
+            && let Some(problem) = standby_problem(
+                standby,
+                follows,
+                options.standby.is_some(),
+                &options.ports,
+                &own,
+                &options.pins,
+            )
+        {
+            return refuse(&all, format!("the peer at {target}: {problem}"));
+        }
+        *agreed_standby = standby;
         match (options.delay_auto, chosen) {
             (None, None) => {}
             (Some(most), Some(chosen)) if (options.delay..=most).contains(&chosen) => {
@@ -1921,6 +2135,8 @@ async fn admit(
     // Accept the other peers, then answer them all at once, so that none
     // boots in a room that another peer cannot join.
     let mut hellos: Vec<(quinn::Connection, quinn::SendStream, _)> = Vec::new();
+    // Per hello, where its guest offers to stand by.
+    let mut offered: Vec<Option<SocketAddr>> = Vec::new();
     // On a failure, the peers already accepted learn of it at once.
     let pending = |links: &[Link], hellos: &[(quinn::Connection, quinn::SendStream, _)]| {
         let mut all = opened(links);
@@ -2009,6 +2225,23 @@ async fn admit(
                 }
             }
         });
+        // Only a host-routed host agrees a standby guest, and its room
+        // keeps no seat for a rejoin, as a lost host's seat is not kept.
+        // An offer of an unspecified address is taken as one of the
+        // address the guest linked from, which the other guests can more
+        // likely reach.
+        let offer = standby_offer(&message).map(|offer| {
+            offer.map(|address| reachable_offer(address, connection.remote_address()))
+        });
+        let verdict = verdict.and_then(|theirs| match offer {
+            Err(()) => Err(vec!["the hello's standby address is malformed".into()]),
+            Ok(Some(_)) if !options.relay || !options.rejoin.is_zero() => Err(vec![
+                "only a host-routed host that keeps no seat for a rejoin agrees a standby".into(),
+            ]),
+            Ok(_) => Ok(theirs),
+        });
+        let offer = offer.ok().flatten();
+        offered.push(offer);
         hellos.push((connection, send, verdict));
     }
     let mut owners: Vec<&[usize]> = vec![&options.ports];
@@ -2053,8 +2286,37 @@ async fn admit(
         }
         _ => String::new(),
     };
+    // The standby guest: of those that offer, the one on the lowest port.
+    let members: Vec<Option<Member>> = hellos
+        .iter()
+        .map(|(connection, _, verdict)| {
+            Some((identity(connection)?, verdict.as_ref().ok()?.clone()))
+        })
+        .collect();
+    let standby = if refused {
+        None
+    } else {
+        offered
+            .iter()
+            .zip(&members)
+            .enumerate()
+            .filter_map(|(index, (offer, member))| Some((index, (*offer)?, member.as_ref()?)))
+            .min_by_key(|(_, _, (_, seat))| seat[0])
+            .map(|(index, address, _)| (index, address))
+    };
+    if let Some((index, address)) = standby
+        && let Some((pin, seat)) = &members[index]
+    {
+        *agreed_standby = Some(Standby::Other {
+            address,
+            pin: *pin,
+            seat: seat.clone(),
+        });
+    }
     let mut answered = Vec::new();
-    for ((connection, mut send, verdict), refusal) in hellos.into_iter().zip(&refusals) {
+    for (index, ((connection, mut send, verdict), refusal)) in
+        hellos.into_iter().zip(&refusals).enumerate()
+    {
         let text = match (refusal, &room_problem, verdict) {
             (Some(reasons), _, _) => format!("refused\n{}\n", reasons.join("\n")),
             (None, Some(problem), _) => format!("refused\n{problem}\n"),
@@ -2069,9 +2331,10 @@ async fn admit(
                     options.ports.clone()
                 };
                 let text = format!(
-                    "welcome ports {} own {} epoch {epoch}{chosen}\n",
+                    "welcome ports {} own {} epoch {epoch}{chosen}\n{}",
                     port_list(&sends),
-                    port_list(&options.ports)
+                    port_list(&options.ports),
+                    standby_lines(index, standby, &members)
                 );
                 links.push(Link::new(connection.clone(), epoch, sends, theirs));
                 text
@@ -2119,6 +2382,129 @@ async fn admit(
 struct Terms {
     offers: Vec<Offer>,
     agreed: Option<Agreed>,
+    /// The standby guest the host agreed, as this peer knows it.
+    standby: Option<Standby>,
+}
+
+/// A guest's key and seat.
+type Member = ([u8; 32], Vec<usize>);
+
+/// The guest that takes over if the host is lost, as the host agreed it at
+/// setup from the guests that offered.
+#[derive(Clone, Debug, PartialEq)]
+enum Standby {
+    /// This guest, with every other guest's key and seat.
+    Me(Vec<Member>),
+    /// Another guest: where it listens, its key and its seat.
+    Other {
+        address: SocketAddr,
+        pin: [u8; 32],
+        seat: Vec<usize>,
+    },
+}
+
+/// What a host's welcome adds for the guest of hello `index`: the standby
+/// guest's lines, if it agreed one.
+fn standby_lines(
+    index: usize,
+    standby: Option<(usize, SocketAddr)>,
+    members: &[Option<Member>],
+) -> String {
+    let Some((chosen, address)) = standby else {
+        return String::new();
+    };
+    if index == chosen {
+        let mut text = String::from("standby you\n");
+        for (other, member) in members.iter().enumerate() {
+            if let (true, Some((pin, seat))) = (other != chosen, member) {
+                text.push_str(&format!("guest {} {}\n", hex(pin), port_list(seat)));
+            }
+        }
+        text
+    } else {
+        let (pin, seat) = members[chosen].as_ref().expect("an accepted guest");
+        format!("standby {address} {} {}\n", hex(pin), port_list(seat))
+    }
+}
+
+/// Why a guest cannot take the standby guest its host agreed: only a
+/// guest with one link takes one, it is this guest only if it offered,
+/// no seat it names is this guest's or the host's, and a seat or key it
+/// names that this guest pinned must be the pinned pair.
+fn standby_problem(
+    standby: &Standby,
+    follows: bool,
+    offered: bool,
+    own: &[usize],
+    host: &[usize],
+    pins: &[Member],
+) -> Option<String> {
+    let members = match standby {
+        Standby::Me(guests) => guests.clone(),
+        Standby::Other { pin, seat, .. } => vec![(*pin, seat.clone())],
+    };
+    if !follows {
+        return Some("only a guest with one link takes a standby guest".into());
+    }
+    if matches!(standby, Standby::Me(_)) && !offered {
+        return Some("it made this guest the standby guest, which did not offer".into());
+    }
+    for member in &members {
+        let (_, seat) = member;
+        if overlap(seat, own) || overlap(seat, host) {
+            return Some(format!(
+                "it names a guest on ports {}, this guest's or the host's",
+                port_list(seat)
+            ));
+        }
+        // A pinned seat keeps its key, and a pinned key its seat.
+        let pinned = pins
+            .iter()
+            .any(|(key, held)| overlap(held, seat) || *key == member.0);
+        if pinned && !pins.contains(member) {
+            return Some(format!(
+                "it names another key for ports {} than this guest pinned",
+                port_list(seat)
+            ));
+        }
+    }
+    None
+}
+
+/// The standby lines of a welcome, after its first line.
+fn parse_standby(lines: &str) -> Result<Option<Standby>, String> {
+    let malformed = || "the welcome's standby lines are malformed".to_owned();
+    let mut lines = lines.lines();
+    let Some(first) = lines.next() else {
+        return Ok(None);
+    };
+    let words: Vec<&str> = first.split(' ').collect();
+    let standby = match words[..] {
+        ["standby", "you"] => {
+            let mut guests = Vec::new();
+            for line in lines.by_ref() {
+                let words: Vec<&str> = line.split(' ').collect();
+                let ["guest", pin, seat] = words[..] else {
+                    return Err(malformed());
+                };
+                guests.push((
+                    unhex(pin).ok_or_else(malformed)?,
+                    parse_ports(seat).ok_or_else(malformed)?,
+                ));
+            }
+            Standby::Me(guests)
+        }
+        ["standby", address, pin, seat] => Standby::Other {
+            address: address.parse().map_err(|_| malformed())?,
+            pin: unhex(pin).ok_or_else(malformed)?,
+            seat: parse_ports(seat).ok_or_else(malformed)?,
+        },
+        _ => return Err(malformed()),
+    };
+    if lines.next().is_some() {
+        return Err(malformed());
+    }
+    Ok(Some(standby))
 }
 
 /// The delay a room's host chose at setup, and on a host the round trips
@@ -2569,6 +2955,9 @@ struct Peer<'a> {
     running: bool,
     /// Requests the machine has run.
     done: u32,
+    /// Requests run with the entries every peer made: all of them, but on
+    /// a peer that runs ahead.
+    confirmed: u32,
     /// The first request this peer ran: where it resumed, or 0.
     start: u32,
     /// Guests without state that linked while the machine ran.
@@ -2580,14 +2969,162 @@ struct Peer<'a> {
     /// On a standby guest that took over, or a guest that linked to it.
     took_over: Option<serde_json::Value>,
     migrated: Option<serde_json::Value>,
+    /// The standby guest the host agreed at setup.
+    standby: Option<Standby>,
+    /// Each key's seat, for a takeover.
+    seats: Vec<Member>,
 }
 
 /// What the session asks of the machine thread.
 enum Order {
-    /// Run a request with these ports.
-    Run([Option<ControllerState>; 4]),
+    /// Run a request with these ports; with `true`, keep the state after
+    /// it to run again from.
+    Run(Ports, bool),
     /// Give the state after the last request, encoded.
     State,
+    /// Go back to the kept state from before this request, and drop the
+    /// ones after it.
+    Rewind(u32),
+    /// Drop the kept states from before this request.
+    Forget(u32),
+}
+
+type Ports = [Option<ControllerState>; 4];
+
+/// The machine states a peer that runs ahead may go back to, each under
+/// the request it comes before.
+struct Kept<S>(BTreeMap<u32, S>);
+
+impl<S> Kept<S> {
+    /// Start with the state before the first request.
+    fn new(first: u32, state: S) -> Self {
+        Self(BTreeMap::from([(first, state)]))
+    }
+
+    fn keep(&mut self, before: u32, state: S) {
+        self.0.insert(before, state);
+    }
+
+    /// The state before this request, once the ones after it are dropped.
+    fn rewind(&mut self, request: u32) -> Option<&S> {
+        self.0.split_off(&(request + 1));
+        self.0.get(&request)
+    }
+
+    /// Drop the states before this request.
+    fn forget(&mut self, request: u32) {
+        self.0 = self.0.split_off(&request);
+    }
+}
+
+/// What a peer that runs ahead has run past its confirmed requests.
+#[derive(Default)]
+struct Speculation {
+    /// Every request before this one applied the entries every peer made.
+    frontier: u32,
+    /// From the frontier on, the ports each request run applied.
+    used: VecDeque<Ports>,
+    rollbacks: u64,
+    replayed: u64,
+    replay_ns: u128,
+    /// Requests first run with a predicted entry.
+    predicted: u64,
+    /// The most requests run again at once.
+    deepest: u32,
+    window_stalls: u64,
+    window_stall_ns: u128,
+}
+
+impl Speculation {
+    /// The first request run whose entry for some port is now known and
+    /// differs from what it applied. `known` gives a request's entry for a
+    /// connected port, or `None` while it has not arrived.
+    fn wrong(&self, known: impl Fn(u32, usize) -> Option<ControllerState>) -> Option<u32> {
+        (self.frontier..)
+            .zip(&self.used)
+            .find(|&(request, used)| {
+                (0..4).any(|port| {
+                    used[port].is_some()
+                        && known(request, port).is_some_and(|state| used[port] != Some(state))
+                })
+            })
+            .map(|(request, _)| request)
+    }
+
+    /// The requests to run again, from the state before the first wrong
+    /// one through the last one run.
+    fn rerun(
+        &self,
+        known: impl Fn(u32, usize) -> Option<ControllerState>,
+    ) -> Option<std::ops::Range<u32>> {
+        let ran = self.frontier + self.used.len() as u32;
+        self.wrong(known).map(|wrong| wrong..ran)
+    }
+
+    /// Move the frontier past every request whose entries are all known
+    /// and were all applied.
+    fn confirm(&mut self, known: impl Fn(u32, usize) -> Option<ControllerState>) {
+        while let Some(used) = self.used.front() {
+            let backed =
+                (0..4).all(|port| used[port].is_none() || known(self.frontier, port) == used[port]);
+            if !backed {
+                break;
+            }
+            self.used.pop_front();
+            self.frontier += 1;
+        }
+    }
+}
+
+/// On a peer that runs ahead: run again, from the state before it, the
+/// first request whose applied entries turned out wrong and every one
+/// after it, then confirm what the entries now back.
+async fn reconcile(
+    peer: &mut Peer<'_>,
+    speculation: &mut Speculation,
+    digests: &mut [[u8; 32]],
+    fields: &mut tokio::sync::mpsc::UnboundedReceiver<([u8; 32], u128)>,
+    all: &[usize],
+    rest: Ports,
+) -> Result<(), String> {
+    if let Some(again) = speculation.rerun(|request, port| peer.known(request, port)) {
+        debug_assert_eq!(again.end, peer.done);
+        let wrong = again.start;
+        let started = Instant::now();
+        let machine = peer
+            .machine
+            .clone()
+            .expect("the machine runs until the last request");
+        machine
+            .send(Order::Rewind(wrong))
+            .map_err(|_| "the emulation thread stopped")?;
+        speculation.rollbacks += 1;
+        speculation.deepest = speculation.deepest.max(peer.done - wrong);
+        for request in again {
+            let (ports, _) = peer.guess(request, all, rest);
+            machine
+                .send(Order::Run(ports, true))
+                .map_err(|_| "the emulation thread stopped")?;
+            peer.running = true;
+            let (digest, _) = peer.field(fields).await?;
+            peer.running = false;
+            digests[(request - peer.start) as usize] = digest;
+            speculation.used[(request - speculation.frontier) as usize] = ports;
+            speculation.replayed += 1;
+        }
+        speculation.replay_ns += started.elapsed().as_nanos();
+    }
+    let before = speculation.frontier;
+    speculation.confirm(|request, port| peer.known(request, port));
+    if speculation.frontier > before {
+        peer.machine
+            .as_ref()
+            .expect("the machine runs until the last request")
+            .send(Order::Forget(speculation.frontier))
+            .map_err(|_| "the emulation thread stopped")?;
+    }
+    peer.confirmed = speculation.frontier;
+    Ok(())
 }
 
 impl Peer<'_> {
@@ -2704,7 +3241,7 @@ impl Peer<'_> {
             self.rejoin().await?;
         }
         if self.host_lost.is_some() {
-            if self.options.standby.is_some() {
+            if matches!(self.standby, Some(Standby::Me(_))) {
                 self.take_over().await;
             } else {
                 self.migrate().await?;
@@ -2726,8 +3263,8 @@ impl Peer<'_> {
         let options = self.options;
         let host = self.host_seat.clone();
         // A seat already at rest is not waited for: it stays at rest.
-        let mut waiting: Vec<Vec<usize>> = options
-            .pins
+        let mut waiting: Vec<Vec<usize>> = self
+            .seats
             .iter()
             .map(|(_, seat)| seat.clone())
             .filter(|seat| *seat != host)
@@ -2855,7 +3392,7 @@ impl Peer<'_> {
             let Arrival::Migrate(held) = arrival(&hello) else {
                 return Err("the room's host was lost: only its guests link now".to_owned());
             };
-            if let Some(problem) = seat_problem(&options.pins, pin, &theirs) {
+            if let Some(problem) = seat_problem(&self.seats, pin, &theirs) {
                 return Err(problem);
             }
             if !waiting.contains(&theirs) {
@@ -2953,7 +3490,15 @@ impl Peer<'_> {
 
     async fn try_successor(&self, held: [u32; 4]) -> Result<Link, String> {
         let options = self.options;
-        let target = options.successor.expect("a guest that follows a standby");
+        let Some(Standby::Other {
+            address: target,
+            pin: standby_pin,
+            seat,
+        }) = &self.standby
+        else {
+            unreachable!("a guest that follows an agreed standby guest");
+        };
+        let target = *target;
         let connecting = self
             .endpoint
             .connect(target, "pinch64-peer")
@@ -2977,26 +3522,20 @@ impl Peer<'_> {
             .open_bi()
             .await
             .map_err(|error| refuse(format!("the peer closed the link: {error}")))?;
-        // The standby guest's key holds its seat, which is not the host's.
-        let pin = identity(&connection);
-        let you = options
-            .pins
-            .iter()
-            .find(|(held, _)| pin == Some(*held))
-            .map(|(_, seat)| seat.clone())
-            .filter(|seat| *seat != self.host_seat)
-            .ok_or_else(|| {
-                refuse(format!(
-                    "the peer at {target}: its key holds no guest's seat"
-                ))
-            })?;
+        // The agreed standby guest's key holds its seat.
+        if identity(&connection) != Some(*standby_pin) {
+            return Err(refuse(format!(
+                "the peer at {target}: its key is not the agreed standby guest's"
+            )));
+        }
+        let you = seat.clone();
         let message = hello(
             self.contract_text,
             &options.ports,
             &you,
             &options.delay_word(),
             options.fields,
-            None,
+            Shows::default(),
             Arrival::Migrate(held),
         );
         send.write_all(&message)
@@ -3238,13 +3777,18 @@ impl Peer<'_> {
         match message {
             // A stop comes from what the host holds, so no peer can have run
             // past it.
-            Control::Stop(stop) if stop < self.done => {
+            Control::Stop(stop) if stop < self.confirmed => {
                 return Err(format!(
                     "the stop at {stop} arrived after this peer ran past it"
                 ));
             }
             Control::Stop(stop) => {
                 self.stop = Some(self.stop.map_or(stop, |earlier| earlier.min(stop)));
+            }
+            // A peer that runs ahead does not wait for the entries a
+            // pause withholds, so it cannot keep one.
+            Control::Pause(..) | Control::AskPause(_) if self.options.rollback.is_some() => {
+                return Err("a pause, which a peer that runs ahead does not take".into());
             }
             // The host withholds what would let this peer pass the pause
             // until the pause has arrived, so a late one is a fault.
@@ -3300,7 +3844,7 @@ impl Peer<'_> {
                 }
                 // A guest that resumed past the switch took it with the
                 // host's state; one that ran past it did not.
-                if self.start <= at && at < self.done {
+                if self.start <= at && at < self.confirmed {
                     return Err(format!(
                         "the switch to rest at {at} arrived after this peer ran past it"
                     ));
@@ -3503,8 +4047,7 @@ impl Peer<'_> {
                 }
                 // The host left or was lost: take over, or link to the
                 // guest that does, from the session's next wait. Only once.
-                let standing_by =
-                    self.options.standby.is_some() || self.options.successor.is_some();
+                let standing_by = self.standby.is_some();
                 // Nobody would end a pause the lost host agreed: the
                 // guests fail instead.
                 if standing_by
@@ -3641,6 +4184,39 @@ impl Peer<'_> {
         }
     }
 
+    /// A connected port's entry for a request, as this peer knows it: rest
+    /// before the first entry and once the port's seat is gone for good,
+    /// or `None` while the entry has not arrived.
+    fn known(&self, request: u32, port: usize) -> Option<ControllerState> {
+        match self.timeline.entry(request) {
+            None => Some(ControllerState::default()),
+            Some(_) if self.rest_from(port).is_some_and(|rest| request >= rest) => {
+                Some(ControllerState::default())
+            }
+            Some(entry) => self.store.get(port, entry).map(ControllerState::from),
+        }
+    }
+
+    /// The ports a request applies on a peer that runs ahead: each one's
+    /// known entry, or else a prediction, the port's last entry held in
+    /// order; and whether any was predicted.
+    fn guess(&self, request: u32, all: &[usize], rest: Ports) -> (Ports, bool) {
+        let mut ports = rest;
+        let mut guessed = false;
+        for &port in all {
+            ports[port] = Some(self.known(request, port).unwrap_or_else(|| {
+                guessed = true;
+                self.store
+                    .contiguous(&[port])
+                    .checked_sub(1)
+                    .and_then(|entry| self.store.get(port, entry))
+                    .map(ControllerState::from)
+                    .unwrap_or_default()
+            }));
+        }
+        (ports, guessed)
+    }
+
     /// The request from which this port is at rest, if its seat is gone
     /// for good and the room went on.
     fn rest_from(&self, port: usize) -> Option<u32> {
@@ -3748,6 +4324,7 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         mut resume,
         bound,
         agreed,
+        standby,
     } = match setup(&options, &contract_text, &contract, connected).await? {
         Ok(room) => room,
         Err(refusal) => {
@@ -3798,40 +4375,23 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
     let restore = resume
         .as_mut()
         .map(|resume| std::mem::take(&mut resume.snapshot));
+    let keep = options.rollback.is_some();
+    let first = resume.as_ref().map_or(0, |resume| resume.start);
     let machine = std::thread::spawn(move || {
-        let mut session = boot(&bytes);
-        if let Some(bytes) = restore {
-            let snapshot = pinch64_host::CartridgeSnapshot::from_bytes(&bytes, &session)
-                .map_err(|error| format!("the host's state: {error:?}"))?;
-            session
-                .restore_owned(snapshot)
-                .map_err(|error| format!("the host's state: {error:?}"))?;
-            // The driver checks the restored state against the plain run.
-            if give_state.send(digest(&session).to_vec()).is_err() {
-                return Ok(());
-            }
+        let ended = machine_thread(
+            bytes,
+            restore,
+            give_state,
+            requests,
+            machine_done,
+            keep,
+            first,
+        );
+        // The session sees only that the thread stopped; say why here.
+        if let Err(error) = &ended {
+            eprintln!("the emulation thread: {error}");
         }
-        for command in requests {
-            match command {
-                Order::Run(ports) => {
-                    let start = Instant::now();
-                    run(&mut session, ports);
-                    let field = (digest(&session), start.elapsed().as_nanos());
-                    if machine_done.send(field).is_err() {
-                        break;
-                    }
-                }
-                Order::State => {
-                    let snapshot = session
-                        .snapshot()
-                        .expect("a request boundary without RDP output");
-                    if give_state.send(snapshot.to_bytes()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-        Ok::<(), String>(())
+        ended
     });
     let restored = match &resume {
         Some(_) => match states.recv() {
@@ -3896,13 +4456,32 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         states,
         running: false,
         done: start,
+        confirmed: start,
         start,
         deferred: Vec::new(),
         host_seat,
         host_lost: None,
         took_over: None,
         migrated: None,
+        seats: {
+            // The keys whose seats a takeover checks: the pinned ones and
+            // those the agreed standby brought.
+            let mut seats = options.pins.clone();
+            let learned = match &standby {
+                Some(Standby::Me(guests)) => guests.clone(),
+                Some(Standby::Other { pin, seat, .. }) => vec![(*pin, seat.clone())],
+                None => Vec::new(),
+            };
+            for member in learned {
+                if !seats.contains(&member) {
+                    seats.push(member);
+                }
+            }
+            seats
+        },
+        standby,
     };
+    let migrating = peer.standby.is_some() && !peer.relay;
     let rest = at_rest(&script);
     // A resuming guest takes its own entries the host held, and makes the
     // ones the host lacked before its first request.
@@ -3934,6 +4513,10 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
     // A resuming guest made nothing before its start.
     let mut produced = vec![0; start as usize];
     let mut digests = Vec::with_capacity(fields as usize);
+    let mut speculation = Speculation {
+        frontier: start,
+        ..Speculation::default()
+    };
     // Pacing: request `anchor.1` is due at `anchor.0`.
     let mut anchor = (Instant::now(), start);
     let mut left = None;
@@ -4054,63 +4637,156 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         for index in 0..peer.links.len() {
             peer.send(index, false);
         }
-        let ports = match peer.timeline.entry(request) {
-            None => rest,
-            Some(entry) => {
-                let waited = Instant::now();
-                let mut stalled = false;
-                // A port at rest needs no entry from its rest on.
-                let live = |peer: &Peer, port: usize| {
-                    peer.rest_from(port).is_none_or(|rest| request < rest)
-                };
-                while all
-                    .iter()
-                    .any(|&port| live(&peer, port) && peer.store.get(port, entry).is_none())
-                {
-                    stalled = true;
-                    if peer.stop.is_some_and(|stop| request >= stop) {
-                        // The wait for the departed peer's entry ends here.
+        let ports = if let Some(window) = options.rollback {
+            reconcile(
+                &mut peer,
+                &mut speculation,
+                &mut digests,
+                &mut done_fields,
+                &all,
+                rest,
+            )
+            .await?;
+            // Run no further ahead of the confirmed requests than the window.
+            let waited = Instant::now();
+            let mut stalled = false;
+            while request - speculation.frontier >= window {
+                stalled = true;
+                if peer.stop.is_some_and(|stop| request >= stop) {
+                    break;
+                }
+                if waited.elapsed() > options.longest_wait(migrating) {
+                    eprintln!(
+                        "no entry to confirm request {} arrived in time",
+                        speculation.frontier
+                    );
+                    return Ok(ExitCode::from(1));
+                }
+                peer.pump(Duration::from_millis(5)).await?;
+                peer.resend();
+                reconcile(
+                    &mut peer,
+                    &mut speculation,
+                    &mut digests,
+                    &mut done_fields,
+                    &all,
+                    rest,
+                )
+                .await?;
+            }
+            if stalled {
+                speculation.window_stalls += 1;
+                speculation.window_stall_ns += waited.elapsed().as_nanos();
+            }
+            if peer.stop.is_some_and(|stop| request >= stop) {
+                break;
+            }
+            let (ports, guessed) = peer.guess(request, &all, rest);
+            speculation.predicted += u64::from(guessed);
+            speculation.used.push_back(ports);
+            ports
+        } else {
+            match peer.timeline.entry(request) {
+                None => rest,
+                Some(entry) => {
+                    let waited = Instant::now();
+                    let mut stalled = false;
+                    // A port at rest needs no entry from its rest on.
+                    let live = |peer: &Peer, port: usize| {
+                        peer.rest_from(port).is_none_or(|rest| request < rest)
+                    };
+                    while all
+                        .iter()
+                        .any(|&port| live(&peer, port) && peer.store.get(port, entry).is_none())
+                    {
+                        stalled = true;
+                        if peer.stop.is_some_and(|stop| request >= stop) {
+                            // The wait for the departed peer's entry ends here.
+                            let ns = waited.elapsed().as_nanos();
+                            peer.stats.stalls += 1;
+                            peer.stats.stall_ns += ns;
+                            peer.stats.longest_stall_ns = peer.stats.longest_stall_ns.max(ns);
+                            continue 'requests;
+                        }
+                        if waited.elapsed() > options.longest_wait(migrating) {
+                            eprintln!("no entry {entry} of every port arrived in time");
+                            return Ok(ExitCode::from(1));
+                        }
+                        peer.pump(Duration::from_millis(5)).await?;
+                        peer.resend();
+                    }
+                    if stalled {
                         let ns = waited.elapsed().as_nanos();
                         peer.stats.stalls += 1;
                         peer.stats.stall_ns += ns;
                         peer.stats.longest_stall_ns = peer.stats.longest_stall_ns.max(ns);
-                        continue 'requests;
                     }
-                    if waited.elapsed() > options.longest_wait() {
-                        eprintln!("no entry {entry} of every port arrived in time");
-                        return Ok(ExitCode::from(1));
+                    let mut ports = rest;
+                    for &port in &all {
+                        ports[port] = if live(&peer, port) {
+                            peer.store.get(port, entry).map(ControllerState::from)
+                        } else {
+                            Some(ControllerState::default())
+                        };
                     }
-                    peer.pump(Duration::from_millis(5)).await?;
-                    peer.resend();
+                    ports
                 }
-                if stalled {
-                    let ns = waited.elapsed().as_nanos();
-                    peer.stats.stalls += 1;
-                    peer.stats.stall_ns += ns;
-                    peer.stats.longest_stall_ns = peer.stats.longest_stall_ns.max(ns);
-                }
-                let mut ports = rest;
-                for &port in &all {
-                    ports[port] = if live(&peer, port) {
-                        peer.store.get(port, entry).map(ControllerState::from)
-                    } else {
-                        Some(ControllerState::default())
-                    };
-                }
-                ports
             }
         };
         peer.machine
             .as_ref()
             .expect("the machine runs until the last request")
-            .send(Order::Run(ports))
+            .send(Order::Run(ports, keep))
             .map_err(|_| "the emulation thread stopped")?;
         peer.running = true;
         let (digest, ns) = peer.field(&mut done_fields).await?;
         peer.running = false;
         peer.done = request + 1;
+        if !keep {
+            peer.confirmed = peer.done;
+        }
         digests.push(digest);
         peer.stats.run_ns += ns;
+    }
+    // A peer that runs ahead waits until every request it ran is
+    // confirmed, short of a stop the room agreed, which may arrive
+    // meanwhile: the requests past it are dropped.
+    if keep {
+        let waited = Instant::now();
+        loop {
+            let end = peer
+                .stop
+                .map_or(fields, |stop| stop.min(fields))
+                .max(peer.confirmed);
+            if peer.done > end {
+                digests.truncate((end - start) as usize);
+                speculation
+                    .used
+                    .truncate((end - speculation.frontier) as usize);
+                peer.done = end;
+            }
+            reconcile(
+                &mut peer,
+                &mut speculation,
+                &mut digests,
+                &mut done_fields,
+                &all,
+                rest,
+            )
+            .await?;
+            if speculation.frontier >= peer.done {
+                break;
+            }
+            if waited.elapsed() > options.longest_wait(migrating) {
+                eprintln!(
+                    "no entry to confirm request {} arrived in time",
+                    speculation.frontier
+                );
+                return Ok(ExitCode::from(1));
+            }
+            peer.pump(Duration::from_millis(5)).await?;
+            peer.resend();
+        }
     }
     // Keep sending until every link's other peer holds every entry, and
     // keep acknowledging until this peer has every entry of every link. A
@@ -4122,7 +4798,7 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
     let finished = |peer: &Peer| left.is_some() || (0..links).all(|index| peer.complete(index));
     // A departure near the end is found only by the idle timeout, so wait
     // as long as an entry may.
-    while !finished(&peer) && finishing.elapsed() < options.longest_wait() {
+    while !finished(&peer) && finishing.elapsed() < options.longest_wait(migrating) {
         peer.resend();
         if peer.pump(Duration::from_millis(5)).await.is_err() {
             break;
@@ -4242,6 +4918,25 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         "digests": digests.iter().map(|digest| hex(digest)).collect::<Vec<_>>(),
     });
     report["rests"] = rests.into();
+    // The agreed standby guest: this peer, or where the other one listens.
+    report["standby"] = match &peer.standby {
+        Some(Standby::Me(_)) => "this peer".into(),
+        Some(Standby::Other { address, .. }) => address.to_string().into(),
+        None => serde_json::Value::Null,
+    };
+    if let Some(window) = options.rollback {
+        report["rollback"] = serde_json::json!({
+            "window": window,
+            "confirmed": speculation.frontier,
+            "predicted_requests": speculation.predicted,
+            "rollbacks": speculation.rollbacks,
+            "replayed_requests": speculation.replayed,
+            "replay_ms": speculation.replay_ns as f64 / 1e6,
+            "deepest": speculation.deepest,
+            "window_stalls": speculation.window_stalls,
+            "window_stall_ms": speculation.window_stall_ns as f64 / 1e6,
+        });
+    }
     println!("{report}");
     Ok(if complete {
         ExitCode::SUCCESS
@@ -4345,6 +5040,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut delay_auto: Option<u32> = None;
     let mut readapt: Option<u32> = None;
     let mut end_on_leave = false;
+    let mut rollback: Option<u32> = None;
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         let name = arg.as_str();
@@ -4370,6 +5066,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "--delay-auto" => delay_auto = Some(number(value(&mut args, name)?, name)?),
             "--readapt" => readapt = Some(number(value(&mut args, name)?, name)?),
             "--end-on-leave" => end_on_leave = true,
+            "--rollback" => rollback = Some(number(value(&mut args, name)?, name)?),
             "--ipv6" => listen = "[::1]:0",
             _ if name.starts_with("--") => {
                 // An option given as --name=value may hold a secret.
@@ -4482,7 +5179,6 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let invited = invited || invite_case;
     if invited
         && (!routed
-            || host_loss
             || matches!(
                 case.as_str(),
                 "guest-key"
@@ -4494,7 +5190,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             ))
     {
         return Err(
-            "room: --invited needs --topology routed, and a case without a host's loss or a pinned key's refusal"
+            "room: --invited needs --topology routed, and a case without a pinned key's refusal"
                 .into(),
         );
     }
@@ -4546,6 +5242,32 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     if readapt.is_some() && (delay_auto.is_none() || pausing || dropping || host_loss) {
         return Err(
             "room: --readapt needs --delay-auto, and not a case where a peer pauses, drops or the host is lost"
+                .into(),
+        );
+    }
+    // Every peer runs ahead, so none pauses, links again or leaves; the
+    // cases refused at setup run as before.
+    if rollback.is_some_and(|window| !(1..=60).contains(&window)) {
+        return Err("room: --rollback is 1 to 60".into());
+    }
+    if rollback.is_some()
+        && (readapt.is_some()
+            || end_on_leave
+            || !matches!(
+                case.as_str(),
+                "ok" | "guest-key"
+                    | "host-key"
+                    | "other-contract"
+                    | "other-delay"
+                    | "port-overlap"
+                    | "invite-expired"
+                    | "invite-wrong"
+                    | "invite-reused"
+                    | "invite-forged"
+            ))
+    {
+        return Err(
+            "room: --rollback runs ok and the cases refused at setup, without --readapt or --end-on-leave"
                 .into(),
         );
     }
@@ -4696,6 +5418,9 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         if end_on_leave && index == 0 {
             command.arg("--end-on-leave");
         }
+        if let Some(window) = rollback {
+            command.args(["--rollback", &window.to_string()]);
+        }
         if noise && index == peers - 1 {
             command.arg("--noise");
         }
@@ -4737,11 +5462,11 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         if uneven && index == peers - 1 {
             command.args(["--vanish-at", &leave_at.to_string()]);
         }
-        if host_loss && index == standby {
+        // Every guest that stays offers to stand by; the host agrees the
+        // one on the lowest port, the first guest's.
+        let offers = host_loss && index > 0 && !(uneven && index == peers - 1);
+        if offers {
             command.args(["--standby", listen]);
-        } else if host_loss && index > standby && !(uneven && index == peers - 1) {
-            let address: &String = standby_address.as_ref().ok_or("no standby address")?;
-            command.args(["--successor", address]);
         }
         // Host-routed: the first peer relays and every other links to it.
         // Direct: each peer links to every earlier one and accepts the
@@ -4766,7 +5491,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         }
         let stands_by = host_loss && index == standby;
         let issues = if invited && index == 0 { peers - 1 } else { 0 };
-        let (child, address, issued) = start(&mut command, accept > 0 || stands_by, issues)?;
+        let (child, address, issued) = start(&mut command, accept > 0 || offers, issues)?;
         children.push(child);
         // A host that does not listen is reported below.
         if address.is_some() && issued.len() != issues {
@@ -5299,6 +6024,17 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             })
     };
     let linked = peers - 2 - usize::from(uneven);
+    // Every peer took the first guest as the standby the host agreed.
+    let standby_ok = reports.iter().zip(&ids).all(|(report, &id)| {
+        let agreed = &report["standby"];
+        if !host_loss {
+            agreed.is_null()
+        } else if id == standby {
+            agreed == "this peer"
+        } else {
+            agreed.as_str() == standby_address.as_deref()
+        }
+    });
     let migration_ok = reports.iter().zip(&ids).all(|(report, &id)| {
         let took_over = &report["took_over"];
         let migrated = &report["migrated"];
@@ -5311,12 +6047,18 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         }
     });
     // The host bound each invited guest's key.
-    let invites_ok = !invited || reports[0]["invited"] == peers - 1;
+    // A host that vanished has no report.
+    let invites_ok = !invited
+        || match ids.iter().position(|&id| id == 0) {
+            Some(host) => reports[host]["invited"] == peers - 1,
+            None => case == "host-vanishes" || uneven,
+        };
     let mut matched = agreed.is_some()
         && pause_ok
         && rejoin_ok
         && starts_ok
         && migration_ok
+        && standby_ok
         && invites_ok
         && delay_ok
         && change_ok
@@ -5519,6 +6261,140 @@ timeline delay 2
     }
 
     #[test]
+    fn kept_states_are_the_ones_before_each_request() {
+        // The state before request r is r's own number here.
+        let mut kept = Kept::new(3, 3);
+        for before in 4..=9 {
+            kept.keep(before, before);
+        }
+        assert_eq!(kept.rewind(6), Some(&6));
+        assert_eq!(kept.0.keys().copied().collect::<Vec<_>>(), [3, 4, 5, 6]);
+        // Running 6 and 7 again keeps the states before 7 and 8 anew.
+        kept.keep(7, 70);
+        kept.keep(8, 80);
+        kept.forget(5);
+        assert_eq!(kept.0.keys().copied().collect::<Vec<_>>(), [5, 6, 7, 8]);
+        assert_eq!(kept.rewind(7), Some(&70));
+        assert_eq!(kept.rewind(4), None);
+        assert_eq!(kept.rewind(3), None);
+    }
+
+    #[test]
+    fn a_late_entry_finds_its_first_wrong_request() {
+        let pad = |buttons: u16| ControllerState {
+            buttons,
+            ..ControllerState::default()
+        };
+        let applied = |port_2: u16| [Some(pad(0)), Some(pad(port_2)), None, None];
+        let mut speculation = Speculation {
+            frontier: 10,
+            used: [applied(1), applied(1), applied(1), applied(1)].into(),
+            ..Speculation::default()
+        };
+        // Port 1 is this peer's own; port 2 arrived for 10 and 12 only.
+        let known = |request: u32, port: usize| match (port, request) {
+            (0, _) => Some(pad(0)),
+            (1, 10) => Some(pad(1)),
+            (1, 12) => Some(pad(4)),
+            _ => None,
+        };
+        assert_eq!(speculation.wrong(known), Some(12));
+        // Confirming never passes a request that applied a wrong entry.
+        let mut unchecked = Speculation {
+            frontier: 10,
+            used: speculation.used.clone(),
+            ..Speculation::default()
+        };
+        unchecked.confirm(|request, port| known(request, port).or(Some(pad(1))));
+        assert_eq!(unchecked.frontier, 12);
+        speculation.confirm(known);
+        assert_eq!((speculation.frontier, speculation.used.len()), (11, 3));
+        // Run again from 12 with what is known: 11 is still predicted.
+        speculation.used[1] = applied(4);
+        speculation.used[2] = applied(4);
+        assert_eq!(speculation.wrong(known), None);
+        let all = |request: u32, port: usize| match (port, request) {
+            (0, _) => Some(pad(0)),
+            (1, 11) => Some(pad(1)),
+            (1, _) => known(request, port).or(Some(pad(4))),
+            _ => None,
+        };
+        assert_eq!(speculation.wrong(all), None);
+        speculation.confirm(all);
+        assert_eq!((speculation.frontier, speculation.used.len()), (14, 0));
+    }
+
+    /// Against a toy machine whose state is every entry applied so far,
+    /// rewinding to the first wrong request and running again with what is
+    /// known ends where applying every entry in order ends, whatever order
+    /// and lateness the entries arrive with.
+    #[test]
+    fn running_again_from_the_first_wrong_request_ends_as_in_order() {
+        let pad = |buttons: u16| ControllerState {
+            buttons,
+            ..ControllerState::default()
+        };
+        for seed in 0..200u64 {
+            let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = |most: u64| {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                random % most
+            };
+            let requests = 40u32;
+            let actual: Vec<u16> = (0..requests).map(|_| next(3) as u16).collect();
+            let arrives: Vec<u32> = (0..requests).map(|r| r + next(6) as u32).collect();
+            let mut speculation = Speculation::default();
+            let mut machine: Vec<Ports> = Vec::new();
+            let known_at = |now: u32| {
+                let actual = &actual;
+                let arrives = &arrives;
+                move |request: u32, port: usize| match port {
+                    0 => Some(pad(0)),
+                    _ => (arrives[request as usize] <= now).then(|| pad(actual[request as usize])),
+                }
+            };
+            let guess = |now: u32, request: u32| -> Ports {
+                let known = known_at(now);
+                let held = (0..requests)
+                    .take_while(|&entry| known(entry, 1).is_some())
+                    .last();
+                let predicted = held.map_or(pad(0), |entry| pad(actual[entry as usize]));
+                [
+                    Some(pad(0)),
+                    Some(known(request, 1).unwrap_or(predicted)),
+                    None,
+                    None,
+                ]
+            };
+            for now in 0..=requests + 6 {
+                if let Some(again) = speculation.rerun(known_at(now)) {
+                    assert_eq!(again.end as usize, machine.len(), "seed {seed}");
+                    machine.truncate(again.start as usize);
+                    for request in again {
+                        let ports = guess(now, request);
+                        machine.push(ports);
+                        speculation.used[(request - speculation.frontier) as usize] = ports;
+                    }
+                }
+                speculation.confirm(known_at(now));
+                if now < requests {
+                    let ports = guess(now, now);
+                    machine.push(ports);
+                    speculation.used.push_back(ports);
+                }
+            }
+            assert_eq!(speculation.frontier, requests, "seed {seed}");
+            let in_order: Vec<Ports> = actual
+                .iter()
+                .map(|&buttons| [Some(pad(0)), Some(pad(buttons)), None, None])
+                .collect();
+            assert_eq!(machine, in_order, "seed {seed}");
+        }
+    }
+
+    #[test]
     fn a_raised_delay_is_a_held_controller() {
         // An independent model: a request applies its entry under the
         // delay it runs with, or keeps the one it applied last.
@@ -5598,7 +6474,15 @@ timeline delay 2
     #[test]
     fn a_fresh_hello_is_marked_and_still_checked() {
         let ours = Contract::parse(CONTRACT).unwrap();
-        let fresh = hello(CONTRACT, &[1, 3], &[0], "2", 240, None, Arrival::Fresh);
+        let fresh = hello(
+            CONTRACT,
+            &[1, 3],
+            &[0],
+            "2",
+            240,
+            Shows::default(),
+            Arrival::Fresh,
+        );
         assert!(hello_is_fresh(&fresh));
         assert!(!hello_is_fresh(&hello(
             CONTRACT,
@@ -5606,11 +6490,19 @@ timeline delay 2
             &[0],
             "2",
             240,
-            None,
+            Shows::default(),
             Arrival::Setup
         )));
         assert_eq!(check_hello(&fresh, &ours, &[0], "2", 240), Ok(vec![1, 3]));
-        let late = hello(CONTRACT, &[1], &[0], "3", 240, None, Arrival::Fresh);
+        let late = hello(
+            CONTRACT,
+            &[1],
+            &[0],
+            "3",
+            240,
+            Shows::default(),
+            Arrival::Fresh,
+        );
         assert!(check_hello(&late, &ours, &[0], "2", 240).is_err());
     }
 
@@ -5631,7 +6523,15 @@ timeline delay 2
         assert_eq!(choose_delay(1, 30, 120, &[ms(50)]), 7);
         // Every peer of a room states the same range.
         let ours = Contract::parse(CONTRACT).unwrap();
-        let ranged = hello(CONTRACT, &[1], &[0], "2..6", 240, None, Arrival::Setup);
+        let ranged = hello(
+            CONTRACT,
+            &[1],
+            &[0],
+            "2..6",
+            240,
+            Shows::default(),
+            Arrival::Setup,
+        );
         assert_eq!(check_hello(&ranged, &ours, &[0], "2..6", 240), Ok(vec![1]));
         assert!(check_hello(&ranged, &ours, &[0], "2", 240).is_err());
         assert!(check_hello(&ranged, &ours, &[0], "2..7", 240).is_err());
@@ -5696,17 +6596,198 @@ timeline delay 2
     }
 
     #[test]
+    fn a_standby_offer_rides_any_hello() {
+        let ours = Contract::parse(CONTRACT).unwrap();
+        let address: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+        let secret = [7u8; 16];
+        for (invite, way) in [
+            (None, Arrival::Setup),
+            (Some(&secret), Arrival::Setup),
+            (None, Arrival::Fresh),
+        ] {
+            let offered = hello(
+                CONTRACT,
+                &[1],
+                &[0],
+                "2",
+                240,
+                Shows {
+                    secret: invite,
+                    offer: Some(address),
+                },
+                way,
+            );
+            assert_eq!(standby_offer(&offered), Ok(Some(address)));
+            assert_eq!(check_hello(&offered, &ours, &[0], "2", 240), Ok(vec![1]));
+            assert_eq!(hello_secret(&offered), invite.copied());
+            assert_eq!(arrival(&offered), way);
+            let plain = hello(
+                CONTRACT,
+                &[1],
+                &[0],
+                "2",
+                240,
+                Shows {
+                    secret: invite,
+                    offer: None,
+                },
+                way,
+            );
+            assert_eq!(standby_offer(&plain), Ok(None));
+        }
+        let mut garbled = hello(
+            CONTRACT,
+            &[1],
+            &[0],
+            "2",
+            240,
+            Shows::default(),
+            Arrival::Setup,
+        );
+        let line = garbled.iter().position(|&byte| byte == b'\n').unwrap();
+        garbled.splice(line..line, b" standby nowhere".iter().copied());
+        assert_eq!(standby_offer(&garbled), Err(()));
+        let from: SocketAddr = "192.0.2.7:5555".parse().unwrap();
+        for (offer, taken) in [
+            ("0.0.0.0:4000", "192.0.2.7:4000"),
+            ("[::]:4000", "192.0.2.7:4000"),
+            ("198.51.100.1:4000", "198.51.100.1:4000"),
+        ] {
+            assert_eq!(
+                reachable_offer(offer.parse().unwrap(), from),
+                taken.parse::<SocketAddr>().unwrap()
+            );
+        }
+        let mapped: SocketAddr = "[::ffff:192.0.2.7]:5555".parse().unwrap();
+        assert_eq!(
+            reachable_offer("[::]:4000".parse().unwrap(), mapped),
+            "192.0.2.7:4000".parse::<SocketAddr>().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_guest_takes_only_a_standby_it_can() {
+        let other = |pin: u8, seat: Vec<usize>| Standby::Other {
+            address: "127.0.0.1:4000".parse().unwrap(),
+            pin: [pin; 32],
+            seat,
+        };
+        let pins: Vec<Member> = vec![([9; 32], vec![0]), ([2; 32], vec![2, 3])];
+        let check = |standby: &Standby, follows, offered, pins: &[Member]| {
+            standby_problem(standby, follows, offered, &[1], &[0], pins)
+        };
+        // Pinned or invited, a guest follows the standby guest it is told.
+        assert_eq!(check(&other(2, vec![2, 3]), true, false, &pins), None);
+        assert_eq!(check(&other(5, vec![2, 3]), true, false, &pins[..1]), None);
+        assert_eq!(
+            check(
+                &Standby::Me(vec![([3; 32], vec![2])]),
+                true,
+                true,
+                &pins[..1]
+            ),
+            None
+        );
+        assert_eq!(check(&Standby::Me(Vec::new()), true, true, &pins), None);
+        for (standby, follows, offered) in [
+            // Only a guest with one link takes one.
+            (other(2, vec![2, 3]), false, false),
+            // Standing by needs an offer.
+            (Standby::Me(Vec::new()), true, false),
+            // Never on this guest's or the host's ports.
+            (other(2, vec![1]), true, false),
+            (other(2, vec![0]), true, false),
+            (Standby::Me(vec![([3; 32], vec![1, 2])]), true, true),
+            // A pinned seat keeps its pinned key.
+            (other(5, vec![2, 3]), true, false),
+            (other(2, vec![2]), true, false),
+            (Standby::Me(vec![([5; 32], vec![3])]), true, true),
+        ] {
+            assert!(
+                check(&standby, follows, offered, &pins).is_some(),
+                "{standby:?}"
+            );
+        }
+        // A pinned key keeps its pinned seat, even for a seat nobody pinned.
+        let partly: Vec<Member> = vec![([9; 32], vec![0]), ([2; 32], vec![2])];
+        assert_eq!(check(&other(4, vec![3]), true, false, &partly), None);
+        assert!(check(&other(2, vec![3]), true, false, &partly).is_some());
+        assert!(check(&Standby::Me(vec![([2; 32], vec![3])]), true, true, &partly).is_some());
+    }
+
+    #[test]
+    fn every_guest_learns_the_one_agreed_standby() {
+        let address: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+        let members = vec![
+            Some(([1u8; 32], vec![1])),
+            None,
+            Some(([2u8; 32], vec![2, 3])),
+            Some(([3u8; 32], vec![0])),
+        ];
+        assert_eq!(standby_lines(0, None, &members), "");
+        assert_eq!(parse_standby(""), Ok(None));
+        let standby = Some((2, address));
+        assert_eq!(
+            parse_standby(&standby_lines(2, standby, &members)),
+            Ok(Some(Standby::Me(vec![
+                ([1; 32], vec![1]),
+                ([3; 32], vec![0])
+            ])))
+        );
+        for guest in [0, 3] {
+            assert_eq!(
+                parse_standby(&standby_lines(guest, standby, &members)),
+                Ok(Some(Standby::Other {
+                    address,
+                    pin: [2; 32],
+                    seat: vec![2, 3],
+                }))
+            );
+        }
+        let pin = hex(&[2u8; 32]);
+        for malformed in [
+            "standby".to_owned(),
+            "standby me\n".to_owned(),
+            "standby you\nguest 12 2\n".to_owned(),
+            format!("standby you\nhost {pin} 2\n"),
+            format!("standby nowhere {pin} 2,3\n"),
+            format!("standby {address} {pin} 2,3\nguest {pin} 2\n"),
+        ] {
+            assert!(parse_standby(&malformed).is_err(), "{malformed}");
+        }
+    }
+
+    #[test]
     fn an_invited_hello_shows_its_secret_and_is_still_checked() {
         let ours = Contract::parse(CONTRACT).unwrap();
         let secret = [0x5a; 16];
         for way in [Arrival::Setup, Arrival::Fresh] {
-            let invited = hello(CONTRACT, &[1], &[0], "2", 240, Some(&secret), way);
+            let invited = hello(
+                CONTRACT,
+                &[1],
+                &[0],
+                "2",
+                240,
+                Shows {
+                    secret: Some(&secret),
+                    offer: None,
+                },
+                way,
+            );
             assert_eq!(hello_secret(&invited), Some(secret));
             assert_eq!(arrival(&invited), way);
             assert_eq!(check_hello(&invited, &ours, &[0], "2", 240), Ok(vec![1]));
             assert!(check_hello(&invited, &ours, &[0], "3", 240).is_err());
         }
-        let plain = hello(CONTRACT, &[1], &[0], "2", 240, None, Arrival::Setup);
+        let plain = hello(
+            CONTRACT,
+            &[1],
+            &[0],
+            "2",
+            240,
+            Shows::default(),
+            Arrival::Setup,
+        );
         assert_eq!(hello_secret(&plain), None);
     }
 
@@ -5720,7 +6801,7 @@ timeline delay 2
             &[1],
             "2",
             240,
-            None,
+            Shows::default(),
             Arrival::Migrate(held),
         );
         assert_eq!(arrival(&migrating), Arrival::Migrate(held));
@@ -5729,7 +6810,15 @@ timeline delay 2
             check_hello(&migrating, &ours, &[1], "2", 240),
             Ok(vec![2, 3])
         );
-        let setup = hello(CONTRACT, &[2, 3], &[1], "2", 240, None, Arrival::Setup);
+        let setup = hello(
+            CONTRACT,
+            &[2, 3],
+            &[1],
+            "2",
+            240,
+            Shows::default(),
+            Arrival::Setup,
+        );
         assert_eq!(arrival(&setup), Arrival::Setup);
         // Counts that are not four numbers are no migration, and no hello.
         let text = String::from_utf8(migrating).unwrap();
@@ -5806,7 +6895,15 @@ timeline delay 2
         let ours = Contract::parse(CONTRACT).unwrap();
         assert_eq!(
             check_hello(
-                &hello(CONTRACT, &[1, 3], &[0], "2", 240, None, Arrival::Setup),
+                &hello(
+                    CONTRACT,
+                    &[1, 3],
+                    &[0],
+                    "2",
+                    240,
+                    Shows::default(),
+                    Arrival::Setup
+                ),
                 &ours,
                 &[0],
                 "2",
@@ -5815,7 +6912,15 @@ timeline delay 2
             Ok(vec![1, 3])
         );
         let reasons = check_hello(
-            &hello(CONTRACT, &[1], &[2], "3", 120, None, Arrival::Setup),
+            &hello(
+                CONTRACT,
+                &[1],
+                &[2],
+                "3",
+                120,
+                Shows::default(),
+                Arrival::Setup,
+            ),
             &ours,
             &[0],
             "2",
@@ -5832,7 +6937,15 @@ timeline delay 2
         );
         let native = CONTRACT.replace("cpu reference", "cpu native");
         let reasons = check_hello(
-            &hello(&native, &[1], &[0], "2", 240, None, Arrival::Setup),
+            &hello(
+                &native,
+                &[1],
+                &[0],
+                "2",
+                240,
+                Shows::default(),
+                Arrival::Setup,
+            ),
             &ours,
             &[0],
             "2",
