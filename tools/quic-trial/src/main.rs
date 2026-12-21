@@ -89,22 +89,34 @@ fn seat_problem(
     pins: &[([u8; 32], Vec<usize>)],
     pin: Option<[u8; 32]>,
     ports: &[usize],
-    exact: bool,
 ) -> Option<String> {
     let seat = pin.and_then(|pin| pins.iter().find(|(held, _)| *held == pin));
     match seat {
         None => Some("the peer's key holds no seat".into()),
-        Some((_, seat)) if exact && seat != ports => Some(format!(
+        Some((_, seat)) if seat != ports => Some(format!(
             "the peer's key holds ports {}, not {}",
             port_list(seat),
             port_list(ports)
         )),
-        Some((_, seat)) if !seat.iter().all(|port| ports.contains(port)) => Some(format!(
-            "the peer's key holds ports {}, which it does not send",
-            port_list(seat)
-        )),
         Some(_) => None,
     }
+}
+
+/// Why an invitation's seats cannot be one room: each key once, and every
+/// seat, this peer's own included, on ports of its own.
+fn invitation_problem(own: &[usize], pins: &[([u8; 32], Vec<usize>)]) -> Option<String> {
+    for (index, (pin, seat)) in pins.iter().enumerate() {
+        if pins[..index].iter().any(|(other, _)| other == pin) {
+            return Some(format!("--peer-pin: {} twice", hex(pin)));
+        }
+        if overlap(own, seat) || pins[..index].iter().any(|(_, other)| overlap(other, seat)) {
+            return Some(format!(
+                "--peer-pin: seat {} overlaps another seat",
+                port_list(seat)
+            ));
+        }
+    }
+    None
 }
 
 fn parse_pin(text: &str) -> Result<[u8; 32], String> {
@@ -397,6 +409,9 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
                 .into(),
         );
     }
+    if let Some(problem) = invitation_problem(&options.ports, &options.pins) {
+        return Err(problem);
+    }
     options.image = image.into();
     options.script = script.into();
     Ok(options)
@@ -468,11 +483,13 @@ fn port_list(ports: &[usize]) -> String {
 }
 
 /// The connecting peer's setup message: one line of words, then its
-/// contract.
-fn hello(contract: &str, ports: &[usize], delay: u32, fields: u32) -> Vec<u8> {
+/// contract. `you` is the seat its invitation binds to the accepting
+/// peer's key.
+fn hello(contract: &str, ports: &[usize], you: &[usize], delay: u32, fields: u32) -> Vec<u8> {
     format!(
-        "hello ports {} delay {delay} fields {fields}\n{contract}",
-        port_list(ports)
+        "hello ports {} you {} delay {delay} fields {fields}\n{contract}",
+        port_list(ports),
+        port_list(you)
     )
     .into_bytes()
 }
@@ -482,6 +499,7 @@ fn hello(contract: &str, ports: &[usize], delay: u32, fields: u32) -> Vec<u8> {
 fn check_hello(
     message: &[u8],
     ours: &Contract,
+    own: &[usize],
     delay: u32,
     fields: u32,
 ) -> Result<Vec<usize>, Vec<String>> {
@@ -492,22 +510,38 @@ fn check_hello(
         return Err(vec!["the hello has no contract".into()]);
     };
     let words: Vec<&str> = first.split(' ').collect();
-    let (remote, their_delay, their_fields) = match words[..] {
+    let (remote, you, their_delay, their_fields) = match words[..] {
         [
             "hello",
             "ports",
             remote,
+            "you",
+            you,
             "delay",
             their_delay,
             "fields",
             their_fields,
-        ] => (parse_ports(remote), their_delay, their_fields),
+        ] => (
+            parse_ports(remote),
+            parse_ports(you),
+            their_delay,
+            their_fields,
+        ),
         _ => return Err(vec!["the hello's first line is malformed".into()]),
     };
     let mut reasons = match Contract::parse(contract) {
         Ok(theirs) => ours.differences(&theirs),
         Err(error) => vec![format!("the peer's contract: {error}")],
     };
+    match you {
+        None => reasons.push("the peer's seat for this peer is malformed".into()),
+        Some(you) if you != own => reasons.push(format!(
+            "the peer seats this peer on ports {}, not {}",
+            port_list(&you),
+            port_list(own)
+        )),
+        Some(_) => {}
+    }
     if their_delay != delay.to_string() {
         reasons.push(format!(
             "another input delay: here {delay}, the peer {their_delay}"
@@ -771,7 +805,21 @@ async fn admit(
             Ok(streams) => streams,
             Err(error) => return refuse(&all, format!("the peer closed the link: {error}")),
         };
-        let message = hello(contract_text, &options.ports, options.delay, options.fields);
+        // The invitation names the seat of the key that answered.
+        let pin = identity(&connection);
+        let Some((_, you)) = options.pins.iter().find(|(held, _)| pin == Some(*held)) else {
+            return refuse(
+                &all,
+                format!("the peer at {target}: the peer's key holds no seat"),
+            );
+        };
+        let message = hello(
+            contract_text,
+            &options.ports,
+            you,
+            options.delay,
+            options.fields,
+        );
         if let Err(error) = send.write_all(&message).await {
             return refuse(&all, format!("the peer closed the link: {error}"));
         }
@@ -798,18 +846,24 @@ async fn admit(
         }
         let words: Vec<&str> = text.trim_end().split(' ').collect();
         let welcome = match words[..] {
-            ["welcome", "ports", remote, "epoch", epoch] => {
-                parse_ports(remote).zip(epoch.parse::<u64>().ok())
-            }
+            ["welcome", "ports", remote, "own", own, "epoch", epoch] => parse_ports(remote)
+                .zip(parse_ports(own))
+                .zip(epoch.parse::<u64>().ok()),
             _ => None,
         };
-        let Some((remote, epoch)) = welcome else {
+        let Some(((remote, own), epoch)) = welcome else {
             return refuse(&all, "the answer is malformed".into());
         };
-        // The accepting peer sends its own seat on the link, and a relay
-        // the other ports as well.
-        if let Some(problem) = seat_problem(&options.pins, identity(&connection), &remote, false) {
+        // The accepting peer's own ports must be its key's seat, and it
+        // sends them on the link (a relay the other ports as well).
+        if let Some(problem) = seat_problem(&options.pins, identity(&connection), &own) {
             return refuse(&all, format!("the peer at {target}: {problem}"));
+        }
+        if !own.iter().all(|port| remote.contains(port)) {
+            return refuse(
+                &all,
+                format!("the peer at {target} does not send its own ports"),
+            );
         }
         // What a peer sends on a link it must not own here or hear on
         // another link.
@@ -871,20 +925,26 @@ async fn admit(
                 }
             };
         let pin = identity(&connection);
-        let verdict =
-            check_hello(&message, contract, options.delay, options.fields).and_then(|theirs| {
-                // A key links once, and only for its own seat.
-                let twice = links
-                    .iter()
-                    .map(|link| identity(&link.connection))
-                    .chain(hellos.iter().map(|(connection, _, _)| identity(connection)))
-                    .any(|other| other.is_some() && other == pin);
-                match seat_problem(&options.pins, pin, &theirs, true) {
-                    _ if twice => Err(vec!["the peer's key is already linked".into()]),
-                    Some(problem) => Err(vec![problem]),
-                    None => Ok(theirs),
-                }
-            });
+        let verdict = check_hello(
+            &message,
+            contract,
+            &options.ports,
+            options.delay,
+            options.fields,
+        )
+        .and_then(|theirs| {
+            // A key links once, and only for its own seat.
+            let twice = links
+                .iter()
+                .map(|link| identity(&link.connection))
+                .chain(hellos.iter().map(|(connection, _, _)| identity(connection)))
+                .any(|other| other.is_some() && other == pin);
+            match seat_problem(&options.pins, pin, &theirs) {
+                _ if twice => Err(vec!["the peer's key is already linked".into()]),
+                Some(problem) => Err(vec![problem]),
+                None => Ok(theirs),
+            }
+        });
         hellos.push((connection, send, verdict));
     }
     let mut owners: Vec<&[usize]> = vec![&options.ports];
@@ -927,7 +987,11 @@ async fn admit(
                 } else {
                     options.ports.clone()
                 };
-                let text = format!("welcome ports {} epoch {epoch}\n", port_list(&sends));
+                let text = format!(
+                    "welcome ports {} own {} epoch {epoch}\n",
+                    port_list(&sends),
+                    port_list(&options.ports)
+                );
                 links.push(Link::new(connection.clone(), epoch, sends, theirs));
                 text
             }
@@ -1533,6 +1597,11 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     if !cases.contains(&case.as_str()) {
         return Err(format!("room: --case is one of {cases:?}"));
     }
+    // Two peers that both swap agree with each other: no peer is left to
+    // see the swap.
+    if case == "seat-swap" && peers < 3 {
+        return Err("room: seat-swap needs three or more peers".into());
+    }
     let me = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut pins = Vec::new();
     let names: Vec<String> = (0..peers)
@@ -1575,6 +1644,13 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     if case == "seat-swap" {
         seats.swap(faulty, faulty - 1);
     }
+    // A peer that claims another seat holds an invitation altered to agree
+    // with its claim, so it passes its own checks and the other peers must
+    // refuse it.
+    let mut claimed = seats.clone();
+    if case == "port-overlap" {
+        claimed[0] = bound[faulty].clone();
+    }
     let mut children: Vec<Child> = Vec::new();
     let mut addresses: Vec<String> = Vec::new();
     for (index, ports) in seats.iter().enumerate() {
@@ -1587,6 +1663,11 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             index
         };
         command.arg("--keys").arg(directory.join(&names[keys]));
+        let view = if seats[index] == bound[index] {
+            &bound
+        } else {
+            &claimed
+        };
         for other in (0..peers).filter(|&other| other != index) {
             // The faulty peer pins a stranger in place of the first peer.
             let pin = if is_faulty && case == "host-key" && other == 0 {
@@ -1594,7 +1675,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             } else {
                 &pins[other]
             };
-            command.args(["--peer-pin", &format!("{pin}@{}", bound[other])]);
+            command.args(["--peer-pin", &format!("{pin}@{}", view[other])]);
         }
         command.arg("--contract");
         if is_faulty {
@@ -1826,43 +1907,60 @@ timeline delay 2
     #[test]
     fn a_key_holds_one_seat() {
         let pins = [([1; 32], vec![1]), ([2; 32], vec![2, 3])];
-        // An accepting peer needs the seat exactly.
-        assert_eq!(seat_problem(&pins, Some([1; 32]), &[1], true), None);
+        assert_eq!(seat_problem(&pins, Some([1; 32]), &[1]), None);
         assert!(
-            seat_problem(&pins, Some([1; 32]), &[2, 3], true)
+            seat_problem(&pins, Some([1; 32]), &[2, 3])
                 .unwrap()
                 .contains("holds ports 2, not 3,4")
         );
-        assert!(seat_problem(&pins, Some([3; 32]), &[1], true).is_some());
-        assert!(seat_problem(&pins, None, &[1], true).is_some());
-        // A connecting peer needs the seat among the ports the other sends,
-        // as from a relaying host.
-        assert_eq!(seat_problem(&pins, Some([1; 32]), &[0, 1, 3], false), None);
-        assert!(seat_problem(&pins, Some([2; 32]), &[2], false).is_some());
+        // Part of the seat is not the seat.
+        assert!(seat_problem(&pins, Some([2; 32]), &[2]).is_some());
+        assert!(seat_problem(&pins, Some([3; 32]), &[1]).is_some());
+        assert!(seat_problem(&pins, None, &[1]).is_some());
+        // An invitation holds each key once, on seats of their own.
+        assert_eq!(invitation_problem(&[0], &pins), None);
+        assert!(invitation_problem(&[1], &pins).is_some());
+        let twice = [([1; 32], vec![1]), ([1; 32], vec![2])];
+        assert!(invitation_problem(&[0], &twice).unwrap().contains("twice"));
+        let shared = [([1; 32], vec![1, 2]), ([2; 32], vec![2, 3])];
+        assert!(
+            invitation_problem(&[0], &shared)
+                .unwrap()
+                .contains("overlaps")
+        );
     }
 
     #[test]
     fn a_hello_is_checked_against_this_peers_session() {
         let ours = Contract::parse(CONTRACT).unwrap();
         assert_eq!(
-            check_hello(&hello(CONTRACT, &[1, 3], 2, 240), &ours, 2, 240),
+            check_hello(&hello(CONTRACT, &[1, 3], &[0], 2, 240), &ours, &[0], 2, 240),
             Ok(vec![1, 3])
         );
-        let reasons = check_hello(&hello(CONTRACT, &[1], 3, 120), &ours, 2, 240).unwrap_err();
+        let reasons =
+            check_hello(&hello(CONTRACT, &[1], &[2], 3, 120), &ours, &[0], 2, 240).unwrap_err();
         assert_eq!(
             reasons,
             [
+                "the peer seats this peer on ports 3, not 1",
                 "another input delay: here 2, the peer 3",
                 "another session length: here 240 requests, the peer 120",
             ]
         );
         let native = CONTRACT.replace("cpu reference", "cpu native");
-        let reasons = check_hello(&hello(&native, &[1], 2, 240), &ours, 2, 240).unwrap_err();
+        let reasons =
+            check_hello(&hello(&native, &[1], &[0], 2, 240), &ours, &[0], 2, 240).unwrap_err();
         assert!(reasons[0].contains("cpu native"), "{reasons:?}");
         for message in [&b"hello"[..], b"\xff\n", b"hi ports 2\nx"] {
-            assert!(check_hello(message, &ours, 2, 240).is_err());
+            assert!(check_hello(message, &ours, &[0], 2, 240).is_err());
         }
-        let bad_ports = check_hello(b"hello ports 9 delay 2 fields 240\n", &ours, 2, 240);
+        let bad_ports = check_hello(
+            b"hello ports 9 you 1 delay 2 fields 240\n",
+            &ours,
+            &[0],
+            2,
+            240,
+        );
         assert!(
             bad_ports
                 .unwrap_err()

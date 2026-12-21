@@ -475,10 +475,10 @@ at 60 Hz. In a host-routed room each guest links only to the host, and the
 host relays every other port's entries as they arrive, each port in its own
 window. In a direct room every pair of peers is linked. A host-routed host
 hears every hello before it answers, so a wrong key, contract, delay or
-seat in any peer stops the whole room before any peer boots. Each pinned
-key is bound to its seat, so a peer cannot claim another peer's ports. A direct room
+seat in any peer stops the whole room before any peer boots. A direct room
 refused the same faults in its last peer, but a fault between two later
-peers was found only after an earlier peer had booted.
+peers was found only after an earlier peer had booted. Each pinned key is
+bound to its seat, so a peer cannot claim another peer's ports.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and
