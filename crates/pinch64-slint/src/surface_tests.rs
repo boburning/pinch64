@@ -3266,11 +3266,28 @@ fn open_game_carries_the_home_result() {
     // A new failure outranks the earlier copy.
     ui.set_screen(Screen {
         copied_folder: "Pinch64 saves".into(),
-        ..failed
+        ..failed.clone()
     });
     assert_eq!(
         open.accessible_description().unwrap(),
         "Couldn’t read this game. Check the file and try again."
     );
+    // A failed launcher open also says how to go back, and a settings
+    // warning from startup comes first, as on screen.
+    ui.set_settings_warning("Couldn’t read settings.".into());
+    ui.set_screen(Screen {
+        launch_failed: true,
+        ..failed.clone()
+    });
+    assert_eq!(
+        open.accessible_description().unwrap(),
+        "Couldn’t read settings. Couldn’t read this game. Check the file and try again. To return to your launcher, press the bottom face button on a gamepad or close this window."
+    );
+    ui.set_screen(home.clone());
+    assert_eq!(
+        open.accessible_description().unwrap(),
+        "Couldn’t read settings."
+    );
+    ui.set_settings_warning("".into());
     ui.hide().unwrap();
 }

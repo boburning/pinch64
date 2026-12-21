@@ -181,6 +181,15 @@ export component AppWindow inherits Window {
 
     private property <string> copied-text: screen.copied-folder == "" ? ""
         : @tr("Session ended. Your latest progress is in {} in the folder you chose. Reopening the game uses the profile saves.", screen.copied-folder);
+    private property <string> launcher-hint: @tr("To return to your launcher, press the bottom face button on a gamepad or close this window.");
+    pure function join(first: string, second: string) -> string {
+        return first == "" ? second : second == "" ? first : first + " " + second;
+    }
+    // Everything Home shows beside its first action, in the same order, for
+    // the screen reader once focus lands on Open game.
+    private property <string> home-result: join(join(screen.home ? settings-warning : "",
+            screen.status != "" ? screen.status : copied-text),
+        screen.launch-failed ? launcher-hint : "");
     title: screen.home ? "Pinch64" : @tr("{} — Pinch64", game-name);
     icon: app-icon;
     min-width: 420px;
@@ -624,7 +633,7 @@ export component AppWindow inherits Window {
                                 }
                                 if root.screen.launch-failed : Text {
                                     horizontal-alignment: Theme.reading;
-                                    text: @tr("To return to your launcher, press the bottom face button on a gamepad or close this window.");
+                                    text: root.launcher-hint;
                                     color: Theme.text;
                                     wrap: word-wrap;
                                     accessible-role: text;
@@ -642,8 +651,7 @@ export component AppWindow inherits Window {
                                         caption: @tr("Open game");
                                         // Focus lands here after a failed open or an ended
                                         // session, so carry that result for screen readers.
-                                        description: root.screen.status != "" ? root.screen.status
-                                            : root.copied-text;
+                                        description: root.home-result;
                                         primary: true;
                                         // A picker can finish and the game can start before Slint
                                         // retires this button. Its enabled handler must only take
