@@ -304,7 +304,16 @@ the host, because without one the core delivers no VI picture.
 
 `release.py` plans and assembles the [preview releases](../../docs/DEVELOPMENT.md#preview-releases).
 `release.py plan` chooses the next `v<version>-preview.<n>` tag from the
-remote tags. `release.py assemble` checks the input identities for one
+remote tags and release names. For bounded requests and read-only inspection,
+use [preview.py](preview.py) with the [runner instructions](../../docs/DEVELOPMENT.md#preview-releases).
+Ordinary plans reuse a suitable published preview.
+Discovery pages through prereleases and checks the publisher's source line
+against the peeled tag. Historical Qt packages, Slint with separate runtime archives and Slint
+with a bundled runtime each have their own ordered checksum list. When changing public names, order or the source line, keep the old
+format readable in `release.published()` and test the transition. Only
+the publication workflow appends the publisher attempt to the notes.
+
+`release.py assemble` checks the input identities for one
 commit and writes nine public assets under a fresh `OUT/release`: the Windows
 player ZIP, Linux AppImage and tar archive, both core ZIPs, unchanged common source,
 one runtime-source collection, merged core symbols ZIP and `SHA256SUMS`.

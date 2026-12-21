@@ -36,13 +36,40 @@ class Plan(unittest.TestCase):
         }
         self.assertEqual(release.plan("schedule", "refs/heads/main", A, "0.1.0", tags), ("v0.1.0-preview.11", True))
 
-    def test_a_schedule_skips_an_unchanged_commit_but_a_manual_run_does_not(self):
-        tags = {"v0.1.0-preview.1": B, "v0.1.0-preview.2": A}
-        self.assertEqual(release.plan("schedule", "refs/heads/main", A, "0.1.0", tags), ("v0.1.0-preview.3", False))
-        self.assertEqual(release.plan("workflow_dispatch", "refs/heads/main", A, "0.1.0", tags), ("v0.1.0-preview.3", True))
-        # Only the latest preview counts.
-        tags = {"v0.1.0-preview.1": A, "v0.1.0-preview.2": B}
-        self.assertEqual(release.plan("schedule", "refs/heads/main", A, "0.1.0", tags), ("v0.1.0-preview.3", True))
+    @mock.patch.object(release, "contains", return_value=True)
+    def test_serialized_recheck_after_two_empty_preflights(self, contains):
+        tag = "v0.1.0-preview.2"
+        tags = {tag: A}
+        for event in ("schedule", "workflow_dispatch"):
+            args = (event, "refs/heads/main", A, "0.1.0", tags)
+            self.assertEqual(release.plan(*args), ("v0.1.0-preview.3", True))  # orphan
+            shipped = [{"tag": tag, "source": A}]
+            self.assertEqual(release.plan(*args, shipped), (tag, False))
+            if event == "workflow_dispatch":
+                self.assertEqual(release.plan(*args, shipped, rebuild=True), ("v0.1.0-preview.3", True))
+
+    @mock.patch.object(release, "contains")
+    def test_qualified_descendant_and_moving_tip(self, contains):
+        contains.side_effect = lambda source, minimum: (source, minimum) in {
+            ("main", A), ("main", B), (B, A), (A, A), (B, B)}
+        args = ("workflow_dispatch", "refs/heads/main", B, "0.1.0", {})
+        self.assertEqual(release.plan(*args, minimum=A), ("v0.1.0-preview.1", True))
+        with self.assertRaisesRegex(release.Failure, "no qualified candidate"):
+            release.plan(
+                "workflow_dispatch", "refs/heads/main", A, "0.1.0", {}, minimum=B, rebuild=True)
+        for bad in ("main", "c" * 40):
+            with self.assertRaisesRegex(release.Failure, "on main"):
+                release.plan(*args, minimum=bad)
+        shipped = [{"source": A, "tag": "newer-number"}, {"source": B, "tag": "older-number"}]
+        self.assertEqual(release.plan(*args, releases=shipped), ("older-number", False))
+        with self.assertRaisesRegex(release.Failure, "regress"):
+            release.plan("workflow_dispatch", "refs/heads/main", A, "0.1.0", {}, shipped, rebuild=True)
+
+    @mock.patch.object(release, "contains")
+    def test_detached_descendant_cannot_be_reused(self, contains):
+        contains.side_effect = lambda source, minimum: (source, minimum) in {(B, A), ("main", A)}
+        with self.assertRaisesRegex(release.Failure, "regress"):
+            release.plan("schedule", "refs/heads/main", A, "0.1.0", {}, [{"source": B, "tag": "detached"}])
 
     def test_a_pushed_tag_names_itself_and_must_be_a_preview_of_this_version(self):
         self.assertEqual(release.plan("push", "refs/tags/v0.1.0-preview.7", A, "0.1.0", {}), ("v0.1.0-preview.7", True))
@@ -76,28 +103,32 @@ class Plan(unittest.TestCase):
 
 
 class Cli(unittest.TestCase):
-    def test_plan_reads_the_given_version_and_reports_the_latest_preview(self):
+    def test_plan_reads_the_given_version_and_reserves_the_unpublished_tag(self):
         with tempfile.TemporaryDirectory() as temp:
             tags, cargo = Path(temp) / "tags", Path(temp) / "Cargo.toml"
+            pages = tags.with_name("pages")
+            pages.write_text("[[]]")
             tags.write_text(f"{B}\trefs/tags/v0.2.0-preview.1\n{A}\trefs/tags/v0.1.0-preview.4\n")
             cargo.write_text('[workspace.package]\nversion = "0.2.0"\n')
             out = subprocess.run(
                 [sys.executable, "-I", "-B", release.__file__, "plan", "--event", "schedule",
-                 "--ref", "refs/heads/main", "--commit", A, "--tags", tags, "--cargo-toml", cargo],
+                 "--ref", "refs/heads/main", "--commit", A, "--tags", tags, "--releases", pages, "--cargo-toml", cargo],
                 check=True, capture_output=True, text=True,
             ).stdout
-        self.assertEqual(out.splitlines(), ["tag=v0.2.0-preview.2", "build=true", f"latest={B}"])
+        self.assertEqual(out.splitlines(), ["tag=v0.2.0-preview.2", "build=true", "latest="])
 
     def selected_tools_plan(self, event, source):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             cargo, tags, script = root / "Cargo.toml", root / "tags", root / "release.py"
             cargo.write_text('[workspace.package]\nversion = "0.1.0"\n')
+            pages = tags.with_name("pages")
+            pages.write_text("[[]]")
             tags.write_text(f"{B}\trefs/tags/v0.1.0-preview.3\n")
             script.write_text(source)
             return subprocess.run(
                 [sys.executable, "-I", "-B", release.__file__, "plan", "--event", event,
-                 "--ref", "refs/heads/main", "--commit", A, "--tags", tags, "--cargo-toml", cargo,
+                 "--ref", "refs/heads/main", "--commit", A, "--tags", tags, "--releases", pages, "--cargo-toml", cargo,
                  "--release-tools", script], capture_output=True, text=True,
             )
 
@@ -108,7 +139,7 @@ class Cli(unittest.TestCase):
         result = self.selected_tools_plan("schedule", legacy)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
-            "tag=v0.1.0-preview.4", "build=false", f"latest={B}", "reason=release-tools",
+            "tag=v0.1.0-preview.4", "build=false", "latest=", "reason=release-tools",
         ])
 
     def test_manual_run_explains_an_older_selected_revision_without_building(self):
@@ -125,7 +156,7 @@ class Cli(unittest.TestCase):
         result = self.selected_tools_plan("schedule", before)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
-            "tag=v0.1.0-preview.4", "build=false", f"latest={B}", "reason=release-tools",
+            "tag=v0.1.0-preview.4", "build=false", "latest=", "reason=release-tools",
         ])
         result = self.selected_tools_plan("workflow_dispatch", before)
         self.assertEqual(result.returncode, 1)
@@ -136,7 +167,7 @@ class Cli(unittest.TestCase):
         for event in ("schedule", "workflow_dispatch"):
             result = self.selected_tools_plan(event, Path(release.__file__).read_text())
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(), ["tag=v0.1.0-preview.4", "build=true", f"latest={B}"])
+            self.assertEqual(result.stdout.splitlines(), ["tag=v0.1.0-preview.4", "build=true", "latest="])
 
     def test_contract_requires_one_literal_declaration_not_a_comment_or_dynamic_value(self):
         for source in ('# RELEASE_CONTRACT = "pinch64-release/v3"\n',
@@ -189,13 +220,62 @@ def write_archive(path, entries):
                 archive.addfile(member, io.BytesIO(data))
 
 
+def publication(tag, legacy=False, source=B):
+    version = tag[1:]
+    player = "Pinch64-" + version
+    core = "Pinch64-RetroArch-core-" + version
+    names = [player + "-Windows-x64.zip", player + "-Linux-x64.tar.gz",
+             core + "-Windows-x64.zip", core + "-Linux-x64.zip", player + "-source.tar.gz"]
+    link = f"[{source[:12]}](https://github.com/boburning/pinch64/commit/{source})"
+    if legacy:
+        body = f"- Commit: {link}. Release tag: `{tag}`."
+    else:
+        names += [player + "-Linux-x64.AppImage", player + "-AppImage-runtime-source.tar.gz"]
+        body = f"- Built from {link}.\n\nPublisher: https://github.com/boburning/pinch64/actions/runs/52/attempts/1\n"
+    names.append(player + "-debug-symbols.zip")
+    data = "".join("f" * 64 + "  " + name + "\n" for name in names)
+    assets = [dict(name=name, size=10, state="uploaded", digest="sha256:" + "f" * 64) for name in names]
+    assets.append(dict(name="SHA256SUMS", size=len(data), state="uploaded",
+                       digest="sha256:" + hashlib.sha256(data.encode()).hexdigest()))
+    return dict(tag_name=tag, target_commitish="main", draft=False, prerelease=True, body=body,
+                published_at="2026-12-01T00:00:00Z", assets=assets, html_url="https://example.org/" + tag)
+
+
+class Discovery(unittest.TestCase):
+    def test_notes_with_similar_change_text_still_match_exactly_one_source(self):
+        item = publication(TAG, source=A)
+        changes = dict(CHANGES, commits=[{"sha": A, "message": "Built from a fresh checkout"}])
+        item["body"] = release.notes(TAG, A, "1.0.0", changes)
+        self.assertEqual(next(release.published([[item]], {TAG: A}))["source"], A)
+        item["body"] += f"\n- Built from [{B[:12]}]({release.REPOSITORY}/commit/{B})."
+        self.assertEqual(list(release.published([[item]], {TAG: A})), [])
+
+    def test_paged_numeric_previews_and_contracts(self):
+        items = [publication(f"v1.2.0-preview.{number}", legacy=number == 9) for number in range(9, 19)]
+        items[2]["draft"] = True
+        items[3]["prerelease"] = False
+        items[4]["published_at"] = None
+        items[5]["assets"] = []
+        items[9]["tag_name"] = "qt-sources-1"
+        items[6]["assets"].pop(-3)
+        items[7]["assets"][0]["state"] = "starter"
+        items[8]["assets"][0]["digest"] = "sha256:" + "a" * 64
+        tags = {item["tag_name"]: B for item in items}
+        found = list(release.published([items[:1], items[1:]], tags))
+        self.assertEqual([item["tag"] for item in found], ["v1.2.0-preview.10", "v1.2.0-preview.9"])
+        self.assertEqual(found[0]["publisher"], "https://github.com/boburning/pinch64/actions/runs/52/attempts/1")
+        self.assertIsNone(found[1]["publisher"])
+        self.assertEqual(list(release.published([items], {found[0]["tag"]: A})), [])
+
+
 class Changes(unittest.TestCase):
-    @staticmethod
-    def published(tag, **overrides):
-        return {"tag_name": tag, "published_at": "2026-12-18T12:00:00Z",
-                "draft": False, "prerelease": True,
-                "assets": [{"name": f"Pinch64-{tag.removeprefix('v')}-Windows-x64.zip",
-                            "state": "uploaded", "size": 40}], **overrides}
+    def setUp(self):
+        self.tags = {}
+        self.enterContext(mock.patch.object(release, "published_tags", return_value=self.tags))
+
+    def published(self, tag, source=B, **overrides):
+        self.tags[tag] = source
+        return {**publication(tag, source=source), **overrides}
 
     @staticmethod
     def comparison(rows, status="ahead", base=B, total=None):
@@ -219,7 +299,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(result["previous"], previous)
         self.assertEqual([row["sha"] for row in result["commits"]], ["c" * 40, A])
         self.assertEqual(api.call_args_list, [mock.call("releases?per_page=100"),
-                         mock.call(f"compare/{previous}...{A}?per_page=100")])
+                         mock.call(f"compare/{B}...{A}?per_page=100")])
 
     def test_a_newer_or_divergent_preview_does_not_become_an_older_tags_baseline(self):
         releases = [self.published("v0.1.0-preview.7", published_at="2026-12-20T00:00:00Z"),
@@ -245,7 +325,7 @@ class Changes(unittest.TestCase):
 
     def test_identical_commit_has_no_invented_changes(self):
         with mock.patch.object(release, "gh_pages", side_effect=[
-            [[self.published("v0.1.0-preview.3")]], [self.comparison([], "identical", base=A)],
+            [[self.published("v0.1.0-preview.3", source=A)]], [self.comparison([], "identical", base=A)],
         ]):
             result = release.collect_changes(TAG, A)
         self.assertEqual(result["commits"], [])

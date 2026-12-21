@@ -1382,24 +1382,78 @@ Slint sources are vendored with the other crates. Keep published
 using an earlier player. Those releases still supply the corresponding
 Qt and ICU sources. The site lists only application versions.
 
-**Nightly.** At 06:30 UTC the workflow releases the newest of `main`'s last 50
-commits whose `Required` push run passed, with the next preview number. CI
-cancels superseded `main` runs and `main` moves often, so this is often not
-the tip. It skips the night when the latest preview already has that commit
-or a later one.
-If the selected commit predates the workflow's release-tool contract, planning
-skips before any package builds and reports that compatibility reason separately.
-This keeps publication and reconstruction tools on the released revision while
-waiting for a compatible `main` commit to pass `Required`.
-GitHub turns a schedule off after 60 days without repository activity.
+**Request a preview.** From a trusted current main checkout with Git, Python
+3.11+ and authenticated `gh`, use the full **merged** SHA needed for testing
+(the squash on main, not the PR head). These examples use the merge of #1788.
+Keep one owner for the request and wait. Share the run/attempt and final
+release evidence on the owning issue. Other runners can inspect without writing.
 
-**Manual.** Run the workflow on `main` from the Actions tab
-(`workflow_dispatch`) to release that same commit with the next preview
-number now. It fails if the latest preview already has a later commit. Pushing a
-tag such as `v0.1.0-preview.9` releases that tag's commit under the tag's name.
-Other tag names fail. Wait for `Required` on `main` before tagging.
-Manual dispatch also fails early if the selected commit lacks the workflow's
-release-tool contract; wait for `Required` on a compatible commit, then retry.
+```sh
+minimum=$(gh pr view 1788 -R boburning/pinch64 --json mergeCommit --jq .mergeCommit.oid)
+# Inspect or reuse only. Omit --json for text.
+python3 -IB tools/package/preview.py "$minimum" --json
+# Request, adopt or reuse. Repeat with the same private path to resume.
+state="$HOME/pinch64-$minimum.json"
+python3 -IB tools/package/preview.py "$minimum" --state "$state" --timeout 5400 --json
+# Only for a deliberate additional build, with its own fresh state file
+python3 -IB tools/package/preview.py "$minimum" --state "$state.rebuild" --rebuild
+```
+
+Only `published` and `reused` exit zero. The command verifies that the
+peeled tag matches the release's build record, the asset digests reproduce
+the applicable SHA256SUMS digest, and `minimum` is an ancestor of (or equals)
+`source` on main. A historical preview may lack a publisher link. The
+workflow SHA is the automation revision. The qualified SHA is the selected
+main push that passed Required. For reuse, the actual package source can
+differ from both. Use the returned tag and digest for your package.
+For a current Slint Windows ZIP, with `tag` and `source` from that result, in a fresh directory
+outside the checkout (set `repo` to the checkout's absolute path):
+
+```sh
+zip="Pinch64-${tag#v}-Windows-x64.zip"
+gh release download "$tag" -R boburning/pinch64 -p "$zip" -p SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+python3 -IB "$repo/tools/package/check_player.py" "$zip"
+test "$(unzip -p "$zip" MANIFEST.json | jq -r .commit)" = "$source"
+git -C "$repo" merge-base --is-ancestor "$minimum" "$source"
+```
+
+Fetch main first for the local ancestry check. Stop on any mismatch.
+Inspect before repeating a request. `active` means unconfirmed work, and
+`missing` means no suitable release or active main run. The owner adopts
+an active main Release conservatively, even if it might select older source.
+With no suitable preview or active run the owner needs Actions write to
+dispatch on main. Hand the same minimum to an authorized owner if unavailable.
+Rebuild defers while another run is active. A pending run can be superseded.
+Never cancel an active publisher. The waiter checks the exact attempt at
+one-minute intervals and reads job outcomes once at completion.
+
+- On interruption, `timeout` or `uncertain`, retain the state file. Inspect
+  the recorded run or unique `Preview <request_id>` title. Resume the same
+  command. A pending intent never posts again, even after a lost response.
+  Reconcile the release and run history before starting another request.
+- For `blocked` or `skipped`, inspect the plan summary. Wait for a compatible
+  main push including the change to pass Required or resolve the release
+  blocker. A green skip alone supplies no package.
+- For `failed` inspect the exact attempt. For cancellation check the
+  replacement and current packages first. After a diagnosed infrastructure
+  failure, use a fresh state file for a new plan. A deterministic package
+  failure needs a fix and a new minimum including its merge. Rerunning an
+  old job cannot incorporate that fix. Preserve old evidence.
+
+**Nightly and manual planning.** The daily 06:30 UTC schedule is best effort.
+GitHub can delay it or disable it after 60 days of repository inactivity.
+Both it and manual dispatch select the newest of the last 50 main commits
+with passing main-push Required. Without a minimum, ordinary runs reuse
+a complete preview of that candidate or a descendant. With a minimum, any
+complete published descendant suffices, even as main advances. The
+serialized planner checks again after other runs finish. If no suitable
+release exists, the selected commit must include the minimum. A scheduled
+run skips incompatible release tools and manual planning reports a failure.
+The Actions UI on main also accepts optional `minimum` and `rebuild` inputs.
+Rebuild requests a new number for the qualified candidate and cannot roll
+back source or bypass a gate. A pushed preview tag still names its own
+commit and must match its workspace version.
 
 **Gates.** The workflow publishes nothing unless all of these hold for the
 exact commit:
@@ -1408,8 +1462,8 @@ exact commit:
   merge ref instead. For a pushed tag, the workflow waits up to 40 minutes for
   a run in progress; CI cancels superseded `main` runs, so an older tagged
   commit may first need its CI run again.
-- No open issue carries `release-blocker`. While one does, every nightly fails
-  red on purpose.
+- No open issue carries `release-blocker`. While one does, a plan to build
+  fails before packaging. Publication checks again immediately before upload.
 - Both cores and both players rebuild byte-identically offline from their
   corresponding source on the same host. The player jobs run
   `player.py --source --verify --tests --pgo`, so each player is
@@ -1441,15 +1495,11 @@ exact commit:
   It must load the Visual C++ runtime DLLs from the installed package.
   Both runners check Slint's own identification of the software renderer.
 
-**Failure.** A failed gate leaves a red run with a summary and creates no tag.
-Publish creates the tag through the API before it uploads anything, so a tag
-pushed meanwhile stops the run. If the release then fails, the run deletes the
-tag it made. A cancel or timeout during the tag creation or the upload, or a
-lost runner, can leave that tag without a published release, possibly with a
-draft; delete both by hand. Fix the cause, then run the workflow again or wait
-for the next night. A pushed preview tag whose run failed on main's tip still
-counts as the latest preview, so the nightly skips until main moves; delete
-that tag or push the next number.
+**Failed publication.** Publish reserves its tag before upload. Every tag
+and visible release name reserves its number, including orphans and drafts.
+Leave them in place. Only complete published application previews count for
+reuse. Correct the cause and request a fresh plan, which can use the next
+safe number. Partial reruns cannot publish an earlier attempt's plan.
 
 **Site.** Previews carry no `Pinch64 package:` labels, so the
 [site](../tools/site/README.md) lists no download from them. Labeling waits for
