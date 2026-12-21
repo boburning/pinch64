@@ -533,8 +533,10 @@ needed more margin with four peers. The host can also raise the delay
 during the session, at a pause of no length that every peer agrees: the
 requests the raise leaves without a new entry hold the last one applied,
 so no entry already sent is skipped or replayed. When latency rose from 10
-to 50 ms, 9 of 10 rooms that raised the delay kept pace and none of 10
-that did not. The trial does not lower the delay, which would skip or
+to 50 ms, all five two-peer rooms that raised the delay kept pace, and
+none of the ten rooms without it did. Three of five four-peer rooms
+stayed behind, because the stalls before the raise had already put them
+behind. A catch-up pacing is still needed. The trial does not lower the delay, which would skip or
 merge entries already sent.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain

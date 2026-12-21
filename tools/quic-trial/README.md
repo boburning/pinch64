@@ -909,19 +909,25 @@ requests):
 
 | Room | Two peers | Four peers |
 | --- | --- | --- |
-| 10 then 50 ms, raised | 5 of 5 | 4 of 5 |
+| 10 then 50 ms, raised | 5 of 5 | 2 of 5 |
 | 10 then 50 ms, not raised | 0 of 5 | 0 of 5 |
-| 50 then 5 ms, readapt on (no change) | 2 of 2 | 1 of 2 |
-| 25 ms, readapt on (no change) | 5 of 5 | 2 of 5 |
+| 50 then 5 ms (chose 8, kept) | 5 of 5 | 4 of 5 |
+| 25 ms (chose 5, kept) | 5 of 5 | 4 of 5 |
 
-All 34 rooms matched the plain session with the delay each ran. Without
+All 40 rooms matched the plain session with the delays each ran. Without
 the raise the guest of a two-peer room started about 185 of 240 requests
-late; with it, about 40, from the requests between the latency change and
-the raise. The four-peer misses at 25 ms are the margin problem of the
-chosen delay described above: the room fell behind from its start and the
-round trips never asked for more. Three earlier rounds also lowered the
-delay from 8 to 2 when latency fell; they matched, but a lowered delay
-skipped five entries already sent, so lowering was taken out.
+late and stalled about 175 times; with it, about 40 late, from the
+roughly 30 requests between the latency change and the raise. Every peer
+stalls in that stretch, so a room ends it behind its pace; two peers
+caught up, but three of five four-peer rooms stayed behind after the raise
+(one peer 157 to 238 requests late), as rooms that fall behind did at a
+fixed delay, and one kept stalling about 170 times. Catching up needs a
+pacing change that the trial does not have. The misses in the other rows are the
+four-peer margin problem described above. Three earlier rounds ran a
+version that replayed older entries after a raise and also lowered the
+delay from 8 to 2 when latency fell. They matched too, but a lowered delay
+skipped five entries already sent and a replay applies a press twice, so
+the raise now holds the last entry and lowering was taken out.
 
 Under a raise, a guest leaving or vanishing (also just before and after
 the raise), and an invited room, matched in rooms of two and four peers
