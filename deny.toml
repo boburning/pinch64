@@ -46,9 +46,10 @@ confidence-threshold = 0.93
 # Apache-2.0 WITH LLVM-exception (rustc_apfloat and the Cranelift release
 # family) is compatible with GPLv3: the LLVM exception only grants additional
 # permissions. Those exceptions name the crate without a version, so routine
-# updates pass while any other license on these crates is still rejected.
-# Other exceptions stay scoped to the evaluated version. Preserve upstream
-# notices.
+# updates pass, while a license outside the global allow list and the
+# exception is still rejected. cargo-deny uses only the first exception that
+# matches a crate, so do not add a versioned entry for these crates. Other
+# exceptions stay scoped to the evaluated version. Preserve upstream notices.
 exceptions = [
     # Player graph, including tests and target-specific dependencies.
     # Select GPLv3 for Slint. Keep notices and corresponding source with

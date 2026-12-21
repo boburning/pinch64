@@ -462,8 +462,8 @@ Duplicate versions warn for investigation rather than being banned by count.
 The APFloat and Cranelift graphs use per-crate exceptions for
 `Apache-2.0 WITH LLVM-exception` without a global allowance. These exceptions
 name the crate but no version. The license compatibility depends on the
-expression, not the release, and cargo-deny still rejects any other license
-that a later version declares. Version bumps of these crates therefore do not
+expression, not the release. If a later version declares a license outside
+the global allow list and its exception, cargo-deny still rejects it. Version bumps of these crates therefore do not
 need a `deny.toml` change. Add a new crate of the release family by name.
 Notices and corresponding source for the shipped versions are checked by the
 package notice work (M5-05), not by this exception list.
@@ -1849,8 +1849,10 @@ coverage changes.
 
 Group SDL's Rust wrapper and native binding, the exact Cranelift pins, and the
 AndroidX Lifecycle modules. On a Cranelift update, verify the resolved compiler
-family and its Wasmtime helpers, and re-evaluate the version-scoped license
-exceptions in `deny.toml`.
+family and its Wasmtime helpers, and check that each crate in the family still
+declares `Apache-2.0 WITH LLVM-exception`. Add a `deny.toml` exception by name
+for any new crate in the family, and update the exact version in the dependency
+table above.
 
 Qualify compatibility sets together when the change requires it, including SDL's
 resolved native source, AGP/Gradle/JDK/SDK/NDK, and the AndroidX coroutines runtime
