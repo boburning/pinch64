@@ -23,6 +23,8 @@ mod diagnostic;
 mod disk_drive;
 mod disk_image;
 mod dp;
+#[cfg(feature = "e20-research")]
+mod e20;
 mod execution;
 mod flash;
 mod hidden_rdram;
