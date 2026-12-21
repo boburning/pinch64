@@ -303,8 +303,8 @@ inputs and guest clocks. Only host behavior changes:
 
 - Steps start without waiting. Audio is muted: each step drops its guest
   audio and clears the output queue.
-- A field produces a picture only when about one 60 Hz host period has
-  passed since the last published one. Other fields use
+- Pictures follow a 60 Hz host schedule: a field produces one only when its
+  step starts nearest the next due time. Slower hosts picture every field. Other fields use
   `CartridgeSession::set_pictures(false)`, so they skip the scanout wait and
   readback, and the previous picture stays on screen.
 - `Observation::fast_forward` reports it while playing, with the guest time

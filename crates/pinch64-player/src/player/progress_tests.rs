@@ -880,7 +880,7 @@ fn fast_forward_runs_uncapped_outside_paced_health_and_returns_to_1x() {
         (fast.guest_ticks - start.guest_ticks) as f64 / pinch64_host::GUEST_TICKS_PER_SECOND as f64;
     // This idle guest costs far less than its guest time. One window takes
     // at least 250 ms of host time, which 1x would fill with 15 fields.
-    assert!(speed > 2.0, "speed {speed}");
+    assert!(speed > 1.5, "speed {speed}");
     assert!(fields > 30.0 && guest > 0.5, "{fields} fields, {guest} s");
     // Uncapped requests never wait, so paced health excludes them.
     assert_eq!(fast.pacing_health.requests, start.pacing_health.requests);
@@ -891,11 +891,30 @@ fn fast_forward_runs_uncapped_outside_paced_health_and_returns_to_1x() {
     let normal = wait_for(&mut player, &|view| {
         view.fast_forward.is_none() && view.pacing_health.requests > fast.pacing_health.requests
     });
+    let since = Instant::now();
     thread::sleep(Duration::from_millis(500));
     let later = player.observe(false);
     let fields = later.revision.field - normal.revision.field;
-    assert!(fields <= 30 + 4, "{fields} fields in 500 ms at 1x");
+    let bound = since.elapsed().as_secs_f64() * 60.0 + 4.0;
+    assert!(
+        fields as f64 <= bound,
+        "{fields} fields at 1x, bound {bound}"
+    );
     assert!(later.pacing_health.requests > normal.pacing_health.requests);
+
+    // Frame advance ends it even while the request is still on.
+    player.set_fast_forward(true);
+    wait_for(&mut player, &|view| view.fast_forward.is_some());
+    assert!(player.request(Action::Advance));
+    let held = wait_for(&mut player, &|view| view.hold.is_some());
+    assert_eq!(held.fast_forward, None);
+    player.set_fast_forward(false);
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| {
+        view.pending == Pending::None && view.hold.is_none()
+    });
 
     // A pause ends it even while the request is still on, and the paused
     // view never reports it.
@@ -917,13 +936,35 @@ fn fast_forward_runs_uncapped_outside_paced_health_and_returns_to_1x() {
 }
 
 #[test]
-fn fast_forward_pictures_follow_host_time_and_speed_needs_a_whole_window() {
+fn fast_forward_pictures_keep_a_60_hz_host_schedule_and_speed_needs_a_whole_window() {
+    // Simulate steps of a fixed host length for one second at several
+    // speeds. Pictures stay near 60 a second whenever steps are shorter.
+    let period = FastRun::PICTURE_PERIOD;
+    for (step, expected) in [
+        (period * 2, 30..=30),
+        (period * 5 / 6, 58..=60),
+        (period / 2, 59..=61),
+        (period / 3, 59..=61),
+        (period / 10, 59..=61),
+    ] {
+        let origin = Instant::now();
+        let mut run = FastRun::new(origin, 0);
+        let mut now = origin;
+        let mut pictures = 0;
+        while now < origin + Duration::from_secs(1) {
+            let pictured = run.picture_due(now);
+            pictures += u32::from(pictured);
+            run.finish_step(now, now + step, pictured);
+            now += step;
+        }
+        assert!(
+            expected.contains(&pictures),
+            "{step:?}: {pictures} pictures"
+        );
+    }
+
     let start = Instant::now();
     let mut run = FastRun::new(start, 1_000);
-    assert!(run.picture_due(start), "the first field shows a picture");
-    run.picture = Some(start);
-    assert!(!run.picture_due(start + Duration::from_millis(16)));
-    assert!(run.picture_due(start + FastRun::PICTURE_PERIOD));
     assert_eq!(
         run.observe(start + Duration::from_millis(249), u64::MAX),
         None

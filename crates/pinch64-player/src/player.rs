@@ -2567,8 +2567,10 @@ struct Active {
 struct FastRun {
     window_start: Instant,
     window_ticks: u64,
-    /// When the latest picture was published.
-    picture: Option<Instant>,
+    /// When the next picture is due, on a schedule of one per period.
+    next_picture: Option<Instant>,
+    /// Host time the latest step took.
+    step: Duration,
 }
 
 impl FastRun {
@@ -2581,17 +2583,34 @@ impl FastRun {
         Self {
             window_start: now,
             window_ticks: ticks,
-            picture: None,
+            next_picture: None,
+            step: Duration::ZERO,
         }
     }
 
+    /// Whether a step starting at `now` should produce a picture: the one
+    /// whose start is nearest the due time, given the latest step's length.
     fn picture_due(&self, now: Instant) -> bool {
-        self.picture
-            .is_none_or(|shown| now.saturating_duration_since(shown) >= Self::PICTURE_PERIOD)
+        self.next_picture
+            .is_none_or(|due| now + self.step / 2 >= due)
     }
 
-    /// Guest time over host time once a window completes. A restart or
-    /// state load cannot reach a fast step, so guest time only grows here.
+    /// Record a step from `start` to `end`. A pictured step moves the
+    /// schedule one period on, restarting it from this step when behind.
+    fn finish_step(&mut self, start: Instant, end: Instant, pictured: bool) {
+        self.step = end.saturating_duration_since(start);
+        if pictured {
+            let due = match self.next_picture {
+                Some(due) if start.saturating_duration_since(due) <= Self::PICTURE_PERIOD => due,
+                _ => start,
+            };
+            self.next_picture = Some(due + Self::PICTURE_PERIOD);
+        }
+    }
+
+    /// Guest time over host time once a window completes. Leaving
+    /// fast-forward, which a pause, halt or frame advance does, ends the
+    /// run, so guest time only grows here.
     fn observe(&mut self, now: Instant, ticks: u64) -> Option<f32> {
         let host = now.saturating_duration_since(self.window_start);
         if host < Self::WINDOW {
@@ -2700,10 +2719,14 @@ impl Active {
             self.fast = Some(FastRun::new(now, ticks));
             output.fast_forward = Some(FastForward::default());
         } else {
-            self.fast = None;
-            self.pacer = Pacer::new(60.0);
-            output.fast_forward = None;
+            self.end_fast(&mut output);
         }
+    }
+
+    fn end_fast(&mut self, output: &mut Output) {
+        self.fast = None;
+        self.pacer = Pacer::new(60.0);
+        output.fast_forward = None;
     }
 
     fn restart(&mut self, exchange: &Exchange) {
@@ -2918,11 +2941,12 @@ impl Active {
             return end;
         }
         if let Some(run) = &mut self.fast {
-            if delivered_field {
-                run.picture = Some(end);
-            }
+            run.finish_step(start, end, delivered_field);
             if let Some(speed) = run.observe(end, ticks) {
                 output.fast_forward = Some(FastForward { speed: Some(speed) });
+            }
+            if halted {
+                self.end_fast(&mut output);
             }
             // Paced health describes 1x play only. Uncapped steps never wait.
             drop(output);
@@ -3362,6 +3386,8 @@ fn run(
                     output.hold = Some(Hold::default());
                     output.rumble_motors.fill(false);
                     drop(output);
+                    let ticks = game.session.machine().observe_cpu().time.ticks();
+                    game.set_fast(false, exchange, Instant::now(), ticks);
                     game.mixer.clear(&exchange.audio);
                     continue;
                 }
