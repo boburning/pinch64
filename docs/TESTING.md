@@ -1230,9 +1230,10 @@ the image and takes bytes past the image end from the capture. The [replay
 notes](../crates/pinch64-core/src/code_replay.rs) give the rules and
 premises. The summary's `code_replay` reports `segments`, `captured_steps`
 and `replayed_steps`, the `external_bytes` (once per segment) and
-`external_addresses` it had to be given because they were neither cartridge
-bytes nor written from the range, `rom_bytes` copied, `past_image_bytes`
-(bytes a ROM copy left past the image end, given as the capture saw them),
+`external_addresses` it needed in addition to stores from the range and
+recorded PI copies, `rom_bytes` copied from the image, `past_image_bytes`
+(bytes past the image end, supplied with their PI copy and excluded
+from segment inputs),
 `sp_words` (SP memory words that loads in the range read, given once per
 segment as the capture saw them),
 `register_mismatches`, `call_register_inputs` (caller-saved values taken
