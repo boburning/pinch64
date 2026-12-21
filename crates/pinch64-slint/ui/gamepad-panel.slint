@@ -274,11 +274,13 @@ export component GamepadPanel inherits Rectangle {
         return root.page == GamepadPage.home
             ? @tr("Pause during solo play if the gamepad on port 1 disconnects. To assign gamepads or edit their controls, pause an open game.")
             : root.page == GamepadPage.source && root.gamepads.binding >= root.actions.length
-            ? @tr("Choose what to press while holding Back for {}. Choosing one another shortcut uses swaps them. Without Back it stays a game control.", root.shortcuts[root.gamepads.binding - root.actions.length])
+            ? @tr("Choose what to press while holding Back for {}. Choosing one that another shortcut uses swaps them. Without Back it stays a game control.", root.shortcuts[root.gamepads.binding - root.actions.length])
             : root.page == GamepadPage.source
             ? @tr("Choose an input for N64 {}. Choosing one already in use swaps the bindings.", root.actions[root.gamepads.binding])
             : root.page == GamepadPage.reset
-            ? @tr("Restore the default buttons for controller {}? Stick settings and the other controllers will stay the same.", root.gamepads.port + 1)
+            ? (root.gamepads.port == 0
+                ? @tr("Restore the default buttons for controller 1? Stick settings, Back shortcuts and the other controllers will stay the same.")
+                : @tr("Restore the default buttons for controller {}? Stick settings and the other controllers will stay the same.", root.gamepads.port + 1))
             : root.page == GamepadPage.travel
             ? @tr("Slowly move the left stick in a full circle along the outside edge. Then apply the measurement.")
             : @tr("Buttons, dead zone and full tilt are saved per port. Increase the dead zone for drift. Reduce the travel for full tilt if the stick falls short.");

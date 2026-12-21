@@ -1055,7 +1055,7 @@ fn gamepad_shortcuts(ui: &AppWindow) {
     assert!(
         ElementHandle::find_by_accessible_label(
             ui,
-            "Choose what to press while holding Back for Fast-forward. Choosing one another shortcut uses swaps them. Without Back it stays a game control."
+            "Choose what to press while holding Back for Fast-forward. Choosing one that another shortcut uses swaps them. Without Back it stays a game control."
         )
         .next()
         .is_some()

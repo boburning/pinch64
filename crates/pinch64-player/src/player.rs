@@ -1613,7 +1613,7 @@ impl Player {
         {
             return false;
         }
-        let Some(pads) = io.gamepads.as_mut() else {
+        let Some(pads) = io.gamepads.as_ref() else {
             return false;
         };
         // Swapping two pads keeps the same seats occupied. Only offer
@@ -1621,33 +1621,7 @@ impl Player {
         if destination == Presence::Empty && pads.pad(second).is_none() {
             return false;
         }
-        if replace {
-            if first >= gamepad::PORTS || pads.pad(second).is_some() {
-                return false;
-            }
-            mask_menu_buttons(
-                &mut io.menu_buttons_held[first],
-                true,
-                &mut pads.states()[first],
-            );
-        } else if first == 0 || second == 0 {
-            // Reserve buttons against the old ownership before moving its
-            // mask. A press can arrive between the last poll and this swap.
-            mask_menu_buttons(&mut io.menu_buttons_held[0], true, &mut pads.states()[0]);
-        }
-        if !pads.move_or_swap(first, second) {
-            return false;
-        }
-        io.gamepad_revision = io.gamepad_revision.wrapping_add(1);
-        io.menu_buttons_held.swap(first, second);
-        if replace {
-            io.missing &= !(1 << second);
-            io.reconnect_port = None;
-            if io.missing == 0 {
-                io.assign_unclaimed();
-            }
-        }
-        true
+        io.move_pad(first, second, replace)
     }
 
     pub fn reconnect_gamepad(&mut self, port: Option<usize>, revision: u32) -> bool {
@@ -2348,9 +2322,10 @@ struct Chords {
     back: BackPress,
     /// Gamepad sources completing the shortcuts, in [`Shortcut::ALL`] order.
     sources: [u8; SHORTCUTS],
-    /// Primary gamepad sources, by bit, that completed a shortcut. They stay
-    /// hidden from the game until released, even after Back.
-    hidden: u32,
+    /// Sources, by bit and port, that completed a shortcut on the primary
+    /// gamepad. They stay hidden from the game until released, even after
+    /// Back, and move with the gamepad when it changes ports.
+    hidden: [u32; gamepad::PORTS],
 }
 
 impl Chords {
@@ -2360,7 +2335,7 @@ impl Chords {
     fn press(&mut self, source: u8) -> Option<Option<MenuCommand>> {
         let index = self.sources.iter().position(|&used| used == source)?;
         self.back.used = true;
-        self.hidden |= 1 << source;
+        self.hidden[0] |= 1 << source;
         Some(match Shortcut::ALL[index] {
             Shortcut::FastForward => {
                 self.back.speed.fast = true;
@@ -2377,7 +2352,7 @@ impl Chords {
     }
 
     fn release(&mut self, source: u8) {
-        self.hidden &= !(1 << source);
+        self.hidden[0] &= !(1 << source);
         match self.sources.iter().position(|&used| used == source) {
             Some(index) if Shortcut::ALL[index] == Shortcut::FastForward => {
                 self.back.speed.fast = false;
@@ -2482,7 +2457,7 @@ impl DesktopIo {
             chords: Chords {
                 back: BackPress::default(),
                 sources: Shortcut::DEFAULTS,
-                hidden: 0,
+                hidden: [0; gamepad::PORTS],
             },
             primary_triggers: PadSpeed::default(),
             sdl,
@@ -2523,6 +2498,42 @@ impl DesktopIo {
             candidate.confirm_held = candidate.pad.button(Button::South);
         }
         self.reconnect_port = Some(port);
+    }
+
+    /// Move or swap gamepads between ports, with the buttons they keep
+    /// out of the game until released.
+    fn move_pad(&mut self, first: usize, second: usize, replace: bool) -> bool {
+        let Some(pads) = self.gamepads.as_mut() else {
+            return false;
+        };
+        if replace {
+            if first >= gamepad::PORTS || pads.pad(second).is_some() {
+                return false;
+            }
+            mask_menu_buttons(
+                &mut self.menu_buttons_held[first],
+                true,
+                &mut pads.states()[first],
+            );
+        } else if first == 0 || second == 0 {
+            // Reserve buttons against the old ownership before moving its
+            // mask. A press can arrive between the last poll and this swap.
+            mask_menu_buttons(&mut self.menu_buttons_held[0], true, &mut pads.states()[0]);
+        }
+        if !pads.move_or_swap(first, second) {
+            return false;
+        }
+        self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
+        self.menu_buttons_held.swap(first, second);
+        self.chords.hidden.swap(first, second);
+        if replace {
+            self.missing &= !(1 << second);
+            self.reconnect_port = None;
+            if self.missing == 0 {
+                self.assign_unclaimed();
+            }
+        }
+        true
     }
 
     fn pump_events(&mut self, menu: Option<ControllerMenu>, in_session: bool) -> Vec<MenuCommand> {
@@ -2600,12 +2611,12 @@ impl DesktopIo {
                         };
                         let pad = self.unassigned.remove(index).pad;
                         if gamepads.attach(port, pad).is_ok() {
+                            self.chords.hidden[port] = 0;
                             // Ignore commands queued before the new primary
                             // had a chance to see its assignment.
                             recovered_primary = port == 0;
                             if recovered_primary {
                                 self.chords.back = BackPress::default();
-                                self.chords.hidden = 0;
                                 for candidate in &mut self.unassigned {
                                     candidate.primary_armed = false;
                                 }
@@ -2699,10 +2710,14 @@ impl DesktopIo {
                         {
                             self.menu_buttons_held[port] &= !bit;
                         }
-                        if gamepads.port_of(which) == Some(0)
+                        if let Some(port) = gamepads.port_of(which)
                             && let Some(source) = button_source(button)
                         {
-                            self.chords.release(source);
+                            if port == 0 {
+                                self.chords.release(source);
+                            } else {
+                                self.chords.hidden[port] &= !(1 << source);
+                            }
                         }
                         if let Some(candidate) = self
                             .unassigned
@@ -2729,11 +2744,11 @@ impl DesktopIo {
                                 self.missing |= 1 << port;
                             }
                             self.menu_buttons_held[port] = 0;
+                            self.chords.hidden[port] = 0;
                             if port == 0 {
                                 commands.clear();
                                 self.chords.back = BackPress::default();
                                 self.primary_triggers = PadSpeed::default();
-                                self.chords.hidden = 0;
                             }
                         }
                     }
@@ -2746,15 +2761,20 @@ impl DesktopIo {
         }
         // The queue is drained, so the live state matches the last event.
         // This also follows a pad that was attached or swapped.
-        let primary = self.gamepads.as_ref().and_then(|pads| pads.pad(0));
-        let held = |source| primary.is_some_and(|pad| source_held(pad, source));
-        self.primary_triggers = PadSpeed {
-            fast: held(16),
-            slow: held(2),
+        let pads = self.gamepads.as_ref();
+        let held = |port, source| {
+            pads.and_then(|pads| pads.pad(port))
+                .is_some_and(|pad| source_held(pad, source))
         };
-        for source in 0..u32::BITS as u8 {
-            if self.chords.hidden & (1 << source) != 0 && !held(source) {
-                self.chords.hidden &= !(1 << source);
+        self.primary_triggers = PadSpeed {
+            fast: held(0, 16),
+            slow: held(0, 2),
+        };
+        for (port, hidden) in self.chords.hidden.iter_mut().enumerate() {
+            for source in 0..u32::BITS as u8 {
+                if *hidden & (1 << source) != 0 && !held(port, source) {
+                    *hidden &= !(1 << source);
+                }
             }
         }
         if self.missing == 0 && !self.unassigned.is_empty() {
@@ -2801,7 +2821,7 @@ impl DesktopIo {
             self.calibration.correct(pad, state);
             // Sources that completed a shortcut stay out of the game until
             // released.
-            let hidden = if port == 0 { self.chords.hidden } else { 0 };
+            let hidden = self.chords.hidden[port];
             let pressed = |source: u8| match source {
                 _ if hidden & (1 << source) != 0 => false,
                 14 => pad.button(Button::East),
@@ -5052,6 +5072,44 @@ mod tests {
         pad.set_virtual_button(LB, false).unwrap();
         play(io);
         io.set_shortcuts(Shortcut::DEFAULTS);
+
+        // A shortcut's button stays out of the game when its gamepad moves
+        // to another port, and the gamepad taking its place is not masked.
+        let partner = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Swap partner pad")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([Button::LeftShoulder]),
+            )
+            .unwrap();
+        let other = joysticks.open(partner.id()).unwrap();
+        let ports = |io: &mut DesktopIo| {
+            let (mut ports, commands, _) = io.pump(game, false, None, true);
+            io.map_gamepad(&mut ports, &bindings);
+            assert!(commands.is_empty());
+            [0, 1].map(|port| ports[port].map(|state| state.buttons))
+        };
+        assert_eq!(ports(io), [Some(0), Some(0)]);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_button(LB, true).unwrap();
+        assert_eq!(play(io), (0, vec![MenuCommand::QuickLoad]));
+        pad.set_virtual_button(BACK, false).unwrap();
+        other.set_virtual_button(0, true).unwrap();
+        assert_eq!(ports(io), [Some(0), Some(l)]);
+        assert!(io.move_pad(0, 1, false));
+        assert_eq!(ports(io), [Some(l), Some(0)]);
+        pad.set_virtual_button(LB, false).unwrap();
+        ports(io);
+        pad.set_virtual_button(LB, true).unwrap();
+        assert_eq!(ports(io), [Some(l), Some(l)]);
+        pad.set_virtual_button(LB, false).unwrap();
+        other.set_virtual_button(0, false).unwrap();
+        assert!(io.move_pad(0, 1, false));
+        assert_eq!(ports(io), [Some(0), Some(0)]);
+        drop(other);
+        drop(partner);
         drop(pad);
         drop(connection);
         io.pump(None, false, None, false);
@@ -5150,6 +5208,43 @@ mod tests {
         pad.set_virtual_button(BACK, false).unwrap();
         pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
         assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+
+        // Rebound to commands and to the other trigger, triggers act once
+        // per press: a held trigger that moves does not repeat, and one
+        // held before Back, even if it moves, stays a game control.
+        io.set_shortcuts([2, 9, 16, 8, 15]);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(
+            play(io),
+            (0, vec![MenuCommand::QuickSave], PadSpeed::default())
+        );
+        pad.set_virtual_axis(RIGHT, 0x6000).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0, vec![], fast));
+        // A change of shortcuts ends the speed, but the trigger stays out of
+        // the game until released.
+        io.set_shortcuts(Shortcut::DEFAULTS);
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        play(io);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_axis(LEFT, 0x6000).unwrap();
+        assert_eq!(play(io), (0x2000, vec![], PadSpeed::default()));
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(
+            play(io),
+            (0x2000, vec![MenuCommand::TogglePause], PadSpeed::default())
+        );
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        play(io);
 
         // Back alone pauses when released.
         pad.set_virtual_button(BACK, true).unwrap();

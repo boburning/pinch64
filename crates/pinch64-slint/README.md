@@ -143,9 +143,9 @@ fast-forward, or the left trigger for slow motion. Hold Back and press the
 right bumper to quick save, the left bumper to quick load, or the top face
 button (Y on Xbox-style pads) for a screenshot. While paused,
 **Gamepads…** › **Controller 1 controls** can move these five shortcuts to
-other buttons or triggers, but not the right stick; choosing one another
-shortcut uses swaps them. During play Back pauses when you release it,
-unless a shortcut acted while you held it. A button or trigger you were
+other buttons or triggers, but not the right stick; choosing one that
+another shortcut uses swaps them. During play Back pauses when you release
+it, unless a shortcut acted while you held it. A button or trigger you were
 already holding, such as Z, stays in the game, so you can still pause
 while holding Z. A shortcut's button or trigger stays out of the game
 until you release it. Only Shift toggles a speed; Tab or F8 with
