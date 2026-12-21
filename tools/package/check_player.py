@@ -352,11 +352,13 @@ def launch(binary, directory, timeout=120):
     env = player_env()
     session = display.Display()
     try:
-        cases = (("end", rom, 0), ("close", rom, 0), ("missing", folder / "missing.z64", 3))
+        # Without a window manager, --fullscreen only has to keep the route working.
+        cases = (("end", ["--fullscreen", rom], 0), ("close", [rom], 0),
+                 ("missing", [folder / "missing.z64"], 3))
         for case, game, status in cases:
             with (directory / "launch.log").open("ab") as log:
                 player = subprocess.Popen(
-                    [binary, "--profile", profile, "--exit-after-game", game], cwd=directory,
+                    [binary, "--profile", profile, "--exit-after-game", *game], cwd=directory,
                     env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 )
             try:

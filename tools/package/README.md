@@ -128,7 +128,8 @@ its startup diagnostics on both runners. This covers the X11 path. For a local d
 build the same guest check is available with `--executable target/debug/pinch64`.
 Both then start the player as a launcher would, with `--exit-after-game`
 and a guest in a folder with spaces and non-ASCII names: ending it from
-the pause menu and closing the window during play must each exit with 0
+the pause menu (with `--fullscreen`, which Xvfb without a window manager
+does not apply) and closing the window during play must each exit with 0
 and keep the save, and a missing game must keep its window until it is
 closed, then exit with 3.
 

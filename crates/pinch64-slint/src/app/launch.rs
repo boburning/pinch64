@@ -7,6 +7,8 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use slint::{ComponentHandle, SharedString, winit_030::WinitWindowAccessor};
 
+use pinch64_player::{Pending, Phase};
+
 use super::Desktop;
 use crate::{AppWindow, PlayerMessages, SetupAction};
 
@@ -20,6 +22,45 @@ pub(super) enum Launch {
     Cards,
     // The controller whose Transfer Pak receives the cartridge, from 0.
     GameBoy(usize),
+}
+
+/// `--fullscreen`: the command-line game enters fullscreen when its
+/// session starts. Fullscreen needs a session, so the window waits for one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum StartFullscreen {
+    #[default]
+    Off,
+    /// The command-line open is about to start.
+    Asked,
+    /// The command-line open is under way.
+    Opening,
+}
+
+impl StartFullscreen {
+    /// The command-line open was accepted, before its first observation.
+    pub(super) fn accepted(&mut self) {
+        if *self == Self::Asked {
+            *self = Self::Opening;
+        }
+    }
+
+    /// Follow one observation. True once, when the session starts.
+    pub(super) fn observe(&mut self, phase: Phase, pending: Pending) -> bool {
+        match (*self, phase) {
+            (Self::Off, _) => return false,
+            (_, Phase::Playing | Phase::Paused) => {
+                *self = Self::Off;
+                return true;
+            }
+            // A game that stopped at once shows its problem in a window.
+            (_, Phase::Interrupted) => *self = Self::Off,
+            (_, Phase::Home) if pending != Pending::None => *self = Self::Opening,
+            // The open failed or was cancelled.
+            (Self::Opening, Phase::Home) => *self = Self::Off,
+            (Self::Asked, Phase::Home) => {}
+        }
+        false
+    }
 }
 
 // A drop can precede the startup timer, or follow a failed command-line
@@ -135,6 +176,7 @@ impl Desktop {
             .to_string_lossy()
             .into_owned();
         self.message = SharedString::default();
+        let command_line = matches!(source, GameOpen::CommandLine);
         let (launch, wait) = source.plan(self.awaiting_window);
         let accepted = if wait {
             self.player.open_during_startup(path, self.profile.clone())
@@ -152,6 +194,11 @@ impl Desktop {
             self.setup.launched(launch);
             ui.set_game_name(name.into());
             self.ensure_timer(ui);
+            // Its failure can be published before the observation below.
+            if command_line {
+                self.start_fullscreen.accepted();
+                self.exit_after.accepted();
+            }
         } else {
             self.message = ui.global::<PlayerMessages>().get_open_failed();
         }
@@ -249,4 +296,71 @@ fn a_retry_before_the_first_redraw_does_not_inherit_the_startup_wait() {
         GameOpen::CommandLine.plan(false),
         (Launch::Play, false)
     ));
+}
+
+#[test]
+fn a_fullscreen_start_waits_for_the_command_line_session() {
+    use Phase::{Home, Interrupted, Paused, Playing};
+    let run = |start: StartFullscreen, steps: &[(Phase, Pending)]| {
+        let mut state = start;
+        let entered: Vec<bool> = steps
+            .iter()
+            .map(|&(phase, pending)| state.observe(phase, pending))
+            .collect();
+        (entered, state)
+    };
+    // The open was accepted, but failed before its first observation, and
+    // a dropped game follows.
+    let mut state = StartFullscreen::Asked;
+    state.accepted();
+    assert!(!state.observe(Home, Pending::None));
+    assert!(!state.observe(Home, Pending::Opening));
+    assert!(!state.observe(Playing, Pending::None));
+    let mut state = StartFullscreen::Off;
+    state.accepted();
+    assert_eq!(state, StartFullscreen::Off);
+    let idle = (Home, Pending::None);
+    let opening = (Home, Pending::Opening);
+    let choosing = (Home, Pending::Choosing);
+    // The session starts, through a ZIP choice, once.
+    let (entered, state) = run(
+        StartFullscreen::Asked,
+        &[
+            idle,
+            opening,
+            choosing,
+            opening,
+            (Playing, Pending::None),
+            idle,
+            opening,
+            (Playing, Pending::None),
+        ],
+    );
+    assert_eq!(
+        entered,
+        [false, false, false, false, true, false, false, false]
+    );
+    assert_eq!(state, StartFullscreen::Off);
+    // A paused start enters too.
+    assert_eq!(
+        run(StartFullscreen::Asked, &[opening, (Paused, Pending::None)]).0,
+        [false, true]
+    );
+    // A failed or cancelled open, or a game that stopped at once, leaves
+    // the next game windowed.
+    for first in [idle, (Interrupted, Pending::None)] {
+        let (entered, state) = run(
+            StartFullscreen::Asked,
+            &[opening, first, opening, (Playing, Pending::None)],
+        );
+        assert!(entered.iter().all(|entered| !entered), "{first:?}");
+        assert_eq!(state, StartFullscreen::Off);
+    }
+    // Without the option nothing changes.
+    assert!(
+        run(StartFullscreen::Off, &[opening, (Playing, Pending::None)])
+            .0
+            .iter()
+            .all(|entered| !entered)
+    );
 }

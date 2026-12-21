@@ -402,6 +402,7 @@ fn unreadable_defaults(profile: &std::path::Path) {
             brand: None,
             game: None,
             exit_after_game: false,
+            fullscreen: false,
         },
     )
     .unwrap();
@@ -2232,6 +2233,7 @@ fn desktop_controls_on_the_semantic_backend() {
             brand: None,
             game: None,
             exit_after_game: false,
+            fullscreen: false,
         },
     )
     .unwrap();
@@ -2291,6 +2293,7 @@ fn desktop_controls_on_the_semantic_backend() {
             brand: None,
             game: None,
             exit_after_game: false,
+            fullscreen: false,
         },
     )
     .unwrap();
@@ -2310,6 +2313,7 @@ fn desktop_controls_on_the_semantic_backend() {
             brand: None,
             game: None,
             exit_after_game: false,
+            fullscreen: false,
         },
     )
     .unwrap();

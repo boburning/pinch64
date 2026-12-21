@@ -60,6 +60,13 @@ impl ExitAfter {
         }
     }
 
+    /// The command-line open was accepted, before its first observation.
+    pub(super) fn accepted(&mut self) {
+        if self.stage == Stage::Waiting {
+            self.stage = Stage::Running;
+        }
+    }
+
     /// Follow one observation. True once, when the player should exit now:
     /// after a clean end, or after the end of a game that had stopped with
     /// a problem, which the player already showed. A failed open, and a
@@ -221,6 +228,24 @@ mod tests {
         exit.refused();
         for step in [PLAYING, HOME] {
             assert!(!exit.observe(seen(step)));
+        }
+        assert!(exit.failed());
+    }
+
+    #[test]
+    fn an_accepted_open_that_failed_before_it_was_seen_fails() {
+        let seen = |(phase, pending): (Phase, Pending), problem| Seen {
+            phase,
+            pending,
+            problem,
+            copied: false,
+        };
+        let mut exit = ExitAfter::new(true);
+        exit.accepted();
+        assert!(!exit.observe(seen(HOME, Problem::ReadGame)));
+        // A dropped game that ends cleanly does not count.
+        for step in [OPENING, PLAYING, HOME] {
+            assert!(!exit.observe(seen(step, OK)));
         }
         assert!(exit.failed());
     }
