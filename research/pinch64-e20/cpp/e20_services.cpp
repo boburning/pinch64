@@ -255,8 +255,8 @@ extern "C" __attribute__((weak)) void __osGetTLBPageMask_recomp(uint8_t*, recomp
 extern "C" __attribute__((weak)) void __osGetTLBASID_recomp(uint8_t*, recomp_context*);
 extern "C" __attribute__((weak)) void __osProbeTLB_recomp(uint8_t*, recomp_context*);
 extern "C" __attribute__((weak)) void __osSetCount_recomp(uint8_t*, recomp_context*);
-extern "C" __attribute__((weak)) void __osSetSR_recomp(uint8_t*, recomp_context*);
-extern "C" __attribute__((weak)) void __osGetSR_recomp(uint8_t*, recomp_context*);
+extern "C" void __osSetSR_recomp(uint8_t*, recomp_context*);
+extern "C" void __osGetSR_recomp(uint8_t*, recomp_context*);
 extern "C" __attribute__((weak)) void __osSetCause_recomp(uint8_t*, recomp_context*);
 extern "C" void __osGetCause_recomp(uint8_t*, recomp_context*);
 extern "C" __attribute__((weak)) void __osSetCompare_recomp(uint8_t*, recomp_context*);

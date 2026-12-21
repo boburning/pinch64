@@ -465,6 +465,16 @@ bool recomp::eeprom_allowed() { return true; }
 bool recomp::sram_allowed() { return false; }
 bool recomp::flashram_allowed() { return false; }
 
+// Post-freeze change 2 of the BK transfer: games that call the SDK's status
+// register accessors from their own code (BK's boot code does) need them as
+// services; COP0 stays out of the interpreter. Interrupt enable is the
+// runtime's business, so the guest sees interrupts enabled and its writes
+// have no effect, as with __osDisableInt/__osRestoreInt.
+extern "C" void __osGetSR_recomp(uint8_t* rdram, recomp_context* ctx) {
+    ctx->r2 = (int32_t)0x2000FF01;  // CU1, all interrupt masks, IE
+}
+extern "C" void __osSetSR_recomp(uint8_t* rdram, recomp_context* ctx) {}
+
 // Refused and reported under N1: guest TLB use, breaks, bad jump tables.
 // ---- TLB: guest pages aliased onto game memory ----
 //

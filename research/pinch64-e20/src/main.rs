@@ -849,13 +849,15 @@ fn main() {
     let image = std::fs::read(&args[1]).expect("image");
     let input = parse_poll(&std::fs::read_to_string(&args[2]).expect("poll script"));
     let max_fields: u64 = args[3].parse().unwrap();
-    // IPL3 jumps to the header entry, 1 MiB higher for the 6103 family.
+    // IPL3 jumps to the header entry, 1 MiB lower for the 6103 family
+    // (n64brew CIC-NUS). Post-freeze change 1 of the BK transfer: the frozen
+    // code added the offset.
     let header_entry = u32::from_be_bytes(image[8..12].try_into().unwrap());
     let cic = CartridgeImage::from_bytes(image.clone())
         .ok()
         .and_then(|c| CartridgeCic::identify(&c));
     let entry = if cic == Some(CartridgeCic::Nus6103) {
-        header_entry + 0x10_0000
+        header_entry - 0x10_0000
     } else {
         header_entry
     };

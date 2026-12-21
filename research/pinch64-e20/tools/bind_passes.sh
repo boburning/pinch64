@@ -11,7 +11,9 @@ set -u
 host=$1 rom=$2 poll=$3 stop=$4 sigs=$5 calls=$6 out=$7
 tools=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$out"
-entry=$(python3 -c "import struct,sys;print(hex(struct.unpack_from('>I',open(sys.argv[1],'rb').read(),8)[0]))" "$rom")
+# IPL3 loads ROM 0x1000 at the header entry, 1 MiB lower for the 6103 family
+# (post-freeze change 3: the frozen script used the header entry).
+entry=$(python3 -c "import struct,sys;print(hex(struct.unpack_from('>I',open(sys.argv[1],'rb').read(),8)[0] - int(sys.argv[2])))" "$rom" "${E20_ENTRY_ADJUST:-0}")
 python3 "$tools/recognize.py" match --signatures "$sigs" --calls "$calls" --image "$rom" \
     --offset 0x1000 --vram "$entry" > "$out/bind0.txt" 2> "$out/match0.log"
 cp "$out/bind0.txt" "$out/bind.txt"
