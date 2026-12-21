@@ -3806,6 +3806,7 @@ dependencies = [
  "pinch64-host",
  "pinch64-sdl",
  "sdl3",
+ "zip",
 ]
 
 [[package]]

@@ -157,8 +157,9 @@ Left and Right on the D-pad to move between actions and Up and Down to read.
   card on controller 1.
 - A **Transfer Pak** is a Home choice for this window only. Choose
   **Transfer Pak, no cartridge**, or **Transfer Pak with a Game Boy
-  cartridge…** and pick a `.gb`, `.gbc`, `.cgb` or `.sgb` ROM. ZIP files
-  are not read yet, and the game launch reports one.
+  cartridge…** and pick a `.gb`, `.gbc`, `.cgb` or `.sgb` ROM, or a ZIP
+  holding exactly one. A ZIP with several Game Boy ROMs is reported when
+  the game starts; extract the one to use.
   The cartridge's save is `gameboy/<ROM SHA-256>.sav` in the profile, in
   the format BGB, SameBoy and VBA-M use. A Transfer Pak stays inserted
   until the game ends, and **Save as defaults** keeps the port's earlier
@@ -236,6 +237,8 @@ After a failed attempt to end, **Copy saves and end…** can end the session
 after a successful copy. **Ending while the cartridge is still saving loses
 the unfinished write.** The copy keeps completed saves and leaves the
 profile files unchanged. Reopening the game uses the profile files.
+Game Boy saves are not copied: ending writes them to the profile first,
+and the option is not offered while one of them cannot be written.
 
 | Export destination | Card data |
 | --- | --- |

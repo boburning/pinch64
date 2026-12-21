@@ -512,3 +512,61 @@ fn unrelated_member_cannot_overlap_a_cartridge() {
         Err(Error::Archive(_))
     ));
 }
+
+/// A 32 KiB Game Boy ROM with RAM and a battery, filled with `fill` after
+/// the header so that two cartridges differ.
+fn game_boy(fill: u8) -> Vec<u8> {
+    let mut rom = vec![fill; 0x8000];
+    rom[0x100..0x150].fill(0);
+    rom[0x147] = 0x03;
+    rom[0x149] = 2;
+    rom
+}
+
+#[test]
+fn a_game_boy_rom_opens_raw_or_as_the_one_cartridge_in_a_zip() {
+    let scratch = Scratch::new();
+    let rom = game_boy(0x11);
+    let open = |path: &Path| open_game_boy(path, &AtomicBool::new(false));
+    assert_eq!(open(&scratch.file("raw.gb", &rom)).unwrap(), rom);
+    // Other members, an N64 game included, are passed over.
+    for method in [CompressionMethod::Stored, CompressionMethod::Deflated] {
+        let zip = archive(
+            method,
+            &[
+                ("readme.txt", b"notes"),
+                ("game.z64", &game()),
+                ("game.gbc", &rom),
+            ],
+        );
+        assert_eq!(open(&scratch.file("one.zip", &zip)).unwrap(), rom);
+    }
+
+    let two = archive(
+        CompressionMethod::Deflated,
+        &[("a.gb", &rom), ("b.gb", &game_boy(0x22))],
+    );
+    assert!(matches!(
+        open(&scratch.file("two.zip", &two)),
+        Err(Error::Unsupported(reason)) if reason.contains("more than one")
+    ));
+    let none = archive(CompressionMethod::Stored, &[("game.z64", &game())]);
+    assert!(matches!(
+        open(&scratch.file("none.zip", &none)),
+        Err(Error::Unsupported(reason)) if reason.contains("no supported Game Boy")
+    ));
+
+    // A damaged member is refused, not passed over.
+    let mut damaged = archive(CompressionMethod::Stored, &[("game.gb", &rom)]);
+    let at = damaged.windows(4).position(|w| w == [0x11; 4]).unwrap();
+    damaged[at] ^= 1;
+    assert!(matches!(
+        open(&scratch.file("damaged.zip", &damaged)),
+        Err(Error::Archive(_))
+    ));
+    let large = vec![0; GAME_BOY_ROM_LIMIT + 1];
+    assert!(matches!(
+        open(&scratch.file("large.gb", &large)),
+        Err(Error::Limit(_))
+    ));
+}

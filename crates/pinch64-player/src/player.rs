@@ -1703,7 +1703,7 @@ impl Player {
                 && (!end_after_copy
                     || (output.problem == Problem::WriteSave
                         && output.save_blocked
-                        && output.game_boy_saves.iter().all(Option::is_none)))
+                        && !output.writes.game_boy_failed(output.conflicts)))
                 && (output.save_board.is_some()
                     || output.installed_paks.contains(&PakChoice::Controller)) =>
             {
@@ -3290,12 +3290,12 @@ fn run(
                 end_after_copy,
                 export,
             } => {
-                let game = active.as_ref().expect("open game");
-                // The request guard already withholds this with a Game Boy
-                // save; refuse here too rather than drop unsaved progress.
-                let result = if end_after_copy && game.progress.game_boy_unsaved(&game.session) {
+                let game = active.as_mut().expect("open game");
+                // A copy holds no Game Boy saves. Write them first, and keep
+                // the session if that fails rather than drop their progress.
+                let result = if end_after_copy && !game.progress.close_game_boys(&game.session) {
                     Err(std::io::Error::other(
-                        "a copy holds no Game Boy saves; one has unsaved progress",
+                        "a copy holds no Game Boy saves, and one could not be written",
                     ))
                 } else {
                     match export {

@@ -13,6 +13,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use crate::player::{PakChoice, PakResult, Problem};
 
@@ -30,9 +31,6 @@ fn unix_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }
-
-/// The largest Game Boy ROM, 8 MiB for MBC5.
-const GAME_BOY_ROM_LIMIT: usize = 8 << 20;
 
 /// Bytes at the end of a Game Boy clock footer that hold the Unix time of
 /// the write, which changes with every write and is not progress.
@@ -203,6 +201,15 @@ pub struct WriteStatus {
     pub full: u32,
     pub unconfirmed: u32,
     pub other: u32,
+}
+
+impl WriteStatus {
+    /// Whether a Transfer Pak cartridge's save failed to write or was
+    /// changed elsewhere, given the same failure's conflict mask.
+    pub fn game_boy_failed(&self, conflicts: u32) -> bool {
+        let mask = 0xf << GAME_BOY_SLOT;
+        (self.full | self.unconfirmed | self.other | conflicts) & mask != 0
+    }
 }
 
 #[derive(Debug)]
@@ -1006,12 +1013,15 @@ impl Progress {
                 transfer[port] = Some(None);
                 continue;
             };
-            let rom: Arc<[u8]> = read_file(rom_path, GAME_BOY_ROM_LIMIT)
-                .map_err(|error| {
-                    report_error!("read Game Boy cartridge: {error}");
-                    Problem::ReadGameBoy
-                })?
-                .into();
+            // A raw dump, or a ZIP holding one Game Boy ROM. Nothing cancels
+            // this read; the 8 MiB ROM limit and the read deadline bound it.
+            let rom: Arc<[u8]> =
+                pinch64_host::content::open_game_boy(rom_path, &AtomicBool::new(false))
+                    .map_err(|error| {
+                        report_error!("read Game Boy cartridge: {error}");
+                        Problem::ReadGameBoy
+                    })?
+                    .into();
             let digest: Arc<str> = pinch64_host::sha256_hex(&rom).into();
             // One cartridge cannot be in two Paks, and one save file must
             // have one writer.
@@ -1124,10 +1134,17 @@ impl Progress {
         for (port, (pak, paths)) in paks.into_iter().zip(pak_paths).enumerate() {
             if let Some(paths) = paths {
                 let (index, file) = if pak == PakChoice::GameCard {
+                    let roms: Vec<_> = transfer
+                        .iter()
+                        .flatten()
+                        .flatten()
+                        .map(|inserted| inserted.path.as_path())
+                        .collect();
                     let (file, identity) = game_card::open(
                         paths,
                         profile,
                         &image_path,
+                        &roms,
                         image.sha256(),
                         Some(card_serial),
                     )?;
@@ -1365,7 +1382,13 @@ impl Progress {
                 if port != 0 || current.is_some() {
                     return PakResult::Unavailable;
                 }
-                let Ok(file) = identity.reopen(&self.profile, &self.image_path) else {
+                let roms: Vec<_> = self
+                    .game_boy_roms
+                    .iter()
+                    .flatten()
+                    .map(PathBuf::as_path)
+                    .collect();
+                let Ok(file) = identity.reopen(&self.profile, &self.image_path, &roms) else {
                     return PakResult::Unreadable;
                 };
                 let mounted = incoming.insert(MountedCard {
@@ -1592,9 +1615,42 @@ impl Progress {
         }
     }
 
+    fn sync_game_boys(
+        &mut self,
+        session: &CartridgeSession,
+        closing: bool,
+        failure: &mut SyncFailure,
+    ) {
+        for (port, game_boy) in self.game_boys.iter_mut().enumerate() {
+            let Some(game_boy) = game_boy else {
+                continue;
+            };
+            let Some(bytes) = game_boy.pending(session, port, closing) else {
+                continue;
+            };
+            if let Err(error) = game_boy.file.sync(Some(&bytes)) {
+                failure.record(GAME_BOY_SLOT + port, error);
+            }
+            // Published, even if the directory sync failed after it.
+            if game_boy.file.committed.as_deref() == Some(&bytes) {
+                game_boy.baseline = bytes.into();
+            }
+        }
+    }
+
+    /// Write the Transfer Pak cartridges' saves as the session ends,
+    /// whatever else is blocked. [`Self::copy_saves`] does not copy Game
+    /// Boy saves, so a copy can end the session only after this succeeds.
+    pub(crate) fn close_game_boys(&mut self, session: &CartridgeSession) -> bool {
+        let mut failure = SyncFailure::default();
+        self.sync_game_boys(session, true, &mut failure);
+        failure.conflicts == 0
+            && failure.status == WriteStatus::default()
+            && !self.game_boy_unsaved(session)
+    }
+
     /// Whether [`Self::sync_closing`] would write a Transfer Pak
-    /// cartridge's save. [`Self::copy_saves`] does not copy Game Boy
-    /// saves, so a copy cannot replace this session's last write.
+    /// cartridge's save.
     pub(crate) fn game_boy_unsaved(&self, session: &CartridgeSession) -> bool {
         self.game_boys.iter().enumerate().any(|(port, game_boy)| {
             game_boy
@@ -1688,21 +1744,7 @@ impl Progress {
                 save(slot, file, bytes);
             }
         }
-        for (port, game_boy) in self.game_boys.iter_mut().enumerate() {
-            let Some(game_boy) = game_boy else {
-                continue;
-            };
-            let Some(bytes) = game_boy.pending(session, port, closing) else {
-                continue;
-            };
-            if let Err(error) = game_boy.file.sync(Some(&bytes)) {
-                failure.record(GAME_BOY_SLOT + port, error);
-            }
-            // Published, even if the directory sync failed after it.
-            if game_boy.file.committed.as_deref() == Some(&bytes) {
-                game_boy.baseline = bytes.into();
-            }
-        }
+        self.sync_game_boys(session, closing, &mut failure);
         if self
             .game_card
             .as_ref()

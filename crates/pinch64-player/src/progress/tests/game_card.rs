@@ -19,7 +19,7 @@ fn dedicated_doom_card_rejects_a_short_note_even_with_the_right_owner() {
     let hex = "d3404a7e8ca9d20ba034651932e67aa90c6c475c5f4738f222cd1e3056df935f";
     let paths = || game_card::named(&profile, hex).unwrap();
     let (location, digest) = paths();
-    let (_, binding) = game_card::open(paths().0, &profile, &game, digest, Some(42)).unwrap();
+    let (_, binding) = game_card::open(paths().0, &profile, &game, &[], digest, Some(42)).unwrap();
     let mut card = fs::read(&location.data).unwrap();
     assert!(game_card::can_recover(&location, digest, &card));
     // Keep both allocation tables consistent and the owner file in place.
@@ -32,14 +32,20 @@ fn dedicated_doom_card_rejects_a_short_note_even_with_the_right_owner() {
     fs::write(&location.data, &card).unwrap();
     assert!(!game_card::can_recover(&location, digest, &card));
     assert!(matches!(
-        binding.reopen(&profile, &game),
+        binding.reopen(&profile, &game, &[]),
         Err(Problem::GameCardUnavailable)
     ));
     assert_eq!(fs::read(&location.data).unwrap(), card);
     card[0x303] = b'X';
     fs::write(&location.data, &card).unwrap();
     assert!(game_card::can_recover(&location, digest, &card));
-    assert!(binding.reopen(&profile, &game).is_ok());
+    assert!(binding.reopen(&profile, &game, &[]).is_ok());
+    // A Transfer Pak's ROM is an input: the card must not be that file.
+    assert!(matches!(
+        binding.reopen(&profile, &game, &[location.data.as_path()]),
+        Err(Problem::GameCardUnavailable)
+    ));
+    assert_eq!(fs::read(&location.data).unwrap(), card);
 }
 
 #[test]
