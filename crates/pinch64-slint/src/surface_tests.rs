@@ -2050,6 +2050,10 @@ fn quick_state_keys_and_notice() {
         &ui,
         "To quick save or load during frame advance or while running until a Pak change, pause first."
     ));
+    assert!(shown(
+        &ui,
+        "Press F9 to hold the game, then F9 for each video field. Saves still apply. Pause and choose Resume to play normally. Frame advance is unavailable while running until a Pak change."
+    ));
     assert_eq!(tap(Key::F2), []);
     assert_eq!(tap(Key::F1), []);
     assert_eq!(tap(Key::F10), []);

@@ -18,7 +18,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
-use crate::input::{Context, Keys, Mods, player_key, speed_key};
+use crate::input::{Context, Keys, Mods, bound_control, function_code, player_code};
 use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
@@ -486,16 +486,13 @@ impl Desktop {
                     return EventResult::PreventDefault;
                 }
                 if let PhysicalKey::Code(key) = event.physical_key {
-                    let speed = self.player.speed();
-                    if let (Some(fast), Some(slow)) =
-                        (speed_key(speed.fast_key), speed_key(speed.slow_key))
-                    {
-                        self.keys.set_speed_keys(fast, slow);
-                    }
                     let used = match event.state {
                         ElementState::Pressed => self.keys.press_mapped(
                             key,
-                            player_key(key, &event.logical_key),
+                            bound_control(
+                                player_code(key, &event.logical_key),
+                                self.player.speed(),
+                            ),
                             if self.modifiers.is_empty() {
                                 Mods::None
                             } else if self.modifiers == ModifiersState::SHIFT {
@@ -513,6 +510,15 @@ impl Desktop {
                         self.publish_keys();
                         return EventResult::PreventDefault;
                     }
+                } else if (*is_synthetic
+                    || event.repeat
+                    || !self.modifiers.is_empty()
+                    || self.context() == Context::Blocked)
+                    && function_code(&event.logical_key).is_some()
+                {
+                    // Winit has no physical key we can track. Still keep
+                    // a modified or stale command out of Slint.
+                    return EventResult::PreventDefault;
                 }
             }
             // Only the native target sees the whole offer and its allowed

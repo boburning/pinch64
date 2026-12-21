@@ -6,7 +6,7 @@ use slint::winit_030::winit::event::KeyEvent;
 use slint::winit_030::winit::keyboard::{Key, KeyCode, PhysicalKey};
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::input::{player_key, portable, speed_code, speed_label};
+use crate::input::{player_code, portable, speed_label};
 use crate::{AppWindow, KeyboardAction, KeyboardStatus as Status, KeyboardView};
 
 pub(super) struct Editor {
@@ -29,9 +29,10 @@ fn control(row: usize) -> Option<Control> {
 /// The stored code a key press gives the row being captured.
 fn row_code(row: usize, physical: KeyCode, logical: &Key) -> Option<u8> {
     match control(row) {
-        Some(control) => {
-            speed_code(player_key(physical, logical)?).filter(|&code| control.accepts(code))
-        }
+        // A physical game binding takes priority in play. Don't offer
+        // that same key as a second, potentially unreachable shortcut.
+        Some(_) if portable(physical).is_some() => None,
+        Some(control) => player_code(physical, logical).filter(|&code| control.accepts(code)),
         None => portable(physical),
     }
 }
@@ -292,6 +293,11 @@ mod tests {
     #[test]
     fn shortcuts_and_speed_keys_capture_the_function_name_shown_by_the_desktop() {
         assert_eq!(row_code(23, KeyCode::F10, &NamedKey::F6.into()), Some(0xF6));
+        assert_eq!(
+            row_code(23, KeyCode::Insert, &NamedKey::F6.into()),
+            Some(0xF6)
+        );
+        assert_eq!(row_code(23, KeyCode::KeyX, &NamedKey::F6.into()), None);
         assert_eq!(
             row_code(19, KeyCode::F10, &NamedKey::F8.into()),
             Some(key::F8)

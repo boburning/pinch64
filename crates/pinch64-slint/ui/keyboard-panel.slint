@@ -88,7 +88,7 @@ export component ControlsPanel inherits FocusScope {
                 GuideText { text: @tr("{} saves the game picture in your profile’s screenshots folder.", root.keyboard.keys[23]); }
                 GuideText { text: @tr("While playing"); font-weight: 700; }
                 GuideText { text: @tr("Esc pauses the game."); }
-                GuideText { text: @tr("Press {} to hold the game, then {} for each video field. Saves still apply. Pause and choose Resume to play normally.", root.keyboard.keys[22], root.keyboard.keys[22]); }
+                GuideText { text: @tr("Press {} to hold the game, then {} for each video field. Saves still apply. Pause and choose Resume to play normally. Frame advance is unavailable while running until a Pak change.", root.keyboard.keys[22], root.keyboard.keys[22]); }
                 GuideText { text: @tr("Hold {} to fast-forward or {} for slow motion. Press Shift with either key to toggle it.", root.keyboard.keys[18], root.keyboard.keys[19]); }
                 GuideText { text: @tr("Gamepad 1"); font-weight: 700; }
                 GuideText { text: @tr("Tap Back to pause. Hold Back, then press the right trigger to fast-forward or the left trigger for slow motion. Hold Back and press the right bumper to quick save, the left bumper to quick load, or the top face button for a screenshot."); }
@@ -97,7 +97,7 @@ export component ControlsPanel inherits FocusScope {
                 GuideText { text: @tr("On Home, Ctrl+O opens a game and Ctrl+Q quits. In a ZIP list, use Up and Down to select a game and Enter to open it."); }
                 GuideText { text: @tr("Tab and Shift+Tab move between menu controls. Press Enter to choose. Esc goes back or cancels. On the pause menu, Esc resumes when available."); }
                 GuideText { text: @tr("Keyboard · Controller 1"); font-weight: 700; }
-                GuideText { text: @tr("Focus the picture to play. Game keys use physical positions on a US keyboard. Use function keys by name. Change bindings in Keyboard while paused."); }
+                GuideText { text: @tr("Focus the picture to play. Game keys, Tab and punctuation use physical US keyboard positions. Use function keys by name. Change bindings in Keyboard while paused."); }
                 for name[index] in Bindings.names : GuideText {
                     text: Bindings.row(name, root.keyboard.keys[index]);
                 }
