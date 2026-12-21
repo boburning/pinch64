@@ -30,6 +30,7 @@ fn accessory(pak: PakChoice) -> Choice {
         PakChoice::Controller => Choice::Controller,
         PakChoice::Rumble => Choice::Rumble,
         PakChoice::GameCard => Choice::GameCard,
+        PakChoice::Transfer => Choice::Transfer,
     }
 }
 

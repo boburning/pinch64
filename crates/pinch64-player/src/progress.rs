@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
+use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage, GameBoyCartridge, GuestTime};
 use pinch64_host::cartridge_clock::{self, CLOCK_FILE_BYTES, WallClock};
+use pinch64_host::game_boy_save::{self, CLOCK_FOOTER_BYTES};
 use pinch64_host::save_migration::{self, Profile};
 use pinch64_host::{
     Accessory, CartridgeSession, LaunchHardware, PakChange, PakChangeError, PakSpace, SaveHistory,
@@ -11,6 +12,7 @@ use pinch64_sdl::gamepad::PORTS;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::player::{PakChoice, PakResult, Problem};
 
@@ -29,8 +31,15 @@ fn unix_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// Own the ordinary cartridge save, a cartridge clock's file and each
-/// mounted Controller Pak.
+/// The largest Game Boy ROM, 8 MiB for MBC5.
+const GAME_BOY_ROM_LIMIT: usize = 8 << 20;
+
+/// Bytes at the end of a Game Boy clock footer that hold the Unix time of
+/// the write, which changes with every write and is not progress.
+const GAME_BOY_WRITE_TIME_BYTES: usize = 8;
+
+/// Own the ordinary cartridge save, a cartridge clock's file, each
+/// mounted Controller Pak and each Transfer Pak cartridge's save.
 pub(crate) struct Progress {
     image_path: PathBuf,
     game_card: Option<game_card::Binding>,
@@ -46,6 +55,60 @@ pub(crate) struct Progress {
     /// error itself), reported with every sync until a write succeeds.
     clock_failure: SyncFailure,
     controller_paks: [Option<MountedCard>; PORTS],
+    /// A Transfer Pak's Game Boy cartridge that keeps a save, by port.
+    game_boys: [Option<GameBoySave>; PORTS],
+    /// Every inserted Game Boy ROM, which no save may replace.
+    game_boy_roms: [Option<PathBuf>; PORTS],
+}
+
+/// A Game Boy cartridge's save in `gameboy/<ROM SHA-256>.sav`, in the
+/// format of [`pinch64_host::game_boy_save`]. A RAM change is written at
+/// the next sync. A change of the timer alone is written as the session
+/// ends, as the desktop player does, and the footer's write time is never
+/// compared. A cartridge with RAM and a timer but no file keeps no timer
+/// until the guest first changes its RAM.
+struct GameBoySave {
+    digest: Arc<str>,
+    ram: usize,
+    clock: bool,
+    /// The cartridge's file as Pinch64 would write it, at open and after
+    /// each write. The file's own bytes stay in `file` for conflict
+    /// checks: another emulator's file can differ only in form.
+    baseline: Box<[u8]>,
+    file: SaveFile,
+}
+
+impl GameBoySave {
+    /// The file to write for the cartridge in `port`, if it holds
+    /// progress the file does not: RAM during play, also the timer when
+    /// `closing`. A cartridge without a file gets one at its first RAM
+    /// change, unless a timer is all it keeps.
+    fn pending(&self, session: &CartridgeSession, port: usize, closing: bool) -> Option<Vec<u8>> {
+        let cartridge = transfer_pak(session, port).flatten()?;
+        let ram_changed = cartridge.save().unwrap_or_default() != &self.baseline[..self.ram];
+        let timer = closing && self.clock && (self.file.published || self.ram == 0);
+        if !(self.file.retry_sync || ram_changed || timer) {
+            return None;
+        }
+        let bytes = session.game_boy_save_file(port, unix_now())?;
+        let steady = bytes.len()
+            - if self.clock {
+                GAME_BOY_WRITE_TIME_BYTES
+            } else {
+                0
+            };
+        (self.file.retry_sync || ram_changed || bytes[..steady] != self.baseline[..steady])
+            .then_some(bytes)
+    }
+}
+
+/// A Game Boy ROM read for a Transfer Pak, before its save is opened.
+struct Inserted {
+    /// The cartridge with blank RAM, to learn what its save holds.
+    blank: GameBoyCartridge,
+    rom: Arc<[u8]>,
+    path: PathBuf,
+    digest: Arc<str>,
 }
 
 struct MountedCard {
@@ -128,7 +191,8 @@ pub(crate) enum RecoveryError {
 #[derive(Debug, Default)]
 pub(crate) struct SyncFailure {
     // All masks use bit 0 for the cartridge, bits 1–4 for profile cards and
-    // bit 5 for the clock, 6 for the game’s card and 7 for its binding.
+    // bit 5 for the clock, 6 for the game’s card, 7 for its binding and
+    // 8–11 for the Game Boy cartridge in each controller's Transfer Pak.
     pub(crate) conflicts: u32,
     pub(crate) status: WriteStatus,
     write: Option<WriteStateError>,
@@ -152,6 +216,8 @@ enum FileFailure {
 const CLOCK_SLOT: usize = 5;
 const GAME_CARD_SLOT: usize = 6;
 const OWNER_SLOT: usize = 7;
+/// The first controller's Transfer Pak cartridge. Each port adds one.
+const GAME_BOY_SLOT: usize = 8;
 
 /// Identities in the published save masks. A numbered card keeps its
 /// profile number even when it is moved to a different controller.
@@ -162,6 +228,9 @@ pub enum SaveMedium {
     Clock,
     GameCard,
     GameCardOwner,
+    /// The save of the Game Boy cartridge in this controller's Transfer
+    /// Pak, by one-based controller number.
+    GameBoy(usize),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -176,7 +245,7 @@ impl crate::Observation {
     /// Clock failures are reported alongside blocking work. Only
     /// `save_blocked` decides whether progress prevents ending the game.
     pub fn save_failures(&self) -> impl Iterator<Item = (SaveMedium, SaveFault)> + '_ {
-        (0..=OWNER_SLOT).filter_map(|slot| {
+        (0..GAME_BOY_SLOT + PORTS).filter_map(|slot| {
             let bit = 1 << slot;
             let fault = if self.conflicts & bit != 0 {
                 SaveFault::Conflict
@@ -194,6 +263,7 @@ impl crate::Observation {
                 CLOCK_SLOT => SaveMedium::Clock,
                 GAME_CARD_SLOT => SaveMedium::GameCard,
                 OWNER_SLOT => SaveMedium::GameCardOwner,
+                GAME_BOY_SLOT.. => SaveMedium::GameBoy(slot - GAME_BOY_SLOT + 1),
                 _ => SaveMedium::Card(slot),
             };
             Some((medium, fault))
@@ -215,6 +285,14 @@ impl crate::Observation {
             SaveMedium::GameCardOwner => SavePaths::card_for_save(profile, cartridge())
                 .data
                 .with_extension("owner"),
+            SaveMedium::GameBoy(controller) => self
+                .game_boy_saves
+                .get(controller.wrapping_sub(1))
+                .and_then(Option::as_deref)
+                .map_or_else(
+                    || profile.join("gameboy"),
+                    |digest| SavePaths::game_boy(profile, digest).data,
+                ),
         }
     }
 }
@@ -865,6 +943,10 @@ impl Progress {
         None
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each port's accessory, card and Game Boy ROM come from the launch plan"
+    )]
     pub(crate) fn boot(
         image: CartridgeImage,
         cartridge: &Path,
@@ -873,6 +955,7 @@ impl Progress {
         paks: [PakChoice; PORTS],
         assigned: [Option<usize>; PORTS],
         card_serial: u64,
+        game_boys: &[Option<PathBuf>; PORTS],
     ) -> Result<(CartridgeSession, Self), Problem> {
         let capacity = image.save_capacity();
         let paths = SavePaths::cartridge(profile, &image);
@@ -884,7 +967,7 @@ impl Progress {
             match fs::symlink_metadata(&paths.data) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Ok(metadata) if metadata.is_file() => {
-                    Self::check_paths(cartridge, Some(&paths), None, &Default::default())?;
+                    Self::check_paths(cartridge, Some(&paths), None, &Default::default(), &[])?;
                     return Err(Problem::UnmatchedSave);
                 }
                 _ => return Err(Problem::ReadSave),
@@ -912,11 +995,68 @@ impl Progress {
                 pak_paths[port] = Some(SavePaths::game_card(profile, &image));
             }
         }
+        // A Transfer Pak's cartridge, `None` for an empty Pak, and the
+        // paths of its save when it keeps one.
+        let mut transfer: [Option<Option<Inserted>>; PORTS] = Default::default();
+        for (port, rom_path) in game_boys.iter().enumerate() {
+            if paks[port] != PakChoice::Transfer {
+                continue;
+            }
+            let Some(rom_path) = rom_path else {
+                transfer[port] = Some(None);
+                continue;
+            };
+            let rom: Arc<[u8]> = read_file(rom_path, GAME_BOY_ROM_LIMIT)
+                .map_err(|error| {
+                    report_error!("read Game Boy cartridge: {error}");
+                    Problem::ReadGameBoy
+                })?
+                .into();
+            let digest: Arc<str> = pinch64_host::sha256_hex(&rom).into();
+            // One cartridge cannot be in two Paks, and one save file must
+            // have one writer.
+            if transfer
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|inserted| inserted.digest == digest)
+            {
+                return Err(Problem::GameBoyInUse);
+            }
+            let blank = game_boy_save::mount(rom.clone(), None).map_err(|error| {
+                report_error!("insert Game Boy cartridge: {error}");
+                Problem::ReadGameBoy
+            })?;
+            transfer[port] = Some(Some(Inserted {
+                blank,
+                rom,
+                path: rom_path.clone(),
+                digest,
+            }));
+        }
+        let game_boy_paths = transfer.each_ref().map(|inserted| {
+            inserted
+                .as_ref()
+                .and_then(Option::as_ref)
+                .filter(|inserted| {
+                    game_boy_save::file(&inserted.blank, GuestTime::default(), 0).is_some()
+                })
+                .map(|inserted| SavePaths::game_boy(profile, &inserted.digest))
+        });
+        let game_boy_files: Vec<_> = transfer
+            .iter()
+            .zip(&game_boy_paths)
+            .filter_map(|(inserted, paths)| {
+                let inserted = inserted.as_ref()?.as_ref()?;
+                Some((inserted.path.as_path(), paths.as_ref()))
+            })
+            .collect();
         Self::check_paths(
             cartridge,
             save_paths.as_ref(),
             clock_paths.as_ref(),
             &pak_paths,
+            &game_boy_files,
         )?;
         for paths in save_paths.iter().chain(&clock_paths) {
             paths
@@ -933,6 +1073,9 @@ impl Progress {
                     }
                 })?;
             }
+        }
+        for paths in game_boy_paths.iter().flatten() {
+            paths.validate().map_err(game_boy_open_problem)?;
         }
 
         let mut cartridge = save_paths
@@ -1004,6 +1147,53 @@ impl Progress {
                 accessories[port] = Some(Accessory::RumblePak);
             }
         }
+        let game_boy_roms = transfer.each_ref().map(|inserted| {
+            inserted
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map(|inserted| inserted.path.clone())
+        });
+        let mut game_boys: [Option<GameBoySave>; PORTS] = Default::default();
+        for (port, (inserted, paths)) in transfer.into_iter().zip(game_boy_paths).enumerate() {
+            let Some(inserted) = inserted else {
+                continue;
+            };
+            let Some(Inserted {
+                blank, rom, digest, ..
+            }) = inserted
+            else {
+                accessories[port] = Some(Accessory::TransferPak(None));
+                continue;
+            };
+            let Some(paths) = paths else {
+                accessories[port] = Some(Accessory::TransferPak(Some(blank)));
+                continue;
+            };
+            let ram = game_boy_save::ram_len(&blank);
+            let clock = blank.clock_at(GuestTime::default()).is_some();
+            let file = SaveFile::open_media(
+                paths,
+                ram + if clock { CLOCK_FOOTER_BYTES } else { 0 },
+                Problem::ReadGameBoy,
+                game_boy_open_problem,
+            )?;
+            let cartridge =
+                game_boy_save::mount(rom, file.committed.as_deref()).map_err(|error| {
+                    report_error!("read Game Boy save {}: {error}", file.path.display());
+                    Problem::ReadGameBoy
+                })?;
+            let baseline = game_boy_save::file(&cartridge, GuestTime::default(), 0)
+                .expect("a cartridge with a save path keeps a save")
+                .into();
+            accessories[port] = Some(Accessory::TransferPak(Some(cartridge)));
+            game_boys[port] = Some(GameBoySave {
+                digest,
+                ram,
+                clock,
+                baseline,
+                file,
+            });
+        }
         let [accessory, extras @ ..] = accessories;
         let ordinary = cartridge.as_ref().and_then(|file| file.committed.clone());
         let mut session = CartridgeSession::boot_image(image, ordinary, hardware, accessory)
@@ -1056,6 +1246,8 @@ impl Progress {
                 clock,
                 clock_failure: SyncFailure::default(),
                 controller_paks,
+                game_boys,
+                game_boy_roms,
             },
         ))
     }
@@ -1099,7 +1291,9 @@ impl Progress {
         save_paths: Option<&SavePaths>,
         clock_paths: Option<&SavePaths>,
         pak_paths: &[Option<SavePaths>; PORTS],
+        game_boys: &[(&Path, Option<&SavePaths>)],
     ) -> Result<(), Problem> {
+        let mut inputs = vec![("cartridge image", cartridge)];
         let mut outputs = Vec::new();
         if let Some(paths) = save_paths {
             outputs.push(("cartridge save", paths.data.as_path()));
@@ -1113,7 +1307,14 @@ impl Progress {
             outputs.push(("Controller Pak", paths.data.as_path()));
             outputs.push(("Controller Pak lock", paths.lock.as_path()));
         }
-        check_output_paths(&[("cartridge image", cartridge)], &outputs).map_err(|error| {
+        for (rom, paths) in game_boys {
+            inputs.push(("Game Boy cartridge", rom));
+            if let Some(paths) = paths {
+                outputs.push(("Game Boy save", paths.data.as_path()));
+                outputs.push(("Game Boy save lock", paths.lock.as_path()));
+            }
+        }
+        check_output_paths(&inputs, &outputs).map_err(|error| {
             report_error!("protect progress paths: {error}");
             Problem::ReadSave
         })
@@ -1128,6 +1329,10 @@ impl Progress {
         choice: PakChoice,
         card: usize,
     ) -> PakResult {
+        // A Transfer Pak is inserted and removed only between sessions.
+        if choice == PakChoice::Transfer || transfer_pak(session, port).is_some() {
+            return PakResult::Unavailable;
+        }
         let Some(current) = self.controller_paks.get_mut(port) else {
             return PakResult::Unavailable;
         };
@@ -1152,6 +1357,7 @@ impl Progress {
                 PakChange::Remove
             }
             PakChoice::Rumble => PakChange::InsertRumble,
+            PakChoice::Transfer => unreachable!("refused above"),
             PakChoice::GameCard => {
                 let Some(identity) = &self.game_card else {
                     return PakResult::Unavailable;
@@ -1201,8 +1407,25 @@ impl Progress {
                     .clock
                     .as_ref()
                     .map(|file| SavePaths::clock_at(file.path.clone()));
-                if Self::check_paths(&self.image_path, save.as_ref(), clock.as_ref(), &paths)
-                    .is_err()
+                let game_boy_paths = self.game_boys.each_ref().map(|game_boy| {
+                    game_boy
+                        .as_ref()
+                        .map(|game_boy| SavePaths::new(game_boy.file.path.clone()))
+                });
+                let game_boys: Vec<_> = self
+                    .game_boy_roms
+                    .iter()
+                    .zip(&game_boy_paths)
+                    .filter_map(|(rom, paths)| Some((rom.as_deref()?, paths.as_ref())))
+                    .collect();
+                if Self::check_paths(
+                    &self.image_path,
+                    save.as_ref(),
+                    clock.as_ref(),
+                    &paths,
+                    &game_boys,
+                )
+                .is_err()
                 {
                     return PakResult::Unreadable;
                 }
@@ -1364,6 +1587,27 @@ impl Progress {
         for card in self.controller_paks.iter_mut().flatten() {
             card.file.recheck_published();
         }
+        for game_boy in self.game_boys.iter_mut().flatten() {
+            game_boy.file.recheck_published();
+        }
+    }
+
+    /// Whether [`Self::sync_closing`] would write a Transfer Pak
+    /// cartridge's save. [`Self::copy_saves`] does not copy Game Boy
+    /// saves, so a copy cannot replace this session's last write.
+    pub(crate) fn game_boy_unsaved(&self, session: &CartridgeSession) -> bool {
+        self.game_boys.iter().enumerate().any(|(port, game_boy)| {
+            game_boy
+                .as_ref()
+                .is_some_and(|game_boy| game_boy.pending(session, port, true).is_some())
+        })
+    }
+
+    /// Each port's Transfer Pak save, by its cartridge's ROM SHA-256.
+    pub(crate) fn game_boy_saves(&self) -> [Option<Arc<str>>; PORTS] {
+        self.game_boys
+            .each_ref()
+            .map(|game_boy| game_boy.as_ref().map(|game_boy| game_boy.digest.clone()))
     }
 
     /// Write each medium the guest changed. A cartridge clock's file is
@@ -1444,6 +1688,21 @@ impl Progress {
                 save(slot, file, bytes);
             }
         }
+        for (port, game_boy) in self.game_boys.iter_mut().enumerate() {
+            let Some(game_boy) = game_boy else {
+                continue;
+            };
+            let Some(bytes) = game_boy.pending(session, port, closing) else {
+                continue;
+            };
+            if let Err(error) = game_boy.file.sync(Some(&bytes)) {
+                failure.record(GAME_BOY_SLOT + port, error);
+            }
+            // Published, even if the directory sync failed after it.
+            if game_boy.file.committed.as_deref() == Some(&bytes) {
+                game_boy.baseline = bytes.into();
+            }
+        }
         if self
             .game_card
             .as_ref()
@@ -1463,6 +1722,19 @@ impl Progress {
         } else {
             Err(failure)
         }
+    }
+}
+
+/// The Transfer Pak on `port`, holding its cartridge if any, or `None`
+/// without one.
+pub(crate) fn transfer_pak(
+    session: &CartridgeSession,
+    port: usize,
+) -> Option<Option<&GameBoyCartridge>> {
+    if port == 0 {
+        session.transfer_pak()
+    } else {
+        session.extra_transfer_pak(port)
     }
 }
 
@@ -1522,6 +1794,10 @@ impl SavePaths {
         Self { data, lock }
     }
 
+    fn game_boy(profile: &Path, digest: &str) -> Self {
+        Self::new(profile.join("gameboy").join(format!("{digest}.sav")))
+    }
+
     fn pak(profile: &Path, card: usize) -> Self {
         Self::numbered(profile, card + 1)
     }
@@ -1570,14 +1846,14 @@ impl SavePaths {
 }
 
 // The host writer syncs the file and its directory. Before first publication,
-// also persist the saves/ or paks/ entry in the profile. Checking only at
+// also persist the saves/, paks/ or gameboy/ entry in the profile. Checking only at
 // mkdir would miss retries and directories left behind by an interrupted open.
 #[cfg(unix)]
 fn sync_media_directory_entry(path: &Path) -> io::Result<()> {
     let profile = path
         .parent()
         .and_then(Path::parent)
-        .expect("profile media lives under saves or paks");
+        .expect("profile media lives under saves, paks or gameboy");
     File::open(profile)?.sync_all()
 }
 
@@ -1666,13 +1942,20 @@ impl SaveFile {
         };
         // The destination may have changed before we acquired the lock.
         let destination = self.destination()?;
-        if let Some(metadata) = &destination
-            && (!self.published
-                || metadata.len() != bytes.len() as u64
-                || Some(read_file(&self.path, bytes.len())?.as_slice())
-                    != self.committed.as_deref())
-        {
-            return Err(FileFailure::Conflict);
+        // A Game Boy save from another emulator can have another length
+        // than the bytes that replace it. Compare with the published bytes.
+        let published = self.committed.as_deref().filter(|_| self.published);
+        if let Some(metadata) = &destination {
+            let conflict = match published {
+                None => true,
+                Some(published) => {
+                    metadata.len() != published.len() as u64
+                        || read_file(&self.path, published.len())? != published
+                }
+            };
+            if conflict {
+                return Err(FileFailure::Conflict);
+            }
         }
         #[cfg(unix)]
         if destination.is_none() {
@@ -1700,6 +1983,10 @@ fn open_problem(error: io::Error, unreadable: Problem, busy: Problem) -> Problem
         report_error!("open progress storage: {error}");
         unreadable
     }
+}
+
+fn game_boy_open_problem(error: io::Error) -> Problem {
+    open_problem(error, Problem::ReadGameBoy, Problem::GameBoyInUse)
 }
 
 fn controller_pak_open_problem(error: io::Error) -> Problem {
@@ -1738,6 +2025,7 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 mod tests {
     mod card_recovery;
     mod conflicts;
+    mod game_boy;
     mod game_card;
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     mod interruption;
@@ -1774,6 +2062,7 @@ mod tests {
             paks,
             [None; PORTS],
             42,
+            &Default::default(),
         )
     }
 

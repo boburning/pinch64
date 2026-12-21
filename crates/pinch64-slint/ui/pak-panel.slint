@@ -31,7 +31,8 @@ export component PakPanel inherits FocusScope {
         let device = port.active-mode == SetupChoice.empty ? @tr("Empty in game")
             : port.active-pak == SetupChoice.game-card ? @tr("This game’s card")
             : port.active-pak == SetupChoice.controller ? @tr("Card {}", port.active-card)
-            : port.active-pak == SetupChoice.rumble ? @tr("Rumble Pak") : @tr("No Pak");
+            : port.active-pak == SetupChoice.rumble ? @tr("Rumble Pak")
+            : port.active-pak == SetupChoice.transfer ? @tr("Transfer Pak") : @tr("No Pak");
         return @tr("Controller {} · {}", index + 1, device);
     }
 
