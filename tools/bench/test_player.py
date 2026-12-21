@@ -181,6 +181,17 @@ class PlayerComparison(unittest.TestCase):
         start["uncapped_requests"] = end["uncapped_requests"] = -1
         self.compare(before, after, qpc=QPC, error="uncapped_requests")
 
+    def test_slint_interval_cannot_include_slow_motion(self):
+        before, after = map(slint, markers())
+        start, end = (r["session"]["worker_pacing"] for r in (before, after))
+        legacy = self.compare(before, after, qpc=QPC)
+        start["slow_requests"] = end["slow_requests"] = 7
+        self.assertEqual(self.compare(before, after, qpc=QPC), legacy)
+        end["slow_requests"] += 1
+        self.compare(before, after, qpc=QPC, error="slow motion")
+        del end["slow_requests"]
+        self.compare(before, after, qpc=QPC, error="slow motion")
+
     def test_slint_interval_requires_consistent_timeline_evidence(self):
         for i in (0, 1):
             pair = list(map(slint, markers()))

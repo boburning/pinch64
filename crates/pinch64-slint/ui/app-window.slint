@@ -360,7 +360,7 @@ export component AppWindow inherits Window {
                         accessible-label: self.text;
                     }
                 }
-                if root.screen.playing && root.screen.fast-forward : Rectangle {
+                if root.screen.playing && (root.screen.fast-forward || root.screen.slow-motion) : Rectangle {
                     x: 8px;
                     y: 8px;
                     width: min(fast.preferred-width + 16px, stage.width - 16px);
@@ -369,7 +369,8 @@ export component AppWindow inherits Window {
                     fast := Text {
                         x: 8px;
                         width: parent.width - 16px;
-                        text: root.screen.speed == "" ? @tr("Fast forward")
+                        text: !root.screen.fast-forward ? @tr("Slow motion 0.5×")
+                            : root.screen.speed == "" ? @tr("Fast forward")
                             : @tr("Fast forward {}×", root.screen.speed);
                         wrap: word-wrap;
                         color: #f7ecdf;

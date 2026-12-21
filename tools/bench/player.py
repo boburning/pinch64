@@ -294,11 +294,11 @@ def measure(reports, qpc):
         # Older players omit the timeline from both reports.
         timeline = [counters(p, "timeline")["timeline"] if "timeline" in p else None for p in pacing]
         require(timeline[0] == timeline[1], "changed or missing guest timeline")
-        # Fast-forward advances the guest outside paced requests. Older
-        # players omit the counter from both reports.
-        uncapped = [counters(p, "uncapped_requests")["uncapped_requests"]
-                    if "uncapped_requests" in p else None for p in pacing]
-        require(uncapped[0] == uncapped[1], "fast-forward inside the interval")
+        # Fast-forward and slow motion advance the guest outside paced
+        # requests. Older players omit these counters from both reports.
+        for name, mode in (("uncapped_requests", "fast-forward"), ("slow_requests", "slow motion")):
+            steps = [counters(p, name)[name] if name in p else None for p in pacing]
+            require(steps[0] == steps[1], f"{mode} inside the interval")
     clock = [counters(p, "guest_ticks")["guest_ticks"] for p in pacing]
     ticks = clock[1] - clock[0]
     require(ticks > 0, "no forward guest progress")

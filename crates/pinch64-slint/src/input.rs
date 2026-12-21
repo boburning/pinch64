@@ -19,6 +19,18 @@ pub enum Context {
 pub struct Keys {
     context: Context,
     down: HashMap<KeyCode, Held>,
+    /// Fast-forward latched on by a modified fast-forward press.
+    fast_latch: bool,
+    /// Slow motion latched on by a modified slow-motion press.
+    slow_latch: bool,
+}
+
+/// Modifiers held with a press. Only Shift alone toggles a speed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mods {
+    None,
+    Shift,
+    Other,
 }
 
 #[derive(Clone, Copy)]
@@ -26,13 +38,19 @@ enum Held {
     Game(u32),
     /// Holding the fast-forward key while the game has the keys.
     FastForward,
+    /// Holding the slow-motion key while the game has the keys.
+    SlowMotion,
     Ui,
     Modified,
     Suppress,
 }
 
-/// Held for uncapped play. No game control can be assigned to it.
-pub const FAST_FORWARD: KeyCode = KeyCode::Backquote;
+/// Held for uncapped play, or with Shift toggles it, as in other
+/// emulators. Escape, not Tab, leaves the game for the pause menu. No game
+/// control can be assigned to it.
+pub const FAST_FORWARD: KeyCode = KeyCode::Tab;
+/// Held for slow motion, or with Shift toggles it.
+pub const SLOW_MOTION: KeyCode = KeyCode::F8;
 
 fn activation(key: KeyCode) -> bool {
     matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
@@ -44,10 +62,14 @@ impl Keys {
             return false;
         }
         self.context = next;
+        self.fast_latch = false;
+        self.slow_latch = false;
         // Releases from the previous context still belong to it. No repeat
         // may activate a menu action or republish a key after a resume.
         for (key, held) in &mut self.down {
-            if activation(*key) || matches!(held, Held::Game(_) | Held::FastForward) {
+            if activation(*key)
+                || matches!(held, Held::Game(_) | Held::FastForward | Held::SlowMotion)
+            {
                 *held = Held::Suppress;
             }
         }
@@ -57,6 +79,8 @@ impl Keys {
     pub fn clear(&mut self) {
         self.down.clear();
         self.context = Context::Blocked;
+        self.fast_latch = false;
+        self.slow_latch = false;
     }
 
     // Both physical Enter keys map to Slint's Return. In a menu expose
@@ -78,13 +102,14 @@ impl Keys {
     pub fn press(
         &mut self,
         key: KeyCode,
-        modified: bool,
+        mods: Mods,
         repeat: bool,
         synthetic: bool,
         bindings: &[u8; 18],
     ) -> bool {
         use std::collections::hash_map::Entry;
 
+        let modified = mods != Mods::None;
         let other = self.other_menu_enter(key);
         let slot = match self.down.entry(key) {
             Entry::Occupied(entry) => return !matches!(entry.get(), Held::Ui) || activation(key),
@@ -106,12 +131,26 @@ impl Keys {
             });
             return true;
         }
-        if self.context == Context::Game && !modified && key == FAST_FORWARD {
-            slot.insert(if repeat {
-                Held::Suppress
-            } else {
-                Held::FastForward
-            });
+        if self.context == Context::Game
+            && let Some((latch, held)) = match key {
+                FAST_FORWARD => Some((&mut self.fast_latch, Held::FastForward)),
+                SLOW_MOTION => Some((&mut self.slow_latch, Held::SlowMotion)),
+                _ => None,
+            }
+        {
+            match mods {
+                Mods::None => {
+                    slot.insert(if repeat { Held::Suppress } else { held });
+                }
+                Mods::Shift => {
+                    *latch ^= !repeat;
+                    slot.insert(Held::Suppress);
+                }
+                // Other combinations such as Alt+Tab or Ctrl+Tab do nothing.
+                Mods::Other => {
+                    slot.insert(Held::Suppress);
+                }
+            }
             return true;
         }
         if let Some(held) = other {
@@ -141,7 +180,13 @@ impl Keys {
 
     pub fn release(&mut self, key: KeyCode) -> bool {
         match self.down.remove(&key) {
-            Some(Held::Game(_) | Held::FastForward | Held::Modified | Held::Suppress) => true,
+            Some(
+                Held::Game(_)
+                | Held::FastForward
+                | Held::SlowMotion
+                | Held::Modified
+                | Held::Suppress,
+            ) => true,
             Some(Held::Ui) => self.other_menu_enter(key).is_some(),
             None => self.context == Context::Blocked || activation(key),
         }
@@ -149,9 +194,21 @@ impl Keys {
 
     /// Whether a fast-forward press from the current game context is held.
     pub fn fast_forward(&self) -> bool {
-        self.down
-            .values()
-            .any(|held| matches!(held, Held::FastForward))
+        self.fast_latch
+            || self
+                .down
+                .values()
+                .any(|held| matches!(held, Held::FastForward))
+    }
+
+    /// Whether a slow-motion press from the current game context is held
+    /// or slow motion is latched on.
+    pub fn slow_motion(&self) -> bool {
+        self.slow_latch
+            || self
+                .down
+                .values()
+                .any(|held| matches!(held, Held::SlowMotion))
     }
 
     pub fn mask(&self) -> u32 {
@@ -223,7 +280,7 @@ mod tests {
         for key in [Enter, NumpadEnter, Space, KeyX, ArrowDown, Escape] {
             let mut keys = Keys::default();
             keys.context(Context::Menu);
-            assert!(!keys.press(key, false, false, false, DEFAULT));
+            assert!(!keys.press(key, Mods::None, false, false, DEFAULT));
             // A second down, even without a repeat flag, is still held.
             assert!(!keys.capture(key, false, false));
             assert!(!keys.release(key));
@@ -233,9 +290,9 @@ mod tests {
                 assert!(keys.release(key));
             }
             assert!(keys.capture(key, false, false));
-            assert!(keys.press(key, false, true, false, DEFAULT));
+            assert!(keys.press(key, Mods::None, true, false, DEFAULT));
             keys.context(Context::Game);
-            assert!(keys.press(key, false, false, false, DEFAULT));
+            assert!(keys.press(key, Mods::None, false, false, DEFAULT));
             assert_eq!(keys.mask(), 0);
             assert!(keys.release(key));
         }
@@ -247,12 +304,12 @@ mod tests {
             let mut keys = Keys::default();
             keys.context(Context::Menu);
             // X11 can restore a held modifier without a real key press.
-            assert!(keys.press(ControlLeft, true, false, true, DEFAULT));
-            assert!(keys.press(key, true, false, false, DEFAULT));
+            assert!(keys.press(ControlLeft, Mods::Other, false, true, DEFAULT));
+            assert!(keys.press(key, Mods::Other, false, false, DEFAULT));
             assert!(keys.release(ControlLeft));
-            assert!(keys.press(key, false, true, false, DEFAULT));
+            assert!(keys.press(key, Mods::None, true, false, DEFAULT));
             assert!(keys.release(key));
-            assert!(!keys.press(key, false, false, false, DEFAULT));
+            assert!(!keys.press(key, Mods::None, false, false, DEFAULT));
             assert!(!keys.release(key));
         }
     }
@@ -263,12 +320,12 @@ mod tests {
             for (up, last) in [(first, second), (second, first)] {
                 let mut keys = Keys::default();
                 keys.context(Context::Menu);
-                assert!(!keys.press(first, false, false, false, DEFAULT));
-                assert!(keys.press(second, false, false, false, DEFAULT));
+                assert!(!keys.press(first, Mods::None, false, false, DEFAULT));
+                assert!(keys.press(second, Mods::None, false, false, DEFAULT));
                 assert!(keys.release(up));
-                assert!(keys.press(last, false, true, false, DEFAULT));
+                assert!(keys.press(last, Mods::None, true, false, DEFAULT));
                 assert!(!keys.release(last));
-                assert!(!keys.press(second, false, false, false, DEFAULT));
+                assert!(!keys.press(second, Mods::None, false, false, DEFAULT));
                 assert!(!keys.release(second));
             }
         }
@@ -277,17 +334,18 @@ mod tests {
     #[test]
     fn both_menu_enters_follow_the_first_press_across_modifier_changes() {
         for first_modified in [true, false] {
+            let mods = |modified| if modified { Mods::Other } else { Mods::None };
             for (up, last) in [(Enter, NumpadEnter), (NumpadEnter, Enter)] {
                 let mut keys = Keys::default();
                 keys.context(Context::Menu);
                 assert_eq!(
-                    keys.press(Enter, first_modified, false, false, DEFAULT),
+                    keys.press(Enter, mods(first_modified), false, false, DEFAULT),
                     first_modified
                 );
-                assert!(keys.press(NumpadEnter, !first_modified, false, false, DEFAULT));
+                assert!(keys.press(NumpadEnter, mods(!first_modified), false, false, DEFAULT));
                 assert!(keys.release(up));
                 assert_eq!(keys.release(last), first_modified);
-                assert!(!keys.press(Enter, false, false, false, DEFAULT));
+                assert!(!keys.press(Enter, Mods::None, false, false, DEFAULT));
                 assert!(!keys.release(Enter));
             }
         }
@@ -297,12 +355,12 @@ mod tests {
     fn blocked_or_captured_enters_do_not_extend_a_menu_press() {
         let mut keys = Keys::default();
         keys.context(Context::Menu);
-        assert!(!keys.press(Enter, false, false, false, DEFAULT));
+        assert!(!keys.press(Enter, Mods::None, false, false, DEFAULT));
         assert!(keys.capture(NumpadEnter, false, false));
         assert!(!keys.release(Enter));
         assert!(keys.release(NumpadEnter));
-        assert!(!keys.press(Enter, false, false, false, DEFAULT));
-        assert!(keys.press(NumpadEnter, false, false, false, DEFAULT));
+        assert!(!keys.press(Enter, Mods::None, false, false, DEFAULT));
+        assert!(keys.press(NumpadEnter, Mods::None, false, false, DEFAULT));
         keys.context(Context::Blocked);
         keys.context(Context::Menu);
         assert!(keys.release(Enter));
@@ -317,7 +375,7 @@ mod tests {
             let mut bindings = *DEFAULT;
             bindings[17] = code;
             for key in [left, right] {
-                assert!(keys.press(key, false, false, false, &bindings));
+                assert!(keys.press(key, Mods::None, false, false, &bindings));
             }
             assert!(keys.release(left));
             assert_eq!(keys.mask(), 1 << 17);
@@ -332,24 +390,24 @@ mod tests {
     fn focus_and_menu_roundtrips_require_a_fresh_press() {
         let mut keys = Keys::default();
         keys.context(Context::Game);
-        assert!(keys.press(KeyX, false, false, false, DEFAULT));
+        assert!(keys.press(KeyX, Mods::None, false, false, DEFAULT));
         assert_eq!(keys.mask(), 1 << 8);
         keys.context(Context::Menu);
         assert_eq!(keys.mask(), 0);
-        assert!(!keys.press(Enter, false, false, false, DEFAULT));
+        assert!(!keys.press(Enter, Mods::None, false, false, DEFAULT));
         keys.context(Context::Game);
-        keys.press(Enter, false, true, false, DEFAULT);
-        keys.press(KeyX, false, true, false, DEFAULT);
+        keys.press(Enter, Mods::None, true, false, DEFAULT);
+        keys.press(KeyX, Mods::None, true, false, DEFAULT);
         assert_eq!(keys.mask(), 0);
         keys.clear();
         keys.context(Context::Game);
-        keys.press(KeyX, false, false, true, DEFAULT);
+        keys.press(KeyX, Mods::None, false, true, DEFAULT);
         assert_eq!(keys.mask(), 0);
         keys.release(KeyX);
-        keys.press(KeyX, true, false, false, DEFAULT);
+        keys.press(KeyX, Mods::Other, false, false, DEFAULT);
         assert_eq!(keys.mask(), 0);
         keys.release(KeyX);
-        keys.press(KeyX, false, false, false, DEFAULT);
+        keys.press(KeyX, Mods::None, false, false, DEFAULT);
         assert_eq!(keys.mask(), 1 << 8);
     }
 
@@ -359,35 +417,95 @@ mod tests {
         let mut keys = Keys::default();
         // Menus and modified presses leave it to Slint or ignore it.
         keys.context(Context::Menu);
-        assert!(!keys.press(FAST_FORWARD, false, false, false, DEFAULT));
+        assert!(!keys.press(FAST_FORWARD, Mods::None, false, false, DEFAULT));
         assert!(!keys.fast_forward());
         assert!(!keys.release(FAST_FORWARD));
         keys.context(Context::Game);
-        assert!(!keys.press(FAST_FORWARD, true, false, false, DEFAULT));
-        assert!(!keys.fast_forward());
-        assert!(!keys.release(FAST_FORWARD));
         // A repeat of a press made elsewhere never starts it.
-        assert!(keys.press(FAST_FORWARD, false, true, false, DEFAULT));
+        assert!(keys.press(FAST_FORWARD, Mods::None, true, false, DEFAULT));
         assert!(!keys.fast_forward());
         assert!(keys.release(FAST_FORWARD));
-        assert!(keys.press(FAST_FORWARD, false, false, false, DEFAULT));
-        assert!(keys.press(KeyX, false, false, false, DEFAULT));
+        assert!(keys.press(FAST_FORWARD, Mods::None, false, false, DEFAULT));
+        assert!(keys.press(KeyX, Mods::None, false, false, DEFAULT));
         assert!(keys.fast_forward());
         assert_eq!(keys.mask(), 1 << 8, "game controls still work");
         assert!(keys.release(FAST_FORWARD));
         assert!(!keys.fast_forward());
         // Pausing ends it, and returning needs a fresh press.
-        assert!(keys.press(FAST_FORWARD, false, false, false, DEFAULT));
+        assert!(keys.press(FAST_FORWARD, Mods::None, false, false, DEFAULT));
         keys.context(Context::Menu);
         assert!(!keys.fast_forward());
         keys.context(Context::Game);
-        assert!(keys.press(FAST_FORWARD, false, true, false, DEFAULT));
+        assert!(keys.press(FAST_FORWARD, Mods::None, true, false, DEFAULT));
         assert!(!keys.fast_forward());
         assert!(keys.release(FAST_FORWARD));
         // So does losing window focus.
-        assert!(keys.press(FAST_FORWARD, false, false, false, DEFAULT));
+        assert!(keys.press(FAST_FORWARD, Mods::None, false, false, DEFAULT));
         keys.clear();
         assert!(!keys.fast_forward());
+    }
+
+    #[test]
+    fn shift_toggles_each_speed_until_pressed_again_or_the_game_loses_its_keys() {
+        let mut keys = Keys::default();
+        keys.context(Context::Menu);
+        // Menus leave both keys to Slint, so Tab still moves focus there.
+        for key in [FAST_FORWARD, SLOW_MOTION] {
+            assert!(!keys.press(key, Mods::Other, false, false, DEFAULT));
+            assert!(!keys.release(key));
+        }
+        assert!(!keys.fast_forward() && !keys.slow_motion());
+        keys.context(Context::Game);
+        for (key, on) in [
+            (FAST_FORWARD, Keys::fast_forward as fn(&Keys) -> bool),
+            (SLOW_MOTION, Keys::slow_motion),
+        ] {
+            assert!(keys.press(key, Mods::Shift, false, false, DEFAULT));
+            assert!(on(&keys));
+            // Repeats never toggle again.
+            assert!(keys.press(key, Mods::Shift, true, false, DEFAULT));
+            assert!(keys.release(key));
+            assert!(on(&keys), "stays on after release");
+            assert!(keys.press(key, Mods::Shift, false, false, DEFAULT));
+            assert!(keys.release(key));
+            assert!(!on(&keys), "a second press turns it off");
+            // Pausing or losing focus turns it off.
+            assert!(keys.press(key, Mods::Shift, false, false, DEFAULT));
+            assert!(keys.release(key));
+            keys.context(Context::Menu);
+            assert!(!on(&keys));
+            keys.context(Context::Game);
+            assert!(keys.press(key, Mods::Shift, false, false, DEFAULT));
+            assert!(keys.release(key));
+            keys.clear();
+            assert!(!on(&keys));
+            keys.context(Context::Game);
+            // Other modifiers, such as Ctrl or Alt, toggle nothing.
+            assert!(keys.press(key, Mods::Other, false, false, DEFAULT));
+            assert!(keys.release(key));
+            assert!(!on(&keys));
+        }
+    }
+
+    #[test]
+    fn slow_motion_lasts_only_while_its_key_stays_down_in_the_game() {
+        assert_eq!(portable(SLOW_MOTION), None, "no game control can use it");
+        let mut keys = Keys::default();
+        keys.context(Context::Game);
+        assert!(keys.press(SLOW_MOTION, Mods::None, false, false, DEFAULT));
+        assert!(keys.slow_motion() && !keys.fast_forward());
+        assert!(keys.press(SLOW_MOTION, Mods::None, true, false, DEFAULT));
+        assert!(keys.slow_motion(), "a repeat keeps the original press");
+        assert!(keys.release(SLOW_MOTION));
+        assert!(!keys.slow_motion());
+        // A press held into the pause menu ends there and stays off after.
+        assert!(keys.press(SLOW_MOTION, Mods::None, false, false, DEFAULT));
+        keys.context(Context::Menu);
+        assert!(!keys.slow_motion());
+        keys.context(Context::Game);
+        assert!(keys.press(SLOW_MOTION, Mods::None, true, false, DEFAULT));
+        assert!(!keys.slow_motion());
+        assert!(keys.release(SLOW_MOTION));
     }
 
     #[test]
@@ -395,17 +513,17 @@ mod tests {
         let mut keys = Keys::default();
         for key in [Enter, NumpadEnter, KeyX] {
             keys.context(Context::Game);
-            assert!(keys.press(key, false, false, false, DEFAULT));
+            assert!(keys.press(key, Mods::None, false, false, DEFAULT));
             keys.context(Context::Menu);
-            assert!(keys.press(key, false, true, false, DEFAULT));
+            assert!(keys.press(key, Mods::None, true, false, DEFAULT));
             assert!(keys.release(key));
-            assert!(!keys.press(key, false, false, false, DEFAULT));
+            assert!(!keys.press(key, Mods::None, false, false, DEFAULT));
             assert!(!keys.release(key));
         }
         keys.clear();
         keys.context(Context::Menu);
         assert!(keys.release(Space));
-        assert!(!keys.press(KeyO, true, false, false, DEFAULT));
+        assert!(!keys.press(KeyO, Mods::Other, false, false, DEFAULT));
         assert!(!keys.release(KeyO));
     }
 }

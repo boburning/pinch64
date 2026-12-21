@@ -18,7 +18,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
-use crate::input::{Context, Keys};
+use crate::input::{Context, Keys, Mods};
 use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
@@ -354,8 +354,10 @@ impl Desktop {
             context == Context::Game,
             context != Context::Blocked,
         );
+        let game = context == Context::Game;
         self.player
-            .set_fast_forward(context == Context::Game && self.keys.fast_forward());
+            .set_fast_forward(game && self.keys.fast_forward());
+        self.player.set_slow_motion(game && self.keys.slow_motion());
     }
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
@@ -411,7 +413,13 @@ impl Desktop {
                     let used = match event.state {
                         ElementState::Pressed => self.keys.press(
                             key,
-                            !self.modifiers.is_empty(),
+                            if self.modifiers.is_empty() {
+                                Mods::None
+                            } else if self.modifiers == ModifiersState::SHIFT {
+                                Mods::Shift
+                            } else {
+                                Mods::Other
+                            },
                             event.repeat,
                             *is_synthetic,
                             self.player.keys(),
@@ -784,6 +792,7 @@ impl Desktop {
                 .map_or(0, |hold| hold.fields.min(i32::MAX as u64) as i32),
             held_blank: view.hold.is_some_and(|hold| hold.blank),
             fast_forward: view.fast_forward.is_some(),
+            slow_motion: view.slow_motion && view.fast_forward.is_none(),
             speed: view
                 .fast_forward
                 .and_then(|fast| fast.speed)
