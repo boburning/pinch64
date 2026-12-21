@@ -3209,14 +3209,38 @@ fn open_game_carries_the_home_result() {
         ..Default::default()
     };
     ui.set_screen(home.clone());
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let request = seen.clone();
+    ui.on_request(move |intent| request.borrow_mut().push(intent));
     ui.show().unwrap();
-    let open = button(&ui, "Open game");
-    assert_eq!(open.accessible_description().unwrap(), "");
+    assert_eq!(
+        button(&ui, "Open game").accessible_description().unwrap(),
+        ""
+    );
     // Focus returns here after a failed open, so the reason goes with it.
     ui.set_screen(Screen {
-        status: "Couldn’t read this game. Check the file and try again.".into(),
+        waiting: true,
         ..home.clone()
     });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let failed = Screen {
+        status: "Couldn’t read this game. Check the file and try again.".into(),
+        ..home.clone()
+    };
+    ui.set_screen(failed.clone());
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let open = button(&ui, "Open game");
+    for event in [
+        slint::platform::WindowEvent::KeyPressed {
+            text: slint::platform::Key::Return.into(),
+        },
+        slint::platform::WindowEvent::KeyReleased {
+            text: slint::platform::Key::Return.into(),
+        },
+    ] {
+        ui.window().dispatch_event(event);
+    }
+    assert_eq!(seen.take(), [Intent::OpenGame]);
     assert_eq!(
         open.accessible_description().unwrap(),
         "Couldn’t read this game. Check the file and try again."
@@ -3224,11 +3248,29 @@ fn open_game_carries_the_home_result() {
     // So does the result of copying saves and ending the session.
     ui.set_screen(Screen {
         copied_folder: "Pinch64 saves".into(),
-        ..home
+        ..home.clone()
     });
     assert_eq!(
         open.accessible_description().unwrap(),
         "Session ended. Your latest progress is in Pinch64 saves in the folder you chose. Reopening the game uses the profile saves."
+    );
+    // The visible result reads the same text.
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            &ui,
+            "Session ended. Your latest progress is in Pinch64 saves in the folder you chose. Reopening the game uses the profile saves."
+        )
+        .next()
+        .is_some()
+    );
+    // A new failure outranks the earlier copy.
+    ui.set_screen(Screen {
+        copied_folder: "Pinch64 saves".into(),
+        ..failed
+    });
+    assert_eq!(
+        open.accessible_description().unwrap(),
+        "Couldn’t read this game. Check the file and try again."
     );
     ui.hide().unwrap();
 }
