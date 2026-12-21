@@ -1243,7 +1243,8 @@ inside the range and how many the replay reproduced. Check a fill inside
 a segment after the same number of producer instructions have retired.
 A later store must neither supply a missing word nor erase an earlier
 match. Fills between segments and at entry precede the next segment's
-inputs. A short replay cannot verify fills beyond the point it reached.
+inputs. If replay stops early in a segment, its remaining in-segment
+fills count as unmatched. The exit mismatch prevents replay export.
 All four bytes must agree with both the last replay CPU stores and replay
 RAM. The values can differ if code enables caching. Placed code, PI buffers
 and external bytes clear store evidence for the bytes they supply. Only
