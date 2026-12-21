@@ -733,7 +733,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     assert_eq!(player.speed(), limited);
     assert_eq!(
         fs::read(&path).unwrap(),
-        b"P64SPD\x03\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB".to_vec()
+        b"P64SPD\x04\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\x10\x02\x09\x08\x0F".to_vec()
     );
 
     // Another writer replaced the file: the stale write fails and the
@@ -772,10 +772,11 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     );
     drop(reopened);
 
-    // So does a current file with sound and rebound keys and hotkeys.
+    // So does a current file with sound and rebound keys, hotkeys and
+    // gamepad shortcuts.
     fs::write(
         &path,
-        b"P64SPD\x03\x00\x00\x4B\x01\xF3\x60\xF1\xF2\xF9\xFA\xFB",
+        b"P64SPD\x04\x00\x00\x4B\x01\xF3\x60\xF1\xF2\xF9\xFA\xFB\x0F\x02\x00\x08\x10",
     )
     .unwrap();
     let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
@@ -789,6 +790,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
             fast_key: 0xF3,
             slow_key: crate::speed::key::BACKQUOTE,
             hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB],
+            shortcuts: [15, 2, 0, 8, 16],
         }
     );
     drop(reopened);

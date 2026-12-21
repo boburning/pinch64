@@ -12,7 +12,7 @@ export enum GamepadAction {
 export enum GamepadStatus {
     idle, moved, swapped, reconnected, changed, unavailable, unchanged, unconfirmed,
     bound, restored, range-saved, centered, center-cleared, release, measured, travel-cleared,
-    incomplete, canceled, saving,
+    incomplete, canceled, saving, shortcut-saved,
 }
 export struct GamepadCommand {
     key: string,
@@ -36,6 +36,7 @@ export struct GamepadView {
     status: GamepadStatus,
     pad-warning: bool,
     stick-warning: bool,
+    speed-warning: bool,
     pause-on-disconnect: bool,
     devices: [GamepadDevice],
     connected: bool,
@@ -183,6 +184,11 @@ export component GamepadPanel inherits Rectangle {
         @tr("D-pad up"), @tr("D-pad down"), @tr("D-pad left"), @tr("D-pad right"),
         @tr("L"), @tr("R"), @tr("C up"), @tr("C down"), @tr("C left"), @tr("C right")
     ];
+    // Controller 1's Back shortcuts follow its actions, in speed::Shortcut
+    // order.
+    private property <[string]> shortcuts: [
+        @tr("Fast-forward"), @tr("Slow motion"), @tr("Quick save"), @tr("Quick load"), @tr("Screenshot")
+    ];
     private property <[string]> inputs: [
         @tr("Bottom face button"), @tr("Left face button"), @tr("Left trigger"), @tr("Start button"),
         @tr("D-pad up"), @tr("D-pad down"), @tr("D-pad left"), @tr("D-pad right"),
@@ -218,11 +224,15 @@ export component GamepadPanel inherits Rectangle {
                 : @tr("Controller {} controls", index + 1);
         }
         if (action == GamepadAction.choose) {
-            return @tr("N64 {} · {}", root.actions[index], root.inputs[root.gamepads.sources[index]]);
+            return index >= root.actions.length
+                ? @tr("{} · Back + {}", root.shortcuts[index - root.actions.length], root.inputs[root.gamepads.sources[index]])
+                : @tr("N64 {} · {}", root.actions[index], root.inputs[root.gamepads.sources[index]]);
         }
         if (action == GamepadAction.bind) {
             let owner = root.gamepads.used-by[index];
             return owner < 0 ? root.inputs[index]
+                : owner >= root.actions.length
+                ? @tr("{} · Used for {}", root.inputs[index], root.shortcuts[owner - root.actions.length])
                 : @tr("{} · Assigned to N64 {}", root.inputs[index], root.actions[owner]);
         }
         return action == GamepadAction.toggle-pause
@@ -263,10 +273,14 @@ export component GamepadPanel inherits Rectangle {
         }
         return root.page == GamepadPage.home
             ? @tr("Pause during solo play if the gamepad on port 1 disconnects. To assign gamepads or edit their controls, pause an open game.")
+            : root.page == GamepadPage.source && root.gamepads.binding >= root.actions.length
+            ? @tr("Choose what to press while holding Back for {}. Choosing one that another shortcut uses swaps them. Without Back it stays a game control.", root.shortcuts[root.gamepads.binding - root.actions.length])
             : root.page == GamepadPage.source
             ? @tr("Choose an input for N64 {}. Choosing one already in use swaps the bindings.", root.actions[root.gamepads.binding])
             : root.page == GamepadPage.reset
-            ? @tr("Restore the default buttons for controller {}? Stick settings and the other controllers will stay the same.", root.gamepads.port + 1)
+            ? (root.gamepads.port == 0
+                ? @tr("Restore the default buttons for controller 1? Stick settings, Back shortcuts and the other controllers will stay the same.")
+                : @tr("Restore the default buttons for controller {}? Stick settings and the other controllers will stay the same.", root.gamepads.port + 1))
             : root.page == GamepadPage.travel
             ? @tr("Slowly move the left stick in a full circle along the outside edge. Then apply the measurement.")
             : @tr("Buttons, dead zone and full tilt are saved per port. Increase the dead zone for drift. Reduce the travel for full tilt if the stick falls short.");
@@ -297,6 +311,7 @@ export component GamepadPanel inherits Rectangle {
             : result == GamepadStatus.unchanged ? @tr("No change saved. Check the profile folder and other open windows.")
             : result == GamepadStatus.unconfirmed ? @tr("The change is active. Saving couldn’t be confirmed.")
             : result == GamepadStatus.bound ? @tr("Button assignment saved.")
+            : result == GamepadStatus.shortcut-saved ? @tr("Shortcut saved.")
             : result == GamepadStatus.restored ? @tr("Default buttons restored.")
             : result == GamepadStatus.range-saved ? @tr("Stick settings saved.")
             : result == GamepadStatus.centered ? @tr("Left stick center captured.")
@@ -400,6 +415,10 @@ export component GamepadPanel inherits Rectangle {
                     }
                     if root.gamepads.stick-warning && (root.overview || root.page == GamepadPage.controls) : Explanation {
                         text: @tr("Using default stick settings. Check sticks.bin in the profile folder.");
+                        color: Theme.error;
+                    }
+                    if root.gamepads.speed-warning && root.page == GamepadPage.controls && root.gamepads.port == 0 : Explanation {
+                        text: @tr("Using default Back shortcuts. Check speed.bin in the profile folder.");
                         color: Theme.error;
                     }
                     if !root.overview || root.gamepads.reconnect < 0 : Explanation { text: root.help(); }

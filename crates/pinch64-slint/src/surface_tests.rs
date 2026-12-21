@@ -999,6 +999,88 @@ fn return_from_gamepads(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     ui.set_gamepads(GamepadView::default());
 }
 
+// Controller 1's Back shortcuts read as shortcuts, with their sources.
+fn gamepad_shortcuts(ui: &AppWindow) {
+    let key: slint::SharedString = "5".into();
+    let commands = |action, rows: &[i32]| {
+        ModelRc::new(VecModel::from(
+            rows.iter()
+                .map(|&index| GamepadCommand {
+                    action,
+                    index,
+                    key: key.clone(),
+                })
+                .collect::<Vec<_>>(),
+        ))
+    };
+    let devices: ModelRc<GamepadDevice> = [
+        GamepadDevice::default(),
+        GamepadDevice::default(),
+        GamepadDevice::default(),
+        GamepadDevice::default(),
+    ]
+    .into();
+    let mut sources = (0..14).collect::<Vec<i32>>();
+    sources.extend([16, 2, 9, 8, 15]);
+    let controls = GamepadView {
+        showing: true,
+        key: key.clone(),
+        page: GamepadPage::Controls,
+        focus_row: -1,
+        selected: -1,
+        reconnect: -1,
+        devices,
+        sources: ModelRc::new(VecModel::from(sources)),
+        commands: commands(GamepadAction::Choose, &[13, 14, 18]),
+        ..Default::default()
+    };
+    ui.set_gamepads(controls.clone());
+    button(ui, "N64 C right · Right stick right");
+    button(ui, "Fast-forward · Back + Right trigger");
+    button(ui, "Screenshot · Back + Top face button");
+    let mut used = vec![-1; 17];
+    used[16] = 14;
+    used[15] = 18;
+    ui.set_gamepads(GamepadView {
+        page: GamepadPage::Source,
+        binding: 14,
+        used_by: ModelRc::new(VecModel::from(used)),
+        commands: commands(GamepadAction::Bind, &[0, 15, 16]),
+        status: GamepadStatus::ShortcutSaved,
+        ..controls.clone()
+    });
+    button(ui, "Bottom face button");
+    button(ui, "Top face button · Used for Screenshot");
+    button(ui, "Right trigger · Used for Fast-forward");
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            ui,
+            "Choose what to press while holding Back for Fast-forward. Choosing one that another shortcut uses swaps them. Without Back it stays a game control."
+        )
+        .next()
+        .is_some()
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(ui, "Shortcut saved.")
+            .next()
+            .is_some()
+    );
+    // An unreadable speed.bin is reported on controller 1's page.
+    ui.set_gamepads(GamepadView {
+        speed_warning: true,
+        ..controls
+    });
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            ui,
+            "Using default Back shortcuts. Check speed.bin in the profile folder."
+        )
+        .next()
+        .is_some()
+    );
+    ui.set_gamepads(GamepadView::default());
+}
+
 fn copy_controls(ui: &AppWindow) {
     use pinch64_player::{MenuCommand, Pending, Phase};
     let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -2365,6 +2447,7 @@ fn desktop_controls_on_the_semantic_backend() {
     let events = requested.clone();
     ui.on_request(move |intent| events.set(intent));
     return_from_gamepads(&ui, &requested);
+    gamepad_shortcuts(&ui);
     controller_boundaries(&ui, &requested);
     // Enter a fresh Pause menu and focus the last control before resizing.
     ui.window().set_size(LogicalSize::new(1040., 780.));

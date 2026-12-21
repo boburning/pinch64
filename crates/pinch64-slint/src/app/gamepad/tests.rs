@@ -123,7 +123,12 @@ fn stick_cycles_preserve_the_other_limit_and_report_only_confirmed_saves() {
     assert_eq!(limits(Action::ResetStick, [0, 95]), Some([12, 127]));
     assert_eq!(limits(Action::DeadZone, [13, 127]), None);
     assert_eq!(limits(Action::FullTravel, [0, 96]), None);
-    for saved in [Status::Bound, Status::Restored, Status::RangeSaved] {
+    for saved in [
+        Status::Bound,
+        Status::Restored,
+        Status::RangeSaved,
+        Status::ShortcutSaved,
+    ] {
         assert_eq!(edit_status(EditResult::Saved, saved), saved);
         assert_eq!(edit_status(EditResult::Invalid, saved), Status::Unavailable);
         assert_eq!(edit_status(EditResult::Failed, saved), Status::Unchanged);
@@ -333,6 +338,125 @@ fn reset_needs_the_current_confirmation_and_back_restores_focus() {
     ));
     view.phase = Phase::Interrupted;
     assert!(!editor.observe(&mut player, &view, true).unwrap().showing);
+    player.finish().unwrap();
+    assert!(!profile.exists());
+}
+
+#[test]
+fn controller_1_lists_its_back_shortcuts() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-chord-{}", std::process::id()));
+    assert!(!profile.exists());
+    let (mut player, mut settings) = Player::connect(&profile, || {}).unwrap();
+    let mut view = player.observe(false);
+    view.phase = Phase::Paused;
+    settings.pads = false;
+    let mut editor = Editor::new(&settings);
+    assert!(editor.open(&view));
+    let press = |editor: &mut Editor, player: &mut Player, view: &Observation, cmd| {
+        editor.request(player, view, &profile, cmd);
+        editor.observe(player, view, true).unwrap()
+    };
+    let seats = editor.observe(&mut player, &view, true).unwrap();
+    let controls = press(
+        &mut editor,
+        &mut player,
+        &view,
+        command(&seats, Action::Edit, 0),
+    );
+    // The five shortcuts follow the game controls, with their sources.
+    assert_eq!(controls.sources.row_count(), 19);
+    assert_eq!(
+        (14..19)
+            .map(|row| controls.sources.row_data(row).unwrap())
+            .collect::<Vec<_>>(),
+        Shortcut::DEFAULTS.map(i32::from)
+    );
+    // Fast-forward offers buttons and triggers, but not the right stick,
+    // and shows which shortcut uses each source.
+    let source = press(
+        &mut editor,
+        &mut player,
+        &view,
+        command(&controls, Action::Choose, 14),
+    );
+    assert_eq!(source.page, Page::Source);
+    assert_eq!(source.binding, 14);
+    assert_eq!(source.commands.row_count(), 13);
+    for stick in 10..14 {
+        assert!(
+            source
+                .commands
+                .iter()
+                .all(|cmd| cmd.action != Action::Bind || cmd.index != stick)
+        );
+    }
+    let focused = source.commands.row_data(source.focus_row as usize).unwrap();
+    assert_eq!((focused.action, focused.index), (Action::Bind, 16));
+    assert_eq!(source.used_by.row_data(16), Some(14));
+    assert_eq!(source.used_by.row_data(15), Some(18));
+    assert_eq!(source.used_by.row_data(0), Some(-1));
+    // The live service is at Home, so the change is refused and nothing
+    // changes.
+    let refused = press(
+        &mut editor,
+        &mut player,
+        &view,
+        command(&source, Action::Bind, 15),
+    );
+    assert_eq!(refused.status, Status::Unavailable);
+    assert_eq!(player.speed().shortcuts, Shortcut::DEFAULTS);
+    // A completed save returns to the shortcut's row. It says nothing about
+    // gamepads.bin, so its warning stays.
+    editor.dirty = true;
+    editor.submitted(true, Status::ShortcutSaved);
+    view.revision.request += 1;
+    view.pending = Pending::SavingSettings;
+    assert_eq!(
+        editor.observe(&mut player, &view, false).unwrap().status,
+        Status::Saving
+    );
+    view.pending = Pending::None;
+    view.edit_result = Some(EditResult::Saved);
+    let back = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(back.page, Page::Controls);
+    assert_eq!(back.status, Status::ShortcutSaved);
+    assert!(back.pad_warning);
+    let row = back.commands.row_data(back.focus_row as usize).unwrap();
+    assert_eq!((row.action, row.index), (Action::Choose, 14));
+    view.edit_result = None;
+    // Other controllers have no shortcuts.
+    let seats = press(
+        &mut editor,
+        &mut player,
+        &view,
+        GamepadCommand {
+            key: back.key,
+            action: Action::Back,
+            index: 0,
+        },
+    );
+    let other = press(
+        &mut editor,
+        &mut player,
+        &view,
+        command(&seats, Action::Edit, 1),
+    );
+    assert_eq!(other.sources.row_count(), 14);
+    editor.close(&mut player);
+
+    // An unreadable speed.bin hides them and says so.
+    settings.speed = false;
+    let mut editor = Editor::new(&settings);
+    assert!(editor.open(&view));
+    let seats = editor.observe(&mut player, &view, true).unwrap();
+    let controls = press(
+        &mut editor,
+        &mut player,
+        &view,
+        command(&seats, Action::Edit, 0),
+    );
+    assert!(controls.speed_warning);
+    assert_eq!(controls.sources.row_count(), 14);
     player.finish().unwrap();
     assert!(!profile.exists());
 }
