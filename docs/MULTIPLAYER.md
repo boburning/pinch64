@@ -472,21 +472,23 @@ into the product workspace yet. Adoption still needs these checks:
 The second slice of the [QUIC trial](../tools/quic-trial/README.md#three-and-four-peers)
 runs rooms of three and four processes, each with its own machine, paced
 at 60 Hz. In a host-routed room each guest links only to the host, and the
-host relays every other port's entries on arrival. In a direct room every
-pair of peers is linked. A host-routed host hears every hello before it
-answers, so a wrong key, contract, delay or seat in any peer stops the
-whole room before any peer boots. The direct room refused the same cases.
+host relays every other port's entries as they arrive, each port in its own
+window. In a direct room every pair of peers is linked. A host-routed host
+hears every hello before it answers, so a wrong key, contract, delay or
+seat in any peer stops the whole room before any peer boots. A direct room
+refused the same faults in its last peer, but a fault between two later
+peers was found only after an earlier peer had booted.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and
 30% loss, 30% loss with reordering, and malformed datagrams. A relayed
-entry between two guests took 0.2 ms at the median with three peers and
-4 ms with four, against 0.1 to 2.5 ms over one link. Under 30% loss its
-median rose to 7 to 12 ms, because it can be lost on either link. A guest
-sent about 13 KB over 240 fields whatever the room's size, and the
-four-peer host sent 78 KB. In a direct room every peer sent up to 41 KB,
-and the room sent 30% more in total. Four machines on four vCPUs made some
-peers start requests late, so the four-peer latencies include CPU load.
+entry between two guests took 0.2 to 2.6 ms at the median, against 0.1 to
+0.2 ms over one link. Under 30% loss its median rose to 5 to 6 ms, because
+it can be lost on either link. A guest sent about 20 KB over 240 fields
+whatever the room's size, and the four-peer host sent 116 to 125 KB. In a
+direct room every peer's upload grew with the room. Four machines on four
+vCPUs made some peers start requests late, so the four-peer figures
+include CPU load.
 
 Decision: build standalone rooms host-routed first. Only the host must be
 reachable, guests need one link and a fixed upload, and admission happens

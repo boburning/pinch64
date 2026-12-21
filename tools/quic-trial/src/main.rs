@@ -42,7 +42,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, Serve
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
 use sha2::{Digest, Sha256};
-use wire::{Pad, Received, Store};
+use wire::{Pad, Received, Section, Store};
 
 const ALPN: &[u8] = b"pinch64-quic-trial/1";
 /// The largest setup message either peer reads.
@@ -556,8 +556,8 @@ struct Link {
     /// The ports this peer sends on the link, and those the other sends.
     send: Vec<usize>,
     recv: Vec<usize>,
-    /// The other peer holds every entry of `send` before this.
-    acked: u32,
+    /// Per port of `send`, the other peer holds every entry before this.
+    acked: Vec<u32>,
     /// The other peer closed the link: `DONE` after a complete session,
     /// otherwise it failed.
     closed: Option<bool>,
@@ -573,9 +573,9 @@ impl Link {
         Self {
             connection,
             epoch,
+            acked: vec![0; send.len()],
             send,
             recv,
-            acked: 0,
             closed: None,
             sequence: 0,
             seed: 0,
@@ -681,7 +681,13 @@ async fn setup(
     match admit(&endpoint, options, contract_text, contract, connected).await? {
         Ok(links) => Ok(Ok(Room { endpoint, links })),
         Err(refusal) => {
-            // Let the closes reach the other peers before this one exits.
+            // Turn away peers still waiting to link, and let the closes
+            // reach the other peers before this one exits.
+            while let Ok(Some(incoming)) =
+                tokio::time::timeout(Duration::from_millis(50), endpoint.accept()).await
+            {
+                incoming.refuse();
+            }
             let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
             Ok(Err(refusal))
         }
@@ -729,14 +735,18 @@ async fn admit(
         if let Err(error) = send.write_all(&message).await {
             return refuse(&all, format!("the peer closed the link: {error}"));
         }
-        send.finish().map_err(|error| error.to_string())?;
+        if let Err(error) = send.finish() {
+            return refuse(&all, format!("the peer closed the link: {error}"));
+        }
         let message =
             match tokio::time::timeout(options.timeout, recv.read_to_end(SETUP_LIMIT)).await {
                 Err(_) => return refuse(&all, "no answer in time".into()),
                 Ok(Err(error)) => return refuse(&all, format!("reading the answer: {error}")),
                 Ok(Ok(message)) => message,
             };
-        let text = String::from_utf8(message).map_err(|_| "the answer is not text")?;
+        let Ok(text) = String::from_utf8(message) else {
+            return refuse(&all, "the answer is not text".into());
+        };
         if let Some(reasons) = text.strip_prefix("refused\n") {
             return refuse(
                 &all,
@@ -747,12 +757,14 @@ async fn admit(
             );
         }
         let words: Vec<&str> = text.trim_end().split(' ').collect();
-        let (remote, epoch) = match words[..] {
-            ["welcome", "ports", remote, "epoch", epoch] => (
-                parse_ports(remote).ok_or("the answer's ports are malformed")?,
-                number::<u64>(epoch, "epoch")?,
-            ),
-            _ => return refuse(&all, "the answer is malformed".into()),
+        let welcome = match words[..] {
+            ["welcome", "ports", remote, "epoch", epoch] => {
+                parse_ports(remote).zip(epoch.parse::<u64>().ok())
+            }
+            _ => None,
+        };
+        let Some((remote, epoch)) = welcome else {
+            return refuse(&all, "the answer is malformed".into());
         };
         // What a peer sends on a link it must not own here or hear on
         // another link.
@@ -817,6 +829,7 @@ async fn admit(
         hellos.push((connection, send, verdict));
     }
     let mut owners: Vec<&[usize]> = vec![&options.ports];
+    owners.extend(links.iter().map(|link| &link.recv[..]));
     let mut refusals: Vec<Option<Vec<String>>> = Vec::new();
     for (_, _, verdict) in &hellos {
         refusals.push(match verdict {
@@ -831,9 +844,10 @@ async fn admit(
             }
         });
     }
-    // A relaying host knows the whole room now; the others check it once
-    // they are linked to every peer.
-    let room_problem = if options.relay && refusals.iter().all(Option::is_none) {
+    // An accepting peer knows the whole room now: a relaying host hears
+    // every guest, and a directly linked peer accepts the later peers after
+    // linking to the earlier ones.
+    let room_problem = if options.accept > 0 && refusals.iter().all(Option::is_none) {
         coverage_problem(&owners, connected)
     } else {
         None
@@ -926,9 +940,10 @@ struct Peer<'a> {
 }
 
 impl Peer<'_> {
-    /// Send a link the entries the other peer lacks, up to a window, with
-    /// this peer's acknowledgement. Fault injection drops or reorders them
-    /// here, except for the closing acknowledgements.
+    /// Send a link, for each port it carries, the entries the other peer
+    /// lacks, up to a window, with this peer's acknowledgements. Fault
+    /// injection drops or reorders them here, except for the closing
+    /// acknowledgements.
     fn send(&mut self, index: usize, exempt: bool) {
         let options = self.options;
         let link = &mut self.links[index];
@@ -936,19 +951,27 @@ impl Peer<'_> {
             return;
         }
         link.last = Instant::now();
-        let known = self.store.contiguous(&link.send);
-        let first = link.acked;
-        let last = known.min(first.saturating_add(wire::WINDOW));
-        let entries: Vec<Vec<Pad>> = (first..last)
-            .map(|entry| {
-                link.send
-                    .iter()
-                    .map(|&port| self.store.get(port, entry).expect("contiguous"))
-                    .collect()
+        let sections: Vec<Section> = link
+            .send
+            .iter()
+            .zip(&link.acked)
+            .map(|(&port, &first)| {
+                let known = self.store.contiguous(&[port]);
+                let last = known.max(first).min(first.saturating_add(wire::WINDOW));
+                Section {
+                    first,
+                    pads: (first..last)
+                        .map(|entry| self.store.get(port, entry).expect("contiguous"))
+                        .collect(),
+                }
             })
             .collect();
-        let holding = self.store.contiguous(&link.recv);
-        let datagram = wire::encode(link.epoch, first, holding, &entries);
+        let holding: Vec<u32> = link
+            .recv
+            .iter()
+            .map(|&port| self.store.contiguous(&[port]))
+            .collect();
+        let datagram = wire::encode(link.epoch, &holding, &sections);
         link.sequence += 1;
         if !exempt && wire::dropped(link.sequence ^ link.seed, options.drop) {
             self.stats.dropped += 1;
@@ -962,11 +985,12 @@ impl Peer<'_> {
             }
         }
         if options.noise {
-            let mut noise = wire::encode(link.epoch, first, holding, &entries);
+            let mut noise = wire::encode(link.epoch, &holding, &sections);
+            let first = 9 + holding.len() * 4;
             match link.sequence % 3 {
                 0 => noise[1] ^= 1,
                 1 => noise.push(0),
-                _ => noise[9..13].copy_from_slice(&u32::MAX.to_le_bytes()),
+                _ => noise[first..first + 4].copy_from_slice(&u32::MAX.to_le_bytes()),
             }
             out.push(noise);
         }
@@ -1025,6 +1049,7 @@ impl Peer<'_> {
                     if let Some(event) = event {
                         self.take(event)?;
                     }
+                    self.resend();
                 }
                 () = tokio::time::sleep(Duration::from_millis(5)) => self.resend(),
             }
@@ -1043,7 +1068,7 @@ impl Peer<'_> {
                 if close.error_code == DONE.into() =>
             {
                 // The other peer held every entry of this link.
-                link.acked = fields;
+                link.acked.fill(fields);
                 link.closed = Some(true);
                 return Ok(false);
             }
@@ -1056,28 +1081,31 @@ impl Peer<'_> {
             }
         };
         let mut arrived = false;
-        match wire::decode(&datagram, link.epoch, link.recv.len(), fields) {
+        let decoded = wire::decode(
+            &datagram,
+            link.epoch,
+            link.send.len(),
+            link.recv.len(),
+            fields,
+        );
+        match decoded {
             Err(_) => self.stats.rejected += 1,
-            Ok(Received {
-                first,
-                holding,
-                entries,
-            }) => {
+            Ok(Received { holding, sections }) => {
                 self.stats.received += 1;
-                link.acked = link.acked.max(holding);
+                // The trial trusts its peers' acknowledgements: one that
+                // claims more than was sent would skip entries.
+                for (acked, held) in link.acked.iter_mut().zip(holding) {
+                    *acked = (*acked).max(held);
+                }
                 let now = now_us();
-                for (entry, pads) in (first..).zip(entries) {
-                    let mut new = false;
-                    for (&port, pad) in link.recv.iter().zip(pads) {
+                for (&port, section) in link.recv.iter().zip(sections) {
+                    for (entry, pad) in (section.first..).zip(section.pads) {
                         if self.store.insert(port, entry, pad)? {
                             self.arrived[port][entry as usize] = now;
-                            new = true;
+                            arrived = true;
+                        } else {
+                            self.stats.stale += 1;
                         }
-                    }
-                    if new {
-                        arrived = true;
-                    } else {
-                        self.stats.stale += 1;
                     }
                 }
             }
@@ -1088,7 +1116,7 @@ impl Peer<'_> {
     /// Both peers of the link hold every entry it carries.
     fn complete(&self, index: usize) -> bool {
         let link = &self.links[index];
-        link.acked >= self.options.fields
+        link.acked.iter().all(|&acked| acked >= self.options.fields)
             && self.store.contiguous(&link.recv) >= self.options.fields
     }
 }
@@ -1145,6 +1173,8 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
             }
         };
     let setup_ns = started.elapsed().as_nanos();
+    // The room driver tells a refusal from a later failure by this line.
+    println!("booted");
     // Any early return from here on closes every link with code 1, so
     // that no peer mistakes it for a completed session.
     let mut closing = Closing(links.iter().map(|link| link.connection.clone()).collect());
@@ -1680,4 +1710,79 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONTRACT: &str = "pinch64-session-contract 2
+core 6c9d8cd8d8f34d17be824f89f6b20f9fe44887097c5c29ad85492bcafc3a4ac6
+host ed7a78bd5e8a6affefa9201d64b56ea3d4439f0d3217ab04ff3f7f862be5a36a
+render off
+renderer none
+cpu reference
+rsp reference
+cartridge save none television ntsc clock no
+program c88b04b782682e4d02dad7e6b97a4c46db37d76c3f66affaf4db1de6b03eabf1
+patches none
+start boot
+ports 1 2 3 4
+timeline delay 2
+";
+
+    #[test]
+    fn ports_are_one_to_four_each_once() {
+        assert_eq!(parse_ports("3,1"), Some(vec![0, 2]));
+        assert_eq!(parse_ports("1,1"), None);
+        assert_eq!(parse_ports("0"), None);
+        assert_eq!(parse_ports("5"), None);
+        assert_eq!(parse_ports(""), None);
+        assert!(overlap(&[0, 2], &[2]));
+        assert!(!overlap(&[0, 2], &[1, 3]));
+    }
+
+    #[test]
+    fn a_room_owns_each_connected_port_once() {
+        let connected = [true, true, true, false];
+        assert_eq!(coverage_problem(&[&[0], &[1, 2]], connected), None);
+        // A port twice, a port nobody owns, a port that is not connected.
+        assert!(coverage_problem(&[&[0, 1], &[1, 2]], connected).is_some());
+        assert!(coverage_problem(&[&[0], &[1]], connected).is_some());
+        assert!(
+            coverage_problem(&[&[0], &[1, 2, 3]], connected)
+                .unwrap()
+                .contains("ports 1,2,3, each once")
+        );
+    }
+
+    #[test]
+    fn a_hello_is_checked_against_this_peers_session() {
+        let ours = Contract::parse(CONTRACT).unwrap();
+        assert_eq!(
+            check_hello(&hello(CONTRACT, &[1, 3], 2, 240), &ours, 2, 240),
+            Ok(vec![1, 3])
+        );
+        let reasons = check_hello(&hello(CONTRACT, &[1], 3, 120), &ours, 2, 240).unwrap_err();
+        assert_eq!(
+            reasons,
+            [
+                "another input delay: here 2, the peer 3",
+                "another session length: here 240 requests, the peer 120",
+            ]
+        );
+        let native = CONTRACT.replace("cpu reference", "cpu native");
+        let reasons = check_hello(&hello(&native, &[1], 2, 240), &ours, 2, 240).unwrap_err();
+        assert!(reasons[0].contains("cpu native"), "{reasons:?}");
+        for message in [&b"hello"[..], b"\xff\n", b"hi ports 2\nx"] {
+            assert!(check_hello(message, &ours, 2, 240).is_err());
+        }
+        let bad_ports = check_hello(b"hello ports 9 delay 2 fields 240\n", &ours, 2, 240);
+        assert!(
+            bad_ports
+                .unwrap_err()
+                .iter()
+                .any(|reason| reason.contains("ports"))
+        );
+    }
 }

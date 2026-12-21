@@ -48,21 +48,25 @@ A peer accepts links from some peers and connects to others:
   sends its ports, its input delay, its session length and its
   [session contract](../../docs/MULTIPLAYER.md#deterministic-session-contract)
   (written by `pinch64 cartridge rollback --delay --contract-out`). The
-  accepting peer waits for every link it accepts, then answers them all:
+  accepting peer waits for every link it accepts, checks that the room's
+  ports fit, then answers them all:
   `welcome`, with the ports it will send on that link and a link epoch, or
   `refused`, with one reason per line. If one peer is refused, the others
   are told "another peer was refused". A host-routed host therefore checks
-  the whole room before any peer boots. The connecting peer checks that
+  the whole room before any peer boots. A direct room cannot promise that:
+  a peer that has already been answered boots, and a link that fails later
+  between two other peers ends its session instead (see below). The connecting peer checks that
   the welcome's ports are not its own and not heard on another link. Last,
   each peer checks that its own ports and those of its links cover every
   connected port once. The setup message is read up to 64 KiB.
 - **Inputs.** Each link carries QUIC datagrams in both directions. A
-  datagram carries the link epoch, up to 32 consecutive entries of the
-  ports the sender sends on that link, starting at the first one the other
-  peer has not acknowledged, and the sender's own acknowledgement of the
-  ports it hears on the link (see `src/wire.rs`). The receiver rejects a
-  datagram with another version or epoch, a length that does not fit the
-  link's ports, a
+  datagram carries the link epoch, the sender's acknowledgement of each
+  port it hears on the link, and, for each port it sends there, up to 32
+  consecutive entries from the first one the other peer has not
+  acknowledged (see `src/wire.rs`). Each port has its own window, so a
+  relay passes an entry on without waiting for the other ports' entries of
+  the same request. The receiver rejects a datagram with another version or
+  epoch, a length that does not fit the link's ports, a
   count above 32, or entries or an acknowledgement past the session's end.
   An entry it already holds is counted as stale. A different entry for the
   same request and port ends the session. The machine runs on its own
@@ -74,6 +78,8 @@ A peer accepts links from some peers and connects to others:
   whenever it has sent nothing on it for 5 ms. With `--pace-hz 60` each peer
   starts request `r` no earlier than `r / 60` s after its setup ended;
   without it, each runs as fast as its entries arrive.
+- **Booting.** A peer prints `booted` once setup ends, so the driver can
+  tell a refusal from a session that failed later.
 - **Latency.** Each peer records, on the host's clock, when it made each
   of its own entries and when each other port's entry first arrived. The
   driver turns these into one-way latencies, split into entries that
@@ -177,62 +183,73 @@ gives the range over the three runs.
 
 | Topology | Peers | Faults | Matched | One link p50 / p95 ms | Two links p50 / p95 ms |
 | --- | --- | --- | --- | --- | --- |
-| routed | 3 | none | 3 of 3 | 0.1–0.2 / 3.4–5.0 | 0.2 / 4.0–4.8 |
-| routed | 3 | 10% dropped | 3 of 3 | 0.1–0.2 / 6.7–10.7 | 0.3 / 7.4–11.0 |
-| routed | 3 | 30% dropped | 3 of 3 | 0.2 / 15.5–16.2 | 6.7–6.8 / 22.3–22.8 |
-| routed | 3 | 30% dropped, reordered | 3 of 3 | 6.4–6.5 / 21.5–22.1 | 20.2–21.9 / 30.4–33.6 |
-| routed | 3 | 10% dropped, noise | 3 of 3 | 0.2 / 8.5–9.7 | 0.2–0.3 / 10.4–12.0 |
-| direct | 3 | none | 3 of 3 | 0.1 / 0.9–2.4 | |
-| direct | 3 | 10% dropped | 3 of 3 | 0.1 / 6.5–6.6 | |
-| direct | 3 | 30% dropped | 3 of 3 | 0.2 / 16.2–16.3 | |
-| direct | 3 | 30% dropped, reordered | 3 of 3 | 6.4–6.6 / 21.9–22.5 | |
-| direct | 3 | 10% dropped, noise | 3 of 3 | 0.1 / 6.5–6.6 | |
-| routed | 4 | none | 3 of 3 | 1.7–2.5 / 8.2–9.2 | 4.0–4.2 / 9.4–9.7 |
-| routed | 4 | 10% dropped | 3 of 3 | 0.2–3.2 / 8.6–14.9 | 5.0–12.8 / 16.4–23.1 |
-| routed | 4 | 30% dropped | 3 of 3 | 2.8–4.0 / 17.0–19.9 | 11.9–12.2 / 24.9–26.4 |
-| routed | 4 | 30% dropped, reordered | 3 of 3 | 6.4–7.2 / 20.9–23.4 | 23.3–27.5 / 37.2–39.8 |
-| routed | 4 | 10% dropped, noise | 3 of 3 | 0.2–3.3 / 10.0–53.1 | 5.1–13.2 / 16.4–51.1 |
-| direct | 4 | none | 3 of 3 | 0.1–0.2 / 4.4–5.6 | |
-| direct | 4 | 10% dropped | 3 of 3 | 0.1–0.2 / 9.9 | |
-| direct | 4 | 30% dropped | 3 of 3 | 0.2 / 16.5–16.9 | |
-| direct | 4 | 30% dropped, reordered | 3 of 3 | 6.4–6.9 / 22.8–23.1 | |
-| direct | 4 | 10% dropped, noise | 3 of 3 | 0.1 / 8.6–9.0 | |
+| routed | 3 | none | 3 of 3 | 0.1 / 1.3–3.3 | 0.2 / 4.4–5.0 |
+| routed | 3 | 10% dropped | 3 of 3 | 0.1–0.2 / 6.4–6.5 | 0.2–0.3 / 6.9–8.6 |
+| routed | 3 | 30% dropped | 3 of 3 | 0.2 / 13.2–13.8 | 5.3–5.9 / 16.7–16.8 |
+| routed | 3 | 30% dropped, reordered | 3 of 3 | 6.2–6.3 / 17.6–18.1 | 12.5–12.6 / 29.5–29.9 |
+| routed | 3 | 10% dropped, noise | 3 of 3 | 0.1 / 6.3–6.4 | 0.2 / 7.5–9.4 |
+| direct | 3 | none | 3 of 3 | 0.1 / 2.0–3.1 | |
+| direct | 3 | 10% dropped | 3 of 3 | 0.1 / 6.4–6.5 | |
+| direct | 3 | 30% dropped | 3 of 3 | 0.1–0.2 / 13.0–15.5 | |
+| direct | 3 | 30% dropped, reordered | 3 of 3 | 6.3–6.4 / 18.1–20.0 | |
+| direct | 3 | 10% dropped, noise | 3 of 3 | 0.1 / 6.4–6.5 | |
+| routed | 4 | none | 3 of 3 | 0.1–0.2 / 5.0–5.6 | 0.3–2.6 / 7.6–8.3 |
+| routed | 4 | 10% dropped | 3 of 3 | 0.2 / 7.7–8.0 | 2.3–3.7 / 10.0–10.9 |
+| routed | 4 | 30% dropped | 3 of 3 | 0.2–0.9 / 12.9–14.5 | 4.7–6.4 / 17.3–20.1 |
+| routed | 4 | 30% dropped, reordered | 3 of 3 | 5.7–6.3 / 17.4–18.9 | 11.2–12.6 / 28.5–31.0 |
+| routed | 4 | 10% dropped, noise | 3 of 3 | 0.2 / 6.3–8.6 | 1.6–4.0 / 9.8–11.3 |
+| direct | 4 | none | 3 of 3 | 0.1 / 5.0–5.5 | |
+| direct | 4 | 10% dropped | 3 of 3 | 0.1 / 7.8–8.1 | |
+| direct | 4 | 30% dropped | 3 of 3 | 0.2 / 14.7–14.9 | |
+| direct | 4 | 30% dropped, reordered | 3 of 3 | 6.4 / 21.2–22.2 | |
+| direct | 4 | 10% dropped, noise | 3 of 3 | 0.1–0.2 / 7.6–8.4 | |
 
 Traffic over 240 fields without faults:
 
 | Topology | Peers | All peers sent | Host sent | Each guest sent |
 | --- | --- | --- | --- | --- |
-| routed | 3 | 73 KB, about 3,300 datagrams | 43 KB | up to 15 KB |
-| routed | 4 | 120 KB, about 5,300 datagrams | 78–79 KB | up to 13 KB |
-| direct | 3 | 88–91 KB, about 4,200 datagrams | 28–29 KB (first peer) | up to 32 KB |
-| direct | 4 | 156–165 KB, 7,600–8,100 datagrams | 39–43 KB (first peer) | up to 41 KB |
+| routed | 3 | 107 KB, about 3,400 datagrams | 63–64 KB | up to 22 KB |
+| routed | 4 | 176–186 KB, 5,500–5,800 datagrams | 116–125 KB | up to 20 KB |
+| direct | 3 | 103–105 KB, about 4,300 datagrams | 32 KB (first peer) | up to 40 KB |
+| direct | 4 | 176–177 KB, about 8,700 datagrams | 44 KB (first peer) | up to 44 KB |
 
 - Every room matched the plain run at every field, 60 of 60 runs.
-- Without faults, a relayed entry took 0.2 ms at the median with three
-  peers and 4 ms with four. With 30% loss its median was 7 to 12 ms,
-  because it can be lost on either link; one link's median stayed at
-  0.2 to 4 ms.
+- Without faults, a relayed entry took 0.2 to 2.6 ms at the median, against
+  0.1 to 0.2 ms over one link. With 30% loss its median was 5 to 6 ms,
+  because it can be lost on either link, against 0.2 to 0.9 ms over one
+  link.
 - A host sends each guest every other port, so its upload grows with the
-  room: 78 KB over 4 s with four peers, about 160 kbit/s. A guest's
-  upload stays near 13 KB whatever the room's size. In a direct room every
-  peer's upload grows with the room, and the room sends more in total.
+  room: 116 to 125 KB over 4 s with four peers, about 250 kbit/s. A
+  guest's upload stays near 20 KB whatever the room's size. In a direct
+  room every peer's upload grows with the room. Per-port windows and
+  acknowledgements make each datagram larger than one shared window would.
 - The container runs four machines and their network threads on four
-  vCPUs. In some runs a peer started more than 100 of its 240 requests
-  late for 60 Hz, and the four-peer host's one-link latency (2 to 4 ms at
-  the median) mostly measures that load, not the network.
+  vCPUs. In 3 of the 60 runs a peer started more than 100 of its 240
+  requests late for 60 Hz, so the four-peer figures include CPU load.
 - Setup took 7 to 42 ms per peer. Direct rooms took longer, because each
   peer links to the earlier ones in turn.
-- With noise, the receivers rejected every malformed datagram (about 600
-  per run in routed rooms, up to 1,850 in direct ones) and the rooms still
+- With noise, the receivers rejected every malformed datagram (about 650
+  per run in routed rooms, up to 2,000 in direct ones) and the rooms still
   matched.
+- The first version of this slice sent one window for all of a link's
+  ports, so a relay held each entry until it had every other port's entry
+  of the same request. That added 3 to 4 ms to every entry the four-peer
+  host sent, and its relayed median under 30% loss was 12 ms.
 
 Every refusal case ended with every peer exiting 1 before any peer booted.
 That held for two peers in the first slice and for four peers, host-routed
-and direct, in this one. The refusing peer gives the reason. In the
-room cases the first peer refuses the faulty last peer, and every other
-peer is told "another peer was refused" or that the link was lost. A peer
-whose handshake comes after the room has failed can wait until its
-timeout instead.
+and direct, in this one, each case refused within a quarter of a second.
+The refusing peer gives the reason. In the room cases the first peer
+refuses the faulty last peer, and every other peer is told "another peer
+was refused" or that the link was lost. Peers still waiting to link when a
+room fails are turned away.
+
+In a direct room a fault between two later peers is not caught before
+boot. With three direct peers, where peer 2 pinned a stranger in place of
+peer 3, peer 1 had already answered both and booted. It then stopped when
+its link to peer 2 closed. The driver's cases put the fault in the last
+peer, which the first peer sees, so they do not show this. A host-routed
+room has no links between guests, so its host decides the whole room.
 
 | Case | Reason given |
 | --- | --- |
@@ -247,8 +264,9 @@ contract whose `timeline`, `program` or `ports` line disagrees with
 `--delay`, the image or the script, and a script that unplugs a port in the
 middle of the session.
 
-The trial's own checks: `cargo test --release` (4 tests of the datagram
-format, the entry store and the drop choice),
+The trial's own checks: `cargo test --release` (7 tests: the datagram
+format, the entry store, the drop choice, ports, a room's coverage and the
+hello check),
 `cargo clippy --release --all-targets` and `cargo fmt --check`.
 
 `cargo deny --config ../../deny.toml check` (cargo-deny 0.22.3) found no
@@ -266,9 +284,11 @@ on every target before it is adopted.
 
 - IPv6: the cloud container has no IPv6 loopback.
 - Real networks, firewalls, address changes and latency under a real
-  network profile. On loopback a relay adds almost no time; on a real
-  network it adds the host's path.
-- A pin bound to a seat: any pinned peer may take any link.
+  network profile. On loopback a relay adds little; on a real network a
+  relayed entry also crosses the host's path.
+- A pin bound to a seat: any pinned peer may take any link. The trial
+  also trusts its peers' acknowledgements: one that claims more than was
+  sent would make the sender skip entries.
 - More than one room per process, and late joiners.
 - Rollback over the transport. The trial runs delay sessions only.
 - Rendering, native engines, Windows, macOS and Android.
