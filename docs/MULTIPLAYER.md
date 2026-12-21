@@ -580,62 +580,85 @@ with the paced latency above, before choosing it.
 ### Observed envelope
 
 This is what the [QUIC trial](../tools/quic-trial/README.md#results) has
-shown as of December 2026. Every room ran the trial's history guest, a
-small test program with all four ports connected, for 240 fields. No
-commercial game has run over the transport, and none of this is product
-code.
+shown as of December 2026 (main at 61876070). Every room ran the trial's
+history guest, a small test program with all four ports connected, mostly
+for 240 fields. No commercial game has run over the transport, and none
+of this is product code.
 
 | Area | Observed | Not observed |
 | --- | --- | --- |
-| Platforms | Linux x86_64 in a 4-vCPU cloud container; Windows 11 and WSL on one 8-core PC | macOS, Android, other CPUs, two separate machines |
-| Address families | IPv4 loopback; IPv6 loopback in WSL; IPv4 between WSL and Windows over the PC's LAN address | IPv6 between machines, mixed IPv4/IPv6 rooms |
-| Transport | Quinn 0.11.12 over UDP, TLS 1.3 with pinned self-signed keys or invitations | NAT traversal, restrictive or carrier-grade NAT, blocked UDP, signalling, relays |
-| Topology | 2 to 4 peers, host-routed and direct, a peer holding one or more ports | Spectators, a relay between peers |
-| Network profiles | Injected loss of 10, 30 and 50%, reordering, malformed datagrams, 10 to 50 ms one-way latency with jitter, latency rising from 10 to 50 ms | Real internet paths, Wi-Fi, network changes during a session |
-| Timing modes | Fixed delays of 1, 2 and 4, delay chosen at setup from round trips, one raise during a session, rollback with a window | Lowering the delay, rollback that keeps 60 Hz on the container's CPU |
-| Recovery | Departure with neutral controls or a stop, pause and resume, rejoin within a window, a restarted guest resuming from the host's state, host loss with up to two agreed standby guests | Saves and Paks moving with a new host, resync after a digest mismatch |
+| Platforms | Linux in a 4-vCPU cloud container; Windows 11 and WSL on one 8-core PC | macOS, Android, two separate machines |
+| Address families | IPv4 loopback; IPv6 loopback in WSL; a global IPv6 address between peers all in WSL or all in Windows; IPv4 between WSL and Windows over the PC's LAN address | IPv6 between machines, or between WSL and Windows; mixed IPv4/IPv6 rooms |
+| Transport | Quinn 0.11.12 over UDP, TLS 1.3 with pinned self-signed keys or invitations | NAT traversal, restrictive or carrier-grade NAT, blocked UDP, signalling, a separate relay server (for example TURN) |
+| Topology | 2 to 4 peers, host-routed and direct, a peer holding one or more ports | Spectators |
+| Network profiles | Injected loss (for example 5, 10, 30 and 50%), reordering, malformed datagrams, one-way latency with jitter (10 to 50 ms at 60 Hz; up to 500 ms at 20 Hz), latency rising from 10 to 50 ms | Real internet paths, Wi-Fi, address or interface changes during a session |
+| Timing modes | Fixed delays (for example 0, 1, 2, 4 and 8), a delay chosen at setup from round trips, one raise during a session, rollback with a window of 8 (2 and 4 peers, host-routed) | Lowering the delay; more than one raise; a raise or rollback combined with a pause, rejoin, restart or host loss; peers mixing delay and rollback; rollback that keeps 60 Hz on the container's CPU |
+| Recovery (host-routed rooms only) | Departure with neutral controls or a stop; pause and resume; rejoin within a window; a restarted guest resuming from the host's state; host loss, where a standby guest (up to two agreed) takes over and stops the room at a common request | Any recovery in direct rooms; play continuing after the host's loss; any room with a save or Pak; resync after a digest mismatch |
 
-Every recovery case matched a plain run of the same script, and every
-host-routed refusal stopped the room before boot. The pacing figures come
-from one 4-vCPU container, where a request takes about 11 ms of the
-16.7 ms field, and from the WSL and Windows runs above. They do not predict real networks or real-GPU hosts.
+Every recovery case the trial's room driver runs matched, on the final
+build, a plain run with the same switch or stop; a restarted guest
+matched from its resume. Every host-routed refusal stopped the room
+before boot. The cases known to fail are listed under the trial's
+[Not covered](../tools/quic-trial/README.md#not-covered). The delay,
+raise and rollback pacing figures come only from the cloud container,
+where a request took about 11 ms of the 16.7 ms field, the trial's hash
+of the whole state included. The WSL and Windows runs checked matching
+and link latency; there, a Windows peer linked to WSL peers waited for an
+entry at nearly every request, for a cause not known. None of this
+predicts real networks or real-GPU hosts.
 
 ### Later features: dispositions
 
-M6-05 records a disposition for each later feature. None is adopted into
-the product. Each one is reopened only on the condition given.
+M6-05 records a disposition for each later feature; the policy behind
+them is under [Pacing, interruption and later features](#pacing-interruption-and-later-features).
+None is adopted into the product. Each one is reopened only on the
+condition given.
 
 - **Controlled resync: deferred.** The trial sends a restarted guest the
   host's confirmed machine state and the guest runs on to match, which
   shows the transfer. A resync after a mismatch also needs the product's
-  digest and divergence path (see the session contract above), bounded
-  bytes and time measured with a commercial game's state, and every peer
-  checking the result. Reopen when the product has room sessions under
-  #412.
+  digest and divergence path (see the
+  [session contract](#deterministic-session-contract)), bounded bytes and
+  time measured with a commercial game's state, and every peer checking
+  the result. Reopen when the product has room sessions under
+  [M6-04](https://github.com/boburning/pinch64/issues/412).
 - **Spectators: deferred.** A spectator needs the state import above plus
   a confirmed input stream for a peer that owns no port and never holds up
   confirmation. The trial has no such role. Reopen after product rooms
   exist and players ask for it.
-- **Late join: deferred.** Resuming a seat the host kept shows how state
-  arrives, but a new player taking a port mid-session depends on how each
-  game handles a controller appearing. Reopen with per-game evidence and a
-  reassignment flow the host approves.
-- **Host migration: trial only.** Host-routed trial rooms survive the
-  host's loss through standby guests agreed at setup, pinned or invited.
-  The product does not adopt it yet: saves, Paks and recovery copies stay
-  with each peer, a second standby guest that cannot reach a live first
-  one splits the room, and late detection of the loss is untested. Reopen
-  once product rooms exist, with those gaps closed or accepted.
+- **Late join: deferred.** The session contract keeps topology fixed
+  online until every transition can be ordered, agreed and replayed, and
+  trial invitations work only at setup. Resuming a seat the host kept
+  shows how state arrives, but a new player taking a port mid-session
+  depends on how each game handles a controller appearing. Reopen with
+  per-game evidence and a reassignment flow with explicit host and player
+  approval.
+- **Host migration: deferred (trial only).** In host-routed trial rooms,
+  pinned or invited, a standby guest agreed at setup takes over after the
+  host's loss and the room ends consistently at a common request. The
+  product does not adopt it: play does not continue after the takeover;
+  saves, Paks and recovery copies stay with each peer; a host lost during
+  a pause or while a switch to rest is on the way fails the room; the
+  standby guest is chosen by lowest port without checking that every
+  guest can reach its address; a second standby guest that cannot reach a
+  live first one splits the room; and late detection of the loss is
+  untested. Reopen once product rooms exist, with those gaps closed or
+  accepted.
 - **Confirmed replay sharing: deferred.** Headless runs already record
-  confirmed inputs (`--movie-out`), and rollback runs report a trace of
+  confirmed inputs (`--movie-out`), and the headless
+  [rollback reference](TESTING.md#rollback-reference) reports a trace of
   confirmed requests. Sharing one from a room needs negotiated setup,
   consent and output without ROM, firmware, credentials or saves, as
-  above. No network trial was run. Reopen with the product's replay
-  format.
+  [below](#pacing-interruption-and-later-features). No network trial was
+  run. Reopen with the product's replay format.
 - **Public matchmaking: not pursued.** It needs a hosted service,
   moderation and an operator, which this package does not authorize.
-  Private invitations and direct endpoints remain the path. Reopen only
-  with an owner decision on hosting and its costs.
+  Private invitations to a host's address remain the only planned way in,
+  and they are still trial-only. The permission and operating-cost
+  analysis that must precede any hosted commitment (see
+  [Standalone rooms and networking](#standalone-rooms-and-networking)) has
+  not been done. Reopen only with an owner decision on hosting and its
+  costs.
 
 ### Pacing, interruption and later features
 
