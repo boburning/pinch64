@@ -2085,6 +2085,15 @@ fn quick_state_keys_and_notice() {
     ui.invoke_focus_game();
     settle();
     assert_eq!(tap(Key::F9), []);
+    // A hotkey with a modifier does nothing.
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    assert_eq!(tap(Key::F7), []);
+    assert_eq!(tap(Key::F4), []);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
     assert_eq!(tap(Key::F7), [Intent::Advance]);
     ui.set_advance_key("F7".into());
     ui.set_screen(Screen {

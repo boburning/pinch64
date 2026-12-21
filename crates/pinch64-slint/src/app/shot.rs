@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Screenshots from the bound key (F10 by default) or Back with the top face button. The last game
-//! picture is saved on a worker thread, so a slow disk never holds the
-//! window. Closing waits for a write in progress, so no partial file stays.
+//! Screenshots from the bound key (F10 by default) or Back with the top
+//! face button. The last game picture is saved on a worker thread, so a
+//! slow disk never holds the window. Closing waits for a write in progress, so no partial file stays.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};

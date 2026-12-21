@@ -91,7 +91,7 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `toggles.bin` | Buttons that toggle on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys and the player hotkeys. |
 | `window.bin` | Normal desktop window size and maximized preference. |
-| `screenshots/` | PNG screenshots of the game picture (F10 or Back with the top face button). |
+| `screenshots/` | PNG screenshots of the game picture (the screenshot key, F10 by default, or Back with the top face button). |
 
 ### Resolving settings
 
