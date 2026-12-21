@@ -316,3 +316,25 @@ fn a_new_timer_cartridge_with_ram_gets_its_file_only_from_a_ram_change() {
     owner.sync_closing(&session).unwrap();
     assert!(!save_of(&profile, &rom).exists());
 }
+
+#[test]
+fn a_failed_write_blocks_and_is_retried() {
+    let scratch = scratch("game-boy-retry");
+    let game = counter_game(&scratch, 0);
+    let rom = game_boy_rom(&scratch, "battery.gb", 0x03, 2);
+    let profile = scratch.0.join("profile");
+    let save = save_of(&profile, &rom);
+    let (mut session, mut owner) =
+        boot_transfer(&game, &profile, [Some(&rom), None, None, None]).unwrap();
+    run_until(&mut session, |session| first_byte(session, 0) == 1);
+    // Something that is not a file stands where the save goes.
+    fs::create_dir_all(&save).unwrap();
+    let failure = owner.sync(&session).unwrap_err();
+    assert!(failure.blocks());
+    assert_eq!(failure.status.other, 1 << GAME_BOY_SLOT);
+    assert!(owner.game_boy_unsaved(&session));
+    fs::remove_dir(&save).unwrap();
+    owner.sync(&session).unwrap();
+    assert_eq!(fs::read(&save).unwrap()[0], 1);
+    assert!(!owner.game_boy_unsaved(&session));
+}

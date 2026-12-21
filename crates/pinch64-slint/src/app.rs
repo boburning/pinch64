@@ -214,6 +214,7 @@ impl Desktop {
                         | crate::SetupAction::ImportSave
                         | crate::SetupAction::RestoreCard
                         | crate::SetupAction::ImportCards
+                        | crate::SetupAction::GameBoy
                 ) {
                     Self::pick(&state, &ui, Some((action, key)));
                 } else {
