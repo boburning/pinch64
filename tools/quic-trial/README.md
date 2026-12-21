@@ -119,17 +119,32 @@ A peer accepts links from some peers and connects to others:
   `--timeout-ms`. A wait for an entry, and the wait at the end of a
   session, give up only after twice that. When a guest's link ends either
   way, the host records why (`left`, `lost` or the link's error) and the
-  number of that guest's entries it holds, H. It stops the room before
-  request S = H + DELAY: no peer can run that request or a later one,
-  because it would need an entry the host does not have. The host keeps
-  relaying what it holds and sends each remaining guest `stop S` on a new
-  QUIC stream. It keeps that guest's link open until QUIC acknowledges the
-  stream's data. Every remaining peer runs exactly the requests before S,
-  finishes its links for those entries, exits 0 and reports `stopped_at`.
-  A second departure can only lower S; no run tested one. A leaving guest
-  reports `complete` false if the host had not acknowledged its entries in
-  time. A guest whose link to the host ends still fails, as does every
-  peer of a direct room.
+  number of that guest's entries it holds, H. Request S = H + DELAY (under
+  a raised delay, where H ends under the delay each request runs with) is
+  the first that would need an entry the host does not have. As the owner
+  chose, the room goes on: from S every peer runs that guest's ports at
+  rest, connected with no button pressed and the stick centred. The host
+  keeps relaying what it holds and sends each remaining guest
+  `rest S ports P` on a new QUIC stream; a guest that rejoins later, or
+  links to a standby guest that took over, is sent every switch again and
+  ignores one it knows. It keeps each guest's link open until QUIC
+  acknowledges every such stream's data, or the guest closes it complete.
+  A peer that reaches S waits for that message, since it lacks the
+  entries; one that ran request S without it fails, but a guest that
+  resumed past S took the switch with the host's state. A standby guest
+  that takes over does not wait for a seat it knows is at rest, ends one
+  whose entries before its switch nobody holds any more, and a guest given
+  a stop below a request it already ran fails. Every remaining peer then
+  runs to the end, finishes its links for the entries the requests before
+  S used of that seat and all of the others, exits 0 and reports `rests`.
+  A host given `--end-on-leave` stops the room before S instead, as
+  before: it sends `stop S`, and every remaining peer runs exactly the
+  requests before S and reports `stopped_at`. A second departure gives the
+  room a second switch, or with `--end-on-leave` can only lower S. After a
+  seat is at rest the host agrees no pause. A leaving guest reports
+  `complete` false if the host had not acknowledged its entries in time. A
+  guest whose link to the host ends still fails, as does every peer of a
+  direct room.
 - **Pause** (host-routed rooms). A guest given `--pause-at N` asks the host,
   on a new QUIC stream before request N, for a pause of `--pause-ms`
   milliseconds (default 300); a host given it agrees one at once. A peer
@@ -366,12 +381,16 @@ passes its local checks and another peer refuses it. With
 `--case guest-leaves` or `guest-vanishes` (host-routed only) the last
 peer leaves or goes silent at request `--depart-at` (default `--fields` /
 2). `matched` is then true only when every remaining peer reports the same
-`stopped_at`, and every peer's digests match the plain session up to where
-it stopped or left. The host must also report exactly that peer's seat
-departing, for the case's cause, with the stop equal to its held entries
+one switch to rest, for that peer's seat, and no stop, and every remaining
+peer's digests match to the end a plain session that runs that seat's
+ports at rest from the host's switch; a peer that left must match it up to
+where it left. The host must also report exactly that peer's seat
+departing, for the case's cause, with the switch equal to its held entries
 plus the delay and no later than the departing request plus the delay. For
-`guest-leaves` the stop must be exactly that, and the leaving peer must
-report leaving there.
+`guest-leaves` the switch must be exactly that, and the leaving peer must
+report leaving there. With `--end-on-leave` the host gets it, and the
+same must hold of one `stopped_at` in place of the switch, with no switch,
+and digests up to the stop.
 With `--case guest-pauses` or `host-pauses` (host-routed only) the last
 peer, or the host, asks for a pause of `--pause-ms` (default 300) at
 request `--fields` / 2. `matched` is then true only when every peer
@@ -390,7 +409,8 @@ rejoins. With
 `guest-drops-late` the default `--drop-ms` is the window plus 100 ms. The
 dropped peer must fail to link again, refused or finding the room already
 ended, and the rest must match as for `guest-vanishes`, with cause
-`dropped`. With `guest-restarts` the last peer exits at `--depart-at`
+`dropped`. The host's loss still stops the room, after the standby guest
+takes over. With `guest-restarts` the last peer exits at `--depart-at`
 instead, and the driver starts it again with `--resume` after
 `--drop-ms`. `matched` is then true as for `guest-drops`, except that the
 restarted peer is compared from the request it started at, which must be
@@ -948,6 +968,45 @@ were refused as before, and the driver refused `--readapt` without
 the regression rooms, departures, drops, restarts, host loss and
 invitations matched as before.
 
+### Neutral controls after a departure
+
+The owner chose that a room goes on when a guest leaves, with that seat's
+ports at rest. Host-routed rooms of two, three and four peers (seats
+`1/2,3,4`, `1/2,3/4` and `1/2/3/4`), 240 requests at 60 Hz, delay 2,
+`--timeout-ms 2000`, with the last guest leaving, vanishing or dropping
+past its rejoin window. On the final build 44 of 44 rooms matched:
+
+- 23 rooms went on with the seat at rest. Each remaining peer reported
+  the one switch, ran all 240 requests and matched the plain session with
+  that switch: at request 120 (switch at 121 or 122), with no faults and
+  with 30% loss and reordering; at request 3 (switch 5); at 239 (switch
+  240, the end); and with invitations.
+- 9 rooms with `--end-on-leave` stopped at 122, as before.
+- 12 rooms under a raised delay (`--readapt`, latency rising from 10 to
+  50 ms), in two and four peers, with guests leaving and vanishing before
+  and after the raise, switched at the held entries plus the delay each
+  request ran with.
+
+A first build failed every four-peer room whose guest left at 239: with
+the switch at the session's end, the host still waited for every entry of
+the seat to finish its links. On the build after that fix, 27 more rooms
+leaving or vanishing at 238 and 239, with and without `--end-on-leave`,
+matched. A guest that came back after its window was refused, since its
+seat was no longer waiting. Making the peers keep the last held entry in
+place of rest, or the host switch one request early, made the driver
+report no match (in review). On the final build the regression rooms,
+drops, restarts, host loss and invitations matched as before.
+
+Review found that a guest that rejoined or resumed after a switch failed,
+since it was told the switch again, and that after the host's loss the
+standby guest waited for a seat at rest and stopped the room below where
+peers had run. With both fixed, a separate build whose driver let another
+guest leave at request 40 ran a guest dropping and rejoining, a guest
+restarting, a second guest leaving, and (with the peer's check relaxed)
+the host leaving or vanishing afterwards: every remaining peer took both
+changes, ran to the same request and matched the plain session with them.
+The room driver's own checks do not cover two departures.
+
 ### IPv6 and Windows
 
 Host: Windows 11 (build 26300) on an 8-core Ryzen 7 5700X, with WSL 3.0.5
@@ -1025,15 +1084,19 @@ is why an IPv6 link now binds `[::]`.
   still drops and retries.
 - A departure in a direct room.
 - After a host's loss the room stops; it does not go on with neutral
-  controls on the host's ports. The standby guest is named in every
-  invitation rather than agreed, its address is assumed reachable from
-  every guest, and the room's state, saves and Paks stay with each peer.
-  If the standby guest is lost too, or the host is lost during a pause,
-  the guests fail. A late guest usually finds the room already ended.
-  If only the standby guest's own link to the host fails, it takes over
-  alone and stops while the host goes on with the others. A guest that
-  links and then stalls holds up the guests after it until the standby
-  guest's wait ends.
+  controls on the host's ports. A guest's departure combined with a pause
+  was not run; departures with a rejoin, a restart or a host's loss were
+  run only with a separate build. If the host is lost while its switch to
+  rest is on the way, a standby guest that did not get it waits for that
+  seat and stops the room, and a guest that got it and ran past fails. The
+  standby guest is named in every invitation rather than agreed, its
+  address is assumed reachable from every guest, and the room's state,
+  saves and Paks stay with each peer. If the standby guest is lost too, or
+  the host is lost during a pause, the guests fail. A late guest usually
+  finds the room already ended. If only the standby guest's own link to
+  the host fails, it takes over alone and stops while the host goes on
+  with the others. A guest that links and then stalls holds up the guests
+  after it until the standby guest's wait ends.
 - Saving the stopped session's progress.
 - Lowering the delay during a session, which must skip or merge entries
   already sent, or take a catch-up pacing; more than one raise, or a raise
