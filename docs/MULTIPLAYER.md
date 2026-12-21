@@ -503,9 +503,11 @@ see acknowledged. Every remaining peer switched at the same request and
 matched a plain run with the same switch to the end. A host setting
 stops the room at that request instead, as the trial first did. When the
 host itself leaves or is lost, a standby guest takes over. The host
-agrees it at setup from the guests that offer and gives every guest its
-key and seat, and the standby guest every other guest's, so rooms of
-invited guests survive the host's loss as well. The other guests link to
+agrees up to two at setup from the guests that offer, first to last, and
+gives every guest their keys and seats, and each standby guest every other
+guest's, so rooms of invited guests survive the host's loss as well. If
+the first standby guest is lost with the host, the second takes over once
+it and the other guests have tried the first for a fixed window. The other guests link to
 it under a new epoch, they pool what they hold of every seat that is
 gone, the host's and any guest's that did not link, and the room stops
 where those inputs end, as for a guest's departure. A guest or the host can ask
