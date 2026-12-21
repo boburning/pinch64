@@ -109,7 +109,13 @@ fn invitation_problem(own: &[usize], pins: &[([u8; 32], Vec<usize>)]) -> Option<
         if pins[..index].iter().any(|(other, _)| other == pin) {
             return Some(format!("--peer-pin: {} twice", hex(pin)));
         }
-        if overlap(own, seat) || pins[..index].iter().any(|(_, other)| overlap(other, seat)) {
+        if overlap(own, seat) {
+            return Some(format!(
+                "--peer-pin: seat {} overlaps this peer's --ports",
+                port_list(seat)
+            ));
+        }
+        if pins[..index].iter().any(|(_, other)| overlap(other, seat)) {
             return Some(format!(
                 "--peer-pin: seat {} overlaps another seat",
                 port_list(seat)

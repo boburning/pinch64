@@ -46,7 +46,10 @@ A peer accepts links from some peers and connects to others:
   sent it, a hello that expects another seat for itself, and a key that is
   already linked. The welcome carries the accepting peer's own seat, and
   the connecting peer checks it again. So a peer cannot take another
-  peer's ports, even when the room would still own every port once.
+  peer's ports, even when the room would still own every port once, as
+  long as a peer it links to holds the true invitation. The checks are of
+  claims at setup: guests trust the host to relay entries, and in a
+  host-routed room a guest's seats for the other guests go unchecked.
 - **Local checks.** Before connecting, each peer checks that its own
   contract file describes the session it runs: the `program` line must
   match the image, the `ports` line the script's connected ports, and the
@@ -55,18 +58,22 @@ A peer accepts links from some peers and connects to others:
   are taken from the file as written, so the trial trusts that the file came
   from the same build.
 - **Setup.** On one bidirectional stream per link, the connecting peer
-  sends its ports, its input delay, its session length and its
+  sends its ports, the seat it expects the accepting peer to hold, its
+  input delay, its session length and its
   [session contract](../../docs/MULTIPLAYER.md#deterministic-session-contract)
   (written by `pinch64 cartridge rollback --delay --contract-out`). The
   accepting peer waits for every link it accepts, checks that the room's
   ports fit, then answers them all:
-  `welcome`, with the ports it will send on that link and a link epoch, or
+  `welcome`, with the ports it will send on that link, its own seat and a
+  link epoch, or
   `refused`, with one reason per line. If one peer is refused, the others
   are told "another peer was refused". A host-routed host therefore checks
   the whole room before any peer boots. A direct room cannot promise that:
   a peer that has already been answered boots, and a link that fails later
-  between two other peers ends its session instead (see below). The connecting peer checks that
-  the welcome's ports are not its own and not heard on another link. Last,
+  between two other peers ends its session instead (see below). The
+  connecting peer checks that the welcome's own seat is the accepting
+  key's seat, and that the welcome's ports include that seat and are not
+  its own and not heard on another link. Last,
   each peer checks that its own ports and those of its links cover every
   connected port once. The setup message is read up to 64 KiB.
 - **Inputs.** Each link carries QUIC datagrams in both directions. A
@@ -266,6 +273,9 @@ its link to peer 2 closed. The driver's cases put the fault in the last
 peer, which the first peer sees, so they do not show this. A host-routed
 room has no links between guests, so its host decides the whole room.
 
+Seats were 1 / 2,3,4 for two peers, 1 / 2 / 3,4 for three and
+1 / 2 / 3 / 4 for four.
+
 | Case | Reason given |
 | --- | --- |
 | guest-key | The first peer rejects the client certificate: "the peer's certificate is not a pinned one". |
@@ -310,10 +320,11 @@ on every target before it is adopted.
 - Real networks, firewalls, address changes and latency under a real
   network profile. On loopback a relay adds little; on a real network a
   relayed entry also crosses the host's path.
-- Changing seats during a session. Two peers that both swap seats agree
-  with each other, so a two-peer room cannot see the swap. The trial also trusts its peers'
-  acknowledgements: one that claims more than was sent would make the
-  sender skip entries.
+- Changing seats during a session.
+- Two peers that both swap seats agree with each other, so a two-peer
+  room cannot see the swap.
+- The trial trusts its peers' acknowledgements: one that claims more than
+  was sent would make the sender skip entries.
 - More than one room per process, and late joiners.
 - Rollback over the transport. The trial runs delay sessions only.
 - Rendering, native engines, Windows, macOS and Android.
