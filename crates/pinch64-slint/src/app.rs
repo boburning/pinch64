@@ -874,6 +874,10 @@ impl Desktop {
             || ui.get_report().step != crate::ReportStep::Closed;
         let leave = self.exit_after.waiting_to_leave() && home && !panel;
         self.player.set_home_activate(leave);
+        if leave {
+            // A refused open never started the device timer.
+            self.ensure_timer(ui);
+        }
         self.project(ui);
         self.menu.sample(
             devices,

@@ -2723,6 +2723,17 @@ impl DesktopIo {
                             commands.push(MenuCommand::TogglePause);
                         }
                     }
+                    // Any player's gamepad can leave a launch failure.
+                    Event::GamepadButtonDown {
+                        which,
+                        button: Button::South,
+                        ..
+                    } if menu == Some(ControllerMenu::Home)
+                        && gamepads.port_of(which).is_some() =>
+                    {
+                        menu_acted = true;
+                        commands.push(MenuCommand::Activate);
+                    }
                     Event::GamepadButtonDown { which, button, .. }
                         if !recovered_primary && gamepads.port_of(which) == Some(0) =>
                     {
@@ -5168,31 +5179,44 @@ mod tests {
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
         let joysticks = io.sdl.joystick().unwrap();
-        let connection = joysticks
-            .attach_virtual_joystick(
-                VirtualJoystickDescription::new()
-                    .name("Home leave test")
-                    .joystick_type(JoystickType::Gamepad)
-                    .with_buttons([Button::South]),
-            )
-            .unwrap();
-        let pad = joysticks.open(connection.id()).unwrap();
+        let attach = |name| {
+            let connection = joysticks
+                .attach_virtual_joystick(
+                    // SDL keys virtual pad mappings on the first bytes of
+                    // the name, so the two names differ at once.
+                    VirtualJoystickDescription::new()
+                        .name(name)
+                        .joystick_type(JoystickType::Gamepad)
+                        .with_buttons([Button::South]),
+                )
+                .unwrap();
+            let pad = joysticks.open(connection.id()).unwrap();
+            (connection, pad)
+        };
         const SOUTH: u32 = 0;
-        let press = |io: &mut DesktopIo, menu| {
+        let press = |io: &mut DesktopIo, pad: &sdl3::joystick::Joystick, menu| {
             pad.set_virtual_button(SOUTH, true).unwrap();
             let commands = io.pump(menu, false, None, false).1;
             pad.set_virtual_button(SOUTH, false).unwrap();
             io.pump(menu, false, None, false);
             commands
         };
+        let (first_connection, first) = attach("Home leave first");
+        io.pump(None, false, None, false);
+        let (second_connection, second) = attach("Second home leave");
         io.pump(None, false, None, false);
         // Home without a failure to leave ignores the button.
-        assert_eq!(press(io, None), vec![]);
+        assert_eq!(press(io, &first, None), vec![]);
         let home = Some(ControllerMenu::Home);
         io.pump(home, false, None, false);
-        assert_eq!(press(io, home), vec![MenuCommand::Activate]);
-        drop(pad);
-        drop(connection);
+        assert_eq!(press(io, &first, home), vec![MenuCommand::Activate]);
+        // The gamepad left on controller 2 can leave too.
+        drop(first);
+        drop(first_connection);
+        io.pump(home, false, None, false);
+        assert_eq!(press(io, &second, home), vec![MenuCommand::Activate]);
+        drop(second);
+        drop(second_connection);
         io.pump(None, false, None, false);
     }
 

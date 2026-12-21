@@ -256,6 +256,34 @@ mod tests {
     }
 
     #[test]
+    fn only_a_failure_waits_to_be_left() {
+        let seen = |(phase, pending): (Phase, Pending)| Seen {
+            phase,
+            pending,
+            problem: OK,
+            copied: false,
+        };
+        let mut exit = ExitAfter::new(true);
+        assert!(!exit.waiting_to_leave());
+        exit.accepted();
+        exit.observe(seen(PLAYING));
+        assert!(!exit.waiting_to_leave());
+        exit.observe(seen(HOME));
+        assert!(!exit.waiting_to_leave(), "a clean end exits instead");
+        let mut exit = ExitAfter::new(true);
+        exit.refused();
+        assert!(exit.waiting_to_leave());
+        // It stays after another game, as the exit status does.
+        for step in [OPENING, PLAYING, HOME] {
+            exit.observe(seen(step));
+        }
+        assert!(exit.waiting_to_leave());
+        let mut exit = ExitAfter::new(false);
+        exit.refused();
+        assert!(!exit.waiting_to_leave());
+    }
+
+    #[test]
     fn without_the_option_nothing_changes() {
         let (quits, failed) = run(
             false,

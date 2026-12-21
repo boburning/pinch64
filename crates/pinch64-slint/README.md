@@ -100,17 +100,17 @@ game uses the same profile, saves and settings as one opened from Home.
 
 When the game ends after running cleanly, by **End game** (or **End
 anyway**, which you confirm), or by closing the window during play,
-Pinch64 exits with status 0. When the game stopped with a problem and you
-end it, Pinch64 exits at once with status 3. If the game cannot be opened
-or a ZIP choice is cancelled, or you copy its saves elsewhere because they
-could not be written, Pinch64 stays on Home with the message and exits
-with status 3 when you close the window or press the bottom face button
-on a gamepad, even if you play another game first. If the player's worker fails, Pinch64 also stays on Home with
-the message and exits with status 3 when you close the window. Status 2
-means a wrong command line, and 1 that Pinch64 itself could not run, for
-example without a display. A launcher on Windows must
-wait for the process to exit. Without `--exit-after-game`, ending a game
-returns to Home as usual.
+Pinch64 exits with status 0. When the game stopped with a problem and
+you end it, Pinch64 exits at once with status 3. If the game cannot be
+opened or a ZIP choice is cancelled, or you copy its saves elsewhere
+because they could not be written, Pinch64 stays on Home with the
+message and exits with status 3 when you close the window or press the
+bottom face button on a gamepad, even if you play another game first. If
+the player's worker fails, Pinch64 also stays on Home with the message
+and exits with status 3 in the same way. Status 2 means a wrong command
+line, and 1 that Pinch64 itself could not run, for example without a
+display. A launcher on Windows must wait for the process to exit.
+Without `--exit-after-game`, ending a game returns to Home as usual.
 
 Add `--fullscreen`, which also needs the game, to play it in fullscreen
 from the start. F11, Alt+Enter or **Exit fullscreen** in the pause menu
