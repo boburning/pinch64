@@ -1,0 +1,553 @@
+//! E20 research host (#4), contract N1: prepared guest code and OS services
+//! run in the C++ runtime; Pinch64's machine is the exact RCP, with its CPU
+//! parked in a bridge area above the game's memory (mechanism M1).
+//!
+//! Research only. One guest thread runs at a time, and the machine is only
+//! touched from the thread that currently holds the guest.
+
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use pinch64_core::{
+    ControllerState, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+};
+use pinch64_host::{CartridgeSession, LaunchHardware, RdpDevice, RenderScale, Renderer};
+
+/// Game memory the runtime and the machine share (the game is told 4 MiB).
+const GAME_BYTES: usize = 4 << 20;
+/// Bridge-owned area, never synced: register code, results, park loop, buffers.
+const BRIDGE_CODE: u32 = 0x007F_0000;
+const BRIDGE_RESULTS: u32 = 0x007F_8000;
+const BRIDGE_PARK: u32 = 0x007F_C000;
+pub const BRIDGE_DATA: u32 = 0x007F_D000;
+const LINE: usize = 16;
+const SLICE: u64 = 20_000;
+
+/// One device-register access run by the parked CPU.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct E20Op {
+    /// 0 store `value`, 1 load, 2 wait until `(word & value) == 0`.
+    kind: u32,
+    addr: u32,
+    value: u32,
+}
+
+struct Input {
+    /// (first read index, buttons, x, y), sorted.
+    changes: Vec<(u64, u16, i8, i8)>,
+    reads: u64,
+    end: u64,
+}
+
+struct State {
+    session: CartridgeSession,
+    runtime: *mut u8,
+    /// Last synced big-endian image of game memory.
+    shadow: Vec<u8>,
+    input: Input,
+    vi_fields: u64,
+    field_ends: u64,
+    max_fields: u64,
+    scanout: Option<PathBuf>,
+    stats: Stats,
+}
+
+#[derive(Default)]
+struct Stats {
+    to_machine_lines: u64,
+    from_machine_lines: u64,
+    handoffs: u64,
+    reg_batches: u64,
+    reg_ticks: u64,
+}
+
+// SAFETY: the state is only used by the one host thread that holds the guest.
+unsafe impl Send for State {}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    let mut guard = STATE.lock().unwrap();
+    f(guard.as_mut().expect("e20 state"))
+}
+
+fn ports() -> [Option<ControllerState>; 4] {
+    [Some(ControllerState::default()), None, None, None]
+}
+
+impl State {
+    /// Runtime word-swapped byte for big-endian offset `i`.
+    fn runtime_line(&self, offset: usize) -> [u8; LINE] {
+        let mut line = [0; LINE];
+        for (i, byte) in line.iter_mut().enumerate() {
+            // SAFETY: offset + i < GAME_BYTES, inside the runtime's mapping.
+            *byte = unsafe { *self.runtime.add((offset + i) ^ 3) };
+        }
+        line
+    }
+
+    fn to_machine(&mut self) {
+        let mut lines = 0;
+        for offset in (0..GAME_BYTES).step_by(LINE) {
+            let line = self.runtime_line(offset);
+            if line[..] != self.shadow[offset..offset + LINE] {
+                self.shadow[offset..offset + LINE].copy_from_slice(&line);
+                self.session.e20_machine_mut().e20_write_ram(offset, &line);
+                lines += 1;
+            }
+        }
+        self.stats.to_machine_lines += lines;
+        self.stats.handoffs += 1;
+    }
+
+    fn from_machine(&mut self) {
+        let ram = self.session.machine().e20_rdram();
+        let mut lines = 0;
+        for offset in (0..GAME_BYTES).step_by(LINE) {
+            if ram[offset..offset + LINE] != self.shadow[offset..offset + LINE] {
+                for i in offset..offset + LINE {
+                    // SAFETY: inside the runtime's mapping of game memory.
+                    unsafe { *self.runtime.add(i ^ 3) = ram[i] };
+                }
+                lines += 1;
+            }
+        }
+        if lines != 0 {
+            let ram = ram[..GAME_BYTES].to_vec();
+            self.shadow.copy_from_slice(&ram);
+        }
+        self.stats.from_machine_lines += lines;
+    }
+
+    /// Run `f` inside one field request so renderer publication and
+    /// scanout happen as in the ordinary loop when it returns.
+    fn run_machine(&mut self, mut f: impl FnMut(&mut Machine) -> Step) {
+        let mut done = false;
+        let mut field_ends = 0;
+        while !done {
+            let field = self.session.e20_run_field_with(ports(), |m, _budget| {
+                let exit = match f(m) {
+                    Step::Done => {
+                        done = true;
+                        ExecutionExit::BudgetExhausted
+                    }
+                    // The session presents the finished field, or completes
+                    // host RDP output, then calls again.
+                    Step::Pass(exit) => {
+                        if matches!(exit, ExecutionExit::EventDue { .. }) {
+                            field_ends += 1;
+                        }
+                        exit
+                    }
+                };
+                Some(RunReport { exit, retired: 0 })
+            });
+            if let pinch64_host::CartridgeField::Halted(h) = field {
+                panic!("machine halted: {h:?}");
+            }
+        }
+        self.field_ends += field_ends;
+    }
+}
+
+/// What a machine closure reached.
+enum Step {
+    Done,
+    /// An exit the session handles: a field start (`EventDue`) or pending
+    /// host RDP output.
+    Pass(ExecutionExit),
+}
+
+/// Advance `m` to `until`, the next field start or `stop_at`; `None` to
+/// keep going.
+fn advance(m: &mut Machine, until: u64, stop_at: Option<VirtualAddress>) -> Option<Step> {
+    let (report, field) = m.e20_run_until(until, stop_at);
+    match report.exit {
+        ExecutionExit::ReachedPc => Some(Step::Done),
+        ExecutionExit::EventDue { .. } if field => Some(Step::Pass(report.exit)),
+        ExecutionExit::RdpOutputPending => Some(Step::Pass(report.exit)),
+        ExecutionExit::EventDue { .. } | ExecutionExit::BudgetExhausted => None,
+        other => panic!("parked machine stopped: {other:?}"),
+    }
+}
+
+fn lui(rt: u32, v: u32) -> u32 {
+    0x3C00_0000 | (rt << 16) | (v >> 16)
+}
+fn ori(rt: u32, v: u32) -> u32 {
+    0x3400_0000 | (rt << 21) | (rt << 16) | (v & 0xFFFF)
+}
+
+/// Uncached straight-line code for `ops` ending in a self-branch, and the
+/// number of loads.
+fn reg_code(ops: &[E20Op]) -> (Vec<u32>, usize) {
+    let mut code = Vec::new();
+    let mut loads = 0u32;
+    for op in ops {
+        code.extend([lui(9, op.addr), ori(9, op.addr)]);
+        match op.kind {
+            0 => code.extend([lui(8, op.value), ori(8, op.value), 0xAD28_0000]),
+            1 => {
+                let slot = 0xA000_0000 | (BRIDGE_RESULTS + 4 * loads);
+                code.extend([0x8D28_0000, lui(10, slot), ori(10, slot), 0xAD48_0000]);
+                loads += 1;
+            }
+            2 => {
+                code.extend([lui(10, op.value), ori(10, op.value)]);
+                // loop: lw t0,0(t1); and t0,t0,t2; bne t0,zero,loop; nop
+                code.extend([0x8D28_0000, 0x010A_4024, 0x1500_FFFD, 0]);
+            }
+            other => panic!("unknown e20 op {other}"),
+        }
+    }
+    code.extend([0x1000_FFFF, 0]);
+    (code, loads as usize)
+}
+
+fn park(m: &mut Machine) {
+    assert!(m.e20_store_words(PhysicalAddress(BRIDGE_PARK), &[0x1000_FFFF, 0]));
+    m.e20_park(VirtualAddress(
+        0xFFFF_FFFF_8000_0000 | u64::from(BRIDGE_PARK),
+    ));
+}
+
+/// Run register accesses on the parked CPU after syncing game memory to the
+/// machine, then sync back.
+///
+/// # Safety
+/// `ops` holds `n` entries and `out` room for every load.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn e20_regs(ops: *const E20Op, n: usize, out: *mut u32) {
+    // SAFETY: the caller passes `n` valid entries.
+    let ops = unsafe { std::slice::from_raw_parts(ops, n) };
+    with_state(|s| {
+        s.to_machine();
+        let (code, loads) = reg_code(ops);
+        let end = VirtualAddress(
+            0xFFFF_FFFF_A000_0000 | u64::from(BRIDGE_CODE + 4 * (code.len() as u32 - 2)),
+        );
+        {
+            let m = s.session.e20_machine_mut();
+            assert!(m.e20_store_words(PhysicalAddress(BRIDGE_CODE), &code));
+            m.e20_park(VirtualAddress(
+                0xFFFF_FFFF_A000_0000 | u64::from(BRIDGE_CODE),
+            ));
+        }
+        let t0 = s.session.machine().observe_cpu().time.ticks();
+        s.run_machine(|m| {
+            loop {
+                let now = m.observe_cpu().time.ticks();
+                if let Some(step) = advance(m, now + SLICE, Some(end)) {
+                    return step;
+                }
+            }
+        });
+        s.stats.reg_batches += 1;
+        s.stats.reg_ticks += s.session.machine().observe_cpu().time.ticks() - t0;
+        park(s.session.e20_machine_mut());
+        let ram = s.session.machine().e20_rdram();
+        for i in 0..loads {
+            let a = BRIDGE_RESULTS as usize + 4 * i;
+            let word = u32::from_be_bytes(ram[a..a + 4].try_into().unwrap());
+            // SAFETY: the caller sized `out` for every load.
+            unsafe { *out.add(i) = word };
+        }
+        s.from_machine();
+    });
+}
+
+/// Store big-endian words into the bridge data area (not game memory).
+///
+/// # Safety
+/// `words` holds `n` entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn e20_store_bridge(offset: u32, words: *const u32, n: usize) -> u32 {
+    // SAFETY: the caller passes `n` valid words.
+    let words = unsafe { std::slice::from_raw_parts(words, n) };
+    let address = BRIDGE_DATA + offset;
+    assert!(offset as usize + 4 * n <= 0x3000);
+    with_state(|s| {
+        assert!(
+            s.session
+                .e20_machine_mut()
+                .e20_store_words(PhysicalAddress(address), words)
+        );
+    });
+    address
+}
+
+/// Guest COP0 Count: half the CPU clock of the machine.
+#[unsafe(no_mangle)]
+pub extern "C" fn e20_count() -> u64 {
+    with_state(|s| s.session.machine().observe_cpu().time.ticks() / 2)
+}
+
+/// Advance the machine with the CPU parked until an RCP interrupt in
+/// `mask` is pending or the Count deadline passes. Returns pending MI bits
+/// (0 when the deadline was reached first).
+#[unsafe(no_mangle)]
+pub extern "C" fn e20_wait_event(mask: u32, deadline: u64, has_deadline: u32) -> u32 {
+    with_state(|s| {
+        s.to_machine();
+        let mut bits = 0u32;
+        let mut start = None;
+        s.run_machine(|m| {
+            loop {
+                let started = *start.get_or_insert(m.observe_cpu().time.ticks());
+                let pending = u32::from(m.e20_mi_intr()) & mask;
+                if pending != 0 {
+                    bits = pending;
+                    return Step::Done;
+                }
+                let now = m.observe_cpu().time.ticks();
+                // No event or timer for ten guest seconds: the host lost one.
+                assert!(
+                    has_deadline != 0 || now - started < 10 * 93_750_000,
+                    "e20: no RCP event for 10 s at tick {now} (mask {mask:#x})"
+                );
+                if has_deadline != 0 && now / 2 >= deadline {
+                    return Step::Done;
+                }
+                let mut at = now + SLICE;
+                if has_deadline != 0 {
+                    at = at.min(deadline * 2);
+                }
+                if let Some(step) = advance(m, at.max(now + 1), None) {
+                    return step;
+                }
+            }
+        });
+        s.from_machine();
+        bits
+    })
+}
+
+/// Controller state for the game's next read (poll-input-v1 semantics: one
+/// change applies from its read index on).
+#[unsafe(no_mangle)]
+pub extern "C" fn e20_next_input(buttons: *mut u16, x: *mut i8, y: *mut i8) -> u32 {
+    with_state(|s| {
+        let read = s.input.reads;
+        s.input.reads += 1;
+        let mut state = (0u16, 0i8, 0i8);
+        for &(at, b, sx, sy) in &s.input.changes {
+            if at <= read {
+                state = (b, sx, sy);
+            }
+        }
+        // SAFETY: the caller passes valid out pointers.
+        unsafe {
+            *buttons = state.0;
+            *x = state.1;
+            *y = state.2;
+        }
+        u32::from(read < s.input.end)
+    })
+}
+
+/// Called by the runtime at each VI interrupt: count fields and stop at the
+/// requested number with a report.
+#[unsafe(no_mangle)]
+pub extern "C" fn e20_vi_field() {
+    let stop = with_state(|s| {
+        s.vi_fields += 1;
+        // E20_DUMP_EVERY=N: also keep a numbered scanout every N fields.
+        if let (Some(every), Some(path)) = (dump_every(), &s.scanout)
+            && s.vi_fields % every == 0
+        {
+            write_scanout(s, &format!("{}.{:05}", path.display(), s.vi_fields));
+        }
+        s.vi_fields >= s.max_fields
+    });
+    if stop {
+        finish();
+    }
+}
+
+fn dump_every() -> Option<u64> {
+    std::env::var("E20_DUMP_EVERY")
+        .ok()?
+        .parse()
+        .ok()
+        .filter(|n| *n > 0)
+}
+
+/// The latest presented scanout as a binary PPM.
+fn write_scanout(s: &State, path: impl AsRef<std::path::Path>) {
+    if let Some(frame) = s.session.frame() {
+        let mut ppm = format!("P6\n{} {}\n255\n", frame.width, frame.height).into_bytes();
+        for px in &frame.rgba {
+            ppm.extend_from_slice(&px[..3]);
+        }
+        std::fs::write(path, ppm).expect("scanout");
+    }
+}
+
+fn finish() -> ! {
+    with_state(|s| {
+        if let Some(path) = s.scanout.clone() {
+            write_scanout(s, &path);
+        }
+        let st = &s.stats;
+        println!(
+            "{{\"fields\":{},\"reads\":{},\"handoffs\":{},\"to_machine_lines\":{},\"from_machine_lines\":{},\"reg_batches\":{},\"reg_ticks\":{},\"machine_ticks\":{}}}",
+            s.vi_fields,
+            s.input.reads,
+            st.handoffs,
+            st.to_machine_lines,
+            st.from_machine_lines,
+            st.reg_batches,
+            st.reg_ticks,
+            s.session.machine().observe_cpu().time.ticks()
+        );
+        // SAFETY: read after the guest stopped.
+        let c = unsafe { e20_counts };
+        eprintln!(
+            "e20: tasks {} sp {} dp {} ai {} vi {} field_ends {}",
+            c[0], c[1], c[2], c[3], c[4], s.field_ends
+        );
+    });
+    // Guest threads still hold their host threads; leave without unwinding
+    // or running destructors for them.
+    use std::io::Write as _;
+    let _ = std::io::stdout().flush();
+    // SAFETY: _exit only ends the process.
+    unsafe { _exit(0) }
+}
+
+unsafe extern "C" {
+    fn _exit(status: i32) -> !;
+    static e20_counts: [u64; 5];
+}
+
+unsafe extern "C" {
+    /// The C++ runtime: maps game memory, calls `e20_attach`, runs the game.
+    fn e20_runtime_main(rom: *const u8, rom_len: usize, mem_size: u32) -> i32;
+}
+
+/// Called by the runtime once its memory is mapped: copy the machine's
+/// post-IPL3 game memory into it.
+#[unsafe(no_mangle)]
+pub extern "C" fn e20_attach(runtime: *mut c_void) {
+    with_state(|s| {
+        s.runtime = runtime.cast();
+        let ram = s.session.machine().e20_rdram()[..GAME_BYTES].to_vec();
+        for (i, b) in ram.iter().enumerate() {
+            // SAFETY: inside the runtime's mapping of game memory.
+            unsafe { *s.runtime.add(i ^ 3) = *b };
+        }
+        s.shadow = ram;
+    });
+}
+
+fn parse_poll(text: &str) -> Input {
+    let mut changes = Vec::new();
+    let mut end = u64::MAX;
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        match f.as_slice() {
+            ["end", n] => end = n.parse().unwrap(),
+            [n, b, x, y] if n.chars().all(|c| c.is_ascii_digit()) => changes.push((
+                n.parse().unwrap(),
+                u16::from_str_radix(b.trim_start_matches("0x"), 16).unwrap(),
+                x.parse().unwrap(),
+                y.parse().unwrap(),
+            )),
+            _ => {}
+        }
+    }
+    Input {
+        changes,
+        reads: 0,
+        end,
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 4 {
+        eprintln!("usage: pinch64-e20 IMAGE POLL_SCRIPT FIELDS [SCANOUT.ppm]");
+        std::process::exit(2);
+    }
+    let image = std::fs::read(&args[1]).expect("image");
+    let input = parse_poll(&std::fs::read_to_string(&args[2]).expect("poll script"));
+    let max_fields: u64 = args[3].parse().unwrap();
+    let entry: u32 = u32::from_be_bytes(image[8..12].try_into().unwrap());
+    let hardware = LaunchHardware {
+        expansion_pak: true,
+        ..Default::default()
+    };
+    let mut session =
+        CartridgeSession::boot_with_hardware(image.clone(), None, hardware).expect("boot");
+    session.set_native_rsp(true);
+    let renderer = Renderer::scaled(RdpDevice::Own, true, RenderScale::Native).expect("renderer");
+    assert!(session.attach_renderer(renderer));
+
+    // Ordinary boot through IPL3 to the game's entry point, then park.
+    let entry_pc = VirtualAddress(0xFFFF_FFFF_0000_0000 | u64::from(entry));
+    let mut reached = false;
+    while !reached {
+        session.e20_run_field_with(ports(), |m, budget| {
+            let r = m.run(RunRequest {
+                stop_at: Some(entry_pc),
+                instruction_budget: budget,
+                event_at: m.e20_next_field(),
+            });
+            reached = matches!(r.exit, ExecutionExit::ReachedPc);
+            Some(if reached {
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: r.retired,
+                }
+            } else {
+                r
+            })
+        });
+    }
+    eprintln!(
+        "e20: reached entry {entry:#x} at tick {}",
+        session.machine().observe_cpu().time.ticks()
+    );
+    park(session.e20_machine_mut());
+    *STATE.lock().unwrap() = Some(State {
+        session,
+        runtime: std::ptr::null_mut(),
+        shadow: Vec::new(),
+        input,
+        vi_fields: 0,
+        field_ends: 0,
+        max_fields,
+        scanout: args.get(4).map(PathBuf::from),
+        stats: Stats::default(),
+    });
+    // MI mask: SP, AI, VI, DP (SI and PI belong to the runtime).
+    let ops = [E20Op {
+        kind: 0,
+        addr: 0xA430_000C,
+        value: 0x08A2,
+    }];
+    let mut none = [0u32; 0];
+    // The runtime is not attached yet: sync is a no-op on an empty image.
+    with_state(|s| s.shadow = s.session.machine().e20_rdram()[..GAME_BYTES].to_vec());
+    let dummy = vec![0u8; 0];
+    let _ = dummy;
+    // Use a temporary runtime pointer view onto the shadow for the first batch.
+    let mut scratch = vec![0u8; GAME_BYTES];
+    with_state(|s| {
+        for i in 0..GAME_BYTES {
+            scratch[i ^ 3] = s.shadow[i];
+        }
+        s.runtime = scratch.as_mut_ptr();
+    });
+    // SAFETY: one op, no loads.
+    unsafe { e20_regs(ops.as_ptr(), ops.len(), none.as_mut_ptr()) };
+    with_state(|s| s.runtime = std::ptr::null_mut());
+    drop(scratch);
+
+    // SAFETY: the runtime copies the image before returning or exits.
+    let code = unsafe { e20_runtime_main(image.as_ptr(), image.len(), 4 << 20) };
+    eprintln!("e20: runtime returned {code}");
+    finish();
+}

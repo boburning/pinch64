@@ -1980,6 +1980,11 @@ impl Machine {
         self.immediate_mi_interrupt_sources() | self.scheduled_mi_interrupt_sources()
     }
 
+    #[cfg(feature = "e20-research")]
+    pub(crate) fn e20_mi_sources(&self) -> u8 {
+        self.mi_interrupt_sources()
+    }
+
     pub(crate) fn rcp_interrupt_requested(&self) -> bool {
         self.mi
             .as_ref()

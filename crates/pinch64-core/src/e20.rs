@@ -44,4 +44,47 @@ impl Machine {
     pub fn e20_rdram(&self) -> &[u8] {
         &self.ram
     }
+
+    /// Write `bytes` to RDRAM at `offset` as a DMA from outside would, and
+    /// record them for the renderer and hidden RDRAM (runtime-to-machine
+    /// memory sync).
+    pub fn e20_write_ram(&mut self, offset: usize, bytes: &[u8]) {
+        let range = offset..offset + bytes.len();
+        self.ram[range.clone()].copy_from_slice(bytes);
+        crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
+    }
+
+    /// MI_INTR as the CPU would read it now.
+    pub fn e20_mi_intr(&self) -> u8 {
+        self.e20_mi_sources()
+    }
+
+    /// Run the parked machine until tick `until` or the next VI field
+    /// start, whichever comes first, the way the field runner observes
+    /// field starts. Returns the report and whether a field started at its
+    /// end (the host then presents that field). `stop_at` ends the run when
+    /// the parked CPU reaches that PC.
+    pub fn e20_run_until(
+        &mut self,
+        until: u64,
+        stop_at: Option<VirtualAddress>,
+    ) -> (crate::RunReport, bool) {
+        let now = self.cpu.time.ticks();
+        let at = match self.vi.as_ref() {
+            Some(vi) if vi.interrupted_field_at(now) => now,
+            Some(vi) => vi.next_line_tick().min(until),
+            None => until,
+        }
+        .max(now);
+        let report = self.run(crate::RunRequest {
+            stop_at,
+            instruction_budget: u64::MAX / 4,
+            event_at: Some(crate::GuestTime::from_ticks(at)),
+        });
+        let field = self
+            .vi
+            .as_mut()
+            .is_some_and(|vi| vi.e20_field_started(at, &report.exit));
+        (report, field)
+    }
 }

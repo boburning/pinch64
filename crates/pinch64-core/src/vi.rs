@@ -381,6 +381,16 @@ impl Vi {
             .is_some_and(|start| start.tick == tick)
     }
 
+    /// E20 research (#4): the field-start check of `run_to_vi_field_with`.
+    #[cfg(feature = "e20-research")]
+    pub(crate) fn e20_field_started(&mut self, at: u64, exit: &crate::ExecutionExit) -> bool {
+        let Some(start) = self.field_start.as_mut().filter(|start| start.tick == at) else {
+            return false;
+        };
+        start.interrupted = matches!(exit, crate::ExecutionExit::RdpOutputPending);
+        true
+    }
+
     pub(crate) fn interrupted_field_at(&self, tick: u64) -> bool {
         self.field_start
             .as_ref()

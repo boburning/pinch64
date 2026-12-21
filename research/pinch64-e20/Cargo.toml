@@ -1,0 +1,21 @@
+# E20 research host (#4): N1 prepared-native runtime beside Pinch64's exact RCP.
+# Research only. Not a workspace member, never built by CI or shipped.
+# Building needs private inputs: see README.md.
+[package]
+name = "pinch64-e20"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+pinch64-core = { path = "../../crates/pinch64-core", features = ["e20-research"] }
+pinch64-host = { path = "../../crates/pinch64-host", features = ["rdp", "native-rsp", "e20-research"] }
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+debug = "line-tables-only"
