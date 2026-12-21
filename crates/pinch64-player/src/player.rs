@@ -3301,9 +3301,7 @@ fn run(
                 let result = if let Err(failure) = closed {
                     // Show the failing save, so that the end is not offered again.
                     game.conflicts |= failure.conflicts;
-                    game.writes.full |= failure.status.full;
-                    game.writes.unconfirmed |= failure.status.unconfirmed;
-                    game.writes.other |= failure.status.other;
+                    game.writes.merge(failure.status);
                     Err(std::io::Error::other(
                         "a copy holds no Game Boy saves, and one could not be written",
                     ))

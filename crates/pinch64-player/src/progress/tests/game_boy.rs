@@ -405,6 +405,16 @@ fn ending_by_copy_first_writes_each_game_boy_save_or_keeps_the_session() {
     let written = fs::read(&save).unwrap();
     assert_eq!(written.len(), RAM + CLOCK_FOOTER_BYTES);
     assert_eq!(written[0], 1);
+
+    // A file removed outside is written again; one replaced is a conflict.
+    fs::remove_file(&save).unwrap();
+    owner.close_game_boys(&session).unwrap();
+    assert_eq!(fs::read(&save).unwrap()[..RAM], written[..RAM]);
+    fs::write(&save, b"elsewhere").unwrap();
+    let failure = owner.close_game_boys(&session).unwrap_err();
+    assert_eq!(failure.conflicts, 1 << GAME_BOY_SLOT);
+    assert!(failure.status.game_boy_failed(failure.conflicts));
+    assert_eq!(fs::read(&save).unwrap(), b"elsewhere");
     // Only Game Boy slots count: here the game card's owner file.
     assert!(!WriteStatus::default().game_boy_failed(1 << 7));
 }

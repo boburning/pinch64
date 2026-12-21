@@ -204,6 +204,13 @@ pub struct WriteStatus {
 }
 
 impl WriteStatus {
+    /// Add another failure's bits.
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.full |= other.full;
+        self.unconfirmed |= other.unconfirmed;
+        self.other |= other.other;
+    }
+
     /// Whether a Transfer Pak cartridge's save failed to write or was
     /// changed elsewhere, given the same failure's conflict mask.
     pub fn game_boy_failed(&self, conflicts: u32) -> bool {
@@ -1646,8 +1653,14 @@ impl Progress {
         &mut self,
         session: &CartridgeSession,
     ) -> Result<(), SyncFailure> {
+        // As before any end: a file removed or replaced outside is written
+        // again or reported, not left behind.
+        for game_boy in self.game_boys.iter_mut().flatten() {
+            game_boy.file.recheck_published();
+        }
         let mut failure = SyncFailure::default();
         self.sync_game_boys(session, true, &mut failure);
+        // Even an unconfirmed directory sync refuses; the next end retries.
         if failure.conflicts == 0 && failure.status == WriteStatus::default() {
             Ok(())
         } else {
