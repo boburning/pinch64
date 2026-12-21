@@ -200,7 +200,9 @@ export component SetupPanel inherits FocusScope {
     pure function feedback(status: SetupStatus) -> string {
         return status == SetupStatus.saving ? @tr("Saving settings…")
             : status == SetupStatus.changed && root.defaults-unreadable ? @tr("Changed for this window only.")
-            : status == SetupStatus.changed && root.setup.ports[root.seat].pak == SetupChoice.transfer
+            // Only after a Pak choice: other changes on that port can be saved.
+            : status == SetupStatus.changed && root.setup.focus == SetupAction.accessory
+                && root.setup.ports[root.seat].pak == SetupChoice.transfer
                 ? @tr("Changed for this window. A Transfer Pak isn’t saved as a default.")
             : status == SetupStatus.changed ? @tr("Changed for this window. Save as defaults to use these settings next time.")
             : status == SetupStatus.saved-defaults ? @tr("Defaults saved. Window overrides still take priority.")

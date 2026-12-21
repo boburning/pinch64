@@ -318,7 +318,7 @@ fn a_new_timer_cartridge_with_ram_gets_its_file_only_from_a_ram_change() {
 }
 
 #[test]
-fn a_failed_write_blocks_and_is_retried_with_the_latest_bytes() {
+fn a_failed_write_blocks_and_is_retried() {
     let scratch = scratch("game-boy-retry");
     let game = counter_game(&scratch, 0);
     let rom = game_boy_rom(&scratch, "battery.gb", 0x03, 2);
