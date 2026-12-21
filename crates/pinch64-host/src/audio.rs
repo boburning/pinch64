@@ -37,6 +37,8 @@ pub struct Resampler {
     window: [[f32; 2]; 4],
     /// Position of the next output frame after `window[1]`, in input frames.
     phase: f64,
+    /// Input frames per output frame at the last conversion.
+    step: f64,
 }
 
 impl Resampler {
@@ -47,6 +49,7 @@ impl Resampler {
             output_rate: f64::from(output_rate),
             window: [[0.0; 2]; 4],
             phase: 0.0,
+            step: 1.0,
         }
     }
 
@@ -55,19 +58,29 @@ impl Resampler {
     pub fn reset(&mut self) {
         self.window = [[0.0; 2]; 4];
         self.phase = 0.0;
+        self.step = 1.0;
     }
 
     /// Append `batch` resampled to the output rate onto `output`. `ratio`
     /// scales the number of output frames: above 1 produces more (fills an
-    /// adapter queue), below 1 fewer. A batch with a zero rate is skipped.
+    /// adapter queue), below 1 fewer. Across a rate or ratio change the
+    /// distance to the next sample stays the same in output frames.
+    /// Empty batches and invalid conversion rates are skipped.
     pub fn process(&mut self, batch: &AudioBatch, ratio: f64, output: &mut Vec<[i16; 2]>) {
-        if batch.clock_hz == 0 || batch.clocks_per_sample == 0 || !ratio.is_finite() || ratio <= 0.0
-        {
+        if batch.samples.is_empty() || batch.clock_hz == 0 || batch.clocks_per_sample == 0 {
             return;
         }
         let input_rate = f64::from(batch.clock_hz) / f64::from(batch.clocks_per_sample);
-        // Input frames advanced per output frame.
         let step = input_rate / (self.output_rate * ratio);
+        if !step.is_finite() || step <= 0.0 {
+            return;
+        }
+        if step != self.step {
+            // Convert the remainder to output frames, then back to input
+            // frames at the new step. Leave fixed-rate batches bit-exact.
+            self.phase = self.phase / self.step * step;
+            self.step = step;
+        }
         output.reserve((batch.samples.len() as f64 / step) as usize + 1);
         for &[left, right] in &batch.samples {
             self.window.rotate_left(1);
@@ -230,14 +243,92 @@ mod tests {
     }
 
     #[test]
-    fn reset_starts_from_silence() {
+    fn a_rate_change_keeps_the_next_output_instant_on_a_ramp() {
+        // Four frames at 36 kHz span 5 1/3 output periods, leaving 2/3
+        // until the next sample. At 18 kHz that's 1/4 of an input frame.
+        // In reverse the remaining 1/3 period also becomes 1/4 frame.
+        for (from, to, expected) in [
+            (36_000, 18_000, &[[325, -325], [363, -363]][..]),
+            (18_000, 36_000, &[[325, -325]][..]),
+        ] {
+            let mut resampler = Resampler::new(48_000);
+            let mut output = Vec::new();
+            let ramp = (1..=4).map(|n| [100 * n, -100 * n]).collect();
+            resampler.process(&batch(from, ramp), 1.0, &mut output);
+            output.clear();
+            // The cubic window now interpolates from 300 to 400.
+            resampler.process(&batch(to, vec![[500, -500]]), 1.0, &mut output);
+            assert_eq!(output, expected, "{from} to {to}");
+        }
+    }
+
+    fn check_duration(clock: u32, frames: usize, rates: [(u16, u32); 2]) {
+        let mut input = batch(clock, vec![[0, 0]; frames]);
         let mut resampler = Resampler::new(48_000);
         let mut output = Vec::new();
-        resampler.process(&batch(48_000, vec![[7, 7]; 10]), 1.0, &mut output);
-        resampler.reset();
-        output.clear();
-        resampler.process(&batch(48_000, vec![[9, 9]; 4]), 1.0, &mut output);
-        assert_eq!(output, [[0, 0], [0, 0], [9, 9], [9, 9]]);
+        // Count instants starting at zero and strictly before the end of
+        // each prefix. None of these endpoints is exactly on a sample.
+        let denominator = u64::from(clock) * 1000;
+        let mut duration = 0_u64;
+        for (divisor, per_mille) in rates.into_iter().cycle().take(200) {
+            input.clocks_per_sample = divisor;
+            resampler.process(&input, f64::from(per_mille) / 1000.0, &mut output);
+            duration += frames as u64 * u64::from(divisor) * 48_000 * u64::from(per_mille);
+            assert_eq!(output.len() as u64, duration.div_ceil(denominator));
+        }
+    }
+
+    #[test]
+    fn alternating_ai_rates_preserve_the_total_duration() {
+        for clock in [48_681_818, 49_656_530] {
+            check_duration(clock, 128, [(1104, 1000), (2208, 1000)]);
+        }
+    }
+
+    #[test]
+    fn steering_alone_can_change_the_step() {
+        check_duration(48_681_818, 24, [(1120, 995), (1120, 1005)]);
+        check_duration(49_656_530, 31, [(1118, 995), (1118, 1005)]);
+    }
+
+    #[test]
+    fn skipped_batches_do_not_move_the_next_output() {
+        let mut resampler = Resampler::new(48_000);
+        let mut output = Vec::new();
+        resampler.process(&batch(36_000, vec![[100, -100]; 4]), 1.0, &mut output);
+        let mut uninterrupted = resampler.clone();
+        let mut expected = output.clone();
+        resampler.process(&batch(8_000, vec![]), 1.005, &mut output);
+        let mut gap = batch(22_050, vec![[0, 0]; 4]);
+        for ratio in [
+            0.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::from_bits(1),
+            f64::MAX,
+        ] {
+            resampler.process(&gap, ratio, &mut output);
+        }
+        gap.clocks_per_sample = 0;
+        resampler.process(&gap, 1.0, &mut output);
+        let next = batch(18_000, vec![[200, -200]; 7]);
+        uninterrupted.process(&next, 1.0, &mut expected);
+        resampler.process(&next, 1.0, &mut output);
+        assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn reset_starts_from_silence() {
+        for rate in [48_000, 36_000] {
+            let mut resampler = Resampler::new(48_000);
+            let mut output = Vec::new();
+            resampler.process(&batch(rate, vec![[7, 7]; 10]), 1.0, &mut output);
+            resampler.reset();
+            output.clear();
+            resampler.process(&batch(48_000, vec![[9, 9]; 4]), 1.0, &mut output);
+            assert_eq!(output, [[0, 0], [0, 0], [9, 9], [9, 9]]);
+        }
     }
 
     #[test]
