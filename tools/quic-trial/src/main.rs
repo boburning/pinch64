@@ -25,6 +25,7 @@
 
 mod wire;
 
+use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -536,6 +537,10 @@ struct PeerOptions {
     /// again every this many requests, and change the delay at an agreed
     /// pause if they need another.
     readapt: Option<u32>,
+    /// Run up to this many requests ahead of the confirmed ones, with a
+    /// remote port's missing entry predicted, and run them again from the
+    /// state before the first wrong one once its entry arrives.
+    rollback: Option<u32>,
     image: PathBuf,
     script: PathBuf,
 }
@@ -614,6 +619,7 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
         delay_auto: None,
         readapt: None,
         end_on_leave: false,
+        rollback: None,
         image: PathBuf::new(),
         script: PathBuf::new(),
     };
@@ -663,6 +669,7 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             "--delay-auto" => options.delay_auto = Some(number(value(&mut args, name)?, name)?),
             "--readapt" => options.readapt = Some(number(value(&mut args, name)?, name)?),
             "--end-on-leave" => options.end_on_leave = true,
+            "--rollback" => options.rollback = Some(number(value(&mut args, name)?, name)?),
             "--leave-at" => options.leave_at = Some(number(value(&mut args, name)?, name)?),
             "--vanish-at" => options.vanish_at = Some(number(value(&mut args, name)?, name)?),
             "--pause-at" => options.pause_at = Some(number(value(&mut args, name)?, name)?),
@@ -893,9 +900,108 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
     if options.withhold.is_some() && !options.relay {
         return Err("peer: --withhold on a relaying host".into());
     }
+    // A peer that runs ahead has no settled state to pause at, give a
+    // guest that links again or hand to a standby guest, and a raised
+    // delay would skip entries it predicted from.
+    if let Some(window) = options.rollback
+        && (!(1..=60).contains(&window)
+            || leaving.is_some()
+            || options.pause_at.is_some()
+            || !options.rejoin.is_zero()
+            || options.drop_at.is_some()
+            || options.restart_at.is_some()
+            || options.resume
+            || options.standby.is_some()
+            || options.successor.is_some()
+            || options.readapt.is_some()
+            || options.end_on_leave)
+    {
+        return Err(
+            "peer: --rollback 1 to 60, without --leave-at, --vanish-at, --pause-at, --rejoin-ms, --drop-at, --restart-at, --resume, --standby, --successor, --readapt or --end-on-leave"
+                .into(),
+        );
+    }
     options.image = image.into();
     options.script = script.into();
     Ok(options)
+}
+
+/// The machine thread: runs requests and gives its state on order, and on
+/// a peer that runs ahead keeps and goes back to earlier states.
+fn machine_thread(
+    bytes: Vec<u8>,
+    restore: Option<Vec<u8>>,
+    give_state: std::sync::mpsc::Sender<Vec<u8>>,
+    requests: std::sync::mpsc::Receiver<Order>,
+    machine_done: tokio::sync::mpsc::UnboundedSender<([u8; 32], u128)>,
+    keep: bool,
+    first: u32,
+) -> Result<(), String> {
+    let mut session = boot(&bytes);
+    if let Some(bytes) = restore {
+        let snapshot = pinch64_host::CartridgeSnapshot::from_bytes(&bytes, &session)
+            .map_err(|error| format!("the host's state: {error:?}"))?;
+        session
+            .restore_owned(snapshot)
+            .map_err(|error| format!("the host's state: {error:?}"))?;
+        // The driver checks the restored state against the plain run.
+        if give_state.send(digest(&session).to_vec()).is_err() {
+            return Ok(());
+        }
+    }
+    // A peer that runs ahead keeps the state from before each request
+    // it may run again, by request.
+    let mut ran = first;
+    let mut kept = keep.then(|| Kept::new(ran, session.snapshot().expect("a request boundary")));
+    for command in requests {
+        match command {
+            Order::Run(ports, keep) => {
+                let start = Instant::now();
+                run(&mut session, ports);
+                ran += 1;
+                let digest = if keep && let Some(kept) = &mut kept {
+                    let snapshot = session
+                        .snapshot()
+                        .expect("a request boundary without RDP output");
+                    let digest = Sha256::digest(snapshot.to_bytes()).into();
+                    kept.keep(ran, snapshot);
+                    digest
+                } else {
+                    digest(&session)
+                };
+                if machine_done
+                    .send((digest, start.elapsed().as_nanos()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Order::Rewind(request) => {
+                let snapshot = kept
+                    .as_mut()
+                    .and_then(|kept| kept.rewind(request))
+                    .ok_or_else(|| format!("no state kept from before request {request}"))?;
+                session
+                    .restore(snapshot)
+                    .map_err(|error| format!("the state before {request}: {error:?}"))?;
+                ran = request;
+            }
+            Order::Forget(request) => {
+                if let Some(kept) = &mut kept {
+                    kept.forget(request);
+                }
+            }
+            Order::State => {
+                let snapshot = session
+                    .snapshot()
+                    .expect("a request boundary without RDP output");
+                if give_state.send(snapshot.to_bytes()).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn boot(bytes: &[u8]) -> CartridgeSession {
@@ -2569,6 +2675,9 @@ struct Peer<'a> {
     running: bool,
     /// Requests the machine has run.
     done: u32,
+    /// Requests run with the entries every peer made: all of them, but on
+    /// a peer that runs ahead.
+    confirmed: u32,
     /// The first request this peer ran: where it resumed, or 0.
     start: u32,
     /// Guests without state that linked while the machine ran.
@@ -2584,10 +2693,154 @@ struct Peer<'a> {
 
 /// What the session asks of the machine thread.
 enum Order {
-    /// Run a request with these ports.
-    Run([Option<ControllerState>; 4]),
+    /// Run a request with these ports; with `true`, keep the state after
+    /// it to run again from.
+    Run(Ports, bool),
     /// Give the state after the last request, encoded.
     State,
+    /// Go back to the kept state from before this request, and drop the
+    /// ones after it.
+    Rewind(u32),
+    /// Drop the kept states from before this request.
+    Forget(u32),
+}
+
+type Ports = [Option<ControllerState>; 4];
+
+/// The machine states a peer that runs ahead may go back to, each under
+/// the request it comes before.
+struct Kept<S>(BTreeMap<u32, S>);
+
+impl<S> Kept<S> {
+    /// Start with the state before the first request.
+    fn new(first: u32, state: S) -> Self {
+        Self(BTreeMap::from([(first, state)]))
+    }
+
+    fn keep(&mut self, before: u32, state: S) {
+        self.0.insert(before, state);
+    }
+
+    /// The state before this request, once the ones after it are dropped.
+    fn rewind(&mut self, request: u32) -> Option<&S> {
+        self.0.split_off(&(request + 1));
+        self.0.get(&request)
+    }
+
+    /// Drop the states before this request.
+    fn forget(&mut self, request: u32) {
+        self.0 = self.0.split_off(&request);
+    }
+}
+
+/// What a peer that runs ahead has run past its confirmed requests.
+#[derive(Default)]
+struct Speculation {
+    /// Every request before this one applied the entries every peer made.
+    frontier: u32,
+    /// From the frontier on, the ports each request run applied.
+    used: VecDeque<Ports>,
+    rollbacks: u64,
+    replayed: u64,
+    replay_ns: u128,
+    /// Requests first run with a predicted entry.
+    predicted: u64,
+    /// The most requests run again at once.
+    deepest: u32,
+    window_stalls: u64,
+    window_stall_ns: u128,
+}
+
+impl Speculation {
+    /// The first request run whose entry for some port is now known and
+    /// differs from what it applied. `known` gives a request's entry for a
+    /// connected port, or `None` while it has not arrived.
+    fn wrong(&self, known: impl Fn(u32, usize) -> Option<ControllerState>) -> Option<u32> {
+        (self.frontier..)
+            .zip(&self.used)
+            .find(|&(request, used)| {
+                (0..4).any(|port| {
+                    used[port].is_some()
+                        && known(request, port).is_some_and(|state| used[port] != Some(state))
+                })
+            })
+            .map(|(request, _)| request)
+    }
+
+    /// The requests to run again, from the state before the first wrong
+    /// one through the last one run.
+    fn rerun(
+        &self,
+        known: impl Fn(u32, usize) -> Option<ControllerState>,
+    ) -> Option<std::ops::Range<u32>> {
+        let ran = self.frontier + self.used.len() as u32;
+        self.wrong(known).map(|wrong| wrong..ran)
+    }
+
+    /// Move the frontier past every request whose entries are all known
+    /// and were all applied.
+    fn confirm(&mut self, known: impl Fn(u32, usize) -> Option<ControllerState>) {
+        while let Some(used) = self.used.front() {
+            let backed =
+                (0..4).all(|port| used[port].is_none() || known(self.frontier, port) == used[port]);
+            if !backed {
+                break;
+            }
+            self.used.pop_front();
+            self.frontier += 1;
+        }
+    }
+}
+
+/// On a peer that runs ahead: run again, from the state before it, the
+/// first request whose applied entries turned out wrong and every one
+/// after it, then confirm what the entries now back.
+async fn reconcile(
+    peer: &mut Peer<'_>,
+    speculation: &mut Speculation,
+    digests: &mut [[u8; 32]],
+    fields: &mut tokio::sync::mpsc::UnboundedReceiver<([u8; 32], u128)>,
+    all: &[usize],
+    rest: Ports,
+) -> Result<(), String> {
+    if let Some(again) = speculation.rerun(|request, port| peer.known(request, port)) {
+        debug_assert_eq!(again.end, peer.done);
+        let wrong = again.start;
+        let started = Instant::now();
+        let machine = peer
+            .machine
+            .clone()
+            .expect("the machine runs until the last request");
+        machine
+            .send(Order::Rewind(wrong))
+            .map_err(|_| "the emulation thread stopped")?;
+        speculation.rollbacks += 1;
+        speculation.deepest = speculation.deepest.max(peer.done - wrong);
+        for request in again {
+            let (ports, _) = peer.guess(request, all, rest);
+            machine
+                .send(Order::Run(ports, true))
+                .map_err(|_| "the emulation thread stopped")?;
+            peer.running = true;
+            let (digest, _) = peer.field(fields).await?;
+            peer.running = false;
+            digests[(request - peer.start) as usize] = digest;
+            speculation.used[(request - speculation.frontier) as usize] = ports;
+            speculation.replayed += 1;
+        }
+        speculation.replay_ns += started.elapsed().as_nanos();
+    }
+    let before = speculation.frontier;
+    speculation.confirm(|request, port| peer.known(request, port));
+    if speculation.frontier > before {
+        peer.machine
+            .as_ref()
+            .expect("the machine runs until the last request")
+            .send(Order::Forget(speculation.frontier))
+            .map_err(|_| "the emulation thread stopped")?;
+    }
+    peer.confirmed = speculation.frontier;
+    Ok(())
 }
 
 impl Peer<'_> {
@@ -3238,13 +3491,18 @@ impl Peer<'_> {
         match message {
             // A stop comes from what the host holds, so no peer can have run
             // past it.
-            Control::Stop(stop) if stop < self.done => {
+            Control::Stop(stop) if stop < self.confirmed => {
                 return Err(format!(
                     "the stop at {stop} arrived after this peer ran past it"
                 ));
             }
             Control::Stop(stop) => {
                 self.stop = Some(self.stop.map_or(stop, |earlier| earlier.min(stop)));
+            }
+            // A peer that runs ahead does not wait for the entries a
+            // pause withholds, so it cannot keep one.
+            Control::Pause(..) | Control::AskPause(_) if self.options.rollback.is_some() => {
+                return Err("a pause, which a peer that runs ahead does not take".into());
             }
             // The host withholds what would let this peer pass the pause
             // until the pause has arrived, so a late one is a fault.
@@ -3300,7 +3558,7 @@ impl Peer<'_> {
                 }
                 // A guest that resumed past the switch took it with the
                 // host's state; one that ran past it did not.
-                if self.start <= at && at < self.done {
+                if self.start <= at && at < self.confirmed {
                     return Err(format!(
                         "the switch to rest at {at} arrived after this peer ran past it"
                     ));
@@ -3641,6 +3899,39 @@ impl Peer<'_> {
         }
     }
 
+    /// A connected port's entry for a request, as this peer knows it: rest
+    /// before the first entry and once the port's seat is gone for good,
+    /// or `None` while the entry has not arrived.
+    fn known(&self, request: u32, port: usize) -> Option<ControllerState> {
+        match self.timeline.entry(request) {
+            None => Some(ControllerState::default()),
+            Some(_) if self.rest_from(port).is_some_and(|rest| request >= rest) => {
+                Some(ControllerState::default())
+            }
+            Some(entry) => self.store.get(port, entry).map(ControllerState::from),
+        }
+    }
+
+    /// The ports a request applies on a peer that runs ahead: each one's
+    /// known entry, or else a prediction, the port's last entry held in
+    /// order; and whether any was predicted.
+    fn guess(&self, request: u32, all: &[usize], rest: Ports) -> (Ports, bool) {
+        let mut ports = rest;
+        let mut guessed = false;
+        for &port in all {
+            ports[port] = Some(self.known(request, port).unwrap_or_else(|| {
+                guessed = true;
+                self.store
+                    .contiguous(&[port])
+                    .checked_sub(1)
+                    .and_then(|entry| self.store.get(port, entry))
+                    .map(ControllerState::from)
+                    .unwrap_or_default()
+            }));
+        }
+        (ports, guessed)
+    }
+
     /// The request from which this port is at rest, if its seat is gone
     /// for good and the room went on.
     fn rest_from(&self, port: usize) -> Option<u32> {
@@ -3798,40 +4089,23 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
     let restore = resume
         .as_mut()
         .map(|resume| std::mem::take(&mut resume.snapshot));
+    let keep = options.rollback.is_some();
+    let first = resume.as_ref().map_or(0, |resume| resume.start);
     let machine = std::thread::spawn(move || {
-        let mut session = boot(&bytes);
-        if let Some(bytes) = restore {
-            let snapshot = pinch64_host::CartridgeSnapshot::from_bytes(&bytes, &session)
-                .map_err(|error| format!("the host's state: {error:?}"))?;
-            session
-                .restore_owned(snapshot)
-                .map_err(|error| format!("the host's state: {error:?}"))?;
-            // The driver checks the restored state against the plain run.
-            if give_state.send(digest(&session).to_vec()).is_err() {
-                return Ok(());
-            }
+        let ended = machine_thread(
+            bytes,
+            restore,
+            give_state,
+            requests,
+            machine_done,
+            keep,
+            first,
+        );
+        // The session sees only that the thread stopped; say why here.
+        if let Err(error) = &ended {
+            eprintln!("the emulation thread: {error}");
         }
-        for command in requests {
-            match command {
-                Order::Run(ports) => {
-                    let start = Instant::now();
-                    run(&mut session, ports);
-                    let field = (digest(&session), start.elapsed().as_nanos());
-                    if machine_done.send(field).is_err() {
-                        break;
-                    }
-                }
-                Order::State => {
-                    let snapshot = session
-                        .snapshot()
-                        .expect("a request boundary without RDP output");
-                    if give_state.send(snapshot.to_bytes()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-        Ok::<(), String>(())
+        ended
     });
     let restored = match &resume {
         Some(_) => match states.recv() {
@@ -3896,6 +4170,7 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         states,
         running: false,
         done: start,
+        confirmed: start,
         start,
         deferred: Vec::new(),
         host_seat,
@@ -3934,6 +4209,10 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
     // A resuming guest made nothing before its start.
     let mut produced = vec![0; start as usize];
     let mut digests = Vec::with_capacity(fields as usize);
+    let mut speculation = Speculation {
+        frontier: start,
+        ..Speculation::default()
+    };
     // Pacing: request `anchor.1` is due at `anchor.0`.
     let mut anchor = (Instant::now(), start);
     let mut left = None;
@@ -4054,63 +4333,156 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         for index in 0..peer.links.len() {
             peer.send(index, false);
         }
-        let ports = match peer.timeline.entry(request) {
-            None => rest,
-            Some(entry) => {
-                let waited = Instant::now();
-                let mut stalled = false;
-                // A port at rest needs no entry from its rest on.
-                let live = |peer: &Peer, port: usize| {
-                    peer.rest_from(port).is_none_or(|rest| request < rest)
-                };
-                while all
-                    .iter()
-                    .any(|&port| live(&peer, port) && peer.store.get(port, entry).is_none())
-                {
-                    stalled = true;
-                    if peer.stop.is_some_and(|stop| request >= stop) {
-                        // The wait for the departed peer's entry ends here.
+        let ports = if let Some(window) = options.rollback {
+            reconcile(
+                &mut peer,
+                &mut speculation,
+                &mut digests,
+                &mut done_fields,
+                &all,
+                rest,
+            )
+            .await?;
+            // Run no further ahead of the confirmed requests than the window.
+            let waited = Instant::now();
+            let mut stalled = false;
+            while request - speculation.frontier >= window {
+                stalled = true;
+                if peer.stop.is_some_and(|stop| request >= stop) {
+                    break;
+                }
+                if waited.elapsed() > options.longest_wait() {
+                    eprintln!(
+                        "no entry to confirm request {} arrived in time",
+                        speculation.frontier
+                    );
+                    return Ok(ExitCode::from(1));
+                }
+                peer.pump(Duration::from_millis(5)).await?;
+                peer.resend();
+                reconcile(
+                    &mut peer,
+                    &mut speculation,
+                    &mut digests,
+                    &mut done_fields,
+                    &all,
+                    rest,
+                )
+                .await?;
+            }
+            if stalled {
+                speculation.window_stalls += 1;
+                speculation.window_stall_ns += waited.elapsed().as_nanos();
+            }
+            if peer.stop.is_some_and(|stop| request >= stop) {
+                break;
+            }
+            let (ports, guessed) = peer.guess(request, &all, rest);
+            speculation.predicted += u64::from(guessed);
+            speculation.used.push_back(ports);
+            ports
+        } else {
+            match peer.timeline.entry(request) {
+                None => rest,
+                Some(entry) => {
+                    let waited = Instant::now();
+                    let mut stalled = false;
+                    // A port at rest needs no entry from its rest on.
+                    let live = |peer: &Peer, port: usize| {
+                        peer.rest_from(port).is_none_or(|rest| request < rest)
+                    };
+                    while all
+                        .iter()
+                        .any(|&port| live(&peer, port) && peer.store.get(port, entry).is_none())
+                    {
+                        stalled = true;
+                        if peer.stop.is_some_and(|stop| request >= stop) {
+                            // The wait for the departed peer's entry ends here.
+                            let ns = waited.elapsed().as_nanos();
+                            peer.stats.stalls += 1;
+                            peer.stats.stall_ns += ns;
+                            peer.stats.longest_stall_ns = peer.stats.longest_stall_ns.max(ns);
+                            continue 'requests;
+                        }
+                        if waited.elapsed() > options.longest_wait() {
+                            eprintln!("no entry {entry} of every port arrived in time");
+                            return Ok(ExitCode::from(1));
+                        }
+                        peer.pump(Duration::from_millis(5)).await?;
+                        peer.resend();
+                    }
+                    if stalled {
                         let ns = waited.elapsed().as_nanos();
                         peer.stats.stalls += 1;
                         peer.stats.stall_ns += ns;
                         peer.stats.longest_stall_ns = peer.stats.longest_stall_ns.max(ns);
-                        continue 'requests;
                     }
-                    if waited.elapsed() > options.longest_wait() {
-                        eprintln!("no entry {entry} of every port arrived in time");
-                        return Ok(ExitCode::from(1));
+                    let mut ports = rest;
+                    for &port in &all {
+                        ports[port] = if live(&peer, port) {
+                            peer.store.get(port, entry).map(ControllerState::from)
+                        } else {
+                            Some(ControllerState::default())
+                        };
                     }
-                    peer.pump(Duration::from_millis(5)).await?;
-                    peer.resend();
+                    ports
                 }
-                if stalled {
-                    let ns = waited.elapsed().as_nanos();
-                    peer.stats.stalls += 1;
-                    peer.stats.stall_ns += ns;
-                    peer.stats.longest_stall_ns = peer.stats.longest_stall_ns.max(ns);
-                }
-                let mut ports = rest;
-                for &port in &all {
-                    ports[port] = if live(&peer, port) {
-                        peer.store.get(port, entry).map(ControllerState::from)
-                    } else {
-                        Some(ControllerState::default())
-                    };
-                }
-                ports
             }
         };
         peer.machine
             .as_ref()
             .expect("the machine runs until the last request")
-            .send(Order::Run(ports))
+            .send(Order::Run(ports, keep))
             .map_err(|_| "the emulation thread stopped")?;
         peer.running = true;
         let (digest, ns) = peer.field(&mut done_fields).await?;
         peer.running = false;
         peer.done = request + 1;
+        if !keep {
+            peer.confirmed = peer.done;
+        }
         digests.push(digest);
         peer.stats.run_ns += ns;
+    }
+    // A peer that runs ahead waits until every request it ran is
+    // confirmed, short of a stop the room agreed, which may arrive
+    // meanwhile: the requests past it are dropped.
+    if keep {
+        let waited = Instant::now();
+        loop {
+            let end = peer
+                .stop
+                .map_or(fields, |stop| stop.min(fields))
+                .max(peer.confirmed);
+            if peer.done > end {
+                digests.truncate((end - start) as usize);
+                speculation
+                    .used
+                    .truncate((end - speculation.frontier) as usize);
+                peer.done = end;
+            }
+            reconcile(
+                &mut peer,
+                &mut speculation,
+                &mut digests,
+                &mut done_fields,
+                &all,
+                rest,
+            )
+            .await?;
+            if speculation.frontier >= peer.done {
+                break;
+            }
+            if waited.elapsed() > options.longest_wait() {
+                eprintln!(
+                    "no entry to confirm request {} arrived in time",
+                    speculation.frontier
+                );
+                return Ok(ExitCode::from(1));
+            }
+            peer.pump(Duration::from_millis(5)).await?;
+            peer.resend();
+        }
     }
     // Keep sending until every link's other peer holds every entry, and
     // keep acknowledging until this peer has every entry of every link. A
@@ -4242,6 +4614,19 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         "digests": digests.iter().map(|digest| hex(digest)).collect::<Vec<_>>(),
     });
     report["rests"] = rests.into();
+    if let Some(window) = options.rollback {
+        report["rollback"] = serde_json::json!({
+            "window": window,
+            "confirmed": speculation.frontier,
+            "predicted_requests": speculation.predicted,
+            "rollbacks": speculation.rollbacks,
+            "replayed_requests": speculation.replayed,
+            "replay_ms": speculation.replay_ns as f64 / 1e6,
+            "deepest": speculation.deepest,
+            "window_stalls": speculation.window_stalls,
+            "window_stall_ms": speculation.window_stall_ns as f64 / 1e6,
+        });
+    }
     println!("{report}");
     Ok(if complete {
         ExitCode::SUCCESS
@@ -4345,6 +4730,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut delay_auto: Option<u32> = None;
     let mut readapt: Option<u32> = None;
     let mut end_on_leave = false;
+    let mut rollback: Option<u32> = None;
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         let name = arg.as_str();
@@ -4370,6 +4756,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "--delay-auto" => delay_auto = Some(number(value(&mut args, name)?, name)?),
             "--readapt" => readapt = Some(number(value(&mut args, name)?, name)?),
             "--end-on-leave" => end_on_leave = true,
+            "--rollback" => rollback = Some(number(value(&mut args, name)?, name)?),
             "--ipv6" => listen = "[::1]:0",
             _ if name.starts_with("--") => {
                 // An option given as --name=value may hold a secret.
@@ -4549,6 +4936,32 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
                 .into(),
         );
     }
+    // Every peer runs ahead, so none pauses, links again or leaves; the
+    // cases refused at setup run as before.
+    if rollback.is_some_and(|window| !(1..=60).contains(&window)) {
+        return Err("room: --rollback is 1 to 60".into());
+    }
+    if rollback.is_some()
+        && (readapt.is_some()
+            || end_on_leave
+            || !matches!(
+                case.as_str(),
+                "ok" | "guest-key"
+                    | "host-key"
+                    | "other-contract"
+                    | "other-delay"
+                    | "port-overlap"
+                    | "invite-expired"
+                    | "invite-wrong"
+                    | "invite-reused"
+                    | "invite-forged"
+            ))
+    {
+        return Err(
+            "room: --rollback runs ok and the cases refused at setup, without --readapt or --end-on-leave"
+                .into(),
+        );
+    }
     if case == "invite-reused" && peers < 3 {
         return Err("room: invite-reused needs three or more peers".into());
     }
@@ -4695,6 +5108,9 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         }
         if end_on_leave && index == 0 {
             command.arg("--end-on-leave");
+        }
+        if let Some(window) = rollback {
+            command.args(["--rollback", &window.to_string()]);
         }
         if noise && index == peers - 1 {
             command.arg("--noise");
@@ -5515,6 +5931,140 @@ timeline delay 2
                     .map_or(0, |e| e + 1);
                 assert_eq!(timeline.needed(stop), used, "{timeline:?} {stop}");
             }
+        }
+    }
+
+    #[test]
+    fn kept_states_are_the_ones_before_each_request() {
+        // The state before request r is r's own number here.
+        let mut kept = Kept::new(3, 3);
+        for before in 4..=9 {
+            kept.keep(before, before);
+        }
+        assert_eq!(kept.rewind(6), Some(&6));
+        assert_eq!(kept.0.keys().copied().collect::<Vec<_>>(), [3, 4, 5, 6]);
+        // Running 6 and 7 again keeps the states before 7 and 8 anew.
+        kept.keep(7, 70);
+        kept.keep(8, 80);
+        kept.forget(5);
+        assert_eq!(kept.0.keys().copied().collect::<Vec<_>>(), [5, 6, 7, 8]);
+        assert_eq!(kept.rewind(7), Some(&70));
+        assert_eq!(kept.rewind(4), None);
+        assert_eq!(kept.rewind(3), None);
+    }
+
+    #[test]
+    fn a_late_entry_finds_its_first_wrong_request() {
+        let pad = |buttons: u16| ControllerState {
+            buttons,
+            ..ControllerState::default()
+        };
+        let applied = |port_2: u16| [Some(pad(0)), Some(pad(port_2)), None, None];
+        let mut speculation = Speculation {
+            frontier: 10,
+            used: [applied(1), applied(1), applied(1), applied(1)].into(),
+            ..Speculation::default()
+        };
+        // Port 1 is this peer's own; port 2 arrived for 10 and 12 only.
+        let known = |request: u32, port: usize| match (port, request) {
+            (0, _) => Some(pad(0)),
+            (1, 10) => Some(pad(1)),
+            (1, 12) => Some(pad(4)),
+            _ => None,
+        };
+        assert_eq!(speculation.wrong(known), Some(12));
+        // Confirming never passes a request that applied a wrong entry.
+        let mut unchecked = Speculation {
+            frontier: 10,
+            used: speculation.used.clone(),
+            ..Speculation::default()
+        };
+        unchecked.confirm(|request, port| known(request, port).or(Some(pad(1))));
+        assert_eq!(unchecked.frontier, 12);
+        speculation.confirm(known);
+        assert_eq!((speculation.frontier, speculation.used.len()), (11, 3));
+        // Run again from 12 with what is known: 11 is still predicted.
+        speculation.used[1] = applied(4);
+        speculation.used[2] = applied(4);
+        assert_eq!(speculation.wrong(known), None);
+        let all = |request: u32, port: usize| match (port, request) {
+            (0, _) => Some(pad(0)),
+            (1, 11) => Some(pad(1)),
+            (1, _) => known(request, port).or(Some(pad(4))),
+            _ => None,
+        };
+        assert_eq!(speculation.wrong(all), None);
+        speculation.confirm(all);
+        assert_eq!((speculation.frontier, speculation.used.len()), (14, 0));
+    }
+
+    /// Against a toy machine whose state is every entry applied so far,
+    /// rewinding to the first wrong request and running again with what is
+    /// known ends where applying every entry in order ends, whatever order
+    /// and lateness the entries arrive with.
+    #[test]
+    fn running_again_from_the_first_wrong_request_ends_as_in_order() {
+        let pad = |buttons: u16| ControllerState {
+            buttons,
+            ..ControllerState::default()
+        };
+        for seed in 0..200u64 {
+            let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = |most: u64| {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                random % most
+            };
+            let requests = 40u32;
+            let actual: Vec<u16> = (0..requests).map(|_| next(3) as u16).collect();
+            let arrives: Vec<u32> = (0..requests).map(|r| r + next(6) as u32).collect();
+            let mut speculation = Speculation::default();
+            let mut machine: Vec<Ports> = Vec::new();
+            let known_at = |now: u32| {
+                let actual = &actual;
+                let arrives = &arrives;
+                move |request: u32, port: usize| match port {
+                    0 => Some(pad(0)),
+                    _ => (arrives[request as usize] <= now).then(|| pad(actual[request as usize])),
+                }
+            };
+            let guess = |now: u32, request: u32| -> Ports {
+                let known = known_at(now);
+                let held = (0..requests)
+                    .take_while(|&entry| known(entry, 1).is_some())
+                    .last();
+                let predicted = held.map_or(pad(0), |entry| pad(actual[entry as usize]));
+                [
+                    Some(pad(0)),
+                    Some(known(request, 1).unwrap_or(predicted)),
+                    None,
+                    None,
+                ]
+            };
+            for now in 0..=requests + 6 {
+                if let Some(again) = speculation.rerun(known_at(now)) {
+                    assert_eq!(again.end as usize, machine.len(), "seed {seed}");
+                    machine.truncate(again.start as usize);
+                    for request in again {
+                        let ports = guess(now, request);
+                        machine.push(ports);
+                        speculation.used[(request - speculation.frontier) as usize] = ports;
+                    }
+                }
+                speculation.confirm(known_at(now));
+                if now < requests {
+                    let ports = guess(now, now);
+                    machine.push(ports);
+                    speculation.used.push_back(ports);
+                }
+            }
+            assert_eq!(speculation.frontier, requests, "seed {seed}");
+            let in_order: Vec<Ports> = actual
+                .iter()
+                .map(|&buttons| [Some(pad(0)), Some(pad(buttons)), None, None])
+                .collect();
+            assert_eq!(machine, in_order, "seed {seed}");
         }
     }
 

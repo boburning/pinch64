@@ -541,6 +541,19 @@ that raised the delay kept pace, and none of the ten rooms without it
 did. Three of five four-peer rooms fell behind after the raise, which
 starts their pacing again, for a cause not yet established. The trial
 does not lower the delay, which would skip or merge entries already sent.
+A peer can also [run ahead with rollback](../tools/quic-trial/README.md#rollback-over-the-transport):
+it runs each request on its pace with a remote entry it lacks predicted
+as that port's last held entry, keeps the machine state from before every
+unconfirmed request, and on a different entry restores the state before
+the first wrong request and runs forward again, reporting only confirmed
+digests. All 80 rollback and delay rooms in two rounds matched a plain
+run, but no rollback room kept 60 Hz pace on the 4-vCPU container: a
+request already took about 11 ms of the 16.7 ms field there, and each
+misprediction runs requests again. Rollback rooms with almost no
+mispredictions fell behind too, for a cause not yet established. On that host
+the delay profile, with a delay that covers the round trip, is the one
+that keeps pace; real-GPU headroom for rollback is still owner-only
+evidence.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and
