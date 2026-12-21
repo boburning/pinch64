@@ -1769,8 +1769,11 @@ impl Player {
                 Pending::Restarting
             }
             (Action::CaptureState, Phase::Paused, Pending::None) => Pending::CapturingState,
-            // A quick save keeps playing. Frame advance holds stay paused-only.
-            (Action::CaptureState, Phase::Playing, Pending::None) if output.hold.is_none() => {
+            // A quick save keeps playing. Frame advance holds and runs
+            // toward a Pak change, which pause themselves, take none.
+            (Action::CaptureState, Phase::Playing, Pending::None)
+                if output.hold.is_none() && !output.pak_run =>
+            {
                 Pending::CapturingState
             }
             (Action::LoadState, Phase::Paused, Pending::None) if output.has_state => {
@@ -1906,7 +1909,10 @@ impl Player {
 
     fn sample_menu(&mut self, phase: Phase, pending: Pending) -> (Option<ControllerMenu>, bool) {
         let context = match (phase, pending) {
-            (Phase::Playing, Pending::None) if self.input_active => Some(ControllerMenu::Game),
+            // A quick save keeps the game's controls, including a Back chord.
+            (Phase::Playing, Pending::None | Pending::CapturingState) if self.input_active => {
+                Some(ControllerMenu::Game)
+            }
             (Phase::Paused | Phase::Interrupted, Pending::None) => Some(ControllerMenu::Pause),
             (Phase::Home, Pending::Choosing) => Some(ControllerMenu::Archive),
             (Phase::Home, Pending::ConfirmingRecovery) => Some(ControllerMenu::Recovery),
@@ -3700,6 +3706,9 @@ fn run(
                 }
                 if output.phase == Phase::Playing {
                     output.phase = Phase::Paused;
+                    // A quick save's result belongs to play, as Resume
+                    // clears a paused one.
+                    output.state_result = StateResult::Idle;
                 }
                 output.hold = None;
                 output.pak_run = false;
@@ -3860,7 +3869,16 @@ fn run(
             }
             Action::CaptureState | Action::LoadState => {
                 if let Some(active) = &mut active {
+                    // A step can halt the game after a capture was admitted
+                    // in play. Keep the previous state then.
+                    let stopped = {
+                        let output = exchange.output.lock().unwrap();
+                        !matches!(output.phase, Phase::Playing | Phase::Paused)
+                    };
                     let result = match action {
+                        Action::CaptureState if stopped || active.session.halted().is_some() => {
+                            StateResult::CaptureUnavailable
+                        }
                         Action::CaptureState => active.capture_state(),
                         _ => active.load_state(),
                     };

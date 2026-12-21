@@ -242,7 +242,7 @@ export component AppWindow inherits Window {
         VerticalLayout {
             // Reports, Home setup and archive imports can use this space.
             // None of them has interactive header controls.
-            if !root.reporting && (!root.screen.full || !root.screen.playing)
+            if !root.reporting && (!root.screen.full || !(root.screen.playing || root.screen.quick))
                 && !(root.screen.home && (root.configuring || (root.screen.choosing && root.recovery.importing))) : Rectangle {
                 background: Theme.header;
                 height: controls.preferred-height + (status.below ? status.height + 12px : 0px);

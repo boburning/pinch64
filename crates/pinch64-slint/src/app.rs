@@ -846,7 +846,7 @@ impl Desktop {
             paused: view.phase == Phase::Paused,
             interrupted: view.phase == Phase::Interrupted,
             waiting: view.pending != Pending::None || self.quick.is_some(),
-            quick: self.quick.is_some(),
+            quick: self.quick.is_some_and(QuickRun::hides_menu),
             opening: view.pending == Pending::Opening,
             choosing: view.pending == Pending::Choosing,
             modal: self.picking || self.closing,

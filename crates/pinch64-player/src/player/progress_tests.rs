@@ -1221,8 +1221,21 @@ fn a_quick_save_during_play_keeps_playing_on_a_fresh_schedule() {
     // Play goes on after the capture.
     let field = saved.revision.field;
     wait_for(&mut player, &|view| view.revision.field >= field + 2);
+    // Pausing clears the result, as Resume does.
+    assert!(player.request(Action::Pause));
+    let paused = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!(paused.state_result, StateResult::Idle);
+    assert!(paused.has_state);
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| {
+        view.phase == Phase::Playing && view.pending == Pending::None
+    });
     // A frame advance hold only captures from the pause menu.
     advance(&mut player, 0);
+    assert!(!player.request(Action::CaptureState));
+    // So does a run toward a Pak change, which pauses itself.
+    player.exchange.observation().hold = None;
+    player.exchange.observation().pak_run = true;
     assert!(!player.request(Action::CaptureState));
     player.finish().unwrap();
 }
