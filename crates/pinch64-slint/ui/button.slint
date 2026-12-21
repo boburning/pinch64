@@ -137,6 +137,8 @@ export component Button inherits Rectangle {
     // their own row. Only WrappedButton uses the measured label height.
     min-height: control.min-height;
     out property <length> wrapped-height: max(36px, label.preferred-height + 12px);
+    // The width that keeps a wrapping label on one line.
+    out property <length> unwrapped-width: label.preferred-width + 24px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
     keys := ReleaseScope {

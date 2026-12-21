@@ -78,12 +78,14 @@ games share a file name, the list adds the folder name. A game whose
 file is missing, for example on an unplugged drive, stays listed as not
 found. Choose it again once the drive is back, or choose **Forget**
 beside it. Home checks the files in the background when it starts, when
-you return from a game and when a listed game fails to open, so a
-network drive that does not answer holds up neither Home nor the other
-games. A game counts as there until its check says otherwise. The list
-is `recent.bin` in the profile. It holds file paths only. Deleting it
-removes only the list, never saves or settings. A list written on
-another operating system is ignored and replaced by the next game.
+you return from a game and when a listed game fails to open or is
+cancelled, so a network drive that does not answer holds up neither Home
+nor the other games. A game counts as there until its check says
+otherwise. Opening a game from a drive that does not answer still waits
+for the system to give up, like any other open. The list is `recent.bin`
+in the profile. It holds file paths only. Deleting it removes only the
+list, never saves or settings. A list written on another operating
+system is ignored and replaced by the next game.
 
 When you pass a game on the command line, Pinch64 prepares it while
 the window opens. Play normally starts once the window requests its

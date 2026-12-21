@@ -3482,8 +3482,22 @@ fn recent_games_on_home() {
     until("the missing game shows", &|| {
         rows(&ui) == [("Gone.z64".into(), false), ("Kept.z64".into(), true)]
     });
+    // Its short button keeps its label on one line.
+    let forget = button(&ui, "Forget").size();
+    assert!(forget.width > 50. && forget.height < 50., "{forget:?}");
     // Choosing a missing game tries it, and says why it did not open.
-    ui.invoke_open_recent(0);
+    let key = |key: slint::platform::Key| {
+        for event in [
+            WindowEvent::KeyPressed { text: key.into() },
+            WindowEvent::KeyReleased { text: key.into() },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+    };
+    settle();
+    key(Key::Tab);
+    key(Key::Tab);
+    key(Key::Return);
     until("the open fails", &|| !ui.get_screen().status.is_empty());
     let screen = ui.get_screen();
     assert!(screen.home);
@@ -3492,6 +3506,23 @@ fn recent_games_on_home() {
         "{}",
         screen.status
     );
+    // However fast that was, focus is back on Open game with the reason.
+    settle();
+    assert_eq!(ui.get_recent_focus(), -1);
+    assert!(
+        button(&ui, "Open game")
+            .accessible_description()
+            .unwrap()
+            .contains("Couldn’t read this game")
+    );
+    let picks = std::rc::Rc::new(std::cell::Cell::new(0));
+    let picked = picks.clone();
+    ui.on_request(move |intent| {
+        assert_eq!(intent, Intent::OpenGame);
+        picked.set(picked.get() + 1);
+    });
+    key(Key::Return);
+    assert_eq!(picks.get(), 1);
     // A game that went missing since Home looked is found out by its open.
     std::fs::rename(&kept, directory.path().join("away")).unwrap();
     ui.invoke_open_recent(1);

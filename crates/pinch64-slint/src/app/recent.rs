@@ -16,12 +16,14 @@ use crate::RecentGame;
 type Probe = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// Looks for files without waiting for them. A dead network drive can hold
-/// one look for minutes, so each has its own thread, nothing joins it, and
-/// a file still being looked for is not looked for again.
+/// one look for minutes, so each has its own thread and nothing joins it.
+/// There is one look at a time for each file.
 struct Checks {
     probe: Probe,
     wake: Arc<dyn Fn() + Send + Sync>,
-    waiting: Vec<PathBuf>,
+    /// Files being looked for, and whether to look again instead of
+    /// believing this answer.
+    waiting: Vec<(PathBuf, bool)>,
     answers: mpsc::Receiver<(PathBuf, bool)>,
     answer: mpsc::Sender<(PathBuf, bool)>,
 }
@@ -39,7 +41,7 @@ impl Checks {
     }
 
     fn look(&mut self, file: &Path) {
-        if self.waiting.iter().any(|waiting| waiting == file) {
+        if self.doubt(file) {
             return;
         }
         let (probe, wake, answer) = (self.probe.clone(), self.wake.clone(), self.answer.clone());
@@ -54,15 +56,27 @@ impl Checks {
                 }
             });
         if started.is_ok() {
-            self.waiting.push(file.to_owned());
+            self.waiting.push((file.to_owned(), false));
         }
     }
 
-    fn answered(&mut self) -> Vec<(PathBuf, bool)> {
-        let answers: Vec<_> = self.answers.try_iter().collect();
-        self.waiting
-            .retain(|file| !answers.iter().any(|(answered, _)| answered == file));
-        answers
+    /// Something newer than a look under way is known, so its answer would
+    /// be stale. True when there is such a look.
+    fn doubt(&mut self, file: &Path) -> bool {
+        let waiting = self.waiting.iter_mut().find(|(waiting, _)| waiting == file);
+        waiting.map(|(_, again)| *again = true).is_some()
+    }
+
+    /// The next answer, None once there is no other yet. A doubted look has
+    /// no result and is worth repeating if the file still matters.
+    fn answered(&mut self) -> Option<(PathBuf, Option<bool>)> {
+        let (file, found) = self.answers.try_recv().ok()?;
+        let index = self
+            .waiting
+            .iter()
+            .position(|(waiting, _)| *waiting == file)?;
+        let (_, again) = self.waiting.swap_remove(index);
+        Some((file, (!again).then_some(found)))
     }
 }
 
@@ -123,14 +137,21 @@ impl Recents {
     /// Take the answers so far. True when a row changed.
     fn answered(&mut self) -> bool {
         let mut changed = false;
-        for (game, found) in self.checks.answered() {
+        while let Some((game, found)) = self.checks.answered() {
+            let listed = self.games().contains(&game);
+            let Some(found) = found else {
+                if listed {
+                    self.checks.look(&game);
+                }
+                continue;
+            };
             let known = self.missing.iter().position(|missing| *missing == game);
             match known {
                 Some(index) if found => {
                     self.missing.remove(index);
                     changed = true;
                 }
-                None if !found && self.games().contains(&game) => {
+                None if !found && listed => {
                     self.missing.push(game);
                     changed = true;
                 }
@@ -154,7 +175,8 @@ impl Recents {
             Phase::Playing | Phase::Paused => {
                 let game = self.starting.take().expect("checked above");
                 self.recent = self.recent.with(&game);
-                // It has just been read.
+                // It has just been read, whatever an older look still finds.
+                self.checks.doubt(&game);
                 self.missing.retain(|missing| *missing != game);
                 let profile = profile.to_owned();
                 let previous = self.writing.take();
@@ -201,6 +223,7 @@ impl Recents {
             return false;
         };
         self.recent = recent;
+        self.checks.doubt(&game);
         self.missing.retain(|missing| *missing != game);
         // Rebuild every row, so the one that takes focus is created anew
         // even if another player added a game in the meantime.
@@ -271,6 +294,7 @@ impl Recents {
 mod tests {
     use super::*;
     use slint::Model;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn load(profile: &Path) -> Recents {
         Recents::load(profile, || {})
@@ -380,7 +404,7 @@ mod tests {
         recents.observe(profile, Phase::Home, Pending::Opening);
         assert!(recents.checks.waiting.is_empty());
         recents.observe(profile, Phase::Home, Pending::None);
-        assert_eq!(recents.checks.waiting, [second]);
+        assert_eq!(recents.checks.waiting, [(second, false)]);
         assert!(checked(&mut recents));
         assert!(recents.forget(profile, 0));
         assert_eq!(rows(&recents), [("game.z64".into(), true)]);
@@ -388,38 +412,37 @@ mod tests {
         assert!(!recents.forget(profile, 1));
     }
 
+    /// A list whose first game sits on a drive that answers only when told.
+    fn stuck(profile: &Path) -> (Recents, mpsc::Sender<bool>, Arc<AtomicUsize>) {
+        Recent::add(profile, &profile.join("gone.z64")).unwrap();
+        let dead = profile.join("stuck.z64");
+        Recent::add(profile, &dead).unwrap();
+        let (release, held) = mpsc::channel();
+        let held = std::sync::Mutex::new(held);
+        let looks = Arc::new(AtomicUsize::new(0));
+        let counted = looks.clone();
+        let probe = move |file: &Path| {
+            file == dead && {
+                counted.fetch_add(1, Ordering::SeqCst);
+                held.lock().unwrap().recv().unwrap_or(false)
+            }
+        };
+        let mut recents = Recents::with_probe(profile, Arc::new(probe), Arc::new(|| {}));
+        for _ in 0..1000 {
+            recents.answered();
+            if recents.checks.waiting.len() == 1 && looks.load(Ordering::SeqCst) == 1 {
+                return (recents, release, looks);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the other game never got its answer");
+    }
+
     #[test]
     fn one_dead_drive_holds_up_nothing_else() {
         let directory = tempfile::tempdir().unwrap();
         let profile = directory.path();
-        let gone = profile.join("gone.z64");
-        let stuck = profile.join("stuck.z64");
-        Recent::add(profile, &gone).unwrap();
-        Recent::add(profile, &stuck).unwrap();
-        let (release, held) = mpsc::channel::<()>();
-        let held = std::sync::Mutex::new(held);
-        let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let woken = looks.clone();
-        let dead = stuck.clone();
-        let mut recents = Recents::with_probe(
-            profile,
-            Arc::new(move |file: &Path| {
-                if file == dead {
-                    let _ = held.lock().unwrap().recv();
-                }
-                false
-            }),
-            Arc::new(move || {
-                woken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }),
-        );
-        for _ in 0..1000 {
-            recents.answered();
-            if recents.checks.waiting.len() == 1 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        let (mut recents, release, looks) = stuck(profile);
         // The other game has its answer. The stuck one keeps its row as it
         // was, and looking again starts no second wait for it.
         assert_eq!(
@@ -428,22 +451,37 @@ mod tests {
         );
         recents.look();
         recents.look();
-        assert_eq!(
-            recents
-                .checks
-                .waiting
-                .iter()
-                .filter(|file| **file == stuck)
-                .count(),
-            1
-        );
-        // Forgetting it does not wait either, and a late answer is ignored.
-        assert!(recents.forget(profile, 0));
-        release.send(()).unwrap();
+        assert_eq!(looks.load(Ordering::SeqCst), 1);
+        // The looks asked for since then become one, after this answer.
+        release.send(true).unwrap();
+        release.send(false).unwrap();
         checked(&mut recents);
+        assert_eq!(looks.load(Ordering::SeqCst), 2);
+        assert_eq!(rows(&recents)[0], ("stuck.z64".into(), false));
+        // Forgetting a game does not wait for its look, whose late answer
+        // no longer matters.
+        recents.look();
+        assert!(recents.forget(profile, 0));
+        release.send(false).unwrap();
+        checked(&mut recents);
+        assert_eq!(looks.load(Ordering::SeqCst), 3);
         assert_eq!(rows(&recents), [("gone.z64".into(), false)]);
-        assert_eq!(recents.missing, [gone]);
-        assert!(looks.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        assert_eq!(recents.missing, [profile.join("gone.z64")]);
+    }
+
+    #[test]
+    fn a_look_older_than_the_last_session_is_not_believed() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path();
+        let (mut recents, release, looks) = stuck(profile);
+        recents.opening(Some(profile.join("stuck.z64")));
+        assert!(recents.observe(profile, Phase::Playing, Pending::None));
+        release.send(false).unwrap();
+        release.send(true).unwrap();
+        checked(&mut recents);
+        assert_eq!(looks.load(Ordering::SeqCst), 2);
+        assert_eq!(rows(&recents)[0], ("stuck.z64".into(), true));
+        recents.finish();
     }
 
     #[test]
