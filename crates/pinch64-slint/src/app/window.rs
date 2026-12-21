@@ -68,11 +68,11 @@ impl Placement {
                 return;
             }
             let maximized = native.is_maximized();
+            let monitor = native.current_monitor().map(|m| {
+                let size = m.size().to_logical::<u16>(scale);
+                (size.width, size.height)
+            });
             if self.initial.is_none() {
-                let monitor = native.current_monitor().map(|m| {
-                    let size = m.size().to_logical::<u16>(scale);
-                    (size.width, size.height)
-                });
                 let target = fit(self.current, monitor);
                 self.initial = Some(target);
                 self.current = target;
@@ -91,11 +91,17 @@ impl Placement {
                 }
                 return;
             }
-            self.remember(size.width, size.height, maximized);
+            self.remember(size.width, size.height, maximized, monitor);
         });
     }
 
-    fn remember(&mut self, width: u16, height: u16, maximized: bool) {
+    fn remember(&mut self, width: u16, height: u16, maximized: bool, monitor: Option<(u16, u16)>) {
+        // The X11 window manager can enter fullscreen without either
+        // fullscreen flag changing. A client covering the whole monitor
+        // leaves no room for a normal window. Keep its prior state.
+        if !maximized && monitor.is_some_and(|(w, h)| width >= w && height >= h) {
+            return;
+        }
         self.current.maximized = maximized;
         if !maximized && width >= 420 && height >= 400 {
             self.current.width = width;
@@ -136,6 +142,25 @@ mod tests {
     }
 
     #[test]
+    fn desktop_fullscreen_does_not_replace_the_last_windowed_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut window = Placement::load(directory.path());
+        let monitor = Some((1600, 1050));
+        window.remember(840, 560, false, monitor);
+        for maximized in [false, true] {
+            if maximized {
+                window.remember(1600, 1020, true, monitor);
+            }
+            window.remember(1600, 1050, false, monitor);
+            assert_eq!(window.current.maximized, maximized);
+            assert_eq!((window.current.width, window.current.height), (840, 560));
+        }
+        window.remember(900, 600, false, monitor);
+        assert!(!window.current.maximized);
+        assert_eq!((window.current.width, window.current.height), (900, 600));
+    }
+
+    #[test]
     fn damaged_preference_still_uses_the_small_screen_fallback() {
         let directory = tempfile::tempdir().unwrap();
         let profile = directory.path();
@@ -147,7 +172,7 @@ mod tests {
         let target = fit(window.current, Some((800, 600)));
         assert_eq!((target.width, target.height), (768, 520));
         window.initial = Some(target);
-        window.remember(640, 480, false);
+        window.remember(640, 480, false, Some((1920, 1080)));
         window.save(profile);
         assert_eq!(std::fs::read(&path).unwrap(), b"unsupported");
         assert!(!profile.join("window.lock").exists());
@@ -163,14 +188,14 @@ mod tests {
         assert!(profile.read_dir().unwrap().next().is_none());
         let mut window = Placement::load(profile);
         window.initial = Some(DEFAULT);
-        window.remember(720, 480, false);
-        window.remember(1920, 1010, true);
+        window.remember(720, 480, false, Some((1920, 1080)));
+        window.remember(1920, 1010, true, Some((1920, 1080)));
         assert!(profile.read_dir().unwrap().next().is_none());
         window.save(profile);
         let mut window = Placement::load(profile);
         assert_eq!((window.current.width, window.current.height), (720, 480));
         assert!(window.current.maximized);
-        window.remember(720, 480, false);
+        window.remember(720, 480, false, Some((1920, 1080)));
         assert!(!window.current.maximized);
     }
 }
