@@ -28,6 +28,10 @@ fn game_boy_rom(scratch: &Scratch, name: &str, kind: u8, ram: u8) -> PathBuf {
     let mut rom = vec![0; 0x8000];
     rom[0x147] = kind;
     rom[0x149] = ram;
+    // The header checksum a ZIP member needs (Pan Docs, 014D).
+    rom[0x14d] = rom[0x134..=0x14c]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_sub(*byte).wrapping_sub(1));
     let path = scratch.0.join(name);
     fs::write(&path, rom).unwrap();
     path
@@ -390,15 +394,17 @@ fn ending_by_copy_first_writes_each_game_boy_save_or_keeps_the_session() {
     fs::create_dir_all(&save).unwrap();
     let failure = owner.sync(&session).unwrap_err();
     assert!(failure.status.game_boy_failed(failure.conflicts));
-    assert!(!owner.close_game_boys(&session));
+    let failure = owner.close_game_boys(&session).unwrap_err();
+    assert!(failure.status.game_boy_failed(failure.conflicts));
     assert!(owner.game_boy_unsaved(&session));
 
     // Once the save can be written, its RAM and timer are, and nothing is left.
     fs::remove_dir(&save).unwrap();
-    assert!(owner.close_game_boys(&session));
+    owner.close_game_boys(&session).unwrap();
     assert!(!owner.game_boy_unsaved(&session));
     let written = fs::read(&save).unwrap();
     assert_eq!(written.len(), RAM + CLOCK_FOOTER_BYTES);
     assert_eq!(written[0], 1);
+    // Only Game Boy slots count: here the game card's owner file.
     assert!(!WriteStatus::default().game_boy_failed(1 << 7));
 }

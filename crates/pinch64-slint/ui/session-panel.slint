@@ -69,7 +69,7 @@ export component SessionPanel inherits FocusScope {
         : @tr("Pinch64 couldn’t verify {} in controller {}. The game may erase saves or format the card.", card-name, progress.warning.port);
     private property <string> warning:
         progress.question == Question.card ? @tr("{} Stay paused to copy saves from Game progress first.", card-notice)
-        : progress.question == Question.copy-end ? @tr("The cartridge is still saving. Copying and ending now loses the unfinished write. The copy keeps previously completed saves. Profile files stay unchanged.")
+        : progress.question == Question.copy-end ? @tr("The cartridge is still saving. Copying and ending now loses the unfinished write. The copy keeps previously completed saves. Profile files stay unchanged, except Transfer Pak Game Boy saves, which are written first.")
         : progress.question == Question.end ? @tr("The cartridge is still saving. Ending now will lose the unfinished write. Previously completed saves will be kept.")
         : progress.question == Question.replace ? @tr("You’ll lose the previous temporary state. You can’t undo this.")
         : progress.programming ? @tr("The cartridge is still saving. Restarting now will lose the unfinished write and unsaved play. Cancel and resume to let saving finish.")
@@ -349,7 +349,7 @@ export component SessionPanel inherits FocusScope {
                 }
                 if !root.asking && root.progress.copies : Explanation {
                     text: root.progress.copy-end
-                        ? @tr("Copy saves and end leaves the profile alone. Only a complete copy ends the game.")
+                        ? @tr("Copy saves and end leaves the profile alone, except Transfer Pak Game Boy saves, which are written first. Only a complete copy ends the game.")
                         : @tr("Copy the cartridge save and installed memory cards to a new folder. Profile saves stay unchanged.");
                 }
                 for item in !root.asking && root.progress.copies
@@ -365,7 +365,7 @@ export component SessionPanel inherits FocusScope {
                     enabled: root.idle;
                     preferred: root.progress.focus == item;
                     description: root.feedback != "" ? root.feedback
-                        : item == Intent.copy-end ? @tr("End only after copying current saves. Leave profile files unchanged.")
+                        : item == Intent.copy-end ? @tr("End only after copying current saves. Leave profile files unchanged, except Game Boy saves.")
                         : item == Intent.mupen ? @tr("Export for Mupen64Plus or RMG. Installed cards share one .mpk file.")
                         : item == Intent.project ? @tr("Write cartridge files and a separate .mpk for each installed card for Project64.")
                         : item == Intent.retroarch ? @tr("Write one .srm for the Mupen64Plus-Next or ParaLLEl-N64 core in RetroArch.")

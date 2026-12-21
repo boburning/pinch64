@@ -518,8 +518,12 @@ fn unrelated_member_cannot_overlap_a_cartridge() {
 fn game_boy(fill: u8) -> Vec<u8> {
     let mut rom = vec![fill; 0x8000];
     rom[0x100..0x150].fill(0);
+    rom[0x134..0x13b].copy_from_slice(b"PINCH64");
     rom[0x147] = 0x03;
     rom[0x149] = 2;
+    rom[0x14d] = rom[0x134..=0x14c]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_sub(*byte).wrapping_sub(1));
     rom
 }
 
@@ -550,6 +554,18 @@ fn a_game_boy_rom_opens_raw_or_as_the_one_cartridge_in_a_zip() {
         open(&scratch.file("two.zip", &two)),
         Err(Error::Unsupported(reason)) if reason.contains("more than one")
     ));
+    // A 32 KiB battery save can look like a cartridge but for its checksum.
+    let mut save = vec![0; 0x8000];
+    save[0x147] = 0x03;
+    save[0x149] = 2;
+    let with_save = archive(
+        CompressionMethod::Deflated,
+        &[("game.sav", &save), ("game.gb", &rom), ("dir/", b"")],
+    );
+    assert_eq!(
+        open(&scratch.file("with-save.zip", &with_save)).unwrap(),
+        rom
+    );
     let none = archive(CompressionMethod::Stored, &[("game.z64", &game())]);
     assert!(matches!(
         open(&scratch.file("none.zip", &none)),

@@ -3293,7 +3293,17 @@ fn run(
                 let game = active.as_mut().expect("open game");
                 // A copy holds no Game Boy saves. Write them first, and keep
                 // the session if that fails rather than drop their progress.
-                let result = if end_after_copy && !game.progress.close_game_boys(&game.session) {
+                let closed = if end_after_copy {
+                    game.progress.close_game_boys(&game.session)
+                } else {
+                    Ok(())
+                };
+                let result = if let Err(failure) = closed {
+                    // Show the failing save, so that the end is not offered again.
+                    game.conflicts |= failure.conflicts;
+                    game.writes.full |= failure.status.full;
+                    game.writes.unconfirmed |= failure.status.unconfirmed;
+                    game.writes.other |= failure.status.other;
                     Err(std::io::Error::other(
                         "a copy holds no Game Boy saves, and one could not be written",
                     ))
@@ -3321,6 +3331,8 @@ fn run(
                 let mut output = exchange.output.lock().unwrap();
                 output.save_copy = Some(result);
                 output.copy_target = copy_target;
+                output.conflicts = game.conflicts;
+                output.writes = game.writes;
                 output.pending = Pending::None;
             }
             Action::ChangePak(port, choice, card) => {

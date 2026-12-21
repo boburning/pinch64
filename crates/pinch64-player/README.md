@@ -199,7 +199,9 @@ the source, active files, owner records and history.
   concluding a session by copy, a still-pending cartridge operation can be
   lost. Concluding by copy first writes the Transfer Pak cartridges' saves
   in place; it is not offered while one of them is failing, and the
-  session stays open if one cannot be written then.
+  session stays open if one cannot be written then. After a transfer
+  between the two cartridges, the profile holds only the Game Boy half
+  until the copy's cartridge save is restored.
 - **Receipt.** [The receipt reader and writer](src/progress/receipt.rs)
   use `complete.sha256`. The ASCII first line is `Pinch64 copy 2`. Each
   entry has a lowercase SHA-256, two spaces and the original filename.

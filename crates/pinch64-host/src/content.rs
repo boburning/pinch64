@@ -311,7 +311,7 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
 }
 
 /// The largest Game Boy ROM, 8 MiB (Pan Docs, The Cartridge Header, 0148).
-pub const GAME_BOY_ROM_LIMIT: usize = 0x8000 << 8;
+pub(crate) const GAME_BOY_ROM_LIMIT: usize = 0x8000 << 8;
 
 /// Read a Game Boy cartridge ROM from a raw dump, or from a ZIP whose one
 /// member passes the Game Boy header check. The ZIP is checked as strictly
@@ -319,6 +319,10 @@ pub const GAME_BOY_ROM_LIMIT: usize = 0x8000 << 8;
 pub fn open_game_boy(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
     let control = Control::new(cancel);
     control.check()?;
+    // Opening a FIFO for reading would wait for a writer.
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a regular file").into());
+    }
     let mut source = File::open(path)?;
     let metadata = source.metadata()?;
     if !metadata.is_file() {
@@ -369,11 +373,21 @@ pub fn open_game_boy(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, Error>
         {
             continue;
         }
-        charge(&mut expansion_left, size)?;
+        // Probe the header first: a raw 32 KiB battery save beside the ROM
+        // must not pass as a cartridge.
         let mut member = member_reader(&entry, reader, data)?;
+        let mut header = [0; GAME_BOY_HEADER_END];
+        charge(&mut expansion_left, header.len() as u64)?;
+        member.read_exact(&mut header).map_err(zip_read)?;
+        if !game_boy_header_checks(&header) {
+            continue;
+        }
+        charge(&mut expansion_left, size - header.len() as u64)?;
         let mut bytes = allocate(size as usize)?;
+        bytes[..header.len()].copy_from_slice(&header);
         let mut crc = crc32fast::Hasher::new();
-        for chunk in bytes.chunks_mut(CHUNK) {
+        crc.update(&header);
+        for chunk in bytes[header.len()..].chunks_mut(CHUNK) {
             control.check()?;
             member.read_exact(chunk).map_err(zip_read)?;
             crc.update(chunk);
@@ -398,6 +412,17 @@ pub fn open_game_boy(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, Error>
     found.ok_or(Error::Unsupported(
         "the ZIP has no supported Game Boy cartridge",
     ))
+}
+
+const GAME_BOY_HEADER_END: usize = 0x150;
+
+/// The header checksum the Game Boy boot ROM checks before running a
+/// cartridge (Pan Docs, The Cartridge Header, 014D).
+fn game_boy_header_checks(header: &[u8; GAME_BOY_HEADER_END]) -> bool {
+    let sum = header[0x134..=0x14c]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_sub(*byte).wrapping_sub(1));
+    sum == header[0x14d]
 }
 
 impl ArchiveChoices {

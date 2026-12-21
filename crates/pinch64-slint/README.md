@@ -236,9 +236,12 @@ changed the profile, keep both versions.
 After a failed attempt to end, **Copy saves and end…** can end the session
 after a successful copy. **Ending while the cartridge is still saving loses
 the unfinished write.** The copy keeps completed saves and leaves the
-profile files unchanged. Reopening the game uses the profile files.
-Game Boy saves are not copied: ending writes them to the profile first,
+profile files unchanged, except Game Boy saves. Those are not copied: a
+Transfer Pak cartridge's save is written to the profile before the copy,
 and the option is not offered while one of them cannot be written.
+Reopening the game uses the profile files. After a transfer between the
+Game Boy and N64 cartridges, the profile then holds only the Game Boy
+half: restore the copy's cartridge save to keep the transfer whole.
 
 | Export destination | Card data |
 | --- | --- |

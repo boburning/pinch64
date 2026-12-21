@@ -207,7 +207,7 @@ impl WriteStatus {
     /// Whether a Transfer Pak cartridge's save failed to write or was
     /// changed elsewhere, given the same failure's conflict mask.
     pub fn game_boy_failed(&self, conflicts: u32) -> bool {
-        let mask = 0xf << GAME_BOY_SLOT;
+        let mask = ((1 << PORTS) - 1) << GAME_BOY_SLOT;
         (self.full | self.unconfirmed | self.other | conflicts) & mask != 0
     }
 }
@@ -1014,7 +1014,8 @@ impl Progress {
                 continue;
             };
             // A raw dump, or a ZIP holding one Game Boy ROM. Nothing cancels
-            // this read; the 8 MiB ROM limit and the read deadline bound it.
+            // this read; the ROM and archive limits and the read deadline
+            // bound it once the regular file is open.
             let rom: Arc<[u8]> =
                 pinch64_host::content::open_game_boy(rom_path, &AtomicBool::new(false))
                     .map_err(|error| {
@@ -1641,16 +1642,22 @@ impl Progress {
     /// Write the Transfer Pak cartridges' saves as the session ends,
     /// whatever else is blocked. [`Self::copy_saves`] does not copy Game
     /// Boy saves, so a copy can end the session only after this succeeds.
-    pub(crate) fn close_game_boys(&mut self, session: &CartridgeSession) -> bool {
+    pub(crate) fn close_game_boys(
+        &mut self,
+        session: &CartridgeSession,
+    ) -> Result<(), SyncFailure> {
         let mut failure = SyncFailure::default();
         self.sync_game_boys(session, true, &mut failure);
-        failure.conflicts == 0
-            && failure.status == WriteStatus::default()
-            && !self.game_boy_unsaved(session)
+        if failure.conflicts == 0 && failure.status == WriteStatus::default() {
+            Ok(())
+        } else {
+            Err(failure)
+        }
     }
 
     /// Whether [`Self::sync_closing`] would write a Transfer Pak
     /// cartridge's save.
+    #[cfg(test)]
     pub(crate) fn game_boy_unsaved(&self, session: &CartridgeSession) -> bool {
         self.game_boys.iter().enumerate().any(|(port, game_boy)| {
             game_boy
