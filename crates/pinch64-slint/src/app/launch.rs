@@ -37,6 +37,14 @@ pub(super) enum StartFullscreen {
 }
 
 impl StartFullscreen {
+    /// The command-line open was accepted. Its failure can be published
+    /// before the first observation shows it opening.
+    pub(super) fn accepted(&mut self) {
+        if *self == Self::Asked {
+            *self = Self::Opening;
+        }
+    }
+
     /// Follow one observation. True once, when the session starts.
     pub(super) fn observe(&mut self, phase: Phase, pending: Pending) -> bool {
         match (*self, phase) {
@@ -296,6 +304,21 @@ fn a_fullscreen_start_waits_for_the_command_line_session() {
             .collect();
         (entered, state)
     };
+    // The open was accepted, but failed before any observation showed it.
+    let mut state = StartFullscreen::Asked;
+    assert!(!state.observe(Home, Pending::None));
+    state.accepted();
+    assert!(!state.observe(Home, Pending::None));
+    assert!(!state.observe(Home, Pending::Opening));
+    assert!(!state.observe(Playing, Pending::None));
+    // An open that already showed itself is not set back.
+    let mut state = StartFullscreen::Asked;
+    assert!(!state.observe(Home, Pending::Opening));
+    state.accepted();
+    assert_eq!(state, StartFullscreen::Opening);
+    let mut state = StartFullscreen::Off;
+    state.accepted();
+    assert_eq!(state, StartFullscreen::Off);
     let idle = (Home, Pending::None);
     let opening = (Home, Pending::Opening);
     let choosing = (Home, Pending::Choosing);

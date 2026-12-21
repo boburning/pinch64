@@ -112,10 +112,11 @@ example without a display. A launcher on Windows must
 wait for the process to exit. Without `--exit-after-game`, ending a game
 returns to Home as usual.
 
-Add `--fullscreen` to play the game in fullscreen from the start. F11,
-Alt+Enter or **Exit fullscreen** in the pause menu return to a window, and
-ending the game leaves fullscreen as usual. A game that does not start, or
-stops at once, stays in a window.
+Add `--fullscreen`, which also needs the game, to play it in fullscreen
+from the start. F11, Alt+Enter or **Exit fullscreen** in the pause menu
+return to a window, and ending the game leaves fullscreen as usual. If the
+game cannot be opened or a ZIP choice is cancelled, the window stays as it
+is, also for the next game.
 
 ## Controls
 
