@@ -112,6 +112,27 @@ def timed_run(ticks=172_500_000):
     return a, b
 
 
+def repeated_late_run(requests, lag, reset, ticks=937_500, period=10_000_000):
+    # The same work on every request. Multiple requests here model a
+    # restart after each one, with no intervening waits.
+    a, b = timed_run(requests * ticks)
+    cost = period + lag
+    session = b["session"]
+    session["worker_pacing"].update(
+        requests=240 + requests, late_requests=7 + requests, max_late_ns=max(80_000_000, lag),
+        rebases=1 + (requests if reset else 0), work_ns=3_100_000_000 + requests * cost,
+        requested_wait_ns=950_000_000, elapsed_wait_ns=970_000_000)
+    session["worker_run"].update(
+        requests=requests, late_requests=requests, late_bursts=1, longest_late_burst=requests,
+        consecutive_late=requests, max_work_request=241, max_work_ns=cost,
+        max_late_request=241, max_late_ns=lag, work_over_period=requests,
+        work_over_two_periods=requests if cost > 2 * period else 0,
+        work_over_four_periods=requests if cost > 4 * period else 0,
+        rebased_late_ns=requests * lag if reset else 0, remaining_late_ns=0 if reset else lag)
+    finish = requests * cost
+    return a, b, (1_000_000_000, 0, 1, finish + 2, finish + 4)
+
+
 QPC = (10_000_000, 1000, 1010, 20_001_010, 20_001_020)
 
 
@@ -285,20 +306,29 @@ class PlayerComparison(unittest.TestCase):
         for lag in (160_000_000, 160_000_001):
             for reset in (False, True):
                 with self.subTest(lag=lag, reset=reset):
-                    a, b = timed_run(937_500)
-                    cost = lag + 10_000_000
-                    session = b["session"]
-                    session["worker_pacing"].update(
-                        requests=241, late_requests=8, max_late_ns=lag, rebases=1 + int(reset),
-                        work_ns=3_100_000_000 + cost, requested_wait_ns=950_000_000,
-                        elapsed_wait_ns=970_000_000)
-                    session["worker_run"].update(
-                        requests=1, late_requests=1, late_bursts=1, longest_late_burst=1,
-                        max_work_request=241, max_work_ns=cost, max_late_request=241, max_late_ns=lag,
-                        work_over_period=1, work_over_two_periods=1, work_over_four_periods=1,
-                        rebased_late_ns=lag if reset else 0, remaining_late_ns=0 if reset else lag)
+                    a, b, qpc = repeated_late_run(1, lag, reset)
                     error = None if reset == (lag > 160_000_000) else "lag"
-                    self.compare(a, b, qpc=(1_000_000_000, 0, 1, cost + 2, cost + 4), error=error)
+                    self.compare(a, b, qpc=qpc, error=error)
+
+    def test_slint_a_first_peak_in_the_middle_excludes_earlier_ties(self):
+        a, b, qpc = repeated_late_run(3, 161_000_000, True)
+        self.compare(a, b, qpc=qpc)
+        run = b["session"]["worker_run"]
+        run["max_late_request"] = 242
+        self.compare(a, b, qpc=qpc, error="lag")
+        # Shorten the first request. The third can still tie the second.
+        run["rebased_late_ns"] -= 1
+        run["max_work_request"] = 242
+        b["session"]["worker_pacing"]["work_ns"] -= 1
+        self.compare(a, b, qpc=qpc)
+
+    def test_slint_all_resets_must_cover_the_guest_periods_unless_capped(self):
+        # Two resets of a millisecond each cannot cover 20 ms of guest
+        # time, even when the two periods differ.
+        a, b, qpc = repeated_late_run(2, 1_000_000, True)
+        self.compare(a, b, qpc=qpc, error="lag")
+        a, b, qpc = repeated_late_run(2, 267_000_001, True, ticks=1_875_000, period=20_000_000)
+        self.compare(a, b, qpc=qpc)
 
     def test_slint_interval_cannot_span_a_restart_or_load(self):
         # Resume has already cleared the state message. Even a small rewind

@@ -306,7 +306,8 @@ def schedule_extension(worker, ticks, last):
 
     # Account for the first peak separately when it had to rebase.
     # An earlier peak and a final reset occupy two distinct requests.
-    final_peak = worker["max_late_request"] == last
+    peak_request = worker["max_late_request"]
+    final_peak = peak_request == last
     minimum = rebases * min_reset
     if final_peak and remaining:
         require(remaining == peak, "missing final peak lag")
@@ -314,10 +315,20 @@ def schedule_extension(worker, ticks, last):
         require(rebases >= 1 + int(final_reset and not final_peak) and peak >= min_reset,
                 "missing rebased peak lag")
         minimum += peak - min_reset
-    # A first peak at the end rules out ties with any earlier reset.
-    maximum = rebases * peak
-    if final_peak:
-        maximum -= rebases - int(final_reset)
+    if rebases == requests and peak <= MAX_CATCH_UP_NS:
+        # All resets exceeded sixteen periods. A guest tick is 32/3 ns.
+        # Each rounded period loses at most a third of a nanosecond.
+        min_periods_ns = (32 * ticks - requests + 2) // 3
+        minimum = max(minimum, 16 * min_periods_ns + requests)
+
+    # Each reset before the first peak must fall strictly below it.
+    # Count slots from the peak, excluding the on-time separator before
+    # the tail (or the on-time finish) and any final unrepaid lag.
+    slots = last - peak_request + 1
+    if peak_request < last - worker["consecutive_late"]:
+        slots -= 1
+    slots -= int(remaining > 0)
+    maximum = rebases * peak - max(0, rebases - slots)
     require(minimum <= rebased <= maximum, "invalid rebased lag")
     return rebased + remaining
 
