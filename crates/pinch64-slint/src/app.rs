@@ -982,7 +982,8 @@ impl Desktop {
             status,
             launch_failed: self.exit_after.gamepad_leaves(
                 view.phase == Phase::Home && view.pending == Pending::None,
-                false,
+                // The file picker leaves the Home card in view.
+                self.picking,
                 view.problem,
             ),
         };
