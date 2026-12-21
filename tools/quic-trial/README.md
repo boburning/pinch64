@@ -130,8 +130,8 @@ CARGO_TARGET_DIR=/tmp/quic-target cargo build --release --locked
 
 `--seats` gives each peer's ports, the first peer first, separated by `/`.
 `--ipv6` makes the room listen on `[::1]` instead of `127.0.0.1`. A peer
-that only connects stays on loopback when every link it makes goes to
-loopback. Otherwise it binds any address, IPv6 when any of its links is
+that only connects stays on loopback when every link goes to loopback of
+one family. Otherwise it binds any address, IPv6 when any of its links is
 IPv6, so `peer` can link to another host. A peer that also listens connects
 from its `--listen` address, so for a direct room across hosts give it a
 routable or unspecified one, such as `0.0.0.0:0`.
@@ -306,7 +306,7 @@ refused before boot. A Windows build of the same commit matched over IPv4
 loopback too, host-routed with four peers.
 
 Between WSL and Windows, peers linked through the PC's LAN address,
-192.168.1.3, with `peer` started by hand and listening on `0.0.0.0:0`: host-routed rooms with the host
+192.168.1.3, with `peer` started outside `room` and listening on `0.0.0.0:0`: host-routed rooms with the host
 in WSL and with the host in Windows, and direct rooms with three peers in
 WSL and one in Windows. Every peer exited 0, completed every link and gave
 the same field digests in all 6 rooms, including one with 30% loss and
@@ -324,7 +324,8 @@ in Windows. WSL's mirrored mode reached Windows over IPv4 only on this PC,
 so a cross-host IPv6 check needs a second machine.
 
 These runs bound every connect-only peer to any address of its first
-link's family. With the current rule (loopback for loopback links), one
+link's family. With the current rule (loopback for loopback links), on
+commit 7fae907e, one
 four-peer room of each topology over IPv4 and IPv6 loopback, an IPv6
 `guest-key` refusal, a direct Windows loopback room, and one host-routed
 and one direct room between WSL and Windows all matched again.
