@@ -11,15 +11,18 @@ use pinch64_core::{
 use pinch64_host::{CartridgeField, CartridgeSession, RdpDevice, Renderer};
 use std::time::Instant;
 
-/// Main-thread CPU seconds (user + system), so renderer threads are excluded.
 thread_local!(static STUB_CPU: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) });
 
+/// Calling thread's CPU seconds (CLOCK_THREAD_CPUTIME_ID), so renderer
+/// threads are excluded and the reading is not tick-granular.
 fn thread_cpu() -> f64 {
-    let mut u: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: `u` is a valid rusage for the call to fill.
-    unsafe { libc::getrusage(libc::RUSAGE_THREAD, &mut u) };
-    let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 * 1e-6;
-    t(u.ru_utime) + t(u.ru_stime)
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `t` is a valid timespec for the call to fill.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    t.tv_sec as f64 + t.tv_nsec as f64 * 1e-9
 }
 
 const SP_STATUS: u32 = 0xA404_0010;
@@ -233,6 +236,148 @@ fn ordinary_arm(s: &mut CartridgeSession) -> (u64, f64, u16, Vec<u8>) {
     )
 }
 
+/// A device-register access run by the parked CPU (bridge mechanism M1).
+#[derive(Clone, Copy)]
+enum RegOp {
+    Store(u32, u32),
+    Load(u32),
+}
+
+/// Code area above the 4 MiB SM64 is told about; never synced (contract N1).
+const REG_CODE: u32 = 0x007F_0000;
+const REG_RESULTS: u32 = 0x007F_8000;
+
+fn lui(rt: u32, v: u32) -> u32 {
+    0x3C00_0000 | (rt << 16) | (v >> 16)
+}
+fn ori(rt: u32, v: u32) -> u32 {
+    0x3400_0000 | (rt << 21) | (rt << 16) | (v & 0xFFFF)
+}
+
+/// Run `ops` on the parked CPU as uncached straight-line code that ends in a
+/// self-branch, and return the loaded words in order with the ticks taken.
+fn run_regs(m: &mut Machine, ops: &[RegOp]) -> (Vec<u32>, u64) {
+    let mut code = Vec::new();
+    let mut loads = 0u32;
+    for op in ops {
+        match *op {
+            RegOp::Store(addr, value) => {
+                code.extend([lui(9, addr), ori(9, addr), lui(8, value), ori(8, value)]);
+                code.push(0xAD28_0000); // sw t0, 0(t1)
+            }
+            RegOp::Load(addr) => {
+                let slot = 0xA000_0000 | (REG_RESULTS + 4 * loads);
+                code.extend([lui(9, addr), ori(9, addr), 0x8D28_0000]); // lw t0, 0(t1)
+                code.extend([lui(10, slot), ori(10, slot), 0xAD48_0000]); // sw t0, 0(t2)
+                loads += 1;
+            }
+        }
+    }
+    let park = 0xA000_0000u32 | (REG_CODE + 4 * code.len() as u32);
+    code.extend([0x1000_FFFF, 0]);
+    assert!(m.e20_store_words(PhysicalAddress(REG_CODE), &code));
+    m.e20_park(VirtualAddress(0xFFFF_FFFF_A000_0000 | u64::from(REG_CODE)));
+    let t0 = m.observe_cpu().time.ticks();
+    let park = VirtualAddress(0xFFFF_FFFF_0000_0000 | u64::from(park));
+    let r = m.run(RunRequest {
+        stop_at: Some(park),
+        instruction_budget: 10_000,
+        event_at: None,
+    });
+    assert!(matches!(r.exit, ExecutionExit::ReachedPc), "{:?}", r.exit);
+    let ram = m.e20_rdram();
+    let out = (0..loads as usize)
+        .map(|i| {
+            let a = REG_RESULTS as usize + 4 * i;
+            u32::from_be_bytes(ram[a..a + 4].try_into().unwrap())
+        })
+        .collect();
+    (out, m.observe_cpu().time.ticks() - t0)
+}
+
+/// Advance machine time with the CPU parked in a cached self-branch.
+fn advance_parked(m: &mut Machine, ticks: u64) {
+    let park = REG_CODE + 0x4000;
+    assert!(m.e20_store_words(PhysicalAddress(park), &[0x1000_FFFF, 0]));
+    m.e20_park(VirtualAddress(0xFFFF_FFFF_8000_0000 | u64::from(park)));
+    let end = m.observe_cpu().time.ticks() + ticks;
+    while m.observe_cpu().time.ticks() < end {
+        let now = m.observe_cpu().time.ticks();
+        m.run(RunRequest {
+            stop_at: None,
+            instruction_budget: u64::MAX / 4,
+            event_at: Some(pinch64_core::GuestTime::from_ticks((now + 20_000).min(end))),
+        });
+    }
+}
+
+/// Bridge register check: interrupt acknowledge, VI origin and an AI buffer
+/// through the parked CPU, after a completed task.
+fn register_check(m: &mut Machine) {
+    const MI_INTR: u32 = 0xA430_0008;
+    const SP_STATUS: u32 = 0xA404_0010;
+    const VI_ORIGIN: u32 = 0xA440_0004;
+    const VI_CURRENT: u32 = 0xA440_0010;
+    const AI_DRAM: u32 = 0xA450_0000;
+    const AI_LEN: u32 = 0xA450_0004;
+    const AI_STATUS: u32 = 0xA450_000C;
+    use RegOp::*;
+    println!("rdram_bytes={}", m.e20_rdram().len());
+    let (v, t) = run_regs(m, &[Load(MI_INTR), Store(SP_STATUS, 0x8), Load(MI_INTR)]);
+    println!(
+        "sp_ack: mi_intr_before={:#x} after={:#x} ticks={t}",
+        v[0], v[1]
+    );
+    let (v, t) = run_regs(m, &[Load(VI_ORIGIN)]);
+    let old = v[0];
+    let (w, t2) = run_regs(
+        m,
+        &[
+            Store(VI_ORIGIN, 0x0070_0000),
+            Load(VI_ORIGIN),
+            Store(VI_ORIGIN, old),
+            Load(VI_ORIGIN),
+        ],
+    );
+    println!(
+        "vi_origin: old={old:#x} written_readback={:#x} restored={:#x} ticks={}",
+        w[0],
+        w[1],
+        t + t2
+    );
+    // A silent 4 KiB AI buffer in the unsynced area.
+    let (v, t) = run_regs(
+        m,
+        &[
+            Load(AI_STATUS),
+            Load(AI_LEN),
+            Store(AI_DRAM, 0x0070_0000),
+            Store(AI_LEN, 0x1000),
+            Load(AI_LEN),
+            Load(AI_STATUS),
+        ],
+    );
+    println!(
+        "ai_buffer: status_before={:#x} len_before={:#x} len_after={:#x} status_after={:#x} ticks={t}",
+        v[0], v[1], v[2], v[3]
+    );
+    advance_parked(m, 1_600_000);
+    let (v, _) = run_regs(
+        m,
+        &[
+            Load(MI_INTR),
+            Load(AI_LEN),
+            Store(AI_STATUS, 0),
+            Store(VI_CURRENT, 0),
+            Load(MI_INTR),
+        ],
+    );
+    println!(
+        "after_one_field_parked: mi_intr={:#x} ai_len={:#x} mi_intr_after_ai_vi_ack={:#x}",
+        v[0], v[1], v[2]
+    );
+}
+
 fn stub_words(value: u32) -> Vec<u32> {
     vec![
         0x3C09_A404,                    // lui  t1, 0xA404
@@ -330,10 +475,19 @@ fn main() {
     let image = std::fs::read(&args[1]).expect("image");
     let fields: u32 = args[2].parse().unwrap();
     let tasks: u32 = args[3].parse().unwrap();
-    let mut s = CartridgeSession::boot(image, None).expect("boot");
+    // E20_EXP: 8 MiB of RDRAM, as the N1 machine has (contract N1).
+    let hardware = pinch64_host::LaunchHardware {
+        expansion_pak: std::env::var_os("E20_EXP").is_some(),
+        ..Default::default()
+    };
+    let mut s = CartridgeSession::boot_with_hardware(image, None, hardware).expect("boot");
     s.set_native_rsp(true);
-    let renderer = Renderer::scaled(RdpDevice::Own, false, pinch64_host::RenderScale::Native)
-        .expect("renderer");
+    let renderer = Renderer::scaled(
+        RdpDevice::Own,
+        std::env::var_os("E20_EXP").is_some(),
+        pinch64_host::RenderScale::Native,
+    )
+    .expect("renderer");
     assert!(s.attach_renderer(renderer));
     for _ in 0..fields {
         s.run_field(ControllerState::default());
@@ -369,6 +523,12 @@ fn main() {
             .find(|a| base[*a as usize..*a as usize + 64].iter().all(|b| *b == 0))
             .expect("a zero area for the stub");
 
+        if std::env::var_os("E20_REGS").is_some() && task_type == 1 {
+            let (_, _, _, status, _) = stub_arm(&mut s, value, stub);
+            println!("task {task}: graphics task halted, sp_status={status:#x}");
+            register_check(s.e20_machine_mut());
+            return;
+        }
         if let Some(n) = std::env::var("E20_REPEAT")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
@@ -377,13 +537,17 @@ fn main() {
             let cpu0 = thread_cpu();
             STUB_CPU.with(|c| c.set(0.0));
             let mut ticks = 0;
+            let mut arm = 0.0;
             for _ in 0..n {
                 s.restore(&capture).expect("restore");
+                let c = thread_cpu();
                 ticks = stub_arm(&mut s, value, stub).0 - t0;
+                arm += thread_cpu() - c;
             }
             println!(
-                "task {task}: at={t0} type={task_type} repeat={n} stub_ticks={ticks} to_halt_ms={:.3} with_restore_and_field_end_ms={:.3}",
+                "task {task}: at={t0} type={task_type} repeat={n} stub_ticks={ticks} to_halt_ms={:.3} arm_through_next_field_ms={:.3} with_restore_ms={:.3}",
                 STUB_CPU.with(|c| c.get()) * 1e3 / f64::from(n),
+                arm * 1e3 / f64::from(n),
                 (thread_cpu() - cpu0) * 1e3 / f64::from(n)
             );
             s.restore(&capture).expect("restore");
