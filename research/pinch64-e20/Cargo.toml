@@ -11,6 +11,7 @@ publish = false
 [workspace]
 
 [dependencies]
+sha2 = "0.11"
 pinch64-core = { path = "../../crates/pinch64-core", features = ["e20-research"] }
 pinch64-host = { path = "../../crates/pinch64-host", features = ["rdp", "native-rsp", "e20-research"] }
 

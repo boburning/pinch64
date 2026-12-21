@@ -64,6 +64,8 @@ struct State {
     audio_frames: u64,
     /// Cumulative AI frames before each controller read.
     audio_at_read: Vec<u64>,
+    scene_log: bool,
+    scenes: Vec<String>,
 }
 
 /// One RSP task in flight under the G1 replay check.
@@ -494,6 +496,13 @@ pub extern "C" fn e20_wait_event(mask: u32, deadline: u64, has_deadline: u32) ->
 /// change applies from its read index on).
 #[unsafe(no_mangle)]
 pub extern "C" fn e20_next_input(buttons: *mut u16, x: *mut i8, y: *mut i8) -> u32 {
+    // E20_STOP_AT_READ=N: end the run just before read N (route windows).
+    let stop = std::env::var("E20_STOP_AT_READ")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok());
+    if stop.is_some_and(|n| with_state(|s| s.input.reads) >= n) {
+        finish();
+    }
     with_state(|s| {
         let read = s.input.reads;
         s.input.reads += 1;
@@ -501,6 +510,27 @@ pub extern "C" fn e20_next_input(buttons: *mut u16, x: *mut i8, y: *mut i8) -> u
         let frames: usize = s.session.take_audio().iter().map(|b| b.samples.len()).sum();
         s.audio_frames += frames as u64;
         s.audio_at_read.push(s.audio_frames);
+        // E20_DUMP_AT_READ=R: the latest presented scanout at read R.
+        if std::env::var("E20_DUMP_AT_READ")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            == Some(read)
+            && let Some(path) = s.scanout.clone()
+        {
+            write_scanout(s, format!("{}.read{read}", path.display()));
+        }
+        // E20_SCENE_LOG: digest of the latest presented scanout at each read.
+        if s.scene_log
+            && let Some(frame) = s.session.frame()
+        {
+            use sha2::Digest as _;
+            let mut hash = sha2::Sha256::new();
+            for px in &frame.rgba {
+                hash.update(&px[..3]);
+            }
+            s.scenes
+                .push(hash.finalize().iter().map(|b| format!("{b:02x}")).collect());
+        }
         let mut state = (0u16, 0i8, 0i8);
         for &(at, b, sx, sy) in &s.input.changes {
             if at <= read {
@@ -584,6 +614,9 @@ fn finish() -> ! {
                 "e20 task check: checked {} rcp_bytes {} mismatched {} runtime_lines_excluded {} worst {:?}",
                 t.checked, t.rcp_bytes, t.mismatched, t.runtime_lines, t.worst
             );
+        }
+        if let Ok(path) = std::env::var("E20_SCENE_LOG") {
+            std::fs::write(path, s.scenes.join("\n")).expect("scene log");
         }
         if let Ok(path) = std::env::var("E20_AUDIO_LOG") {
             let text: String = s.audio_at_read.iter().map(|f| format!("{f}\n")).collect();
@@ -748,6 +781,8 @@ fn main() {
         tasks_started: 0,
         audio_frames: 0,
         audio_at_read: Vec::new(),
+        scene_log: std::env::var_os("E20_SCENE_LOG").is_some(),
+        scenes: Vec::new(),
     });
     // MI mask: SP, AI, VI, DP (SI and PI belong to the runtime).
     let ops = [E20Op {
