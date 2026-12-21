@@ -6,8 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-cranelift-codegen = { version = "=0.138.1", default-features = false, features = ["host-arch", "std"] }
-cranelift-frontend = { version = "=0.138.1", default-features = false, features = ["std"] }
-cranelift-jit = "=0.138.1"
-cranelift-module = "=0.138.1"
-cranelift-native = "=0.138.1"
+cranelift-codegen = { version = "=0.138.2", default-features = false, features = ["host-arch", "std"] }
+cranelift-frontend = { version = "=0.138.2", default-features = false, features = ["std"] }
+cranelift-jit = "=0.138.2"
+cranelift-module = "=0.138.2"
+cranelift-native = "=0.138.2"
