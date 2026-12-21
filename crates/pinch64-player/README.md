@@ -355,7 +355,10 @@ limit (unlimited, or 150 to 500 percent), a slow-motion speed (25, 50 or
 fast-forward and slow-motion keys (Tab and F8 by default). A speed key is
 Tab, Backquote, F3 to F8, F12, or a punctuation key, none of which can
 be a game control, and the two keys differ. Version 1 files, without sound
-or keys, still load with those defaults. A version 2 file is unreadable to
+or keys, still load with those defaults. A key saved as F1, F2 or F10,
+which became quick load, quick save and screenshot keys, loads as that
+control's default, or the other default if that one is taken, until the
+next speed save writes it. A version 2 file is unreadable to
 older builds, which then use their defaults and leave it in place. With a limit, each fast-forward step waits its guest period
 divided by the limit on a schedule that restarts on entry; those waits,
 like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.

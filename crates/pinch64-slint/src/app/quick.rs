@@ -30,6 +30,8 @@ pub(super) struct QuickRun {
     save: bool,
     /// A load from play: pause, load, then resume with the menu hidden.
     from_play: bool,
+    /// The primary pad was already missing, with pause on disconnect on.
+    primary_missing: bool,
     stage: Stage,
 }
 
@@ -55,6 +57,12 @@ struct View {
     phase: Phase,
     pending: Pending,
     state_result: StateResult,
+    /// The primary pad is missing, with pause on disconnect on.
+    primary_missing: bool,
+}
+
+fn primary_missing(view: &Observation) -> bool {
+    view.pause_on_disconnect && view.missing_gamepads & 1 != 0
 }
 
 impl From<&Observation> for View {
@@ -63,6 +71,7 @@ impl From<&Observation> for View {
             phase: view.phase,
             pending: view.pending,
             state_result: view.state_result,
+            primary_missing: primary_missing(view),
         }
     }
 }
@@ -76,6 +85,9 @@ enum Next {
     Load,
     Saved,
     Loaded,
+    /// A load from play during which the primary pad went missing stays
+    /// paused, as the disconnect pause would have.
+    LoadedPadLost,
     /// Play continues after a load from play.
     Resumed,
     /// A save during play was refused; play goes on.
@@ -97,7 +109,13 @@ impl QuickRun {
             Stage::Pausing | Stage::Resuming => Next::Stop,
             Stage::Acting => match (view.state_result, view.phase) {
                 (StateResult::Captured, Phase::Playing | Phase::Paused) if self.save => Next::Saved,
-                (StateResult::Loaded, _) if !self.save => Next::Loaded,
+                (StateResult::Loaded, _) if !self.save => {
+                    if self.from_play && view.primary_missing && !self.primary_missing {
+                        Next::LoadedPadLost
+                    } else {
+                        Next::Loaded
+                    }
+                }
                 // A pause between the result and this observation cleared
                 // it, so the outcome is unknown: say nothing.
                 (StateResult::Idle, _) => Next::Stop,
@@ -116,6 +134,7 @@ struct Start {
     has_state: bool,
     /// Frame advance or a run toward a Pak change owns the next pause.
     held: bool,
+    primary_missing: bool,
 }
 
 impl From<&Observation> for Start {
@@ -124,6 +143,7 @@ impl From<&Observation> for Start {
             phase: view.phase,
             has_state: view.has_state,
             held: view.hold.is_some() || view.pak_run,
+            primary_missing: primary_missing(view),
         }
     }
 }
@@ -160,6 +180,7 @@ impl Start {
         Plan::Request(QuickRun {
             save,
             from_play,
+            primary_missing: self.primary_missing,
             stage,
         })
     }
@@ -224,7 +245,9 @@ impl super::Desktop {
                     self.tell(text.get_state_loaded());
                 }
             }
-            Next::Loaded | Next::Resumed => self.tell(text.get_state_loaded()),
+            Next::Loaded | Next::LoadedPadLost | Next::Resumed => {
+                self.tell(text.get_state_loaded())
+            }
             Next::NotSaved => self.tell(text.get_state_not_saved()),
             Next::Explain => {
                 self.progress.page = progress::Page::Progress;
@@ -264,6 +287,7 @@ mod tests {
             phase,
             pending,
             state_result,
+            primary_missing: false,
         }
     }
 
@@ -271,6 +295,7 @@ mod tests {
         QuickRun {
             save,
             from_play,
+            primary_missing: false,
             stage,
         }
     }
@@ -303,6 +328,7 @@ mod tests {
             phase,
             has_state,
             held,
+            primary_missing: false,
         };
         for save in [true, false] {
             assert_eq!(start(Phase::Playing, true, true).plan(save), Plan::Refuse);
@@ -355,6 +381,18 @@ mod tests {
         for refused in [ProtectProgress, DifferentPaks, SavePending, LoadFailed] {
             assert_eq!(loading.next(view(Paused, None, refused)), Next::Explain);
         }
+        // A primary pad lost meanwhile keeps the game paused, as the
+        // disconnect pause would. One already missing does not.
+        let lost = View {
+            primary_missing: true,
+            ..view(Paused, None, Loaded)
+        };
+        assert_eq!(loading.next(lost), Next::LoadedPadLost);
+        let already = QuickRun {
+            primary_missing: true,
+            ..loading
+        };
+        assert_eq!(already.next(lost), Next::Loaded);
         let resuming = run(false, true, Stage::Resuming);
         assert_eq!(resuming.next(view(Paused, Resuming, Loaded)), Next::Wait);
         assert_eq!(resuming.next(view(Playing, None, Idle)), Next::Resumed);

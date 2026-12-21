@@ -365,6 +365,9 @@ mod tests {
                     ..kept
                 }
             );
+            // The next save writes the replacement keys.
+            loaded.save(profile, loaded).unwrap();
+            assert_eq!(fs::read(&path).unwrap()[11..], [expected.0, expected.1]);
         }
     }
 
