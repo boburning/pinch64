@@ -29,8 +29,8 @@ use std::path::Path;
 
 pub use audio::{AudioHealth, PullHealth, QueueHealth};
 pub use pinch64_core::{SaveBoard, SaveDevice, SaveSource};
-pub use pinch64_host::library;
 pub use pinch64_host::{PakNote, PakSpace, save_migration::Profile as Export};
+pub use pinch64_host::{WriteStateError, library};
 pub use pinch64_sdl::gamepad::PORTS;
 pub use pinch64_sdl::keyboard::Layout as KeyLayout;
 pub use pinch64_sdl::library::{load_folder, save_folder};

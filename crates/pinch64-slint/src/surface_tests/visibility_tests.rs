@@ -1177,6 +1177,96 @@ fn compact_games_folder_reveals_each_action() {
             assert_eq!(button(&ui, name).accessible_enabled(), Some(true), "{name}");
             keystroke(&ui, Key::Tab);
         }
+
+        // Enter on a list that was scrolled away shows it before it opens.
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = opened.clone();
+        ui.on_library_action(move |action, row, _| {
+            assert_eq!((action, row), (crate::LibraryAction::Open, 0));
+            count.set(count.get() + 1);
+        });
+        for _ in 0..5 {
+            keystroke(&ui, Key::Backtab);
+            draw(&ui);
+        }
+        let list = ElementHandle::find_by_element_id(&ui, "LibraryPanel::scroll")
+            .next()
+            .unwrap();
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(
+                list.absolute_position().x + 5.,
+                list.absolute_position().y + 5.,
+            ),
+            delta_x: 0.,
+            delta_y: 4000.,
+        });
+        draw(&ui);
+        keystroke(&ui, Key::Return);
+        draw(&ui);
+        let away = size > 22.;
+        assert_eq!(opened.get(), i32::from(!away), "{size}");
+        keystroke(&ui, Key::Return);
+        assert_eq!(opened.get(), 2 - i32::from(away), "{size}");
         ui.hide().unwrap();
     }
+}
+
+#[test]
+fn new_games_do_not_scroll_the_list_away_from_the_reader() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    let rows = |count: usize| {
+        ModelRc::new(VecModel::from(
+            (0..count)
+                .map(|row| StandardListViewItem::from(slint::format!("{row}.z64")))
+                .collect::<Vec<_>>(),
+        ))
+    };
+    let view = crate::LibraryView {
+        showing: true,
+        folder: "/games".into(),
+        key: "1".into(),
+        selected: -1,
+        ..Default::default()
+    };
+    ui.set_library_games(rows(40));
+    ui.set_library(view.clone());
+    ui.show().unwrap();
+    draw(&ui);
+    keystroke(&ui, Key::DownArrow);
+    draw(&ui);
+    let shown = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).next();
+    assert!(shown("1 of 40. 0.z64").is_some());
+    let list = ElementHandle::find_by_element_id(&ui, "LibraryPanel::list")
+        .next()
+        .unwrap();
+    wheel(&ui, &list, false, -500.);
+    draw(&ui);
+    assert!(shown("1 of 40. 0.z64").is_none());
+    let before = shown("15 of 40. 14.z64").unwrap().absolute_position();
+    ui.set_library_games(rows(41));
+    ui.set_library(crate::LibraryView {
+        key: "2".into(),
+        selected: 0,
+        ..view
+    });
+    draw(&ui);
+    draw(&ui);
+    let after = shown("15 of 41. 14.z64").unwrap().absolute_position();
+    assert!((after.y - before.y).abs() < 1., "{before:?} {after:?}");
+    // The first press goes back to the selected game, and opens nothing.
+    assert_eq!(
+        button(&ui, "Open selected game").accessible_enabled(),
+        Some(false)
+    );
+    keystroke(&ui, Key::DownArrow);
+    draw(&ui);
+    let row = shown("1 of 41. 0.z64").unwrap();
+    assert_eq!(row.accessible_item_selected(), Some(true));
+    ui.hide().unwrap();
 }

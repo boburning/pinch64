@@ -68,14 +68,15 @@ fn run(
     news: &Mutex<Option<News>>,
     wake: &(dyn Fn() + Send + Sync),
 ) {
-    let mut shown = Vec::new();
+    let mut shown = None;
     let mut show = |index: &Index, status, done, total| {
-        let games = index.games();
+        let games = Some(index.games());
+        // The first news always has rows. The panel may still hold old ones.
         let changed = games != shown;
         let mut slot = news.lock().unwrap_or_else(PoisonError::into_inner);
         let waiting = slot.take().and_then(|news| news.games);
         *slot = Some(News {
-            games: changed.then(|| games.clone()).or(waiting),
+            games: if changed { games.clone() } else { waiting },
             status,
             done,
             total,
@@ -144,6 +145,9 @@ pub(super) struct Library {
     games: Vec<Game>,
     selected: Option<Game>,
     revision: u64,
+    status: LibraryStatus,
+    /// Why the last choice failed. It hides the status until the next try.
+    trouble: Option<LibraryStatus>,
     view: LibraryView,
 }
 
@@ -158,6 +162,8 @@ impl Library {
             games: Vec::new(),
             selected: None,
             revision: 0,
+            status: LibraryStatus::default(),
+            trouble: None,
             view: LibraryView::default(),
         }
     }
@@ -186,19 +192,21 @@ impl Library {
         // Cancel the last one before a new one can store its index.
         self.check = None;
         self.view.folder = SharedString::default();
-        self.view.status = LibraryStatus::Ready;
+        self.trouble = None;
+        self.status = LibraryStatus::Ready;
         self.new_key();
         let Some(folder) = &self.folder else { return };
         self.view.folder = folder.to_string_lossy().as_ref().into();
-        self.view.status = LibraryStatus::Checking;
+        self.status = LibraryStatus::Checking;
         (self.view.done, self.view.total) = (0, 0);
         self.check = Check::start(profile.to_owned(), folder.clone(), self.wake.clone());
         if self.check.is_none() {
-            self.view.status = LibraryStatus::Partial;
+            self.status = LibraryStatus::Partial;
         }
     }
 
-    /// Closing the panel stops its check. The next one goes on from there.
+    /// Closing the panel stops its check. The next one goes on from the last
+    /// index that was stored.
     pub(super) fn close(&mut self, focus: bool) {
         self.check = None;
         self.view = LibraryView {
@@ -209,9 +217,14 @@ impl Library {
     }
 
     fn choose(&mut self, profile: &Path, folder: PathBuf) {
-        if pinch64_player::save_folder(profile, &folder, self.folder.as_deref()).is_err() {
-            self.view.status = LibraryStatus::NotSaved;
-            return;
+        match pinch64_player::save_folder(profile, &folder, self.folder.as_deref()) {
+            // Replaced, though storage did not confirm it. A lost choice only
+            // means to choose again.
+            Ok(()) | Err(pinch64_player::WriteStateError::DirectorySync(_)) => {}
+            Err(_) => {
+                self.trouble = Some(LibraryStatus::NotSaved);
+                return;
+            }
         }
         self.folder = Some(folder);
         self.games.clear();
@@ -234,7 +247,7 @@ impl Library {
                 .take()
         });
         let Some(news) = news else { return false };
-        self.view.status = news.status;
+        self.status = news.status;
         self.view.done = news.done as i32;
         self.view.total = news.total as i32;
         let Some(games) = news.games else {
@@ -251,6 +264,7 @@ impl Library {
 
     pub(super) fn project(&mut self, ui: &AppWindow) -> bool {
         let mut rows = self.observe();
+        self.view.status = self.trouble.unwrap_or(self.status);
         self.view.selected = self
             .selected
             .as_ref()
@@ -361,7 +375,6 @@ impl Desktop {
                     desktop.library.close(false);
                     desktop.listed_open = true;
                     desktop.open(ui, game.path, GameOpen::Listed);
-                    return;
                 }
             }
             LibraryAction::ChooseFolder => {
@@ -374,7 +387,7 @@ impl Desktop {
 
     fn choose_folder(state: &Rc<RefCell<Self>>, desktop: &mut Self, ui: &AppWindow) {
         if !ui.window().has_winit_window() {
-            desktop.library.view.status = LibraryStatus::NoPicker;
+            desktop.library.trouble = Some(LibraryStatus::NoPicker);
             return;
         }
         desktop.picking = true;
@@ -404,7 +417,124 @@ impl Desktop {
         });
         if task.is_err() {
             desktop.picking = false;
-            desktop.library.view.status = LibraryStatus::NoPicker;
+            desktop.library.trouble = Some(LibraryStatus::NoPicker);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    const ROM: &[u8] =
+        include_bytes!("../../../pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64");
+
+    struct Fixture {
+        _directory: tempfile::TempDir,
+        profile: PathBuf,
+        folder: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let profile = directory.path().join("profile");
+            let folder = directory.path().join("games");
+            std::fs::create_dir_all(&profile).unwrap();
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("One.z64"), ROM).unwrap();
+            pinch64_player::save_folder(&profile, &folder, None).unwrap();
+            Self {
+                _directory: directory,
+                profile,
+                folder,
+            }
+        }
+
+        fn stored(&self) -> bool {
+            self.profile.join("library.bin").exists()
+        }
+    }
+
+    /// Every check stops at each of its news until it gets a turn, as it
+    /// would on a drive that does not answer.
+    fn held(profile: &Path) -> (Library, Receiver<()>, Sender<()>) {
+        let (stopped, stops) = channel();
+        let (turn, turns) = channel();
+        let turns = Mutex::new(turns);
+        let library = Library::load(profile, move || {
+            let _ = stopped.send(());
+            let _ = turns.lock().unwrap().recv();
+        });
+        (library, stops, turn)
+    }
+
+    fn finish(library: &mut Library) {
+        for _ in 0..2000 {
+            library.observe();
+            if library.status != LibraryStatus::Checking {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the check never ended");
+    }
+
+    #[test]
+    fn leaving_does_not_wait_for_a_stuck_check_and_it_stores_nothing() {
+        let fixture = Fixture::new();
+        let (mut library, stops, turn) = held(&fixture.profile);
+        library.show(&fixture.profile);
+        stops.recv().unwrap();
+        let news = Arc::downgrade(&library.check.as_ref().unwrap().news);
+        // This would hang if it waited for the thread.
+        library.close(true);
+        assert!(!library.showing());
+        assert!(news.upgrade().is_some(), "the check is still stuck");
+        // It ends by itself once the drive answers.
+        drop(turn);
+        while news.upgrade().is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!fixture.stored());
+
+        // One that may finish does store its index.
+        library.show(&fixture.profile);
+        finish(&mut library);
+        assert_eq!(library.games.len(), 1);
+        assert!(fixture.stored());
+    }
+
+    #[test]
+    fn a_stuck_check_leaves_the_next_one_alone() {
+        let fixture = Fixture::new();
+        let (mut library, stops, turn) = held(&fixture.profile);
+        library.show(&fixture.profile);
+        stops.recv().unwrap();
+        library.close(true);
+        library.show(&fixture.profile);
+        assert_eq!(library.status, LibraryStatus::Checking);
+        drop(turn);
+        finish(&mut library);
+        assert_eq!(library.status, LibraryStatus::Ready);
+        assert_eq!(library.games.len(), 1);
+    }
+
+    #[test]
+    fn rows_from_before_do_not_outlive_their_files() {
+        let fixture = Fixture::new();
+        let mut library = Library::load(&fixture.profile, || {});
+        library.show(&fixture.profile);
+        finish(&mut library);
+        assert_eq!(library.games.len(), 1);
+        library.close(true);
+        // As after a check that was left before it stored anything.
+        std::fs::remove_file(fixture.profile.join("library.bin")).unwrap();
+        std::fs::remove_file(fixture.folder.join("One.z64")).unwrap();
+        library.show(&fixture.profile);
+        finish(&mut library);
+        assert_eq!(library.status, LibraryStatus::Ready);
+        assert_eq!(library.games, []);
     }
 }

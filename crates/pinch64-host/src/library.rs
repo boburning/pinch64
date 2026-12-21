@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 const NAME: &str = "library.bin";
+/// Raise the version when more files are recognized: files that held no game
+/// are not read again.
 const HEADER: [u8; 7] = *b"P64LIB\x01";
 /// More candidates than any known collection, and a bound for the file.
 const FILE_LIMIT: usize = 20_000;
@@ -57,15 +59,13 @@ pub struct Game {
     pub kind: Kind,
     /// No copy was there at the last scan.
     pub missing: bool,
-    /// Further files with the same game.
-    pub copies: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Summary {
-    /// A folder below could not be read, or there were too many files.
+    /// Something below could not be read, or was past a limit.
     pub partial: bool,
-    /// None of the known files is there, as with an unmounted drive.
+    /// No known file and no other game is there, as with an unmounted drive.
     pub absent: bool,
 }
 
@@ -117,9 +117,8 @@ impl Index {
         };
         // An unmounted drive can leave an empty folder behind. Keep the
         // whole index then. Otherwise a file that is gone was removed.
-        summary.absent =
+        let absent =
             !self.files.is_empty() && !self.files.keys().any(|path| found.contains_key(path));
-        let absent = summary.absent;
         self.files.retain(|path, entry| {
             entry.missing = !found.contains_key(path);
             !entry.missing || absent || full || unread.iter().any(|below| path.starts_with(below))
@@ -135,7 +134,6 @@ impl Index {
             }) {
                 continue;
             }
-            self.files.remove(&path);
             match identify(&self.folder.join(&path), cancel) {
                 Ok(kind) => {
                     let entry = Entry {
@@ -147,11 +145,18 @@ impl Index {
                     self.files.insert(path, entry);
                 }
                 Err(content::Error::Cancelled) => return Err(ScanError::Cancelled),
-                // Reading failed, which says nothing about the content.
+                // Reading failed, which says nothing about the content. A known
+                // file keeps its old entry, so the next scan tries again.
                 Err(_) => summary.partial = true,
             }
             progress(self, done + 1, total);
         }
+        // The only game may just have a new name.
+        summary.absent = absent
+            && self
+                .files
+                .values()
+                .all(|entry| entry.missing || entry.kind == Kind::Other);
         Ok(summary)
     }
 
@@ -171,15 +176,12 @@ impl Index {
                 path: self.folder.join(path),
                 kind: entry.kind,
                 missing: entry.missing,
-                copies: 0,
             };
             if let Kind::Game { digest, .. } = entry.kind {
                 if let Some(&row) = known.get(&digest) {
-                    let copies = games[row].copies + 1;
                     if games[row].missing && !game.missing {
                         games[row] = game;
                     }
-                    games[row].copies = copies;
                     continue;
                 }
                 known.insert(digest, games.len());
@@ -288,7 +290,8 @@ fn is_candidate(path: &Path) -> bool {
     })
 }
 
-/// Every candidate file below the folder, and whether a limit cut it short.
+/// Every candidate file below the folder, and whether there were too many.
+/// What could not be read, or is too deep, goes to `unread`.
 /// Links to folders are not followed, so there is no way around in circles.
 fn walk(
     folder: &Path,
@@ -296,7 +299,6 @@ fn walk(
     unread: &mut Vec<PathBuf>,
 ) -> Result<(BTreeMap<PathBuf, Found>, bool), ScanError> {
     let mut found = BTreeMap::new();
-    let mut full = false;
     let mut folders = vec![(PathBuf::new(), 0)];
     while let Some((below, depth)) = folders.pop() {
         let entries = match fs::read_dir(folder.join(&below)) {
@@ -324,7 +326,7 @@ fn walk(
                 if depth < DEPTH_LIMIT {
                     folders.push((path, depth + 1));
                 } else {
-                    full = true;
+                    unread.push(path);
                 }
                 continue;
             }
@@ -332,8 +334,13 @@ fn walk(
                 continue;
             }
             // Follows a link to a file.
-            let Ok(metadata) = fs::metadata(entry.path()) else {
-                continue;
+            let metadata = match fs::metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    unread.push(path);
+                    continue;
+                }
             };
             if !metadata.is_file() {
                 continue;
@@ -352,7 +359,7 @@ fn walk(
             found.insert(path, Found { length, modified });
         }
     }
-    Ok((found, full))
+    Ok((found, false))
 }
 
 #[cfg(test)]

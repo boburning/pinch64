@@ -38,6 +38,13 @@ component GameRows inherits ListView {
     accessible-item-count: root.model.length;
     accessible-delegate-focus: root.current-item;
 
+    protected function keep(index: int) {
+        root.from-end = false;
+        root.selection-key = root.request-key;
+        root.selection = index;
+        root.layout-revision += 1;
+    }
+
     protected function select(index: int, backwards: bool) {
         if (index < 0 || index >= root.model.length) { return; }
         // Home/End may target the same row. Its bounds won't change.
@@ -146,8 +153,9 @@ component GameRows inherits ListView {
 // Games to pick from, for a ZIP or the games folder. A new request-key
 // clears the selection.
 export component GameList inherits GameRows {
-    public function select-row(index: int) {
-        root.select(index, false);
+    // Select the row that a game moved to, without scrolling to it.
+    public function keep-row(index: int) {
+        root.keep(index);
     }
 
     public function navigate(forward: bool) {

@@ -112,9 +112,7 @@ fn one_game_in_any_byte_order_or_zip_is_one_entry_and_revisions_are_not() {
     let games = index.games();
     let digest: [u8; 32] = Sha256::digest(&first).into();
     assert_eq!(games[1].kind, Kind::Game { digest, version: 0 });
-    assert_eq!(games[1].copies, 3);
     assert!(matches!(games[0].kind, Kind::Game { version: 1, .. }));
-    assert_eq!(games[0].copies, 0);
     assert_eq!(games[2].kind, Kind::Several);
     assert!(games.iter().all(|game| !game.missing));
 }
@@ -189,6 +187,76 @@ fn an_unplugged_folder_keeps_its_games_and_a_removed_file_leaves() {
 }
 
 #[test]
+fn a_renamed_only_game_is_not_an_absent_folder() {
+    let scratch = Scratch::new();
+    let old = scratch.put("old.z64", &game(1));
+    let mut index = scratch.index();
+    scan(&mut index);
+    fs::rename(old, scratch.games().join("new.z64")).unwrap();
+    assert_eq!(scan(&mut index), (Summary::default(), 1));
+    assert_eq!(names(&index), ["new.z64"]);
+    assert!(!index.games()[0].missing);
+}
+
+#[test]
+fn a_folder_past_the_depth_limit_is_reported_and_keeps_no_removed_file() {
+    let scratch = Scratch::new();
+    scratch.put("1/2/3/4/5/6/7/8/in.z64", &game(1));
+    scratch.put("1/2/3/4/5/6/7/8/9/out.z64", &game(2));
+    let gone = scratch.put("gone.z64", &game(3));
+    let mut index = scratch.index();
+    assert!(scan(&mut index).0.partial);
+    assert_eq!(names(&index), ["gone.z64", "in.z64"]);
+    fs::remove_file(gone).unwrap();
+    assert!(scan(&mut index).0.partial);
+    assert_eq!(names(&index), ["in.z64"]);
+}
+
+/// A link to itself fails for every user, unlike a file without permissions.
+#[cfg(unix)]
+#[test]
+fn a_known_game_that_cannot_be_read_stays() {
+    let scratch = Scratch::new();
+    let path = scratch.put("one.z64", &game(1));
+    scratch.put("two.z64", &game(2));
+    let mut index = scratch.index();
+    scan(&mut index);
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("one.z64", &path).unwrap();
+    assert!(scan(&mut index).0.partial);
+    assert_eq!(names(&index), ["one.z64", "two.z64"]);
+    assert!(index.games()[0].missing);
+}
+
+/// The drive can go away between the walk and the read.
+#[test]
+fn a_changed_game_that_goes_away_before_it_is_read_stays() {
+    let scratch = Scratch::new();
+    let path = scratch.put("one.z64", &game(1));
+    let mut index = scratch.index();
+    scan(&mut index);
+    let known = index.files.clone();
+    let mut changed = game(2);
+    changed.extend([0; 8]);
+    fs::write(&path, &changed).unwrap();
+    let summary = index
+        .scan(&AtomicBool::new(false), |_, done, _| {
+            if done == 0 {
+                fs::remove_file(&path).unwrap();
+            }
+        })
+        .unwrap();
+    assert!(summary.partial);
+    assert_eq!(index.files, known);
+    fs::write(&path, &changed).unwrap();
+    assert_eq!(scan(&mut index), (Summary::default(), 1));
+    assert!(matches!(
+        index.games()[0].kind,
+        Kind::Game { version: 2, .. }
+    ));
+}
+
+#[test]
 fn a_copy_that_is_there_stands_for_one_that_is_not() {
     let scratch = Scratch::new();
     scratch.put("a.z64", &game(1));
@@ -200,7 +268,6 @@ fn a_copy_that_is_there_stands_for_one_that_is_not() {
     let games = index.games();
     assert_eq!(games.len(), 1);
     assert!(games[0].path.ends_with("b.z64") && !games[0].missing);
-    assert_eq!(games[0].copies, 1);
     index.set_missing();
     assert!(index.games()[0].missing);
 }

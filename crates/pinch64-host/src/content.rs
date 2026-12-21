@@ -82,12 +82,16 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 const TIMED_OUT: &str = "opening the game exceeded the time limit";
+const NO_MEMORY: &str = "not enough memory for the cartridge";
 
 impl Error {
     /// Whether another try with the same bytes could end differently.
     pub(crate) fn is_transient(&self) -> bool {
         match self {
-            Self::Read(_) | Self::Changed | Self::Cancelled | Self::Limit(TIMED_OUT) => true,
+            Self::Read(_)
+            | Self::Changed
+            | Self::Cancelled
+            | Self::Limit(TIMED_OUT | NO_MEMORY) => true,
             // A damaged stream also ends in a read error.
             Self::Archive(ZipError::Io(error)) => !matches!(
                 error.kind(),
@@ -655,7 +659,7 @@ fn allocate(len: usize) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(len)
-        .map_err(|_| Error::Limit("not enough memory for the cartridge"))?;
+        .map_err(|_| Error::Limit(NO_MEMORY))?;
     bytes.resize(len, 0);
     Ok(bytes)
 }

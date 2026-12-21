@@ -42,7 +42,7 @@ export component LibraryPanel inherits Rectangle {
         : @tr("{n} game" | "{n} games" % root.rows.length);
 
     // Rows change while files are checked. Their selection follows the game.
-    changed key => { list.select-row(root.library.selected); }
+    changed key => { list.keep-row(root.library.selected); }
 
     background: Theme.surface;
     border-color: Theme.divider;
@@ -68,7 +68,11 @@ export component LibraryPanel inherits Rectangle {
         }
         revision: "\{root.key}/\{list.current-item}/\{list.can-open ? 1 : 0}";
         activate => {
-            if (list.can-open && root.enabled) {
+            // Never open a row that was scrolled out of view.
+            let top = list.absolute-position.y - scroll.bounds.top;
+            if (top < -1px || top + min(list.height, scroll.visible-height - 4px) > scroll.visible-height + 1px) {
+                scroll.reveal(list.absolute-position.y, list.height);
+            } else if (list.can-open && root.enabled) {
                 root.action(LibraryAction.open, list.current-item, root.key);
             }
         }
