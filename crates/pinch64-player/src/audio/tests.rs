@@ -526,3 +526,38 @@ fn pull_reserve_tracks_demand_before_a_shortage_and_clears_on_refill() {
     buffer.begin_session();
     assert_eq!(buffer.queue.lock().unwrap().pulls.requests, 0);
 }
+
+#[test]
+fn fast_forward_sound_plays_without_counting_until_the_interval_ends() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    let capacity = Sound::MAX_QUEUE as usize;
+    for _ in 0..4 {
+        mixer.deliver_uncounted(&buffer, &[batch(capacity)]);
+    }
+    let queued = buffer.snapshot().queued_frames as usize;
+    assert_eq!(queued, capacity, "only the newest audio is kept");
+    assert_eq!(pull_frames(&buffer, 16), vec![PCM; 16]);
+    pull_frames(&buffer, capacity + 8);
+    assert_eq!(mixer.health.batches, 0);
+    assert_eq!(mixer.health.dropped_frames, 0);
+    let pulls = buffer.snapshot().pulls;
+    assert_eq!(
+        (pulls.requests, pulls.short_pulls, pulls.trimmed_frames),
+        (0, 0, 0)
+    );
+    // A step without audio keeps the queue and still counts nothing.
+    mixer.deliver_uncounted(&buffer, &[batch(capacity)]);
+    mixer.deliver_uncounted(&buffer, &[batch(capacity)]);
+    mixer.deliver_uncounted(&buffer, &[]);
+    pull_frames(&buffer, 16);
+    let pulls = buffer.snapshot().pulls;
+    assert_eq!((pulls.requests, pulls.trimmed_frames), (0, 0));
+    // Leaving fast-forward clears the queue, and 1x play counts again.
+    mixer.clear(&buffer);
+    assert_eq!(buffer.snapshot().queued_frames, 0);
+    mixer.deliver(&buffer, &[batch(64)]);
+    pull_frames(&buffer, 8);
+    assert_eq!(mixer.health.batches, 1);
+    assert_eq!(buffer.snapshot().pulls.requests, 1);
+}

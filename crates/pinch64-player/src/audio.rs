@@ -22,6 +22,9 @@ struct Queue {
     short_since_delivery: bool,
     last_request: usize,
     dropped_since_pull: usize,
+    /// Fast-forward sound until a discard: requests, shortages and trims
+    /// stay out of `pulls`, which describe 1x play.
+    uncounted: bool,
     pulls: PullHealth,
 }
 
@@ -43,6 +46,7 @@ impl Default for AudioBuffer {
                 short_since_delivery: false,
                 last_request: 0,
                 dropped_since_pull: 0,
+                uncounted: false,
                 pulls: PullHealth::default(),
             }),
             available: AtomicBool::new(false),
@@ -77,6 +81,9 @@ impl AudioBuffer {
             queue.frames.clear();
             queue.dropped_since_pull = 0;
             queue.reset = true;
+            // Only a discard ends fast-forward sound: its audio may stay
+            // queued across a step without audio.
+            queue.uncounted = false;
         }
         queue.active = false;
         queue.short_since_delivery = false;
@@ -104,7 +111,9 @@ impl AudioBuffer {
             let keep = requested.saturating_add(2 * target);
             let trim = queue.frames.len().saturating_sub(keep);
             queue.frames.drain(..trim);
-            queue.pulls.trimmed_frames += trim as u64;
+            if !queue.uncounted {
+                queue.pulls.trimmed_frames += trim as u64;
+            }
         }
         let supplied = requested.min(queue.frames.len());
         output.clear();
@@ -114,6 +123,9 @@ impl AudioBuffer {
         }
         queue.last_request = requested;
         queue.short_since_delivery |= supplied < requested;
+        if queue.uncounted {
+            return;
+        }
         let low = queue.frames.len() < requested;
         queue.pulls.requests += 1;
         queue.pulls.low_after_pull += u64::from(low);
@@ -184,6 +196,17 @@ impl Mixer {
     pub(crate) fn clear(&mut self, buffer: &AudioBuffer) {
         buffer.finish_interval(true);
         self.guest_silent();
+    }
+
+    /// Deliver fast-forward sound. Only the newest audio fits the queue,
+    /// so it plays in pieces. Neither the producer's health nor the
+    /// device's requests, shortages and trims count it until `clear`
+    /// discards the queue.
+    pub(crate) fn deliver_uncounted(&mut self, buffer: &AudioBuffer, batches: &[AudioBatch]) {
+        buffer.queue.lock().unwrap().uncounted = true;
+        let health = self.health;
+        self.deliver(buffer, batches);
+        self.health = health;
     }
 
     pub(crate) fn deliver(&mut self, buffer: &AudioBuffer, batches: &[AudioBatch]) {

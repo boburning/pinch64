@@ -4,7 +4,7 @@ import { ActionList, Button } from "button.slint";
 import { Theme } from "theme.slint";
 
 export enum KeyboardAction { choose, reset, back }
-export enum KeyboardStatus { ready, saving, saved, reset, canceled, unsupported, unavailable, failed, unsynced }
+export enum KeyboardStatus { ready, saving, saved, reset, canceled, unsupported, unavailable, failed, unsynced, speed-failed, speed-unreadable }
 export struct KeyboardView {
     key: string,
     showing: bool,
@@ -26,7 +26,10 @@ export component KeyboardPanel inherits Rectangle {
         @tr("D-pad up"), @tr("D-pad down"), @tr("D-pad left"), @tr("D-pad right"),
         @tr("A"), @tr("B"), @tr("L"), @tr("R"), @tr("Z"), @tr("C up"),
         @tr("C down"), @tr("C left"), @tr("C right"), @tr("Start"),
+        @tr("Fast-forward"), @tr("Slow motion"),
     ];
+    // The last two rows are speed keys, which use other keys.
+    private property <bool> speed-row: root.keyboard.capture > 18;
 
     pure function key-name(key: string) -> string {
         return key == "<" ? @tr("Left") : key == ">" ? @tr("Right")
@@ -37,13 +40,16 @@ export component KeyboardPanel inherits Rectangle {
     pure function feedback(status: KeyboardStatus) -> string {
         return !root.keyboard.readable ? @tr("Couldn’t read the keyboard settings. Using defaults. Check the profile folder before editing.")
             : root.saving ? @tr("Saving keyboard settings…")
+            : root.capturing && root.speed-row ? @tr("Press Tab, `, a function key other than F9 or F11, or a punctuation key for {}. Shift with it toggles. Esc cancels.", root.names[root.keyboard.capture - 1])
             : root.capturing ? @tr("Press a letter, digit, arrow, Space or Enter for {}. Esc cancels.", root.names[root.keyboard.capture - 1])
             : status == KeyboardStatus.saved ? @tr("Saved. Choosing a key already in use swaps the controls.")
             : status == KeyboardStatus.reset ? @tr("Default keys restored.")
             : status == KeyboardStatus.canceled ? @tr("Key change canceled.")
-            : status == KeyboardStatus.unsupported ? @tr("Use a letter, digit, arrow, Space or Enter without modifiers.")
+            : status == KeyboardStatus.unsupported ? @tr("Use a letter, digit, arrow, Space or Enter without modifiers for game controls, and Tab, `, a function key other than F9 or F11, or punctuation for speed keys.")
             : status == KeyboardStatus.unavailable ? @tr("You can only change keys while paused.")
             : status == KeyboardStatus.failed ? @tr("Couldn’t save. Check the profile folder for changes. Your controls are unchanged.")
+            : status == KeyboardStatus.speed-failed ? @tr("Game keys restored. Couldn’t save the speed keys. Check the profile folder.")
+            : status == KeyboardStatus.speed-unreadable ? @tr("Couldn’t read the speed settings, so the speed keys can’t change. Check the profile folder.")
             : status == KeyboardStatus.unsynced ? @tr("Keys updated. Storage could not confirm the save. Check your settings next time.")
             : @tr("Choose a control, then press a key. Used keys swap controls. Changes save immediately.");
     }
