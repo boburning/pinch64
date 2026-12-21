@@ -719,11 +719,16 @@ impl Desktop {
         self.progress.reconcile(&next, self.closing);
         if self.speed_saving && next.pending != Pending::SavingSettings {
             self.speed_saving = false;
-            if !matches!(
-                next.edit_result,
-                Some(pinch64_player::EditResult::Saved | pinch64_player::EditResult::Unsynced)
-            ) {
-                self.message = ui.global::<crate::PlayerMessages>().get_speed_not_saved();
+            let messages = ui.global::<crate::PlayerMessages>();
+            match next.edit_result {
+                Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
+                    self.message = messages.get_speed_not_saved();
+                }
+                Some(pinch64_player::EditResult::Unsynced) => {
+                    self.message = messages.get_speed_unsynced();
+                }
+                // A worker failure explains itself.
+                _ => {}
             }
         }
         let enter_game = next.phase == Phase::Playing
@@ -781,6 +786,7 @@ impl Desktop {
         } else {
             problem_message(ui, view.problem)
         };
+        let speed = self.player.speed();
         let screen = Screen {
             home: view.phase == Phase::Home,
             copied_folder: if view.phase == Phase::Home && view.problem == Problem::None {
@@ -819,8 +825,8 @@ impl Desktop {
             held_blank: view.hold.is_some_and(|hold| hold.blank),
             fast_forward: view.fast_forward.is_some(),
             slow_motion: view.slow_motion && view.fast_forward.is_none(),
-            fast_limit: i32::from(self.player.speed().fast_limit),
-            slow_speed: i32::from(self.player.speed().slow_speed),
+            fast_limit: i32::from(speed.fast_limit),
+            slow_speed: i32::from(speed.slow_speed),
             speed_editable: self.speed_readable && !self.speed_saving,
             speed: view
                 .fast_forward

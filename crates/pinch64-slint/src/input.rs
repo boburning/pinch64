@@ -45,7 +45,7 @@ enum Held {
     Suppress,
 }
 
-/// Held for uncapped play, or with Shift toggles it, as in other
+/// Held for fast-forward, or with Shift toggles it, as in other
 /// emulators. Escape, not Tab, leaves the game for the pause menu. No game
 /// control can be assigned to it.
 pub const FAST_FORWARD: KeyCode = KeyCode::Tab;

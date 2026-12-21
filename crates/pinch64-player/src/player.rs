@@ -1919,7 +1919,8 @@ impl Player {
         (settled.filter(|_| ready), reserve_buttons)
     }
 
-    /// Run timed play uncapped while `on` from the keyboard. The event
+    /// Fast-forward while `on` from the keyboard, uncapped unless the
+    /// profile sets a limit. The event
     /// thread turns this off whenever the game loses its keys, so a release
     /// is never missed. Holding Back and the right trigger on the primary
     /// gamepad also fast-forwards while the game has the controls.
@@ -1928,7 +1929,8 @@ impl Player {
         self.publish_speed();
     }
 
-    /// Run timed play at half speed while `on`, with audio muted. Like
+    /// Run timed play at the profile's slow-motion speed while `on`, with
+    /// audio muted. Like
     /// fast-forward, the event thread turns it off whenever the game
     /// loses its keys, and Back with the left trigger also holds it.
     /// Fast-forward takes precedence while both are on.
@@ -2779,7 +2781,7 @@ struct Active {
     mixer: Mixer,
 }
 
-/// Host side of an uncapped run. Guest work is never changed by it.
+/// Host side of a fast-forward run. Guest work is never changed by it.
 struct FastRun {
     window_start: Instant,
     window_ticks: u64,
@@ -2923,7 +2925,7 @@ impl Active {
         ))
     }
 
-    /// Enter or leave uncapped play before a step. Leaving re-anchors the
+    /// Enter or leave fast-forward before a step. Leaving re-anchors the
     /// 1x schedule at the current host time so no catch-up burst follows,
     /// and paced health restarts with an empty audio queue.
     fn set_fast(&mut self, fast: bool, exchange: &Exchange, now: Instant, ticks: u64) {

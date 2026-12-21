@@ -297,7 +297,8 @@ drops the in-memory code cache.
 
 ### Fast-forward and slow motion
 
-`Player::set_fast_forward` asks for uncapped timed play from the keyboard.
+`Player::set_fast_forward` asks for fast-forward from the keyboard, uncapped
+unless the profile sets a limit.
 Holding Back with the right trigger on the primary gamepad asks for it as
 well, only while the game has the controls. Only a trigger pressed after
 Back goes down changes speed, and it does not reach the game until it is
@@ -309,10 +310,11 @@ its keys. Each timed step reads it
 as the step starts. The guest runs exactly as at 1x: the same requests,
 inputs and guest clocks. Only host behavior changes:
 
-- Steps start without waiting. Audio is muted: each step drops its guest
+- Steps start without waiting unless a limit is set. Audio is muted: each step drops its guest
   audio and clears the output queue.
 - Pictures follow a 60 Hz host schedule: a field produces one only when
-  its step starts nearest the next due time, and slower hosts picture every
+  its step starts nearest the next due time (with a limit, the first step
+  at or after it), and slower hosts picture every
   field. Other fields use `CartridgeSession::set_pictures(false)`, so they
   skip the scanout wait and readback, and the previous picture stays on
   screen.
@@ -359,7 +361,7 @@ cost and completion relative to a deadline separate.
 Pause retains the run and window. Resume, restart, a successful load, a
 halt, a request without guest progress, entering a frame-advance hold or a
 frame-advance step clears them.
-Fast-forward also clears them as it starts and ends. Its uncapped steps stay
+Fast-forward also clears them as it starts and ends. Its steps stay
 out of the paced `worker_pacing` totals, the run, the window and input
 sampling, which all describe 1x play. `worker_pacing.uncapped_requests`
 counts them, so a paced interval must see it unchanged. Slow motion does the
