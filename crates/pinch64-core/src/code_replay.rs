@@ -14,7 +14,7 @@
 //! exception vector) or a departure. Every byte that a load in the range
 //! reads is one of four kinds:
 //! - a cartridge byte, as the code record's origin shadow verifies it;
-//! - a bus byte logged with a PI copy past the image end;
+//! - a byte matching the latest PI copy past the image end;
 //! - a byte written by a CPU store inside the range;
 //! - otherwise an external byte, kept with its value and segment.
 //!
@@ -191,6 +191,15 @@ struct Boundary {
     ram: usize,
 }
 
+/// How replay can supply a load byte that the cartridge shadow did
+/// not verify. A cached load may differ from the latest PI transfer.
+#[derive(Clone, Copy)]
+enum Input {
+    External,
+    Producer,
+    PiTail(u8),
+}
+
 pub(crate) struct Capture {
     restores: Vec<Boundary>,
     /// Boundaries before the last record drain have no remaining lines.
@@ -224,9 +233,9 @@ pub(crate) struct Capture {
     sp_words: Vec<(usize, u16, u32)>,
     /// The segment that last read each SP memory offset.
     sp_seen: std::collections::HashMap<u16, usize>,
-    /// The replay supplies this byte via a store in the range or a
-    /// logged PI tail. A CPU store outside the range clears it.
-    supplied: Vec<bool>,
+    /// The last CPU store in the range can supply a byte even when
+    /// PI has since changed the backing RAM under a dirty cache line.
+    inputs: Vec<Input>,
     last_pc: u32,
     /// Inside the range while the segment list is full.
     skipping: bool,
@@ -253,7 +262,7 @@ impl Capture {
             copies_before_step: 0,
             sp_words: Vec::new(),
             sp_seen: std::collections::HashMap::new(),
-            supplied: vec![false; ram],
+            inputs: vec![Input::External; ram],
             last_pc: 0,
             skipping: false,
             dropped: 0,
@@ -345,9 +354,13 @@ impl Capture {
     }
 
     pub(crate) fn stored(&mut self, pc: u64, ram: Range<usize>) {
-        let inside = self.inside(pc);
-        let end = ram.end.min(self.supplied.len());
-        self.supplied[ram.start.min(end)..end].fill(inside);
+        let input = if self.inside(pc) {
+            Input::Producer
+        } else {
+            Input::External
+        };
+        let end = ram.end.min(self.inputs.len());
+        self.inputs[ram.start.min(end)..end].fill(input);
     }
 
     /// Observations on the entry tick precede the first step.
@@ -368,10 +381,18 @@ impl Capture {
         if self.copies.len() == LIMIT {
             self.dropped += 1;
         } else {
-            let past = &written[in_image(image, cartridge, written.len())..];
-            // These bytes have no image origin. Giving them to the
-            // segment as external inputs would change earlier loads.
-            self.supplied[ram.end - past.len()..ram.end].fill(true);
+            let within = in_image(image, cartridge, written.len());
+            // Giving a logged tail to the segment at entry would change
+            // earlier loads. A new image byte replaces any older tail.
+            for (i, input) in self.inputs[ram.clone()].iter_mut().enumerate() {
+                if !matches!(input, Input::Producer) {
+                    *input = if i < within {
+                        Input::External
+                    } else {
+                        Input::PiTail(written[i])
+                    };
+                }
+            }
             self.copies.push(RomCopy {
                 at: match self.segment_progress(at) {
                     Some((segment, steps)) => CopyAt::During { segment, steps },
@@ -380,7 +401,7 @@ impl Capture {
                 after_fills: self.next_fill,
                 ram,
                 cartridge,
-                past: past.into(),
+                past: written[within..].into(),
             });
         }
     }
@@ -393,10 +414,12 @@ impl Capture {
         }
         let segment = self.segments.len() - 1;
         for ((index, &byte), &rom) in ram.zip(bytes).zip(from_rom) {
-            if rom
-                || self.supplied.get(index) == Some(&true)
-                || self.external_seen.insert(index, segment) == Some(segment)
-            {
+            let supplied = match self.inputs.get(index) {
+                Some(Input::Producer) => true,
+                Some(Input::PiTail(value)) => *value == byte,
+                _ => false,
+            };
+            if rom || supplied || self.external_seen.insert(index, segment) == Some(segment) {
                 continue;
             }
             if self.external.len() == LIMIT {
@@ -466,15 +489,14 @@ impl Capture {
         if self.restores.len() == LIMIT {
             self.dropped += 1;
         } else {
-            self.restores
-                .push(self.boundary(self.supplied.len(), lines));
+            self.restores.push(self.boundary(self.inputs.len(), lines));
         }
         if let Some(open) = self.segments.last_mut().filter(|s| s.exit == Exit::Open) {
             open.exit = Exit::Restored;
             open.instructions = self.active.take().map(Instructions::finish);
         }
         self.placed.clear();
-        self.supplied = vec![false; ram];
+        self.inputs = vec![Input::External; ram];
     }
 
     /// Each logged ROM copy: RAM range, first cartridge address and the
@@ -1596,6 +1618,53 @@ mod tests {
         assert_eq!((restored.segments, restored.external_bytes), (3, 2 + 4));
         assert_eq!((restored.words_checked, restored.words_matched), (1, 1));
         assert_eq!(restored.exit_mismatches, 0);
+    }
+
+    #[test]
+    fn a_pi_tail_cannot_hide_a_different_byte_read_from_cache() {
+        let wait = [0x340f_0040, 0x25ef_ffff, 0x15e0_fffe, 0]; // 64 iterations
+        for replace_tail in [false, true] {
+            // Cache either the initial word or the tail itself. In the
+            // latter case overwrite the tail with a second, in-image DMA.
+            let mut code = Vec::new();
+            if replace_tail {
+                code.extend(wait);
+            }
+            code.push(0x8e29_0004); // lw t1, 4(s1) through the cached alias
+            if replace_tail {
+                code.extend([0xad4b_0000, 0xad4c_0004, 0xad4d_000c]);
+            }
+            code.extend(wait);
+            let start = CODE + 12 + 4 * code.len() as u32;
+            code.extend([0x8e29_0004, 0xad09_0020, 0xbd14_0020]); // load, store, fill
+            let mut m = copying_writer(0x3000, 0x1000_0ffc, 8, &code);
+            m.ram[0x3004..0x3008].fill(0x5a);
+            m.cpu.gpr[12] = 0x1000_07fc;
+            m.enable_code_capture(start..start + 12);
+            run(
+                &mut m,
+                if replace_tail {
+                    2 * (1 + 3 * 64) + 4
+                } else {
+                    1 + 1 + 3 * 64
+                },
+            );
+            assert!(m.pi.unwrap().dma_idle());
+            let initial = [0x5a; 4];
+            let tail = [0x10, 0, 0x10, 0];
+            let (cached, backing) = if replace_tail {
+                (tail, initial)
+            } else {
+                (initial, tail)
+            };
+            assert_eq!(m.ram[0x3004..0x3008], backing);
+            run(&mut m, 3);
+            assert_eq!(m.ram[0x3020..0x3024], cached);
+            let r = m.replay_code_capture().unwrap();
+            assert_eq!((r.past_image_bytes, r.external_bytes), (4, 4));
+            assert_eq!((r.words_checked, r.words_matched), (1, 1));
+            assert_eq!(r.exit_mismatches, 0);
+        }
     }
 
     #[test]
