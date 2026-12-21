@@ -2775,6 +2775,9 @@ struct Active {
     /// The deadline from the latest timed step is a slow-motion or limited
     /// fast-forward one, so its wait stays out of paced health.
     unpaced_deadline: bool,
+    /// The latest 1x step finished late without a rebase, so this step's
+    /// PCM arrives ahead of playback.
+    repaying: bool,
     save_blocked: bool,
     conflicts: u32,
     writes: WriteStatus,
@@ -2916,6 +2919,7 @@ impl Active {
                 fast: None,
                 slow: false,
                 unpaced_deadline: false,
+                repaying: false,
                 save_blocked: false,
                 conflicts: 0,
                 writes: WriteStatus::default(),
@@ -2939,6 +2943,7 @@ impl Active {
             self.fast = Some(FastRun::new(now, ticks));
             // A fast-forward limit paces from here.
             self.pacer = Pacer::new(60.0);
+            self.repaying = false;
             output.fast_forward = Some(FastForward::default());
         } else {
             self.end_fast(&mut output);
@@ -2958,6 +2963,7 @@ impl Active {
         if slow {
             self.slow = true;
             self.pacer = Pacer::new(60.0);
+            self.repaying = false;
             output.slow_motion = true;
         } else {
             self.end_slow(&mut output);
@@ -2967,12 +2973,14 @@ impl Active {
     fn end_slow(&mut self, output: &mut Output) {
         self.slow = false;
         self.pacer = Pacer::new(60.0);
+        self.repaying = false;
         output.slow_motion = false;
     }
 
     fn end_fast(&mut self, output: &mut Output) {
         self.fast = None;
         self.pacer = Pacer::new(60.0);
+        self.repaying = false;
         output.fast_forward = None;
     }
 
@@ -3120,6 +3128,10 @@ impl Active {
         if halted || !paced {
             self.mixer.clear(&exchange.audio);
         } else {
+            if std::mem::take(&mut self.repaying) {
+                // Trim before this step's field so only real backlog goes.
+                exchange.audio.cap_backlog();
+            }
             self.mixer.deliver(&exchange.audio, &batches);
         }
         // A field without a picture keeps the previous frame on screen.
@@ -3233,10 +3245,8 @@ impl Active {
         }
         let period = pace_for(ticks - before);
         let decision = self.pacer.advance_at(period, end);
-        if !decision.late.is_zero() && !decision.rebased {
-            // Repaying lag delivers PCM faster than it plays.
-            exchange.audio.cap_backlog();
-        }
+        // Repaying lag delivers the next fields faster than they play.
+        self.repaying = !decision.late.is_zero() && !decision.rebased;
         let work = end.duration_since(start);
         output.pacing_health.step(decision, work);
         let request = output.pacing_health.requests;
@@ -3623,6 +3633,7 @@ fn run(
                         } else {
                             // Time spent waiting for the device is not guest lag.
                             session.pacer = Pacer::new(60.0);
+                            session.repaying = false;
                             output.phase = Phase::Playing;
                         }
                         active = Some(session);

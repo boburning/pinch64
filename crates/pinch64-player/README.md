@@ -383,7 +383,9 @@ marker timing error. Count neither frames nor requests as guest time.
   idle time fall outside these totals.
 - `late_requests` counts finishes past the cumulative guest deadline.
   `max_late_ns` includes lag before a rebase. Lag beyond sixteen current
-  request periods resets the schedule and increments `rebases`.
+  request periods, and never beyond 267 ms, resets the schedule and
+  increments `rebases`. A late step that stays within it is repaid by
+  running the next steps without waiting.
 - In `worker_run`, `work_over_period`, `work_over_two_periods` and
   `work_over_four_periods` count work strictly above each multiple of
   that request's own guest period. The counts overlap. A late finish
@@ -488,10 +490,12 @@ on a new game.
   resume after at least 2,400 frames overflowed without a positive pull.
   A full 12,000-frame queue followed by a 512-frame pull then discards
   6,688, supplies 512 and retains 4,800. A zero-length pull leaves the
-  trim pending. Clearing the queue cancels it. While the worker repays pacing lag
-  without a rebase, each such step also drops the oldest frames above the
-  2,400-frame target plus the latest pull, so a repaid burst skips audio
-  instead of leaving it delayed. Those frames count here too.
+  trim pending. Clearing the queue cancels it. After a 1x step finishes late without
+  a rebase, the next paced step first drops the oldest queued frames
+  above the 2,400-frame target plus the latest pull, before adding its own
+  field. A repaid burst then skips audio, often the recovery silence it
+  caused, instead of leaving it delayed. Those frames count here too, so
+  they can overlap `recovery_silence_frames`.
 - `failed_writes` and `failed_write_frames` count rejected submissions
   to the SDL stream and the frames offered in them, including silence.
   These counters can include the final drain. A device recovery keeps
