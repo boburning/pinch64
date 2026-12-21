@@ -632,7 +632,7 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
         let keys = "<>v^TGFHCXASZIKJL\r"
             .chars()
             .map(|c| c.to_string())
-            .chain(["F4", "F12", "F2", "F1", "F9", "F10", "F7"].map(String::from))
+            .chain(["F4", "F12", "F2", "F1", "F9", "F6", "F7"].map(String::from))
             .map(slint::SharedString::from)
             .collect::<Vec<_>>();
         weak.unwrap().set_keyboard(KeyboardView {
@@ -672,6 +672,26 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
     assert!(guide.absolute_position().y < top);
     route(vec![ScrollUp]);
     assert!((guide.absolute_position().y - top).abs() < 1.);
+    // The current shortcut must be readable in the instructions too.
+    let hint = "F6 saves the game picture in your profile’s screenshots folder.";
+    let list = ElementHandle::find_by_element_id(&ui, "ControlsPanel::scroll")
+        .next()
+        .unwrap();
+    let mut seen_start = false;
+    let mut seen_end = false;
+    for _ in 0..128 {
+        if let Some(line) = ElementHandle::find_by_accessible_label(&ui, hint).next() {
+            let y = line.absolute_position().y - list.absolute_position().y;
+            let bottom = y + line.size().height;
+            seen_start |= y >= -1. && y < list.size().height;
+            seen_end |= bottom > 0. && bottom <= list.size().height + 1.;
+            if seen_end {
+                break;
+            }
+        }
+        route(vec![ScrollDown]);
+    }
+    assert!(seen_start && seen_end, "{hint}");
     route(vec![ScrollDown; 128]);
     let last = ElementHandle::find_by_accessible_label(&ui, "Fullscreen · F7")
         .next()

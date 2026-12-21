@@ -183,7 +183,7 @@ fn keyboard_controls(ui: &AppWindow) {
             "<>v^TGFHXCASZIKJL\r"
                 .chars()
                 .map(|k| k.to_string())
-                .chain(["Tab".into(), "F8".into()])
+                .chain(["Tab", "F8", "F2", "F1", "F9", "F10", "F11"].map(String::from))
                 .map(slint::SharedString::from)
                 .collect::<Vec<_>>(),
         )),
@@ -2044,7 +2044,15 @@ fn quick_state_keys_and_notice() {
     assert!(ui.get_showing_controls());
     assert!(shown(
         &ui,
-        "F2 quick saves the temporary state and F1 quick loads it, during play or on the pause menu’s first page. A quick save replaces the earlier state without asking."
+        "Press F2 to quick save or F1 to quick load. A quick save replaces this session’s temporary state without asking."
+    ));
+    assert!(shown(
+        &ui,
+        "To quick save or load during frame advance or while running until a Pak change, pause first."
+    ));
+    assert!(shown(
+        &ui,
+        "Press F9 to hold the game, then F9 for each video field. Saves still apply. Pause and choose Resume to play normally. Frame advance is unavailable while running until a Pak change."
     ));
     assert_eq!(tap(Key::F2), []);
     assert_eq!(tap(Key::F1), []);
@@ -2053,7 +2061,11 @@ fn quick_state_keys_and_notice() {
         &ui,
         Phase::Paused,
         Pending::None,
-        vec![MenuCommand::QuickSave],
+        vec![
+            MenuCommand::QuickSave,
+            MenuCommand::QuickLoad,
+            MenuCommand::Screenshot,
+        ],
     );
     assert_eq!(seen.take(), []);
     // Back from the guide returns focus, and the keys work again.
