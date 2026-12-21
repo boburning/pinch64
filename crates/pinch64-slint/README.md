@@ -89,10 +89,15 @@ Release the button before using it in the game.
 | Start | Enter |
 | Pause | Escape |
 | Frame advance | F9 |
-| Fast forward while held | \` (Backquote) |
-| Fast forward on or off | Shift+\` or gamepad right stick click |
-| Slow motion (half speed) on or off | F8 |
+| Fast forward while held | Tab |
+| Fast forward on or off | Shift+Tab |
+| Slow motion (half speed) while held | F8 |
+| Slow motion on or off | Shift+F8 |
 | Move between menu controls | Tab or Shift+Tab |
+
+On the first gamepad, hold Back with the right trigger to fast-forward, or
+with the left trigger for slow motion. During play Back pauses when you
+release it, unless a trigger changed the speed while you held it.
 
 Press F9 during play to hold the game for frame advance. The picture
 stays and no menu opens. Each later F9 runs the game to its next video
@@ -108,23 +113,23 @@ Escape to pause, and choose **Resume** to return to normal play. F9 has
 no gamepad button and can't be assigned to a game control. While the game
 runs on toward a Pak change, F9 is unavailable.
 
-Hold the Backquote key (\`, left of 1 on US layouts) during play to run
-the game as fast as this computer allows. Releasing it returns to normal
-speed at once. Shift+\` turns fast-forward on until you press it again,
-and so does clicking the right stick of the first gamepad. Sound is muted
+Hold Tab during play to run the game as fast as this computer allows, as
+in many other emulators. Releasing it returns to normal speed at once.
+Shift+Tab turns fast-forward on until you press it again. During play Tab
+does not move focus; press Escape to pause and use the menu. Sound is muted
 during fast-forward. A notice in the top-left corner of the picture shows
 the measured speed, such as "Fast forward 3.2×". The picture updates about
 60 times a second, or every field when the computer is slower than that.
 The game itself runs every field, so saves, timers and controls behave as
 in normal play, only sooner.
 
-Press F8 to play at half speed, also muted, and press it again to return
-to normal speed. Fast-forward wins while both are on. Pausing, frame
-advance or switching to another window turns both off; press the key
-again to continue. The picture left on screen when fast-forward ends can
-be a fraction of a second behind the game until the next field. None of
-these keys can be assigned to a game control. A firm right stick click can
-also press a C button.
+Hold F8 to play at half speed, also muted, or press Shift+F8 to turn it
+on until you press Shift+F8 again. Fast-forward wins while both are on.
+Pausing, frame advance or switching to another window turns both off;
+press the key again to continue. The picture left on screen when
+fast-forward ends can be a fraction of a second behind the game until the
+next field. None of these keys can be assigned to a game control. A
+trigger held with Back never reaches the game.
 
 Open **Keyboard…** while paused to see all current bindings. Choose a
 control and press an unmodified key. Using an assigned key swaps the two

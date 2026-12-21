@@ -21,7 +21,7 @@ pub struct Keys {
     down: HashMap<KeyCode, Held>,
     /// Fast-forward latched on by a modified fast-forward press.
     fast_latch: bool,
-    /// Slow motion latched on by the slow-motion key.
+    /// Slow motion latched on by a modified slow-motion press.
     slow_latch: bool,
 }
 
@@ -30,15 +30,18 @@ enum Held {
     Game(u32),
     /// Holding the fast-forward key while the game has the keys.
     FastForward,
+    /// Holding the slow-motion key while the game has the keys.
+    SlowMotion,
     Ui,
     Modified,
     Suppress,
 }
 
-/// Held for uncapped play, or with a modifier toggles it. No game control
-/// can be assigned to it.
-pub const FAST_FORWARD: KeyCode = KeyCode::Backquote;
-/// Toggles slow motion.
+/// Held for uncapped play, or with Shift toggles it, as in other
+/// emulators. Escape, not Tab, leaves the game for the pause menu. No game
+/// control can be assigned to it.
+pub const FAST_FORWARD: KeyCode = KeyCode::Tab;
+/// Held for slow motion, or with Shift toggles it.
 pub const SLOW_MOTION: KeyCode = KeyCode::F8;
 
 fn activation(key: KeyCode) -> bool {
@@ -56,7 +59,9 @@ impl Keys {
         // Releases from the previous context still belong to it. No repeat
         // may activate a menu action or republish a key after a resume.
         for (key, held) in &mut self.down {
-            if activation(*key) || matches!(held, Held::Game(_) | Held::FastForward) {
+            if activation(*key)
+                || matches!(held, Held::Game(_) | Held::FastForward | Held::SlowMotion)
+            {
                 *held = Held::Suppress;
             }
         }
@@ -117,22 +122,19 @@ impl Keys {
             });
             return true;
         }
-        if self.context == Context::Game && key == FAST_FORWARD {
+        if self.context == Context::Game
+            && let Some((latch, held)) = match key {
+                FAST_FORWARD => Some((&mut self.fast_latch, Held::FastForward)),
+                SLOW_MOTION => Some((&mut self.slow_latch, Held::SlowMotion)),
+                _ => None,
+            }
+        {
             if modified {
-                self.fast_latch ^= !repeat;
+                *latch ^= !repeat;
                 slot.insert(Held::Suppress);
             } else {
-                slot.insert(if repeat {
-                    Held::Suppress
-                } else {
-                    Held::FastForward
-                });
+                slot.insert(if repeat { Held::Suppress } else { held });
             }
-            return true;
-        }
-        if self.context == Context::Game && !modified && key == SLOW_MOTION {
-            self.slow_latch ^= !repeat;
-            slot.insert(Held::Suppress);
             return true;
         }
         if let Some(held) = other {
@@ -162,7 +164,13 @@ impl Keys {
 
     pub fn release(&mut self, key: KeyCode) -> bool {
         match self.down.remove(&key) {
-            Some(Held::Game(_) | Held::FastForward | Held::Modified | Held::Suppress) => true,
+            Some(
+                Held::Game(_)
+                | Held::FastForward
+                | Held::SlowMotion
+                | Held::Modified
+                | Held::Suppress,
+            ) => true,
             Some(Held::Ui) => self.other_menu_enter(key).is_some(),
             None => self.context == Context::Blocked || activation(key),
         }
@@ -177,9 +185,14 @@ impl Keys {
                 .any(|held| matches!(held, Held::FastForward))
     }
 
-    /// Whether slow motion is latched on in the current game context.
+    /// Whether a slow-motion press from the current game context is held
+    /// or slow motion is latched on.
     pub fn slow_motion(&self) -> bool {
         self.slow_latch
+            || self
+                .down
+                .values()
+                .any(|held| matches!(held, Held::SlowMotion))
     }
 
     pub fn mask(&self) -> u32 {
@@ -416,43 +429,62 @@ mod tests {
     }
 
     #[test]
-    fn speed_toggles_last_until_toggled_again_or_the_game_loses_its_keys() {
-        assert_eq!(portable(SLOW_MOTION), None);
+    fn shift_toggles_each_speed_until_pressed_again_or_the_game_loses_its_keys() {
         let mut keys = Keys::default();
         keys.context(Context::Menu);
-        // Menus leave both keys to Slint.
-        assert!(!keys.press(SLOW_MOTION, false, false, false, DEFAULT));
-        assert!(!keys.release(SLOW_MOTION));
-        assert!(!keys.slow_motion());
+        // Menus leave both keys to Slint, so Tab still moves focus there.
+        for key in [FAST_FORWARD, SLOW_MOTION] {
+            assert!(!keys.press(key, true, false, false, DEFAULT));
+            assert!(!keys.release(key));
+        }
+        assert!(!keys.fast_forward() && !keys.slow_motion());
         keys.context(Context::Game);
-        for (key, modified, on) in [
-            (FAST_FORWARD, true, Keys::fast_forward as fn(&Keys) -> bool),
-            (SLOW_MOTION, false, Keys::slow_motion),
+        for (key, on) in [
+            (FAST_FORWARD, Keys::fast_forward as fn(&Keys) -> bool),
+            (SLOW_MOTION, Keys::slow_motion),
         ] {
-            assert!(keys.press(key, modified, false, false, DEFAULT));
+            assert!(keys.press(key, true, false, false, DEFAULT));
             assert!(on(&keys));
             // Repeats never toggle again.
-            assert!(keys.press(key, modified, true, false, DEFAULT));
+            assert!(keys.press(key, true, true, false, DEFAULT));
             assert!(keys.release(key));
             assert!(on(&keys), "stays on after release");
-            assert!(keys.press(key, modified, false, false, DEFAULT));
+            assert!(keys.press(key, true, false, false, DEFAULT));
             assert!(keys.release(key));
             assert!(!on(&keys), "a second press turns it off");
             // Pausing or losing focus turns it off.
-            assert!(keys.press(key, modified, false, false, DEFAULT));
+            assert!(keys.press(key, true, false, false, DEFAULT));
             assert!(keys.release(key));
             keys.context(Context::Menu);
             assert!(!on(&keys));
             keys.context(Context::Game);
-            assert!(keys.press(key, modified, false, false, DEFAULT));
+            assert!(keys.press(key, true, false, false, DEFAULT));
             assert!(keys.release(key));
             keys.clear();
             assert!(!on(&keys));
             keys.context(Context::Game);
         }
-        // A modified slow-motion press is not the toggle.
-        assert!(!keys.press(SLOW_MOTION, true, false, false, DEFAULT));
+    }
+
+    #[test]
+    fn slow_motion_lasts_only_while_its_key_stays_down_in_the_game() {
+        assert_eq!(portable(SLOW_MOTION), None, "no game control can use it");
+        let mut keys = Keys::default();
+        keys.context(Context::Game);
+        assert!(keys.press(SLOW_MOTION, false, false, false, DEFAULT));
+        assert!(keys.slow_motion() && !keys.fast_forward());
+        assert!(keys.press(SLOW_MOTION, false, true, false, DEFAULT));
+        assert!(keys.slow_motion(), "a repeat keeps the original press");
+        assert!(keys.release(SLOW_MOTION));
         assert!(!keys.slow_motion());
+        // A press held into the pause menu ends there and stays off after.
+        assert!(keys.press(SLOW_MOTION, false, false, false, DEFAULT));
+        keys.context(Context::Menu);
+        assert!(!keys.slow_motion());
+        keys.context(Context::Game);
+        assert!(keys.press(SLOW_MOTION, false, true, false, DEFAULT));
+        assert!(!keys.slow_motion());
+        assert!(keys.release(SLOW_MOTION));
     }
 
     #[test]

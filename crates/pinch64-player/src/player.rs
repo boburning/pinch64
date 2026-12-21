@@ -26,7 +26,7 @@ use pinch64_sdl::stick_settings::Settings as StickSettings;
 use pinch64_sdl::toggles::Settings as Toggles;
 use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
 use sdl3::event::Event;
-use sdl3::gamepad::{Button, Gamepad};
+use sdl3::gamepad::{Axis, Button, Gamepad};
 use sdl3::joystick::JoystickId;
 use sdl3::keyboard::Scancode;
 use sdl3::{EventPump, Sdl};
@@ -1165,10 +1165,9 @@ pub struct Player {
     game_boys: [Option<PathBuf>; gamepad::PORTS],
     input_active: bool,
     keyboard_fast: bool,
-    /// Toggled by the primary gamepad's right stick click during play.
-    pad_fast: bool,
-    /// Whether that click was down at the latest service poll.
-    pad_fast_held: bool,
+    keyboard_slow: bool,
+    /// Speed held on the primary gamepad at the latest service poll.
+    pad_speed: PadSpeed,
     window_focused: bool,
     sampled_menu: Option<ControllerMenu>,
     reserve_menu_buttons: bool,
@@ -1221,8 +1220,8 @@ impl Player {
             game_boys: Default::default(),
             input_active: false,
             keyboard_fast: false,
-            pad_fast: false,
-            pad_fast_held: true,
+            keyboard_slow: false,
+            pad_speed: PadSpeed::default(),
             window_focused: false,
             sampled_menu: None,
             reserve_menu_buttons: false,
@@ -1852,7 +1851,7 @@ impl Player {
         self.input_active = active;
         self.window_focused = window_focused;
         if !active {
-            self.pad_fast = false;
+            self.pad_speed = PadSpeed::default();
             self.publish_speed();
         }
         if !window_focused {
@@ -1909,8 +1908,8 @@ impl Player {
 
     /// Run timed play uncapped while `on` from the keyboard. The event
     /// thread turns this off whenever the game loses its keys, so a release
-    /// is never missed. The primary gamepad's right stick click also
-    /// toggles it while the game has the controls.
+    /// is never missed. Holding Back and the right trigger on the primary
+    /// gamepad also fast-forwards while the game has the controls.
     pub fn set_fast_forward(&mut self, on: bool) {
         self.keyboard_fast = on;
         self.publish_speed();
@@ -1918,16 +1917,25 @@ impl Player {
 
     /// Run timed play at half speed while `on`, with audio muted. Like
     /// fast-forward, the event thread turns it off whenever the game
-    /// loses its keys. Fast-forward takes precedence while both are on.
+    /// loses its keys, and Back with the left trigger also holds it.
+    /// Fast-forward takes precedence while both are on.
     pub fn set_slow_motion(&mut self, on: bool) {
-        self.exchange.slow_motion.store(on, Ordering::Relaxed);
+        self.keyboard_slow = on;
+        self.publish_speed();
     }
 
     fn publish_speed(&self) {
-        let pad = self.pad_fast && self.input_active;
+        let pad = if self.input_active {
+            self.pad_speed
+        } else {
+            PadSpeed::default()
+        };
         self.exchange
             .fast_forward
-            .store(self.keyboard_fast || pad, Ordering::Relaxed);
+            .store(self.keyboard_fast || pad.fast, Ordering::Relaxed);
+        self.exchange
+            .slow_motion
+            .store(self.keyboard_slow || pad.slow, Ordering::Relaxed);
     }
 
     pub fn audio_queue(&self) -> QueueHealth {
@@ -2142,19 +2150,11 @@ impl Player {
             } else {
                 0
             };
-            // The primary gamepad's right stick click toggles fast-forward.
-            // A click must start while the game has the controls.
-            let click = self
-                .sdl
-                .as_ref()
-                .and_then(|io| io.gamepads.as_ref()?.pad(0))
-                .is_some_and(|pad| pad.button(Button::RightStick));
-            if !active {
-                self.pad_fast = false;
-            } else if click && !self.pad_fast_held {
-                self.pad_fast = !self.pad_fast;
-            }
-            self.pad_fast_held = click;
+            // Back held with a trigger on the primary gamepad changes speed.
+            self.pad_speed = match &self.sdl {
+                Some(io) if active => io.pad_speed(),
+                _ => PadSpeed::default(),
+            };
             self.publish_speed();
             self.controller_pause_available = can_pause;
             view.controller_pause_available = can_pause;
@@ -2276,7 +2276,35 @@ struct DesktopIo {
     unassigned: Vec<UnassignedPad>,
     reconnect_port: Option<usize>,
     rumble_tick: Option<u64>,
+    /// The primary gamepad's Back button doubles as the speed hotkey.
+    back: BackPress,
     sdl: Sdl,
+}
+
+/// A Back press on the primary gamepad during play. Held with a trigger it
+/// changes speed. Released without one it pauses.
+#[derive(Clone, Copy, Default)]
+struct BackPress {
+    armed: bool,
+    used: bool,
+}
+
+/// Speed held on the primary gamepad: Back with the right trigger
+/// fast-forwards, and Back with the left trigger plays in slow motion.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct PadSpeed {
+    fast: bool,
+    slow: bool,
+}
+
+/// Trigger travel past which a trigger counts as pressed, as for Z.
+const TRIGGER_PRESSED: i16 = 0x4000;
+
+fn triggers(pad: &Gamepad) -> PadSpeed {
+    PadSpeed {
+        fast: pad.axis(Axis::TriggerRight) > TRIGGER_PRESSED,
+        slow: pad.axis(Axis::TriggerLeft) > TRIGGER_PRESSED,
+    }
 }
 
 struct UnassignedPad {
@@ -2313,6 +2341,7 @@ impl DesktopIo {
             unassigned: Vec::new(),
             reconnect_port: None,
             rumble_tick: None,
+            back: BackPress::default(),
             sdl,
         })
     }
@@ -2364,6 +2393,9 @@ impl DesktopIo {
             for candidate in &mut self.unassigned {
                 candidate.primary_armed = false;
             }
+        }
+        if menu != Some(ControllerMenu::Game) {
+            self.back = BackPress::default();
         }
         let mut commands = Vec::new();
         let mut menu_acted = false;
@@ -2438,6 +2470,45 @@ impl DesktopIo {
                             self.reconnect_port = None;
                             self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
                             self.menu_buttons_held[port] = guest_button(Button::South).unwrap();
+                        }
+                    }
+                    // During play Back pauses on release, unless a trigger
+                    // changed speed while it was held.
+                    Event::GamepadButtonDown {
+                        which,
+                        button: Button::Back,
+                        ..
+                    } if !recovered_primary
+                        && menu == Some(ControllerMenu::Game)
+                        && gamepads.port_of(which) == Some(0) =>
+                    {
+                        self.back = BackPress {
+                            armed: true,
+                            used: gamepads
+                                .pad(0)
+                                .is_some_and(|pad| triggers(pad) != PadSpeed::default()),
+                        };
+                    }
+                    Event::GamepadAxisMotion {
+                        which,
+                        axis: Axis::TriggerLeft | Axis::TriggerRight,
+                        value,
+                        ..
+                    } if self.back.armed
+                        && value > TRIGGER_PRESSED
+                        && gamepads.port_of(which) == Some(0) =>
+                    {
+                        self.back.used = true;
+                    }
+                    Event::GamepadButtonUp {
+                        which,
+                        button: Button::Back,
+                        ..
+                    } if self.back.armed && gamepads.port_of(which) == Some(0) => {
+                        let back = std::mem::take(&mut self.back);
+                        if !back.used && !recovered_primary {
+                            menu_acted = true;
+                            commands.push(MenuCommand::TogglePause);
                         }
                     }
                     Event::GamepadButtonDown { which, button, .. }
@@ -2536,10 +2607,14 @@ impl DesktopIo {
                 continue;
             }
             self.calibration.correct(pad, state);
+            // Triggers held with the primary pad's Back change speed and
+            // never reach the game.
+            let hotkey = port == 0 && pad.button(Button::Back);
             let pressed = |source: u8| match source {
+                2 | 16 if hotkey => false,
                 14 => pad.button(Button::East),
                 15 => pad.button(Button::North),
-                16 => pad.axis(sdl3::gamepad::Axis::TriggerRight) > 0x4000,
+                16 => pad.axis(Axis::TriggerRight) > TRIGGER_PRESSED,
                 _ => state.buttons & BITS[usize::from(source)] != 0,
             };
             state.buttons = bindings.0[port]
@@ -2548,6 +2623,15 @@ impl DesktopIo {
                 .filter(|(source, _)| pressed(*source))
                 .fold(0, |held, (_, bit)| held | bit);
         }
+    }
+
+    /// Speed held on the primary gamepad: Back with a trigger.
+    fn pad_speed(&self) -> PadSpeed {
+        self.gamepads
+            .as_ref()
+            .and_then(|pads| pads.pad(0))
+            .filter(|pad| self.missing & 1 == 0 && pad.button(Button::Back))
+            .map_or_else(PadSpeed::default, triggers)
     }
 
     fn pump(
@@ -4532,6 +4616,94 @@ mod tests {
         assert_eq!(io.pump(None, false, None, false).0, [None; gamepad::PORTS]);
     }
 
+    fn check_speed_hotkeys(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let connection = joysticks
+            .attach_virtual_joystick(
+                // SDL keys virtual pad mappings on the first few bytes of
+                // the name, so this name must not start as another check's.
+                VirtualJoystickDescription::new()
+                    .name("Speed hotkey test")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([Button::Back])
+                    .with_axes([Axis::TriggerLeft, Axis::TriggerRight]),
+            )
+            .unwrap();
+        let pad = joysticks.open(connection.id()).unwrap();
+        // SDL packs the selected virtual buttons and axes in order.
+        const BACK: u32 = 0;
+        const LEFT: u32 = 0;
+        const RIGHT: u32 = 1;
+        let game = Some(ControllerMenu::Game);
+        let fast = PadSpeed {
+            fast: true,
+            slow: false,
+        };
+        let slow = PadSpeed {
+            fast: false,
+            slow: true,
+        };
+        // The right trigger also drives a remapped C right here.
+        let bindings = PadBindings::default().bind(0, 13, 16).unwrap();
+        let play = |io: &mut DesktopIo| {
+            let (mut ports, commands, _) = io.pump(game, false, None, true);
+            io.map_gamepad(&mut ports, &bindings);
+            (ports[0].unwrap().buttons, commands, io.pad_speed())
+        };
+        play(io);
+
+        // Triggers alone stay game controls.
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0x2001, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        play(io);
+
+        // Back with a trigger changes speed and hides that trigger from the
+        // game. Releasing Back afterwards does not pause.
+        pad.set_virtual_button(BACK, true).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0, vec![], fast));
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+
+        // A trigger already held when Back goes down counts too, even when
+        // both are released before the next poll.
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        play(io);
+        pad.set_virtual_button(BACK, true).unwrap();
+        assert_eq!(play(io), (0, vec![], slow));
+        pad.set_virtual_button(BACK, false).unwrap();
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+
+        // Back alone pauses when released.
+        pad.set_virtual_button(BACK, true).unwrap();
+        assert!(play(io).1.is_empty());
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io).1, [MenuCommand::TogglePause]);
+
+        // Back that resumed from the pause menu does not pause again when
+        // it is released in play.
+        pad.set_virtual_button(BACK, true).unwrap();
+        let pause = Some(ControllerMenu::Pause);
+        assert_eq!(
+            io.pump(pause, true, None, true).1,
+            [MenuCommand::TogglePause]
+        );
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert!(play(io).1.is_empty());
+
+        drop(pad);
+        drop(connection);
+        io.pump(None, false, None, false);
+    }
+
     fn check_primary_reconnect(io: &mut DesktopIo) {
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
@@ -4594,7 +4766,10 @@ mod tests {
             io.pump(game, false, None, true).0[0].unwrap().buttons,
             0x8000
         );
+        // During play Back pauses when released.
         primary.set_virtual_button(BACK, true).unwrap();
+        assert!(io.pump(game, false, None, true).1.is_empty());
+        primary.set_virtual_button(BACK, false).unwrap();
         assert_eq!(
             io.pump(game, false, None, true).1,
             [MenuCommand::TogglePause]
@@ -4992,6 +5167,7 @@ mod tests {
         let io = center_tests::check_center(DesktopIo::new().unwrap());
         let mut io = check_disconnect_pause(io);
         check_gameplay_stick_range(&mut io);
+        check_speed_hotkeys(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);
         let io = rumble_tests::check_launch_presence(io);

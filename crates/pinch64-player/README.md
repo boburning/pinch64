@@ -297,9 +297,12 @@ drops the in-memory code cache.
 ### Fast-forward and slow motion
 
 `Player::set_fast_forward` asks for uncapped timed play from the keyboard.
-The primary gamepad's right stick click toggles it as well, only while the
-game has the controls; losing them turns the toggle off. The event thread
-must turn the keyboard request off whenever the game loses its keys. Each timed step reads it
+Holding Back with the right trigger on the primary gamepad asks for it as
+well, only while the game has the controls. While Back is held on that pad
+both triggers change speed and never reach the game, and during play Back
+pauses when released unless a trigger was pressed while it was held. The
+event thread must turn the keyboard request off whenever the game loses
+its keys. Each timed step reads it
 as the step starts. The guest runs exactly as at 1x: the same requests,
 inputs and guest clocks. Only host behavior changes:
 
@@ -322,7 +325,7 @@ of emulation and of the RDP commands the guest submits, which are never
 skipped.
 
 `Player::set_slow_motion` asks for half-speed timed play, under the same
-event-thread rule. Each step waits twice its guest time on a schedule that
+event-thread rule. Back with the left trigger asks for it from the pad. Each step waits twice its guest time on a schedule that
 restarts on entry and exit, with audio muted as in fast-forward and every
 picture shown. Fast-forward takes precedence while both are on.
 `Observation::slow_motion` reports it while playing. Its steps count in
