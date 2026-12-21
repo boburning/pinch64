@@ -182,6 +182,85 @@ class BenchmarkDiagnostics(unittest.TestCase):
         self.assertIsNone(samples[0]["rsp_native_retirement_fraction"])
         self.assertEqual(result["builds"][0]["requested_engine"], "native")
 
+    def test_native_data_fills_are_per_executable_work_counters(self):
+        options = ("--engine", "native", "--engine", "native")
+        old = native_report()
+        first = native_report()
+        first["execution"]["data_fills"] = 0
+        second = native_report()
+        second["execution"]["data_fills"] = 1
+        for a, b, same in ((old, first, False), (second, old, False), (first, second, True)):
+            builds = self.run_comparison(a, b, options, same_binary=same)["builds"]
+            for build, report_in in zip(builds, (a, b)):
+                self.assertEqual(build["execution_samples"][0]["stats"], report_in["execution"])
+        for a, b in ((first, old), (old, second)):
+            self.assertIn("data_fills availability changed",
+                          self.run_comparison(a, b, options, same_binary=True))
+        for bad in (-1, False, 0.0, 2**64, None):
+            with self.subTest(bad=bad):
+                other = native_report()
+                other["execution"]["data_fills"] = bad
+                self.assertIn("unsigned 64-bit integer execution.data_fills",
+                              self.run_comparison(old, other, options))
+        second["execution"]["other_counter"] = 0
+        self.assertIn("unsupported execution", self.run_comparison(old, second, options))
+        del second["execution"]["other_counter"], second["execution"]["word_reads"]
+        self.assertIn("unsupported execution", self.run_comparison(old, second, options))
+
+    def test_native_data_fills_cannot_disappear_between_rounds(self):
+        first = native_report()
+        first["execution"]["data_fills"] = 0
+        completed = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode(), stderr=b"")
+                     for value in (first, native_report())]
+        with (patch.object(bench, "executable_sha256", return_value="same-hash"),
+              patch.object(bench.subprocess, "run", side_effect=completed) as run,
+              redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as error):
+            bench.main(["--runs", "2", "--fields", "2", "--engine", "native", "probe.z64", "same"])
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("data_fills availability changed", error.exception.code)
+
+    def test_native_data_fills_need_memory_transfers(self):
+        names = ("byte_reads", "halfword_reads", "word_reads", "doubleword_reads",
+                 "byte_writes", "halfword_writes", "word_writes", "doubleword_writes")
+        for name in names:
+            with self.subTest(name=name):
+                for count in (1, 2):
+                    sample = native_report()
+                    stats = sample["execution"]
+                    stats.update(dict.fromkeys(names, 0))
+                    stats[name] = 1
+                    stats["data_fills"] = count
+                    if count == 1:
+                        self.assertEqual(bench.execution_evidence(sample, "native", None)["stats"], stats)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "fills exceed memory transfers"):
+                            bench.execution_evidence(sample, "native", None)
+
+    def test_data_fills_belong_to_the_whole_run(self):
+        options = ("--engine", "reference", "--engine", "native",
+                   "--cpu-interval", "none", "--cpu-interval", "stop:1")
+        candidate = interval_report()
+        stats = candidate["execution"]
+        stats["data_fills"] = 1
+        builds = self.run_comparison(report(), candidate, options)["builds"]
+        self.assertEqual(builds[1]["execution_samples"][0]["stats"], stats)
+        stats["interval"]["data_fills"] = 0
+        self.assertIn("unsupported execution.interval",
+                      self.run_comparison(report(), candidate, options))
+
+    def test_native_data_fills_do_not_mask_guest_or_retirement_changes(self):
+        options = ("--engine", "native", "--engine", "native")
+        first = native_report()
+        second = native_report()
+        first["execution"]["data_fills"] = 0
+        second["execution"]["data_fills"] = 6
+        second["fields"][1]["audio"]["sha256"] = "3333"
+        self.assertIn("/fields/1/audio/sha256", self.run_comparison(first, second, options))
+        second["fields"] = first["fields"]
+        second["execution"]["reference_retired"] += 1
+        self.assertIn("total CPU retirements differ", self.run_comparison(first, second, options))
+
     def test_whole_run_cpu_retirements_fit_the_guest_clock(self):
         options = ("--engine", "reference", "--engine", "native")
         candidate = native_report()
@@ -268,7 +347,8 @@ class BenchmarkDiagnostics(unittest.TestCase):
         result = self.run_comparison(report(), candidate, options)
         sample = result["builds"][1]["execution_samples"][0]
         self.assertIsNone(sample["cpu_interval_native_retirement_fraction"])
-        for counters, key in [(stats, "iterations"), (stats, "word_reads"),
+        stats["data_fills"] = 0
+        for counters, key in [(stats, "iterations"), (stats, "word_reads"), (stats, "data_fills"),
                               (stats["fallback"], "compile_failure")]:
             counters[key] = 1
             self.assertIn("cold compilation", self.run_comparison(report(), candidate, options))

@@ -135,6 +135,73 @@ pub(super) struct Schedule<'a> {
     cmd: Option<command::Busy>,
 }
 
+/// DPC_CURRENT as a local RSP lead may read it. Only a DPC write changes
+/// what CURRENT reports at a tick, and a lead ends before any: the CPU's
+/// DPC writes catch a lead up first, and the RSP's own are not local.
+/// Device ticks during a lead retire intakes, which keeps later reads but
+/// not earlier ones, so a lead and its replay read this copy taken when
+/// the lead began.
+#[derive(Default)]
+pub(crate) struct CurrentView {
+    known: bool,
+    shown: u32,
+    intakes: Vec<Intake>,
+}
+
+impl CurrentView {
+    /// Whether [`Self::read`] reports CURRENT.
+    pub(crate) fn known(&self) -> bool {
+        self.known
+    }
+
+    /// A known view of `shown` before intakes of `(tick, first,
+    /// doublewords)` in order.
+    #[cfg(test)]
+    pub(crate) fn of(shown: u32, intakes: &[(u64, u32, u32)]) -> Self {
+        let intakes = intakes.iter().map(|&(tick, first, doublewords)| Intake {
+            tick,
+            first,
+            doublewords,
+        });
+        Self {
+            known: true,
+            shown,
+            intakes: intakes.collect(),
+        }
+    }
+
+    /// CURRENT at tick `now`. Only for a known view.
+    pub(crate) fn read(&self, now: u64) -> u32 {
+        debug_assert!(self.known);
+        let shown = self.intakes.partition_point(|intake| intake.tick <= now);
+        shown
+            .checked_sub(1)
+            .map_or(self.shown, |last| self.intakes[last].current(now))
+    }
+
+    /// The last tick from `now` on before CURRENT can next change: the
+    /// next arrival in the intake shown at `now`, or the next intake.
+    /// Only for a known view.
+    pub(crate) fn steady_through(&self, now: u64) -> u64 {
+        debug_assert!(self.known);
+        let shown = self.intakes.partition_point(|intake| intake.tick <= now);
+        let arrival = shown
+            .checked_sub(1)
+            .map(|last| self.intakes[last])
+            .filter(|intake| now < intake.last_arrival())
+            .map(|intake| {
+                intake.tick
+                    + ((now - intake.tick) / TICKS_PER_DOUBLEWORD + 1) * TICKS_PER_DOUBLEWORD
+            });
+        let next = self.intakes.get(shown).map(|intake| intake.tick);
+        arrival
+            .into_iter()
+            .chain(next)
+            .min()
+            .map_or(u64::MAX, |change| change - 1)
+    }
+}
+
 impl Dpc {
     /// The address DPC_CURRENT reports at tick `now`.
     pub(super) fn reported_current(&self, now: u64) -> u32 {
@@ -143,6 +210,14 @@ impl Dpc {
             Some(last) => self.intakes[last].current(now),
             None => self.shown_current,
         }
+    }
+
+    /// Copy what DPC_CURRENT reports until the next DPC write into `view`.
+    pub(crate) fn current_view(&self, view: &mut CurrentView) {
+        view.known = !self.current_unknown();
+        view.shown = self.shown_current;
+        view.intakes.clear();
+        view.intakes.extend(self.intakes.iter().copied());
     }
 
     /// Plan CURRENT and CMD_BUSY for a write's fetch at `now`. `cursor`

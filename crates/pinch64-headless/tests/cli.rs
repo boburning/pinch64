@@ -759,6 +759,7 @@ fn cartridge_boot_writes_the_guest_sd_card_sectors_to_a_new_image() {
         "written_sectors": 1,
         "sha256": expected_sha256,
         "written": true,
+        "usb": {"packets": 0, "other_packets": 0, "dropped": 0, "text": ""},
     });
     for (command, mut successful, failed, unrequested) in [
         ("boot", boot_report, boot(&export), boot(mount)),
@@ -890,4 +891,667 @@ fn cartridge_run_services_a_session_with_launch_hardware() {
         assert_eq!(output.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&output.stderr).contains("--features rdp"));
     }
+}
+
+#[test]
+fn disk_drive_boots_refuse_an_ipl_no_drive_cic_authenticates() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-drive-ipl");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ipl = vec![0; 4 << 20];
+    ipl[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+    let unsigned = dir.join("unsigned.n64");
+    std::fs::write(&unsigned, &ipl).unwrap();
+    let short = dir.join("short.n64");
+    std::fs::write(&short, &ipl[..1 << 20]).unwrap();
+    for action in [
+        &["cartridge", "boot", "--instruction-budget", "1"][..],
+        &["cartridge", "run", "--fields", "1"],
+    ] {
+        for (path, reason) in [
+            (&unsigned, "matches no accepted CIC"),
+            (&short, "is 4 MiB, not 1048576 bytes"),
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+                .args(action)
+                .arg("--disk-drive")
+                .arg(path)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{action:?} {output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(reason), "{action:?}: {stderr}");
+        }
+    }
+}
+
+#[test]
+fn a_disk_needs_the_drive_and_a_disk_image() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-drive-disk");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ipl = vec![0; 4 << 20];
+    ipl[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+    let ipl_path = dir.join("ipl.n64");
+    std::fs::write(&ipl_path, &ipl).unwrap();
+    let disk = dir.join("short.ndd");
+    std::fs::write(&disk, [0; 64]).unwrap();
+    for action in [
+        &["cartridge", "boot", "--instruction-budget", "1"][..],
+        &["cartridge", "run", "--fields", "1"],
+    ] {
+        let without_drive = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(action)
+            .arg("--disk")
+            .arg(&disk)
+            .arg(&ipl_path)
+            .output()
+            .unwrap();
+        assert_eq!(
+            without_drive.status.code(),
+            Some(2),
+            "{action:?} {without_drive:?}"
+        );
+        assert!(String::from_utf8_lossy(&without_drive.stderr).contains("--disk-drive"));
+
+        let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(action)
+            .args(["--disk-drive", "--disk"])
+            .arg(&disk)
+            .arg(&ipl_path)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{action:?} {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("64 bytes is not a 64DD NDD (64931840 bytes), MAME"),
+            "{action:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_cartridge_run_attaches_a_disk_drive_beside_the_cartridge() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-drive-beside");
+    std::fs::create_dir_all(&dir).unwrap();
+    let cartridge = dir.join("cartridge.z64");
+    std::fs::write(
+        &cartridge,
+        include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64"),
+    )
+    .unwrap();
+    // No drive CIC authenticates this IPL; beside a cartridge none needs to.
+    let mut ipl = vec![0; 4 << 20];
+    ipl[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+    let ipl_path = dir.join("ipl.n64");
+    std::fs::write(&ipl_path, &ipl).unwrap();
+    let short_ipl = dir.join("short.n64");
+    std::fs::write(&short_ipl, &ipl[..1 << 20]).unwrap();
+    let disk = dir.join("short.ndd");
+    std::fs::write(&disk, [0; 64]).unwrap();
+    let run = |args: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "run", "--fields", "1"])
+            .args(args)
+            .arg(&cartridge)
+            .output()
+            .unwrap()
+    };
+
+    // The fixture stops at the same word with or without the drive, under
+    // the cartridge's identity; only the state digest, which covers the
+    // drive, differs, and the report names the drive's IPL last.
+    let lines = |output: &std::process::Output| {
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| !line.starts_with("State digest"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let alone = run(&[]);
+    let beside = run(&["--disk-drive-ipl".as_ref(), ipl_path.as_os_str()]);
+    assert_eq!(beside.status.code(), alone.status.code(), "{beside:?}");
+    assert!(lines(&alone)[0].starts_with("Cartridge SHA-256"));
+    let mut beside_lines = lines(&beside);
+    assert_eq!(
+        beside_lines.pop().unwrap(),
+        format!(
+            "Disk drive IPL SHA-256 {}",
+            Sha256::digest(&ipl)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        )
+    );
+    assert_eq!(beside_lines, lines(&alone));
+    let digest = |output: &std::process::Output| {
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find(|line| line.starts_with("State digest"))
+            .map(str::to_owned)
+    };
+    assert!(digest(&alone).is_some());
+    assert_ne!(digest(&beside), digest(&alone), "the drive is in the state");
+
+    // A script that declares a start describes a console without the drive.
+    let sha = lines(&alone)[0]
+        .strip_prefix("Cartridge SHA-256 ")
+        .unwrap()
+        .to_owned();
+    let script = dir.join("start.script");
+    std::fs::write(
+        &script,
+        format!("program {sha}\nstart boot\n0 0x0000 0 0\nend 1\n"),
+    )
+    .unwrap();
+    let declared = run(&[
+        "--disk-drive-ipl".as_ref(),
+        ipl_path.as_os_str(),
+        "--input".as_ref(),
+        script.as_os_str(),
+    ]);
+    assert_eq!(declared.status.code(), Some(1), "{declared:?}");
+    assert!(
+        String::from_utf8_lossy(&declared.stderr).contains("omit --disk-drive-ipl"),
+        "{declared:?}"
+    );
+
+    // Outputs never overwrite the drive's IPL or disk.
+    let full_disk = dir.join("full.ndd");
+    std::fs::write(&full_disk, [0; 64]).unwrap();
+    for (output, target) in [("--save-out", &ipl_path), ("--save-out", &full_disk)] {
+        let aliased = run(&[
+            "--disk-drive-ipl".as_ref(),
+            ipl_path.as_os_str(),
+            "--disk".as_ref(),
+            full_disk.as_os_str(),
+            output.as_ref(),
+            target.as_os_str(),
+        ]);
+        assert_eq!(aliased.status.code(), Some(1), "{aliased:?}");
+        assert!(
+            String::from_utf8_lossy(&aliased.stderr).contains("needs its own file"),
+            "{aliased:?}"
+        );
+    }
+    assert_eq!(std::fs::read(&ipl_path).unwrap(), ipl);
+    assert_eq!(std::fs::read(&full_disk).unwrap(), [0; 64]);
+
+    let both = run(&[
+        "--disk-drive".as_ref(),
+        "--disk-drive-ipl".as_ref(),
+        ipl_path.as_os_str(),
+    ]);
+    assert_eq!(both.status.code(), Some(2), "{both:?}");
+
+    for (args, reason) in [
+        (
+            ["--disk-drive-ipl".as_ref(), short_ipl.as_os_str()],
+            "is 4 MiB, not 1048576 bytes",
+        ),
+        (
+            ["--disk".as_ref(), disk.as_os_str()],
+            "64 bytes is not a 64DD NDD (64931840 bytes), MAME",
+        ),
+    ] {
+        let mut args = args.to_vec();
+        if args[0] == "--disk" {
+            args.extend(["--disk-drive-ipl".as_ref(), ipl_path.as_os_str()]);
+        }
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{stderr}");
+    }
+}
+
+#[test]
+fn a_disk_run_writes_the_disk_with_the_guests_writes_to_a_new_file() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-out");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cartridge = dir.join("cartridge.z64");
+    std::fs::write(
+        &cartridge,
+        include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64"),
+    )
+    .unwrap();
+    let mut ipl = vec![0; 4 << 20];
+    ipl[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+    let ipl_path = dir.join("ipl.n64");
+    std::fs::write(&ipl_path, &ipl).unwrap();
+    // A retail disk of type 0 with only its system blocks.
+    const BLOCK: usize = 232 * 85;
+    let mut record = [0u8; 0xe8];
+    record[..4].copy_from_slice(&0xe848_d316u32.to_be_bytes());
+    record[4] = 0x10;
+    record[5] = 0x10;
+    record[0x18..0x1c].fill(0xff);
+    record[0x1c] = 0x80;
+    let mut disk = vec![0; 0x3dec800];
+    for lba in [0, 1, 8, 9] {
+        for sector in disk[lba * BLOCK..(lba + 1) * BLOCK]
+            .as_chunks_mut::<0xe8>()
+            .0
+        {
+            *sector = record;
+        }
+    }
+    let disk_path = dir.join("disk.ndd");
+    std::fs::write(&disk_path, &disk).unwrap();
+    let out = dir.join("out.ndd");
+    let run = |args: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "run", "--fields", "1", "--format", "json"])
+            .arg("--disk-drive-ipl")
+            .arg(&ipl_path)
+            .arg("--disk")
+            .arg(&disk_path)
+            .args(args)
+            .arg(&cartridge)
+            .output()
+            .unwrap()
+    };
+
+    // The fixture never touches the drive: the new file is the disk as given.
+    let output = run(&["--disk-out".as_ref(), out.as_os_str()]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["disk"]["written_blocks"], 0, "{output:?}");
+    assert_eq!(report["disk"]["written"], true);
+    assert_eq!(
+        report["disk"]["sha256"].as_str().unwrap(),
+        Sha256::digest(&disk)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    assert_eq!(std::fs::read(&out).unwrap(), disk);
+
+    // The file must be new, and must not be the disk being read.
+    for target in [&out, &disk_path] {
+        let refused = run(&["--disk-out".as_ref(), target.as_os_str()]);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    }
+    assert_eq!(std::fs::read(&disk_path).unwrap(), disk);
+
+    // Without a disk there is nothing to write.
+    let without = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "run", "--fields", "1", "--disk-out"])
+        .arg(dir.join("other.ndd"))
+        .arg(&cartridge)
+        .output()
+        .unwrap();
+    assert_eq!(without.status.code(), Some(2), "{without:?}");
+}
+
+/// A retail 64DD block of zone 0.
+const BLOCK: usize = 232 * 85;
+
+/// A cartridge, an authored 64DD IPL and two retail disks of type 0 with
+/// only their system blocks, differing in their last byte, in a fresh
+/// directory named `name`.
+struct DiskFixture {
+    dir: std::path::PathBuf,
+    cartridge: std::path::PathBuf,
+    ipl: Vec<u8>,
+    ipl_path: std::path::PathBuf,
+    first: Vec<u8>,
+    first_path: std::path::PathBuf,
+    second: Vec<u8>,
+    second_path: std::path::PathBuf,
+    first_sha: String,
+    second_sha: String,
+    hex: fn(&[u8]) -> String,
+}
+
+fn disk_fixture(name: &str) -> DiskFixture {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cartridge = dir.join("cartridge.z64");
+    std::fs::write(
+        &cartridge,
+        include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64"),
+    )
+    .unwrap();
+    let mut ipl = vec![0; 4 << 20];
+    ipl[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+    let ipl_path = dir.join("ipl.n64");
+    std::fs::write(&ipl_path, &ipl).unwrap();
+    // Two retail disks of type 0 with only their system blocks, differing
+    // in their last byte.
+    let mut record = [0u8; 0xe8];
+    record[..4].copy_from_slice(&0xe848_d316u32.to_be_bytes());
+    record[4] = 0x10;
+    record[5] = 0x10;
+    record[0x18..0x1c].fill(0xff);
+    record[0x1c] = 0x80;
+    let mut first = vec![0; 0x3dec800];
+    for lba in [0, 1, 8, 9] {
+        for sector in first[lba * BLOCK..(lba + 1) * BLOCK]
+            .as_chunks_mut::<0xe8>()
+            .0
+        {
+            *sector = record;
+        }
+    }
+    let mut second = first.clone();
+    *second.last_mut().unwrap() = 1;
+    let hex = |bytes: &[u8]| {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let (first_sha, second_sha) = (hex(&first), hex(&second));
+    let first_path = dir.join("first.ndd");
+    let second_path = dir.join("second.ndd");
+    std::fs::write(&first_path, &first).unwrap();
+    std::fs::write(&second_path, &second).unwrap();
+    DiskFixture {
+        dir,
+        cartridge,
+        ipl,
+        ipl_path,
+        first,
+        first_path,
+        second,
+        second_path,
+        first_sha,
+        second_sha,
+        hex,
+    }
+}
+
+#[test]
+fn disk_changes_swap_disks_between_requests() {
+    let DiskFixture {
+        dir,
+        cartridge,
+        ipl,
+        ipl_path,
+        first,
+        first_path,
+        second,
+        second_path,
+        first_sha,
+        second_sha,
+        hex,
+    } = disk_fixture("disk-change");
+    let run = |args: &[&std::ffi::OsStr]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "run", "--fields", "1", "--format", "json"])
+            .arg("--disk-drive-ipl")
+            .arg(&ipl_path)
+            .args(args)
+            .arg(&cartridge)
+            .output()
+            .unwrap();
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+        (output, report)
+    };
+    let change = |text: &str| -> std::ffi::OsString { format!("--disk-change={text}").into() };
+    let at = |path: &std::path::Path| change(&format!("0:{}", path.display()));
+
+    // Swap to the second disk and back; the first goes back in as the guest
+    // left it, and is in the drive at the end.
+    let out = dir.join("out.ndd");
+    let (_, report) = run(&[
+        "--disk".as_ref(),
+        first_path.as_os_str(),
+        &change("0:none"),
+        &at(&second_path),
+        &change("0:none"),
+        &at(&first_path),
+        "--disk-out".as_ref(),
+        out.as_os_str(),
+    ]);
+    let changes = report["disk_changes"].as_array().unwrap();
+    let summary: Vec<_> = changes
+        .iter()
+        .map(|change| {
+            (
+                change["request"].as_u64().unwrap(),
+                change["change"].as_str().unwrap(),
+                change["sha256"].as_str().unwrap(),
+                change["outcome"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (0, "eject", first_sha.as_str(), "done"),
+            (0, "insert", second_sha.as_str(), "done"),
+            (0, "eject", second_sha.as_str(), "done"),
+            (0, "insert", first_sha.as_str(), "done"),
+        ]
+    );
+    assert_eq!(changes[0]["written_blocks"], 0);
+    assert!(changes[1].get("written_blocks").is_none());
+    assert_eq!(report["disk"]["sha256"], first_sha.as_str());
+    assert_eq!(report["disk"]["written"], true);
+    assert_eq!(std::fs::read(&out).unwrap(), first);
+
+    // A disk inserted into an empty drive at the start. Reports name the
+    // drive's IPL.
+    let (_, report) = run(&[&at(&second_path)]);
+    assert_eq!(report["disk_changes"][0]["outcome"], "done");
+    assert_eq!(report["disk"]["sha256"], second_sha.as_str());
+    assert_eq!(report["disk_drive"]["ipl_sha256"], hex(&ipl).as_str());
+
+    // A D64 image goes in as its NDD form, which --disk-out writes: a
+    // development disk with ROM LBAs 24–25 and no RAM area.
+    let mut d64 = vec![0; 0x200];
+    d64[0x1c] = 0x80;
+    d64[0xe0..0xe2].copy_from_slice(&1u16.to_be_bytes());
+    d64[0xe2..0xe6].fill(0xff);
+    d64.extend(vec![0x5a; 2 * BLOCK]);
+    let d64_path = dir.join("disk.d64");
+    std::fs::write(&d64_path, &d64).unwrap();
+    let d64_out = dir.join("d64.ndd");
+    let (_, report) = run(&[
+        "--disk".as_ref(),
+        d64_path.as_os_str(),
+        "--disk-out".as_ref(),
+        d64_out.as_os_str(),
+    ]);
+    let ndd = std::fs::read(&d64_out).unwrap();
+    assert_eq!(ndd.len(), 0x3dec800);
+    assert_eq!(ndd[24 * BLOCK..26 * BLOCK], d64[0x200..]);
+    assert_eq!(report["disk"]["sha256"], hex(&ndd).as_str());
+
+    // A full drive refuses another disk, an empty one has nothing to eject,
+    // and an empty drive at the end writes nothing; each fails the run.
+    // The fixture halts in its first request, so every run here exits 1;
+    // the reported problems show what failed.
+    let problems =
+        |output: &std::process::Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    for (changes, outcome) in [
+        (vec![at(&second_path)], "insert occupied"),
+        (vec![change("0:none"), change("0:none")], "eject empty"),
+    ] {
+        let mut args = vec!["--disk".as_ref(), first_path.as_os_str()];
+        args.extend(changes.iter().map(|change| change.as_os_str()));
+        let (output, report) = run(&args);
+        assert!(
+            problems(&output).contains(&format!("--disk-change before request 0: {outcome}")),
+            "{output:?}"
+        );
+        let changes = report["disk_changes"].as_array().unwrap();
+        assert_eq!(
+            changes.last().unwrap()["outcome"],
+            outcome.split_once(' ').unwrap().1
+        );
+    }
+    let empty = dir.join("empty.ndd");
+    let (output, report) = run(&[
+        "--disk".as_ref(),
+        first_path.as_os_str(),
+        &change("0:none"),
+        "--disk-out".as_ref(),
+        empty.as_os_str(),
+    ]);
+    assert!(
+        problems(&output).contains("held no disk at the end"),
+        "{output:?}"
+    );
+    assert_eq!(report["disk"]["inserted"], false);
+    assert_eq!(report["disk"]["written"], false);
+    assert!(!empty.exists());
+    // So does a drive that never held one.
+    let (output, report) = run(&["--disk-out".as_ref(), empty.as_os_str()]);
+    assert!(
+        problems(&output).contains("held no disk at the end"),
+        "{output:?}"
+    );
+    assert_eq!(report["disk"]["inserted"], false);
+    assert_eq!(report["disk"]["written"], false);
+    assert!(!empty.exists());
+
+    // A change must come before the last request, and a disk file is
+    // never overwritten.
+    let late = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "run", "--fields", "1", "--disk-drive-ipl"])
+        .arg(&ipl_path)
+        .arg(change("1:none"))
+        .arg(&cartridge)
+        .output()
+        .unwrap();
+    assert_eq!(late.status.code(), Some(1), "{late:?}");
+    assert!(
+        problems(&late)
+            .contains("--disk-change request numbers must be less than the request count"),
+        "{late:?}"
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "run", "--fields", "1", "--disk-drive-ipl"])
+        .arg(&ipl_path)
+        .arg(at(&second_path))
+        .arg("--disk-out")
+        .arg(&second_path)
+        .arg(&cartridge)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(std::fs::read(&second_path).unwrap(), second);
+}
+
+#[test]
+fn a_movie_records_the_disk_drive_and_its_disk_changes() {
+    let DiskFixture {
+        dir,
+        cartridge,
+        ipl,
+        ipl_path,
+        first_path,
+        second_path,
+        first_sha,
+        second_sha,
+        hex,
+        ..
+    } = disk_fixture("disk-movie");
+    let run = |args: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "run"])
+            .args(args)
+            .arg(&cartridge)
+            .output()
+            .unwrap()
+    };
+    let drive = |disk: &std::path::Path| -> Vec<std::ffi::OsString> {
+        vec![
+            "--disk-drive-ipl".into(),
+            ipl_path.clone().into(),
+            "--disk".into(),
+            disk.into(),
+        ]
+    };
+    // The guest halts during request 0, so every change comes before it.
+    let changes = [
+        "--disk-change=0:none".to_owned(),
+        format!("--disk-change=0:{}", second_path.display()),
+        "--disk-change=0:none".to_owned(),
+    ];
+    let movie = dir.join("drive.movie");
+    let mut record: Vec<std::ffi::OsString> = vec!["--fields".into(), "2".into()];
+    record.extend(drive(&first_path));
+    record.extend(changes.iter().map(Into::into));
+    record.extend(["--movie-out".into(), movie.clone().into()]);
+    fn args(list: &[std::ffi::OsString]) -> Vec<&std::ffi::OsStr> {
+        list.iter().map(std::ffi::OsString::as_os_str).collect()
+    }
+    // The fixture halts, so runs exit 1; a run that matches has no problems.
+    let recorded = run(&args(&record));
+    assert!(
+        String::from_utf8_lossy(&recorded.stdout).contains("Movie written 1 requests")
+            && recorded.stderr.is_empty(),
+        "{recorded:?}"
+    );
+    let text = std::fs::read_to_string(&movie).unwrap();
+    // The drive and the changes come after the script, in their order.
+    let tail: Vec<&str> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("end "))
+        .skip(1)
+        .take_while(|line| *line != "trace")
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            format!("disk-drive {} disk {first_sha}", hex(&ipl)),
+            "disk 0 none".to_owned(),
+            format!("disk 0 {second_sha}"),
+            "disk 0 none".to_owned(),
+            "halt unsupported_instruction".to_owned(),
+        ]
+    );
+
+    // The same drive, disks and changes replay the run row for row.
+    let mut replay: Vec<std::ffi::OsString> = drive(&first_path);
+    replay.extend(changes.iter().map(Into::into));
+    replay.extend(["--movie".into(), movie.clone().into()]);
+    let replayed = run(&args(&replay));
+    assert!(
+        String::from_utf8_lossy(&replayed.stdout)
+            .contains("Movie halt unsupported_instruction during request 0")
+            && replayed.stderr.is_empty(),
+        "{replayed:?}"
+    );
+
+    // A replay without the changes, with another disk at boot or without
+    // the drive is refused before boot, naming what differs.
+    let refused = |list: Vec<std::ffi::OsString>, expected: &str| {
+        let mut list = list;
+        list.extend(["--movie".into(), movie.clone().into()]);
+        let output = run(&args(&list));
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+    };
+    refused(
+        drive(&first_path),
+        "the movie's disk changes are disk 0 none",
+    );
+    let mut other = drive(&second_path);
+    other.extend(changes.iter().map(Into::into));
+    refused(other, "the movie was recorded with `disk-drive");
+    refused(Vec::new(), "but this run has no 64DD");
+
+    // A movie recorded without the drive does not replay with one.
+    let plain = dir.join("plain.movie");
+    let output = run(&args(&[
+        "--fields".into(),
+        "1".into(),
+        "--movie-out".into(),
+        plain.clone().into(),
+    ]));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Movie written"),
+        "{output:?}"
+    );
+    let mut with_drive = drive(&first_path);
+    with_drive.extend(["--movie".into(), plain.into()]);
+    let output = run(&args(&with_drive));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("recorded with no 64DD"), "{stderr}");
 }

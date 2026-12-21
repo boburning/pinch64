@@ -49,9 +49,9 @@ To build a reproducible archive with notices and a manifest, use
 Restart RetroArch and select **Load Core → Nintendo - Nintendo 64 (Pinch64)**.
 The info file identifies the system as `nintendo_64`. Without it, querying
 `GET_STATUS` during play crashed Linux RetroArch 1.20.0 in a clean profile.
-The file advertises cartridge extensions only. Load diagnostic `.bin`
-files explicitly. Cartridge save memory is supported independently of save
-states.
+The file advertises cartridges, [64DD disks and playlists](#64dd). The core
+also accepts diagnostic `.bin` files when loaded explicitly. Cartridge save
+memory is supported independently of save states.
 
 ### Try native CPU execution
 
@@ -144,26 +144,27 @@ This crate only translates between the core and libretro callbacks:
 
 | libretro | Adapter behaviour |
 | --- | --- |
-| Content | Content whose path ends in `.z64`, `.v64` or `.n64`, or whose first word is the cartridge header's PI timing word `0x80371240` in one of those three byte orders, is a cartridge image; anything else (`.bin`) is a diagnostic program. Before copying cartridge data, the core checks the N64 image length and byte order and, for the Transfer Pak subsystem, the Game Boy header and declared ROM size. The frontend owns the original buffers. |
+| Content | Content whose path ends in `.z64`, `.v64` or `.n64`, or whose first word is the cartridge header's PI timing word `0x80371240` in one of those three byte orders, is a cartridge image; content whose path ends in `.ndd`, `.d64` or `.m3u`, or with an NDD or MAME dump's size, is a [64DD disk](#64dd) or a playlist of them; anything else (`.bin`) is a diagnostic program. Before copying cartridge data, the core checks the N64 image length and byte order and, for the Transfer Pak subsystem, the Game Boy header and declared ROM size. The frontend owns the original buffers. |
 | Cartridges | `pinch64-host`'s cartridge session: the core authenticates the image and runs the guest's own IPL3, and each `retro_run` runs to the next VI field start. An image or boot the core refuses is refused with its reason logged. A halted game keeps its last frame. The core logs the reason and requests a frontend warning once per halt. Reset cold-boots the image with the committed save. If EEPROM or FlashRAM is still busy at the halt, the warning explains that Reset discards the unfinished operation. Video comes from paraLLEl-RDP with `--features rdp` (see Video); a reset keeps a renderer attached with fresh RDP state. The boot VI clock selects the announced region and nominal field rate. PAL uses 50 Hz and NTSC starts at the direct-load cadence. See [Field timing](#field-timing). States are offered (see `retro_serialize*`). |
 | Expansion Pak | `pinch64_expansion_pak` defaults to Auto. Auto installs the Pak (8 MiB) unless homebrew with an `ED` header declares it unused. Select Disabled for the base 4 MiB console. Disabled keeps 4 MiB and warns when the header or a [verified revision](../../docs/HARDWARE_RESEARCH.md#expansion-pak-requirements) requires 8 MiB. Saved choices still apply. Missing or unknown values select Auto. Close and reload to apply a change. Reset and save layout are unaffected. |
 | Controller Pak | Select `memory` to use a Controller Pak, including to reconnect an existing card after resetting frontend options. Controller *n*'s Controller Pak is stored in the save file's *n*th Pak region. The first `retro_run` or `retro_reset` cold-boots with the Paks the frontend loaded, as for the save board, and every run publishes the committed contents back. A new Pak has 123 free blocks and 16 free note slots. Loading a save keeps the supplied cards, even if blank or damaged. Removing a card preserves its last committed bytes in that region. After publication the region stays untouched while empty or occupied by a Rumble Pak. |
-| Automatic Pak | Each port advertises `auto` as its default. Saved frontend choices still apply. Auto resolves at load or reset. By [exact normalized SHA-256](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations), Auto selects the port 1 Controller Pak for Free64Doom v0.23 and Doom 64 (US revision 0) for single-player saves, a port 1 Rumble Pak for VoidStrider64 v0.6a, Star Fox 64 (US revision 1) and Super Mario 64 (Japan revision 3, Shindou Edition), and Rumble Paks on all four ports for Driving Strikers 64 release_103. Other slots stay empty. [Card checks](#controller-pak-checks) apply before the game can change the card. Back up the save file before explicitly selecting memory, which bypasses these checks. The core logs the reason when the frontend provides logging. The Transfer Pak subsystem still owns port 1. Auto never swaps a Pak during play or erases a stored card. |
+| Automatic Pak | Each port advertises `auto` as its default. Saved frontend choices still apply. Auto resolves at load or reset. By [exact normalized SHA-256](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations), Auto selects the port 1 Controller Pak for Free64Doom v0.23 and Doom 64 (US revision 0) for single-player saves, a port 1 Rumble Pak for VoidStrider64 v0.6a, Star Fox 64 (US revision 1) and Super Mario 64 (Japan revision 3, Shindou Edition), and Rumble Paks on all four ports for Driving Strikers 64 release_103. Other slots stay empty. [Card checks](#controller-pak-checks) apply before the game can change the card. Back up the save file before explicitly selecting memory, which bypasses these checks. The core logs the reason when the frontend provides logging. A Transfer Pak subsystem still owns each controller it gives a Game Boy cartridge, and the Bio Sensor option owns port 1. Auto never swaps a Pak during play or erases a stored card. |
 | Homebrew EEPROM writes | `pinch64_homebrew_eeprom` defaults to `timed`, including for missing or unknown values. Choose `buffered` for [homebrew that expects consecutive writes](#homebrew-eeprom-writes). Close and reload the game to apply a change. |
-| Controller Pak options | `pinch64_pak1` to `pinch64_pak4` offer `auto`, `memory`, `rumble` or `none`. At load and reset, missing or unknown replies select the legacy Controller Pak for controller 1 and `none` for 2–4. The fallback uses the Auto safety checks for both games with verified Controller Pak saves. An unchanged slot keeps its contents. A disconnected port keeps its slot. For a live swap, select **none**, resume until the game detects removal, then choose the new Pak. |
+| Controller Pak options | `pinch64_pak1` to `pinch64_pak4` offer `auto`, `memory`, `rumble`, `none` or `transfer`, an empty Transfer Pak with no Game Boy cartridge, which goes in and comes out only at load or reset (a live change into or out of it shows a notice to reset). At load and reset, missing or unknown replies select the legacy Controller Pak for controller 1 and `none` for 2–4. The fallback uses the Auto safety checks for both games with verified Controller Pak saves. An unchanged slot keeps its contents. A disconnected port keeps its slot. For a live swap, select **none**, resume until the game detects removal, then choose the new Pak. |
 | Rumble | With a Rumble Pak, after each run the core tells `RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE`'s `set_rumble_state` to start (strong, 0xffff) or stop that controller's vibration (port *n* − 1) when the guest's motor changes. A state load keeps the saved guest motor but requests vibration only for currently connected frontend ports. Reset, unload, deinit and guest halt request a stop for each running motor. After an acknowledged start, if the frontend refuses a stop, the core retries once per run or reset while the motor should be off and makes a final attempt at teardown. Some frontends report failure even after starting the motor. After a refused start, the core sends one matching stop when vibration should end. It retries neither command until a new activation, so unsupported pads avoid repeated requests. libretro gives cores no pause event. Selecting None requests a stop on that port immediately, even while paused. If the frontend disconnects a port inside its start callback, the core sends the stop as soon as that callback returns. Otherwise a paused frontend keeps the last state unless it stops vibration itself. Without the interface, the motor still runs in the guest. |
-| Transfer Pak | The subsystem "N64 Transfer Pak" (`RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO`, identifier `transferpak`, `retro_load_game_special` type 1) loads an N64 cartridge and a Game Boy or Game Boy Color image (ROM-only, MBC1, MBC2, MBC3 with or without its timer, or MBC5) and puts that cartridge in a Transfer Pak in controller 1, whatever `pinch64_pak1` says; a reset keeps it. In RetroArch, choose the N64 Transfer Pak subsystem when loading content, or run `retroarch --subsystem transferpak game.z64 game.gbc` (checked with RetroArch 1.20.0 on Linux, an authored N64 guest and an MBC1 cartridge). The N64 cartridge keeps its usual `.srm` save memory. The Game Boy save is subsystem memory type `0x100`, which RetroArch persists as `<Game Boy ROM name>.sav` in the save directory, or next to the Game Boy ROM when none is set: its RAM and, for an MBC3 timer, the 48-byte clock footer that BGB, VBA-M and SameBoy share, so a save moves between them. A shorter file the frontend loads (RAM alone, or a 44-byte footer) fills the start of the memory and the timer starts at day 0, or from the footer's registers. The first `retro_run` or `retro_reset` cold-boots with the loaded save, as for the save board, and every run publishes the RAM and clock back with the current Unix time as the footer's write time. The timer counts guest time only: time between sessions does not advance it. A Game Boy image the core cannot mount, or a direct-load program, fails the load. |
+| Transfer Pak | The subsystem "N64 Transfer Pak" (`RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO`, identifier `transferpak`, `retro_load_game_special` type 1) loads an N64 cartridge and a Game Boy or Game Boy Color image (ROM-only, MBC1, MBC2, MBC3 with or without its timer, MBC5, or the Game Boy Camera with its saved photos but no live capture) and puts that cartridge in a Transfer Pak in controller 1, whatever `pinch64_pak1` says; a reset keeps it. The subsystems "N64 Transfer Paks (Controllers 1-2)", "(Controllers 1-3)" and "(Controllers 1-4)" (identifiers `transferpak2` to `transferpak4`, types 4 to 6) take one Game Boy image for each of those controllers, each in its own Transfer Pak, for games that read two cartridges at once; a Voice Recognition Unit or N64 Mouse option naming one of those controllers is not plugged in, with a logged warning. Each Game Boy ROM needs its own file name (without its extension or archive), since the frontend names its save after it; the core refuses two with the same name, even from different folders. In RetroArch, choose the N64 Transfer Pak subsystem when loading content, or run `retroarch --subsystem transferpak game.z64 game.gbc` (checked on Linux with RetroArch 1.20.0, an authored N64 guest and an MBC1 cartridge, and with RetroArch 1.18.0 and retail Pokémon Stadium and Pokémon Red cartridges; see [Peripherals](../../docs/PERIPHERALS.md)). With RetroArch 1.18.0 on Linux, `retroarch --subsystem transferpak2 game.z64 first.gb second.gb` (Pokémon Stadium with two Pokémon Red cartridges) gave each cartridge its own save file; `transferpak3` and `transferpak4` are covered by the core's own tests only. The N64 cartridge keeps its usual `.srm` save memory. The Game Boy save is subsystem memory type `0x100` (`0x101` to `0x103` for controllers 2 to 4), which RetroArch persists as `<Game Boy ROM name>.sav` in the save directory, or next to the Game Boy ROM when none is set: its RAM and, for an MBC3 timer, the 48-byte clock footer that BGB, VBA-M and SameBoy share, so a save moves between them. A shorter file the frontend loads (RAM alone, or a 44-byte footer) fills the start of the memory and the timer starts at day 0, or from the footer's registers. The first `retro_run` or `retro_reset` cold-boots with the loaded save, as for the save board, and every run publishes the RAM and clock back with the current Unix time as the footer's write time. The timer counts guest time only: time between sessions does not advance it. A Game Boy image the core cannot mount, or a direct-load program, fails the load. |
 | Save memory | For every cartridge, `RETRO_MEMORY_SAVE_RAM` is the save file, holding its EEPROM, SRAM or FlashRAM if it declares one and the Controller Paks; the frontend persists it, and the adapter writes no file. See [Save file layout](#save-file-layout). The board's part reads all ones (erased) until the frontend writes the file it loaded. The first `retro_run` or `retro_reset` then cold-boots with the board's bytes from it. An early reset selects accessories without ending the load window. Until the first executing run, snapshots, save protection and boot use the latest frontend bytes for the board, mounted Controller Paks and Game Boy save. A successful state restore takes precedence over further loading. After every run the board's part holds the guest's committed save again; the frontend's later writes to it are overwritten, not applied. Controller Paks are published the same way (see above). The rest of the file is kept as loaded. The address stays fixed until unload. Diagnostic programs expose no memory. |
-| Cartridge clock | For a cartridge with a Joybus clock (an ED header that declares one, or the Dōbutsu no Mori board), `RETRO_MEMORY_RTC` is the clock's 32-byte file in the ares `save.rtc` layout (see [ARCHITECTURE](../../docs/ARCHITECTURE.md#cartridge-si-eeprom-and-controller-pak)), which RetroArch persists as `<content>.rtc`; other cartridges expose none. Until the frontend writes the file it loaded, the memory is a never-written file. The first `retro_run`, an earlier `retro_reset` or an earlier snapshot mounts it: a new clock starts at the host's local time, and a written one counts on by the wall time since its write unless the game stopped it. After every run the memory holds the clock with the current Unix time as its write time. Under the Transfer Pak subsystem the N64 cartridge's clock is subsystem memory with extension `rtc`. A successful state load uses the state's clock instead of the file's, so time while the console was off is not counted, also for a state RetroArch loads automatically at start; with save protection enabled such a load is refused unless the clocks match (see below). |
-| `retro_load_game` | Direct-loads a diagnostic program's bytes at RDRAM `0x1000`, entry `0xFFFFFFFF_A0001000` (`cases/m1-input-video-audio`'s environment). Loading is labelled as a diagnostic, not cartridge boot. A program that does not load is refused with its reason logged through the frontend's log interface. |
-| `retro_run` | Polls input once, holds each connected port's pad on its controller port (a direct-load diagnostic takes port 1 input and uses neutral when it is absent), and runs the guest to the next field boundary. It then delivers the requested audio and video. A guest that stops for any other reason (a fault, or a field that does not finish) is logged once and keeps presenting its last frame until reset or a state load. |
+| Cartridge clock | For a cartridge with a Joybus clock (an ED header that declares one, or the Dōbutsu no Mori board), `RETRO_MEMORY_RTC` is the clock's 32-byte file in the ares `save.rtc` layout (see [ARCHITECTURE](../../docs/ARCHITECTURE.md#cartridge-si-eeprom-and-controller-pak)), which RetroArch persists as `<content>.rtc`; other cartridges expose none. Until the frontend writes the file it loaded, the memory is a never-written file. The first `retro_run`, an earlier `retro_reset` or an earlier snapshot mounts it: a new clock starts at the host's local time, and a written one counts on by the wall time since its write unless the game stopped it. After every run the memory holds the clock with the current Unix time as its write time. Under the Transfer Pak subsystems the N64 cartridge's clock is subsystem memory with extension `rtc`. A successful state load uses the state's clock instead of the file's, so time while the console was off is not counted, also for a state RetroArch loads automatically at start; with save protection enabled such a load is refused unless the clocks match (see below). |
+| System RAM | For cartridge content, `RETRO_MEMORY_SYSTEM_RAM` is RDRAM for frontend tools such as RetroAchievements (rcheevos) and memory viewers, in Mupen64Plus-Next's layout, which N64 achievement sets use: always 8 MiB, each 32-bit word in host byte order (on a little-endian host N64 byte `a` is at offset `a ^ 3`), and zero past installed RDRAM, so the upper 4 MiB without an Expansion Pak. It shows memory as the CPU would load it, including dirty data cache lines. The core copies it only after the frontend first asks for the pointer, then after every run, reset and successful state load, about 0.9 ms per copy on a 4-vCPU cloud host, so run-ahead and rollback pay it again for each restore and hidden run; copying never changes the guest. Addresses held in data cache lines show the line, clean lines included. The memory is read-only: the next copy replaces frontend writes, so RetroArch's own cheat handler and cheat search cannot change the game (use the core's GameShark codes instead). Its address stays fixed until unload. rcheevos 5af87f64 maps its three N64 RDRAM regions (0x000000 to 0x7FFFFF) into this memory, which it merges into one 8 MiB span, and reads 8-, 16- and 32-bit values from it in this layout (#973). Programs (`.elf`) expose none. |
+| `retro_load_game` | Boots a cartridge or a [64DD disk](#64dd) as above, or direct-loads a diagnostic program's bytes at RDRAM `0x1000`, entry `0xFFFFFFFF_A0001000` (`cases/m1-input-video-audio`'s environment). Loading is labelled as a diagnostic, not cartridge boot. A program that does not load is refused with its reason logged through the frontend's log interface. |
+| `retro_run` | Polls input once, holds each connected port's pad on its controller port, except the [Voice Recognition Unit](#voice-recognition-unit)'s and the [N64 Mouse](#n64-mouse)'s ports, which get no controller (a direct-load diagnostic takes port 1 input and uses neutral when it is absent), and runs the guest to the next field boundary. It then delivers the requested audio and video. A guest that stops for any other reason (a fault, or a field that does not finish) is logged once and keeps presenting its last frame until reset or a state load. |
 | Video | Cartridges built with `--features rdp` render with `pinch64-host`'s paraLLEl-RDP `Renderer` ([#33](https://github.com/boburning/pinch64/issues/33)). **On the frontend's device:** at load the core asks whether the frontend supports Vulkan context negotiation (`GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT`). Unless the frontend answers version 0, it sets `RETRO_HW_CONTEXT_VULKAN` (Vulkan 1.1) with negotiation v2 for reported support of 2 or higher and v1 otherwise. In v2 the core passes the application info to the frontend's instance wrapper and Granite's device creation info to the frontend's device wrapper. This preserves the selected GPU, requested queues and feature chain while allowing the frontend to add platform requirements. Wrapper failure leaves creation to the frontend's retry or fallback. The v1 `create_device` entry point accepts required features and extensions directly. The frontend owns the instance and device in either case; the presentation queue is the same queue. At `context_reset` it reads `GET_HW_RENDER_INTERFACE` (version 5 or later) and builds the renderer on that device and queue, holding the frontend's queue lock for every submission. Each field start is scanned out to an image on the device, in `SHADER_READ_ONLY_OPTIMAL`, and passed with `set_image` and `RETRO_HW_FRAME_BUFFER_VALID`, with no copy through host memory. A run without a new image passes the last image again, and before the first it passes a NULL dupe: libretro does not allow software frames with a hardware context. The core waits for the frontend's current sync index before each handoff. It holds the image and its allocating device for every slot that used it until that slot's next wait, a mask change (device idle), or context teardown. Images from the same renderer share its RDRAM allocation until the last device reference drops. A separate reference keeps the last image available for redraws and NULL dupes across a guest reset. Shared-queue retirement also covers redraws the frontend submits between runs. A negotiated interface without the sync index, mask or wait callbacks receives only dupes. `context_destroy` publishes pending RDP output, keeps the renderer's continuation and destroys it with the negotiation context; the next `context_reset` rebuilds it from the machine's RDP state, as RetroArch's fullscreen toggle needs. A reset while no context exists starts a fresh renderer at the next `context_reset`. Runs between the two pass dupes and do not advance the guest. If a rebuild fails, the game stops until the next context or reset retries it. Frontends may destroy and reset the context inside `retro_run` (RetroArch does during `SET_SYSTEM_AV_INFO`); that run then passes a dupe. The core's negotiation `destroy_device` is NULL because RetroArch 1.18 calls it after unloading the core at exit; the core releases its context at `context_destroy`, which comes first. On a frontend device the core processes commands, fence completions and pipeline compilation inline so no renderer worker can outlive the core or race callback replacement. This can increase stalls. A repeated `context_reset` with a complete interface on the same device replaces the queue callbacks for all renderers and outstanding images. If a frontend omits `context_destroy` and creates another device or resets to an unusable interface, the core abandons the old frontend resources without touching the possibly dead queue. This leaks those resources. A running guest on that device stops until a guest reset because pending rendering cannot be recovered. A first `context_reset` without a negotiated device, or whose interface names another device, moves the renderer to the core's own device: the guest runs, without video, because the pinned Granite cannot adopt a frontend-created device; this is logged, and a later negotiated context moves it back. Until the first `context_reset`, a guest that draws stops. **Software fallback:** if the frontend answers negotiation version 0 or refuses the hardware context, the core keeps its own headless Vulkan device, created at load. It draws guest RDP work, and each field start's scanout, converted to XRGB8888, is passed like any other frame below; a request that reaches no field start passes the previous frame again. Without the feature, or when no Vulkan device is usable (logged at load), a guest that draws stops with the core's unsupported-access report, and cartridges pass black. At each RDP submission and field start it sends the renderer only the RDRAM that changed. On its own device, after each submission it reads back the images the commands can draw to, and each field it reads the scanout back; on the frontend's device the scanout stays on the GPU. Save adoption and reset reuse the device created at load until the renderer attaches. Attachment can happen on an early state capture or restore as well as on the first run. A reset after attachment destroys the private device before creating a replacement. If replacement fails, the guest stays halted with its committed media and the next reset retries initialization. Startup cost depends on the host and driver. For direct-load programs, big-endian RGBA5551 is expanded to `RETRO_PIXEL_FORMAT_XRGB8888` by bit replication, and alpha is dropped. Every run with video enabled passes one frame. On the software path, until the first accepted scanout after load, reset or successful state restore, the core sends nominal-size black. Otherwise it repeats the most recent accepted frame when no new one is available. A rejected state load preserves that frame. The initial maximum for cartridges with `rdp` is 640×576 to cover interlaced PAL output in any region. It starts at 640×480 otherwise. Before presenting a larger scanout, the core announces a maximum that fits it with `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`; if the frontend refuses, such frames are not presented (the previous frame is passed again), and this is logged once. A frame the core passed is not changed until the core passes another, and its memory is not freed before load, unload or deinit: frontends such as RetroArch keep the pointer of the last frame they drew to redraw it, and RetroArch's run-ahead runs the core with video suspended, so the core cannot tell which frame was kept. For the same reason the software path sends no dupes (null frames), whose geometry could belong to a frame the frontend did not keep; the hardware path above sends them because the frontend keeps its own hardware frame. |
 | Declined output | Each run queries `RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE`. Unsupported queries assume both outputs enabled. A cleared video or audio bit skips that callback for this run. Guest execution, rendering, save publication, AV negotiation and resampling continue. A hidden scanout remains eligible for the next visible run if no newer frame is accepted. The core can retain one additional frame buffer to keep the last delivered image intact. Muted samples are never queued for later delivery. |
 | Frontend pacing | With frontend logging, the first run after load reports the frontend throttle mode and requested rate if available. Audio buffer status distinguishes unsupported registration, no sample yet, inactive audio and active occupancy with an underrun prediction. The core unregisters after this sample or on early teardown. These observations never control guest time, frame delivery or audio. |
 | Audio | Stereo PCM goes through `audio_sample_batch`, the guest's first halfword as left. Cartridges report a fixed 48 kHz from load: `pinch64-host`'s resampler converts each guest AI rate to it (cubic interpolation, phase kept across rate changes, ratio 1), so a game changing its AI rate never makes the core send `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`, which frontends such as RetroArch answer by reinitialising audio and restarting recordings. The frontend still owns buffering and rate control. A reset, or a field in which the guest produced no PCM, restarts the resampler from silence, so input it held from before a guest gap is not played after it. Direct-load programs pass guest PCM unresampled for sample-exact checks: their guest rate (`clock_hz / clocks_per_sample`) is announced with `SET_SYSTEM_AV_INFO` once audio arrives, and before that `retro_get_system_av_info` reports a provisional 32 kHz. |
-| Input | RetroPad → N64: B→A, Y→B, L2→Z, Start, D-pad, L, R. The left stick becomes signed bytes (Y inverted). Cartridges apply the [shared gameplay range](../../frontend/qt/README.md#boundaries-and-qualification) after frontend processing. See [Left stick dead zone](#left-stick-dead-zone). Direct-load diagnostic programs retain the raw signed bytes. The right stick past half deflection and [four independent buttons](#c-buttons) both drive C. Input descriptors are announced for ports 1–4. |
-| Controller ports | `RETRO_ENVIRONMENT_SET_CONTROLLER_INFO` offers N64 Controller and None on all four cartridge ports. As libretro specifies, every port holds a controller until `retro_set_controller_port_device` sets `RETRO_DEVICE_NONE`; any other device id, subclassed or not, is a controller. `retro_init` connects all four again. Ports past 4 are ignored. The guest sees a change at the next `retro_run`. A controller plugged into an empty port starts with a centered stick origin. Each port keeps its own Pak slot when disconnected, and disconnect stops its rumble (see Controller Pak options). RetroArch sends None for every port no active user maps, so games see four controllers only with Max Users at 4 or more. A connected port accepts only controller commands (Info, Reset, poll and Pak transfers). A game that sends another device's commands to a connected port stops with an unsupported-operation halt, where an empty port would answer no device. |
-| `retro_serialize*` | Fixed size per loaded content (a larger frontend buffer is accepted and zero-filled): `pinch64-host`'s state envelope (an 8-byte magic, the loaded program's SHA-256, a little-endian `u32` length, the core's `m1_snapshot_bytes`), zero-padded to its capacity. Restore rejects state saved from another program, bad magic, oversize lengths, non-zero padding and core-rejected snapshots, without changing the session, and logs the reason through the frontend's log interface. A desktop state file for the same program restores too. **Cartridges:** `pinch64-host`'s `CartridgeSnapshot::to_bytes` (v4 header with tag, launch hardware including EEPROM mode, optional renderer continuation and length, SHA-256 of that header and the core's CRC-32 trailer, then the core's snapshot bytes, which name the image and PIF ROM by SHA-256 and carry that trailer), with an optional [in-progress write prefix](#controller-pak-checks) before the header and zero padding at the end. Earlier envelopes are refused. Game Boy ROMs are named by digest too and must be mounted. The size is fixed at load: the state measured then plus 1 MiB for what can grow later (run-time Controller Paks, a renderer continuation, captured RDP commands). This margin is a best effort, not a proven bound: a state that outgrows it, a renderer stopped by an error, and RDP output still unfinished refuse the save, logged. A state restores only in a core built from the same sources and features, with the same image, PIF ROM, Game Boy ROMs, launch hardware, Pak types and renderer choice; anything else is refused and logged. The machine's parts, buffer sizes and save board are checked, but values inside the state are trusted to come from this core's encoder: the checksums detect damage, not crafted bytes, and a crafted state may halt or abort the core. Until the first executing run or successful restore, captures include current frontend bytes for mounted media. Neither a capture, an early reset nor a refused restore prevents the frontend from finishing its save load. A capture after hardware negotiation needs the initial context or an existing renderer continuation. A successful restore takes precedence over later pre-run writes and publishes the restored save at the next run. With a renderer, the restore rebuilds it on the current device (the frontend's, when negotiated) from the machine's RDP state and the saved continuation; a healthy renderer keeps its device and compiled pipelines and replaces only its command processor, which keeps RetroArch's run-ahead from recompiling shaders after every restore; without a context, a rendered state is refused, and a state saved while detached keeps the renderer's continuation. |
+| Input | RetroPad → N64: B→A, Y→B, L2→Z, Start, D-pad, L, R. The left stick becomes signed bytes (Y inverted). Cartridges apply the [shared gameplay range](../pinch64-player/README.md#cartridge-stick-range) after frontend processing. See [Left stick dead zone](#left-stick-dead-zone). Direct-load diagnostic programs retain the raw signed bytes. The right stick past half deflection and [four independent buttons](#c-buttons) both drive C. Input descriptors are announced for ports 1–4, plus port 1's Select and L3 for the [word picker](#voice-recognition-unit) when the Voice Recognition Unit option is on. |
+| Controller ports | `RETRO_ENVIRONMENT_SET_CONTROLLER_INFO` offers N64 Controller and None on all four cartridge ports. As libretro specifies, every port holds a controller until `retro_set_controller_port_device` sets `RETRO_DEVICE_NONE`; any other device id, subclassed or not, is a controller. `retro_init` connects all four again. Ports past 4 are ignored. The guest sees a change at the next `retro_run`. A controller plugged into an empty port starts with a centered stick origin. Each port keeps its own Pak slot when disconnected, and disconnect stops its rumble (see Controller Pak options). RetroArch sends None for every port no active user maps, so games see four controllers only with Max Users at 4 or more. A connected port accepts only controller commands (Info, Reset, poll and Pak transfers), unless the [Voice Recognition Unit](#voice-recognition-unit) or [N64 Mouse](#n64-mouse) option puts that device there. A game that sends another device's commands to a connected port stops with an unsupported-operation halt, where an empty port would answer no device. |
+| `retro_serialize*` | Fixed size per loaded content (a larger frontend buffer is accepted and zero-filled): `pinch64-host`'s state envelope (an 8-byte magic, the loaded program's SHA-256, a little-endian `u32` length, the core's `m1_snapshot_bytes`), zero-padded to its capacity. Restore rejects state saved from another program, bad magic, oversize lengths, non-zero padding and core-rejected snapshots, without changing the session, and logs the reason through the frontend's log interface. A desktop state file for the same program restores too. **Cartridges:** `pinch64-host`'s `CartridgeSnapshot::to_bytes` (v5 header with tag, launch hardware including EEPROM mode, optional renderer continuation, the optional SHA-256 of the active [cheats](#cheats) and length, SHA-256 of that header and the core's CRC-32 trailer, then the core's snapshot bytes, which name the image and PIF ROM by SHA-256 and carry that trailer), with an optional [in-progress write prefix](#controller-pak-checks) before the header and zero padding at the end. Earlier envelopes are refused. Game Boy ROMs are named by digest too and must be mounted. The size is fixed at load: the state measured then plus 1 MiB for what can grow later (run-time Controller Paks, a renderer continuation, captured RDP commands). This margin is a best effort, not a proven bound: a state that outgrows it, a renderer stopped by an error, and RDP output still unfinished refuse the save, logged. A state restores only in a core built from the same sources and features, with the same image, PIF ROM, Game Boy ROMs, launch hardware, Pak types, Voice Recognition Unit and mouse ports, debug boards, SD card image, renderer choice and active [cheats](#cheats); anything else is refused and logged. The machine's parts, buffer sizes and save board are checked, but values inside the state are trusted to come from this core's encoder: the checksums detect damage, not crafted bytes, and a crafted state may halt or abort the core. Until the first executing run or successful restore, captures include current frontend bytes for mounted media. Neither a capture, an early reset nor a refused restore prevents the frontend from finishing its save load. A capture after hardware negotiation needs the initial context or an existing renderer continuation. A successful restore takes precedence over later pre-run writes and publishes the restored save at the next run. With a renderer, the restore rebuilds it on the current device (the frontend's, when negotiated) from the machine's RDP state and the saved continuation; a healthy renderer keeps its device and compiled pipelines and replaces only its command processor, which keeps RetroArch's run-ahead from recompiling shaders after every restore; without a context, a rendered state is refused, and a state saved while detached keeps the renderer's continuation. |
 | `retro_reset` | Reloads the program into a fresh machine, or cold-boots the cartridge with its committed save. If reset interrupts EEPROM programming or a FlashRAM operation during play, the core requests a frontend warning. A halt that already reported the unfinished save does not trigger a second warning on reset. |
 
 ### C buttons
@@ -210,6 +211,198 @@ For example, use RetroArch analog sensitivity 1.0, analog dead zone 0.25
 and **frontend** to suppress the inner quarter of travel once. Use analog
 dead zone 0.0 with **frontend** for no drift correction in either layer.
 Small movements can still round to zero during axis conversion.
+
+### Voice Recognition Unit
+
+For games that use the Voice Recognition Unit, choose **Voice Recognition
+Unit** under **Quick Menu → Core Options** (`pinch64_voice_unit`):
+`controller 4` (where those games expect it), `controller 3` or
+`controller 2`. Close and reload the game to apply a change. The default,
+`off`, also applies to missing or unknown values.
+
+The unit takes that controller port: the port gets no controller input and
+no Pak, whatever its Pak option says, and a live Pak change there shows a
+notice instead. It is not plugged in, with a logged warning, when a Transfer
+Pak subsystem gives that controller a Game Boy cartridge. Reset keeps the
+unit, which powers up with an empty dictionary and starts listening when
+the game initializes it. A state loads only with the unit in the same
+port, so a state saved with the option off does not load with it on, and
+the reverse.
+
+Controller 1 picks and says words with two RetroPad buttons that the N64
+mapping leaves free, labelled in **Port 1 Controls**:
+
+- **Select** (`Voice word: next`) steps through the words the game has
+  loaded, in the order it loaded them, then speech that matches no word,
+  then back to the first word. Until you pick a word, the choice is speech
+  that matches no word. An on-screen message shows the choice by number,
+  for example `Voice word 3 of 27`. A word that a Japanese game loaded in
+  kana also shows its kana, for example `Voice word 4 of 20, あさがお`,
+  if the frontend's font has them. English games load phonetic codes, which
+  the core cannot name yet.
+- **L3** (`Voice word: say`) says the choice. The message says whether the
+  unit took it. The unit takes a word only while it is listening and the
+  game has read the previous one. Many games listen only while you hold
+  their talk button, so hold it, press L3, and keep holding it until the
+  game reacts.
+
+### N64 Mouse
+
+For games that use the N64 Mouse, choose **N64 Mouse** under **Quick Menu →
+Core Options** (`pinch64_mouse`): `controller 1` to `controller 4`. Close
+and reload the game to apply a change. The default, `off`, also applies to
+missing or unknown values. The mouse is not plugged in, with a logged
+warning, when the Voice Recognition Unit option names the same port, or
+when a Transfer Pak subsystem puts a Game Boy cartridge in that controller
+or the [Bio Sensor](#bio-sensor) option holds controller 1.
+
+The mouse takes that controller port: the port gets no controller input
+and no Pak, whatever its Pak option says, and a live Pak change there shows
+a notice instead. Each run reads the frontend's mouse for that port
+(`RETRO_DEVICE_MOUSE`): its motion since the last run and its left and
+right buttons, which the guest sees as A and B. libretro's downward motion
+is upward on the N64. Motion that a single guest read cannot carry
+saturates (see [N64 Mouse](../../docs/ARCHITECTURE.md#n64-mouse)). Which
+host mouse feeds a port, and whether the frontend sends motion only while
+it captures the pointer, are frontend settings. As with controllers, the frontend must map a user to
+that port (in RetroArch, Max Users at least the port's number). Reset keeps the mouse, and
+a state loads only with the mouse in the same port.
+
+### Bio Sensor
+
+For games that use the SETA Bio Sensor, choose a rate under **Bio Sensor
+in controller 1** in **Quick Menu → Core Options** (`pinch64_bio_sensor`),
+from `40 bpm` to `150 bpm`. Close and reload the game to apply a change. The
+default, `off`, also applies to missing or unknown values. The sensor is not
+inserted, with a logged warning, when a Transfer Pak subsystem holds
+controller 1. While the sensor is in, the [N64 Mouse](#n64-mouse) option
+cannot name controller 1: the mouse is not plugged in, with a logged
+warning.
+
+The sensor takes controller 1's Pak slot, whatever its Pak option says, and
+live changes of that option are ignored until the game is loaded again. A
+Controller Pak saved for controller 1 stays as it was loaded. The sensor reports a
+synthetic pulse at the chosen rate in guest time, not a real heartbeat;
+see [Bio Sensor](../../docs/ARCHITECTURE.md#bio-sensor). Reset keeps it,
+and a state loads only with the same rate.
+
+### Homebrew debug boards
+
+For homebrew that prints debug text, set **Homebrew debug boards** in
+**Quick Menu → Core Options** (`pinch64_debug_boards`) to `on`, then close
+and reload the game. The default, `off`, also applies to missing or unknown
+values. The core then attaches an IS-Viewer 64 board, unless the ROM covers
+its window at `0x13FF0000`, and a SummerCart64 board with an empty SD slot,
+or with the card the [SD card subsystem](#summercart64-sd-card) loads.
+Each line of IS-Viewer text and of SummerCart64 USB text packets goes to the
+frontend log at info level, prefixed `Pinch64 IS-Viewer:` or
+`Pinch64 SC64 USB:`; other USB packets, such as libdragon's heartbeat, are
+not logged. libdragon's `debug_init_isviewer()` and `debug_init_usblog()`
+both reach it. A line is logged when it ends, in pieces of 4,096 bytes, or
+as it is when the guest halts or a reset or state load starts other text.
+Control characters other than tab show as U+FFFD. Output past what the core
+keeps between frames is reported as dropped, and past 256 lines in one frame
+the rest are counted instead of logged. A state load or rewind replays the
+guest, so its text is logged again.
+See [SummerCart64](../../docs/ARCHITECTURE.md#direct-cartridge-execution-test)
+for what the board models. With a ROM of 0x3FF0000 bytes or more there is
+no IS-Viewer, and libdragon's IS-Viewer probe then stops the guest once
+libcart has turned ROM write on, as after `debug_init_sdfs`. SDRAM that
+the guest writes for USB packets grows states; libdragon reuses one area,
+but large binary transfers can outgrow the state size measured at load. The
+boards are launch hardware: reset keeps them, and a state loads only with
+the same setting. The option does nothing for a disk loaded alone, which
+the log says. Leave it off for retail games.
+
+### SummerCart64 SD card
+
+For homebrew that reads or writes `sd:/` files, such as libdragon's
+`debug_init_sdfs()`, load the subsystem "N64 Cartridge and SD Card
+(SummerCart64)" (identifier `sc64`, `retro_load_game_special` type 3) with
+the cartridge and a raw SD card image (`.img`, whole 512-byte sectors, such
+as a FAT16 or FAT32 file system made with `mkfs.vfat`). From the command
+line: `retroarch --subsystem sc64 game.z64 card.img`. The core attaches a
+[SummerCart64](../../docs/ARCHITECTURE.md#direct-cartridge-execution-test)
+with the card in it and logs the card's size. The cartridge keeps its usual
+save memory.
+
+The card image is never written. What the guest writes to a card named
+`<name>.img` goes to `<name>.pinch64-sd` in the save directory: the image's
+SHA-256 and each written sector. The core saves it within about ten seconds
+of a change and when the content closes, replacing the file whole through a
+temporary file and a rename. Loading the card again puts the writes back
+before the console runs, so the card keeps its identity and states saved
+in an earlier session still load. A file that holds writes to another
+image, or that cannot be read, is left as it is, and the card's writes are
+not saved; the player is told on screen. A card image changed outside the
+core, for example with mtools, has a new SHA-256, so move or delete its old
+`.pinch64-sd` file to start saving again. Without a save directory or a
+content path nothing is saved, as the log says. No tool applies a
+`.pinch64-sd` file to an image yet: the file is the format of
+`pinch64_core::SdCardWrites::to_file`, the image's SHA-256 followed by
+each written sector's big-endian number and its 512 bytes.
+
+The board and card are launch hardware: reset keeps them and the card's
+contents, and a state loads only with the same card image. With
+[save protection](#protect-saves-from-state-loads), a state whose card
+contents differ from the current ones is refused. The whole image is held
+in memory, and a state carries the written sectors, so a guest that writes
+more than about 1 MiB to the card can outgrow the state size measured at
+load; such saves are refused and logged. Loading a card takes about twice
+its size in memory, so prefer cards of tens of megabytes to whole SD cards.
+
+### 64DD
+
+Load a 64DD disk image (`.ndd` or `.d64`: an NDD, MAME or SDK D64 image) as
+content to boot the drive alone, as for Mario Artist. For a cartridge that
+uses a disk, such as F-Zero X with its Expansion Kit, load the subsystem
+**N64 Cartridge and 64DD Disk** (`ndd`) with the cartridge, then the disk.
+Either can instead be an `.m3u` playlist of disk images: one file per line,
+relative to the playlist, with an optional `|label` after the file name.
+Lines starting with `#` are skipped. Every disk in it must load. The core
+reads the listed files itself, so a playlist inside an archive does not work.
+
+The drive needs its IPL, which you dump from your own drive, in the
+frontend's system directory. The disk's system area selects the file:
+`64DD_IPL.bin` for Japanese retail disks (the name ParaLLEl-N64 uses),
+`64DD_IPL_US.bin` for US retail disks and `64DD_IPL_DEV.bin` for development
+disks. Without it the disk is not loaded, and the log names the file.
+Disk-only content runs with the Expansion Pak unless its option says
+`disabled`, as retail drives shipped with one; beside a cartridge the
+option works as it does for the cartridge alone.
+
+Swap disks with RetroArch's **Disk Control** (the core withdraws it for
+content without a drive): eject the disk, choose another or **Load New
+Disc**, and close the tray again. Ejecting takes the disk out even while the
+game reads it, as the drive's eject button would. The list keeps an ejected
+disk with what the game wrote to it, so inserting it again puts it back as
+the game left it. A playlist starts with its first disk, or with the disk
+RetroArch remembers for it. An added entry that has no disk yet cannot be
+selected.
+
+The core never changes a disk image. What a game writes to the disk
+`Name.ndd` goes to `Name.pinch64-disk` in the frontend's save directory,
+which holds the image's SHA-256 and the written blocks. It is saved when the
+disk is ejected, about every ten seconds of play when the game has written
+something new, and when the content is closed, each time by replacing the
+whole file through a temporary file. Loading the disk again puts the writes
+back before the game starts. A file for another disk, or one that cannot be
+read, is left as it is: the log names it, and that disk's writes are then not
+saved. Two disks of one list with the same file name share one file name in
+the save directory, so only the first one listed is saved. The core compares
+names exactly, so on a file system that ignores case, give such disks names
+that differ by more than case. Each such case,
+and a save that fails, shows an on-screen warning. Without a save directory
+or a disk path, writes last for the session.
+
+States hold the writes. Their size is fixed at load, with room for about 400
+blocks more than any listed disk had written by then; a state that outgrows
+that is refused. A state loads only with the same disk in the
+drive. With save protection on, a state whose disk writes differ from the
+drive's is refused, as for cartridge saves.
+
+So far this has been checked through the core's C entry points with a
+scratch frontend, not in RetroArch itself.
 
 ### When a state fails to load
 
@@ -261,7 +454,7 @@ have started with a previously interrupted card. The same card bytes can
 appear just before the game finishes creating a note. To tell these cases
 apart, the core prefixes an automatic checkpoint that needs this check
 with `pinch64/libretro/auto-pak-write/v1` and a zero byte before the
-usual v4 cartridge snapshot. The size limit, padding and save protection
+usual v5 cartridge snapshot. The size limit, padding and save protection
 still apply. Ordinary snapshots keep their existing layout.
 
 A successful live Pak swap is manual. To override Auto at boot,
@@ -296,6 +489,69 @@ play. Reset and state load do not rearm it. A halt or a restore that
 discards activity before the next visible field can prevent the warning.
 The frontend controls message display and save file writes.
 
+### Cheats
+
+The frontend's cheat list (in RetroArch, **Quick Menu > Cheats**) accepts
+GameShark codes of the form `XXXXXXXX YYYY`, as N64 cheat files and the
+libretro cheat database write them; codes in one entry can be joined with
+`+`. The core supports 80/81 and A0/A1 stores, D0–D3 conditionals, the
+50 repeater, F0/F1 boot-time stores and 88/89/A8/A9 button stores, the same subset as
+`pinch64 cartridge run --cheats` (see
+[Cheat pilot](../../docs/TESTING.md#cheat-pilot)). Boot-time codes apply
+once, when codes first apply after the game starts or resets: one turned
+on later takes effect after a reset. Button codes store only while the
+GameShark button is held. The button is unbound by default: the
+**GameShark button** core option (`pinch64_gameshark_button`) makes controller 1's Select the button
+(remap it like any other RetroPad button). A Voice Recognition Unit
+already uses Select, so with the unit plugged in the option does nothing.
+An entry with any other code, such as a D8 code, or an address beyond
+installed RDRAM, applies none of its codes. Each time the frontend sends
+its cheats, the log names every refused entry, with its code and the
+reason, and the frontend shows one notice.
+
+Cheat entries carry codes only, so the core cannot check which game
+revision they were written for. RetroArch loads a game's own cheat file by
+the content's name, so keep one file per revision. A
+`pinch64 cartridge run --cheats` file can name its revisions with
+`cartridge` lines (see [Cheat pilot](../../docs/TESTING.md#cheat-pilot)).
+
+The core receives cheats when the frontend applies them. In RetroArch that
+is **Apply Changes** in the cheat menu, or each toggle and each game load
+when **Apply Cheats After Toggle** or **Apply Cheats After Game Load** is
+on (both are off by default). RetroArch numbers only the enabled cheats
+it sends, so a log's entry number can differ from the menu position. The
+core forgets its cheats when the game unloads, and so does RetroArch's
+cheat list: after reloading the game, load and apply them again. With
+**Apply Cheats After Game Load** on, RetroArch applies a game-specific
+cheat file for you. Cheats stay set across reset and state loads.
+
+A save state records the cheats that were active when it was saved, and
+loads only while the same cheats are active: the same codes in the same
+order, however they are spelled or split into entries. A state saved
+without cheats loads only with every cheat off. Otherwise the load is
+refused before anything changes, with the notice **No load (cheats)**, and
+the log says whether the state was saved with cheats, without them or with
+others. Apply the state's cheats, or turn them off, and load it again.
+Rewind loads states too, so it stops at the point where the cheats last
+changed. Run-ahead and preemptive frames, which the supplied info file
+keeps off, also load states: if forced on, RetroArch turns them off at the
+first cheat change.
+
+Enabled entries apply in index order before every field, but only while
+the game has the VI enabled (selects a pixel type), which can start while
+the screen is still black. Boot code runs with the VI off and never sees
+them; a game that turns the VI off pauses them. Turning a cheat off or
+removing every cheat does not undo values already written: reset, or turn
+every cheat off and load a state saved without cheats, for a clean game. A cheat can change saved
+progress; keep a backup save.
+
+A code that patches game code reaches it only when the game next loads
+that code into the CPU's instruction cache. Code still in the cache runs
+unchanged, and an 80/81 patch that lands in a data-cache line waits until
+the game writes that line back, so such a patch may never take effect.
+With the supplied info file, netplay and run-ahead stay unavailable,
+because it does not declare deterministic states.
+
 ### Protect saves from state loads
 
 **Protect saves from state loads** is **enabled** by default. An older
@@ -328,7 +584,9 @@ requires matching Game Boy battery RAM. For Game Boy cartridges with a
 timer, and for an N64 cartridge clock (its `.rtc` file), the full emulated
 clock must also match at the same guest tick, so for a running clock
 protection refuses a state saved at any other moment. Two clocks
-can differ by a fraction of a second even with identical save files.
+can differ by a fraction of a second even with identical save files. A
+64DD disk's written blocks and a SummerCart64 SD card's written sectors
+must match too.
 
 For an intentional rollback, keep automatic loading off. Work on a copy of
 the save directory. Set **Protect saves from state loads** to **allow
@@ -357,7 +615,8 @@ insert a Pak on each port independently. Use the two steps above so the
 game can poll an empty slot. Changing directly between two occupied types
 keeps the old Pak in place and requests a warning. Reset applies the
 selected option directly, including on frontends without update support.
-Controller 1 stays a Transfer Pak throughout a Transfer Pak session.
+Each controller that a Transfer Pak subsystem gives a Game Boy cartridge
+stays a Transfer Pak throughout the session.
 
 After loading a state, let the game run before closing it. Pinch64 publishes
 restored progress to frontend save memory on the next run that executes the guest. If a reset
@@ -487,7 +746,7 @@ texels with a host scanout and rechecks them after later deliveries and
 renderer destruction.
 
 Not provided: cartridge video without `--features rdp`, memory maps other
-than save memory, cheats, special content, core options beyond those listed above, rendering on a
+than save memory, cheat code types beyond those [listed](#cheats), special content, core options beyond those listed above, rendering on a
 frontend-created Vulkan device without negotiation, and frontend-independent pacing. The
 frontend owns pacing, presentation, audio buffering and state files.
 
@@ -644,7 +903,7 @@ echo "469b0fbe2919ca9f5372b48a94ff8af51f70ee00c364798ec70670ecf6b7f9da  ${TMPDIR
 ```
 
 ```bash
-bindgen "${TMPDIR:-/tmp}/libretro.h" --use-core --ctypes-prefix core::ffi --no-doc-comments --allowlist-var 'RETRO_API_VERSION|RETRO_ENVIRONMENT_(SET_MESSAGE|GET_MESSAGE_INTERFACE_VERSION|SET_MESSAGE_EXT)|RETRO_ENVIRONMENT_SET_PIXEL_FORMAT|RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS|RETRO_ENVIRONMENT_GET_LOG_INTERFACE|RETRO_DEVICE_JOYPAD|RETRO_DEVICE_ANALOG|RETRO_DEVICE_ID_JOYPAD_.*|RETRO_DEVICE_INDEX_ANALOG_LEFT|RETRO_DEVICE_ID_ANALOG_[XY]|RETRO_REGION_NTSC|RETRO_REGION_PAL|RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO|RETRO_DEVICE_INDEX_ANALOG_RIGHT|RETRO_MEMORY_SAVE_RAM|RETRO_MEMORY_RTC|RETRO_ENVIRONMENT_(GET_VARIABLE|GET_VARIABLE_UPDATE|SET_VARIABLES|GET_RUMBLE_INTERFACE|SET_CONTROLLER_INFO|SET_SUBSYSTEM_INFO)|RETRO_DEVICE_NONE|RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE|RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT|RETRO_ENVIRONMENT_GET_THROTTLE_STATE|RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK|RETRO_ENVIRONMENT_(SET_HW_RENDER|GET_HW_RENDER_INTERFACE|SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE|GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT)' --allowlist-type 'retro_message|retro_message_ext|retro_av_enable_flags|retro_savestate_context|retro_pixel_format|retro_input_descriptor|retro_log_callback|retro_log_level|retro_variable|retro_rumble_interface|retro_rumble_effect|retro_controller_info|retro_controller_description|retro_throttle_state|retro_audio_buffer_status_callback|retro_subsystem_info|retro_subsystem_rom_info|retro_subsystem_memory_info|retro_hw_render_callback|retro_hw_context_type|retro_hw_render_interface_type|retro_hw_render_context_negotiation_interface_type|retro_hw_render_context_negotiation_interface' --allowlist-function 'retro_(set_environment|set_video_refresh|set_audio_sample|set_audio_sample_batch|set_input_poll|set_input_state|init|deinit|api_version|get_system_info|get_system_av_info|set_controller_port_device|reset|run|serialize_size|serialize|unserialize|cheat_reset|cheat_set|load_game|load_game_special|unload_game|get_region|get_memory_data|get_memory_size)' --rustified-enum retro_message_target --rustified-enum retro_message_type --rustified-enum retro_pixel_format --rustified-enum retro_log_level --rustified-enum retro_rumble_effect -o "${TMPDIR:-/tmp}/sys.rs"
+bindgen "${TMPDIR:-/tmp}/libretro.h" --use-core --ctypes-prefix core::ffi --no-doc-comments --allowlist-var 'RETRO_API_VERSION|RETRO_ENVIRONMENT_(SET_MESSAGE|GET_MESSAGE_INTERFACE_VERSION|SET_MESSAGE_EXT)|RETRO_ENVIRONMENT_SET_PIXEL_FORMAT|RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS|RETRO_ENVIRONMENT_GET_LOG_INTERFACE|RETRO_DEVICE_JOYPAD|RETRO_DEVICE_ANALOG|RETRO_DEVICE_ID_JOYPAD_.*|RETRO_DEVICE_INDEX_ANALOG_LEFT|RETRO_DEVICE_ID_ANALOG_[XY]|RETRO_REGION_NTSC|RETRO_REGION_PAL|RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO|RETRO_DEVICE_INDEX_ANALOG_RIGHT|RETRO_MEMORY_SAVE_RAM|RETRO_MEMORY_RTC|RETRO_MEMORY_SYSTEM_RAM|RETRO_ENVIRONMENT_(GET_VARIABLE|GET_VARIABLE_UPDATE|SET_VARIABLES|GET_RUMBLE_INTERFACE|SET_CONTROLLER_INFO|SET_SUBSYSTEM_INFO)|RETRO_DEVICE_NONE|RETRO_DEVICE_MOUSE|RETRO_DEVICE_ID_MOUSE_(X|Y|LEFT|RIGHT)|RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE|RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT|RETRO_ENVIRONMENT_GET_THROTTLE_STATE|RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK|RETRO_ENVIRONMENT_(SET_HW_RENDER|GET_HW_RENDER_INTERFACE|SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE|GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT)|RETRO_ENVIRONMENT_(GET_SYSTEM_DIRECTORY|GET_SAVE_DIRECTORY|SET_DISK_CONTROL_EXT_INTERFACE)' --allowlist-type 'retro_message|retro_message_ext|retro_av_enable_flags|retro_savestate_context|retro_pixel_format|retro_input_descriptor|retro_log_callback|retro_log_level|retro_variable|retro_rumble_interface|retro_rumble_effect|retro_controller_info|retro_controller_description|retro_throttle_state|retro_audio_buffer_status_callback|retro_subsystem_info|retro_subsystem_rom_info|retro_subsystem_memory_info|retro_hw_render_callback|retro_hw_context_type|retro_hw_render_interface_type|retro_hw_render_context_negotiation_interface_type|retro_hw_render_context_negotiation_interface|retro_disk_control_ext_callback' --allowlist-function 'retro_(set_environment|set_video_refresh|set_audio_sample|set_audio_sample_batch|set_input_poll|set_input_state|init|deinit|api_version|get_system_info|get_system_av_info|set_controller_port_device|reset|run|serialize_size|serialize|unserialize|cheat_reset|cheat_set|load_game|load_game_special|unload_game|get_region|get_memory_data|get_memory_size)' --rustified-enum retro_message_target --rustified-enum retro_message_type --rustified-enum retro_pixel_format --rustified-enum retro_log_level --rustified-enum retro_rumble_effect -o "${TMPDIR:-/tmp}/sys.rs"
 ```
 
 ```bash

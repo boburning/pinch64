@@ -950,10 +950,11 @@ impl Machine {
         let (lines, video_read) = self.vi.as_mut().map_or((0, None), |vi| {
             vi.advance(time.ticks(), self.cpu_stall.is_some())
         });
-        if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
+        if let Some(pi) = self.pi.as_mut()
             && pi.due(time, self.cartridge_save.as_ref())
         {
             dma |= !pi.dma_idle();
+            let cartridge = self.cartridge.as_deref();
             let from_rom = pi.advance(
                 time,
                 Rdram {
@@ -965,15 +966,25 @@ impl Machine {
                 crate::pi::DevelopmentBoards {
                     is_viewer: self.is_viewer.as_mut(),
                     sc64: self.sc64.as_mut(),
+                    disk_drive: self.disk_drive.as_mut(),
                 },
                 layout(),
             );
             if let Some((range, address)) = from_rom
+                && let Some(cartridge) = cartridge
                 && let Some(observer) = self.code_observer.as_mut()
             {
                 let written = &self.ram[range.clone()];
                 observer.copied_from_rom(time, range, address, written, cartridge);
             }
+        }
+        if let Some(drive) = self.disk_drive.as_mut()
+            && drive.next_due().is_some_and(|due| due <= time.ticks())
+        {
+            drive.advance(time);
+        }
+        if let (Some(drive), Some(cop0)) = (&self.disk_drive, self.cop0.as_mut()) {
+            cop0.set_cartridge_interrupt(drive.interrupt());
         }
         if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
             dma = true;
@@ -1015,8 +1026,10 @@ impl Machine {
             self.cartridge_ai.as_mut().and_then(Ai::next_due),
             self.pi
                 .as_ref()
-                .filter(|_| self.cartridge.is_some())
                 .and_then(|pi| pi.next_due(self.cartridge_save.as_ref())),
+            self.disk_drive
+                .as_ref()
+                .and_then(crate::disk_drive::DiskDrive::next_due),
         ]
         .into_iter()
         .flatten()
@@ -1062,7 +1075,8 @@ impl Machine {
 
     /// Whole idle iterations change time and Random. A timed poll can
     /// also replace one unobserved Count sample in a dirty cache line.
-    /// A cached NOP prefix also advances PC. Leave the first possible
+    /// A cached NOP prefix also advances PC, and a counting slot its
+    /// register. Leave the first possible
     /// event to ordinary stepping. Polling stalls advance guest time
     /// without changing Random or consuming the retirement budget.
     #[cold]
@@ -1100,6 +1114,7 @@ impl Machine {
         let room = limit.saturating_sub(now.ticks() + 1);
         let available = room.min(budget_left);
         let mut stalls = 0;
+        let mut counted = None;
         let (ticks, advance_pc) = if let Some(fixed) = self.fixed_status_poll_len(cop0, request) {
             let (width, port) = fixed;
             // The uncached LW interlocks the CPU. A local RSP lead
@@ -1135,6 +1150,7 @@ impl Machine {
         } else if !leading && let Some(idle) = self.cached_idle_loop(cop0, pc) {
             let iterations = (room / idle.period()).min(budget_left / 2);
             stalls = iterations * (idle.period() - 2);
+            counted = Some(idle);
             (iterations * 2, false)
         } else if !leading && let Some(until) = self.count_wait_span(cop0, request) {
             // SUBU immediately consumes MFC0. Direct diagnostics have no
@@ -1161,6 +1177,9 @@ impl Machine {
         }
         if advance_pc {
             self.cpu.pc = VirtualAddress(pc.0 + 4 * ticks);
+        }
+        if let Some(idle) = counted {
+            idle.retire_slots(self, 0, ticks);
         }
         self.cop0
             .as_mut()
@@ -1496,7 +1515,7 @@ impl Machine {
             return None;
         }
         let status = match physical {
-            Some(p @ PhysicalAddress(0x0460_0010)) if self.cartridge.is_some() => {
+            Some(p @ PhysicalAddress(0x0460_0010)) if self.pi.is_some() => {
                 self.pi.as_ref().and_then(|pi| pi.read_word(p))
             }
             Some(PhysicalAddress(0x0480_0018)) => {
@@ -1605,6 +1624,7 @@ impl Machine {
                 issue
             } else {
                 elapsed += 1;
+                idle.retire_slots(self, elapsed - 1, elapsed);
                 let retirement = idle.set_phase(self, elapsed);
                 let time = crate::GuestTime::from_ticks(now.ticks() + elapsed);
                 self.cpu.time = time;
@@ -1725,11 +1745,22 @@ impl Machine {
                 .vi
                 .as_ref()
                 .is_some_and(|vi| vi.next_service_tick() <= time.ticks())
-            || self.cartridge.is_some()
-                && self
-                    .pi
-                    .as_ref()
-                    .is_some_and(|pi| pi.due(time, self.cartridge_save.as_ref()))
+            || self
+                .pi
+                .as_ref()
+                .is_some_and(|pi| pi.due(time, self.cartridge_save.as_ref()))
+            || self
+                .disk_drive
+                .as_ref()
+                .and_then(crate::disk_drive::DiskDrive::next_due)
+                .is_some_and(|due| due <= time.ticks())
+    }
+
+    /// Mirror the 64DD's interrupt line in Cause bit 11 (libultra's `CAUSE_IP4`).
+    fn sync_cartridge_interrupt(&mut self) {
+        if let (Some(drive), Some(cop0)) = (&self.disk_drive, self.cop0.as_mut()) {
+            cop0.set_cartridge_interrupt(drive.interrupt());
+        }
     }
 
     // MIPS IV Instruction Set, rev. 3.2, Appendix A. Evaluate any fallible
@@ -2644,7 +2675,18 @@ impl Machine {
                         .cached_kernel_instruction(slot.resume_pc)
                         .is_some_and(|word| word >> 26 == 0x23)
             }
-            0 => instruction == 0 || instruction >> 26 == 0x23,
+            // NOP, an interlocked LW, or a register counting itself.
+            0 => {
+                instruction == 0
+                    || instruction >> 26 == 0x23
+                    || idle::counts_itself(instruction)
+                        // A conditional countdown loop is not idle.
+                        && self
+                            .cached_kernel_instruction(slot.branch_pc)
+                            .is_some_and(|word| {
+                                word == IDLE_BRANCH || idle::is_self_jump(word, slot.branch_pc)
+                            })
+            }
             12 => instruction == 0,
             // A short caller usually returns straight to its branch.
             // During a local RSP lead also try callers that test the
@@ -3192,7 +3234,6 @@ impl Machine {
             .or_else(|| {
                 self.pi
                     .as_ref()
-                    .filter(|_| self.cartridge.is_some())
                     .and_then(|pi| pi.requested_span(physical, value))
             })
             .or_else(|| {
@@ -3544,7 +3585,7 @@ impl Machine {
         if sp {
             self.rsp.is_some()
         } else {
-            self.cartridge.is_some() && matches!(physical.0 >> 20, 0x43 | 0x45..=0x48)
+            self.pi.is_some() && matches!(physical.0 >> 20, 0x43 | 0x45..=0x48)
         }
     }
 
@@ -3617,17 +3658,18 @@ impl Machine {
         } else {
             None
         };
-        if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
+        if let Some(pi) = self.pi.as_mut()
             && pi.write_word(
                 physical,
                 value,
                 self.cpu.time,
                 layout,
                 crate::pi::CartridgeBus {
-                    rom: cartridge,
+                    rom: self.cartridge.as_deref(),
                     save: self.cartridge_save.as_ref(),
                     has_is_viewer: self.is_viewer.is_some(),
                     sc64: self.sc64.as_ref(),
+                    disk_drive: self.disk_drive.as_ref(),
                 },
             )
         {
@@ -3848,22 +3890,27 @@ impl Machine {
 
     fn read_pi_open_bus_unscheduled(&mut self, physical: PhysicalAddress) -> Option<u32> {
         // An unlocked SummerCart64 decodes its windows; where the model has no
-        // answer the load stops instead of reading the open-bus pattern.
-        if self
-            .sc64
-            .as_ref()
-            .is_some_and(|board| board.decodes_read(physical))
-        {
+        // answer the load stops instead of reading the open-bus pattern. Nor
+        // does the model serve SDRAM the guest wrote.
+        if self.sc64.as_ref().is_some_and(|board| {
+            board.decodes_read(physical) || board.reads_written_sdram(physical.0, 4)
+        }) {
             return None;
         }
         let pi = self.pi.as_mut().filter(|pi| pi.dma_idle())?;
-        let existing_window = Pi::open_bus_window_end(physical.0, self.cartridge_save.is_some());
+        let existing_window = Pi::open_bus_window_end(
+            physical.0,
+            self.cartridge_save.is_some(),
+            self.disk_drive.is_some(),
+        );
         if existing_window.is_none()
             && !Pi::upper_cartridge_pio_word(physical)
-            && !self.cartridge.as_ref().is_some_and(|rom| {
-                Pi::unpopulated_rom_window_end(physical, rom, self.is_viewer.is_some())
-                    .is_some_and(|end| physical.0 <= end - 4)
-            })
+            && !Pi::unpopulated_rom_window_end(
+                physical,
+                self.cartridge.as_deref(),
+                self.is_viewer.is_some(),
+            )
+            .is_some_and(|end| physical.0 <= end - 4)
         {
             return None;
         }
@@ -3896,12 +3943,31 @@ impl Machine {
                 crate::pi::DevelopmentBoards {
                     is_viewer: self.is_viewer.as_mut(),
                     sc64: self.sc64.as_mut(),
+                    disk_drive: self.disk_drive.as_mut(),
                 },
             )
         }) {
+            // A completed 64DD store can change its interrupt line. The
+            // device tick that follows also syncs it; doing it here keeps
+            // Cause right for anything that observes before that tick.
+            self.sync_cartridge_interrupt();
             return Some(word);
         }
-        if let Some(word) = self.cartridge.as_ref()?.read_word(address) {
+        let time = self.cpu.time;
+        let drive_word = self
+            .disk_drive
+            .as_mut()
+            .and_then(|drive| drive.load_word(address, time));
+        if drive_word.is_some() {
+            // Reading ASIC_STATUS can lower the BM interrupt.
+            self.sync_cartridge_interrupt();
+        }
+        if let Some(word) = self
+            .cartridge
+            .as_ref()
+            .and_then(|rom| rom.read_word(address))
+            .or(drive_word)
+        {
             if let Some(pi) = self.pi.as_mut()
                 && pi.latch_pio(address, word)
             {
@@ -4033,7 +4099,7 @@ impl Machine {
         let mapped = self.data_address(address, WIDTH, Access::Store)?;
         let bus_word = PhysicalAddress(mapped.physical.0 & !1);
         let save = self.cartridge_save.as_ref();
-        let cartridge_pio = self.cartridge.is_some()
+        let cartridge_pio = self.pi.is_some()
             && (Pi::cartridge_pio_word(bus_word)
                 || Pi::sram_pio_word(bus_word, save)
                 || Pi::ignored_save_pio_word(bus_word, save));
@@ -4522,43 +4588,18 @@ impl Machine {
             )
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
         if self.cpu_stall.is_some() {
-            use dcache::LineService;
-            self.stall_accrued += match result.service {
-                LineService::Hit => 0,
-                LineService::RdramFill { start, replacing } => {
-                    // Both demand loads and allocating stores read the line.
-                    let row = self
-                        .ri
-                        .as_mut()
-                        .and_then(|ri| ri.read_fill(physical, start));
-                    let now = self.cpu.time.ticks();
-                    let wait = self.dirty_refill.wait(now);
-                    let admission = now.saturating_add(u64::from(wait));
-                    if access == Access::Store {
-                        wait + cpu_stall::clean_store_fill(admission, row)
-                    } else {
-                        let visible = self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line);
-                        cpu_stall::load_fill(admission, wait, row, replacing, visible)
-                            + u32::from(before_store) * cpu_stall::REFILL_BEFORE_STORE
-                    }
-                }
-                LineService::DirtyRdramFill { victim } if let Some(ri) = &mut self.ri => {
-                    let (row, same_bank) = ri.dirty_fill(physical, victim);
-                    self.dirty_refill.reserve(
-                        self.cpu.time.ticks(),
-                        row,
-                        same_bank,
-                        access == Access::Store,
-                    )
-                }
-                LineService::RegisterOrUnansweredFill => cpu_stall::DATA_LINE_FILL,
-                LineService::WriteBackAndFill | LineService::DirtyRdramFill { .. } => {
-                    if let Some(ri) = &mut self.ri {
-                        ri.forget_read_rows();
-                    }
-                    cpu_stall::DATA_LINE_FILL + cpu_stall::DATA_LINE_WRITE_BACK
-                }
+            let mut timing = LineTiming {
+                ri: self.ri.as_mut(),
+                dirty_refill: &mut self.dirty_refill,
+                picture_line: self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line),
             };
+            self.stall_accrued += timing.stall(
+                result.service,
+                physical,
+                access,
+                self.cpu.time.ticks(),
+                before_store,
+            );
         }
         if result.unanswered {
             // The result borrows the cache, so record through the RI field rather
@@ -4593,6 +4634,28 @@ impl Machine {
             self.publish_before_access(&range, Access::Store)?;
         }
         Ok(())
+    }
+
+    /// Whether the fill of the line at `line_start`, with its dirty
+    /// `victim`, would stop for deferred RDP output in
+    /// [`Self::publish_before_data_fill`]. Paths that cannot stop refuse
+    /// such a fill instead, and stepping publishes the output.
+    pub(super) fn data_fill_awaits_rdp(
+        dp: Option<&crate::dp::Dpc>,
+        layout: crate::ri::RdramMap,
+        line_start: PhysicalAddress,
+        victim: Option<PhysicalAddress>,
+    ) -> bool {
+        use crate::rdp_footprint::Access as Rdp;
+        let Some(dp) = dp.filter(|dp| dp.output_deferred()) else {
+            return false;
+        };
+        let blocks = |line, access| {
+            layout
+                .range(line, dcache::LINE_BYTES)
+                .is_some_and(|range| dp.output_blocks(&range, access))
+        };
+        blocks(line_start, Rdp::Read) || victim.is_some_and(|victim| blocks(victim, Rdp::Write))
     }
 
     /// A block read of the RDRAM chip registers, as a data-cache line fill
@@ -5018,5 +5081,61 @@ fn register_alu(gpr: &mut [u64; 32], word: u32, vr4300: bool) -> bool {
 fn write_gpr(gpr: &mut [u64; 32], rd: usize, value: u64) {
     if rd != 0 {
         gpr[rd] = value;
+    }
+}
+
+/// The state that times a data line's service. Stepping borrows it at the
+/// access's issue tick. Generated blocks borrow it with the issue tick of
+/// the access's word, so a fill owes the same clocks on either engine.
+pub(in crate::reference) struct LineTiming<'a> {
+    pub(in crate::reference) ri: Option<&'a mut ri::RdramInterface>,
+    pub(in crate::reference) dirty_refill: &'a mut cpu_stall::DirtyRefill,
+    pub(in crate::reference) picture_line: bool,
+}
+
+impl LineTiming<'_> {
+    /// Stall clocks after the line access at `now`. `before_store` is the
+    /// Accu64 IRB1 load followed by an independent store to another line.
+    pub(in crate::reference) fn stall(
+        &mut self,
+        service: dcache::LineService,
+        physical: PhysicalAddress,
+        access: Access,
+        now: u64,
+        before_store: bool,
+    ) -> u32 {
+        use dcache::LineService;
+        let stall = match service {
+            LineService::Hit => 0,
+            LineService::RdramFill { start, replacing } => {
+                // Both demand loads and allocating stores read the line.
+                let row = self
+                    .ri
+                    .as_mut()
+                    .and_then(|ri| ri.read_fill(physical, start));
+                let wait = self.dirty_refill.wait(now);
+                let admission = now.saturating_add(u64::from(wait));
+                if access == Access::Store {
+                    wait + cpu_stall::clean_store_fill(admission, row)
+                } else {
+                    cpu_stall::load_fill(admission, wait, row, replacing, self.picture_line)
+                        + u32::from(before_store) * cpu_stall::REFILL_BEFORE_STORE
+                }
+            }
+            LineService::DirtyRdramFill { victim } if let Some(ri) = &mut self.ri => {
+                let (row, same_bank) = ri.dirty_fill(physical, victim);
+                self.dirty_refill
+                    .reserve(now, row, same_bank, access == Access::Store)
+            }
+            LineService::RegisterOrUnansweredFill => cpu_stall::DATA_LINE_FILL,
+            LineService::WriteBackAndFill | LineService::DirtyRdramFill { .. } => {
+                if let Some(ri) = &mut self.ri {
+                    ri.forget_read_rows();
+                }
+                cpu_stall::DATA_LINE_FILL + cpu_stall::DATA_LINE_WRITE_BACK
+            }
+        };
+        debug_assert!(stall <= cpu_stall::MAX_DATA_LINE_STALL);
+        stall
     }
 }

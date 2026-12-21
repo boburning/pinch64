@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use slint::Model;
+
+#[test]
+fn saving_disables_old_commands_and_handles_hotplug_before_completion() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-save-{}", std::process::id()));
+    assert!(!profile.exists());
+    let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+    let mut view = player.observe(false);
+    view.phase = Phase::Paused;
+    let mut editor = Editor::new(&settings);
+    assert!(editor.open(&view));
+    let seats = editor.observe(&mut player, &view, true).unwrap();
+    editor.request(
+        &mut player,
+        &view,
+        &profile,
+        command(&seats, Action::Edit, 2),
+    );
+    let controls = editor.observe(&mut player, &view, true).unwrap();
+    let old = command(&controls, Action::DeadZone, 2);
+    editor.dirty = true;
+    editor.submitted(true, Status::RangeSaved);
+    view.revision.request += 1;
+    view.pending = Pending::SavingSettings;
+    let saving = editor.observe(&mut player, &view, false).unwrap();
+    assert!(saving.key.is_empty());
+    assert_eq!(saving.status, Status::Saving);
+    editor.request(&mut player, &view, &profile, old.clone());
+    assert!(editor.showing());
+    assert!(editor.observe(&mut player, &view, true).is_none());
+    view.gamepad_revision += 1;
+    view.pending = Pending::None;
+    view.edit_result = Some(EditResult::Unsynced);
+    let updated = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(updated.page, Page::Assignments);
+    assert_eq!(updated.status, Status::Unconfirmed);
+    assert_ne!(old.key, updated.key);
+    assert!(!editor.accepts(Observed::read(&view).unwrap(), &old));
+
+    // A passive refresh or delayed click must not erase the warning.
+    view.edit_result = None;
+    view.gamepad_revision += 1;
+    let refreshed = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(refreshed.status, Status::Unconfirmed);
+    editor.request(&mut player, &view, &profile, old);
+    assert!(editor.observe(&mut player, &view, false).is_none());
+
+    // The worker wake can arrive just before the next SDL poll.
+    editor.request(
+        &mut player,
+        &view,
+        &profile,
+        command(&refreshed, Action::Edit, 2),
+    );
+    let controls = editor.observe(&mut player, &view, false).unwrap();
+    assert_eq!(controls.status, Status::Idle);
+    editor.submitted(true, Status::RangeSaved);
+    view.revision.request += 1;
+    view.edit_result = Some(EditResult::Failed);
+    let failed = editor.observe(&mut player, &view, false).unwrap();
+    assert_eq!(failed.status, Status::Unchanged);
+    assert_eq!(failed.page, Page::Controls);
+    view.edit_result = None;
+    view.gamepad_revision += 1;
+    let polled = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(polled.page, Page::Assignments);
+    assert_eq!(polled.status, Status::Unchanged);
+    player.finish().unwrap();
+    assert!(!profile.exists());
+}
+
+#[test]
+fn identical_names_never_choose_a_device_or_consume_a_reservation() {
+    let mut seats = std::array::from_fn(|i| GamepadDevice {
+        connected: i < 2,
+        name: if i < 2 {
+            "Identical".into()
+        } else {
+            SharedString::default()
+        },
+        missing: i == 2,
+        empty: i == 3,
+        ..GamepadDevice::default()
+    });
+    assert_eq!(assignment(&seats, 0, None, None), Some(Action::Select));
+    assert_eq!(assignment(&seats, 1, Some(0), None), Some(Action::Swap));
+    assert_eq!(assignment(&seats, 0, Some(0), None), Some(Action::Deselect));
+    assert_eq!(assignment(&seats, 2, None, None), Some(Action::Reconnect));
+    assert_eq!(
+        assignment(&seats, 2, None, Some(2)),
+        Some(Action::CancelReconnect)
+    );
+    assert_eq!(assignment(&seats, 2, Some(0), None), Some(Action::Replace));
+    assert_eq!(assignment(&seats, 3, Some(1), None), None);
+
+    // An occupied Empty port can swap, but cannot accept a new assignment.
+    seats[3].connected = true;
+    assert_eq!(assignment(&seats, 3, Some(0), None), Some(Action::Swap));
+    seats[3].connected = false;
+    seats[2].missing = false;
+    assert_eq!(assignment(&seats, 2, Some(0), None), Some(Action::Move));
+    seats[1].connected = false;
+    seats[1].empty = true;
+    seats[2].empty = true;
+    assert_eq!(assignment(&seats, 0, None, None), None);
+}
+
+#[test]
+fn stick_cycles_preserve_the_other_limit_and_report_only_confirmed_saves() {
+    let mut pair = [12, 127];
+    for expected in [[24, 127], [0, 127], [12, 127]] {
+        pair = limits(Action::DeadZone, pair).unwrap();
+        assert_eq!(pair, expected);
+    }
+    pair = [24, 127];
+    for expected in [[24, 111], [24, 95], [24, 127]] {
+        pair = limits(Action::FullTravel, pair).unwrap();
+        assert_eq!(pair, expected);
+    }
+    assert_eq!(limits(Action::ResetStick, [0, 95]), Some([12, 127]));
+    assert_eq!(limits(Action::DeadZone, [13, 127]), None);
+    assert_eq!(limits(Action::FullTravel, [0, 96]), None);
+    for saved in [Status::Bound, Status::Restored, Status::RangeSaved] {
+        assert_eq!(edit_status(EditResult::Saved, saved), saved);
+        assert_eq!(edit_status(EditResult::Invalid, saved), Status::Unavailable);
+        assert_eq!(edit_status(EditResult::Failed, saved), Status::Unchanged);
+        assert_eq!(
+            edit_status(EditResult::Unsynced, saved),
+            Status::Unconfirmed
+        );
+    }
+}
+
+fn command(ui: &GamepadView, action: Action, index: i32) -> GamepadCommand {
+    ui.commands
+        .iter()
+        .find(|c| c.action == action && c.index == index)
+        .unwrap()
+}
+
+#[test]
+fn home_edits_only_the_live_disconnect_preference_and_rejects_replay() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-home-{}", std::process::id()));
+    assert!(!profile.exists());
+    let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+    let mut editor = Editor::new(&settings);
+    let mut view = player.observe(false);
+    assert!(editor.observe(&mut player, &view, true).is_none());
+    assert!(editor.open(&view));
+    let ui = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(ui.page, Page::Home);
+    assert_eq!(ui.commands.row_count(), 1);
+    assert!(!ui.pause_on_disconnect);
+    let toggle = command(&ui, Action::TogglePause, 0);
+    editor.request(&mut player, &view, &profile, toggle.clone());
+    view = player.observe(false);
+    assert!(
+        editor
+            .observe(&mut player, &view, true)
+            .unwrap()
+            .pause_on_disconnect
+    );
+    editor.close(&mut player);
+    assert!(!editor.observe(&mut player, &view, true).unwrap().showing);
+    assert!(editor.open(&view));
+    let reopened = editor.observe(&mut player, &view, true).unwrap();
+    assert_ne!(toggle.key, reopened.key);
+    editor.request(&mut player, &view, &profile, toggle);
+    assert!(player.observe(false).pause_on_disconnect);
+    assert_eq!(
+        editor.observe(&mut player, &view, true).unwrap().status,
+        Status::Unavailable
+    );
+    player.finish().unwrap();
+    assert!(!profile.exists());
+}
+
+#[test]
+fn paused_menu_uses_the_reviewed_port_and_rejects_stale_actions() {
+    // Exercise navigation with a synthetic paused observation. The live
+    // service stays at Home, so it must refuse any attempted profile write.
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-menu-{}", std::process::id()));
+    assert!(!profile.exists());
+    let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+    let mut editor = Editor::new(&settings);
+    let mut view = player.observe(false);
+    view.phase = Phase::Paused;
+    view.revision.request = 1 << 55;
+    view.gamepad_revision = u32::MAX - 1;
+    view.missing_gamepads = 0b0010;
+    assert!(editor.open(&view));
+    let initial = editor.observe(&mut player, &view, true).unwrap();
+    view.gamepad_revision += 1;
+    let seats = editor.observe(&mut player, &view, true).unwrap();
+    assert_ne!(initial.key, seats.key);
+    assert_eq!(seats.status, Status::Idle);
+    assert_eq!(seats.devices.row_count(), 4);
+    assert_eq!(seats.commands.row_count(), 5);
+    assert_eq!(command(&seats, Action::Reconnect, 1).key, seats.key);
+    assert!(editor.observe(&mut player, &view, true).is_none());
+    view.moving_gamepad_sticks = 0b1001;
+    let moved = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(moved.moved_ports.as_str(), "1, 4");
+    assert_eq!(moved.moved_count, 2);
+    assert_eq!(moved.key, seats.key);
+    view.moving_gamepad_sticks = 0;
+    assert!(editor.observe(&mut player, &view, true).is_none());
+
+    editor.request(
+        &mut player,
+        &view,
+        &profile,
+        command(&seats, Action::Edit, 3),
+    );
+    let controls = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(controls.port, 3);
+    assert_eq!(controls.sources.row_count(), 14);
+    assert_eq!(controls.dead_zone, 12);
+    assert_eq!(controls.full_travel, 127);
+    assert_eq!(
+        controls.commands.row_data(0).unwrap().action,
+        Action::DeadZone
+    );
+    editor.request(
+        &mut player,
+        &view,
+        &profile,
+        command(&controls, Action::Choose, 13),
+    );
+    let source = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(source.page, Page::Source);
+    assert_eq!(source.focus_row, 13);
+    assert_eq!(source.commands.row_count(), 17);
+    assert_eq!(source.used_by.row_data(13), Some(13));
+    assert_eq!(source.used_by.row_data(16), Some(-1));
+    let bind = command(&source, Action::Bind, 16);
+    let now = Observed::read(&view).unwrap();
+    assert!(editor.accepts(now, &bind));
+    for index in [-1, 17, 256] {
+        assert!(!editor.accepts(
+            now,
+            &GamepadCommand {
+                index,
+                ..bind.clone()
+            }
+        ));
+    }
+    assert!(!editor.accepts(
+        now,
+        &GamepadCommand {
+            action: Action::ConfirmReset,
+            ..bind.clone()
+        }
+    ));
+    editor.request(&mut player, &view, &profile, bind);
+    let refused = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(refused.status, Status::Unavailable);
+    assert_eq!(refused.page, Page::Source);
+    assert_eq!(player.pad_source(3, 13), Some(13));
+
+    let stale = command(&refused, Action::Bind, 1);
+    view.gamepad_revision = 0;
+    view.moving_gamepad_sticks = 0b1001;
+    assert!(!editor.accepts(Observed::read(&view).unwrap(), &stale));
+    let updated = editor.observe(&mut player, &view, false).unwrap();
+    assert_eq!(updated.page, Page::Assignments);
+    assert_eq!(updated.status, Status::Changed);
+    assert_eq!(updated.moved_count, 0);
+    assert_ne!(updated.key, stale.key);
+    assert!(editor.observe(&mut player, &view, false).is_none());
+    view.moving_gamepad_sticks = 0;
+    assert!(editor.observe(&mut player, &view, true).is_none());
+    view.moving_gamepad_sticks = 0b0010;
+    let moved = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(moved.moved_ports.as_str(), "2");
+    view.revision.request += 1;
+    assert!(!editor.observe(&mut player, &view, true).unwrap().showing);
+    view.pending = Pending::Resuming;
+    assert!(!editor.open(&view));
+    view.pending = Pending::None;
+    view.phase = Phase::Playing;
+    assert!(!editor.open(&view));
+    player.finish().unwrap();
+    assert!(!profile.exists());
+}
+
+#[test]
+fn reset_needs_the_current_confirmation_and_back_restores_focus() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-reset-{}", std::process::id()));
+    assert!(!profile.exists());
+    let (mut player, mut settings) = Player::connect(&profile, || {}).unwrap();
+    let mut view = player.observe(false);
+    view.phase = Phase::Paused;
+    settings.pads = false;
+    settings.sticks = false;
+    let mut editor = Editor::new(&settings);
+    assert!(editor.open(&view));
+    let seats = editor.observe(&mut player, &view, true).unwrap();
+    assert!(seats.pad_warning && seats.stick_warning);
+
+    let mut press = |cmd| {
+        editor.request(&mut player, &view, &profile, cmd);
+        editor.observe(&mut player, &view, true).unwrap()
+    };
+    let controls = press(command(&seats, Action::Edit, 2));
+    let question = press(command(&controls, Action::AskReset, 2));
+    assert_eq!(question.page, Page::Reset);
+    assert_eq!(question.focus_row, -1);
+    let old = command(&question, Action::ConfirmReset, 2);
+    let controls = press(GamepadCommand {
+        key: question.key,
+        action: Action::Back,
+        index: 0,
+    });
+    assert_eq!(controls.page, Page::Controls);
+    assert_eq!(
+        controls
+            .commands
+            .row_data(controls.focus_row as usize)
+            .unwrap()
+            .action,
+        Action::AskReset
+    );
+    let again = press(command(&controls, Action::AskReset, 2));
+    assert_ne!(old.key, again.key);
+    assert!(!editor.accepts(Observed::read(&view).unwrap(), &old));
+    assert!(editor.accepts(
+        Observed::read(&view).unwrap(),
+        &command(&again, Action::ConfirmReset, 2)
+    ));
+    view.phase = Phase::Interrupted;
+    assert!(!editor.observe(&mut player, &view, true).unwrap().showing);
+    player.finish().unwrap();
+    assert!(!profile.exists());
+}

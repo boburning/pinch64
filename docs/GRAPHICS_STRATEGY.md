@@ -1,8 +1,9 @@
 # Long-term graphics architecture and portability
 
 Use paraLLEl-RDP and its pinned Vulkan shader pipeline for the initial PC beta.
-Qt Quick remains the standalone frontend and libretro advances its negotiated
-Vulkan path. Qualify more devices with the same renderer first. Use CPU RDP
+The [Slint player](../crates/pinch64-slint/README.md) and libretro use
+different presentation paths. Keep earlier Qt results with their measured
+builds. Qualify more devices with the same guest renderer first. Use CPU RDP
 initially for focused comparison and test Apple translation before pricing
 a native Metal implementation.
 
@@ -16,21 +17,19 @@ own live work and acceptance.
 
 The [cartridge host session](ARCHITECTURE.md#cartridge-host-session) describes
 the path from guest DPC commands and submitting-store memory versions through
-readback, TMEM, VI and renderer reconstruction. Qt consumes a completed CPU
-frame, with native presentation independently selected. Libretro renders on
+readback, TMEM, VI and renderer reconstruction. The Rust player hands the
+Slint window a completed CPU frame. The UI renderer is independent of the
+guest Vulkan device. Libretro renders on
 the frontend's negotiated Vulkan device and passes scanout images; without
 negotiation it falls back to a core-owned device with software video delivery. Android's
-direct-load diagnostic uses CPU frames. See the [Qt guide](../frontend/qt/README.md),
+direct-load diagnostic uses CPU frames. See the [player report](../crates/pinch64-player/README.md#reading-a-desktop-report),
 [libretro guide](../crates/pinch64-libretro/README.md) and
 [Android guide](../android/README.md) for the actual adapter paths.
-
-Against current main through the documentation reconciliation, the following
-results narrow the open work.
 
 | Evidence | Remaining work |
 | --- | --- |
 | [#544](https://github.com/boburning/pinch64/pull/544) preserves RDP/VI dither positions and the previous-blank flag. [#562](https://github.com/boburning/pinch64/issues/562) covers preserving the current session and media when rebuilding fails. The [tile-load fixture](../crates/pinch64-rdp/tests/texture.rs) checks coordinates and TMEM for empty transfers. | Cross-renderer continuation remains separate. |
-| [#545](https://github.com/boburning/pinch64/pull/545) qualifies a guarded RSP draw pair with source-version checks on the tested path. | [#561](https://github.com/boburning/pinch64/pull/561) was an open candidate at the integration baseline and covers a guarded texture-load extension. Additional overlap depends on first-observer, read-version and old-write isolation checks. |
+| [#545](https://github.com/boburning/pinch64/pull/545) qualifies a guarded RSP draw pair with source-version checks on the tested path. [#561](https://github.com/boburning/pinch64/pull/561) extends guarded publication to texture loads. | Additional overlap depends on first-observer, read-version and old-write isolation checks. |
 | [#554](https://github.com/boburning/pinch64/pull/554) fixes signed X binning and regenerates the pinned shader bank. [#30's dependency audit](https://github.com/boburning/pinch64/issues/30#issuecomment-7606126285) found no proven move to another paraLLEl-RDP lineage. | Qualify the actual runtime capabilities and preserve pin, patch and fixture provenance. The bank contains 37 SPIR-V 1.3 modules. There are 24 declarations each for 8-bit and 16-bit storage-buffer access across those modules and zero Int64 capability declarations. [Bank provenance](DEPENDENCIES.md#parallel-rdp-integration) |
 | [#549](https://github.com/boburning/pinch64/pull/549) improved Qt frame wake. [#555](https://github.com/boburning/pinch64/pull/555) verified the public Qt 6.12.1 SDK in scoped workflows. [#559](https://github.com/boburning/pinch64/pull/559) removed the worker's full CPU frame copy. | Readback, Qt image copy and texture upload remain. Use the [frontend evidence](TESTING.md#frontend-integration-qualification) for measured Qt/SDL comparisons, including the WSLg compositor-input latency gap and limits of each result. |
 | [#557](https://github.com/boburning/pinch64/pull/557) adds verification for locked Android Maven artifacts. | Android cartridge Vulkan, lifecycle, sustained performance and packaged deployment remain separate device evidence. |
@@ -89,7 +88,8 @@ pinned renderer records a historical ANV conformance failure with small
 arithmetic disabled. The 2020 README requirements and driver list are
 research history. [Pinned README](https://github.com/Themaister/parallel-rdp/blob/1cecd042b2619bc505c12bfdc713808386f2b54d/README.md#vulkan-driver-requirements)
 
-M3-04 should derive its record from the code, shader bank and enabled device,
+Ground the [device capability record](#device-capability-record) in the
+code, shader bank and enabled device,
 including API/features, used SSBO/descriptor and dispatch limits, format
 usage/sampling and memory/coherence properties. Check required queue
 capabilities and concrete presentation/surface constraints at the adapter.
@@ -104,6 +104,13 @@ libretro reset, retires the old standalone Vulkan instance. Snapshot restore
 retains a healthy renderer's Granite device and its pipelines, standalone or
 negotiated, across command
 processor replacement as described in [Architecture](ARCHITECTURE.md).
+The replacement also takes over the retired processor's per-pass
+[scratch buffers](../crates/pinch64-rdp/native/scratch-reuse.patch)
+(binning, work lists, shaded tiles, TMEM instances and span setups) of the
+same size instead of zero-filling new ones. A running processor already
+reuses them between passes without clearing them; see
+[Dependencies](DEPENDENCIES.md#parallel-rdp-integration) for the rules this
+relies on.
 Standalone renderers use per-instance Vulkan dispatch. The scoped loader in
 #8 reproduced cross-instance format lookup and teardown on the old path and
 checks the new path while both renderers are live. Shared-device paths still
@@ -145,11 +152,11 @@ device the frontend chooses the device, and the other rows apply as written.
 | Control | Values | Applies |
 | --- | --- | --- |
 | Device | Granite preference order, or `GRANITE_VULKAN_DEVICE_INDEX` | At creation. Restoring a healthy renderer keeps the device; a cold boot, or recovery after a failed rebuild, selects again. |
-| RDRAM memory path | Imported when the device supports host import within the caller's alignment and the import maps the caller's pages, otherwise mirrored. A `PARALLEL_RDP_ALLOW_EXTERNAL_HOST` value that is not a positive number, such as `0`, forces mirroring. | Each time a processor is built, at creation and rebuild. `DeviceInfo::rdram_imported` reports the result, which the [desktop control protocol](../crates/pinch64-desktop/README.md#agent-control) and the Qt player's diagnostics (`guest_vulkan.rdram`) include. |
+| RDRAM memory path | Imported when the device supports host import within the caller's alignment and the import maps the caller's pages, otherwise mirrored. A `PARALLEL_RDP_ALLOW_EXTERNAL_HOST` value that is not a positive number, such as `0`, forces mirroring. | Each time a processor is built, at creation and rebuild. `DeviceInfo::rdram_imported` reports the result, which the [desktop control protocol](../crates/pinch64-desktop/README.md#agent-control) and the standalone player's diagnostics (`backend.guest_vulkan.rdram`) include. |
 | Host texture uploads | `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE`: unset is the device default (host on the qualified Windows configuration, Vulkan otherwise; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)), `1` host, `2` counted host, other values Vulkan. Above native scale both always use Vulkan. | Each time a processor is built. |
 | Upstream shader and dispatch variables | `PARALLEL_RDP_UBERSHADER`, `PARALLEL_RDP_FORCE_SYNC_SHADER`, `PARALLEL_RDP_SUBGROUP`, `PARALLEL_RDP_SMALL_TYPES`, `PARALLEL_RDP_SINGLE_THREADED_COMMAND` (diagnostics; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)) | Each time a processor is built. |
 | Draw publication | `PINCH64_RDP_DEFER=0` publishes each submission; otherwise deferred | Each time a host renderer is built: creation, cold boot and restore rebuild. |
-| Rendering scale | Native 1× by default in every player. For the [first higher resolution trial](#first-higher-resolution-trial), `Rdp::scaled`, the headless `cartridge run --render-scale 2` diagnostic and the Qt player's development setting `PINCH64_RENDER_SCALE=2` offer 2×. If 2× cannot start, the Qt player continues at 1×. At 2× only scanouts change size; every pass still renders at native scale for RDRAM. Repeat scanouts use the 1× check with the origin held fixed and a wider native footprint. Host writes to hidden memory are copied into the scaled copy. | Launch-only: read when a renderer is created; restore and reattachment rebuild at the same scale. Scaled samples are not saved: a rebuild starts them from replicated native pixels, so a framebuffer shown again without a redraw loses its 2× detail after a restore. |
+| Rendering scale | Native 1× by default in every player. For the [first higher resolution trial](#first-higher-resolution-trial), `Rdp::scaled`, the headless `cartridge run --render-scale 2` diagnostic and the standalone player's development setting `PINCH64_RENDER_SCALE=2` offer 2×. If 2× cannot start, the standalone player retries at 1×. At 2× only scanouts change size; every pass still renders at native scale for RDRAM. Repeat scanouts use the 1× check with the origin held fixed and a wider native footprint. Host writes to hidden memory are copied into the scaled copy. | Launch-only: read when a renderer is created; restore and reattachment rebuild at the same scale. Scaled samples are not saved: a rebuild starts them from replicated native pixels, so a framebuffer shown again without a redraw loses its 2× detail after a restore. |
 | VI output | Upstream default scanout options: all VI filters, no crop, upscale deinterlacing | Fixed; the guest's VI registers select the filters. |
 
 Every control is fixed or launch-only: the environment rows come from the
@@ -206,7 +213,8 @@ mirror path's 256-invocation workgroups; such a device would be used outside its
 creation. No measured device is near either limit, and no unsupported-device
 result has been observed.
 
-Start Auto with a qualified device and native guest behavior. Evaluate
+For [post-beta Auto](DECISIONS.md#d32-delivery-boundaries), start with
+a qualified device and native guest behavior. Evaluate
 the required profile per candidate, then choose tested optional fast paths
 and a compatible presenter. Keep the frontend's device choice authoritative
 where it owns the context. Record the actual outcome rather than extrapolating
@@ -219,10 +227,12 @@ settings. Avoid repeated device retries within gameplay deadlines.
 
 ### First higher resolution trial
 
-Under [#8](https://github.com/boburning/pinch64/issues/8) and
-[#9](https://github.com/boburning/pinch64/issues/9), compare a fixed 2× launch
-with 1× using the same game filters. This tests one candidate scale. It sets
-no floor or ceiling. The [native presentation comparison](TESTING.md#image-clarity-comparisons)
+The [first PC beta](DECISIONS.md#d32-delivery-boundaries) stays at fixed
+native 1×. [#1520](https://github.com/boburning/pinch64/issues/1520)
+tracks the development trial for a later release. Compare a fixed 2× launch
+with 1× using the same game filters and the capability and state-preservation
+contracts below. This tests one candidate scale and sets no floor or ceiling.
+The [native presentation comparison](TESTING.md#image-clarity-comparisons)
 can run independently.
 
 - Exercise CPU writes and cases where only [hidden memory](ARCHITECTURE.md#cartridge-host-session)
@@ -239,31 +249,42 @@ can run independently.
   when comparing cost.
 - Size transfers for actual output dimensions, field handling and pixel format.
   The [synchronous readback limit](../crates/pinch64-rdp/src/lib.rs) is 4 MiB
-  at native scale and grows with the square of the scale. The scaled
-  buffers take about 48 MiB at 2× with the Expansion Pak. When one cannot
-  be allocated, [the renderer refuses the device](../crates/pinch64-rdp/native/upscaled-allocation.patch)
-  instead of crashing, and the player starts at 1×. Measure GPU readback, Qt copy
-  and upload, memory peaks and slow frames through the [player](#frontend-entry-points)
-  with [#10](https://github.com/boburning/pinch64/issues/10).
+  at native scale and grows with the square of the scale. At 2× with the
+  Expansion Pak the [three buffer requests](https://github.com/Themaister/parallel-rdp-standalone/blob/388d70f5835b352d841d9d9e5a08c5de01470f41/parallel-rdp/rdp_renderer.cpp#L571-L588)
+  total 56 MiB (8 MiB reference, 32 MiB multisampled RDRAM and 16 MiB
+  multisampled hidden memory). Measure peak memory separately. If any
+  allocation returns an empty handle, the [renderer refuses that device
+  at 2×](../crates/pinch64-rdp/native/upscaled-allocation.patch).
+  If no 2× renderer starts, the [player service](../crates/pinch64-player/src/player.rs)
+  tries 1× and reports a launch failure if native creation also fails.
+  [Injected refusals](https://github.com/boburning/pinch64/issues/1520#issuecomment-7850961744)
+  exercised the guards and retry on software Vulkan. Actual driver behavior
+  under memory pressure remains unverified.
+- Measure GPU readback, frontend conversion/upload, memory peaks and slow frames
+  through the [Slint player](#frontend-entry-points) with
+  [#10](https://github.com/boburning/pinch64/issues/10). The recorded Qt
+  measurements remain baseline evidence.
 
 Keep 1× available. A passing fixed trial leaves live transitions and rollback
 to [E16](IMPLEMENTATION_PLAN.md#state-preserving-renderer-transitions).
 
 ### Frontend entry points
 
-- **Qt.** Keep the bounded, owned frame exchange and one GUI/event owner.
-  Finish the shipped path's pacing and recovery measurements. If readback
-  or upload cost dominates the representative player budget, try one
-  Vulkan scene-graph/native-image path with a compatible owned/adopted
-  `QQuickGraphicsDevice`, a render-thread-created
-  `QNativeInterface::QSGVulkanTexture` and explicit producer/consumer
-  synchronization. Import wraps the VkImage, with image ownership retained
-  by the producer. Device, queue, memory and fence compatibility are separate
-  prerequisites.
-  Measure the complete path including UI contention and fallback. Keep
-  D3D11, Metal or OpenGL presentation available through the scoped Qt
-  integrations where the CPU path qualifies. Treat a cross-API shared
-  texture as another measured experiment. [Qt device](https://doc.qt.io/qt-6/qquickgraphicsdevice.html) · [Qt Vulkan texture](https://doc.qt.io/qt-6/qnativeinterface-qsgvulkantexture.html)
+- **Standalone Slint player.** The [frame adapter](../crates/pinch64-slint/src/video.rs)
+  validates the latest RGBA frame and makes it opaque. The
+  [window](../crates/pinch64-slint/ui/app-window.slint) uses smooth filtering
+  and a 4:3 aperture regardless of raw field dimensions. Preserve the bounded
+  exchange and single event owner under
+  [M4-09 / #370](https://github.com/boburning/pinch64/issues/370). Measure
+  readback, conversion, upload and UI contention separately.
+  Keep the host's native-image delivery/retention contract available. If the
+  measured cost requires direct sharing, qualify a concrete adapter's device,
+  queue, format, synchronization, thread and lifetime requirements. Slint's
+  WGPU API does not automatically import arbitrary Granite Vulkan images.
+  Follow the [presentation contract](SLINT_MIGRATION.md#35-frame-presentation-and-audio)
+  and [acceptance matrix](SLINT_MIGRATION.md#6-final-acceptance-matrix).
+  Do not extend the superseded Qt native-texture experiment or claim the
+  existing Qt results qualify Slint.
 - **Libretro.** M3-04/M3-06 qualify the actual frontend's hardware-render
   handshake. At research time the upstream Vulkan header declares render
   interface v5 and context negotiation v2. Verify the actual target's
@@ -290,10 +311,10 @@ on the named path.
 | Selective CPU/GPU | **Conditional under D16.** First remove unnecessary wait/copy cost within existing M3-05/07. If profiling localizes stable readback or synchronization cost, compare one bounded operation or data path (for example a native fill with color/depth/coverage effects). Exercise exact same-tick readers and pending GPU writes in both orders. Compare all-mirrored/imported GPU, qualified CPU slice and hybrid with transfer/duplicate work counted. Avoid running two authoritative renderers just to obtain fast reads. |
 | Mesa lavapipe (llvmpipe execution), SwiftShader | **Diagnostic use.** CI's Mesa path executes real Vulkan compute on a CPU and is useful for headless replay and feature toggles. It shares the same graphics algorithm and is an API/driver cross-check. SwiftShader merits a targeted diagnostic comparison only for a missing case. CPU throughput and contention, package size, loader isolation, license and update ownership preclude assuming a default software ICD. A CPU RDP implementation and software Vulkan solve different problems. [Mesa llvmpipe](https://docs.mesa3d.org/drivers/llvmpipe.html) · [SwiftShader](https://github.com/google/swiftshader) |
 | MoltenVK | **First Apple feasibility path.** Inspect v1.4.2 and its actual pinned SDK/OS profile. It translates SPIR-V to MSL and implements a Vulkan portability subset. The current Granite context needs portability-enumeration setup. Validate instance opt-in and enable the subset extension when advertised. MoltenVK v1.4.2 source advertises 8-bit and 16-bit buffer storage support. Verify enabled features and actual shader, synchronization, limit, and import behavior on the target OS/GPU. Its build guide lists macOS 12 and iOS 15 deployment targets. The Pinch64 package and capability floor need separate evidence. Profile compilation, sync and memory, and test packaging and context recreation. [v1.4.2](https://github.com/KhronosGroup/MoltenVK/releases/tag/v1.4.2) · [Runtime guide at inspected revision](https://github.com/KhronosGroup/MoltenVK/blob/db66022459ffb663aa2b50f6b018bc2e124f5edf/Docs/MoltenVK_Runtime_UserGuide.md) · [MoltenVK storage feature source](https://github.com/KhronosGroup/MoltenVK/blob/db66022459ffb663aa2b50f6b018bc2e124f5edf/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm) · [Vulkan portability enumeration](https://github.com/KhronosGroup/Vulkan-Docs/blob/5adf3d5f0c06dabf6c532aa263d2dcade334341a/appendices/VK_KHR_portability_enumeration.adoc) |
-| Mesa KosmicKrisp | **Compare when its floor fits.** Mesa 26.3.0 documents a conformant macOS Apple Silicon implementation over Metal 4 with macOS 26+, and no iOS support. Test the same renderer fixtures and thermal/packaging workload on comparable hardware. API conformance helps prioritize a probe. Establish shader-bank execution, memory behavior, device/Qt sharing and release readiness separately. [Mesa 26.3.0 driver record](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-26.3.0/docs/drivers/kosmickrisp.rst) |
+| Mesa KosmicKrisp | **Compare when its floor fits.** Mesa 26.3.0 documents a conformant macOS Apple Silicon implementation over Metal 4 with macOS 26+, and no iOS support. Test the same renderer fixtures and thermal/packaging workload on comparable hardware. API conformance helps prioritize a probe. Establish shader-bank execution, memory behavior, frontend resource sharing and release readiness separately. [Mesa 26.3.0 driver record](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-26.3.0/docs/drivers/kosmickrisp.rst) |
 | Native Metal | **Defer.** Direct control over memory/storage modes, MSL compilation and presentation could win on Apple. Price a native kernel only after translation and CPU-frame baselines identify a reproducible, consequential blocker. Shader ports alone omit resource scheduling and RDP/VI behavior. A production implementation needs its own maintenance owner and native conformance, lifecycle and package evidence. [Apple Metal feature tables](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) |
 | Desktop OpenGL, OpenGL ES, ANGLE | **Qualify as a presenter where useful. An RDP rewrite has no current delivery case.** Broad display reach is useful. Compute and SSBO features (desktop GL 4.3 or ES 3.1 as initial compute baselines), subword access, barriers, portability and older driver reliability differ from the pinned renderer's needs. ANGLE translates GLES and can help presentation. Its GLES interface would require different RDP kernels and memory integration. [OpenGL 4.3 specification](https://registry.khronos.org/OpenGL/specs/gl/glspec43.core.pdf) · [OpenGL ES 3.1 specification](https://registry.khronos.org/OpenGL/specs/es/3.1/es_spec_3.1.pdf) · [Pinned ANGLE README](https://github.com/google/angle/blob/2b0036437783bef08a0f44a93f088ff6d2fb7a54/README.md) |
-| Direct3D 12 | **Defer RDP backend.** Compute, wave operations and explicit resource management are plausible on qualified Windows devices. Feature levels, shader models and optional width/format options require device checks. Retaining Vulkan and Qt's qualified presentation gives the current Windows benefit at lower cost. Revisit for a reproducible Windows support or performance gap that native Vulkan cannot close. [Direct3D feature levels](https://learn.microsoft.com/en-us/windows/win32/direct3d12/hardware-feature-levels) |
+| Direct3D 12 | **Defer RDP backend.** Compute, wave operations and explicit resource management are plausible on qualified Windows devices. Feature levels, shader models and optional width/format options require device checks. Retain guest Vulkan through the Slint frontend migration; changing the UI does not require another RDP backend. Revisit for a reproducible Windows support or performance gap that native Vulkan cannot close. [Direct3D feature levels](https://learn.microsoft.com/en-us/windows/win32/direct3d12/hardware-feature-levels) |
 | WebGPU / wgpu | **Defer an RDP backend and consider a concrete browser or presentation use.** The web feature set and WGSL storage/types, synchronization, safety, device limits and surface model do not expose the current Vulkan contract. Native wgpu has additional capabilities which are not the browser baseline. A WebGPU redesign would need packing/atomics and aliasing, readback latency and variance experiments. CPU Wasm and host-frame display is also a distinct feasibility path. [WebGPU specification](https://www.w3.org/TR/webgpu/) · [wgpu revision](https://github.com/gfx-rs/wgpu/blob/866211c609bb0c2021de2e0d6cbe76889eded92f/README.md) |
 | Existing SPIR-V / Slang and related tools | **Retain the reproducible bank and defer a source migration.** The current `slangmosh` name refers to Granite's GLSL/glslang tooling, with SPIRV-Tools in the pinned workflow. A Slang spike under E04 needs one consequential kernel and a real second target or maintenance gap. Compare IR/layout and integer/atomic/barrier semantics, specialization, validation, resulting RDP/VI effects, compilation/cold cost and toolchain/patch maintenance. Moving shader text or using SPIRV-Cross does not supply new host synchronization, memory or frontend lifetime rules. [Pinch64 generator inputs](DEPENDENCIES.md#parallel-rdp-integration) · [Slang target caveats](https://github.com/shader-slang/slang/blob/40a3ade1217c5e34c31d1c7139089ffa67b74d17/docs/target-compatibility.md) |
 
@@ -333,10 +354,10 @@ decision and qualified distributable artifacts.
 
 | Platform | Intent and practical qualification |
 | --- | --- |
-| Windows and Linux PC | **Desktop targets with PC beta claims scoped to qualified paths.** Windows is the primary integration target. Qualify Linux independently, with its unverified paths outside the released envelope. Continue Qt standalone and libretro work, with SDL/headless serving as diagnostics and comparison paths. Establish required native Vulkan behavior and one intended path per claimed package. Verify driver/runtime discovery, audio and frame delivery, resize/fullscreen, recovery and ordinary saves in the actual package. Track AMD proprietary/RADV, NVIDIA and Intel ANV/Windows by driver generation, integrated versus discrete memory, and actual window systems. One AMD Windows pass and WSLg renderer execution leave native Linux and other vendors to separately scoped evidence. |
+| Windows and Linux PC | **Desktop targets with PC beta claims scoped to qualified paths.** Windows is the primary integration target. Qualify Linux independently, with its unverified paths outside the released envelope. Execute the Slint standalone migration while libretro and shared services continue; SDL/headless remain diagnostics and comparison paths. Establish required native Vulkan behavior and one intended path per claimed package. Verify driver/runtime discovery, audio and frame delivery, resize/fullscreen, recovery and ordinary saves in the actual package. Track AMD proprietary/RADV, NVIDIA and Intel ANV/Windows by driver generation, integrated versus discrete memory, and actual window systems. One AMD Windows pass and WSLg renderer execution leave native Linux and other vendors to separately scoped evidence. |
 | SteamOS, Steam Deck and PC handhelds | **Optional qualification, compatible with the PC architecture.** Begin with a named Deck SteamOS build and Mesa/RADV. Exercise native 800p display scaling/geometry, Gamescope and controller/audio, suspend/resume, battery and dock, driver updates and sustained heat/power under device defaults. Test Windows handhelds as separate OS/driver/power cohorts. A usable sustained native preset may differ from desktop. Do not turn the Deck into a beta gate or infer support across all handhelds. [Valve Deck specifications](https://www.steamdeck.com/en/tech/deck) |
 | Android | **Planned expansion through M4-05.** Prefer the system Vulkan driver initially. Sample representative Adreno and Mali devices and a third stack such as Xclipse or PowerVR when justified by the intended scope. Record API/features, ABI, OS build, exact driver, memory domains and thermal throttling, staged vs imported behavior, and explain unsupported cases. Mesa Turnip targets supported Adreno, while PanVK targets supported Mali generations. Their Linux/project capabilities supply leads. Android deployment, native loader route, feature coverage and update/provenance remain separate questions. Validate arm64, JNI/NDK and 16 KiB package/runtime, background/resume, activity/surface rebuild, held input, audio focus and durable save on actual devices. Color-frame AVD/JNI success is preparatory evidence. [Android Vulkan guidance](https://developer.android.com/games/develop/vulkan/native-engine-support) · [16 KiB pages](https://developer.android.com/guide/practices/page-sizes) · [Mesa Freedreno/Turnip](https://docs.mesa3d.org/drivers/freedreno.html) · [Panfrost/PanVK](https://docs.mesa3d.org/drivers/panfrost.html) |
-| macOS on Apple Silicon | **Feasibility for future platform scope.** Qualify MoltenVK and, where the OS floor allows, KosmicKrisp on the same real machine available at no cost. Begin with shader creation and headless RDP/VI using mirrored memory, then Qt CPU frames and lifecycle. Evaluate a shared native image only if needed. Verify deployment target, loader/ICD and framework packaging, generated-code/JIT behavior, the translated device's enabled features, and sustained CPU/GPU contention on unified memory. Qualify actual no-fee signing, first-launch approvals, updates and recovery under the [package plan](IMPLEMENTATION_PLAN.md#package-and-updater-qualification); paid Developer ID/notarization is not required. Native Metal becomes an engineering candidate only if that measured barrier remains and the additional backend fits the cost and maintenance limits. Intel macOS requires separate justification. |
+| macOS on Apple Silicon | **Feasibility for future platform scope.** Qualify MoltenVK and, where the OS floor allows, KosmicKrisp on the same real machine available at no cost. Begin with shader creation and headless RDP/VI using mirrored memory, then the selected Slint CPU-frame presenter and lifecycle. Evaluate a shared native image only if needed. Verify deployment target, loader/ICD and framework packaging, generated-code/JIT behavior, the translated device's enabled features, and sustained CPU/GPU contention on unified memory. Qualify actual no-fee signing, first-launch approvals, updates and recovery under the [package plan](IMPLEMENTATION_PLAN.md#package-and-updater-qualification); paid Developer ID/notarization is not required. Native Metal becomes an engineering candidate only if that measured barrier remains and the additional backend fits the cost and maintenance limits. Intel macOS requires separate justification. |
 | Older/lower-power hosts | **Avoid accidental exclusion.** Test the correct fixed native-resolution path with optional shader features disabled where the driver supports it. Measure cold cost, headroom and memory on a real requested device. A display API can widen presenter support without changing guest rendering. If no valid Vk device is available, record the exact gap. Trial software RDP only against a representative sufficiently capable CPU with the same guest behavior, ordinary save path and audio deadline. Avoid vendor-based age rules or assumed ARM/SBC product floors. |
 | Headless, VMs and cloud | **Supported development workflows in the tested scope.** Keep reference CPU/RSP tests independent of graphics. Use real headless Vulkan where provided, Mesa software Vulkan for ordinary deterministic fixtures, and private approved host hardware for native/device-budget claims. Virtual GPU provisioning, CPU ICD and native passthrough results describe different paths. Preserve actionable skips or failures for missing features. |
 | Libretro | **Initial beta integration with scoped frontend claims.** Follow the frontend's negotiated PC hardware context, queue and save/video/audio lifecycle. Cover concrete RetroArch driver/interface versions and any other frontend actually claimed. Exercise software callback and hardware negotiation failure independently. A frontend using an OpenGL or software video driver may display the CPU-frame path when the emulation Vulkan device is available. Context restoration and cartridge serialization earn separate acceptance. |
@@ -346,7 +367,7 @@ decision and qualified distributable artifacts.
 
 | Sequence | Owners and entry points |
 | --- | --- |
-| Correctness and qualification now | [M2-05 #30](https://github.com/boburning/pinch64/issues/30) retains independent command/VI comparisons and pin provenance. [M3-04 #8](https://github.com/boburning/pinch64/issues/8) owns the actual capability profile, eligible device choice, optional import and instance dispatch. [M3-05 #9](https://github.com/boburning/pinch64/issues/9) owns source versions, native effects and stale work. [#562](https://github.com/boburning/pinch64/issues/562) isolates rebuild failure for implementation in coordination with [M4-03 #36](https://github.com/boburning/pinch64/issues/36). |
+| Correctness and qualification baseline | [M2-05 #30](https://github.com/boburning/pinch64/issues/30) covers independent command/VI comparisons and pin provenance. [M3-04 #8](https://github.com/boburning/pinch64/issues/8) covers device capability, selection, import and instance dispatch. [M3-05 #9](https://github.com/boburning/pinch64/issues/9) covers source versions, native effects and stale work. [#573](https://github.com/boburning/pinch64/pull/573) delivered [#562](https://github.com/boburning/pinch64/issues/562) rebuild recovery with [M4-03 #36](https://github.com/boburning/pinch64/issues/36). |
 | Existing PC beta path | [M3-07 #10](https://github.com/boburning/pinch64/issues/10) owns measured waits/transfers. [M3-06 #33](https://github.com/boburning/pinch64/issues/33) and [M4-06 #13](https://github.com/boburning/pinch64/issues/13) own negotiated libretro. [M4-09 #370](https://github.com/boburning/pinch64/issues/370) and [M5-05 #41](https://github.com/boburning/pinch64/issues/41) own the player journey and package. |
 | Device expansion | [M5-03 #40](https://github.com/boburning/pinch64/issues/40) and [M5-04 #15](https://github.com/boburning/pinch64/issues/15) compare and qualify named hardware scopes. [M4-05 #12](https://github.com/boburning/pinch64/issues/12) owns Android device and lifecycle evidence. |
 | Conditional experiments | #30 can run a bounded external CPU comparison when an independent result would resolve an RDP/VI gap. #10 owns the D16 wait-cost trigger for a selective CPU/GPU slice. #8 owns a bounded Apple translation comparison when a scoped Apple Silicon test host is available. M6 retains its [enhancement](ENHANCEMENTS.md) and [replay/rollback](MULTIPLAYER.md) owners. |
@@ -367,9 +388,3 @@ checkpoint and recovery cost, performance of the next frontend handoff, and
 whether an identified CPU or Apple gap earns a scoped prototype. Product
 support, a second shipping backend and changes to default fidelity need
 separate evidence and owner approval.
-
-**Next slice.** The [device capability record](#device-capability-record)
-lists the required and optional capabilities and the paths observed on each
-measured host. Keep [#9](https://github.com/boburning/pinch64/issues/9)
-and [#10](https://github.com/boburning/pinch64/issues/10) advancing on renderer
-correctness and measured transfer costs.

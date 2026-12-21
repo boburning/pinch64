@@ -1,5 +1,12 @@
 # Qt Quick and Slint reassessment
 
+**Decision superseded — December 18, 2026.** The maintainer approved the
+[single Slint cutover](../SLINT_MIGRATION.md), replacing the December 14 retain-Qt
+decision and the conditional Qt work below. Use the [current future-work routing](../SLINT_MIGRATION.md#future-roadmap-work)
+for implementation; no further framework-selection checkpoint is required.
+The original comparisons, measurements, source pins and reproduction records
+remain historical evidence.
+
 ## December 14 disposition — retain Qt Quick
 
 The [Windows evidence and reproduction](../../frontend/slint-qualification/WINDOWS.md)

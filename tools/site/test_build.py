@@ -736,11 +736,104 @@ class PlayerView(unittest.TestCase):
 
 
 class Releases(unittest.TestCase):
+    def player_release(self):
+        data = release("v0.1.0-preview.9", preview=True, packages=False)
+        assets = (
+            ("Pinch64-0.1.0-preview.9-Windows-x64.zip", "Pinch64 package: Windows x64 player"),
+            ("Pinch64-0.1.0-preview.9-Linux-x64.AppImage", "Pinch64 package: Linux x64 AppImage"),
+            ("Pinch64-0.1.0-preview.9-Linux-x64.tar.gz", "Pinch64 package: Linux x64 archive"),
+            ("Pinch64-RetroArch-core-0.1.0-preview.9-Windows-x64.zip", "Pinch64 package: Windows x64 libretro core"),
+            ("Pinch64-RetroArch-core-0.1.0-preview.9-Linux-x64.zip", "Pinch64 package: Linux x64 libretro core"),
+            ("Pinch64-0.1.0-preview.9-source.tar.gz", None),
+            ("Pinch64-0.1.0-preview.9-AppImage-runtime-source.tar.gz", "AppImage runtime sources"),
+            ("Pinch64-0.1.0-preview.9-debug-symbols.zip", "Libretro core debugging symbols"),
+            ("SHA256SUMS", None),
+        )
+        data["assets"] = [{"name": name, "label": label, "state": "uploaded", "size": 1234,
+                           "browser_download_url": f'{build.REPO}/releases/download/{data["tag_name"]}/{name}'}
+                          for name, label in assets]
+        return data
+
+    def test_approved_players_lead_and_linux_archive_and_cores_stay_visible(self):
+        data = self.player_release()
+        _, source = build.render_downloads(build.public_releases([data]))
+        anchors = [attrs for tag, attrs in Elements(source).elements if tag == "a"]
+        primary = [item["href"] for item in anchors if item.get("class") == "button"]
+        secondary = [item["href"] for item in anchors if item.get("class") == "button secondary"]
+        self.assertEqual(primary, [item["browser_download_url"] for item in data["assets"][:2]])
+        self.assertEqual(secondary, [item["browser_download_url"] for item in data["assets"][2:5]])
+        self.assertLess(source.index("Standalone player"), source.index("Windows x64 player"))
+        self.assertLess(source.index("Linux x64 AppImage"), source.index("Linux archive: extract and run without FUSE."))
+        self.assertLess(source.index("Linux x64 archive"), source.index("RetroArch and other libretro frontends"))
+        self.assertIn("File details", source)
+        self.assertIn("source archives and checksums", source)
+        for asset in data["assets"][5:]:
+            self.assertNotIn(asset["name"], source)
+
+    def test_new_release_names_do_not_replace_explicit_package_approval(self):
+        data = self.player_release()
+        for asset in data["assets"]:
+            asset["label"] = None
+        action, source = build.render_downloads(build.public_releases([data]))
+        self.assertEqual(action, "Build from source")
+        self.assertIn("No application downloads are listed", source)
+        self.assertNotIn("/releases/download/", source)
+
+    def test_source_symbols_and_checksums_cannot_be_mislabelled_as_applications(self):
+        data = self.player_release()
+        data["assets"] = data["assets"][5:]
+        for name in ("type2-runtime-fedfad51acc2.tar.gz", "fuse-3.15.0.tar.xz", "squashfuse-0.5.2.tar.gz",
+                     "zstd-1.5.7.tar.gz", "musl-1.2.5.tar.gz", "alpine-musl-1.2.5-r12.tar.gz"):
+            data["assets"].append({"name": name, "size": 1234, "state": "uploaded",
+                                   "browser_download_url": f'{build.REPO}/releases/download/{data["tag_name"]}/{name}'})
+        for asset in data["assets"]:
+            asset["label"] = "Pinch64 package: Windows x64 player"
+        action, source = build.render_downloads(build.public_releases([data]))
+        self.assertEqual(action, "Build from source")
+        self.assertNotIn("/releases/download/", source)
+
+    def test_missing_platform_is_explained_without_borrowing_an_older_package(self):
+        older = self.player_release()
+        newer = release("v0.1.0-preview.10", preview=True, published="2026-12-15T12:00:00Z")
+        newer["assets"] = [{"name": "Pinch64-0.1.0-preview.10-Windows-x64.zip",
+                             "label": "Pinch64 package: Windows x64 player", "state": "uploaded", "size": 1234,
+                             "browser_download_url": f"{build.REPO}/releases/download/v0.1.0-preview.10/Pinch64-0.1.0-preview.10-Windows-x64.zip"}]
+        _, source = build.render_downloads(build.public_releases([older, newer]))
+        self.assertIn("No Linux player package is listed for this release", source)
+        self.assertNotIn("/releases/download/v0.1.0-preview.9/", source)
+        self.assertEqual(source.count("/releases/download/"), 1)
+
+    def test_linux_archive_only_is_available_without_claiming_an_appimage(self):
+        data = self.player_release()
+        data["assets"] = [data["assets"][2]]
+        _, source = build.render_downloads(build.public_releases([data]))
+        self.assertIn("No Windows player package is listed for this release", source)
+        self.assertIn("No Linux AppImage is listed for this release", source)
+        self.assertIn("Linux archive: extract and run without FUSE", source)
+        self.assertIn(data["assets"][0]["browser_download_url"], source)
+        self.assertFalse(any(attrs.get("class") == "button" for tag, attrs in Elements(source).elements if tag == "a"))
+
+    def test_old_approved_names_and_other_formats_remain_accessible(self):
+        data = release()
+        for name, label in (("pinch64-player-123456abcdef-x86_64-pc-windows-msvc.zip", "Windows x86-64"),
+                            ("pinch64-libretro-123456abcdef-x86_64-unknown-linux-gnu.zip", "Linux x86-64"),
+                            ("pinch64-linux.rpm", "Linux RPM")):
+            data["assets"].append({"name": name, "label": "Pinch64 package: " + label,
+                                   "size": 1234, "state": "uploaded",
+                                   "browser_download_url": f"{build.REPO}/releases/download/v0.1.0/{name}"})
+        _, source = build.render_downloads(build.public_releases([data]))
+        self.assertIn("Standalone player", source)
+        self.assertIn("RetroArch and other libretro frontends", source)
+        self.assertIn("Other approved packages", source)
+        for asset in data["assets"]:
+            self.assertIn(asset["browser_download_url"], source)
+        self.assertEqual(source.count("/releases/download/"), 4)
+
     def test_no_releases_is_an_honest_source_build_route(self):
         action, source = build.render_downloads(build.public_releases([]))
         self.assertEqual(action, "Build from source")
         self.assertIn("No public releases", source)
-        self.assertIn("frontend/qt/README.md", source)
+        self.assertIn("tools/package/README.md#build-the-desktop-player", source)
         self.assertNotIn("/releases/latest", source)
         self.assertFalse(any("/releases/download/" in attrs.get("href", "") for tag, attrs in Elements(source).elements))
 
@@ -812,7 +905,7 @@ class Releases(unittest.TestCase):
             with self.subTest(assets=data["assets"]):
                 _, source = build.render_downloads(build.public_releases([data]))
                 links = {attrs.get("href") for tag, attrs in Elements(source).elements if tag == "a"}
-                self.assertIn(f"{build.REPO}/blob/main/frontend/qt/README.md", links)
+                self.assertIn(f"{build.REPO}/blob/main/tools/package/README.md#build-the-desktop-player", links)
                 self.assertFalse(any("/releases/download/" in url for url in links))
 
     def test_remote_failures_and_ambiguous_metadata_are_not_empty_states(self):
@@ -900,7 +993,7 @@ class Publication(unittest.TestCase):
             self.assertIn(f'<a href="#downloads">{action}</a>', source)
             self.assertIn(f'<h2 id="downloads-heading">{action}</h2>', source)
             self.assertEqual(source.count(f'href="{build.REPO}/releases"'), 1)
-            self.assertEqual(source.count("frontend/qt/README.md"), 1)
+            self.assertEqual(source.count("tools/package/README.md#build-the-desktop-player"), 1)
             if action == "Build from source":
                 self.assertNotIn("/releases/download/", source)
             elif action == "View preview":

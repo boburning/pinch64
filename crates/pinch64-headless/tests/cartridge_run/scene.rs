@@ -652,3 +652,55 @@ fn restore_between_terminal_current_and_the_fill_interrupt() {
         check(native);
     }
 }
+
+#[test]
+fn a_rendered_scene_movie_verifies_only_with_the_same_rendering() {
+    let scratch = Scratch::new("scene-movie");
+    let rom = scratch.file("scene.z64", &scene_image());
+    let movie = scratch.0.join("scene.movie");
+    let movie = movie.to_str().unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--render",
+            "--replay-trace",
+            "--movie-out",
+            movie,
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie_out"]["written"], true);
+    let text = std::fs::read_to_string(movie).unwrap();
+    assert!(text.contains("\nrender 1\n"), "{text}");
+    // The recorded rows hold the rendered picture.
+    let rows: Vec<&str> = text
+        .lines()
+        .skip_while(|line| *line != "trace")
+        .skip(1)
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows.iter().any(|row| row.split(' ').nth(2) != Some("-")),
+        "{text}"
+    );
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(*row, json["fields"][index]["replay_trace"]);
+    }
+
+    let (output, json) = run_json(&rom, &["--movie", movie, "--render"]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "complete");
+    assert_eq!(json["movie"]["matched"], 3);
+
+    // Another rendering is refused before boot.
+    for args in [
+        &["--movie", movie][..],
+        &["--movie", movie, "--render", "--render-scale", "2"],
+    ] {
+        let (output, json) = run_json(&rom, args);
+        assert_eq!(output.status.code(), Some(1), "{json}");
+        assert_eq!(json["stage"], "input", "{json}");
+    }
+}

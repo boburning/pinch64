@@ -26,6 +26,12 @@ the CPU store that wrote it, or null. If it has lines, the report adds
 store PC with its word count (`producers`, most words first). A record names
 stores on every line or on none.
 
+When the lines also name cartridge words, `rom` counts the words that
+match the image at their recorded addresses, and lines with all or some
+words named. A distinct (physical address, bytes) version counts toward
+`image_versions` if one entry names every word. A same-value CPU store
+can clear a word's origin without changing the load comparison.
+
 A load counts only if its whole source lies in the image; a load from a save
 chip or another cartridge-bus device hides the image bytes beneath it. A
 load into an RDRAM address that is not 8-byte aligned counts as uncovered,
@@ -54,10 +60,13 @@ import bisect
 from collections import Counter
 import json
 from pathlib import Path
+import re
 import sys
 
 CARTRIDGE_ROM = 0x1000_0000
 LINE_BYTES = 32
+WORDS = LINE_BYTES // 4
+HEX32 = re.compile(r"0x[0-9a-fA-F]{8}")
 Z64_MAGIC = bytes.fromhex("80371240")
 CARTRIDGE_ROM_END = 0x1fc0_0000
 PI_BUFFER = 128
@@ -66,11 +75,15 @@ CLASSES = ("cartridge_direct", "loaded_verbatim", "loaded_differs", "partly_load
            "image_elsewhere", "not_in_image")
 
 
-def read_record(lines):
+def read_record(lines, image):
     loads, fetched, reads = [], [], []
+    coverage = Counter()
+    versions = {}
     for number, text in enumerate(lines, 1):
         try:
             entry = json.loads(text)
+            if type(entry) is not dict or len(entry.keys() & {"read", "load", "line"}) != 1:
+                raise ValueError("expected exactly one read, load or line")
             if "read" in entry:
                 read = entry["read"]
                 ticks, length = read["ticks"], read["length"]
@@ -83,24 +96,65 @@ def read_record(lines):
                 if type(ticks) is not int or type(length) is not int or length <= 0:
                     raise ValueError("a load needs integer ticks and a positive length")
                 loads.append((ticks, int(load["cartridge"], 16), int(load["dram"], 16), length))
-            elif "line" in entry:
+            else:
                 line = entry["line"]
                 data = bytes.fromhex(line["bytes"])
                 if len(data) != LINE_BYTES:
                     raise ValueError(f"a code line holds {LINE_BYTES} bytes")
                 if type(line["ticks"]) is not int:
                     raise ValueError("a line needs integer ticks")
-                fetched.append((line["ticks"], int(line["physical"], 16), data,
-                                read_stores(line)))
-            else:
-                raise ValueError("neither a load nor a line")
+                physical = int(line["physical"], 16)
+                stores = read_stores(line)
+                if "rom" in line:
+                    if stores is None:
+                        raise ValueError("rom needs a line with stores")
+                    if not 0 <= physical < 1 << 32 or physical % LINE_BYTES:
+                        raise ValueError("rom needs an aligned 32-bit line address")
+                    words = count_rom_words(line["rom"], data, image)
+                    coverage[words] += 1
+                    # A later partial fill cannot undo an earlier complete
+                    # one. Two partial fills cannot make a complete one.
+                    version = (physical, data)
+                    versions[version] = words == WORDS or versions.get(version, False)
+                fetched.append((line["ticks"], physical, data, stores))
         except (ValueError, KeyError, TypeError) as error:
             raise ValueError(f"record line {number}: {error}") from None
     if len({stores is None for *_, stores in fetched}) > 1:
         raise ValueError("some lines name stores and others do not")
     if reads and (not fetched or fetched[0][3] is None):
         raise ValueError("reads need a record with stored lines")
-    return loads, fetched, reads
+    rom = None
+    if coverage:
+        if sum(coverage.values()) != len(fetched):
+            raise ValueError("some lines name rom words and others do not")
+        rom = {
+            "words": sum(words * count for words, count in coverage.items()),
+            "complete_lines": coverage[WORDS],
+            "partial_lines": len(fetched) - coverage[WORDS] - coverage[0],
+            "versions": len(versions),
+            "image_versions": sum(versions.values()),
+        }
+    return loads, fetched, reads, rom
+
+
+def count_rom_words(rom, data, image):
+    """Check each named word independently. Adjacent words can come from different loads."""
+    if type(rom) is not list or len(rom) != WORDS:
+        raise ValueError(f"rom names {WORDS} words")
+    limit = min(len(image), CARTRIDGE_ROM_END - CARTRIDGE_ROM)
+    count = 0
+    for index, address in enumerate(rom):
+        if address is None:
+            continue
+        if type(address) is not str or not HEX32.fullmatch(address):
+            raise ValueError("a rom word needs a hex address or null")
+        offset = int(address, 16) - CARTRIDGE_ROM
+        if offset < 0 or offset + 4 > limit:
+            raise ValueError("a rom word lies outside the image")
+        if image[offset:offset + 4] != data[4 * index:4 * index + 4]:
+            raise ValueError("a rom word does not match the image")
+        count += 1
+    return count
 
 
 def read_stores(line):
@@ -108,8 +162,8 @@ def read_stores(line):
     if "stores" not in line:
         return None
     stores = line["stores"]
-    if type(stores) is not list or len(stores) != LINE_BYTES // 4:
-        raise ValueError(f"stores names {LINE_BYTES // 4} words")
+    if type(stores) is not list or len(stores) != WORDS:
+        raise ValueError(f"stores names {WORDS} words")
     if any(pc is not None and type(pc) is not str for pc in stores):
         raise ValueError("a store is a hex PC or null")
     pcs = tuple(None if pc is None else int(pc, 16) for pc in stores)
@@ -355,7 +409,7 @@ def main(argv=None):
         parser.error(f"{args.image} is not a big-endian z64 image; convert v64 or n64 first")
     try:
         with args.record.open(encoding="utf-8") as record:
-            loads, fetched, reads = read_record(record)
+            loads, fetched, reads, rom = read_record(record, image)
     except ValueError as error:
         parser.error(str(error))
     counts, stores = classify(image, loads, fetched)
@@ -364,6 +418,8 @@ def main(argv=None):
         report["stores"] = stores
         producers = {int(producer["pc"], 16): producer["words"] for producer in stores["producers"]}
         report["inputs"] = link_inputs(producers, reads, args.window)
+    if rom is not None:
+        report["rom"] = rom
     json.dump(report, sys.stdout)
     print()
 

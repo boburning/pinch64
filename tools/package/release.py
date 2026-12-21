@@ -9,38 +9,45 @@ such as `v0.1.0-preview.3` after `v0.1.0-preview.2`, for the commit the
 workflow chose. `latest=` names the latest preview's commit. A scheduled run is skipped
 when the latest preview of that version already points at the commit.
 
-`assemble` collects the packages built for one commit under plain public
-names into `OUT/release`, merges the core symbols into one archive, puts the
-pinned Qt and ICU sources into `OUT/qt-sources`, writes SHA256SUMS and notes
-in each, and prints the asset paths relative to OUT. `qt-sources-tag` prints
-the tag of the release that holds the Qt and ICU sources, and
-`check-qt-sources` checks that a published one holds exactly them. See README.md.
+`assemble` checks the packages for one commit, writes the public assets,
+SHA256SUMS and notes in `OUT/release` and prints the asset paths relative
+to OUT. Give the Linux core folder first for the shared source archive.
+See README.md.
 
 Usage:
   release.py plan --event EVENT --ref REF --commit SHA [--tags FILE] [--cargo-toml FILE]
-  release.py assemble --commit SHA --tag TAG --out DIR INPUT...
-  release.py qt-sources-tag
-  release.py check-qt-sources RELEASE_JSON FOLDER
+  release.py changes --commit SHA --tag TAG > changes.json
+  release.py assemble --commit SHA --tag TAG --changes changes.json --out DIR INPUT...
+  release.py inventory --tag TAG
 Exit status: 0 on success, 1 when a step fails, 2 for a usage error.
 """
 
 import argparse
+import ast
 import hashlib
+import html
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
 import tomllib
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import appimage
+import libretro
+from package_inputs import Failure
+
+ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "https://github.com/boburning/pinch64"
-
-
-class Failure(Exception):
-    pass
+# Workflow commands and source handoff must agree with the chosen commit's tools.
+# Advance this identifier when those interfaces become incompatible.
+RELEASE_CONTRACT = "pinch64-release/v2"
+PREVIEW = r"v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*"
+REVISION = r"[0-9a-f]{40}"
 
 
 def workspace_version(cargo_toml):
@@ -104,86 +111,155 @@ def plan(event, ref, commit, version, tags):
     return tag, True
 
 
-# The packages each workflow builds for commit prefix `c12`, and the plain
-# name each is published under, in publication order. `{v}` is the tag
-# without its leading `v`, such as `0.1.0-preview.4`. The source archive is the
-# Linux build's; the Windows one differs only in SOURCE.md.
+def compatible_tools(source):
+    """Inspect the selected revision's declaration without executing its code."""
+    try:
+        module = ast.parse(source)
+    except SyntaxError:
+        return False
+    declarations = [node.value.value if isinstance(node.value, ast.Constant) else None
+                    for node in module.body if isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "RELEASE_CONTRACT"
+                            for target in node.targets)]
+    return declarations == [RELEASE_CONTRACT]
+
+
+# Built name, public name, target and manifest format, in publication order.
+WINDOWS = "x86_64-pc-windows-msvc"
+LINUX = "x86_64-unknown-linux-gnu"
+PLAYER = "pinch64-player-candidate/v1"
+CORE = "pinch64-libretro-package/v1"
+LINUX_CORE = "pinch64_libretro-{c12}-linux-x86_64.zip"
+LINUX_PLAYER = "pinch64-player-{c12}-x86_64-unknown-linux-gnu.tar.gz"
+IMAGE = "pinch64-player-{c12}-x86_64-unknown-linux-gnu.AppImage"
+IMAGE_NAME = "Pinch64-{v}-Linux-x64.AppImage"
 PACKAGES = (
-    ("pinch64-qt-{c12}-x86_64-pc-windows-msvc.zip", "Pinch64-{v}-Windows-x64.zip"),
-    ("pinch64-qt-{c12}-x86_64-unknown-linux-gnu.tar.gz", "Pinch64-{v}-Linux-x64.tar.gz"),
-    ("pinch64_libretro-{c12}-windows-x86_64.zip", "Pinch64-RetroArch-core-{v}-Windows-x64.zip"),
-    ("pinch64_libretro-{c12}-linux-x86_64.zip", "Pinch64-RetroArch-core-{v}-Linux-x64.zip"),
-    ("pinch64-{c12}-source.tar.gz", "Pinch64-{v}-source.tar.gz"),
+    ("pinch64-player-{c12}-x86_64-pc-windows-msvc.zip", "Pinch64-{v}-Windows-x64.zip", WINDOWS, PLAYER),
+    (LINUX_PLAYER, "Pinch64-{v}-Linux-x64.tar.gz", LINUX, PLAYER),
+    ("pinch64_libretro-{c12}-windows-x86_64.zip", "Pinch64-RetroArch-core-{v}-Windows-x64.zip", WINDOWS, CORE),
+    (LINUX_CORE, "Pinch64-RetroArch-core-{v}-Linux-x64.zip", LINUX, CORE),
 )
+SOURCE = "pinch64-{c12}-source.tar.gz"
+SOURCE_NAME = "Pinch64-{v}-source.tar.gz"
+RUNTIME_SOURCE_NAME = appimage.SOURCE_BUNDLE
 # The core symbols archives, merged into one archive under these folders.
 SYMBOLS = (
-    ("pinch64_libretro-{c12}-linux-x86_64-symbols.zip", "linux-x64"),
-    ("pinch64_libretro-{c12}-windows-x86_64-symbols.zip", "windows-x64"),
+    ("pinch64_libretro-{c12}-linux-x86_64-symbols.zip", "linux-x64", LINUX),
+    ("pinch64_libretro-{c12}-windows-x86_64-symbols.zip", "windows-x64", WINDOWS),
 )
 SYMBOLS_NAME = "Pinch64-{v}-debug-symbols.zip"
 
 
-def qt_source_names():
-    """The pinned upstream Qt and ICU source archives the player's notices cite."""
-    from qt import ICU_SOURCES, QT_SOURCES
-
-    (version, modules), = QT_SOURCES.items()
-    # One pinned Qt version and one ICU release; a second pin must say which ships.
-    (icu_name, icu_digest), = ICU_SOURCES.values()
-    names = {f"{module}-everywhere-src-{version}.tar.xz": digest for module, digest in modules.items()}
-    names[icu_name] = icu_digest
-    return names
-
-
-def qt_sources_tag():
-    """The tag of the release that holds the pinned Qt and ICU sources.
-
-    It names the Qt version and a digest of every pinned archive's name and
-    SHA-256, so any change to the pins, ICU and the module list included,
-    gets a new release and never changes one that earlier releases link to.
-    """
-    pins = "".join(f"{name} {digest}\n" for name, digest in sorted(qt_source_names().items()))
-    return f"qt-sources-{qt_version()}-{hashlib.sha256(pins.encode()).hexdigest()[:8]}"
-
-
-def qt_version():
-    from qt import QT_SOURCES
-
-    (version, _), = QT_SOURCES.items()
-    return version
-
-
 def asset_names(c12):
-    """The input file names one release needs, built ones first."""
-    return [built.format(c12=c12) for built, _ in PACKAGES + SYMBOLS] + list(qt_source_names())
+    """Files copied unchanged. Runtime sources and core symbols merge separately."""
+    built = [name for name, *_ in PACKAGES] + [SOURCE, IMAGE]
+    return [name.format(c12=c12) for name in built]
 
 
 def public_names(tag):
     """The published release asset names for `tag`, without SHA256SUMS."""
-    v = tag.removeprefix("v")
-    return [public.format(v=v) for _, public in PACKAGES] + [SYMBOLS_NAME.format(v=v)]
+    names = [name for _, name, *_ in PACKAGES] + [SOURCE_NAME, IMAGE_NAME, RUNTIME_SOURCE_NAME, SYMBOLS_NAME]
+    return [name.format(v=tag.removeprefix("v")) for name in names]
 
 
 def find_assets(c12, inputs):
-    """Pick each expected input from the input folders, the first one found.
-
-    The Linux folder must come before the Windows folder so its source
-    archive is chosen. Qt and ICU source archives must have their pinned
-    digests. Returns a map from input name to path.
-    """
+    """Require the shared source from the Linux core job, even if another
+    platform built a source archive with the same name."""
+    names = [name.format(c12=c12) for name, *_ in PACKAGES + SYMBOLS] + [SOURCE.format(c12=c12)]
+    linux_inputs = {name.format(c12=c12) for name in (LINUX_CORE, SOURCE)}
     chosen = {}
-    for folder in inputs:
-        for name in asset_names(c12):
+    for name in names:
+        folders = inputs[:1] if name in linux_inputs else inputs
+        for folder in folders:
             path = Path(folder) / name
-            if name not in chosen and path.is_file():
+            if path.is_file():
                 chosen[name] = path
-    missing = [name for name in asset_names(c12) if name not in chosen]
+                break
+    missing = [name for name in names if name not in chosen]
     if missing:
         raise Failure("missing release assets: " + ", ".join(missing))
-    for name, digest in qt_source_names().items():
-        if hashlib.sha256(chosen[name].read_bytes()).hexdigest() != digest:
-            raise Failure(f"{name} is not the pinned upstream archive")
+    player_dir = chosen[LINUX_PLAYER.format(c12=c12)].parent
+    for name in (IMAGE.format(c12=c12), *appimage.PUBLISHED):
+        path = player_dir / name
+        if not path.is_file():
+            raise Failure(f"missing AppImage input from the Linux player job: {name}")
+        chosen[name] = path
     return chosen
+
+
+def record(path, name, schema, commit, target):
+    """Read exactly one top-level package record, without extracting the archive."""
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            records = [archive.read(entry) for entry in archive.infolist() if entry.filename == name]
+    else:
+        with tarfile.open(path, "r|gz") as archive:
+            records = [
+                archive.extractfile(entry).read()
+                for entry in archive if entry.name == name and entry.isfile()
+            ]
+    if len(records) != 1:
+        raise Failure(f"{path.name} must contain exactly one {name}")
+    try:
+        data = json.loads(records[0])
+    except ValueError as error:
+        raise Failure(f"{path.name} has invalid {name}: {error}") from error
+    if not isinstance(data, dict) or data.get("format") != schema:
+        raise Failure(f"{path.name} has an unexpected {name} format")
+    if data.get("commit") != commit or data.get("target") != target:
+        raise Failure(f"{path.name} does not match commit {commit} and target {target}")
+    return data
+
+
+def check_inputs(commit, chosen):
+    """The build jobs check contents and launch. Bind their results to one
+    full release commit and renderer before assigning the public names."""
+    c12 = commit[:12]
+    slint = renderer = None
+    cores = {}
+    for built, _, target, schema in PACKAGES:
+        path = chosen[built.format(c12=c12)]
+        manifest = record(path, "MANIFEST.json", schema, commit, target)
+        if manifest.get("missing_license_texts") != []:
+            raise Failure(f"{path.name} has missing license texts or no license result")
+        export = manifest.get("parallel_rdp_export")
+        if not isinstance(export, str) or not re.fullmatch(r"[0-9a-f]{40}", export):
+            raise Failure(f"{path.name} has no renderer commit")
+        if renderer is not None and renderer != export:
+            raise Failure(f"{path.name} has a different renderer commit")
+        renderer = export
+        if schema == CORE:
+            cores[target] = manifest
+            continue
+        version = manifest.get("slint")
+        if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+            raise Failure(f"{path.name} has no valid Slint version")
+        if slint is not None and slint != version:
+            raise Failure("the player packages use different Slint versions")
+        if manifest.get("license") != "GPL-3.0-only":
+            raise Failure(f"{path.name} has an unexpected player license")
+        slint = version
+    for built, _, target in SYMBOLS:
+        path = chosen[built.format(c12=c12)]
+        symbols = record(path, "SYMBOLS.json", "pinch64-libretro-symbols/v1", commit, target)
+        if not symbols.get("build_id") or symbols["build_id"] != cores[target].get("build_id"):
+            raise Failure(f"{path.name} does not match its core")
+    inputs = libretro.source_digest(chosen[SOURCE.format(c12=c12)], commit, renderer)
+    for built, _, _, schema in PACKAGES:
+        if schema == CORE:
+            continue
+        path = chosen[built.format(c12=c12)]
+        receipt = path.with_name(path.name + ".source-sha256")
+        expected = f"{hashlib.sha256(path.read_bytes()).hexdigest()} {inputs}\n".encode()
+        if not receipt.is_file() or receipt.read_bytes() != expected:
+            raise Failure(f"{path.name} does not match the offline rebuild and source")
+    image = chosen[IMAGE.format(c12=c12)]
+    receipt = image.with_name(image.name + ".inputs.json")
+    digests = {name: appimage.sha256(chosen[name]) for name in appimage.PUBLISHED}
+    expected = appimage.pack_receipt(chosen[LINUX_PLAYER.format(c12=c12)], image, digests)
+    if not receipt.is_file() or receipt.read_bytes() != expected:
+        raise Failure("AppImage does not match the verified player and runtime sources")
+    return slint
 
 
 def merge_symbols(parts, out):
@@ -208,106 +284,221 @@ def merge_symbols(parts, out):
 def sha256sums(paths):
     lines = []
     for path in paths:
-        digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        with Path(path).open("rb") as file:
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
         lines.append(f"{digest}  {Path(path).name}\n")
     return "".join(lines)
 
 
-def notes(tag, commit):
+def gh_pages(endpoint):
+    """Read all pages with the release job's existing GitHub CLI credentials."""
+    return json.loads(subprocess.run(
+        ["gh", "api", "--paginate", "--slurp", f"repos/boburning/pinch64/{endpoint}"],
+        check=True, capture_output=True, text=True,
+    ).stdout)
+
+
+def collect_changes(tag, commit):
+    """Compare with the newest published application preview ancestral to commit.
+
+    Tags without releases, drafts, stable releases and source-only releases are
+    not prior previews. A newer preview can exist when an older tag is rebuilt.
+    Read every comparison page; never silently summarize an incomplete interval.
+    """
+    releases = [item for page in gh_pages("releases?per_page=100") for item in page]
+    candidates = []
+    for item in releases:
+        previous = item.get("tag_name", "")
+        if (not re.fullmatch(PREVIEW, previous) or previous == tag
+                or item.get("draft") is not False or item.get("prerelease") is not True
+                or not item.get("published_at")):
+            continue
+        names = {name.format(v=previous.removeprefix("v")) for _, name, *_ in PACKAGES}
+        names.add(IMAGE_NAME.format(v=previous.removeprefix("v")))
+        if any(asset.get("name") in names and asset.get("state") == "uploaded"
+               and asset.get("size", 0) > 0 for asset in item.get("assets", [])):
+            candidates.append(item)
+    candidates.sort(key=lambda item: item["published_at"], reverse=True)
+    result = {"format": "pinch64-release-changes/v1", "tag": tag, "commit": commit,
+              "previous": None, "previous_commit": None, "commits": []}
+    for item in candidates:
+        previous = item["tag_name"]
+        pages = gh_pages(f"compare/{previous}...{commit}?per_page=100")
+        if not pages:
+            raise Failure("empty release comparison")
+        first = pages[0]
+        if first.get("status") in ("behind", "diverged"):
+            continue
+        if first.get("status") not in ("ahead", "identical"):
+            raise Failure("unexpected release comparison status")
+        base = first.get("base_commit", {}).get("sha")
+        rows = []
+        for page in pages:
+            if (page.get("status") != first["status"]
+                    or page.get("base_commit", {}).get("sha") != base
+                    or page.get("total_commits") != first.get("total_commits")):
+                raise Failure("release comparison changed between pages")
+            rows.extend(page.get("commits", []))
+        if len(rows) != first.get("total_commits"):
+            raise Failure("incomplete release comparison")
+        result.update(previous=previous, previous_commit=base)
+        break
+    else:
+        # A first preview has no interval to summarize. Identify its exact build
+        # without describing all repository history as newly delivered changes.
+        rows = gh_pages(f"commits/{commit}")
+        if len(rows) != 1 or rows[0].get("sha") != commit:
+            raise Failure("missing first-preview commit")
+    result["commits"] = [{"sha": row.get("sha"), "message": row.get("commit", {}).get("message")}
+                         for row in rows]
+    check_changes(result, tag, commit)
+    return result
+
+
+def check_changes(changes, tag, commit):
+    """Bind the prepared change list to this tag and exact built revision."""
+    if (not isinstance(changes, dict) or changes.get("format") != "pinch64-release-changes/v1"
+            or changes.get("tag") != tag or changes.get("commit") != commit):
+        raise Failure("release changes do not match the tag and commit")
+    previous, base = changes.get("previous"), changes.get("previous_commit")
+    if previous is None:
+        if base is not None:
+            raise Failure("first-preview changes have a comparison base")
+    elif (not isinstance(previous, str) or not re.fullmatch(PREVIEW, previous) or previous == tag
+          or not isinstance(base, str) or not re.fullmatch(REVISION, base)):
+        raise Failure("invalid previous application preview")
+    rows = changes.get("commits")
+    if not isinstance(rows, list):
+        raise Failure("missing release change list")
+    seen = set()
+    for row in rows:
+        if (not isinstance(row, dict) or not isinstance(row.get("sha"), str)
+                or not re.fullmatch(REVISION, row["sha"]) or row["sha"] in seen
+                or not isinstance(row.get("message"), str) or not row["message"].strip()):
+            raise Failure("invalid or duplicate release change")
+        seen.add(row["sha"])
+    if (rows and commit not in seen) or (not rows and base != commit):
+        raise Failure("release change list does not reach the built commit")
+    if previous is None and len(rows) != 1:
+        raise Failure("first-preview changes must identify only the built commit")
+
+
+def markdown_text(text):
+    """Commit messages are plain text, not trusted release-page markup."""
+    return re.sub(r"([\\`*_{}\[\]()#!|])", r"\\\1", html.escape(text, quote=False))
+
+
+def change_notes(changes):
+    rows = changes["commits"]
+    previous = changes["previous"]
+    if previous is None:
+        introduction = "First application preview; the build revision is listed below."
+        comparison = f"[Build source]({REPOSITORY}/tree/{changes['commit']})"
+    else:
+        introduction = f"Changes since [{previous}]({REPOSITORY}/releases/tag/{previous})."
+        comparison = (f"[Full change comparison]({REPOSITORY}/compare/"
+                      f"{changes['previous_commit']}...{changes['commit']})")
+    if not rows:
+        return f"{introduction}\n\nNo source changes; this preview rebuilds the same commit.\n\n{comparison}", ""
+    highlights = []
+    all_changes = []
+    for row in rows:
+        link = f"[{row['sha'][:12]}]({REPOSITORY}/commit/{row['sha']})"
+        all_changes.append(f"- {markdown_text(row['message'].splitlines()[0])} ({link})")
+        # A short plain-text Release-note line can be reviewed in the normal PR
+        # description and retained in its squash commit; no nightly approval.
+        for line in row["message"].splitlines():
+            if line.startswith("Release-note: ") and line.removeprefix("Release-note: ").strip():
+                highlights.append(f"- {markdown_text(line.removeprefix('Release-note: ').strip())} ({link})")
+    selected = highlights if highlights else all_changes
+    summary = "\n".join(selected[-6:])
+    if len(selected) > 6:
+        summary += f"\n\n{len(selected) - 6} more entries are available in the full comparison."
+    expanded = "\n".join(all_changes[-30:])
+    if len(all_changes) > 30:
+        expanded = f"Showing the last 30 of {len(all_changes)} commits; see the full comparison.\n\n" + expanded
+    return f"{introduction}\n\n{summary}\n\n{comparison}", expanded
+
+
+def notes(tag, commit, slint, changes):
+    check_changes(changes, tag, commit)
     c12 = commit[:12]
     v = tag.removeprefix("v")
-    qt_tag = qt_sources_tag()
-    qt = f"{REPOSITORY}/releases/tag/{qt_tag}"
-    return f"""Preview build of Pinch64 from `main`. Previews pass automated checks but have no manual testing. Expect bugs and missing features, and back up your saves.
 
-### Which download do I need?
+    def get(name):
+        return f"[`{name}`]({REPOSITORY}/releases/download/{tag}/{name})"
+
+    summary, expanded = change_notes(changes)
+    return f"""**Pinch64 {v} — Preview**
+
+Preview build from `main`, qualified by the automated [release checks]({REPOSITORY}/blob/{commit}/docs/DEVELOPMENT.md#preview-releases). Expect bugs and missing features. Back up your saves before upgrading.
+
+### What changed
+
+{summary}
+
+### Get Pinch64
 
 | To play on | Download |
 | --- | --- |
-| Windows (64-bit) | `Pinch64-{v}-Windows-x64.zip` |
-| Linux (64-bit) | `Pinch64-{v}-Linux-x64.tar.gz` |
-| RetroArch or another libretro frontend, with its video driver set to Vulkan | `Pinch64-RetroArch-core-{v}-Windows-x64.zip` or `Pinch64-RetroArch-core-{v}-Linux-x64.zip` |
+| Windows (64-bit) | {get(f"Pinch64-{v}-Windows-x64.zip")} |
+| Linux (64-bit) | {get(IMAGE_NAME.format(v=v))} |
 
-You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS.
+- **Windows:** extract the whole ZIP into a new folder and run `pinch64.exe`.
+- **Linux AppImage:** run `chmod +x Pinch64-{v}-Linux-x64.AppImage`, then `./Pinch64-{v}-Linux-x64.AppImage --profile "$HOME/Pinch64 test"`. AppImages normally mount through FUSE; this runtime needs host FUSE support and `fusermount3`.
+- **Linux without FUSE:** download {get(f"Pinch64-{v}-Linux-x64.tar.gz")}, extract it and run `./bin/pinch64`. It contains the same player. The runtime source download is for rebuilding, not a FUSE installation package.
 
-- **Player:** extract the whole archive into a new folder. On Windows, double-click `pinch64.exe`; on Linux, run `./bin/pinch64`. If you started an earlier preview with `--profile`, keep using that path to see its saves. The [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) covers setup, controls and saves.
-- **RetroArch core:** see the [libretro core guide]({REPOSITORY}/blob/{commit}/crates/pinch64-libretro/README.md) for setup, options and limits.
+You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS. Use `--profile` with a new writable folder to try the preview separately, and keep using that path to see the same progress. The version-matched [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) covers host requirements, setup, controls, saves and display troubleshooting.
 
-The other files are for developers. You don't need them to play.
+### Using RetroArch or another libretro frontend?
 
-### For developers
+- Windows core: {get(f"Pinch64-RetroArch-core-{v}-Windows-x64.zip")}
+- Linux core: {get(f"Pinch64-RetroArch-core-{v}-Linux-x64.zip")}
 
-- Commit: [{c12}]({REPOSITORY}/commit/{commit}). Release tag: `{tag}`. The automated [release gates]({REPOSITORY}/blob/main/docs/DEVELOPMENT.md#preview-releases) passed on this commit.
-- `Pinch64-{v}-source.tar.gz`: the corresponding source, including vendored crates and the paraLLEl-RDP export. To rebuild a core, follow `SOURCE.md` inside it; for Windows see [the packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md). Cores rebuild byte-identically on the same platform and toolchain, and players with the same Qt SDK, compiler and Visual C++ redistributable; the release checked this with a second build of each.
-- `Pinch64-{v}-debug-symbols.zip`: debug symbols of both cores for crash reports, in `linux-x64/` and `windows-x64/`, matched to each core by build ID or link stamp.
-- Every package includes its licenses, notices and an SBOM. The Windows player also includes the Microsoft Visual C++ runtime DLLs.
-- The players use Qt {qt_version()}, and the Linux player also ICU. Their unmodified upstream sources are in the [{qt_tag} release]({qt}). To use your own Qt libraries, see "Replace the Qt libraries" in `PLAYER.md` inside the player package.
-- To check a download against `SHA256SUMS`, run `sha256sum -c --ignore-missing SHA256SUMS` beside it on Linux, or compare `Get-FileHash FILE` in PowerShell.
+Set the frontend's video driver to Vulkan and follow the [libretro core guide]({REPOSITORY}/blob/{commit}/crates/pinch64-libretro/README.md) for setup, options and limits.
+
+### Source and download verification
+
+- **Application and core source:** {get(SOURCE_NAME.format(v=v))}. Includes vendored crates and the paraLLEl-RDP export; follow its `SOURCE.md` for offline builds with the required host toolchain.
+- **AppImage runtime source:** {get(RUNTIME_SOURCE_NAME.format(v=v))}. Includes the runtime and five linked-library/packaging source archives, original filenames, revision markers and reconstruction instructions. These are additional sources for the AppImage runtime.
+- **Checksums:** {get("SHA256SUMS")}. On Linux run `sha256sum -c --ignore-missing SHA256SUMS` beside your download, or compare `Get-FileHash FILE` in PowerShell.
+
+<details>
+<summary>Build details, core debug symbols and change list</summary>
+
+- Built from [{c12}]({REPOSITORY}/commit/{commit}). The release checks built each player and core twice with the same host toolchain and compared the archives byte for byte. See the matching [packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md) for reconstruction and host requirements.
+- Pinch64 source uses GPL-3.0-or-later. The combined player with Slint {slint} uses GPL-3.0-only. Each binary package includes licenses, notices and an SBOM. The Windows player includes the Microsoft Visual C++ runtime DLLs.
+- {get(f"Pinch64-{v}-debug-symbols.zip")} holds both cores' symbols under `linux-x64/` and `windows-x64/` for crash reports, matched by build ID or link stamp.
+- Runtime source details are also listed in `licenses/AppImage-runtime/` inside the image. Runtime reconstruction obtains Alpine build packages; the offline player/core rebuild claim does not apply to that step.
+
+{expanded}
+
+</details>
 """
 
 
-def qt_notes():
-    return f"""Unmodified upstream source archives of the Qt 6 modules and ICU release in the Pinch64 player packages. They are the corresponding source of those libraries for every Pinch64 release that links here. `tools/package/qt.py` pins their SHA-256 digests, which `SHA256SUMS` repeats.
-
-You don't need these files to play. To download Pinch64, see the [releases]({REPOSITORY}/releases).
-"""
-
-
-def check_qt_sources(release, folder):
-    """Check that a published Qt sources release holds the files in `folder`.
-
-    `release` is the GitHub API's release object. Its uploaded assets must be
-    exactly the folder's files apart from NOTES.md, with the same sizes and,
-    where GitHub reports one, the same SHA-256.
-    """
-    expected = {
-        path.name: path for path in Path(folder).iterdir() if path.is_file() and path.name != "NOTES.md"
-    }
-    assets = {asset["name"]: asset for asset in release.get("assets", []) if asset.get("state") == "uploaded"}
-    if sorted(assets) != sorted(expected):
-        raise Failure(
-            f"release {release.get('tag_name')} holds {sorted(assets)}, not the pinned {sorted(expected)}"
-        )
-    for name, path in expected.items():
-        data = path.read_bytes()
-        digest = assets[name].get("digest")
-        if assets[name].get("size") != len(data) or (
-            digest is not None and digest != "sha256:" + hashlib.sha256(data).hexdigest()
-        ):
-            raise Failure(f"{name} in release {release.get('tag_name')} differs from the pinned archive")
-
-
-def assemble(commit, tag, out, inputs):
-    """Write the release to `out/release` and the Qt sources to `out/qt-sources`.
-
-    Each folder gets its assets, SHA256SUMS and NOTES.md. Returns the asset
-    paths of each folder, SHA256SUMS last.
-    """
-    out = Path(out)
+def assemble(commit, tag, out, inputs, changes):
+    """Write the release and return its asset paths, SHA256SUMS last."""
+    if not re.fullmatch(REVISION, commit):
+        raise Failure(f"not a full commit id: {commit}")
+    if not re.fullmatch(PREVIEW, tag):
+        raise Failure(f"not a preview tag: {tag}")
+    check_changes(changes, tag, commit)
     c12 = commit[:12]
     chosen = find_assets(c12, inputs)
-    release_dir, qt_dir = out / "release", out / "qt-sources"
-    release_dir.mkdir(parents=True, exist_ok=True)
-    qt_dir.mkdir(parents=True, exist_ok=True)
-    names = public_names(tag)
-    copied = []
-    for (built, _), name in zip(PACKAGES, names):
-        target = release_dir / name
-        target.write_bytes(chosen[built.format(c12=c12)].read_bytes())
-        copied.append(target)
-    symbols = release_dir / names[-1]
-    merge_symbols([(chosen[built.format(c12=c12)], folder) for built, folder in SYMBOLS], symbols)
-    copied.append(symbols)
-    sources = []
-    for name in sorted(qt_source_names()):
-        target = qt_dir / name
-        target.write_bytes(chosen[name].read_bytes())
-        sources.append(target)
-    for folder, paths, text in ((release_dir, copied, notes(tag, commit)), (qt_dir, sources, qt_notes())):
-        (folder / "SHA256SUMS").write_text(sha256sums(paths), encoding="utf-8", newline="\n")
-        (folder / "NOTES.md").write_text(text, encoding="utf-8", newline="\n")
-        paths.append(folder / "SHA256SUMS")
-    return copied, sources
+    slint = check_inputs(commit, chosen)
+    release_dir = Path(out) / "release"
+    release_dir.mkdir(parents=True)
+    paths = [release_dir / name for name in public_names(tag)]
+    for built, target in zip(asset_names(c12), paths[:-2], strict=True):
+        shutil.copyfile(chosen[built], target)
+    appimage.bundle_sources({name: chosen[name] for name in appimage.PUBLISHED}, paths[-2], tag, commit)
+    parts = [(chosen[built.format(c12=c12)], folder) for built, folder, _ in SYMBOLS]
+    merge_symbols(parts, paths[-1])
+    sums = release_dir / "SHA256SUMS"
+    sums.write_text(sha256sums(paths), encoding="utf-8", newline="\n")
+    (release_dir / "NOTES.md").write_text(notes(tag, commit, slint, changes), encoding="utf-8", newline="\n")
+    return [*paths, sums]
 
 
 def main():
@@ -319,15 +510,18 @@ def main():
     planning.add_argument("--commit", required=True)
     planning.add_argument("--tags", help="`git ls-remote --tags` output; default: ask origin")
     planning.add_argument("--cargo-toml", help="the released commit's Cargo.toml; default: this checkout's")
+    planning.add_argument("--release-tools", help="the selected commit's release.py; default: this script")
     assembling = commands.add_parser("assemble")
     assembling.add_argument("--commit", required=True)
     assembling.add_argument("--tag", required=True)
+    assembling.add_argument("--changes", required=True, help="JSON from the changes command")
     assembling.add_argument("--out", required=True)
-    assembling.add_argument("inputs", nargs="+")
-    commands.add_parser("qt-sources-tag")
-    checking = commands.add_parser("check-qt-sources")
-    checking.add_argument("release", help="the Qt sources release as the GitHub API returns it")
-    checking.add_argument("folder", help="the assembled qt-sources folder")
+    assembling.add_argument("inputs", nargs="+", help="artifact folders, Linux core first")
+    changing = commands.add_parser("changes")
+    changing.add_argument("--commit", required=True)
+    changing.add_argument("--tag", required=True)
+    inventory = commands.add_parser("inventory")
+    inventory.add_argument("--tag", required=True)
     args = parser.parse_args()
     try:
         if args.command == "plan":
@@ -347,19 +541,34 @@ def main():
                 ).stdout
             tags = remote_tags(listing)
             tag, build = plan(args.event, args.ref, args.commit, version, tags)
+            selected_tools = Path(args.release_tools) if args.release_tools else Path(__file__)
+            compatible = compatible_tools(selected_tools.read_text(encoding="utf-8"))
+            if not compatible:
+                if args.event != "schedule":
+                    raise Failure(f"selected commit lacks release-tool contract {RELEASE_CONTRACT}; "
+                                  "wait for Required on a compatible main commit")
+                build = False
             found = previews(version, tags)
             print(f"tag={tag}")
             print(f"build={'true' if build else 'false'}")
             print(f"latest={found[max(found)] if found else ''}")
-        elif args.command == "qt-sources-tag":
-            print(qt_sources_tag())
-        elif args.command == "check-qt-sources":
-            check_qt_sources(json.loads(Path(args.release).read_text(encoding="utf-8")), args.folder)
+            if not compatible:
+                print("reason=release-tools")
+        elif args.command == "assemble":
+            changes = json.loads(Path(args.changes).read_text(encoding="utf-8"))
+            for path in assemble(args.commit, args.tag, args.out, args.inputs, changes):
+                print(path.relative_to(Path(args.out)).as_posix())
         else:
-            for paths in assemble(args.commit, args.tag, args.out, args.inputs):
-                for path in paths:
-                    print(path.relative_to(Path(args.out)).as_posix())
-    except (Failure, OSError, ValueError, subprocess.CalledProcessError) as error:
+            if not re.fullmatch(PREVIEW, args.tag):
+                raise Failure(f"not a preview tag: {args.tag}")
+            if args.command == "inventory":
+                print("\n".join([*public_names(args.tag), "SHA256SUMS"]))
+            else:
+                if not re.fullmatch(REVISION, args.commit):
+                    raise Failure(f"not a full commit id: {args.commit}")
+                print(json.dumps(collect_changes(args.tag, args.commit), sort_keys=True))
+    except (Failure, appimage.Failure, OSError, ValueError, EOFError, tarfile.TarError, zipfile.BadZipFile,
+            subprocess.CalledProcessError) as error:
         print(f"release: {error}", file=sys.stderr)
         return 1
     return 0

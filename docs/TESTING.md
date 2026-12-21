@@ -65,8 +65,11 @@ device, driver and RDRAM mode for rendered runs. For a backend comparison,
 validate each expected backend separately and preserve all comparable guest
 observations. Keep the ordinary build comparator strict.
 
-Use the affected Qt or SDL path for interaction claims and the installed
-artifact for packaging. For [game compatibility](#compatibility-evidence-levels),
+Use the affected adapter for interaction claims and the installed artifact
+for packaging. Standalone interaction checks follow
+[Slint W4](SLINT_MIGRATION.md#5-work-packages-and-execution-order).
+Keep older Qt and SDL diagnostic results tied to the tested adapter.
+For [game compatibility](#compatibility-evidence-levels),
 use an authorized route with isolated saves. Offscreen output and captured
 PCM leave physical delivery and [player experience](#player-experience-measurement-and-release-budgets)
 open. Record missing checks with the owning issue.
@@ -572,7 +575,10 @@ the stores after the loop.
 For a longer row, cut at a short beat interval and resume with the
 remaining countdown. Check DMEM ownership, hidden halfwords and audio
 frame observations through the cut. During a cached CPU wait compare
-a NOP slot with a live counter increment.
+a NOP slot with a live counter increment. A counting slot is applied
+once per completed slot: cut on both clock phases, at an event, at an
+interrupt and around SP DMA and local RSP prefixes, and check 32-bit
+and 64-bit wrap against stepped execution.
 
 For the same DMA service during cached CPU waits run
 `cargo test --locked -p pinch64-core --lib reference::active_idle_tests`.
@@ -742,8 +748,22 @@ trusted: `memory_differs`, `mapped_address` (a TLB-mapped symbol, not
 checked), `not_loaded`, `outside_ram`, `no_symbol` and `outside_elf32`.
 An unreadable or malformed file is reported as `rejected` with its reason.
 The file never changes execution, the exit status or the state digest.
-Overlays and other code loaded after boot get no lifetime check yet, so a
-`verified` name applies to the bytes present at the stop.
+A `verified` name applies to the bytes present at the stop.
+`symbols.code` compares every KSEG0 and KSEG1 function symbol the same way
+at the stop and gives the counts (`verified`, `memory_differs`,
+`not_loaded`, `outside_ram`) and the lowest-addressed function that
+differs. All verified means the ELF is the build in RDRAM. A difference
+points at a stale ELF, an overlay loaded over that address, or code the
+guest changed. It is a check at the stop, not a record of when the bytes
+changed. For that, add `--code-record FILE` to `cartridge run`:
+`symbols.fills` compares every recorded instruction-cache fill with the
+bytes the ELF loads at the line's KSEG0 address and counts `matching`,
+`differing` and `outside_elf` lines. `first_differs` gives the guest
+`ticks` of the earliest differing fill and names its first differing word,
+with that word's status at the stop. The
+[libdragon overlay fixture](../crates/pinch64-headless/tests/fixtures/libdragon-overlay/README.md)
+loads code over a function it already ran, and the report names the
+second fill of that function at the time it first ran.
 The [libdragon crash fixture](../crates/pinch64-headless/tests/fixtures/libdragon-crash/README.md)
 is a pinned example. libdragon's own handler, reached in a field run,
 independently names the same function:
@@ -752,6 +772,20 @@ independently names the same function:
 cargo run --locked --release -p pinch64-headless -- cartridge boot crash.z64 \
   --instruction-budget 4000000 --symbols crash.elf
 ```
+
+`cartridge boot --trace-budget N` records up to N retired instruction PCs
+(`trace` in JSON, `Trace RETIRED PC` lines in text), each with the number
+of instructions retired before it. `--trace-from-retired R` starts the
+trace after R instructions, so a rerun with R a few instructions below an
+untraced run's `retired` shows the instructions that led to its stop.
+Guest time is deterministic, so the rerun reaches the same stop. With
+`--symbols`, each PC is named and checked as above at the stop. Tracing
+steps one instruction at a time and needs `--engine reference`; it leaves
+the PC, retired count, stop and state digest unchanged. With
+`--until-output`, output is still checked at the untraced run's slice
+boundaries, so the traced run stops where the untraced one did. On the crash
+fixture, the last two traced instructions are the call at `main+0x2c` and
+its delay slot, the caller frame libdragon's own backtrace reports.
 
 `cartridge run --symbols ELF` does the same for a field run, where the
 guest's own handler runs. It names the final PC and the first exception
@@ -773,11 +807,19 @@ with status 1, reports the local error on stderr and tries to remove any
 partial file it created. The guest report still includes the sector count
 and digest of the resulting in-memory image. Without `--sd-card-out`,
 the report omits `written`.
-The board is covered by the `cartridge_sc64` core tests and the headless
-`cli` test. A libdragon program using `debug_init_sdfs("sd:/", -1)` can
+`sd_card.usb` reports what the guest sent through the board's USB port to
+the virtual host: the packet count, the count of packets that are not text
+(datatype 1), packets dropped once about 1 MiB was pending undrained (every
+later packet until the next drain), and the
+text packets' bytes in order. The text report prints that text between
+`--- SC64 USB text ---` and `--- end SC64 USB text ---`.
+The board is covered by the `cartridge_sc64` core tests, the headless
+`cli` test and the [libdragon USB log fixture](../crates/pinch64-headless/tests/fixtures/libdragon-sc64-usb/README.md).
+A libdragon program using `debug_init_sdfs("sd:/", -1)` can
 read and write files on a FAT image this way, alone or after
-`debug_init_isviewer()`. `debug_init(DEBUG_FEATURE_ALL)` stops at its USB
-heartbeat, and ROM stores, such as a later IS-Viewer probe, stop once
+`debug_init_isviewer()`, and `debug_init_usblog()` sends `debugf` text
+over USB. `debug_init(DEBUG_FEATURE_ALL)` was seen to do both in a manual
+run with a FAT16 image. ROM stores stop once
 libcart has turned ROM write on;
 see [Architecture](ARCHITECTURE.md#direct-cartridge-execution-test):
 
@@ -792,6 +834,45 @@ cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
 same way. An input script that declares a start describes a console without
 the board, so `--sd-card` refuses it; see
 [Headless cartridge field runs](#headless-cartridge-field-runs).
+
+`cartridge run --disk-drive IPL` takes a 4 MiB big-endian 64DD IPL in
+place of a cartridge image and boots a console with the drive attached, no
+disk and no cartridge. It refuses `--save`, `--save-out` and `--sd-card`;
+movies record and replay it (see below). `--disk IMAGE` inserts an NDD, MAME or
+D64 disk image (see [Architecture](ARCHITECTURE.md); the last two in
+their NDD form),
+which is only read; written blocks last for the run. Reports then add a
+`disk` section with the written block count and the SHA-256 of the image
+with the writes applied, and `--disk-out FILE` writes that image to a new
+file whatever ended the run, as `--sd-card-out` does. Passing it as the
+next run's `--disk` continues from what the guest wrote, unless the guest
+rewrote the system area or disk ID blocks so that the image no longer
+loads. `--disk-change N:none|FILE` takes the disk out before request
+`N`, even mid-transfer, or inserts the NDD image FILE into the empty
+drive; `N:none` then `N:FILE` swaps disks, and a disk of an image taken
+out earlier in the run, from any file of that image, goes back in as the
+same disk, with what the guest wrote to it. Each change is reported
+(`disk_changes` in JSON: `request`, `change` (`eject` or `insert`),
+`sha256` of the disk inserted or taken out with its writes,
+`written_blocks` for an ejected disk, counted over the whole run, and
+`outcome`); a refused change
+(`empty` or `occupied`) or one not made by the end fails the
+run. The `disk` section and `--disk-out` then
+describe the disk in the drive at the end: `inserted` is false, and
+`--disk-out` fails the run, when the drive ends empty. Reports name the disk's SHA-256 where
+they name an image, or the IPL's without a disk: the disk inserted at boot,
+whatever changes follow. The core `disk_drive`
+tests (with a synthetic disk), the `disk_image` and drive unit tests and
+the 64DD handoff unit test cover the drive with authored programs; retail
+IPLs and disks are private inputs. `--disk-drive-ipl IPL` instead attaches
+the drive beside the cartridge IMAGE, which boots as usual and keeps its
+save options; `--disk` then goes into that drive. It refuses
+`--disk-drive`, and reports name the cartridge. Disk titles need the Expansion Pak:
+
+```sh
+cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \
+  --disk-drive IPL.n64 --disk GAME.ndd --expansion-pak --render --fields 1500 --scanout disk.ppm
+```
 
 The native test `production_ipl3_loads_and_executes_a_big_endian_mips_elf`
 uses the pinned production IPL3 with an authored single-segment ELF.
@@ -895,14 +976,16 @@ use `--buffered-eeprom` on both runs. Its `buffered-eeprom` marker follows
 `boot` or `expansion-pak` and precedes the save identity. Without that marker a
 boot declaration requires timed writes. A hardware mismatch in either
 direction refuses replay before the first request. A declared start
-still excludes `--is-viewer` and `--sd-card`. Scripts without a start line use the requested
+still excludes `--is-viewer`, `--sd-card`, `--disk-drive-ipl`, `--bio-sensor` and `--snap-station`. Scripts without a start line use the requested
 launch hardware.
 
 For a recording with controller accessories, supply the same starting media.
 Use `--controller-pak FILE` or `--rumble-pak` on port 1 and repeat
 `--port-controller-pak PORT=FILE` or `--port-rumble-pak PORT` for ports 2–4.
 Each port accepts one Pak. Omitted slots are empty. Mounting a Pak leaves
-the script's pad connections unchanged. Transfer Pak starts cannot replay here.
+the script's pad connections unchanged. For a Transfer Pak start, supply
+`--transfer-pak PORT=GB_ROM` with the same Game Boy ROM and, when the start
+names a `gbsave`, `--game-boy-save PORT=FILE` with the same save file.
 A Controller Pak input must already exist and contain exactly 32 KiB of raw
 card data. Keep a copy from **before** the recording. The desktop may have
 updated its working card since then. Headless runs use independent in-memory
@@ -944,6 +1027,106 @@ the end. For a card, `initial_sha256` is the first card the port held, so
 after a swap to another card `changed` compares two cards; the per-change
 digests are exact. A `rumble` entry's request log covers every Rumble Pak
 that port held. A changed port cannot also use `--pak-out`.
+
+To use a Voice Recognition Unit, add `--voice-unit PORT` (2–4; games that
+need one expect 4). That port then takes no controller: a script that gives
+it input fails the run at that request. Add `--say N=WORD` or `--say N=none`
+once per utterance, in request order. It applies before request `N`, or
+before the first later request at which the unit is listening and the
+dictionary holds that word, and after the game has read the previous
+utterance. It says the dictionary word with that index, counted from 0 in
+the order the game loaded it, or speech that matches no word. The unit
+listens from its init, which can come before the game loads its words, and a
+game may read voice input only while the player holds a talk button, so
+script that input around the utterance. JSON `voice_unit` gives the `port`,
+the `dictionary` the game loaded (each word as hex bytes, which can identify
+the game, so keep reports from retail runs private), each word's readable
+`names` (the kana of a word in the Japanese unit's Shift JIS form, `null`
+for other words such as the English unit's phonetic codes), whether the unit is
+still `listening`, and each utterance with its `planned` and actual
+`request`, `word` and `outcome`: `answered` once the game read it,
+`discarded` when the game restarted, stopped or reset recognition first, or
+`said` while unread. Any outcome but `answered`, or an utterance not said by
+the end, fails the run. `--movie-out` records the unit and each utterance
+at the request it was said before, and `--movie` says them again, so the unit
+options exclude `--movie`. Traces do not record the unit, so they also
+exclude `--verify-trace`.
+
+To use an N64 Mouse, add `--mouse PORT` (1–4). That port takes no
+controller and no Pak. The input script's entry for that port drives the
+mouse instead: A and B are the left and right buttons, and the stick values
+are the motion added before each request while the entry holds, positive to
+the right and upward. A game's read returns the motion since its previous
+read, so with `--controller-polls` a request's first read shows its motion
+and later reads show none. JSON `mouse` gives the `port`. A `--movie-out`
+movie names the mouse's port in a `mouse` line, and its script holds the
+mouse's input; `--movie` plugs the mouse in there, so `--mouse` excludes
+`--movie`. Traces do not record the mouse, and poll input expects
+controllers only, so `--mouse` also excludes `--verify-trace` and
+`--poll-input`.
+
+To put a Bio Sensor in a Pak slot, add `--bio-sensor PORT=BPM` (port 1–4,
+repeatable). Its synthetic pulse beats BPM times a minute of guest time
+from power-on (0 never beats); see
+[Bio Sensor](ARCHITECTURE.md#bio-sensor). JSON `paks` reports
+`{"kind": "bio_sensor", "beats_per_minute": BPM}` for the port. A port takes
+one Pak. A `--movie-out` movie names each sensor and its rate in a
+`bio-sensor` line, and `--movie` fits them, refusing a Pak option for their
+ports; traces do not record the sensor, so `--bio-sensor` excludes
+`--movie` and `--verify-trace`. A
+declared start in an `--input` script describes a console without the
+sensor, so such a script refuses `--bio-sensor`; a movie names its sensors
+in `bio-sensor` lines instead.
+
+To put a Transfer Pak in a Pak slot, add `--transfer-pak PORT=GB_ROM` (port
+1–4, repeatable) with a Game Boy or Game Boy Color ROM. A cartridge's RAM
+starts at zero and an MBC3 timer at day 0. `--game-boy-save PORT=FILE` starts
+it from a copy of a save instead: the RAM, then for a timer the 48-byte clock
+footer that BGB and SameBoy write. The input is never written.
+`--game-boy-save-out PORT=FILE` writes the final save in the same layout to a
+new file, with the clock as guest time left it and the time of writing.
+For a cartridge, JSON `paks` reports `{"kind": "transfer_pak", "rom_sha256": …,
+"initial_ram_sha256": …, "final_ram_sha256": …, "changed": …}` and, with an
+output, `"written"`. The RAM digests leave out the clock; a cartridge
+without RAM has neither digest, and `changed` is then false. A cartridge
+that keeps neither RAM nor a timer refuses `--game-boy-save-out`. A declared
+start, and so a movie, names the Pak in the port's place (after `port P` for
+ports 2–4) as `transfer ROM_SHA256`, followed by `gbsave SAVE_SHA256` when
+`--game-boy-save` gave a file; a replay must supply the same files. The save
+file's bytes are its identity, so keep a copy from before the recording: a
+file rewritten since, even with only a new write time in its clock footer,
+no longer matches. When the start names no `gbsave`, omit `--game-boy-save`,
+even if the desktop has since created the file. A Transfer Pak stays in its
+slot, so `--pak-change` cannot name its port.
+
+`--transfer-pak PORT=none` inserts a Transfer Pak with no cartridge (give a
+ROM file named `none` as `./none`). JSON `paks` reports it as
+`{"kind": "transfer_pak", "changed": false}`, with no `rom_sha256`. It takes
+no save. A start can name a Pak only by its cartridge, so an empty Pak
+refuses `--movie`, `--movie-out` and scripts that declare a start;
+`--verify-trace` checks it through the machine state.
+
+To run a game as at a Pokémon Snap Station kiosk, add `--snap-station`. It
+plugs the station's link into port 4, so the input script cannot name that
+port, and port 4 answers as a controller at rest. When the game asks the
+station to reset the console, the run cold boots before the next request,
+keeping the station and the cartridge save; see
+[Snap Station](ARCHITECTURE.md#snap-station). With `--render`,
+`--snap-station-out DIR` writes each photo the game shows the station to an
+existing directory as `photo-NN.ppm`, from the field that ends a quarter
+second after the game shows it. JSON `paks` reports the station's step and
+photo count, and `snap_station` reports `photos_shown`, the photos captured
+and missed (null without `--render`), the requests before which the console
+was reset, and `reset_due` when the game asked for a reset in the last
+request. The directory must exist when the run starts.
+`--snap-station` excludes movies, traces, `--poll-input`, a declared start
+and another Pak on port 4. A reset replaces the machine, so it also
+excludes the diagnostics kept in it or counted from its start:
+`--ai-activity`, `--code-record`, `--code-stores`, `--code-replay`,
+`--cpu-interval`, `--require-native-retirement`, `--rsp-block-stats`,
+`--require-rsp-segment`, `--rsp-spans-out` and `--rsp-prepare`. Native CPU
+execution totals and `eeprom_activity` cover the time since the last
+reset.
 
 To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
 once per card you want to keep. For example, write on port 1 and reopen
@@ -1229,6 +1412,127 @@ the trace, including on blank or halted requests. Text mode prefixes each
 row with `Trace `. Hashing state on every request costs time. Leave tracing
 off when measuring throughput.
 
+To share or keep a run as one file, add `--movie-out MOVIE` (a new file).
+After a run that performs every requested field, or one that a guest-side
+halt ends, it writes a `pinch64-movie 2` text file. Line 2 is `core` and the SHA-256 that
+identifies the core build's sources and features (the snapshot schema).
+Line 3 is `render off`, or the `--render-scale` used with `--render`;
+rendering writes guest memory, so it is part of the run. Line 4,
+`cartridge save KIND television ntsc|pal clock no|yes`, is what the core
+resolved from the image's header and its tables: the save board (`none`,
+`eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
+the boot television and the Joybus clock. A run with `--disk-drive` alone has no
+cartridge, so its line is `cartridge save none television … clock no` with
+the television the IPL chose. Then come the
+controller script that the run used in the recording format, from `program`
+(without a cartridge, the boot disk's SHA-256, or the IPL's without a disk)
+and `start boot` (memory choices, save, clock and Pak identities at boot)
+to `end N`, `disk-drive IPL_SHA256 [disk DISK_SHA256]` if a 64DD was
+attached (with the disk inserted at boot) and one `disk REQUEST
+none|DISK_SHA256` line per `--disk-change` at its request, in order,
+`mouse PORT` if the run used `--mouse`, one `bio-sensor PORT BPM` line per
+`--bio-sensor` in port order,
+`voice-unit PORT` and one `say REQUEST WORD|none` line per
+utterance at the request it was said before if the run used `--voice-unit`,
+one `pak REQUEST PORT none|rumble|controller SHA256` line per
+`--pak-change` at the request where it took effect (after any wait for the
+guest's serial work), one `cheat XXXXXXXX YYYY` line per code line of the `--cheats` file, in
+file order (uppercase, one space, comments and blank lines dropped; a file
+without codes adds none), one `gameshark REQUEST` line per request before
+which the run held the GameShark button (`--gameshark-press`, in increasing
+order, only with `cheat` lines),
+`halt KIND` if the run halted during its last
+request (KIND as JSON `halt.kind`), a `trace` line and the N trace rows,
+including the halted request's. The file holds no image,
+save or card bytes. JSON `movie_out` gives `requests` (the requests the run
+performed), `written` and the file's `sha256`, or `null`; text prints
+`Movie written N requests SHA-256 …` or `Movie not written`. A halted run
+still fails after writing its movie. A renderer halt depends on the host,
+so that run writes nothing, and neither does a run with a refused, skipped
+or unfinished Pak or disk change, including a change planned after a halt, or a
+`--say` that was not said or not answered. Recording excludes
+`--poll-input`, `--roundtrip-after`, `--sd-card`,
+`--is-viewer`, `--verify-trace`, `--movie` and the `--until-*` objectives.
+
+```sh
+pinch64 cartridge run --fields 600 --input play.script --save start.sav \
+  --render --movie-out run.movie IMAGE.z64
+pinch64 cartridge run --movie run.movie --save start.sav --render \
+  --format json IMAGE.z64 > verify.json
+```
+
+`--movie MOVIE` replaces `--input`, `--verify-trace` and `--fields` (a
+matching `--fields` is accepted). Supply the same image, starting save and
+Paks (the movie supplies its mouse and Bio Sensors, so no option may put a
+Pak in their ports), memory choices (`--expansion-pak`, `--buffered-eeprom`) and rendering,
+and one `--pak-change REQUEST:PORT=…` per `pak` line at the request it names,
+with a card file of the named SHA-256 for `controller`. Other Pak changes are
+refused before boot, with the movie's list in the message. `pak` lines name
+ports 1–4, come in request then port order, at most one per port and request.
+A movie with a `disk-drive` line needs the same `--disk-drive` or
+`--disk-drive-ipl` IPL and boot `--disk`, and one `--disk-change` per `disk`
+line at its request and in its order, with a disk file whose NDD form
+has the named SHA-256 for an insertion (the image's identity, as loaded,
+not the guest's later writes to it). A run with another drive, boot disk or
+change list, or a 64DD for a movie without one, is refused before the first
+request, with the movie's and the run's drive or change list in the message.
+A `disk` line's insertion of an image taken out earlier in the run puts that
+disk back as the guest left it, whichever file supplies the image.
+A movie with a `mouse` or `bio-sensor` line plugs the mouse into that port,
+or fits a Bio Sensor of that rate in its Pak slot, at boot; the mouse's,
+sensors' and voice unit's ports differ and the start line puts no Pak
+there, and no `pak` line names the mouse's port. A movie with a `voice-unit` line (whose port has no Pak in the start line
+or a `pak` line) plugs the unit into that port at boot and
+says each `say` line's utterance before its request. The unit must take it
+there, after the game read the previous one, or the run fails with a
+``--movie `say REQUEST WORD`: the unit refused it`` problem; the outcomes
+must be `answered`, as for `--say`. JSON `voice_unit` reports them with
+`planned` equal to the line's request.
+A movie with `cheat` lines applies those codes under the `--cheats` rule
+and refuses `--cheats`. The replay's `cheats` SHA-256 is that of the lines'
+codes, one per line with a final newline, so it equals the recording's only
+for a file already in that form. A code outside the memory that the start
+line chooses is refused before boot. The replay holds the GameShark button
+before the requests that its `gameshark` lines name, and so refuses
+`--gameshark-press`.
+A replayed change that takes effect at another request than its line names
+fails the run with a problem on stderr; JSON shows it as a `pak_changes`
+entry whose `request` differs from `planned`, even when every trace row matches.
+A damaged file, a version 1 file (which has no `cartridge` line) or another
+`render` value is refused before boot. So is a `cartridge` line that differs
+from what this build resolves for the image: a core update that resolves
+the image's save board (which can come from the header-hint table),
+television or clock differently would run another machine. The message
+names both lines, even when the save supplied would no longer fit the
+board, and no save, Pak or SD card output is written. Record the run again
+with the new build. The script's identity lines refuse other content, media
+or memory choices before the first request. `--engine` is not bound, so one
+movie can check
+both CPU engines. The run then
+verifies each request as `--verify-trace` does and reports JSON `movie`
+(text lines `Verify`, after `Movie core same|differs recorded … running …`)
+with the same `result`, `requests`, `matched` and
+`divergence`. JSON `input` is `{"source": "movie", "movie_sha256": ...}`.
+JSON `movie.halt` is the recorded halt kind or `null` (text line `Movie halt
+KIND during request K`). A movie with a `halt` line succeeds only when the
+replay matches every row and halts during the same last request with the
+same kind; another kind, a renderer halt or no halt fails with a
+`--movie:` problem, and a halt at an earlier request fails as a divergence
+or early stop at that request. A replay that halts where the movie has no `halt` line
+fails as any halted run does. Halt kinds are part of the movie format:
+renaming one makes movies that name it fail.
+`movie.core` gives the `recorded` and `running` core identities and whether
+they are the `same`. The identity covers only the `pinch64-core` sources and
+features: the same core does not mean the same host, renderer or headless
+build. Record the commit or binary that made each run. A movie from another
+core build is verified, not refused: its first divergence shows where that build first behaves
+differently. The state digest also changes when the core's canonical state
+encoding does, so treat a `state`-only divergence from another build with
+care. The video column depends on the renderer and Vulkan device, as for
+`--verify-trace`. `--roundtrip-after N` combines with `--movie` to check a
+restored continuation against the recording. A movie file is read up to
+64 MiB, which holds more than an hour of NTSC fields.
+
 To exercise the session codec at a specific boundary, add
 `--roundtrip-after N` to a second run with the same starting inputs. For
 example, replay the 30 requests above with a restore after request 12.
@@ -1263,13 +1567,18 @@ worker across runs. Text reports `Input SHA-256` and JSON adds
 no field or halt. Each contributes 20 bytes, five per port from 1 to 4.
 An empty port contributes five zero bytes. A connected pad contributes
 `01`, the two button bytes (high first), then X and Y as signed two’s
-complement bytes. There is no header or padding. Before its first request a paused
-Qt session reports the SHA-256 of the empty string.
+complement bytes. There is no header or padding.
 
-Compare fresh runs with matching media, settings, initial state and request
-counts. The [Qt player](../frontend/qt/README.md) can report the same digest
-with `PINCH64_INPUT_DIGEST=1`. A match establishes the sampled input
-sequence only. Check guest polls and outputs separately.
+For the [Slint player](../crates/pinch64-player/README.md#picture-and-input),
+set `PINCH64_INPUT_DIGEST=1` before launch. Open Game setup on Home,
+choose **Open paused…** and select a cartridge. Inspect **Diagnostics…**.
+Before the first request, `session.input_sha256` is the SHA-256 of the
+empty string. After playing, compare fresh sessions with matching media,
+settings, initial state and request counts. Check the count in
+`session.worker_pacing.requests`. With only controller 1 connected and
+all controls neutral, each request contributes `01` followed by nineteen
+zero bytes. A match establishes the sampled input sequence only. Check
+guest polls and outputs separately. Unset the variable for ordinary play.
 
 Use `--controller-polls` with `--input` or the default controller to see
 which requests sampled a connected pad. Each request, including `no_field`
@@ -1428,11 +1737,12 @@ For example, when the build lacks the requested renderer, the result is
 
 Check `format` before interpreting a report. Startup stages are
 `output_paths` (destination checks, including an existing
-`--sd-card-out` or `--code-record`), `read_image` (also the `--sd-card` image), `read_save`,
+`--sd-card-out`, `--disk-out`, `--code-record` or `--movie-out`), `read_image` (also the `--sd-card` image and 64DD IPL and disk images), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
-(including image or save rejection), `input` (script loading or validation, or
-a roundtrip boundary outside the request budget)
-and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
+(including image or save rejection), `input` (script or movie loading or validation, a movie whose request
+count differs from `--fields`, or a roundtrip boundary outside the request budget),
+`contract` (`cartridge rollback` writing its session contract or refusing
+another peer's) and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
 `error`. Details on stderr can include local paths. A halt during the first
 request still produces the ordinary run report. Usage errors exit 2 before
@@ -1457,7 +1767,8 @@ The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
 `requested_fields`, `input` (`source`: `script` with `--input`, plus
 `script_sha256`, the SHA-256 of the script file's bytes including comments
-and `program`/`start`/`end` lines; or `default` for controller 1 connected
+and `program`/`start`/`end` lines; `movie` with `--movie`, plus
+`movie_sha256`; or `default` for controller 1 connected
 with nothing held and ports 2–4 empty. `input_sha256` (`--input-digest`)
 instead hashes the states delivered; more `source` values may be added),
 `fields[]` (`index`, `outcome`, `ticks`, `scanout`:
@@ -1477,6 +1788,10 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 `save_written`, `paks` when accessories are mounted, `is_viewer` with
 `--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
 them applied, and `written` when export was requested) with `--sd-card`,
+`disk` (`inserted`, then `written_blocks` and `sha256` of the disk in the
+drive with them applied, and `written` when export was requested) with
+`--disk`, `--disk-change` or `--disk-out`, `disk_changes` after a `--disk-change`,
+`disk_drive` (`ipl_sha256`) with a 64DD attached,
 and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, and `code_verify` with `--code-verify`.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). With `--cpu-requests`, each field
@@ -1680,6 +1995,12 @@ native acceptance additionally requires actual generated code or substitutions
 to execute. Earlier useful evidence can merge while native qualification remains
 incomplete.
 
+The exact observation and ordinary-continuation cases below qualify shared-machine
+claims. A D30 separate runtime uses the [prepared gameplay and transfer cases](#prepared-native-gameplay-and-transfer)
+for its declared behavior. Preserve applicable shared invariants, but do not
+require identical internal state across different contracts or use that distinction
+to excuse a mismatch within an equivalence claim.
+
 | Case | Required observation |
 | --- | --- |
 | Mixed arithmetic, memory and control flow | A useful compiled region runs; precise faults, mode changes, exits and ordinary fallback preserve independently specified effects. Report generated work and guard/reconstruction cost. |
@@ -1721,7 +2042,7 @@ build, native entry or high coverage percentage is not whole-game acceptance.
 | Portability | Scope actual native execution, ABI/code publication, denied executable memory and cache synchronization by OS/architecture. A cross-build does not qualify the host. No-JIT claims must exercise the compiler-disabled path and applicable platform loading rules. |
 | Generality | Freeze a shared implementation before a withheld engine/mechanism, test variants and changed code, and record additional manual work. A related-engine pair is useful transfer evidence but does not establish library-wide automation. |
 
-For comparative execution, the [benchmark runner](../tools/bench/README.md#compare-cpu-execution-strategies)
+For comparative execution within the same machine contract, the [benchmark runner](../tools/bench/README.md#compare-cpu-execution-strategies)
 preserves exact guest observations while retaining validated per-run engine
 measurements separately. Its CPU native fraction is
 `native_retired / (native_retired + reference_retired)` when available and nonzero
@@ -1750,6 +2071,90 @@ controls and regressions, and retain an adopt/narrow/defer/reject result. Do not
 set an arbitrary universal native-coverage target or silently raise existing
 player budgets to make a proposed backend pass.
 
+### Prepared native gameplay and transfer
+
+E20 uses the [existing #3/#4 delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+and [declared runtime ownership](ARCHITECTURE.md#prepared-native-runtime). Consume
+E17/E18 results where applicable; their completion, a faster production JIT,
+persistent caching and whole-M5 closure are not entry gates. This is experimental
+qualification, not approval to ship another runtime or expand beta scope.
+
+Before implementation, reproduce the current default interpreter/player baseline,
+choose the exact first-game route and a materially different second workload,
+then declare numerical route-level success and stop criteria, a finite work budget,
+and admitted behavior. Existing native CPU measurements are secondary comparisons;
+paraLLEl-RDP is a renderer, not the CPU baseline. Reuse existing tools where their
+observations match the contract. Preserve the existing exact-machine state/report
+comparators and their failure conditions. A separate declared-route evidence
+adapter must specify game outcomes, timing, input, progress, audio and targeted
+semantic cases independently. Different live layouts do not relax an equivalence
+claim or justify turning off mismatches in the ordinary comparator.
+
+| Question | Evidence required for the prepared-runtime proof |
+| --- | --- |
+| Useful native gameplay | Complete a bounded interactive objective with intended game progression and the route's required video/audio. Identify generated CPU work, native service work and interpretation separately; report RSP execution independently. Boot, displayed frames and high native coverage alone do not close the proof. |
+| Incomplete coverage | Exercise translated code entering an unprepared path and returning inside the declared runtime without lost or repeated effects. Cover relevant indirect targets, loaded code, service/device operations, callbacks and visibility/lifetime assumptions. CPU interpretation alone does not supply missing service semantics. A narrower supported route is a narrower result; it cannot stand in for hybrid fallback. |
+| Lifecycle and progress | Demonstrate input, stop, relaunch and actual ordinary save/reload, preserving originals. Record pause/reset/failure behavior, pending operations and callbacks. Ordinary save compatibility does not establish checkpoint or mid-session cross-runtime transfer. |
+| Preparation and cost | Record original-ROM analysis, imported/shipped exact-revision facts, execution-learned facts, manual descriptions and behavioral patches. Measure preparation, time to first playable state, first session, repeat launch, invalidation/rebuild, peak/steady memory and artifact size. Exercise cancellation and rejected/failed publication without damaging content, saves or prior usable preparation. Identify exactly what is reused; in-memory preparation does not prove cross-launch persistence, and the player path must not require an installed compiler or per-game build project. |
+| Practical benefit | Use repeated paired routes sufficient to resolve the declared gain. Include sustained progression, CPU headroom, frame-time tails, audio continuity and fallback cost, with paced/unpaced mode explicit. At a 1× cap, lower CPU use or fewer stalls can be the benefit. Longer preparation must repay its cost through an identified outcome; retain failed controls and remaining limits. |
+
+An existing prepared title is a useful integration control. Its imported facts
+do not establish automatic discovery. Freeze the runtime, translator modifications,
+integration bridge, generic recognizers, preparation implementation and reusable
+continuation machinery before the different-engine or service-pattern workload.
+Declare which per-game knowledge inputs may change through the existing interface.
+Record common code reused unchanged, automatically discovered and learned facts,
+imported/shipped facts, manual data/adapters and behavioral patches separately,
+including acquisition, validation and maintenance effort. Reconstruction adapters
+or call-site descriptions count even when encoded as data. A runtime fork or
+title-specific behavior cannot silently count as generic transfer. A shared-code
+change fails the original frozen trial; retain the result and use a fresh holdout
+after any justified repair.
+
+Exercise missing or wrong-revision knowledge, changed bytes and loaded-instance
+validity where relevant. Runtime reuse and automatic preparation have separate
+outcomes. Record adopt, adapt, narrow or reject before product integration. A
+second successful workload supports continuation, not library-wide compatibility.
+Snapshots, replay, rewind, netplay, achievements, Android and libretro require
+their own qualification when claimed. Define their state/resumption implications
+early without requiring all feature implementations for the initial proof.
+
+#### Native continuation before adoption
+
+After first useful gameplay and before the frozen transfer trial, add one bounded
+capture, destroy/recreate and resume demonstration. This establishes architectural
+feasibility before substantial production commitment; it is not a full snapshot,
+rewind or netplay product gate or a prerequisite for the first gameplay route.
+Declare a reachable capture boundary, admitted runtime state and unsupported cases.
+Use the same build and a runtime-specific payload if appropriate; ordinary-machine
+conversion, cross-build compatibility and every-instruction capture are separate
+claims.
+
+The demonstration must include pending work or a callback and the existing
+native/unprepared/native transition. Destroy and recreate the execution objects
+whose hidden state is under test, including native call chains or guest host
+threads where present; keeping those objects alive does not test reconstruction.
+Continue to independently specified input, service/event, progress and output
+observations. Retire or isolate old-generation workers, callbacks and submitted
+device work so none can mutate restored memory. Show that committed save effects,
+audio delivery and renderer effects are neither repeated nor lost at the declared
+boundary, and identify any unrepresented host output or unavailable capture windows.
+Pausing live threads or choosing an empty scene alone does not establish this claim.
+
+Measure the ongoing instrumentation cost, time to reach the boundary, capture,
+reconstruction and resume cost, payload/resources and visible interruption. Include
+a busy admitted case so a safe point that exists in principle is not presented as
+available at a useful latency. A short replay/event-sequence probe with varied host
+pacing can test a claimed deterministic continuation: record the supplied events,
+comparison scope and first divergence. It establishes only that bounded contract,
+not whole-runtime determinism, rollback latency or cross-host reproducibility.
+
+Carry the reusable continuation machinery into the frozen holdout when it supports
+the adoption/transfer claim; record game-specific adaptations and limitations under
+the same accounting above. The adoption decision includes remaining state and
+feature gaps, upkeep of runtime/compiler forks and the paths to retain, converge
+or retire. Advanced features still need their own complete qualification.
+
 ### Bounded generated native comparison
 
 M3-02/#2 and M5-01/#38 evaluate one already-supported native-region family using
@@ -1769,6 +2174,234 @@ semantics distinct; this pilot does not require a general fuzzer or every opcode
   shrinking machinery only if demonstrated debugging needs justify it.
 - Report the generator's reach, execution cost and maintenance burden, then retain,
   narrow, defer or reject it. A pilot disposition creates no new beta gate.
+
+The first pilot (#938) covered halfword copies. The CPU block engine is the
+second family. `generated_hot_blocks_match_stepped_execution_at_short_requests_and_event_cuts`
+draws 48 fixed-seed loop bodies from the decoder's accepted families:
+- ALU and checked arithmetic, word products and HI/LO reads.
+- Loads and stores of every width including LWL/LWR, through a cached view and
+  an overlapping uncached view.
+- Forward and likely branches, including BC1.
+- COP1 arithmetic, conversion, comparison, GPR and FCSR moves, loads and stores.
+  Half the cases clear FR. Then doubleword compares, the one form the reference
+  refuses, use even sources. Other odd registers take the FR=0 resolution.
+  FPRs and the FCSR rounding mode, flush bit and rare enables are random.
+- In 40% of cases, a Count or Status read or a refused word.
+
+A small handler resumes after a trap, also from a branch slot. After warmup past
+the block threshold, the test compares stepped integer IR over 40 short requests
+and event cuts. Each cut checks the run report, PC, time, GPRs, HI/LO,
+exception registers, FPRs, FCSR, the data window and the D-cache. The state
+digest is checked every eighth cut and at the end. At least three quarters of the
+cases must compile a block beyond any loop region and retire generated work
+after warmup. Every fourth cut starts after a host writeback and invalidation
+of the whole D-cache in both machines, so accesses miss inside blocks too.
+Half the cases must fill a line in generated code after warmup. Charging no
+fill clocks, leaving a final fill's clocks out of the next issue's wait, or
+timing a fill without earlier COP1 waits fails this test.
+
+Discovery and the oracle share integer IR lowering. Blocks also call the shared
+COP1 operations. The comparison checks their plumbing, timing and exits, and the
+fast arithmetic paths that blocks take against the general ones that stepping
+takes. It is not evidence about floating-point hardware.
+
+`generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 more cases of the same bodies from TLB-mapped code. A trampoline in KSEG0
+enters the loop at a user address. Some loops start near the end of an even page
+and continue in an odd page at an unrelated frame. s0 and s1 reach the window
+through two more pairs. Each pair is global, matches the current ASID or misses.
+It can be invalid, clean or uncached, and its window page can be even or odd.
+s1 starts at the same byte as s0 or 0x40 after it. The handler also serves the
+refill vector. This family compares the resident path's translation,
+permission and cache choices with stepping. Native blocks also compile mapped
+code and serve its mapped loads and stores, so at least half of the cases must
+compile a block and run generated code after warmup, and a third must serve a
+load or store there, and a third must fill a line there.
+Test-only counters see resident runs that start at a mapped PC and loads and
+stores that the resident path serves at mapped addresses. After warmup, at least
+three quarters of the cases must retire mapped code there and half must serve
+mapped data there. The resident path never fills a mapped D-cache line. It only
+hits lines that stepping filled.
+
+`generated_timer_interrupts_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases with IE and the timer line enabled. Compare starts 50 to 800
+Count increments ahead. The handler sets it that far past the Count it reads,
+and other exceptions still skip their word. Interrupts are delivered between
+steps, so timer ticks fall within spans that block, region and resident runs
+would otherwise cover, and each run's deadline must stop before the tick. At
+least three quarters of the cases must take an interrupt after warmup, and half
+must take one where a request that ran block or region code ends. Two thirds must
+compile a block and run generated code after warmup, because frequent
+interrupts keep some heads below the threshold. Deliberate defects in the block,
+region and resident deadlines fail this test.
+
+`generated_status_changes_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases whose body flips FR, CU1 or both with `xor` and
+`mtc0 Status` at a generated position. Blocks compiled under one setting then
+run under the other, and resident runs, which end at the MTC0, start under
+both. With CU1 clear, COP1 words and BC1 trap to the handler. When FR flips,
+doubleword compares use even sources. Two thirds of the cases must end cuts
+after warmup under both settings of the flipped bit. An eighth must run
+generated code in cuts that start and end under each setting. Three quarters
+must compile a block and run generated code after warmup. Dropping the CU1
+check at block entry or in either resident COP1 path fails this test, and so
+does a block that keeps the FR setting it was compiled under. The generated bodies don't reach a guard prefix
+with CU1 clear. An authored fallthrough case covers that choice.
+
+The other families never compile a loop region: `decode_loop` accepts only
+straight integer bodies and recognized idioms, and their bodies draw words
+it refuses, such as COP1, checked arithmetic, other widths and a second base.
+`generated_loop_regions_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases drawn for that decoder: unchecked integer work, including
+the backedge slot, word products and HI/LO reads, and signed word loads and
+stores through s0 within one 16-byte span. In a quarter of the cases s0
+starts one to three words into its line, so the span can cross into the next
+line. The region's data guard must then refuse every entry, and repeating
+blocks run the loop instead. Blocks also count iterations, so test-only
+counters in `native.rs` record region iterations and those of regions that
+access one cached line. At least three quarters of the cases must compile a
+loop region by the end of warmup, two thirds must complete region iterations
+after it, and half must complete them through a cached line. Dropping the
+line-span check fails this test, through the native layer's span assertion,
+and no other test. Refusing every one-line region and dropping the region's
+internal wait also fail it. Not caught here: a region store that leaves its
+line clean, because stepping has already dirtied the line during warmup, and
+the wait carried from the last operation into the next iteration. The idiom
+regions (streams, fills, scans, lookups and cache walks) keep their authored
+tests.
+
+`generated_split_blocks_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases whose hot block counts passes in s2 and branches early on
+`s2 & mask` for a mask of 3, 7 or 15. The taken side still runs on too few passes
+to be warm when the block compiles. For `beq` the block guards the branch and
+compiles that side as an alternate span. A tenth of the cases draw `beql`, which
+ends the block instead. Both sides draw straight words, with either one the
+longer, and leave through a shared tail that returns to the head through s4. A
+direct branch back would join the tail to the head as one repeating block, which
+keeps no alternate. An alternate runs only in a request long enough for the
+whole block, so this family draws cuts of fewer than 240 instructions. Three
+quarters of the cases must compile a block and run generated code after warmup.
+Two thirds must leave a block from its alternate span after warmup, counted by
+the test-only `ALTERNATE_EXITS` in `native.rs`. Checking the full-run budget
+against the main span instead of the longest exit, or the full-run ticks
+against the main span's exit, fails this test and no other. Shifting each
+alternate's exit positions by one span fails it and several authored tests.
+
+`generated_functions_match_stepped_execution_at_short_requests_and_event_cuts`
+runs 48 KSEG0 cases whose head calls a small generated function and returns
+through s4. The function is a tree of pieces nested at most two deep:
+- straight integer, memory and product words;
+- diamonds on `andi s3, counter, mask` with `beq`, `bne`, `beql` or `bnel`
+  whose sides merge after `b join`;
+- counted loops of one to four passes closed by `bne` or `bnel`.
+
+A function ends with `jr ra`. Diamonds test s2, which counts calls, or the
+innermost loop counter. Bodies draw no COP1 words, because blocks that rejoin
+planned words hold none. Warmup scales with the longest pass through the
+function, loops included, so call heads also reach the block threshold. Cuts
+are shorter than 240 instructions, as for split blocks. Three quarters of the
+cases must compile a block, run generated code after warmup and enter blocks
+with rejoining spans. Two thirds must have a run that retired more than its
+static count, through a rejoined loop pass or a merge from a diamond's
+longer side. Annulled likely slots only subtract. The test-only
+`REJOIN_ENTRIES` and `COUNTED_REJOINS` in `native.rs` count both. Rejoining a
+word whose interlock producer differs from the main route's, which drops the
+producer check in `rejoin_at`, fails this test and no other. A guard boundary
+shifted past 64 bits, for a guard near the end of a 64-word main path, fails
+it and other tests.
+
+The generated cases miss a wait at a rejoin. Run
+`cargo test --locked -p pinch64-core --features native-cpu --lib rejoined_fill`
+for two authored paths. A byte load in the alternate branch's slot fills a
+line. If the first word after the rejoin is an uncached LW, the block must
+leave all 41 clocks of that isolated fill pending. Ignoring rejoined routes
+in `Fill::owed` fails this case. Rejoining one word earlier lets an ADDIU pay
+the wait before the same LW refuses. Carrying the wait past the ADDIU fails
+the second case. Both paths must run generated code, change the retirement
+count at the rejoin and agree with reference and integer IR through the retry.
+The first also checks events one tick into the wait and at its end, with a
+restore from bytes between them.
+
+`a_mapped_block_follows_a_tlb_remap_and_an_asid_change` runs one mapped loop
+that crosses from an even page into an odd page, under native, reference and
+stepped execution, and compares every request. After the loop's block runs,
+three changes are installed without touching the I-cache: a different ASID, the
+odd page's frame marked uncached, and the odd page alone moved to another frame.
+A direct entry attempt must refuse the block each time and leave the machine
+unchanged. The loop then runs natively again with the other frame's words. A
+later guest fetch under the wrong ASID takes one refill exception, whose handler
+restores the ASID. Recording an I-cache view for mapped blocks, or refusing
+mapped entry PCs, fails this test.
+`a_joined_mapped_tail_follows_a_remap_of_its_page` repeats the changes for a
+block whose taken path joins a tail at the start of the odd page, so that only
+the joined span moves. Skipping the live check of that span fails it.
+`a_kseg3_block_follows_a_tlb_remap_and_an_asid_change` repeats both tests with
+the pair mapped in KSEG3. Refusing kernel-mapped entry PCs fails it.
+`discovery_stops_at_the_top_of_the_user_segment` compiles the last line below
+`0x8000_0000` and compares one native entry with the reference. Computing the
+block offset before reading the word fails it with a debug overflow. Its
+successor PC pins the reference's choice; hardware behavior past the segment is
+unpredictable.
+`discovery_stops_below_the_last_page_of_kseg3` compiles the line below KSEG3's
+last page while that page's first line is resident too. The block must stop
+before the page. Reading words past the entry's segment, or admitting the last
+page, fails it.
+`a_mapped_block_reads_kseg0_data_through_the_cache_only_while_k0_is_cached`
+runs a mapped loop that loads a KSEG0 word. After RAM changes behind the
+resident D-cache line and Config K0 becomes uncached, every engine must read
+the new word. Without the K0 check on block data accesses, the block reads the
+stale line. `a_mapped_block_stores_kseg0_data_through_the_cache_only_while_k0_is_cached`
+does the same for a store, which must then reach RAM with uncached timing.
+`a_mapped_block_loads_through_a_remapped_data_page` runs a mapped loop that
+loads through a mapped data page, then maps the page to another frame between
+requests. Blocks must serve the loads before and after, and every engine must
+read the new frame. The data entry then moves to another ASID while its line
+stays resident: a direct block entry may run only the word before the load, and
+every guest load takes a refill. Refusing mapped data addresses fails it, and
+so does a data translation that ignores the ASID.
+
+`block_misses_fill_lines_with_the_stepping_clocks` runs three KSEG0 loops that
+miss on every pass, natively and by reference, and compares the run report,
+time, stall state and state digest after requests that end at each position of
+a pass. Loads walk twice the D-cache, and stores go to the indices of later
+loads, so loads replace clean and dirty lines. One loop loads a byte in its
+final slot, whose fill stays owed when a request ends after it. Another puts an
+SW to a resident line right after a missing LW, which blocks must refuse.
+Dropping that refusal, timing every pass as the first, or charging earlier fills
+late fails it, as does charging a final fill at once.
+`block_fills_stop_before_a_video_read` runs a load walk during an active 16-bit
+scanout. Letting a fill issue after a VI read has fallen due fails it, because
+the run applies that read to the RDRAM rows only at its end.
+`block_fills_inside_an_alternate_span` puts a missing load first on a guard's
+cold side, which a block holds as an alternate span, and compares the same
+way; passing word indexes instead of exit positions to the handler fails it.
+`native_fills_outside_deferred_rdp_output_proceed` runs a missing-load loop
+while a draw's output is deferred. Lines outside the draw's footprint fill in
+native blocks and, without a stop, in the reference's resident run; refusing
+every fill while output is deferred fails it on either path. Run up to the
+draw's color page, native, reference and stepping stop at the same load for
+the output; skipping the footprint check fails it.
+`native_fill_stops_for_deferred_output_on_a_dirty_victim` dirties the color line
+before the draw, then walks a hot block, and separately a resident run, up to a
+line that evicts it. Both stop for the output at that load, as stepping does,
+after filling the lines below it; dropping the victim's check fails it.
+`native_hot_branch_runs_either_side_to_its_own_backedge` and
+`native_alternate_keeps_cop1_waits_across_the_guard_and_at_its_exit` cover
+alternate runs, budget cuts at the guard and COP1 waits across it. The SW victim
+refusal is untested. It matters when the SW is a slot or the last word, whose
+successor can lie outside the block and the I-cache. Within a block, the
+successor's line is resident, so stepping's fetch there changes nothing. Tests
+of refused transfers in other files keep a cold line cold with a test-only
+switch.
+
+Out of scope in the generated families: ASID or mapping changes during a run,
+mapped accesses at EXL or ERL, user, supervisor and 64-bit addressing, page
+sizes other than 4 KiB, multiple matches and TLB shutdown, RCP and software
+interrupts, interrupt-enable changes inside a loop, FPRs 16 to 31 as operands,
+and self-modifying code. For
+a longer replay of every family, run the ignored
+`generated_hot_blocks_match_stepped_execution_on_many_cases` with
+`PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.
 
 ### Opt-in Cranelift CPU diagnostic
 
@@ -2045,6 +2678,13 @@ that an overflow at the target has a clear BD bit. Change each span
 independently, then check first-visit stops on a recursive call. Compare
 the [two-call workload](../tools/bench/README.md) with the single-call loops.
 
+The [call and return tests](../crates/pinch64-core/src/reference/native_tests/call_return.rs)
+run a loop whose block follows a call into a leaf and back into the caller.
+They compare requests ending at every word of two passes, and event cuts at
+each tick, with stepping. A leaf that changes its link must leave at the
+return. Dropping the return join, or comparing against a constant instead
+of the live link, fails them.
+
 Standalone return blocks require at least four words, including JR and
 its slot. The branch slot tests vary register 31 in the prefix of one cached JR
 block, including an unaligned target and a refused store. Verify the
@@ -2091,8 +2731,16 @@ no generated memory accesses, even on a miss later in the chain. If a
 previous row completed, count its reads and store once and compare the
 store wait and next load PC against ordinary execution.
 
-The reference and mixed engines share a skip for long cached polls.
+The reference and mixed engines share a skip for cached polls of any
+length. A lap starts at LW, at a call, or at a LUI that forms the base
+of the next LW, LHU or LD. A LUI-headed walk stops after a short lap.
 Compare them with integer IR and single-retirement reference requests.
+For short polls run the `short_cached_polls`, `short_uncached`,
+`only_a_lui` and `unstable_loop_under` core tests. Compare a flag
+reload, a likely branch, a call and an idle RSP's DMEM with stepping
+in runs. The masked Status lap in these tests is never hinted, so
+commit its proof directly. An uncached RAM poll must run every lap, and an unstable
+LUI-headed loop is walked only briefly.
 Check that a warm cached LW loop with a call and overlapping stack writes
 restores the complete register and D-cache state, including dirty bits.
 Compare its retirement count, load and store interlocks, guest time and state
@@ -2580,7 +3228,7 @@ the running totals. Manual RSP stepping lies outside this interval.
 | `generated` | Words lowered into a generated segment. JALR contributes one for its target and link together. |
 | `helpers` | Vector compute, vector transfers and COP2 moves that called core handlers inside blocks. |
 | `jumps` | Direct J resolved by the block exit alone. Its slot counts separately. |
-| `outside` | All other issues, including ordinary local vector batches and external moves. |
+| `outside` | All other issues, including ordinary local vector batches, external moves and DPC_CURRENT poll laps a lead skips. |
 
 The separate `rsp_blocks.issue_pairs` counts completed dual issues across
 all four categories. Both words enter `issued` on success, including when
@@ -2657,7 +3305,7 @@ it exposes. Measure total benefit after recognition, guards, state transfer and
 maintenance cost. A failed specialization may still justify an ordinary compiler
 improvement without authorizing substitution.
 
-The separate E18 service experiment starts when an authored program can exercise
+The E18 authored service experiment starts when an authored program can exercise
 the selected service interaction and real compiled callbacks. It does not require
 whole-game support, all M2/M3 closure, cache adoption or beta delivery. Use a guest
 baseline with a timer, message queue, yield/resume and a supported dynamic-code or
@@ -2682,6 +3330,11 @@ output, input, hosts and distribution. Check ordinary-save compatibility through
 preserved originals and cold game reloads in every claimed direction. Checkpoints,
 replay, rewind, netplay, achievements and libretro each retain their actual feature
 contract. A matching save size or a successful export does not qualify them.
+
+The independently claimable E20 [prepared-runtime proof](#prepared-native-gameplay-and-transfer)
+may establish feasibility through real-game integration under its declared
+contract. It consumes the scoped authored results without waiting for a positive
+completion of the older E18 path.
 
 ### Transfer and maintenance evidence
 
@@ -3118,6 +3771,181 @@ virtual device, such as the Linux uinput pads of
 [`tools/virtual-gamepad`](../tools/virtual-gamepad/README.md), covers the OS device-discovery path. Driving an
 external frontend such as RetroArch with them is not qualified yet.
 
+### Rollback reference
+
+`pinch64 cartridge rollback IMAGE --fields N --input SCRIPT --late PORT=K`
+runs a controller script the way a rollback session would. Each late port's
+entry for a request becomes known K requests later (1 to 15). Until then the
+session predicts the port's last known state, or a resting controller before
+it knows any. A late port's occupancy is agreed before the session, so a
+script that connects or disconnects it is refused. When an entry contradicts
+the state a request ran with, the session restores the latest in-memory
+checkpoint at or before that request and runs again up to the frontier. After
+the last request every entry is known, and the remaining predictions are
+repaired. Checkpoints are full `CartridgeSnapshot`s taken before each request
+in the window, or every Nth request (below), with the renderer's continuation
+under `--render`. Each field
+reports the [replay trace](#headless-cartridge-field-runs) line of its last execution, and
+`confirmed` when the entries known at the end confirm every state it ran
+with. A complete session (`complete`, exit 0) has every field confirmed and
+reports exactly the trace of `cartridge run --replay-trace` on the same
+script. A halt stops the session; `halt.speculative` says the halting
+request ran on a prediction, so the confirmed timeline may not reach that
+halt, and later fields are missing. `rollback` counts rollbacks and
+replayed requests, the capture attempts at boundaries without a checkpoint
+(`checkpoints_unavailable`: while RDP output is pending, after a render
+halt, or when the renderer cannot give its continuation), and the encoded
+size of the latest checkpoint, and gives p50, p95 and maximum host times for
+checkpoint capture, restore, first executions and replays. Each capture
+allocates a new checkpoint; retained memory, allocations and GPU waits are
+not yet measured separately. It runs the reference CPU engine unless a
+build with `native-cpu` is given `--engine native`: the native engine then
+starts a new timeline after every restore (`NativeCpu::restart`, which keeps
+only guarded resident blocks), and `native_cpu` reports its generated-code
+retirements over all timelines, those by blocks kept across a restart, and
+the restarts. A test with an input-dependent loop that generated code runs
+checks that such a session reports the reference engine's plain trace,
+with generated code running replays as well as first executions. In an
+`rdp` build, a rendered session on the native engine must also report the
+reference engine's plain pictures when generated code computes the colour
+each RDP list leaves for the next, so restores take back the renderer's
+predicted state and the engine's timeline together.
+
+The session holds each request's audio and the save bytes after it until
+that request and every earlier one are confirmed, then publishes them once,
+in request order. `published` gives the number of published requests, the
+frames and digest of the published PCM (the plain run's `audio` for a
+complete session), and the digest of the published save with the number of
+published requests that changed it. The save is the board's committed
+bytes; a pending flash or EEPROM operation is not shown. `--save-out` writes
+that save, so a halt on a prediction writes the save as of the last
+confirmed request, and a failed write exits 1 even when the session is
+`complete`. A failed repair publishes nothing after it.
+`--checkpoint-every N` (1 to 64, reported as `rollback.checkpoint_every`)
+keeps a checkpoint before every Nth request only, so a repair may start
+before published requests and run them again. Their outcome, end time and
+effects are compared with what was published (`rechecked_requests`) and
+never published twice; a difference stops publication and fails the
+session, and `--save-out` still writes the save published before it.
+`--rumble-pak` and `--port-rumble-pak PORT` (2 to 4, repeatable) boot
+with a Rumble Pak on port 1 or that port, as for `cartridge run`.
+`published.rumble` gives, per port, null or the motor state and the
+`on_requests`, `first_on` and `last_on` counts of the plain run's `paks`
+entry, from published requests only, so a motor command made on a
+prediction that a repair undoes never reaches it.
+`--controller-pak FILE` and `--port-controller-pak PORT=FILE` (2 to 4)
+mount a copy of a 32 KiB card, as for `cartridge run`; one Pak per port.
+`published.controller_paks` gives, per port, null or the card's `sha256`,
+how many published requests changed it (`changes`) and the last of them
+(`last_change`), counted from 1. Each `--pak-out PORT=FILE` writes that
+port's published card to a new file, which is never replaced. A card goes
+only to its own port's file, so each port's owner keeps their own progress,
+and `paks_written` reports each port's write. After a halt on a prediction
+or a failed repair, `--pak-out` writes the card as of the last published
+request, as `--save-out` does.
+
+`--delay` runs the same script as a delay-only session: every port's entry
+for request `j` applies at request `j + D`, with `D` the greatest `--late`
+(`mode` `delay`, `input_delay` `D`), and connected ports rest before the
+first. Nothing is predicted, checkpointed or rolled back, so its trace is
+that of a plain run of the script with every entry `D` requests later. The
+late-port occupancy rule still applies, and `--checkpoint-every` is refused.
+Transport, peers and live audio and rumble delivery are not part of either
+mode; see [Multiplayer](MULTIPLAYER.md#measure-rollback-before-optimizing).
+
+Before the session, `--contract-out FILE` writes this peer's session
+contract (`pinch64_host::session`): the core's snapshot schema, the host
+build (`pinch64-host`'s sources and features, with the renderer boundary's
+Rust sources in `rdp` builds), the render setting, the renderer build
+(`none`, or the SHA-256 of the native sources the renderer was compiled
+from after the pinned patches), the CPU and RSP engines, what the core
+resolved from the image, the canonical SHA-256 of the image that boots,
+each `--patch` file's SHA-256 in order, the script's `start boot` line
+(memory, EEPROM mode, save, clock and each port's Pak by content), the
+ports connected at the first request, and the timeline: `predict`, or
+`delay D` under `--delay`. `--join FILE` reads another peer's contract
+and refuses to start (exit 1, startup stage `contract`) unless every line
+is equal, naming each difference on stderr.
+Two patch sets that give the same bytes still differ. The host line counts
+the features Cargo resolved for that build, and a workspace build can
+enable more than one package alone, so peers build the same way. The
+compiler, the
+adapter that supplies inputs, and the Vulkan device and driver are not
+identified.
+Output format, paths, host rumble delivery and, when peers predict, each
+peer's lateness are its own. A test checks that equal peers join with
+different lateness and that peers with another memory choice, Pak, save,
+connected port, patched image or header, patch set or delay are refused
+with the matching reasons, as is a contract from another host or renderer
+build; an `rdp` build also checks that a rendered session names its
+renderer and is refused by a peer that does not render.
+
+`--interrupt` ends the session as a lost connection would: the late
+ports' entries after the last request never arrive, so its predictions are
+neither repaired nor published (`interrupted` true, `complete` false). It
+exits 0 when every request ran, every published request that ran again
+matched and every output was written.
+`--recovery-out FILE` writes the session's recovery point: the machine as
+of the last published request and this peer's contract. When later requests
+ran on predictions, the session first restores the latest checkpoint at or
+before that request and runs the confirmed requests to it again on its
+engine. Each must give the effects it published, or the recovery file is
+not written. That restore and those runs count in the `restore` and
+`replay_request` timings, `rechecked_requests` and the native engine's
+`restarts`, not in `rollbacks` or `replayed_requests`.
+`--resume FILE` boots as the original session did, refuses (startup stage
+`resume`) unless the contracts are equal, restores the state and runs the
+script from the next request to `--fields`, which counts from the
+session's first request. Lateness and checkpoint spacing may differ.
+`resumed_after` gives the requests before the resumed one. Field `index`
+values and `published.requests` continue from there. What is published
+starts from the restored save and Paks. The file starts with the line
+`pinch64-session-recovery 1`, then `requests N`, `contract LENGTH` and the
+contract text, then the snapshot bytes, which restore only in the same
+build. A test interrupts a session with ports two to five requests late
+after 16 requests, checks that it publishes the plain run's save after the
+11 confirmed requests, and resumes it to 32 requests with other lateness,
+at checkpoint spacings 1 and 4. The resumed trace and save must equal the
+plain run's. A native-cpu build also runs it on the native engine, but
+that guest retires no generated native code, so it exercises the engine's
+selection and restarts only.
+Another memory choice, too few `--fields` and a damaged file are refused.
+A rendered test interrupts a session whose RDP lists carry their colour to
+the next, at checkpoint spacings 1 and 3 (the latter reruns confirmed
+requests on the renderer), and its resumed pictures must continue the plain
+run's, both when the first resumed request is predicted right, so its
+picture comes from the renderer the recovery file rebuilt, and when a
+misprediction repairs it at once. Resuming it without `--render` is
+refused.
+
+Authored tests compare four lateness layouts, including several seats for
+one participant, with the plain run on a guest that folds every poll reply
+into RDRAM, the framebuffer and queued audio, with and without the
+renderer, and one layout on a guest whose picture comes from the RDP. A
+second RDP guest fills one row at a time in the fill colour that the
+previous list left in the RDP, then sets a colour taken from ports 1 and 2,
+so a restore that keeps the predicted renderer state changes later rows;
+two layouts must still match the plain run's pictures. A session that
+skips the restore fails them. Another guest halts on one
+input combination, to check speculative and confirmed halts. Each layout's
+published audio must equal the plain run's. A guest that writes its digest
+to SRAM after every poll must publish the plain run's save, and the halting
+guest, which writes its poll replies to SRAM, must publish the save of the
+plain run up to its last confirmed request, and a confirmed halt must
+publish the plain run's effects including its own. With a checkpoint before
+every fourth request, published requests run again and must match. A delay
+session must report the plain run of the delayed script, with its audio and
+save, and no checkpoint or rollback. A guest that writes a late port's
+button byte to port 2's Controller Pak after every poll must publish the
+plain run's card with the expected number of changes, and write it to port
+2's file only, while port 1's unwritten card goes unchanged to port 1's
+file. The halting guest also writes port 1's buttons to port 2's card, so
+the card it writes after a halt on a prediction must be the plain run's up
+to its last confirmed request. The Rumble Pak guest checks motor
+publication the same way. The tests do not cover a repair that fails, a
+published request that runs again differently, a card whose bytes depend
+on its earlier contents, or Controller Paks in a delay session.
+
 ### Focused regression cases
 
 - Author a redistributable guest that reads all four separate digital/analog
@@ -3322,7 +4150,9 @@ For compiler and native experiments, measure three useful comparisons: controlle
 variants that account for common optimizations, the fastest qualified complete
 baseline, and the resulting player workload. In particular, account for the
 current [reference-only idle-loop shortcut](../crates/pinch64-core/src/reference.rs)
-when comparing reference and IR. It covers cached self-branches and the
+when comparing reference and IR. It covers cached self-branches and a `J`
+to its own address, each with a NOP slot or with an ADDIU or DADDIU slot
+that adds to its own register, and the
 cached kernel Count wait `MFC0 Count; SUBU; SLTU; BNE; NOP` when whole
 taken iterations preserve the register state before the next deadline.
 Compare the cartridge wait against stepped IR at both ends of the
@@ -3345,6 +4175,16 @@ semaphore before a projected test and set. A CPU DMA start must see
 only addresses programmed by that tick.
 Keep DMA starts, status writes, DPC traffic, malformed moves and BREAK
 outside the local prefix.
+The [current poll tests](../crates/pinch64-core/src/rsp/current_poll_tests.rs)
+run DPC_CURRENT poll loops through local windows of several sizes against
+the RSP clocked one tick at a time, while CURRENT steps, jumps and holds.
+Compare the state at every window boundary and the issued words. Cover
+both poll shapes, either compare order, a read in a delay slot before
+an ordinary one and reads only in slots, a CURRENT that shows the same
+address again after a change point, and load-use waits before the first
+lap, including one for the LW's base that only the pipeline comparison
+catches. Check that loops that leave every lap, through the compare or
+the loaded word, skip nothing even when the registers after each read repeat.
 For PI and SI busy polls, compare against stepped integer IR across
 DMA completion in an uncached load stall. Check the sampled register,
 remaining stall, interrupt EPC and the first subsequent status read.
@@ -3434,7 +4274,13 @@ Use two Pinch64 comparisons when changing execution defaults.
   work, refusals and fallback. Alternate run order and retain timing without
   tracing. Compare guest seconds per active wall second and CPU time per
   guest second. Report elapsed time saved on the affected interval against
-  unchanged repeats. Keep overlapping waits separate. Fewer host instructions,
+  unchanged repeats. In the 4-vCPU cloud container, solo runs of one binary
+  on one Ocarina of Time window, with address-space randomization on, varied
+  by up to about ±10% in emulation-thread CPU. Repeats with fixed stack and code addresses still
+  varied by about ±3%, and a layout that ran fast once did not stay fast
+  ([#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7888321333)).
+  Use about seven or more alternating runs per arm there and report an
+  interval. Keep overlapping waits separate. Fewer host instructions,
   more native work or a smaller queue alone cannot establish a speedup.
   Controller pressure thresholds cannot certify 1×.
 - **Delivered experience.** Let the real player pick up input naturally.
@@ -3467,11 +4313,12 @@ the measured result and from any optional feature comparison.
 ### Persistence stall evaluation
 
 M4-03/#36 and M4-04/#11 reuse these observations on the actual paced adapter,
-including the Qt player in #370. Separate ordinary cartridge/Pak publication from
-full snapshots. Attribute coherent capture and renderer materialization, encoding
-or compression where present, and write/flush/rename time. A responsive Qt GUI
-does not establish uninterrupted guest/audio production on its session worker;
-an SDL result does not qualify the Qt route.
+including the standalone [Slint player](../crates/pinch64-slint/README.md).
+Preserve recorded Qt measurements as baseline evidence. Separate ordinary
+cartridge/Pak publication from full snapshots. Attribute coherent capture and renderer
+materialization, encoding or compression where present, and write/flush/rename
+time. A responsive UI does not establish uninterrupted guest/audio production on
+its session worker; an SDL result does not qualify a different standalone adapter.
 
 Evaluate off-thread encoding or storage only when measured blocking cost warrants
 the coordination. Keep capture at its qualified guest/renderer boundary and pass
@@ -3489,10 +4336,17 @@ dependency or an upstream emulator's numerical latency target.
 
 ## Frontend integration qualification
 
-Run the [Qt native workflow](../frontend/qt/README.md#build-and-stage) for
-changes to the player. The early evidence uses Qt 6.8.3. The current build
-uses [Qt 6.12.1](../frontend/qt/README.md#build-and-stage). These records use
-a redistributable cartridge fixture with real paraLLEl-RDP.
+Use the [Slint W4 test plan](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
+and [A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix) for #370.
+Start with the [player guide](../crates/pinch64-slint/README.md) and
+[service checks](../crates/pinch64-player/README.md#verification).
+Package checks use the [delivery tools](../tools/package/README.md).
+
+The following evidence covers the earlier Qt frontend. Preserve the
+assertions and reproduce results at the measured revision. The early runs
+used Qt 6.8.3. The [pre-cutover instructions](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/frontend/qt/README.md#build-and-stage)
+cover Qt 6.12.1. The native workflow used a redistributable cartridge
+fixture and real paraLLEl-RDP.
 
 | Evidence | Scope |
 | --- | --- |
@@ -3509,16 +4363,16 @@ screen-reader and audio endpoint behavior, and representative presentation
 performance. Android, shipped packages/upgrades, and compatibility claims
 retain their own acceptance.
 
-M4-09 owns the first [D13 integration slice](FRONTEND.md) before broad desktop
-screen work. Use the real renderer/session or a representative redistributable
+M4-09 owns the [standalone interaction](FRONTEND.md).
+Use the real renderer/session or a representative redistributable
 fixture, the intended presentation path and an isolated profile. Record the
-candidate, Qt/modules/Rust bridge/native inputs, host/backend, configuration,
+candidate, toolkit/features/native inputs, host/backend, configuration,
 actual operations and remaining gaps. A fixture result does not claim retail
 compatibility, renderer-backed restore or release qualification.
 
 | Boundary | Evidence required for the evaluated slice |
 | --- | --- |
-| Build and deployment | Reproduce setup and build on the scoped authorized environment. Launch a package outside the development environment with its intended runtime/plugins; no user SDK installation. Inspect dependency boundaries so core/headless/libretro do not acquire Qt. Record component licenses, build inputs and platform-specific gaps under M5-05. |
+| Build and deployment | Reproduce setup and build on the scoped authorized environment. Launch a package outside the development environment with its intended resources/runtime; no user SDK installation. Inspect dependency boundaries so core/headless/libretro and player-service tests do not acquire Slint. Record component licenses, build inputs and platform-specific gaps under M5-05. |
 | Graphics and ownership | Show renderer-produced output in the intended game view with a UI overlay. Verify device/queue/image requirements, synchronization, lifetime and resource generations. Exercise resize, fullscreen, hide/return and supported surface recreation. Identify CPU readback/upload or sharing actually used; measure transfers, frame timing, memory and UI contention using the existing player protocol. Do not infer zero-copy or efficient presentation from a visible pixel-buffer demo. |
 | Session, input and audio | Exercise Open/Play/Pause/Return and applicable failure/cancellation with explicit operation completion. Verify one application/window/event owner, SDL pumping where retained, keyboard/controller focus across UI/game/modal transitions, input release and healthy output. Reuse M4-02's multiport/device scenarios and M4-04's audio/pacing evidence instead of a second mapper or clock. Protect progress through shutdown and failed transitions. |
 | Access and automation | Check keyboard/controller navigation, visible focus, text scaling, role/name/state/action semantics and an applicable real assistive path on the claimed host. Use stable semantic/test identifiers and observable completion; avoid coordinate, fixed-sleep, incidental copy or tab-count assertions. Reuse Rust service tests and D20 agent operations, plus a small set of real UI journeys. Service/headless success alone does not qualify visible interaction or screen-reader behavior. |
@@ -3533,15 +4387,71 @@ that work. Existing diagnostics remain usable while a replacement is qualified.
 Use [player measurements](#player-experience-measurement-and-release-budgets)
 and a matched existing host path where applicable; do not invent universal FPS,
 latency, memory or package-size thresholds from toolkit marketing. Classify
-missing capabilities as unverified rather than a passing fallback. Record an
-adopt/narrow/reconsider result under [D13](FRONTEND.md#decision-checkpoint).
+missing capabilities as unverified rather than a passing fallback. Record
+actual acceptance and outstanding checks under [D13](FRONTEND.md#decision-checkpoint);
+the toolkit migration decision is already approved.
 
 Keep most policy/state verification in Rust and UI checks focused on actual
-interaction risk. Qt Quick Test is a candidate for component checks; headless
-component tests do not replace native presentation/lifecycle evidence. Run
+interaction risk. Most Slint semantic tests use fixed metrics without rendering.
+The contrast test takes headless software snapshots, checks the focus ring
+and samples text and background pixels without storing images.
+The pseudolocale test renders the default and compact layouts in software.
+It checks action bounds and reading order, long labels, doubled text size,
+ZIP picker layout, untranslated data and both forms of the controller
+activity message. The [archive tests](../crates/pinch64-slint/src/surface_tests/archive_tests.rs)
+exercise navigation, explicit selection and activation. Use a desktop
+journey to check that Cancel returns to Home and a fresh selection opens
+the intended member. Verify the resulting guest output and save bytes.
+
+For a desktop check, start the player with `PINCH64_PSEUDO_LOCALE=long`
+or `PINCH64_PSEUDO_LOCALE=rtl`. The first setting accents words and adds
+about 40% to their length, marking translations with `⟦` and `⟧`. The second
+also exercises right-to-left layout and word order. Check Home, play, Pause,
+Gamepads, Paks, Game progress and Keyboard at both sizes. Keep game titles,
+file names, controller lists supplied as data and filter patterns intact.
+Native choosers follow the system language. Unset the variable for ordinary
+play and repeat the walk at twice the desktop text size.
+
+The development MCP route can also supply software screenshots. Keep these
+checks separate from native presentation, input, dialog and device evidence. Run
 affected integration checks when their contracts or dependencies change, and
 release checks for the declared artifact scope. This plan adds no broad CI
 matrix, paid testing service, screenshot-golden suite or new per-PR report.
+
+### Authored player probe
+
+The [player probe](../crates/pinch64-desktop/examples/player-probe.rs)
+uses the [desktop cartridge helpers](../crates/pinch64-desktop/tests/support/mod.rs)
+and the [libdragon compatibility IPL3](../crates/pinch64-core/tests/fixtures/README.md).
+From the repository root on Linux, generate the four images in a fresh
+directory.
+
+```sh
+scratch="$(mktemp -d)" &&
+rustc --edition=2024 crates/pinch64-desktop/examples/player-probe.rs -o "$scratch/player-probe" &&
+"$scratch/player-probe" "$scratch/games"
+```
+
+The generator refuses an existing destination. Keep the images outside
+the repository. Start the player with a new `--profile` under the scratch
+directory. Use only disposable cards. The interactive images write SRAM
+on boot. With a Controller Pak on port 1, boot and each fresh Z press
+increment the first byte of its last block at `0x7fe0` and zero the other
+31 bytes. Check the card mounted on that port, which may be a different
+numbered card. The guest also sends a repeated stereo signal. Set
+`SDL_AUDIO_DRIVER=dummy` for visual or storage checks and record the
+actual audio route separately.
+
+| Image | Independent observation |
+| --- | --- |
+| `fill-input.z64` | With 8 MiB, expect a blue center. Hold N64 A for green and release for red. The first new save has four zero bytes followed by 32,764 bytes of `ff`. Each fresh B press and each cold boot increments the first big-endian word. Z advances the card counter separately. |
+| `alternate.z64` | Header byte `0x3f` changes from `0x30` to `0x31`. This enables the Joybus clock and can create a separate `.rtc` file. In a ZIP with both images, check that selecting this entry uses its own SRAM file. |
+| `blank-vi.z64` | No VI fields. Check the missing-picture observation after ten seconds of guest time. |
+| `dark-vi.z64` | Real VI fields with a black picture. Check that the player recognizes a picture. |
+
+Pause and inspect the complete save after play, then end and reopen with
+the same profile. Check a fresh input after reopening. Keep results for
+these authored programs separate from game compatibility claims.
 
 ## Graphics portability qualification
 
@@ -3603,13 +4513,143 @@ matrix, per-game CI job, new mandatory device lab or blanket suite requirement.
 Record each optional family's adopt/narrow/defer/reject or delivered outcome and
 outstanding work in its issue; an early pilot is not universal compatibility.
 
+### Cheat pilot
+
+`pinch64 cartridge run --cheats FILE` applies a GameShark code file: one
+`XXXXXXXX YYYY` code per line with `#` comments. The supported subset is 80/81
+cached stores, A0/A1 uncached stores, D0-D3 conditionals, the 50 repeater,
+F0/F1 boot-time stores and 88/89/A8/A9 button stores (see `pinch64_host::cheats`). The runner reads the file before boot and refuses
+it whole, with a line number, for any malformed or unsupported line: another
+code type, text that is not two hex fields, a byte value above `00FF`, an odd
+halfword address or repeat step, a conditional or repeater not followed by an
+80/81/88/89/A0/A1/A8/A9 store, or an address outside installed RDRAM (8 MiB with
+`--expansion-pak`).
+
+Codes are written for one game revision, where another revision can keep
+other data at the same address. Before its codes, a file can name the
+cartridges it is for: `cartridge NSME 00` names a header game code
+(`0x3B`-`0x3E`) and version byte (`0x3F`), and `cartridge sha256 HEX` the
+whole image in canonical byte order. A header line also accepts hacks
+and other dumps that keep the header; the digest is the strict choice, and
+the only one for a game code that is not four ASCII letters or digits.
+With any such line, the run refuses
+another cartridge, or a 64DD with no cartridge, before the first request,
+naming both. The lines are not codes: `--movie-out` does not record them,
+and snapshots and movies bind the cartridge already.
+`cartridge_lines_name_the_revisions_the_codes_are_for` covers the parser
+and the match.
+
+Boot-time F0/F1 codes are cached stores made once per boot: at the first
+request boundary after a cold boot or reset that finds the VI enabled,
+before the other codes, where mupen64plus-core makes them at its first VI.
+Boot-time codes set after that wait for the next reset. A game that
+enables the VI for a logo before it loads its main code, or a 64DD boot
+whose IPL enables it first, overwrites a boot-time patch to code loaded
+later, as under mupen64plus-core. Snapshots record whether a
+boot's codes have started, so a restore neither repeats nor skips them;
+`boot_time_cheats_apply_once_per_boot_when_codes_start` covers this.
+
+Button codes 88/89 (cached) and A8/A9 (uncached) store only before the
+requests where the host holds the GameShark button, as the device
+reads its own button. Like the other codes, they apply only while the
+game has the VI enabled (see below). The button is a host input, unbound by
+default: `--gameshark-press REQUEST` holds it before that request, and the
+libretro core's `pinch64_gameshark_button` option makes controller 1's
+Select the button. A conditional before a button code still decides
+whether it stores. Other code types, such as D8, are refused.
+`button_cheats_store_only_while_the_host_holds_the_gameshark_button` covers
+the session rule.
+
+The other codes apply in file order before every field request, but only while the
+game has the VI enabled (`VI_CTRL` selects a pixel type), which can start
+while the screen is still black; a game that turns the VI off pauses them.
+`cheats_apply_only_while_the_game_has_the_vi_enabled` in the host's
+cartridge tests covers the start, the pause and a state restored from boot.
+This rule is a deterministic host choice that reads guest state and the
+snapshot-recorded start of this boot's codes, so a restored snapshot or a
+replay applies codes at the same requests; the
+device runs its list from the game's interrupt handling. Applying codes from boot let
+boot code and early setup see the writes, and one retail game never
+produced a picture. A cached store writes the D-cache line that holds
+the address, so a program that keeps a value in a dirty line sees it. Unlike
+a CPU store, a cached store with no holding line writes RDRAM instead of
+allocating a line; the program's later loads see the same value. An uncached
+store writes RDRAM. Like the device's CPU stores, no store invalidates the
+I-cache. Unlike them, no store takes guest time. A code patch in RDRAM reaches the program when
+it next fills that I-cache line, and code still in the cache runs unchanged until
+then, so a patch to code that never leaves the cache may never take effect. A
+patch held in a D-cache line waits for that line's writeback. A cached store
+that no line holds reaches RDRAM sooner than the device's write-allocating CPU
+store would. Native loop regions and blocks check their words when the line
+changes, discard code built from the old words and warm up again. The core's
+`code_patch` tests patch a KSEG0 hot loop that a region or a block runs. Native,
+reference and stepped integer IR keep the old word while the line stays, then
+switch to the new one once the program invalidates the line, with matching state
+at every request. Guest stores to code and DMA overlays have their own tests.
+A conditional reads what the program would load. A store to RDRAM that is not
+mapped yet is skipped and counted. The report adds
+`Cheats N codes SHA-256 X stores S skipped K` (JSON `cheats`).
+
+The libretro core applies the frontend's cheat entries with the same
+parser and rule (see its [README](../crates/pinch64-libretro/README.md#cheats));
+`frontend_cheats_reach_the_value_the_game_keeps_in_its_cache` covers entry
+order, refusal, removal, state load and reset. A state records the
+SHA-256 of the active codes (as for a movie's `cheat` lines) and restores
+only into a session with the same cheats, or with none for a state saved
+without them; `a_snapshot_restores_only_with_the_cheats_it_was_saved_with`
+covers the refusals, which leave the machine unchanged. `--movie-out` records the
+codes as `cheat` lines, and `--movie` applies the movie's own codes and so
+refuses `--cheats` (see `--movie-out` under
+[headless cartridge field runs](#headless-cartridge-field-runs)). A trace
+binds no cheats, as it binds no input: `--verify-trace` needs the same
+`--cheats` file and `--gameshark-press` requests as the run that wrote it. Code-record files do not record
+cheats, so `--cheats` conflicts with `--code-verify`. The pilot does not
+cover a
+standalone player toggle.
+
+### Exact-base patches
+
+`pinch64 cartridge run --patch FILE` applies a BPS patch to the cartridge
+image before boot (`pinch64_host::patch`, written from the public BPS
+specification). Repeat `--patch` to apply several in the given order, each
+to the exact bytes the previous one produced. A patch's source CRC-32 and
+size must match either those bytes as given or their canonical z64 order,
+so a patch made for another revision, or for a byte order other than the
+given bytes or their z64 order, is refused before boot (startup stage
+`input`, as is a patch file that cannot be read); the report's `patches.applied[].source` says which
+view matched. The decoder checks the patch's own CRC-32, bounds every
+copy, refuses a target larger than the cartridge ROM aperture, and checks
+the result against the target CRC-32, and a result that is not a
+cartridge image is refused as the patched image. The run reads the image
+and patch files and never writes them; an output path that names a patch
+is refused like any other input.
+
+The patched image is the run's content: `cartridge_sha256`, and so
+movies, traces and snapshots, bind the patched image's canonical SHA-256,
+and the report keeps the original's under `patches.original_sha256` with
+each patch file's SHA-256. A movie recorded with patches replays only on the
+same patched image, whether `--patch` builds it or the file already holds it. Headless runs take saves only from explicit `--save`
+files, so patched progress stays apart unless the user passes the same
+file; separating a player's default progress waits for the Slint player
+(#370). The unit tests in `pinch64_host::patch` and
+`a_bps_patch_changes_the_image_that_boots_and_its_identity` use authored
+images and patches built by the specification, plus one hand-assembled
+patch whose checksums came from Python's zlib; no game data is involved.
+No patch from an independent BPS producer (Flips or beat) is checked in
+yet, so this is not yet the independently qualified fixture #419 asks for.
+
 ### Image clarity comparisons
 
 Use the [appearance choices](ENHANCEMENTS.md#resolution-and-appearance) to
 frame a concrete question. Can a player read a label or track a distant
 object more easily while moving? Compare the raw VI scanout and the actual
-composed Qt view separately. A headless frame hash cannot show the effect
-of [Qt's final sampling](../frontend/qt/player.cpp).
+composed standalone view separately. The [Slint window](../crates/pinch64-slint/ui/app-window.slint)
+requests smooth sampling of the [opaque image](../crates/pinch64-slint/src/video.rs)
+at the final aperture. Inspect that view on the named backend. A headless
+frame hash alone cannot show the sampling. Keep the
+[earlier Qt implementation](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/frontend/qt/player.cpp)
+as a historical reference. The table describes comparisons to run when
+both paths exist.
 
 | Trial | Internal scale | VI resampling | Final sampling | Question |
 | --- | --- | --- | --- | --- |
@@ -3732,6 +4772,14 @@ Check original archives and save bytes after corruption, truncation, unsupported
 formats, cancellation and attempted Open during play. Verify retry and an intact
 active session wherever the adapter allows opening a new source during play.
 
+On Windows and X11, drop one local file with both Copy and Move available.
+Check that the source receives Copy and the player opens that file. Repeat
+with Move alone, two different files and the same path twice. These gestures
+must leave Home idle without starting a game or creating progress. Check
+the original files after every drop. Delay a selection reply while opening
+another ZIP and canceling its member chooser. Returning to Home must leave
+the older drop invalid.
+
 For the ZIP scope, record both declared and actual expanded sizes. The maximum
 cartridge is the 252 MiB physical ROM aperture. Discovery can inspect up to two
 apertures of candidate output, while the selected decode retains a single image
@@ -3825,9 +4873,18 @@ cargo test -p pinch64-host --test sync_failure
 ### Ordinary-save recovery journey
 
 M4-03 owns validation and publication; M4-09 owns the standalone interaction.
-Reuse the writer, retained-copy/import fixtures and Qt workflow checks for the
-cartridge/Pak and storage scope the action claims.
+Reuse the writer and independent retained-copy/import fixtures for the
+cartridge/Pak and storage scope the action claims. Exercise the
+[Slint controls](../crates/pinch64-slint/README.md#manage-progress) and
+verify [files and completion](../crates/pinch64-player/README.md#writes-copies-and-recovery).
+Retain the earlier Qt workflow assertions as a reference.
 
+- Check a clock-only failure and a simultaneous cartridge save failure.
+  Pause must identify the affected files. Only the cartridge failure in
+  this pair blocks ending. Check the separate per-file reasons without
+  local paths in the report. Repair the cause in a disposable profile
+  and verify the retry. Exercise **Copy saves and end…** separately,
+  including cancellation, the completed receipt and the unchanged clock.
 - Start with distinguishable current and recovery contents for the same game
   or card. Through normal controls, cancel a selection, then recover into an
   occupied destination. Preserve the source and previous destination, keep the

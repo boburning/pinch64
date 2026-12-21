@@ -50,6 +50,11 @@
   ],
   "packageRules": [
     {
+      "description": "The GGRS and QUIC trials are outside the product workspace and not adopted; rerun them by hand instead.",
+      "matchFileNames": ["tools/ggrs-trial/**", "tools/quic-trial/**"],
+      "enabled": false
+    },
+    {
       "matchManagers": ["github-actions"],
       "pinDigests": true
     },
@@ -80,6 +85,12 @@
       "matchDepTypes": ["dev-dependencies"],
       "matchUpdateTypes": ["patch"],
       "groupName": "Rust test patch updates"
+    },
+    {
+      "description": "Keep the Slint toolkit, build tools and exact internal pins together.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["slint", "slint-build", "i-slint-backend-selector", "i-slint-backend-testing", "i-slint-compiler"],
+      "groupName": "Slint release family"
     },
     {
       "description": "The SDL wrapper, native binding and bundled source must agree.",

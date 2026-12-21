@@ -13,6 +13,13 @@ use crate::{
 
 const MIN_ROOM: u64 = 256;
 const MAX_ISSUES: u64 = 128;
+// A LUI head loads a global, so it also starts many longer loops that
+// change state every lap. Walk only as far as a short flag poll.
+const MAX_LUI_ISSUES: u64 = 12;
+
+// Instructions walked by the proof, read by the LUI walk-length test.
+#[cfg(test)]
+thread_local!(pub(super) static WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
 
 fn nearby_link(machine: &Machine) -> bool {
     (12..=504).contains(&machine.cpu.gpr[31].wrapping_sub(machine.cpu.pc.0))
@@ -63,6 +70,15 @@ impl Probes {
         }
         skipped
     }
+}
+
+/// LUI forming the base of the next load the walk can prove (LW, LHU
+/// or LD), as in an absolute flag poll. Reexamining the body of any
+/// other loop on each backedge costs more than running it.
+pub(super) fn lui_feeds_load(head: u32, next: u32) -> bool {
+    head >> 26 == 0x0f
+        && matches!(next >> 26, 0x23 | 0x25 | 0x37)
+        && (next >> 21) & 31 == (head >> 16) & 31
 }
 
 fn immediate_argument(word: u32) -> bool {
@@ -164,7 +180,7 @@ impl Poll {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Producer {
     Load(usize),
     #[cfg(feature = "native-cpu")]
@@ -233,7 +249,12 @@ impl Machine {
             return None;
         }
         let head = self.cached_kernel_instruction(start)?;
-        if !matches!(head >> 26, 0x23 | 0x03) {
+        let address_base = || {
+            self.cached_kernel_instruction(VirtualAddress(start.0 + 4))
+                .is_some_and(|next| lui_feeds_load(head, next))
+        };
+        let lui = head >> 26 == 0x0f && address_base();
+        if !matches!(head >> 26, 0x23 | 0x03) && !lui {
             // Only look through an immediate argument on evidence of
             // a JAL in the loop. The link is a hint, never a proof.
             let link = self.cpu.gpr[31];
@@ -258,7 +279,10 @@ impl Machine {
         let mut waits = Waits::default();
         let timed = self.cpu_stall.is_some();
         let mut needs_status = leading;
-        for retired in 1..=MAX_ISSUES {
+        let most = if lui { MAX_LUI_ISSUES } else { MAX_ISSUES };
+        for retired in 1..=most {
+            #[cfg(test)]
+            WALKED.with(|walked| walked.set(walked.get() + 1));
             if !pc.is_kseg0() || !pc.0.is_multiple_of(4) {
                 return None;
             }
@@ -422,10 +446,11 @@ impl Machine {
             }
             // A store before a call owes no interlock. Require a clean
             // boundary if the final instruction produces any other result.
-            // A register wait can pay for checking even a short loop.
+            // Earlier idle forms take the loops they cover. A short loop
+            // left here, such as a cached flag reload, has the same proof:
+            // nothing above depends on the lap length.
             // Do not extend other idle projections to an active RSP.
             if needs_status
-                || !leading && retired <= 24
                 || sample.is_some()
                 || producer.is_some_and(|p| p.internal_wait(head) != 0)
                 || cop0.status != initial.status

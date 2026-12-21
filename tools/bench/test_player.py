@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Authored Qt observations for the offline comparison. No game or device needed."""
+"""Authored Slint and published Qt observations. No game or device needed."""
 from contextlib import redirect_stdout
 import importlib.util
 import io
@@ -16,7 +16,7 @@ SPEC.loader.exec_module(player)
 
 
 def report():
-    # Fields consumed from PlayerModel::diagnosticReport in frontend/qt/player.cpp.
+    # Historical fields from the Qt player's PlayerModel::diagnosticReport.
     return {
         "scope": "pinch64-qt-player", "schema": 1, "outcome": "observed",
         "failure_category": "none",
@@ -59,6 +59,22 @@ def native():
         "compilation_ns": 15_000, "reused_blocks": 0, "reused_retired": 0,
     }
     return result
+
+
+def slint(value=None):
+    # Same observations in the format from crates/pinch64-slint/src/report.rs.
+    value = report() if value is None else value
+    value["scope"] = "pinch64-slint-player"
+    del value["build"]["qt_runtime"], value["backend"]["qt_graphics"]
+    value["build"]["slint_version"] = "1.19.1"
+    value["backend"].update(window_system="win32", slint_backend="winit",
+                            slint_renderer="femtovg-wgpu", slint_graphics="dx12")
+    session = value["session"]
+    session.update(cpu_engine="native" if "native_cpu" in session else "reference", rsp_engine="native",
+                   picture_quality={"mode": "fixed", "scale": 1, "reason": "only_qualified_setting"})
+    session["audio_callback"].setdefault("trimmed_frames", 0)
+    session["worker_pacing"].setdefault("guest_ticks", 375_000_000)
+    return value
 
 
 def markers(ticks=187_500_000):
@@ -109,6 +125,102 @@ class PlayerComparison(unittest.TestCase):
             self.assertNotIn("private", output.getvalue())
             self.assertNotIn("f" * 64, output.getvalue())
             return json.loads(output.getvalue())
+
+    def test_slint_compares_cpu_trials_on_the_same_observed_backend(self):
+        reference, candidate = slint(), slint(native())
+        candidate["session"]["audio_callback"]["trimmed_frames"] = 93
+        candidate["session"]["private"] = "private"
+        result = self.compare(reference, candidate)
+        self.assertIn("Slint", result["scope"])
+        first, second = result["samples"]
+        self.assertNotIn("native_retired", first["counters"])
+        self.assertEqual(second["counters"]["native_retired"], 75)
+        self.assertEqual(second["delta_from_first"]["trimmed_frames"], 93)
+        for value in (reference, candidate):
+            value["backend"].update(window_system="x11", slint_renderer="software", slint_graphics="software")
+            value["session"]["rsp_engine"] = "reference"
+        self.assertEqual(self.compare(reference, candidate)["requests"], 240)
+
+    def test_slint_interval_preserves_guest_clock_and_requires_a_single_setup(self):
+        before, after = map(slint, markers())
+        result = self.compare(before, after, qpc=QPC)
+        self.assertEqual(result["guest_ticks"], 187_500_000)
+        self.assertEqual(result["worker"]["late_bursts"], 2)
+        self.assertEqual(result["audio"]["trimmed_frames"], 3)
+        after["session"]["rsp_engine"] = "reference"
+        self.compare(before, after, qpc=QPC, error="same build")
+        self.compare(before, markers()[1], qpc=QPC, error="same build")
+
+    def test_slint_interval_cannot_span_a_restart_or_load(self):
+        # Resume has already cleared the state message. Even a small rewind
+        # can leave net progress positive and turn a 1x boundary into a miss.
+        before, after = map(slint, markers())
+        start, end = (r["session"]["worker_pacing"] for r in (before, after))
+        legacy = self.compare(before, after, qpc=QPC)
+        self.assertEqual(legacy["relative_to_1x"], "unresolved")
+        for timeline in (0, 3):
+            start["timeline"] = end["timeline"] = timeline
+            self.assertEqual(self.compare(before, after, qpc=QPC), legacy)
+        end["timeline"] += 1
+        self.compare(before, after, qpc=QPC, error="timeline")
+        end["guest_ticks"] -= 1_562_500
+        self.compare(before, after, qpc=QPC, error="timeline")
+
+    def test_slint_interval_requires_consistent_timeline_evidence(self):
+        for i in (0, 1):
+            pair = list(map(slint, markers()))
+            pair[i]["session"]["worker_pacing"]["timeline"] = 0
+            self.compare(*pair, qpc=QPC, error="timeline")
+        for invalid in (False, -1, 1.0, "1", None, 2**63):
+            with self.subTest(invalid=invalid):
+                pair = list(map(slint, markers()))
+                for item in pair:
+                    item["session"]["worker_pacing"]["timeline"] = invalid
+                self.compare(*pair, qpc=QPC, error="timeline")
+
+    def test_distinct_frontends_and_mismatched_slint_observations_do_not_compare(self):
+        published = report()
+        published["backend"]["qt_graphics"] = "unavailable"
+        self.assertIn("Qt", self.compare(published, published)["scope"])
+        self.compare(report(), slint(), error="scope differs")
+        self.compare(slint(), report(), error="scope differs")
+        for path, value in [
+            ("build.slint_version", "1.19.2"), ("backend.slint_graphics", "vulkan"),
+            ("backend.window_system", "x11"), ("session.rsp_engine", "reference"),
+            ("session.picture_quality.scale", 2), ("session.worker_pacing.guest_ticks", 375_000_001),
+        ]:
+            with self.subTest(path=path):
+                other = slint()
+                target = other
+                *parents, key = path.split(".")
+                for parent in parents:
+                    target = target[parent]
+                target[key] = value
+                self.compare(slint(), other, error="differs")
+
+    def test_missing_or_inconsistent_slint_evidence_fails_even_if_both_reports_agree(self):
+        for path, value in [
+            ("build.slint_version", "unavailable"), ("backend.window_system", "unavailable"),
+            ("backend.slint_backend", "headless"), ("backend.guest_vulkan.rdram", "unavailable"),
+            ("backend.slint_renderer", "unavailable"), ("backend.slint_graphics", "unavailable"),
+            ("backend.slint_graphics", "software"), ("backend.guest_vulkan.api_version", 0),
+            ("session.cpu_engine", "native"), ("session.rsp_engine", "unavailable"),
+            ("session.picture_quality.scale", True),
+        ]:
+            with self.subTest(path=path):
+                sample = slint()
+                target = sample
+                *parents, key = path.split(".")
+                for parent in parents:
+                    target = target[parent]
+                target[key] = value
+                self.compare(sample, sample, error="report 1:")
+        sample = slint(native())
+        sample["session"]["cpu_engine"] = "reference"
+        self.compare(sample, sample, error="CPU engine")
+        sample = slint()
+        del sample["session"]["audio_callback"]["trimmed_frames"]
+        self.compare(sample, sample, error="trimmed_frames")
 
     def test_interval_uses_both_clock_brackets_and_only_current_run_peaks(self):
         result = self.compare(*markers(), qpc=QPC)

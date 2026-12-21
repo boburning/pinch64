@@ -19,20 +19,25 @@
 mod audio;
 mod cartridge;
 pub mod cartridge_clock;
+pub mod cheats;
 #[cfg(feature = "archive-content")]
 pub mod content;
 #[cfg(feature = "rdp")]
 mod draws;
 pub mod game_boy_save;
 mod input;
+pub mod movie;
 mod pacing;
 mod pak_space;
+pub mod patch;
 mod ports;
 #[cfg(feature = "rdp")]
 mod render;
 pub mod save_migration;
 pub mod script;
+pub mod session;
 mod storage;
+mod voice;
 
 pub use audio::{OUTPUT_RATE, QueueSteering, Resampler};
 pub use cartridge::{
@@ -42,13 +47,15 @@ pub use cartridge::{
 };
 #[cfg(feature = "rdp")]
 pub use draws::{DrawTarget, RdpDraws};
-pub use input::{StickTravel, gameplay_input};
+pub use input::{ButtonLatch, LATCHABLE_BUTTONS, StickTravel, gameplay_input};
 pub use pacing::{PaceDecision, Pacer, WorkBudget, pace_for};
 pub use pak_space::{PakNote, PakSpace, new_controller_pak, pak_directory};
 pub use pinch64_core::{
     CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };
-pub use pinch64_core::{CartridgeClock, PakChange, PakChangeError};
+pub use pinch64_core::{
+    CartridgeClock, MOUSE_BUTTONS, MouseInput, PakChange, PakChangeError, Utterance, VoiceOutcomes,
+};
 pub use pinch64_core::{Sc64AttachError, SdCardImage, SdCardImageError};
 #[cfg(feature = "rdp")]
 pub use pinch64_rdp::{
@@ -65,6 +72,7 @@ pub use storage::{
     create_owned_state, output_aliases, previous_save_name, same_path_name, write_owned_state,
     write_state,
 };
+pub use voice::voice_word_name;
 
 use pinch64_core::{
     AudioBatch, ControllerState, ExecutionExit, Machine, PhysicalAddress, RunReport, SnapshotError,
@@ -364,6 +372,49 @@ pub fn trace_line(
     format!("{field} {} {video} {audio}", hex(digest))
 }
 
+/// Check that `line` is a [`trace_line`] for `field`: the field number,
+/// 64 lowercase hexadecimal digits of state digest, then `-` or `WxH:SHA256`
+/// for video and `-` or `FRAMES:SHA256` for audio, separated by single spaces.
+pub fn check_trace_line(field: u64, line: &str) -> Result<(), String> {
+    let tokens: Vec<&str> = line.split(' ').collect();
+    let [number, digest, video, audio] = tokens[..] else {
+        return Err("expected FIELD DIGEST VIDEO AUDIO".to_owned());
+    };
+    if number != field.to_string() {
+        return Err(format!("expected request {field}, found {number:?}"));
+    }
+    if !is_sha256(digest) {
+        return Err("the state digest is not 64 lowercase hexadecimal digits".to_owned());
+    }
+    if !(video == "-" || counted(video, true)) {
+        return Err("the video column is not - or WxH:SHA256".to_owned());
+    }
+    if !(audio == "-" || counted(audio, false)) {
+        return Err("the audio column is not - or FRAMES:SHA256".to_owned());
+    }
+    Ok(())
+}
+
+/// `FRAMES:SHA256`, or `WxH:SHA256` for video.
+fn counted(token: &str, video: bool) -> bool {
+    let Some((count, digest)) = token.split_once(':') else {
+        return false;
+    };
+    let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let count_ok = if video {
+        count
+            .split_once('x')
+            .is_some_and(|(width, height)| number(width) && number(height))
+    } else {
+        number(count)
+    };
+    count_ok && is_sha256(digest)
+}
+
+pub(crate) fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Expand big-endian RGBA5551 pixels to XRGB8888 by bit replication. Alpha is
 /// dropped: libretro's XRGB8888 has no alpha channel.
 pub fn to_xrgb8888(frame: &VideoFrame, out: &mut Vec<u32>) {
@@ -381,6 +432,27 @@ pub fn to_xrgb8888(frame: &VideoFrame, out: &mut Vec<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trace_lines_follow_the_trace_format() {
+        let digest = "87dbc3d1060a5c16d8dfaf64ff2043d93ecdc05b828d05b96052b4cf96daad99";
+        assert!(check_trace_line(0, &format!("0 {digest} - -")).is_ok());
+        assert!(check_trace_line(3, &format!("3 {digest} 640x480:{digest} 735:{digest}")).is_ok());
+        for bad in [
+            format!("1 {digest} - -"),
+            format!("0 {digest} -"),
+            format!("0 {digest} - - extra"),
+            format!("0 {} - -", digest.to_uppercase()),
+            format!("0 {digest} 640:{digest} -"),
+            format!("0 {digest} - x:{digest}"),
+            format!("0 {digest}  -"),
+        ] {
+            assert!(check_trace_line(0, &bad).is_err(), "{bad}");
+        }
+        // What `trace_line` writes is accepted.
+        let line = trace_line(7, &[0xab; 32], Some((1, 1, &[0x00ff_0000])), &[[1, -1]]);
+        assert!(check_trace_line(7, &line).is_ok(), "{line}");
+    }
 
     const FIXTURE: &[u8] = include_bytes!("../../../cases/m1-input-video-audio/program.bin");
     /// Samples 1 and 2 of cases/m1-input-video-audio/README.md.

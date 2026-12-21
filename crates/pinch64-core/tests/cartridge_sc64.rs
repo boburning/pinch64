@@ -12,7 +12,7 @@
 
 use pinch64_core::{
     Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunRequest, Sc64AttachError,
-    SdCardImage, SdCardImageError, VirtualAddress,
+    Sc64UsbPacket, SdCardImage, SdCardImageError, SdCardWrites, SdCardWritesError, VirtualAddress,
 };
 use std::sync::Arc;
 
@@ -435,25 +435,27 @@ fn deinit_releases_the_card_until_the_next_init() {
 
 /// Run `program` and expect it to stop at its last store without effects.
 fn assert_stops_at_last_store(program: Program, card: Option<SdCardImage>, address: u64) {
+    assert_stops_at_last(program, card, address, Access::Store);
+}
+
+/// Run `program` and expect it to stop at its last access without effects.
+fn assert_stops_at_last(program: Program, card: Option<SdCardImage>, address: u64, access: Access) {
     let mut machine = machine(&program, card);
-    let stores = program.len() - 1;
-    assert_eq!(
-        run(&mut machine, 3 + stores),
-        ExecutionExit::BudgetExhausted
-    );
+    let stop = ExecutionExit::UnsupportedAddress {
+        address: VirtualAddress(address),
+        access,
+    };
+    assert_eq!(run(&mut machine, 100_000), stop);
+    let last = 0xffff_ffff_a000_0000 + 4 * (program.len() - 1);
+    assert_eq!(machine.observe_cpu().pc, VirtualAddress(last));
+    // Nothing changed: trying again stops the same way.
     let before = machine.state_digest();
     let report = machine.run(RunRequest {
         stop_at: None,
         instruction_budget: 1,
         event_at: None,
     });
-    assert_eq!(
-        report.exit,
-        ExecutionExit::UnsupportedAddress {
-            address: VirtualAddress(address),
-            access: Access::Store,
-        }
-    );
+    assert_eq!(report.exit, stop);
     assert_eq!(report.retired, 0);
     assert_eq!(machine.state_digest(), before);
 }
@@ -501,10 +503,12 @@ fn work_outside_the_modeled_subset_stops_at_the_store() {
         .sw(T2, 0, T0);
     assert_stops_at_last_store(interrupt, None, scr);
 
-    // USB, which needs a host endpoint.
+    // USB_READ, which waits for data the host never sends.
     let usb = Program::start()
         .unlock()
-        .li(T2, u32::from(b'M'))
+        .store(0x1ffe_0000, 4, T0)
+        .store(4, 8, T0)
+        .li(T2, u32::from(b'm'))
         .sw(T2, 0, T0);
     assert_stops_at_last_store(usb, None, scr);
 
@@ -540,6 +544,104 @@ fn the_board_is_a_cold_launch_choice_for_a_cartridge() {
 
     let mut machine = Machine::new(VirtualAddress(0xffff_ffff_a000_0000));
     assert_eq!(machine.attach_sc64(None), Err(Sc64AttachError::NoCartridge));
+}
+
+#[test]
+fn saved_card_writes_resume_in_a_new_session_under_the_same_card() {
+    let write = Program::start()
+        .unlock()
+        .command(b'i', 0, 1)
+        .store(u32::from_be_bytes(*b"NEW!"), 0x200, T1)
+        .command(b'I', 2, 0)
+        .command(b'S', 0x1ffe_0000, 2);
+    let image = card();
+    let mut first = machine(&write, Some(image.clone()));
+    let before = first.snapshot();
+    assert!(before.matches_sd_card_writes(&first));
+    run_program(&mut first, &write);
+    // Save protection can tell a state from before the writes.
+    assert!(!before.matches_sd_card_writes(&first));
+    assert!(first.snapshot().matches_sd_card_writes(&first));
+    let writes = first.sd_card_writes().unwrap();
+    assert_eq!(writes.len(), 2);
+    let file = writes.to_file(&image);
+    assert_eq!(SdCardWrites::from_file(&image, &file), Ok(writes.clone()));
+
+    // A later session reads sector 3 back from the resumed card.
+    let read = Program::start()
+        .unlock()
+        .command(b'i', 0, 1)
+        .command(b'I', 3, 0)
+        .command(b's', 0x1ffe_0000, 1)
+        .lw(12, 0, T1);
+    let mut second = machine(&read, Some(image.clone()));
+    let snapshot = second.snapshot();
+    assert!(second.set_sd_card_writes(writes.clone()));
+    assert_eq!(second.sd_card_writes(), Some(writes.clone()));
+    // The card keeps its identity, so a state from either session matches.
+    assert!(snapshot.matches_sd_card(&second));
+    run_program(&mut second, &read);
+    assert_eq!(register(&second, 12), u32::from_be_bytes(*b"NEW!"));
+    // Only a cold machine with a card takes writes.
+    assert!(!second.set_sd_card_writes(SdCardWrites::default()));
+    let mut empty_slot = machine(&read, None);
+    assert!(!empty_slot.set_sd_card_writes(writes.clone()));
+    assert_eq!(empty_slot.sd_card_writes(), None);
+    // A missing board counts as no writes; board mismatches are
+    // matches_sd_card's to report.
+    assert!(
+        bare_machine(&read)
+            .snapshot()
+            .matches_sd_card_writes(&empty_slot)
+    );
+    assert!(!bare_machine(&read).snapshot().matches_sd_card(&empty_slot));
+    assert!(writes.matches(&second) && !writes.matches(&empty_slot));
+    assert_eq!(
+        SdCardWrites::max_file_bytes(&image),
+        44 + 4 * (4 + 512),
+        "the header and four numbered sectors"
+    );
+}
+
+#[test]
+fn card_writes_files_are_refused_unless_they_fit_their_card() {
+    let image = card();
+    let mut sector = vec![0; 512];
+    sector[0] = 1;
+    let file = |count: u32, entries: &[(u32, &[u8])]| {
+        let mut bytes = b"P64SDW\x00\x01".to_vec();
+        bytes.extend(image.sha256());
+        bytes.extend(count.to_be_bytes());
+        for (number, data) in entries {
+            bytes.extend(number.to_be_bytes());
+            bytes.extend(*data);
+        }
+        bytes
+    };
+    let good = file(1, &[(3, &sector)]);
+    let writes = SdCardWrites::from_file(&image, &good).unwrap();
+    assert_eq!(writes.to_file(&image), good);
+    for bad in [
+        file(1, &[(4, &sector)]),               // past the card
+        file(2, &[(1, &sector), (1, &sector)]), // a sector twice
+        file(1, &[(1, &sector[..511])]),        // cut short
+        file(0, &[(1, &sector)]),               // trailing bytes
+        file(5, &[]),                           // more sectors than the card
+        good[1..].to_vec(),                     // no magic
+    ] {
+        assert_eq!(
+            SdCardWrites::from_file(&image, &bad),
+            Err(SdCardWritesError::Format)
+        );
+    }
+    let other = SdCardImage::new(vec![0; 512].into()).unwrap();
+    assert_eq!(
+        SdCardWrites::from_file(&other, &good),
+        Err(SdCardWritesError::OtherCard)
+    );
+    // A writes file outside the card's sectors does not resume.
+    let mut machine = machine(&Program::start(), Some(other));
+    assert!(!machine.set_sd_card_writes(writes));
 }
 
 #[test]
@@ -716,4 +818,259 @@ fn a_carried_board_starts_again_with_the_card_contents() {
     let mut target = bare_machine(&after);
     assert_eq!(target.carry_sc64_from(&boardless), Ok(false));
     assert!(target.attach_sc64(None).is_ok());
+}
+
+/// The libdragon `usb_sc64_write` debug area: the last 8 MiB of SDRAM.
+const DEBUG_AREA: u32 = 0x1380_0000;
+
+/// Copy the first `length` bytes of RDRAM, the program itself, to SDRAM at
+/// `cart` with ROM writes enabled, as libdragon's `usb_sc64_write` does.
+fn write_sdram(program: Program, cart: u32, length: u32) -> Program {
+    program
+        .command(b'C', 1, 1)
+        .li(T2, 0)
+        .sw(T2, 0x00, PI)
+        .li(T2, cart)
+        .sw(T2, 0x04, PI)
+        .li(T2, length - 1)
+        .sw(T2, 0x08, PI)
+        .wait_for_pi()
+        .command(b'C', 1, 0)
+}
+
+fn program_bytes(machine: &Machine, length: usize) -> Vec<u8> {
+    machine
+        .observe_bytes(PhysicalAddress(0), length)
+        .unwrap()
+        .to_vec()
+}
+
+fn usb_program() -> Program {
+    let program = Program::start()
+        .unlock()
+        .command(b'U', 0, 0x55)
+        .lw(12, 4, T0) // never busy
+        .lw(13, 8, T0) // DATA1 stays
+        .command(b'u', 0, 0)
+        .lw(14, 4, T0) // nothing to read
+        .lw(15, 8, T0)
+        .store(u32::from_be_bytes(*b"HI!\n"), 0x100, T1)
+        .command(b'M', 0x1ffe_0100, 0x0100_0004)
+        .lw(16, 4, T0); // the translated address
+    write_sdram(program, DEBUG_AREA, 16)
+        .command(b'M', 0x1000_0000 | DEBUG_AREA, 0x0500_0010)
+        .lw(17, 4, T0)
+        .lw(18, 0, T0)
+}
+
+#[test]
+fn usb_writes_reach_the_host_from_the_buffer_and_written_sdram() {
+    let program = usb_program();
+    let mut machine = machine(&program, None);
+    assert_eq!(run(&mut machine, 20_000), ExecutionExit::BudgetExhausted);
+    assert_eq!(register(&machine, 12), 0);
+    assert_eq!(register(&machine, 13), 0x55);
+    assert_eq!(register(&machine, 14), 0);
+    assert_eq!(register(&machine, 15), 0);
+    assert_eq!(register(&machine, 16), 0x0500_0100);
+    assert_eq!(register(&machine, 17), DEBUG_AREA - 0x1000_0000);
+    // No error, the command still names USB_WRITE.
+    assert_eq!(register(&machine, 18) & 0x4000_ffff, u32::from(b'M'));
+    let output = machine.take_sc64_usb_output();
+    assert_eq!(output.dropped, 0);
+    assert_eq!(
+        output.packets,
+        [
+            Sc64UsbPacket {
+                datatype: 1,
+                bytes: b"HI!\n".to_vec(),
+            },
+            Sc64UsbPacket {
+                datatype: 5,
+                bytes: program_bytes(&machine, 16),
+            },
+        ]
+    );
+    assert_eq!(machine.take_sc64_usb_output(), Default::default());
+    // Without a board there is nothing to drain.
+    assert_eq!(
+        bare_machine(&program).take_sc64_usb_output(),
+        Default::default()
+    );
+}
+
+#[test]
+fn usb_writes_report_firmware_address_errors() {
+    let program = Program::start()
+        .unlock()
+        .command(b'M', 0x1ffe_0000, 0x0100_0000) // empty packet
+        .lw(12, 4, T0)
+        .command(b'M', 0x0400_0000, 0x0100_0004) // unmapped
+        .lw(13, 4, T0)
+        .command(b'M', 0x1ffe_1ffc, 0x0100_0008) // past the buffer
+        .lw(14, 4, T0)
+        .command(b'M', 0x1ffc_0000, 0x0100_0004) // flash: not a USB source
+        .lw(16, 4, T0)
+        .command(b'M', 0x1400_0000, 0x0100_0004)
+        .lw(17, 4, T0)
+        .lw(15, 0, T0);
+    let mut machine = machine(&program, None);
+    run_program(&mut machine, &program);
+    // CFG_ERROR_INVALID_ADDRESS
+    assert_eq!(register(&machine, 12), 0x0100_0003);
+    assert_eq!(register(&machine, 13), 0x0100_0003);
+    assert_eq!(register(&machine, 14), 0x0100_0003);
+    assert_eq!(register(&machine, 16), 0x0100_0003);
+    assert_eq!(register(&machine, 17), 0x0100_0003);
+    assert_eq!(register(&machine, 15) & 0x4000_0000, 0x4000_0000);
+    assert!(machine.take_sc64_usb_output().packets.is_empty());
+}
+
+#[test]
+fn sdram_outside_the_model_stops_before_any_effect() {
+    let scr = 0xffff_ffff_bfff_0000;
+    let pi_rd_len = 0xffff_ffff_a460_0008;
+    let pi_wr_len = 0xffff_ffff_a460_000c;
+    // SDRAM the guest never wrote, and SDRAM holding the cartridge image.
+    for address in [0x1000_0000 | DEBUG_AREA, 0x1000_0000] {
+        let program = Program::start()
+            .unlock()
+            .store(address, 4, T0)
+            .store(0x0100_0004, 8, T0)
+            .li(T2, u32::from(b'M'))
+            .sw(T2, 0, T0);
+        assert_stops_at_last_store(program, None, scr);
+    }
+    // A packet from an odd buffer address.
+    let odd = Program::start()
+        .unlock()
+        .store(0x1ffe_0001, 4, T0)
+        .store(0x0100_0004, 8, T0)
+        .li(T2, u32::from(b'M'))
+        .sw(T2, 0, T0);
+    assert_stops_at_last_store(odd, None, scr);
+    // A packet that runs past what the guest wrote.
+    let partly = write_sdram(Program::start().unlock(), DEBUG_AREA, 16)
+        .store(DEBUG_AREA, 4, T0)
+        .store(0x0100_0012, 8, T0)
+        .li(T2, u32::from(b'M'))
+        .sw(T2, 0, T0);
+    assert_stops_at_last_store(partly, None, scr);
+    // Writing over the cartridge image.
+    assert_stops_at_last_store(
+        dma(
+            Program::start().unlock().command(b'C', 1, 1),
+            0x1000_0000,
+            16,
+            0x08,
+        ),
+        None,
+        pi_rd_len,
+    );
+    // Writing SDRAM with ROM writes disabled.
+    assert_stops_at_last_store(
+        dma(Program::start().unlock(), DEBUG_AREA, 16, 0x08),
+        None,
+        pi_rd_len,
+    );
+    // Reading written SDRAM back by DMA or by a load.
+    assert_stops_at_last_store(
+        dma(
+            write_sdram(Program::start().unlock(), DEBUG_AREA, 16),
+            DEBUG_AREA + 8,
+            16,
+            0x0c,
+        ),
+        None,
+        pi_wr_len,
+    );
+    let load = write_sdram(Program::start().unlock(), DEBUG_AREA, 16)
+        .lui(T2, 0xb380)
+        .lw(12, 12, T2);
+    assert_stops_at_last(load, None, 0xffff_ffff_b380_000c, Access::Load);
+    // Bytes beside the written ones still read as before.
+    let beside = write_sdram(Program::start().unlock(), DEBUG_AREA, 16)
+        .lui(T2, 0xb380)
+        .lw(12, 16, T2);
+    let mut machine = machine(&beside, None);
+    assert_eq!(run(&mut machine, 20_000), ExecutionExit::BudgetExhausted);
+    // The open-bus word: the low address halfword twice.
+    assert_eq!(register(&machine, 12), 0x0010_0010);
+}
+
+#[test]
+fn written_sdram_survives_snapshots_but_sent_packets_stay_with_the_host() {
+    let program = usb_program();
+    let mut machine = machine(&program, None);
+    // Run until the SDRAM copy finished, before the second USB_WRITE.
+    let mut snapshot = None;
+    for _ in 0..20_000 {
+        assert_eq!(run(&mut machine, 1), ExecutionExit::BudgetExhausted);
+        let output = machine.take_sc64_usb_output();
+        if !output.packets.is_empty() {
+            assert_eq!(output.packets.len(), 1);
+            snapshot = Some(machine.snapshot());
+            break;
+        }
+    }
+    let snapshot = snapshot.expect("the buffer packet was sent");
+    let digest = machine.state_digest();
+    assert_eq!(run(&mut machine, 20_000), ExecutionExit::BudgetExhausted);
+    let finished = machine.state_digest();
+    let sent = machine.take_sc64_usb_output();
+    assert_eq!(sent.packets.len(), 1);
+
+    // An undrained packet stays through a restore.
+    machine.restore(&snapshot);
+    assert_eq!(machine.state_digest(), digest);
+    assert_eq!(run(&mut machine, 20_000), ExecutionExit::BudgetExhausted);
+    let undrained = machine.take_sc64_usb_output();
+    assert_eq!(machine.state_digest(), finished);
+    assert_eq!(undrained, sent);
+    // A snapshot carries no host output.
+    machine.restore(&snapshot);
+    assert_eq!(run(&mut machine, 20_000), ExecutionExit::BudgetExhausted);
+    let with_packet = machine.snapshot();
+    assert_eq!(machine.take_sc64_usb_output(), sent);
+    machine.restore(&with_packet);
+    assert_eq!(machine.take_sc64_usb_output(), Default::default());
+
+    // An encoded snapshot carries the written SDRAM.
+    let mut decoded_machine = self::machine(&program, None);
+    let decoded =
+        pinch64_core::Snapshot::from_bytes(&snapshot.to_bytes(), &decoded_machine).unwrap();
+    decoded_machine.restore(&decoded);
+    assert_eq!(decoded_machine.state_digest(), digest);
+    assert_eq!(
+        run(&mut decoded_machine, 20_000),
+        ExecutionExit::BudgetExhausted
+    );
+    assert_eq!(decoded_machine.state_digest(), finished);
+    assert_eq!(decoded_machine.take_sc64_usb_output(), sent);
+}
+
+#[test]
+fn a_carried_board_keeps_undrained_packets_but_not_sdram() {
+    let program = usb_program();
+    let mut first = machine(&program, None);
+    assert_eq!(run(&mut first, 20_000), ExecutionExit::BudgetExhausted);
+
+    // After the power cycle the SDRAM copy is gone.
+    let after = Program::start()
+        .unlock()
+        .store(0x1000_0000 | DEBUG_AREA, 4, T0)
+        .store(0x0100_0004, 8, T0)
+        .li(T2, u32::from(b'M'))
+        .sw(T2, 0, T0);
+    let mut second = bare_machine(&after);
+    assert_eq!(second.carry_sc64_from(&first), Ok(true));
+    let sent = first.take_sc64_usb_output();
+    assert_eq!(sent.packets.len(), 2);
+    let stores = after.len() - 1;
+    assert_eq!(run(&mut second, 3 + stores), ExecutionExit::BudgetExhausted);
+    assert!(matches!(
+        run(&mut second, 1),
+        ExecutionExit::UnsupportedAddress { .. }
+    ));
+    assert_eq!(second.take_sc64_usb_output(), sent);
 }

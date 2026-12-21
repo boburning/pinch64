@@ -24,7 +24,7 @@ the page, counts, labels, links and dated history from those inputs.
 | New test or retest | The tester adds cleared evidence to [docs/compatibility.json](../../docs/compatibility.json) under the tested revision. Keep older observations and their IDs. Remove a matching [Not tried yet](../../site/not-tried.json) entry in that PR. This optional list can stay empty. |
 | Unattended survey | The tester runs the [survey merge](../bench/README.md#survey-a-private-collection) with its evidence link and reviews the diff. Keep images, paths and unsettled runs private. The site generates a description only for entries backed entirely by surveys. A survey proves at most boot. |
 | New or changed player claim, contrary result or changed default | The author and reviewer check the affected summary, setup, players, saves and ending against the [evidence rules](../../docs/TESTING.md#compatibility-evidence-levels). Write player advice in the inventory. Explain changed claims with the relevant IDs in the PR. |
-| Stage, target, policy, navigation or link destination changes | The site maintainer updates the affected text or link in [site/index.html](../../site/index.html) or [build.py](build.py). Keep the public Qt theme and text wordmark. Leave private art out. |
+| Stage, target, policy, navigation or link destination changes | The site maintainer updates the affected text or link in [site/index.html](../../site/index.html) or [build.py](build.py). Keep the approved public Pinch64 visual tokens and text wordmark across the [Slint transition](../../docs/SLINT_MIGRATION.md#future-roadmap-work). Leave private art out. |
 | Presentation or filtering defect | The site maintainer fixes the template, style, script or generator and checks the affected behavior using [local verification](#local-verification). |
 | Package or channel changes | The release owner updates [assets, labels and notes](#application-download-labels) on GitHub Releases. The site selects the corresponding build or download action. |
 | Ordinary code change, issue closure, Project #3 update or guide edit at a stable URL | Update only the source of that information. These changes need no separate website edit or manual refresh. |
@@ -67,7 +67,7 @@ opposite outcomes via `compared_with`.
 ## Application download labels
 
 Follow the [preview criteria](../../docs/IMPLEMENTATION_PLAN.md#december-15-audit-follow-through)
-and [package handoff](../package/README.md#tag-build-and-handoff). Candidate
+and [candidate and release scope](../package/README.md#candidate-and-release-scope). Candidate
 tags only rehearse builds. Before publication, attach the approved application
 assets and give each a GitHub release **label** starting with
 `Pinch64 package: ` and a clear description of target, architecture and type,
@@ -75,6 +75,21 @@ for example `Pinch64 package: Linux x86-64 libretro core`. Keep that prefix
 off source, symbols, logs and checksum files. In the release notes provide
 or link to source, notices, requirements, limitations, trusted digests and
 version-matched [player guidance](../package/PLAYER.md).
+
+Within an eligible release, Windows ZIP and Linux AppImage lead the
+standalone choices. The Linux archive stays visible as the option that
+runs without FUSE. Libretro cores have their own section for frontend
+users. Labels and filenames organize packages only after approval; familiar
+filenames never supply approval. Historical labels and names remain usable,
+and other approved formats remain in a secondary group. Clearly named source,
+runtime-source, symbol, log and checksum files cannot become application
+downloads, even if they receive a package label by mistake.
+
+Missing platform downloads are stated explicitly. Never fill a missing
+platform with an asset from a different release. File details retain the
+exact name and available digest without crowding the initial choice.
+Release notes and their source links stay accessible through **All releases
+on GitHub**, including when no application package is approved.
 
 Each channel shows its newest published `v`-tagged release with an eligible
 uploaded, nonempty package. Other releases, such as the players' Qt sources,
@@ -196,6 +211,11 @@ local links and unique IDs. For interface changes, exercise these cases.
   Fit two short written verdicts at 390 × 664 and 1440 × 900 before scrolling.
   Read the complete reasons on scroll. Try expanded evidence and a long
   query at 320 px and across the wide layout breakpoint.
+- In Downloads, use an approved fixture with both standalone players, the
+  Linux archive and both cores. Check the two primary choices, visible
+  FUSE-free archive, separate core links and expandable file details at
+  desktop and mobile widths. Repeat with an unlabelled preview, a missing
+  platform and a withdrawal that leaves only an older approved release.
 
 Output is disposable and belongs under `target/` or outside the checkout.
 The generator refuses source directories and unowned existing output. It

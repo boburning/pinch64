@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Failure-path checks for the skill drift/provenance gate and its scoped writer."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -80,6 +81,23 @@ class SkillGateTests(unittest.TestCase):
             module.maintain(self.root, True)
         self.assertFalse((self.root / ".claude").exists())
 
+    def test_active_adaptation_requires_its_pinned_license(self):
+        notice = b"Example notice\n"
+        path = self.source.with_name("LICENSE.txt")
+        path.write_bytes(notice)
+        with self.assertRaisesRegex(ValueError, "provenance"):
+            module.maintain(self.root, True)
+        self.record.write_text(json.dumps({"version": 1, "adaptations": [{
+            "skill": "example", "revision": "a" * 40, "source_sha256": "b" * 64,
+            "license_sha256": hashlib.sha256(notice).hexdigest()}]}))
+        self.assertEqual(module.maintain(self.root, True), (1, 2))
+        self.assertEqual(module.maintain(self.root), (1, 0))
+        path.write_bytes(notice + b"changed")
+        with self.assertRaisesRegex(ValueError, "license"):
+            module.maintain(self.root, True)
+        mirror = self.root / ".claude/skills/example/LICENSE.txt"
+        self.assertEqual(mirror.read_bytes(), notice)
+
     def test_local_headings_and_tools_before_refresh(self):
         guide = self.root / "guide.md"
         guide.write_text("## Run: A/B\n## Run: A/B\n~~~sh\n# Example only\n~~~\n")
@@ -102,6 +120,15 @@ class SkillGateTests(unittest.TestCase):
 
 
 class EvaluationFixtureTests(unittest.TestCase):
+    def test_retired_workflow_keeps_its_record_and_license(self):
+        folder = Path(__file__).with_name("evals") / "retired-qml"
+        record = (folder / "provenance.json").read_bytes()
+        self.assertEqual(hashlib.sha256(record).hexdigest(),
+                         "4f2abc857db5455c492a21d5ef827efa09f014e752c5549bf6d0b818ee86482d")
+        adaptation, = json.loads(record)["adaptations"]
+        notice = (folder / "LICENSE.txt").read_bytes()
+        self.assertEqual(hashlib.sha256(notice).hexdigest(), adaptation["license_sha256"])
+
     def test_recorded_tasks_have_prompts_and_criteria(self):
         folder = Path(__file__).with_name("evals")
         tasks = json.loads((folder / "tasks.json").read_text(encoding="utf-8"))

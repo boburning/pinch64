@@ -17,6 +17,15 @@
 //! The SD card is a read-only host image plus a machine-owned record of
 //! written sectors. Commands and windows outside the modeled subset are
 //! refused before any effect, so the CPU stops at the store or load.
+//!
+//! The USB port has a virtual host attached that takes each packet the
+//! moment the firmware sends it and never sends anything back, so
+//! USB_WRITE_STATUS always reads idle and USB_READ_STATUS reads no data.
+//! USB_WRITE sends from the data buffer or from SDRAM the guest wrote by PI
+//! DMA with ROM writes enabled. SDRAM is modeled only past the cartridge
+//! image: writes over the image, and guest reads of written SDRAM, stop.
+//! The sent packets are a host stream, like IS-Viewer text: snapshots,
+//! restores and the state digest leave them out.
 
 use crate::PhysicalAddress;
 use sha2::{Digest, Sha256};
@@ -41,6 +50,15 @@ const UNLOCK_SEQUENCE: [u16; 4] = [0x5f55, 0x4e4c, 0x4f43, 0x4b5f];
 const ROM_WRITE_BIT: u32 = 1 << 2;
 /// The largest sector count SD_READ and SD_WRITE accept, exclusive.
 const SECTOR_COUNT_LIMIT: u32 = 0x80_0000;
+/// The 64 MiB of SDRAM the board serves as cartridge ROM.
+pub(crate) const SDRAM_BASE: u32 = 0x1000_0000;
+pub(crate) const SDRAM_END: u32 = 0x1400_0000;
+const SDRAM_PAGE_BYTES: usize = 0x1000;
+/// Undrained USB packet bytes kept before later packets are dropped.
+const PENDING_USB_MAX_BYTES: usize = 1 << 20;
+/// What each kept packet counts beyond its bytes, so that many tiny
+/// packets stay bounded too.
+const PACKET_OVERHEAD_BYTES: usize = 64;
 
 /// Register halfwords, in `n64_cfg.sv` order.
 const STATUS: usize = 0;
@@ -61,6 +79,7 @@ const CONFIG_ERROR: u32 = 1;
 const CARD_ERROR: u32 = 2;
 /// `cfg_error_t`.
 const UNKNOWN_COMMAND: u32 = 1;
+const CONFIG_INVALID_ADDRESS: u32 = 3;
 const INVALID_ID: u32 = 4;
 /// `sd_error_t`.
 const NO_CARD: u32 = 1;
@@ -142,6 +161,46 @@ impl fmt::Debug for SdCardImage {
     }
 }
 
+/// One packet the guest sent to the USB host with USB_WRITE.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Sc64UsbPacket {
+    /// The top byte of the USB_WRITE length argument. UNFLoader and
+    /// libdragon use 1 for text.
+    pub datatype: u8,
+    /// The packet's bytes as read from the board's memory.
+    pub bytes: Vec<u8>,
+}
+
+/// USB packets the guest sent since the last drain.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Sc64UsbOutput {
+    /// Whole packets, in the order the guest sent them.
+    pub packets: Vec<Sc64UsbPacket>,
+    /// Packets discarded because the pending output reached its capacity.
+    /// The kept packets are then the start of what the guest sent.
+    pub dropped: u64,
+}
+
+/// Undrained USB output and the bytes it holds.
+#[derive(Clone, Default)]
+struct PendingUsb {
+    output: Sc64UsbOutput,
+    /// Payload bytes plus `PACKET_OVERHEAD_BYTES` for each kept packet.
+    bytes: usize,
+}
+
+impl PendingUsb {
+    fn push(&mut self, packet: Sc64UsbPacket) {
+        let cost = packet.bytes.len() + PACKET_OVERHEAD_BYTES;
+        if self.output.dropped != 0 || self.bytes + cost > PENDING_USB_MAX_BYTES {
+            self.output.dropped += 1;
+        } else {
+            self.bytes += cost;
+            self.output.packets.push(packet);
+        }
+    }
+}
+
 /// Rejection when attaching the SummerCart64 board.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Sc64AttachError {
@@ -164,6 +223,131 @@ impl fmt::Display for Sc64AttachError {
 }
 
 impl std::error::Error for Sc64AttachError {}
+
+/// Sectors the guest wrote to an SD card that differ from its image, each
+/// whole as last written. The image itself never changes; a host keeps
+/// these beside it to resume the card in a later session.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SdCardWrites {
+    sectors: BTreeMap<u32, Box<[u8; SECTOR_BYTES]>>,
+}
+
+/// The first bytes of an [`SdCardWrites`] file, with its format version.
+const WRITES_MAGIC: [u8; 8] = *b"P64SDW\x00\x01";
+/// The magic, the image's SHA-256 and the sector count.
+const WRITES_HEADER_BYTES: usize = 8 + 32 + 4;
+/// A sector's number and its bytes.
+const WRITES_ENTRY_BYTES: usize = 4 + SECTOR_BYTES;
+
+/// Rejection of an [`SdCardWrites`] file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SdCardWritesError {
+    /// The bytes are not an SD card writes file of this version, or are
+    /// cut short, repeat a sector or hold sectors the card does not have.
+    Format,
+    /// The file holds writes to another card image.
+    OtherCard,
+}
+
+impl fmt::Display for SdCardWritesError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Format => "not a Pinch64 SD card writes file",
+            Self::OtherCard => "the file holds writes to another SD card image",
+        })
+    }
+}
+
+impl std::error::Error for SdCardWritesError {}
+
+impl SdCardWrites {
+    /// How many sectors differ from the image.
+    pub fn len(&self) -> usize {
+        self.sectors.len()
+    }
+
+    /// Whether no sector differs from the image.
+    pub fn is_empty(&self) -> bool {
+        self.sectors.is_empty()
+    }
+
+    /// The written sectors by ascending sector number.
+    pub fn sectors(&self) -> impl Iterator<Item = (u32, &[u8; SECTOR_BYTES])> {
+        self.sectors
+            .iter()
+            .map(|(&sector, bytes)| (sector, &**bytes))
+    }
+
+    /// The size of a [`to_file`](Self::to_file) file for `card` with every
+    /// sector written, the most a host needs to read.
+    pub fn max_file_bytes(card: &SdCardImage) -> usize {
+        WRITES_HEADER_BYTES + card.sectors() as usize * WRITES_ENTRY_BYTES
+    }
+
+    /// Whether these are the sectors the guest has written to the SD card
+    /// in `machine`, compared without copying them.
+    pub fn matches(&self, machine: &crate::Machine) -> bool {
+        self.sectors().eq(machine.sd_card_written_sectors())
+    }
+
+    /// A file holding these writes to `card`: [`WRITES_MAGIC`], the
+    /// image's SHA-256, the sector count as a big-endian `u32`, then each
+    /// sector as its big-endian `u32` number and its 512 bytes, in order.
+    pub fn to_file(&self, card: &SdCardImage) -> Vec<u8> {
+        let mut bytes =
+            Vec::with_capacity(WRITES_HEADER_BYTES + self.sectors.len() * WRITES_ENTRY_BYTES);
+        bytes.extend(WRITES_MAGIC);
+        bytes.extend(card.sha256);
+        bytes.extend(
+            u32::try_from(self.sectors.len())
+                .expect("sector numbers are u32")
+                .to_be_bytes(),
+        );
+        for (sector, data) in &self.sectors {
+            bytes.extend(sector.to_be_bytes());
+            bytes.extend(data.as_slice());
+        }
+        bytes
+    }
+
+    /// Read a file [`to_file`](Self::to_file) wrote for `card`.
+    pub fn from_file(card: &SdCardImage, bytes: &[u8]) -> Result<Self, SdCardWritesError> {
+        let rest = bytes
+            .strip_prefix(&WRITES_MAGIC)
+            .ok_or(SdCardWritesError::Format)?;
+        let (sha256, rest) = rest
+            .split_first_chunk::<32>()
+            .ok_or(SdCardWritesError::Format)?;
+        if *sha256 != card.sha256 {
+            return Err(SdCardWritesError::OtherCard);
+        }
+        let (count, mut rest) = rest
+            .split_first_chunk::<4>()
+            .ok_or(SdCardWritesError::Format)?;
+        let count = u32::from_be_bytes(*count);
+        if count > card.sectors() {
+            return Err(SdCardWritesError::Format);
+        }
+        let mut sectors = BTreeMap::new();
+        for _ in 0..count {
+            let (sector, after) = rest
+                .split_first_chunk::<4>()
+                .ok_or(SdCardWritesError::Format)?;
+            let (data, after) = after
+                .split_first_chunk::<SECTOR_BYTES>()
+                .ok_or(SdCardWritesError::Format)?;
+            let sector = u32::from_be_bytes(*sector);
+            if sector >= card.sectors() || sectors.insert(sector, Box::new(*data)).is_some() {
+                return Err(SdCardWritesError::Format);
+            }
+            rest = after;
+        }
+        if !rest.is_empty() {
+            return Err(SdCardWritesError::Format);
+        }
+        Ok(Self { sectors })
+    }
+}
 
 /// The inserted card and the firmware's view of it.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -246,6 +430,105 @@ mod written_sectors {
     }
 }
 
+/// A 4 KiB SDRAM page with the bytes the guest wrote to it marked.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct SdramPage {
+    #[serde(with = "crate::snapshot::bytes")]
+    bytes: Box<[u8; SDRAM_PAGE_BYTES]>,
+    /// One bit per byte, set where the guest wrote.
+    #[serde(with = "crate::snapshot::bytes")]
+    written: Box<[u8; SDRAM_PAGE_BYTES / 8]>,
+}
+
+impl SdramPage {
+    fn new() -> Self {
+        Self {
+            bytes: Box::new([0; SDRAM_PAGE_BYTES]),
+            written: Box::new([0; SDRAM_PAGE_BYTES / 8]),
+        }
+    }
+
+    fn written(&self, offset: usize) -> bool {
+        self.written[offset / 8] & (1 << (offset % 8)) != 0
+    }
+}
+
+/// SDRAM the guest wrote, by page number from `SDRAM_BASE`. Everything else
+/// is the cartridge image or bytes this model does not know.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct Sdram {
+    pages: BTreeMap<u32, SdramPage>,
+}
+
+impl Sdram {
+    /// The pages and in-page ranges of `length` bytes at `address`.
+    fn spans(address: u32, length: usize) -> impl Iterator<Item = (u32, std::ops::Range<usize>)> {
+        let start = (address - SDRAM_BASE) as usize;
+        let end = start + length;
+        (start / SDRAM_PAGE_BYTES..end.div_ceil(SDRAM_PAGE_BYTES)).map(move |page| {
+            let base = page * SDRAM_PAGE_BYTES;
+            (
+                page as u32,
+                start.max(base) - base..end.min(base + SDRAM_PAGE_BYTES) - base,
+            )
+        })
+    }
+
+    fn write(&mut self, address: u32, bytes: &[u8]) {
+        let mut source = bytes;
+        for (page, range) in Self::spans(address, bytes.len()) {
+            let page = self.pages.entry(page).or_insert_with(SdramPage::new);
+            let (head, rest) = source.split_at(range.len());
+            page.bytes[range.clone()].copy_from_slice(head);
+            for offset in range {
+                page.written[offset / 8] |= 1 << (offset % 8);
+            }
+            source = rest;
+        }
+    }
+
+    /// Whether any byte of the span was written.
+    fn touches(&self, address: u32, length: usize) -> bool {
+        let start = address.max(SDRAM_BASE);
+        let end = (u64::from(address) + length as u64).min(u64::from(SDRAM_END));
+        if self.pages.is_empty() || u64::from(start) >= end {
+            return false;
+        }
+        Self::spans(start, (end - u64::from(start)) as usize).any(|(page, range)| {
+            self.pages
+                .get(&page)
+                .is_some_and(|page| range.into_iter().any(|offset| page.written(offset)))
+        })
+    }
+
+    /// Whether the guest wrote every byte of the span.
+    fn covers(&self, address: u32, length: usize) -> bool {
+        Self::spans(address, length).all(|(page, range)| {
+            self.pages
+                .get(&page)
+                .is_some_and(|page| range.into_iter().all(|offset| page.written(offset)))
+        })
+    }
+
+    /// The span's bytes, which [`Self::covers`] accepted.
+    fn read(&self, address: u32, length: usize) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(length);
+        for (page, range) in Self::spans(address, length) {
+            bytes.extend_from_slice(&self.pages[&page].bytes[range]);
+        }
+        bytes
+    }
+
+    fn hash_state(&self, hash: &mut Sha256) {
+        hash.update((self.pages.len() as u64).to_be_bytes());
+        for (page, contents) in &self.pages {
+            hash.update(page.to_be_bytes());
+            hash.update(contents.bytes.as_slice());
+            hash.update(contents.written.as_slice());
+        }
+    }
+}
+
 /// A PI bus word as the two halfword writes the board receives.
 fn halves(address: PhysicalAddress, word: u32) -> [(u32, u16); 2] {
     [
@@ -262,8 +545,25 @@ enum Effect {
     CardDeinit,
     ByteSwap(bool),
     Sector(u32),
-    ReadSectors { offset: usize, count: u32 },
-    WriteSectors { offset: usize, count: u32 },
+    ReadSectors {
+        offset: usize,
+        count: u32,
+    },
+    WriteSectors {
+        offset: usize,
+        count: u32,
+    },
+    /// USB_WRITE of the packet with this header from the region.
+    UsbWrite {
+        header: u32,
+        source: UsbSource,
+    },
+}
+
+/// Where USB_WRITE reads its packet.
+enum UsbSource {
+    DataBuffer(usize),
+    Sdram(u32),
 }
 
 /// A modeled command's results and effect.
@@ -295,13 +595,17 @@ impl Completion {
 /// Where the firmware's `cfg_translate_address` places a transfer.
 enum Region {
     DataBuffer(usize),
-    /// SDRAM, flash or the board's EEPROM buffer: valid on the board, but
-    /// not modeled.
+    /// SDRAM at this PI address.
+    Sdram(u32),
+    /// Flash, the board's save buffers or a transfer that wraps: valid on
+    /// the board, but not modeled.
     Unmodeled,
     Invalid,
 }
 
-fn translate(address: u32, length: u32) -> Region {
+/// `cfg_translate_address` with SDRAM and BRAM, and with the flash windows
+/// when `flash` is set.
+fn translate(address: u32, length: u32, flash: bool) -> Region {
     if length == 0 {
         return Region::Invalid;
     }
@@ -320,16 +624,21 @@ fn translate(address: u32, length: u32) -> Region {
         Some(false) => return Region::Unmodeled,
         None => {}
     }
-    let unmodeled = [
+    match check(SDRAM_BASE, SDRAM_END) {
+        Some(true) => return Region::Sdram(address),
+        Some(false) => return Region::Unmodeled,
+        None => {}
+    }
+    let sdram_and_buffers = [
         (0x0600_0000, 0x0640_0000),
         (0x0800_0000, 0x0802_0000),
-        (0x1000_0000, 0x1400_0000),
-        (0x1400_0000, 0x14e0_0000),
-        (SHADOW_BASE, BUFFER_BASE),
         (BUFFER_BASE + BUFFER_BYTES as u32, BUFFER_BASE + 0x2800),
     ];
-    if unmodeled
+    let flash_windows = [(0x1400_0000, 0x14e0_0000), (SHADOW_BASE, BUFFER_BASE)];
+    let flash_windows = if flash { &flash_windows[..] } else { &[] };
+    if sdram_and_buffers
         .iter()
+        .chain(flash_windows)
         .any(|&(start, end)| check(start, end).is_some())
     {
         Region::Unmodeled
@@ -431,6 +740,10 @@ pub(crate) struct Sc64 {
     buffer: Box<[u8; BUFFER_BYTES]>,
     sector: u32,
     card: Option<Card>,
+    sdram: Sdram,
+    /// The host stream of sent USB packets, outside guest state.
+    #[serde(skip)]
+    usb_output: PendingUsb,
 }
 
 impl Sc64 {
@@ -452,6 +765,8 @@ impl Sc64 {
                 byte_swap: false,
                 written: BTreeMap::new(),
             }),
+            sdram: Sdram::default(),
+            usb_output: PendingUsb::default(),
         }
     }
 
@@ -639,6 +954,17 @@ impl Sc64 {
                 }
                 self.sector += count;
             }
+            Effect::UsbWrite { header, source } => {
+                let length = (header & 0x00ff_ffff) as usize;
+                let bytes = match source {
+                    UsbSource::DataBuffer(offset) => self.buffer[offset..offset + length].to_vec(),
+                    UsbSource::Sdram(address) => self.sdram.read(address, length),
+                };
+                self.usb_output.push(Sc64UsbPacket {
+                    datatype: (header >> 24) as u8,
+                    bytes,
+                });
+            }
             Effect::WriteSectors { offset, count } => {
                 let card = self.card.as_mut().expect("an initialized card");
                 for index in 0..count as usize {
@@ -687,9 +1013,15 @@ impl Sc64 {
                 _ => Completion::error(CARD_ERROR, LOCKED),
             }),
             b's' | b'S' => self.transfer(command == b'S', arguments),
-            // Settings, time, USB, 64DD, writeback, flash and diagnostics.
-            b'a' | b'A' | b't' | b'T' | b'm' | b'M' | b'u' | b'U' | b'D' | b'w' | b'W' | b'K'
-            | b'p' | b'P' | b'%' => None,
+            b'M' => self.usb_write(arguments),
+            // The host is never busy and never sends data.
+            b'U' => reply([0, argument1]),
+            b'u' => reply([0, 0]),
+            // Settings, time, USB_READ (which waits for host data), 64DD,
+            // writeback, flash and diagnostics.
+            b'a' | b'A' | b't' | b'T' | b'm' | b'D' | b'w' | b'W' | b'K' | b'p' | b'P' | b'%' => {
+                None
+            }
             _ => Some(Completion::error(CONFIG_ERROR, UNKNOWN_COMMAND)),
         }
     }
@@ -748,7 +1080,7 @@ impl Sc64 {
         if count >= SECTOR_COUNT_LIMIT {
             return Some(Completion::error(CARD_ERROR, INVALID_ARGUMENT));
         }
-        let region = translate(address, count * SECTOR_BYTES as u32);
+        let region = translate(address, count * SECTOR_BYTES as u32, true);
         if matches!(region, Region::Invalid) {
             return Some(Completion::error(CARD_ERROR, INVALID_ADDRESS));
         }
@@ -779,6 +1111,94 @@ impl Sc64 {
             Effect::ReadSectors { offset, count }
         };
         Some(Completion::reply(results, effect))
+    }
+
+    /// USB_WRITE: `cfg_translate_address` with SDRAM and BRAM, then one
+    /// packet to the host, which takes it at once.
+    fn usb_write(&self, arguments: [u32; 2]) -> Option<Completion> {
+        let [address, header] = arguments;
+        let length = header & 0x00ff_ffff;
+        let (internal, source) = match translate(address, length, false) {
+            Region::Invalid => {
+                return Some(Completion::error(CONFIG_ERROR, CONFIG_INVALID_ADDRESS));
+            }
+            // The FPGA's USB DMA alignment rules are not cited here, and
+            // libdragon sends from even addresses.
+            Region::Unmodeled => return None,
+            _ if address % 2 != 0 => return None,
+            Region::DataBuffer(offset) => (
+                BUFFER_INTERNAL_BASE + offset as u32,
+                UsbSource::DataBuffer(offset),
+            ),
+            Region::Sdram(address) => {
+                // Bytes the guest did not write are the cartridge image or
+                // unknown; neither is modeled as a packet source.
+                if !self.sdram.covers(address, length as usize) {
+                    return None;
+                }
+                (address - SDRAM_BASE, UsbSource::Sdram(address))
+            }
+        };
+        Some(Completion::reply(
+            [internal, header],
+            Effect::UsbWrite { header, source },
+        ))
+    }
+
+    /// Whether a PI DMA from RDRAM of `length` bytes at `cart` is a modeled
+    /// SDRAM write: ROM writes are enabled and the span stays in SDRAM past
+    /// the cartridge image, below `limit`.
+    pub(crate) fn sdram_dma_span(
+        &self,
+        cart: u32,
+        length: u32,
+        image_end: u32,
+        limit: u32,
+    ) -> bool {
+        self.rom_write
+            && cart >= image_end.max(SDRAM_BASE)
+            && u64::from(cart) + u64::from(length.next_multiple_of(2))
+                <= u64::from(limit.min(SDRAM_END))
+    }
+
+    pub(crate) fn write_sdram(&mut self, address: u32, bytes: &[u8]) {
+        self.sdram.write(address, bytes);
+    }
+
+    /// Whether a guest read of `length` bytes at `address` would see SDRAM
+    /// the guest wrote, which the model does not serve.
+    pub(crate) fn reads_written_sdram(&self, address: u32, length: usize) -> bool {
+        self.sdram.touches(address, length)
+    }
+
+    /// Drain the USB packets sent since the last call.
+    pub(crate) fn take_usb_output(&mut self) -> Sc64UsbOutput {
+        std::mem::take(&mut self.usb_output).output
+    }
+
+    /// The board as guest state, without the host stream.
+    pub(crate) fn snapshot(&self) -> Self {
+        Self {
+            registers: self.registers,
+            command: self.command,
+            error: self.error,
+            results: self.results,
+            rom_write: self.rom_write,
+            save_type: self.save_type,
+            buffer: self.buffer.clone(),
+            sector: self.sector,
+            card: self.card.clone(),
+            sdram: self.sdram.clone(),
+            usb_output: PendingUsb::default(),
+        }
+    }
+
+    /// Restore guest state from a snapshot board, keeping this board's
+    /// undrained host stream.
+    pub(crate) fn restore_from(&mut self, saved: &Self) {
+        let output = std::mem::take(&mut self.usb_output);
+        self.clone_from(saved);
+        self.usb_output = output;
     }
 
     /// Sectors the guest wrote that differ from the mounted image, in order.
@@ -855,6 +1275,7 @@ impl Sc64 {
                 }
             }
         }
+        self.sdram.hash_state(hash);
     }
 
     /// Bytes of the data buffer for a PI DMA, validated when it was issued.
@@ -919,13 +1340,16 @@ impl crate::Machine {
     /// Attach a SummerCart64 board like `previous`'s to this cold machine,
     /// with the same card image and the sectors the guest wrote to it, as
     /// the card keeps its contents across a power cycle. The board itself
-    /// starts locked with its card uninitialized. Returns `Ok(false)` and
-    /// attaches nothing when `previous` has no board.
+    /// starts locked with its card uninitialized and no SDRAM written. USB
+    /// packets `previous` sent and nobody drained carry over. Returns
+    /// `Ok(false)` and attaches nothing when `previous` has no board.
     pub fn carry_sc64_from(&mut self, previous: &Self) -> Result<bool, Sc64AttachError> {
         let Some(board) = &previous.sc64 else {
             return Ok(false);
         };
         self.attach_sc64(board.card_image().cloned())?;
+        let new = self.sc64.as_mut().expect("the board was just attached");
+        new.usb_output.clone_from(&board.usb_output);
         if let (Some(new), Some(old)) = (
             self.sc64.as_mut().and_then(|board| board.card.as_mut()),
             board.card.as_ref(),
@@ -933,6 +1357,15 @@ impl crate::Machine {
             new.written.clone_from(&old.written);
         }
         Ok(true)
+    }
+
+    /// Drain the USB packets the guest sent through an attached
+    /// SummerCart64 board since the last call. Empty without a board.
+    pub fn take_sc64_usb_output(&mut self) -> Sc64UsbOutput {
+        self.sc64
+            .as_mut()
+            .map(Sc64::take_usb_output)
+            .unwrap_or_default()
     }
 
     /// The SD card image in an attached SummerCart64 board, as mounted.
@@ -944,5 +1377,78 @@ impl crate::Machine {
     /// mounted image, by ascending sector number. Empty without a card.
     pub fn sd_card_written_sectors(&self) -> impl Iterator<Item = (u32, &[u8; SECTOR_BYTES])> {
         self.sc64.iter().flat_map(Sc64::written_sectors)
+    }
+
+    /// What the guest wrote to the SD card in an attached SummerCart64
+    /// board, or `None` without a card.
+    pub fn sd_card_writes(&self) -> Option<SdCardWrites> {
+        let card = self.sc64.as_ref()?.card.as_ref()?;
+        Some(SdCardWrites {
+            sectors: card.written.clone(),
+        })
+    }
+
+    /// Replace what the guest wrote to the SD card with `writes`, as a host
+    /// does before the console runs to resume a card written in an earlier
+    /// session. The card keeps its identity, so states saved from that
+    /// session still match it. Returns false, changing nothing, once the
+    /// console has run, without a card, or when `writes` names a sector the
+    /// card does not have. Writes equal to the image are dropped, as the
+    /// guest's own are.
+    pub fn set_sd_card_writes(&mut self, writes: SdCardWrites) -> bool {
+        if self.cpu.time.ticks() != 0 {
+            return false;
+        }
+        let Some(card) = self.sc64.as_mut().and_then(|board| board.card.as_mut()) else {
+            return false;
+        };
+        if writes
+            .sectors
+            .keys()
+            .any(|&sector| sector >= card.sectors())
+        {
+            return false;
+        }
+        card.written.clear();
+        for (sector, bytes) in &writes.sectors {
+            card.write(*sector, bytes.as_slice());
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet(length: usize) -> Sc64UsbPacket {
+        Sc64UsbPacket {
+            datatype: 1,
+            bytes: vec![0x41; length],
+        }
+    }
+
+    #[test]
+    fn pending_usb_output_keeps_a_bounded_prefix() {
+        let mut pending = PendingUsb::default();
+        let large = PENDING_USB_MAX_BYTES / 2;
+        pending.push(packet(large));
+        // A second half no longer fits with the per-packet overhead.
+        pending.push(packet(large));
+        // A later small packet is dropped too, so the kept packets stay
+        // the start of what the guest sent.
+        pending.push(packet(1));
+        assert_eq!(pending.output.packets, [packet(large)]);
+        assert_eq!(pending.output.dropped, 2);
+
+        // Tiny packets count their overhead.
+        let mut pending = PendingUsb::default();
+        for _ in 0..PENDING_USB_MAX_BYTES {
+            pending.push(packet(0));
+        }
+        assert_eq!(
+            pending.output.packets.len(),
+            PENDING_USB_MAX_BYTES / PACKET_OVERHEAD_BYTES
+        );
     }
 }

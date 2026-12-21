@@ -94,7 +94,9 @@ claims require their native evidence under the existing host scope.
    online until every affected transition can be ordered, agreed and replayed
    with compatible media and independently verified effects.
    Exchange no ROM or firmware. Reject incompatibilities before boot with
-   a player-facing explanation. Qualify broader cross-version or cross-host
+   a player-facing explanation. The headless
+   [rollback reference](TESTING.md#rollback-reference) writes and compares
+   a first exact contract of this kind (`pinch64_host::session`). Qualify broader cross-version or cross-host
    interoperability through evidence and explicit compatibility rules.
 2. Assign stable guest simulation intervals and agreed per-port input entries.
    Start by testing completed guest VI-field boundaries, tracking before/after
@@ -185,6 +187,59 @@ supported floor. Compare latency, stall frequency, effective delay and memory
 against the same delay-only session under identical network traces. Ready a
 delay-only supported profile if correct rollback exceeds its resource budget.
 
+The headless [rollback reference](TESTING.md#rollback-reference) gives a
+first full-checkpoint baseline: a new checkpoint before every request in the
+window, restore and replay to the frontier, checked against the plain
+confirmed run. It does not reuse checkpoint buffers yet or separate GPU
+waits and memory peaks. Most of each restore was the renderer rebuild
+zero-filling about 56 MiB of new renderer scratch buffers. Reusing the retired
+processor's buffers cut the restore p50 on one private retail run on lavapipe
+from 36 ms to 9 ms, with identical traces.
+The reference also publishes audio and the save only once a request and
+every earlier one are confirmed, and the same holds for Rumble Pak motor
+changes and Controller Pak bytes. Each port's card is written only to that
+port's own file. An interrupted session can write its last published state
+with its contract, and a later session that agrees with the contract
+resumes from it and ends where an uninterrupted run does.
+
+With `--delay` the same reference runs as a delay-only session instead. On
+the same private retail run (1,200 rendered fields, port 1 four requests
+late, lavapipe on a 4-vCPU cloud host, one run each), the plain run took
+43.5 s, delay 41.5 s with 4 requests of input lag on every port, and
+rollback 60.8 s with no local lag. Delay runs a different, delayed input
+history, so its time is not lower overhead. Rollback's 84 rollbacks replayed
+335 requests (replay p50 40 ms, longest correction 4 requests), and 1,451
+checkpoints took 1.0 ms each at p50. A misprediction adds one restore and up
+to four replays, about 170 ms on this host, to a request that otherwise
+takes about 33 ms. This is one title and a fixed lateness on a software
+renderer, not a network trace or a supported-floor device.
+
+With more ports late, rollback cost follows how often late ports' inputs
+change and how late they arrive. On one private four-player title (900
+requests of its boot, title and menu screens, rendered on lavapipe on a
+4-vCPU cloud host, release build, one run each), port 1 was local and ports
+2 to 4 changed every 3, 5 and 2 requests, a fixed synthetic rate rather
+than a recorded play session:
+
+| Ports | Lateness | Rollback wall | Rollbacks | Replayed | Delay wall |
+| --- | --- | --- | --- | --- | --- |
+| 2 | port 2: 4 | 57.0 s | 300 | 1,199 | 22.5 s |
+| 3 | ports 2-3: 4 each | 73.3 s | 420 | 1,679 | 21.2 s |
+| 4 | ports 2/3/4: 2/3/4 | 86.6 s | 660 | 2,308 | 22.3 s (D = 4, row 4's run) |
+| 4 | ports 2-4: 4 each | 91.9 s | 658 | 2,632 | 22.3 s |
+
+Plain runs of the same scripts took 22.2 to 24.0 s. Every rollback session
+was complete and reported the plain run's traces and audio. Per operation
+the costs did not grow with more ports: first-execution p50 12 to 16 ms,
+replay p50 15 to 17 ms, restore p50 7.7 to 8.6 ms and capture p50 1.0 to
+1.2 ms, with the longest correction 4 requests. Peak RSS was 334 to 340 MiB
+against 273 to 279 MiB for delay. At p50 costs the longest correction (one
+restore and four replays) takes about 69 to 77 ms on this host, longer
+than four 60 Hz fields (67 ms), and about 190 to 210 ms at p95 costs. Even the
+plain run is slower than real time here, so this host shows only relative
+cost: real-time headroom needs a supported-floor device with a hardware
+GPU.
+
 Evaluate reuse before dirty pages/deltas or copy-on-write. Dirty tracking must
 include CPU, cache writeback, DMA, mirrored/imported GPU and hidden writes;
 full restore and a hardware-derived workload provide a correctness control.
@@ -196,6 +251,35 @@ benefit. Share deterministic restore, input logs and output isolation with
 diagnostic replay, debugging, rewind, runahead and recovery as needed, while
 giving each consumer its own retention, persistence and side-effect rules.
 No rewind implementation is a prerequisite for rollback.
+
+### GGRS trial
+
+The [GGRS trial](../tools/ggrs-trial/README.md) (Dec 2026, GGRS 0.13.0) ran
+two peers in one process through GGRS over an in-memory transport. It
+compared every field's machine state with a plain run of the confirmed
+script. All 17 layouts matched on the history guest. They covered latency,
+stalls at the prediction limit, sparse saving, input delay, sync-test, and
+one peer owning several ports. When one peer was made to diverge, both
+peers reported desyncs. The GGRS schedule and the cost of each operation
+were close to the rollback reference, with about the same number of
+advances, saves and loads. The largest cost was the desync checksum. GGRS
+asks for one at every save, and encoding and hashing the full 6 MB snapshot
+took 5 to 11 ms per save.
+
+**Decision: defer adoption.** GGRS adds what the reference does not have:
+a peer protocol with a synchronization handshake, input exchange,
+frame-advantage time sync, checksum reports and spectators. Revisit it when
+standalone rooms need a peer protocol. It does not replace the reference,
+which stays the control for correctness and effect publication. Adoption
+then needs:
+
+- a cheap checksum instead of a full-state hash
+- policy entries for the unmaintained `instant` and `bincode` 1 and for
+  `instant`'s BSD-3-Clause license, or an upstream release without them
+- our own answer to disconnects, because GGRS gives a disconnected endpoint
+  default input for good and cannot rejoin it
+- the checks the trial did not run: real sockets and loss, rendered and
+  retail guests, and changes to input delay during a session
 
 ## Progress and external effects
 
@@ -346,6 +430,77 @@ at 20 kbit/s each way would use roughly 108 MB/hour of relay egress before
 protocol overhead and snapshot transfers. Measure actual byte rates/relay
 ratios and who pays. Initial release planning authorizes no paid capacity,
 default third-party endpoints or mandatory internet services.
+
+### QUIC trial
+
+The [QUIC trial](../tools/quic-trial/README.md) carries a delay session
+between two Pinch64 processes with Quinn 0.11.12. It is the first M6-04
+transport slice. Each peer pins the other's self-signed certificate, and
+TLS 1.3 authenticates both sides. Each peer first checks that its own
+contract file matches its image, ports and delay. Before either peer boots,
+the guest sends its ports, its delay, its session length and its session
+contract on a reliable stream. The host welcomes it with a session epoch or
+refuses it with the differences. Inputs then travel as datagrams. Each
+datagram carries up to 32 unacknowledged entries and the sender's
+acknowledgement, so a lost datagram is covered by the next one.
+
+On IPv4 loopback in a 4-vCPU cloud container, with the history guest over
+240 fields, both peers matched a plain run of the same delayed script at
+every field and finished holding each other's entries, in 8 of 8 runs of
+each case. That held at delays 1, 2 and 4, with ports split one to three
+and two to two, with 10, 30 and 50% of datagrams dropped, with reordering,
+and with malformed datagrams that the receiver rejected. Setup took 5 to 11
+ms. With 50% loss the longest wait for an entry was 48 to 166 ms per run. A
+wrong key on either side, another contract, another delay, and overlapping
+ports were each refused before either peer booted, and the refusing peer
+gave the reason. The first version lost its final acknowledgements under
+heavy loss; the trial now closes cleanly only when both peers hold every
+entry.
+
+Decision: continue with Quinn for the standalone transport. Do not adopt it
+into the product workspace yet. Adoption still needs these checks:
+
+- the TLS provider choice: rustls deprecates `ring`, and `aws-lc-rs` needs
+  a build measured on every target;
+- allow-list entries for the ISC and BSD-3-Clause crates;
+- paced 60 Hz latency on real networks;
+- IPv6, which the cloud container cannot run;
+- Android.
+
+### Host-routed and direct rooms
+
+The second slice of the [QUIC trial](../tools/quic-trial/README.md#three-and-four-peers)
+runs rooms of three and four processes, each with its own machine, paced
+at 60 Hz. In a host-routed room each guest links only to the host, and the
+host relays every other port's entries as they arrive, each port in its own
+window. In a direct room every pair of peers is linked. A host-routed host
+hears every hello before it answers, so a wrong key, contract, delay or
+seat in any peer stops the whole room before any peer boots. A direct room
+refused the same faults in its last peer, but a fault between two later
+peers was found only after an earlier peer had booted. Each pinned key is
+bound to its seat, so a peer cannot claim another peer's ports. When a
+guest leaves or goes silent, the host stops the room before the first
+request no peer can run, the guest's held entries plus the delay, and
+tells the other guests on a stream it waits to see acknowledged. Every
+remaining peer stopped at the same request with matching state. The host's own departure
+still ends the room without an agreed stop.
+
+On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
+run at every field: 3 and 4 peers, both topologies, with no faults, 10% and
+30% loss, 30% loss with reordering, and malformed datagrams. A relayed
+entry between two guests took 0.2 to 2.6 ms at the median, against 0.1 to
+0.2 ms over one link. Under 30% loss its median rose to about 5 to 6 ms, because
+it can be lost on either link. A guest sent about 20 KB over 240 fields
+whatever the room's size, and the four-peer host sent 116 to 125 KB. In a
+direct room every peer's upload grew with the room. Four machines on four
+vCPUs made some peers start requests late, so the four-peer figures
+include CPU load.
+
+Decision: build standalone rooms host-routed first. Only the host must be
+reachable, guests need one link and a fixed upload, and admission happens
+in one place before boot. Keep direct links as a later option for rooms
+where the extra hop matters. Measure that hop on real networks, together
+with the paced latency above, before choosing it.
 
 ### Pacing, interruption and later features
 

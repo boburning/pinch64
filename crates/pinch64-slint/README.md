@@ -1,0 +1,272 @@
+# Pinch64 desktop player
+
+Pinch64 plays local cartridge images on Windows and Linux. You can use a
+keyboard or gamepads, keep a separate profile for testing, and return to the
+same in-game progress after closing the window. Play works offline.
+
+For a download, follow **PLAYER.md** in the package. The
+[package guide](../../tools/package/PLAYER.md) covers extraction, starting
+with an isolated profile and display troubleshooting.
+
+## Build from source
+
+Use the
+[desktop prerequisites and platform instructions](../../tools/package/README.md#build-the-desktop-player).
+You need the renderer submodule, the pinned Rust toolchain and a C/C++ build
+environment. Use an x64 developer prompt on Windows. On Linux use an X11
+desktop or XWayland with a working desktop file portal. The game needs Vulkan
+even when you select the software interface.
+
+From the repository root, run
+
+```sh
+git submodule update --init third_party/parallel-rdp-standalone
+cargo build --locked --release -p pinch64-slint --no-default-features --features player --bin pinch64
+```
+
+The headless diagnostic also builds an executable called `pinch64`. Select
+the package explicitly and use a separate build directory if you keep both.
+To try the desktop build with a new profile, pick a folder you can write to.
+These examples assume Cargo's default output location.
+
+**Windows PowerShell**
+
+```powershell
+.\target\release\pinch64.exe --profile "$HOME\Pinch64 test"
+```
+
+**Linux**
+
+```sh
+./target/release/pinch64 --profile "$HOME/Pinch64 test"
+```
+
+Keep using the same profile path to see the same saves. The default profile
+is `%LOCALAPPDATA%\Pinch64` on Windows and `$XDG_DATA_HOME/Pinch64` on Linux,
+usually `~/.local/share/Pinch64`. Opening a game can update that profile.
+For an upgrade test, close the player, back up the whole profile and point
+`--profile` at a **separate working copy**. Keep saves, cards, history and
+settings together.
+
+## Start and finish a session
+
+1. Choose **Open game** or drop a single local file on Home. On Windows
+   and X11, the file manager must allow Copy. Pinch64 leaves the file in
+   place. You can also append the quoted game path to the launch command.
+   Cartridge formats include `.z64`, `.v64` and `.n64`.
+2. If a ZIP contains several games, use Up or Down to highlight one. Press
+   Enter to open it. Escape cancels. A ZIP containing a single game opens
+   directly.
+3. Use the controls below. Press Escape to pause and choose **Resume** to
+   continue. F11 toggles fullscreen during a session.
+4. Save inside the game. Wait for any pending writes. Choose **End game**
+   from the pause menu and open the game again with the same profile.
+
+When you pass a game on the command line, Pinch64 prepares it while
+the window opens. Play normally starts once the window requests its
+first redraw, so you can see more of the opening sequence. If the window
+stays minimized, play can start in the background after a short wait.
+
+Use a standard single-volume ZIP with Store or Deflate. Split, ZIP64 and
+password-protected archives are unsupported. You can leave the ZIP intact.
+An entry and the same game in a raw cartridge file share progress.
+
+Very long names keep both ends of the path. When names match, Pinch64
+adds the header version and the first eight SHA-256 digits of the unpacked
+entry in its original byte order. The row number distinguishes entries even
+when those hints match. If the name is taller than the list, keep pressing
+Down or Up to read it before the selection moves on. On controller 1, use
+the D-pad, the bottom face button to open the selection and Back to cancel.
+Release the button before using it in the game.
+
+## Controls
+
+| Action | Keyboard on controller 1 |
+| --- | --- |
+| Analog stick | Arrow keys |
+| A, B, Z | X, C, Z |
+| Start | Enter |
+| Pause | Escape |
+| Frame advance | F9 |
+| Move between menu controls | Tab or Shift+Tab |
+
+Press F9 during play to hold the game for frame advance. The picture
+stays and no menu opens. Each later F9 runs the game to its next video
+field with the controls you hold at that moment, then holds again.
+Controls reach the game only while it has keyboard focus. Click the
+picture first if a header button has focus. The header counts the fields
+in place of the game name. In fullscreen, a small notice in the top-left
+corner counts them. A field is one N64 video field, and
+the game may not draw a new picture in every field. When the video is
+blank, a step can end without a field, and the notice says so. Stepping
+is silent and rumble stays off. Saves are written as in play. Press
+Escape to pause, and choose **Resume** to return to normal play. F9 has
+no gamepad button and can't be assigned to a game control. While the game
+runs on toward a Pak change, F9 is unavailable.
+
+Open **Keyboard…** while paused to see all current bindings. Choose a
+control and press an unmodified key. Using an assigned key swaps the two
+controls. Changes save immediately. **Reset all keys** restores the defaults.
+
+Use Back on controller 1 to pause. In the pause menu, use the D-pad to
+move focus and the bottom face button to choose an action. If you scroll
+a focused button out of view, pressing Enter, Space or the bottom face
+button brings it back into view. Release and press again to use it.
+
+On Home, **Gamepads…** lets you set **Pause on disconnect**. To identify,
+move or adjust a gamepad, open **Gamepads…** while paused. Tilt the left
+stick to identify the pad. Moving it leaves the keyboard on controller 1
+and keeps each Pak in its original port.
+
+If gamepad 1 disconnects, hold Back and press the bottom face button on
+the returning gamepad when prompted. You can also open **Gamepads…**
+and choose **Reconnect**.
+
+Button bindings, dead zone and the full tilt setting stay with the port.
+If the stick drifts, let it rest before capturing its center. Increase
+the dead zone if needed. If the stick cannot reach full tilt, measure
+its travel around the outside edge or reduce the full tilt threshold.
+Captured center and measured travel follow that gamepad until it
+disconnects, its device mapping changes or the game ends.
+
+## Choose the hardware
+
+Open **Game setup…** on Home for the next games opened in this window.
+**Save as defaults** carries those choices into future runs of this profile,
+including games passed on the command line. **Use built-in setup** selects
+Auto memory, connections and accessories and turns off pause on disconnect.
+Save those choices to make them permanent.
+
+In Game setup, use Tab and Shift+Tab to move between actions. Up and Down
+scroll the instructions and move focus to Done or Back. While paused, use
+Left and Right on the D-pad to move between actions and Up and Down to read.
+
+- **Console memory** on Auto usually supplies the 8 MiB Expansion Pak. A
+  homebrew header can declare it unused. Try 4 MiB for a game that needs
+  the original console configuration. End and reopen the game to change
+  memory. A restart keeps the current hardware.
+- An **Auto** connection uses the keyboard on port 1 and assigned gamepads.
+  **Connected** keeps the controller present. **Empty** disconnects it and
+  its Pak. **Pause on disconnect** applies to a newly disconnected gamepad
+  on port 1 when the other three ports are empty in the game.
+- An **Auto** accessory uses a
+  [known recommendation](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations)
+  for that game and port, or leaves the slot empty. **Controller Pak**
+  uses the card matching the port number. Some games can have a dedicated
+  card on controller 1.
+
+To save choices for one game, pause it and choose **Game setup…**. Check
+the next-launch choices. **Use profile** clears a game choice. End and
+reopen the game to apply changes. Explicit choices made on Home take
+priority in this window. **Clear port overrides** discards unsaved port
+choices and restores game preferences with the profile as fallback. Memory
+and pause on disconnect stay as set.
+
+Use **Open paused…** on Home in Game setup to inspect the hardware before
+the game runs. **Open buffered…** starts paused and skips the EEPROM
+programming delay for this session. Use it for homebrew that needs
+consecutive EEPROM writes. It uses the same save file. Choose **Copy saves…**
+before resuming to keep the earlier version.
+
+## Change a Pak during play
+
+Pause and open **Paks…**. Choose a connected controller. A Controller Pak
+stores game notes. You can check its free blocks, free note slots and the
+game code and size of each note. **Next note** steps through the directory.
+
+1. Remove the current Pak. If the game has started, resume to let it detect
+   removal, then pause and return to **Paks…**.
+2. Insert the new Pak. Each card can be in only one controller at a time.
+   If you see **Resume until idle**, use it to run briefly and pause again.
+   Check the slot, then request the change again.
+3. Resume to use the Pak. A swap lasts for this session. To keep a different
+   numbered card for the next launch of this game, save that choice separately
+   from the Pak screen.
+
+A game can overwrite a note or format an unrecognized card. If the player
+blocks Resume, read **Review card warning…**. Use Up and Down to read a
+long warning and Left and Right on the D-pad to change actions. Choose
+**Stay paused** to decide later. You can copy the saves or
+remove the affected card before resuming. Only accept the risk if you are
+prepared to lose those saves.
+
+## Manage progress
+
+Open **Game progress…** while paused. A temporary state belongs to the
+current session. Save in the game for progress you want to keep. To load
+the temporary state, use the same cards and Paks on the same controllers.
+A load can be refused if it would overwrite newer progress. For games
+with a cartridge clock, loading a state rewinds the clock too. The player
+tries to save that clock time when you end the session.
+
+If the pause menu says **Check saves**, choose **Review save problem…**.
+Read the file names and advice for each problem. Use Up and Down to
+scroll. Choose **Back** to return to the pause menu. Keep a separate
+copy of any files changed by another program.
+
+If the game is still saving, you’ll see **End session…**. Confirming
+discards the unfinished write. To let it finish, choose **Resume** if
+available, wait for the game to finish saving and pause again.
+If the save problem remains, choose **Retry save and end**. If ending
+still fails, check **Game progress…** for a way to keep a copy.
+
+**Check clock** means only the cartridge clock is affected. Choose
+**Cartridge clock problem…** for details. You can keep playing or end
+the game. Pinch64 retries unsaved clock settings during play. Ending
+normally also tries to save the time. You may lose clock changes since
+the last successful write. Copies omit the clock.
+**Copy saves and end…** skips the normal attempt to save the time.
+
+**Copy saves…** copies completed cartridge saves and mounted cards to a
+new folder. Check the result before relying on it. If another window
+changed the profile, keep both versions.
+
+After a failed attempt to end, **Copy saves and end…** can end the session
+after a successful copy. **Ending while the cartridge is still saving loses
+the unfinished write.** The copy keeps completed saves and leaves the
+profile files unchanged. Reopening the game uses the profile files.
+
+| Export destination | Card data |
+| --- | --- |
+| Mupen64Plus or RMG | Installed cards share one `.mpk` file |
+| Project64 | Each installed card has a separate `.mpk` file |
+| RetroArch with Mupen64Plus-Next or ParaLLEl-N64 | Cartridge and card data share a single `.srm` |
+
+To bring progress into the profile, open **Game setup…** on Home.
+
+- **Import cartridge save…** asks for the save, then the matching game.
+  Choosing the game or ZIP entry **creates a missing save immediately**.
+  If a save exists, review the selected copy and destination before replacing
+  it. Cancel if either is wrong.
+- **Controller Pak files…** lets you create a blank numbered card or import
+  a 32 KiB card, Mupen64Plus `.mpk` or RetroArch `.srm` into free slots.
+  Check the receipt for the destination of each card. If a card is missing,
+  its history can still reserve its slot.
+- **Restore previous card…** replaces a whole card. Choose a `.raw` from
+  this profile's `.mpk.previous` history or a `.mpk` from a copy with its
+  `complete.sha256`. Check the original slot and both paths. Several games
+  may share the same card.
+
+## Report a problem
+
+Choose **Diagnostics…** from Home or the pause menu. Use Tab to move
+between the read-only report and the two buttons. With a button focused,
+Up and Down scroll a long notice or error message. Move focus to the
+report to read its contents with the arrow keys.
+
+Choose **Save report…** (**Save…** when space is tight) and give the file
+a new name ending in `.json`. Pinch64 saves the bytes you reviewed. It
+refuses to replace an existing file. Review the file before sharing it.
+
+Include the game revision, what you did, what you expected and what happened.
+Keep games, personal saves and local paths private. For the meanings of
+individual measurements, see the
+[report reference](../pinch64-player/README.md#reading-a-desktop-report).
+
+If you see **Audio unavailable**, check the system’s default playback
+device. Once the desktop services start, the player keeps trying to open
+the device while the game is running or paused. When the warning clears,
+resume the game to check what you hear.
+
+For startup and display help, see the
+[downloaded player instructions](../../tools/package/PLAYER.md).

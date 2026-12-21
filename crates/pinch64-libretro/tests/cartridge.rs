@@ -496,6 +496,8 @@ unsafe extern "C" {
     fn retro_serialize_size() -> usize;
     fn retro_serialize(data: *mut c_void, size: usize) -> bool;
     fn retro_unserialize(data: *const c_void, size: usize) -> bool;
+    fn retro_cheat_reset();
+    fn retro_cheat_set(index: c_uint, enabled: bool, code: *const c_char);
     fn retro_get_memory_data(id: c_uint) -> *mut c_void;
     fn retro_get_memory_size(id: c_uint) -> usize;
     fn retro_get_system_av_info(info: *mut AvInfo);
@@ -616,6 +618,7 @@ struct GameInfo {
 // libretro.h values used by this frontend.
 const MEMORY_SAVE_RAM: c_uint = 0;
 const MEMORY_RTC: c_uint = 1;
+const MEMORY_SYSTEM_RAM: c_uint = 2;
 const ENVIRONMENT_SET_MESSAGE: c_uint = 6;
 const ENVIRONMENT_SET_PIXEL_FORMAT: c_uint = 10;
 const ENVIRONMENT_SET_INPUT_DESCRIPTORS: c_uint = 11;
@@ -634,6 +637,7 @@ const AV_VIDEO: c_int = 1;
 const AV_AUDIO: c_int = 2;
 const DEVICE_NONE: c_uint = 0;
 const DEVICE_JOYPAD: c_uint = 1;
+const DEVICE_MOUSE: c_uint = 2;
 const DEVICE_ANALOG: c_uint = 5;
 const ANALOG_LEFT: c_uint = 0;
 const ANALOG_RIGHT: c_uint = 1;
@@ -642,6 +646,8 @@ const ANALOG_Y: c_uint = 1;
 const REGION_NTSC: c_uint = 0;
 const REGION_PAL: c_uint = 1;
 const JOYPAD_B: c_uint = 0;
+const JOYPAD_SELECT: c_uint = 2;
+const JOYPAD_L3: c_uint = 14;
 const JOYPAD_START: c_uint = 3;
 const JOYPAD_A: c_uint = 8;
 const JOYPAD_X: c_uint = 9;
@@ -696,12 +702,27 @@ static PROTECT_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None)
 static EXPANSION_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 static STICK_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 static EEPROM_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+static VOICE_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The value of `pinch64_mouse`, or none for an unset option.
+static MOUSE_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The value of `pinch64_bio_sensor`, or none for an unset option.
+static BIO_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The value of `pinch64_debug_boards`, or none for an unset option.
+static DEBUG_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The GameShark button option, or `None` for its default.
+static GAMESHARK_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
 static DISCONNECT_DURING_START: Mutex<Option<bool>> = Mutex::new(None);
 static REPLUG_SECOND: Mutex<bool> = Mutex::new(false);
 static OFFER_RUMBLE: Mutex<bool> = Mutex::new(false);
+/// The frontend's system directory, where the core looks for the 64DD IPL.
+static SYSTEM_DIRECTORY: Mutex<Option<std::ffi::CString>> = Mutex::new(None);
+/// The frontend's save directory, where the core keeps 64DD disk writes.
+static SAVE_DIRECTORY: Mutex<Option<std::ffi::CString>> = Mutex::new(None);
+/// The disk control interface the core offered last; `None` once withdrawn.
+static DISK_CONTROL: Mutex<Option<DiskControl>> = Mutex::new(None);
 static REFUSE_RUMBLE: Mutex<Option<(c_uint, c_uint, u16)>> = Mutex::new(None);
 static RUMBLE: Mutex<Vec<(c_uint, c_uint, u16)>> = Mutex::new(Vec::new());
 
@@ -901,6 +922,16 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
                 *STICK_OPTION.lock().unwrap()
             } else if key == c"pinch64_homebrew_eeprom" {
                 *EEPROM_OPTION.lock().unwrap()
+            } else if key == c"pinch64_voice_unit" {
+                *VOICE_OPTION.lock().unwrap()
+            } else if key == c"pinch64_mouse" {
+                *MOUSE_OPTION.lock().unwrap()
+            } else if key == c"pinch64_bio_sensor" {
+                *BIO_OPTION.lock().unwrap()
+            } else if key == c"pinch64_debug_boards" {
+                *DEBUG_OPTION.lock().unwrap()
+            } else if key == c"pinch64_gameshark_button" {
+                *GAMESHARK_OPTION.lock().unwrap()
             } else {
                 let port = [
                     c"pinch64_pak1",
@@ -982,15 +1013,18 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             let mut declared = Vec::new();
             // SAFETY: the core passes an array of `retro_subsystem_info`
             // ending in a null `desc`, with `num_roms` ROMs each holding
-            // `num_memory` memories, all static.
+            // `num_memory` memories (null when none), all static.
             unsafe {
                 while !(*info).desc.is_null() {
                     let roms = std::slice::from_raw_parts((*info).roms, (*info).num_roms as usize);
                     let roms = roms
                         .iter()
                         .map(|rom| {
-                            let memory =
-                                std::slice::from_raw_parts(rom.memory, rom.num_memory as usize);
+                            let memory = if rom.num_memory == 0 {
+                                &[]
+                            } else {
+                                std::slice::from_raw_parts(rom.memory, rom.num_memory as usize)
+                            };
                             (
                                 text(rom.desc),
                                 text(rom.valid_extensions),
@@ -1034,6 +1068,25 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             unsafe { *data.cast::<c_int>() = enabled };
             true
         }
+        ENVIRONMENT_GET_SYSTEM_DIRECTORY | ENVIRONMENT_GET_SAVE_DIRECTORY => {
+            let directory = if command == ENVIRONMENT_GET_SAVE_DIRECTORY {
+                SAVE_DIRECTORY.lock().unwrap()
+            } else {
+                SYSTEM_DIRECTORY.lock().unwrap()
+            };
+            let Some(directory) = directory.as_ref() else {
+                return false;
+            };
+            // SAFETY: the core passes writable `const char *` storage; the
+            // string lives until the test replaces it.
+            unsafe { *data.cast::<*const c_char>() = directory.as_ptr() };
+            true
+        }
+        ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE => {
+            // SAFETY: the core passes null or a static, readable interface.
+            *DISK_CONTROL.lock().unwrap() = unsafe { data.cast::<DiskControl>().as_ref() }.copied();
+            true
+        }
         _ => command == ENVIRONMENT_SET_PIXEL_FORMAT,
     }
 }
@@ -1075,6 +1128,9 @@ unsafe extern "C" fn poll() {
 static HELD: Mutex<[u16; 4]> = Mutex::new([0; 4]);
 /// The left stick X and Y values of each RetroPad.
 static LEFT_STICKS: Mutex<[[i16; 2]; 4]> = Mutex::new([[0; 2]; 4]);
+/// Each port's mouse: X and Y motion since the last poll, then the left and
+/// right buttons, indexed by `RETRO_DEVICE_ID_MOUSE_*`.
+static MICE: Mutex<[[i16; 4]; 4]> = Mutex::new([[0; 4]; 4]);
 /// The ports the core has read.
 static READ_PORTS: Mutex<[bool; 4]> = Mutex::new([false; 4]);
 
@@ -1083,6 +1139,7 @@ unsafe extern "C" fn input(port: c_uint, device: c_uint, index: c_uint, id: c_ui
     READ_PORTS.lock().unwrap()[port] = true;
     match (device, index, id) {
         (DEVICE_JOYPAD, 0, id) => i16::from(HELD.lock().unwrap()[port] & 1 << id != 0),
+        (DEVICE_MOUSE, 0, id @ 0..4) => MICE.lock().unwrap()[port][id as usize],
         (DEVICE_ANALOG, ANALOG_LEFT, axis @ (ANALOG_X | ANALOG_Y)) => {
             LEFT_STICKS.lock().unwrap()[port][axis as usize]
         }
@@ -1124,6 +1181,12 @@ impl Core {
         *EXPANSION_OPTION.lock().unwrap() = None;
         *STICK_OPTION.lock().unwrap() = None;
         *EEPROM_OPTION.lock().unwrap() = None;
+        *VOICE_OPTION.lock().unwrap() = None;
+        *MOUSE_OPTION.lock().unwrap() = None;
+        *BIO_OPTION.lock().unwrap() = None;
+        *DEBUG_OPTION.lock().unwrap() = None;
+        *GAMESHARK_OPTION.lock().unwrap() = None;
+        *MICE.lock().unwrap() = [[0; 4]; 4];
         *STATE_CONTEXT.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
@@ -1232,6 +1295,17 @@ impl Core {
         // SAFETY: content is loaded.
         unsafe { retro_get_memory_data(MEMORY_SAVE_RAM) as usize }
     }
+
+    /// RDRAM as a frontend tool such as rcheevos reads it.
+    fn system_ram(&mut self) -> &mut [u8] {
+        // SAFETY: as for `save_ram`.
+        unsafe {
+            let size = retro_get_memory_size(MEMORY_SYSTEM_RAM);
+            let data = retro_get_memory_data(MEMORY_SYSTEM_RAM);
+            assert!(!data.is_null());
+            std::slice::from_raw_parts_mut(data.cast::<u8>(), size)
+        }
+    }
 }
 
 impl Drop for Core {
@@ -1270,6 +1344,69 @@ fn a_save_the_frontend_loads_is_the_one_the_guest_reads() {
     assert_eq!(core.first_word(), 7);
     // The frontend keeps the address it was given.
     assert_eq!(core.address(), address);
+}
+
+/// The guest's word at RDRAM `address`, from system RAM in
+/// Mupen64Plus-Next's layout: whole words in host byte order.
+fn system_word(memory: &[u8], address: usize) -> u32 {
+    u32::from_ne_bytes(memory[address..][..4].try_into().unwrap())
+}
+
+#[test]
+fn system_ram_shows_rdram_in_mupen64plus_layout() {
+    let rom = expansion_probe();
+    for (expansion, upper) in [(c"enabled", 0x2468_ace0), (c"disabled", 0)] {
+        let mut core =
+            Core::load_with(&rom, || *EXPANSION_OPTION.lock().unwrap() = Some(expansion)).unwrap();
+        // As rcheevos does, ask once at load, before the first run.
+        let address = core.system_ram().as_ptr();
+        core.run(RUNS);
+        let boots = core.first_word();
+        let memory = core.system_ram();
+        assert_eq!(memory.as_ptr(), address);
+        // Always 8 MiB, the base console's upper half reading as zero.
+        assert_eq!(memory.len(), 8 << 20);
+        assert_eq!(system_word(memory, BUFFER as usize), boots);
+        assert_eq!(system_word(memory, 0x30_0000), 0x1357_9bdf);
+        assert_eq!(system_word(memory, 0x70_0000), upper);
+        // Byte by byte, the guest's big-endian word sits at `a ^ 3` on a
+        // little-endian host.
+        #[cfg(target_endian = "little")]
+        assert_eq!(memory[0x30_0000..][..4], [0xdf, 0x9b, 0x57, 0x13]);
+        if expansion == c"disabled" {
+            assert!(memory[0x40_0000..].iter().all(|&byte| byte == 0));
+        }
+    }
+}
+
+#[test]
+fn system_ram_follows_runs_resets_and_restores_at_one_address() {
+    let rom = expansion_probe();
+    let mut core = Core::load_with(&rom, || {
+        *EXPANSION_OPTION.lock().unwrap() = Some(c"enabled");
+        // The restore takes the boot count in SRAM back.
+        allow_rollback();
+    })
+    .unwrap();
+    // The core copies nothing until the frontend first asks; that request
+    // shows the machine as it is now.
+    core.run(RUNS);
+    let boots = core.first_word();
+    let address = core.system_ram().as_ptr();
+    assert_eq!(system_word(core.system_ram(), BUFFER as usize), boots);
+    assert_eq!(system_word(core.system_ram(), 0x30_0000), 0x1357_9bdf);
+    let state = serialize();
+    // A frontend write lasts only until the core next copies RDRAM.
+    // The reset boots the console again, before the guest stores there.
+    core.system_ram()[0x30_0000..][..4].fill(0xff);
+    core.reset();
+    assert_eq!(system_word(core.system_ram(), 0x30_0000), 0);
+    core.run(RUNS);
+    assert_eq!(system_word(core.system_ram(), BUFFER as usize), boots + 1);
+    // A restore shows the restored machine before the next run.
+    assert!(unserialize(&state));
+    assert_eq!(system_word(core.system_ram(), BUFFER as usize), boots);
+    assert_eq!(core.system_ram().as_ptr(), address);
 }
 
 #[test]
@@ -1985,7 +2122,7 @@ fn a_damaged_cartridge_is_refused() {
     assert!(Core::load_from(Some(c"/roms/game.z64"), &counter()).is_some());
 }
 
-/// The Qt interrupted-erase fixture (`frontend/qt/tests/workflow.cpp`),
+/// The interrupted-erase fixture from `frontend/qt/tests/workflow.cpp` at `99d88dce`,
 /// optionally skipping the erase so the same access halts with idle FlashRAM.
 fn flash_halt(start_erase: bool) -> Vec<u8> {
     let mut code = Vec::new();
@@ -2886,22 +3023,22 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
         [
             (
                 "pinch64_pak1".to_owned(),
-                "Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none"
+                "Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer"
                     .to_owned()
             ),
             (
                 "pinch64_pak2".to_owned(),
-                "Controller 2 Pak (auto on reset, remove via none); auto|memory|rumble|none"
+                "Controller 2 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer"
                     .to_owned()
             ),
             (
                 "pinch64_pak3".to_owned(),
-                "Controller 3 Pak (auto on reset, remove via none); auto|memory|rumble|none"
+                "Controller 3 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer"
                     .to_owned()
             ),
             (
                 "pinch64_pak4".to_owned(),
-                "Controller 4 Pak (auto on reset, remove via none); auto|memory|rumble|none"
+                "Controller 4 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer"
                     .to_owned()
             ),
             (
@@ -2920,8 +3057,33 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
                 "pinch64_stick_deadzone".to_owned(),
                 "Left stick dead zone; standard|frontend".to_owned()
             ),
+            (
+                "pinch64_voice_unit".to_owned(),
+                "Voice Recognition Unit (reload game, controller 1 Select picks a word, L3 says it); off|controller 4|controller 3|controller 2".to_owned()
+            ),
+            (
+                "pinch64_mouse".to_owned(),
+                "N64 Mouse (reload game, reads the frontend's mouse for that port); off|controller 1|controller 2|controller 3|controller 4".to_owned()
+            ),
+            (
+                "pinch64_bio_sensor".to_owned(),
+                "Bio Sensor in controller 1 (reload game, replaces its Pak); off|40 bpm|50 bpm|60 bpm|70 bpm|80 bpm|90 bpm|100 bpm|110 bpm|120 bpm|130 bpm|140 bpm|150 bpm".to_owned()
+            ),
+            (
+                "pinch64_debug_boards".to_owned(),
+                "Homebrew debug boards (reload game, IS-Viewer 64 and SummerCart64 USB text go to the log); off|on".to_owned()
+            ),
+            (
+                "pinch64_gameshark_button".to_owned(),
+                "GameShark button for 88, 89, A8 and A9 cheats (reload game, controller 1 Select, not with a Voice Recognition Unit); off|on".to_owned()
+            ),
         ]
     );
+    // RetroArch splits a value at its first "; ": a second one would put
+    // the rest of the description into the first choice.
+    for (key, value) in &declared {
+        assert_eq!(value.matches("; ").count(), 1, "{key}");
+    }
 }
 
 fn change_option(port: usize, value: &'static std::ffi::CStr) {
@@ -3602,14 +3764,25 @@ fn a_halted_guest_does_not_keep_controller_2_vibrating() {
 #[test]
 fn an_unknown_pak_option_value_uses_the_legacy_fallback() {
     // Controller 1's fallback is a Controller Pak, which the guest counts in.
-    let mut core = load_with_paks([Some(c"transfer"), None, None, None], &pak_counter());
+    let mut core = load_with_paks([Some(c"bogus"), None, None, None], &pak_counter());
     core.0.run(RUNS);
     assert_eq!(core.0.save_ram()[PAK_COUNTER], 1);
     drop(core);
     // Controller 2's is none, so its region is untouched.
-    let mut core = load_with_paks([None, Some(c"transfer"), None, None], &pak_counter_2());
+    let mut core = load_with_paks([None, Some(c"bogus"), None, None], &pak_counter_2());
     core.0.run(RUNS);
     assert!(fresh_except(core.0.save_ram(), 0..0));
+}
+
+#[test]
+fn the_transfer_option_puts_an_empty_transfer_pak_in_at_load() {
+    // The guest writes no Controller Pak through an empty Transfer Pak, so
+    // the counter that a Controller Pak would hold is never stored.
+    let mut core = load_with_paks([Some(c"transfer"), None, None, None], &pak_counter());
+    core.0.run(RUNS);
+    assert!(fresh_except(core.0.save_ram(), 0..0));
+    // SAFETY: the core is loaded.
+    assert_eq!(unsafe { retro_get_memory_size(MEMORY_GAME_BOY_SAVE) }, 0);
 }
 
 fn port_poller() -> Vec<u8> {
@@ -3818,8 +3991,8 @@ fn cartridge_polls_see_shaped_sticks_on_all_four_ports() {
     .unwrap();
     core.run(RUNS);
 
-    // The Qt player policy in frontend/qt/README.md specifies an 85-unit
-    // circular gate (about 60 on each diagonal axis) and a 9% resting zone.
+    // The cartridge range in pinch64-player/README.md specifies an 85-unit
+    // circular gate (about 60 on each diagonal axis) and a 12-unit resting zone.
     // The guest saves the actual Joybus replies: buttons, then signed X/Y
     // bytes with positive Y pointing up, opposite to the RetroPad Y axis.
     assert_eq!(
@@ -4305,11 +4478,11 @@ const MEMORY_GAME_BOY_SAVE: c_uint = 0x100;
 const GB_RAM_BYTES: usize = 0x2000;
 const GB_FRAMES: u32 = 0x1000;
 
-fn tpak_write(address: u16, fill: u8) -> Vec<u32> {
+fn tpak_write(port: usize, address: u16, fill: u8) -> Vec<u32> {
     let mut packet = [fill; 37];
     let [high, low] = checksummed(address);
     packet[..5].copy_from_slice(&[35, 1, 3, high, low]);
-    pif_frame(0, &packet, 1)
+    pif_frame(port, &packet, 1)
 }
 
 /// A guest that adds one to the first byte of its Game Boy cartridge's RAM
@@ -4317,6 +4490,11 @@ fn tpak_write(address: u16, fill: u8) -> Vec<u32> {
 /// entering access mode, enabling the MBC's RAM and selecting bank 2 (window
 /// 0xE000 is Game Boy 0xA000), then idles.
 fn game_boy_counter() -> Vec<u8> {
+    game_boy_counter_on(0)
+}
+
+/// [`game_boy_counter`] through the Transfer Pak of controller `port + 1`.
+fn game_boy_counter_on(port: usize) -> Vec<u8> {
     let frame = |index: u32| GB_FRAMES + 0x40 * index;
     let write = frame(7);
     let mut code = Vec::new();
@@ -4324,24 +4502,24 @@ fn game_boy_counter() -> Vec<u8> {
         code.extend(pif_exchange(frame(index)));
     }
     code.extend([
-        0x3c0d_a000,                   // t5 = uncached RDRAM
-        0x91ae_0000 | (PIF_REPLY + 5), // lbu t6, the block's first byte
-        0x25ce_0001,                   // addiu t6, t6, 1
-        0xa1ae_0000 | (write + 5),     // sb t6, into the write frame
+        0x3c0d_a000,                                 // t5 = uncached RDRAM
+        0x91ae_0000 | (PIF_REPLY + port as u32 + 5), // lbu t6, the block's first byte
+        0x25ce_0001,                                 // addiu t6, t6, 1
+        0xa1ae_0000 | (write + port as u32 + 5),     // sb t6, into the write frame
     ]);
     code.extend(pif_exchange(write));
     code.extend([0x1000_ffff, 0]); // idle
     assert!(0x400 + 4 * code.len() as u32 <= PIF_REPLY);
     code.resize(((GB_FRAMES - 0x400) / 4) as usize, 0);
-    code.extend(pif_frame(0, &[1, 3, 0], 3));
-    code.extend(tpak_write(0x8000, 0x84)); // power
-    code.extend(tpak_write(0xa000, 0)); // bank 0
-    code.extend(tpak_write(0xb000, 1)); // access mode
-    code.extend(tpak_write(0xc000, 0x0a)); // Game Boy 0x0000: RAM enable
-    code.extend(tpak_write(0xa000, 2)); // bank 2
+    code.extend(pif_frame(port, &[1, 3, 0], 3));
+    code.extend(tpak_write(port, 0x8000, 0x84)); // power
+    code.extend(tpak_write(port, 0xa000, 0)); // bank 0
+    code.extend(tpak_write(port, 0xb000, 1)); // access mode
+    code.extend(tpak_write(port, 0xc000, 0x0a)); // Game Boy 0x0000: RAM enable
+    code.extend(tpak_write(port, 0xa000, 2)); // bank 2
     let [high, low] = checksummed(0xe000);
-    code.extend(pif_frame(0, &[3, 33, 2, high, low], 33));
-    code.extend(tpak_write(0xe000, 0));
+    code.extend(pif_frame(port, &[3, 33, 2, high, low], 33));
+    code.extend(tpak_write(port, 0xe000, 0));
     // An SRAM board too, so the first run also cold-boots for the N64 save.
     compatibility_rom(code, true)
 }
@@ -4374,6 +4552,40 @@ impl Core {
         game_boy: &[u8],
         protect: Option<&'static std::ffi::CStr>,
     ) -> Option<Self> {
+        Self::load_transfer_pak_with(n64, game_boy, || {
+            *PROTECT_OPTION.lock().unwrap() = protect;
+        })
+    }
+
+    /// Load the Transfer Pak subsystem after `configure` sets options on
+    /// top of the defaults.
+    fn load_transfer_pak_with(
+        n64: &[u8],
+        game_boy: &[u8],
+        configure: impl FnOnce(),
+    ) -> Option<Self> {
+        Self::load_transfer_paks(n64, &[game_boy], SUBSYSTEM_TRANSFER_PAK, configure)
+    }
+
+    /// Load subsystem `kind` with an N64 image and Game Boy images for
+    /// controllers 1 onward, after `configure` sets options.
+    fn load_transfer_paks(
+        n64: &[u8],
+        game_boys: &[&[u8]],
+        kind: c_uint,
+        configure: impl FnOnce(),
+    ) -> Option<Self> {
+        Self::load_named_transfer_paks(n64, game_boys, &[], kind, configure)
+    }
+
+    /// [`Core::load_transfer_paks`] with paths for the first Game Boy images.
+    fn load_named_transfer_paks(
+        n64: &[u8],
+        game_boys: &[&[u8]],
+        paths: &[&std::ffi::CStr],
+        kind: c_uint,
+        configure: impl FnOnce(),
+    ) -> Option<Self> {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -4384,7 +4596,13 @@ impl Core {
         *EEPROM_OPTION.lock().unwrap() = None;
         *OPTION_UPDATE.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
-        *PROTECT_OPTION.lock().unwrap() = protect;
+        *PROTECT_OPTION.lock().unwrap() = None;
+        *VOICE_OPTION.lock().unwrap() = None;
+        *MOUSE_OPTION.lock().unwrap() = None;
+        *BIO_OPTION.lock().unwrap() = None;
+        *DEBUG_OPTION.lock().unwrap() = None;
+        *GAMESHARK_OPTION.lock().unwrap() = None;
+        configure();
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
         *MESSAGES.lock().unwrap() = None;
@@ -4398,14 +4616,19 @@ impl Core {
             retro_set_input_state(Some(input));
             retro_init();
         }
-        let info = [n64, game_boy].map(|content| GameInfo {
-            path: std::ptr::null(),
-            data: content.as_ptr().cast(),
-            size: content.len(),
-            meta: std::ptr::null(),
-        });
+        let paths = std::iter::once(None).chain(paths.iter().map(Some));
+        let info: Vec<GameInfo> = std::iter::once(n64)
+            .chain(game_boys.iter().copied())
+            .zip(paths.chain(std::iter::repeat(None)))
+            .map(|(content, path)| GameInfo {
+                path: path.map_or(std::ptr::null(), |path| path.as_ptr()),
+                data: content.as_ptr().cast(),
+                size: content.len(),
+                meta: std::ptr::null(),
+            })
+            .collect();
         // SAFETY: the core is initialized; `info` and its data outlive the call.
-        let loaded = unsafe { retro_load_game_special(SUBSYSTEM_TRANSFER_PAK, info.as_ptr(), 2) };
+        let loaded = unsafe { retro_load_game_special(kind, info.as_ptr(), info.len()) };
         if !loaded {
             // SAFETY: as above.
             unsafe { retro_deinit() };
@@ -4416,13 +4639,126 @@ impl Core {
 
     /// The Game Boy save memory, as a frontend reads and loads it.
     fn game_boy_save(&mut self) -> &mut [u8] {
+        self.game_boy_save_of(0)
+    }
+
+    /// The save memory of controller `port + 1`'s Game Boy cartridge.
+    fn game_boy_save_of(&mut self, port: usize) -> &mut [u8] {
+        let id = MEMORY_GAME_BOY_SAVE + port as c_uint;
         // SAFETY: as for `save_ram`.
         unsafe {
-            let size = retro_get_memory_size(MEMORY_GAME_BOY_SAVE);
-            let data = retro_get_memory_data(MEMORY_GAME_BOY_SAVE);
+            let size = retro_get_memory_size(id);
+            let data = retro_get_memory_data(id);
             assert!(!data.is_null() && size != 0);
             std::slice::from_raw_parts_mut(data.cast::<u8>(), size)
         }
+    }
+}
+
+/// The expected subsystem with Transfer Paks in controllers 1 to `paks`.
+fn transfer_paks(paks: usize) -> DeclaredSubsystem {
+    let n64 = (
+        "N64 Cartridge".to_owned(),
+        "n64|v64|z64".to_owned(),
+        true,
+        vec![
+            ("srm".to_owned(), MEMORY_SAVE_RAM),
+            ("rtc".to_owned(), MEMORY_RTC),
+        ],
+    );
+    let game_boys = (0..paks).map(|port| {
+        (
+            format!("Game Boy Cartridge (Controller {})", port + 1),
+            "gb|gbc".to_owned(),
+            true,
+            vec![("sav".to_owned(), MEMORY_GAME_BOY_SAVE + port as c_uint)],
+        )
+    });
+    (
+        format!("N64 Transfer Paks (Controllers 1-{paks})"),
+        format!("transferpak{paks}"),
+        [0, 0, 4, 5, 6][paks],
+        std::iter::once(n64).chain(game_boys).collect(),
+    )
+}
+
+#[test]
+fn each_transfer_pak_keeps_its_own_game_boy_save() {
+    let roms = [game_boy_rom(), game_boy_rom()];
+    let mut core =
+        Core::load_transfer_paks(&game_boy_counter_on(1), &[&roms[0], &roms[1]], 4, || {}).unwrap();
+    core.game_boy_save_of(0)[0] = 9;
+    core.game_boy_save_of(1)[0] = 5;
+    // Only controllers 1 and 2 hold one.
+    // SAFETY: the core is loaded.
+    assert_eq!(
+        unsafe { retro_get_memory_size(MEMORY_GAME_BOY_SAVE + 2) },
+        0
+    );
+    core.run(RUNS);
+    assert_eq!(core.game_boy_save_of(0)[0], 9);
+    assert_eq!(core.game_boy_save_of(1)[0], 6);
+    // A reset keeps both, whatever the Pak options say.
+    change_option(1, c"rumble");
+    core.run(1);
+    *OPTION_UPDATE.lock().unwrap() = None;
+    core.reset();
+    *PAK_OPTION.lock().unwrap() = [None; 4];
+    core.run(RUNS);
+    assert_eq!(core.game_boy_save_of(0)[0], 9);
+    assert_eq!(core.game_boy_save_of(1)[0], 7);
+}
+
+#[test]
+fn a_voice_unit_or_mouse_option_leaves_a_subsystem_transfer_pak_in_place() {
+    let rom = game_boy_rom();
+    for (voice, mouse) in [(Some(c"controller 2"), None), (None, Some(c"controller 2"))] {
+        let mut core = Core::load_transfer_paks(&game_boy_counter_on(1), &[&rom, &rom], 4, || {
+            *VOICE_OPTION.lock().unwrap() = voice;
+            *MOUSE_OPTION.lock().unwrap() = mouse;
+        })
+        .unwrap();
+        core.run(RUNS);
+        assert_eq!(core.game_boy_save_of(1)[0], 1, "{voice:?} {mouse:?}");
+    }
+}
+
+#[test]
+fn four_transfer_paks_each_expose_their_game_boy_save() {
+    let rom = game_boy_rom();
+    let mut core =
+        Core::load_transfer_paks(&game_boy_counter_on(3), &[&rom[..]; 4], 6, || {}).unwrap();
+    core.run(RUNS);
+    for port in 0..3 {
+        assert_eq!(core.game_boy_save_of(port)[0], 0, "controller {}", port + 1);
+    }
+    assert_eq!(core.game_boy_save_of(3)[0], 1);
+}
+
+#[test]
+fn two_game_boy_cartridges_must_not_share_a_save_name() {
+    // Frontends name each Game Boy save after its ROM file.
+    let rom = game_boy_rom();
+    let load = |paths: &[&std::ffi::CStr]| {
+        Core::load_named_transfer_paks(&game_boy_counter(), &[&rom, &rom], paths, 4, || {})
+            .is_some()
+    };
+    assert!(!load(&[c"/a/red.gb", c"/b/red.gbc"]));
+    assert!(!load(&[c"/a/games.zip#red.gb", c"/b/red.gb"]));
+    assert!(load(&[c"/a/red.gb", c"/a/blue.gb"]));
+    assert!(load(&[c"", c""]));
+}
+
+#[test]
+fn a_transfer_pak_subsystem_needs_one_game_boy_image_per_pak() {
+    let rom = game_boy_rom();
+    // Subsystem types 1 and 4 to 6 hold 1 and 2 to 4 Game Boy cartridges.
+    for (kind, images) in [(5, 2), (4, 1), (4, 3), (1, 2), (7, 4)] {
+        assert!(
+            Core::load_transfer_paks(&game_boy_counter(), &vec![&rom[..]; images], kind, || {})
+                .is_none(),
+            "type {kind}, {images} images"
+        );
     }
 }
 
@@ -4431,28 +4767,72 @@ fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
     let mut core = Core::load_transfer_pak(&game_boy_counter(), &game_boy_rom()).unwrap();
     assert_eq!(
         *SUBSYSTEMS.lock().unwrap(),
-        [(
-            "N64 Transfer Pak".to_owned(),
-            "transferpak".to_owned(),
-            SUBSYSTEM_TRANSFER_PAK,
-            vec![
-                (
-                    "N64 Cartridge".to_owned(),
-                    "n64|v64|z64".to_owned(),
-                    true,
-                    vec![
-                        ("srm".to_owned(), MEMORY_SAVE_RAM),
-                        ("rtc".to_owned(), MEMORY_RTC),
-                    ],
-                ),
-                (
-                    "Game Boy Cartridge".to_owned(),
-                    "gb|gbc".to_owned(),
-                    true,
-                    vec![("sav".to_owned(), MEMORY_GAME_BOY_SAVE)],
-                ),
-            ],
-        )]
+        [
+            (
+                "N64 Transfer Pak".to_owned(),
+                "transferpak".to_owned(),
+                SUBSYSTEM_TRANSFER_PAK,
+                vec![
+                    (
+                        "N64 Cartridge".to_owned(),
+                        "n64|v64|z64".to_owned(),
+                        true,
+                        vec![
+                            ("srm".to_owned(), MEMORY_SAVE_RAM),
+                            ("rtc".to_owned(), MEMORY_RTC),
+                        ],
+                    ),
+                    (
+                        "Game Boy Cartridge".to_owned(),
+                        "gb|gbc".to_owned(),
+                        true,
+                        vec![("sav".to_owned(), MEMORY_GAME_BOY_SAVE)],
+                    ),
+                ],
+            ),
+            (
+                "N64 Cartridge and 64DD Disk".to_owned(),
+                "ndd".to_owned(),
+                SUBSYSTEM_DISK_DRIVE,
+                vec![
+                    (
+                        "N64 Cartridge".to_owned(),
+                        "n64|v64|z64".to_owned(),
+                        true,
+                        vec![
+                            ("srm".to_owned(), MEMORY_SAVE_RAM),
+                            ("rtc".to_owned(), MEMORY_RTC),
+                        ],
+                    ),
+                    (
+                        "64DD Disk".to_owned(),
+                        "ndd|d64|m3u".to_owned(),
+                        true,
+                        vec![]
+                    ),
+                ],
+            ),
+            (
+                "N64 Cartridge and SD Card (SummerCart64)".to_owned(),
+                "sc64".to_owned(),
+                SUBSYSTEM_SD_CARD,
+                vec![
+                    (
+                        "N64 Cartridge".to_owned(),
+                        "n64|v64|z64".to_owned(),
+                        true,
+                        vec![
+                            ("srm".to_owned(), MEMORY_SAVE_RAM),
+                            ("rtc".to_owned(), MEMORY_RTC),
+                        ],
+                    ),
+                    ("SD Card Image".to_owned(), "img".to_owned(), true, vec![]),
+                ],
+            ),
+            transfer_paks(2),
+            transfer_paks(3),
+            transfer_paks(4),
+        ]
     );
     // The N64 cartridge keeps its usual save memory.
     assert_eq!(core.save_ram().len(), SAVE_MEMORY_BYTES);
@@ -5049,4 +5429,1482 @@ fn the_state_size_holds_from_load_to_unload_and_nothing_else_offers_a_state() {
     no_state_offered(&previous);
     // Dropping unloads again, which does nothing, then deinitializes.
     drop(core);
+}
+
+/// A guest that shows video, stores 3 through the cache at 0x8000_3000 so
+/// the word lives in a dirty data-cache line over zeroed RDRAM, then copies
+/// the word it reads there to the first SRAM word forever.
+fn cheat_target() -> Vec<u8> {
+    let mut code = Vec::new();
+    configure_ntsc_vi(&mut code);
+    code.extend([
+        0x3c08_8000,          // lui t0, 0x8000
+        0x3508_3000,          // ori t0, t0, 0x3000
+        0x2409_0003,          // addiu t1, zero, 3
+        0xad09_0000,          // sw t1, 0(t0)
+        0x3c0c_a460,          // lui t4, PI
+        0x3c0d_a000,          // lui t5, uncached RDRAM
+        0x3c0a_0800,          // lui t2, SRAM (PI address 0x0800_0000)
+        0x340e_0000 | BUFFER, // ori t6, zero, BUFFER
+        0x340f_0003,          // ori t7, zero, four bytes minus one
+        // loop:
+        0x8d0b_0000,          // lw t3, 0(t0)
+        0xadab_0000 | BUFFER, // sw t3, BUFFER(t5)
+        0xad8e_0000,          // PI_DRAM_ADDR
+        0xad8a_0004,          // PI_CART_ADDR
+        0xad8f_0008,          // PI_RD_LEN copies RDRAM to SRAM
+        0x8d98_0010,          // lw t8, PI_STATUS
+        0x3318_0001,          // andi t8, t8, DMA_BUSY
+        0x1700_fffd,          // bnez t8, back to the status read
+        0,
+        0x3418_0002, // ori t8, zero, 2
+        0xad98_0010, // clear the PI interrupt
+        0x1000_fff4, // b loop
+        0,
+    ]);
+    compatibility_rom(code, true)
+}
+
+fn set_cheat(index: c_uint, enabled: bool, code: &std::ffi::CStr) {
+    // SAFETY: `code` is a NUL-terminated string for the call.
+    unsafe { retro_cheat_set(index, enabled, code.as_ptr()) };
+}
+
+#[test]
+fn frontend_cheats_reach_the_value_the_game_keeps_in_its_cache() {
+    // The guest reads its own 3 without a cheat.
+    let mut core = Core::load(&cheat_target()).unwrap();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 3);
+    drop(core);
+
+    let mut core = Core::load_with(&cheat_target(), || {
+        // The state load below rolls back saved progress.
+        *PROTECT_OPTION.lock().unwrap() = Some(c"allow rollback");
+        *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+            accepts_legacy: true,
+            ..MessageFrontend::default()
+        });
+    })
+    .unwrap();
+    // An entry set before the first field reaches the game once it runs.
+    // (The host's cartridge tests cover the wait while the VI is off.)
+    set_cheat(0, true, c"80003003 0063");
+    core.run(1);
+    assert_eq!(core.first_word(), 3);
+    let before = serialize();
+    // A cached store reaches the dirty line the game reads. A disabled
+    // entry and an entry with an unsupported code apply nothing, and the
+    // refusal is reported once.
+    set_cheat(1, false, c"80003002 0011");
+    set_cheat(2, true, c"80003001 0022+D8003000 0001");
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0x63);
+    {
+        let messages = MESSAGES.lock().unwrap();
+        let notices = &messages.as_ref().unwrap().notifications;
+        assert_eq!(notices.len(), 1, "one refusal notice");
+        assert!(notices[0].text.contains("unsupported code"));
+        assert!(!notices[0].text.contains('\n'));
+    }
+    // Removing the cheats does not undo the store: the game keeps it.
+    // SAFETY: content is loaded.
+    unsafe { retro_cheat_reset() };
+    core.run(2);
+    assert_eq!(core.first_word(), 0x63);
+    // Codes in index order: entry 1 runs after entry 0, so its value stays.
+    set_cheat(1, true, c"80003003 0011");
+    set_cheat(0, true, c"80003003 0063");
+    core.run(2);
+    assert_eq!(core.first_word(), 0x11);
+    // A conditional reads what the game would: 0x11 matches, then the
+    // store changes it.
+    // SAFETY: content is loaded.
+    unsafe { retro_cheat_reset() };
+    set_cheat(0, true, c"D0003003 0011 80003003 0044");
+    core.run(2);
+    assert_eq!(core.first_word(), 0x44);
+    // A state binds the cheats it was saved with: `before` had entry 0
+    // alone. With other entries it is refused, once, and the game goes on.
+    take_notices();
+    set_cheat(0, true, c"80003003 0055");
+    assert!(!unserialize(&before));
+    core.run(2);
+    assert_eq!(core.first_word(), 0x55);
+    let notices = take_notices();
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains("No load (cheats)")),
+        "{notices:?}"
+    );
+    // With the same entry again, the state, whose line still holds 3,
+    // loads and the entry applies to the restored game.
+    set_cheat(0, true, c"80003003 0063");
+    assert!(unserialize(&before));
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0x63);
+    // A state saved without cheats loads only once every cheat is off,
+    // which is how a player returns to a clean game.
+    // SAFETY: content is loaded.
+    unsafe { retro_cheat_reset() };
+    core.run(2);
+    let clean = serialize();
+    set_cheat(0, true, c"80003003 0055");
+    assert!(!unserialize(&clean));
+    set_cheat(0, false, c"80003003 0055");
+    assert!(unserialize(&clean));
+    // A console reset boots the game again, and the entries apply to it.
+    set_cheat(0, true, c"80003003 0055");
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0x55);
+}
+
+#[test]
+fn frontend_button_cheats_wait_for_the_bound_gameshark_button() {
+    let held = |core: &mut Core, select: bool| {
+        HELD.lock().unwrap()[0] = u16::from(select) << JOYPAD_SELECT;
+        core.run(2);
+        HELD.lock().unwrap()[0] = 0;
+        core.first_word()
+    };
+    // Unbound by default: holding Select stores nothing.
+    let mut core = Core::load(&cheat_target()).unwrap();
+    set_cheat(0, true, c"88003003 0063");
+    core.run(RUNS);
+    assert_eq!(held(&mut core, true), 3);
+    drop(core);
+    // With the option on, controller 1 Select is the button: the code
+    // stores only while it is held, and the game keeps the value.
+    let mut core = Core::load_with(&cheat_target(), || {
+        *GAMESHARK_OPTION.lock().unwrap() = Some(c"on");
+    })
+    .unwrap();
+    let names = INPUT_NAMES.lock().unwrap().clone();
+    assert_eq!(
+        names
+            .get(&(0, DEVICE_JOYPAD, 0, JOYPAD_SELECT))
+            .map(|n| n.to_str().unwrap()),
+        Some("GameShark button")
+    );
+    set_cheat(0, true, c"88003003 0063");
+    core.run(RUNS);
+    assert_eq!(held(&mut core, false), 3);
+    assert_eq!(held(&mut core, true), 0x63);
+    set_cheat(0, true, c"88003003 0044");
+    assert_eq!(held(&mut core, false), 0x63);
+    drop(core);
+    // A Voice Recognition Unit keeps Select for its word picker, so the
+    // option does nothing with the unit plugged in.
+    let mut core = Core::load_with(&cheat_target(), || {
+        *GAMESHARK_OPTION.lock().unwrap() = Some(c"on");
+        *VOICE_OPTION.lock().unwrap() = Some(c"controller 4");
+    })
+    .unwrap();
+    let names = INPUT_NAMES.lock().unwrap().clone();
+    assert_eq!(
+        names
+            .get(&(0, DEVICE_JOYPAD, 0, JOYPAD_SELECT))
+            .map(|n| n.to_str().unwrap()),
+        Some("Voice word: next")
+    );
+    set_cheat(0, true, c"88003003 0063");
+    core.run(RUNS);
+    assert_eq!(held(&mut core, true), 3);
+}
+
+#[test]
+fn frontend_boot_time_cheats_apply_once_per_boot() {
+    // An F0 code set before the first field stores once when codes start,
+    // after the game stored its 3, and the game keeps the value.
+    let mut core = Core::load(&cheat_target()).unwrap();
+    set_cheat(0, true, c"F0003003 0063");
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0x63);
+    // Turned on while the game runs, another waits for a reset.
+    set_cheat(0, true, c"F0003003 0044");
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0x63);
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0x44);
+    // Without it, a reset leaves the game its own value.
+    // SAFETY: content is loaded.
+    unsafe { retro_cheat_reset() };
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 3);
+}
+
+/// RDRAM address of the voice guest's PIF frames, after its code and below
+/// nothing else it uses.
+const VOICE_FRAMES: u32 = 0x1000;
+
+/// A guest that uses a Voice Recognition Unit in controller 4 as ultralib's
+/// `src/voice` does, at address 0 (codeword 0): init, a dictionary of two
+/// words, each one 20-byte block then a status read that loads it, then poll
+/// the unit's status and, once it has heard something, ask for the result,
+/// read the 36 result bytes, after which the unit listens again, and copy
+/// the reply to SRAM.
+fn voice_guest() -> Vec<u8> {
+    let write4 = |data: [u8; 4]| pif_frame(3, &[[7, 1, 0x0c, 0, 0].as_slice(), &data].concat(), 1);
+    // Leading zero halfwords, then 3, 0, the word's halfwords and 0, as
+    // little-endian halfwords.
+    let word = |halfwords: [u16; 3]| {
+        let mut block = vec![0u16; 4];
+        block.extend([3, 0]);
+        block.extend(halfwords);
+        block.push(0);
+        let data: Vec<u8> = block.iter().flat_map(|h| h.to_le_bytes()).collect();
+        pif_frame(3, &[[23, 1, 0x0a, 0, 0].as_slice(), &data].concat(), 1)
+    };
+    let read2 = pif_frame(3, &[3, 3, 0x0b, 0, 0], 3);
+    let frames = [
+        write4([0, 0, 1, 0]),
+        write4([2, 0, 2, 0]),
+        word([0x0123, 0x0456, 0x0789]),
+        read2.clone(),
+        // Shift JIS あ, い and ア: this word has a readable name.
+        word([0x82a0, 0x82a2, 0x8341]),
+        write4([0, 0, 6, 0]),
+        pif_frame(3, &[3, 37, 0x09, 0, 0], 37),
+    ];
+    const READ2: u32 = 3;
+    let frame = |index: u32| VOICE_FRAMES + 64 * index;
+    let mut code = Vec::new();
+    for index in 0..5 {
+        code.extend(pif_exchange(frame(index)));
+    }
+    configure_ntsc_vi(&mut code);
+    // The status read also loads the second word.
+    let top = code.len();
+    code.extend(pif_exchange(frame(READ2)));
+    // The status byte follows the three skipped channels and the packet's
+    // five bytes. 7 means the unit heard something.
+    code.extend([
+        0x3c0c_a000,                   // t4 = uncached RDRAM
+        0x918d_0000 | (PIF_REPLY + 8), // t5 = status
+        0x340e_0007,                   // t6 = 7
+    ]);
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x15ae_0000 | (back as u32 & 0xffff), 0]); // poll until heard
+    code.extend(pif_exchange(frame(5)));
+    code.extend(pif_exchange(frame(6)));
+    code.extend([
+        0x3c08_a460,             // lui t0, PI
+        0x3409_0000 | PIF_REPLY, // t1 = the reply
+        0x3c0a_0800,             // t2 = SRAM, PI address 0x0800_0000
+        0x340b_003f,             // t3 = 64 bytes minus one
+        0xad09_0000,             // PI_DRAM_ADDR
+        0xad0a_0004,             // PI_CART_ADDR
+        0xad0b_0008,             // PI_RD_LEN copies RDRAM to SRAM
+    ]);
+    code.extend(pi_wait());
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    assert!(0x400 + 4 * code.len() as u32 <= PIF_REPLY);
+    code.resize(((VOICE_FRAMES - 0x400) / 4) as usize, 0);
+    code.extend(frames.concat());
+    compatibility_rom(code, true)
+}
+
+/// The first answer of the latest result the voice guest read: a word
+/// index, or 0x7fff for no match (ultralib `osVoiceGetReadData`). It follows
+/// the three skipped channels, the packet's five bytes and 14 result bytes.
+/// SRAM's file stores each 32-bit word's bytes reversed.
+fn voice_answer(core: &mut Core) -> u16 {
+    let byte = |core: &mut Core, offset: usize| core.save_ram()[SRAM][offset ^ 3];
+    u16::from_le_bytes([byte(core, 22), byte(core, 23)])
+}
+
+/// The player-facing messages since the last call.
+fn take_notices() -> Vec<String> {
+    let mut messages = MESSAGES.lock().unwrap();
+    let messages = messages.as_mut().unwrap();
+    std::mem::take(&mut messages.notifications)
+        .into_iter()
+        .map(|notice| notice.text)
+        .collect()
+}
+
+/// Press `button` on controller 1 for one run, then release it for one.
+fn press(core: &Core, button: c_uint) -> Vec<String> {
+    HELD.lock().unwrap()[0] = 1 << button;
+    core.run(1);
+    HELD.lock().unwrap()[0] = 0;
+    core.run(1);
+    take_notices()
+}
+
+#[test]
+fn controller_1_picks_and_says_words_to_a_voice_recognition_unit() {
+    // Settings go back when the core drops.
+    let mut pak_core = PakCore(
+        Core::load_with(&voice_guest(), || {
+            *VOICE_OPTION.lock().unwrap() = Some(c"controller 4");
+            // Controller 4's Pak option is set, but the unit has no Pak slot.
+            PAK_OPTION.lock().unwrap()[3] = Some(c"memory");
+            *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+                version: Some(1),
+                accepts_extended: true,
+                ..MessageFrontend::default()
+            });
+        })
+        .unwrap(),
+    );
+    let core = &mut pak_core.0;
+    let names = INPUT_NAMES.lock().unwrap().clone();
+    assert_eq!(
+        names
+            .get(&(0, DEVICE_JOYPAD, 0, JOYPAD_SELECT))
+            .map(|n| n.to_str().unwrap()),
+        Some("Voice word: next")
+    );
+    assert_eq!(
+        names
+            .get(&(0, DEVICE_JOYPAD, 0, JOYPAD_L3))
+            .map(|n| n.to_str().unwrap()),
+        Some("Voice word: say")
+    );
+    // Before the guest's init the unit is not listening, so it refuses.
+    assert_eq!(
+        press(core, JOYPAD_L3),
+        [
+            "The Voice Recognition Unit is not listening. Hold the game's talk button, then press L3 again."
+        ]
+    );
+    core.run(RUNS);
+    take_notices();
+    // Until the player picks a word, L3 says speech that matches none.
+    // Select steps through the game's two words, then back to none.
+    for (button, notice, answer) in [
+        (
+            JOYPAD_L3,
+            "Said: speech that matches no word.",
+            Some(0x7fff),
+        ),
+        (JOYPAD_SELECT, "Voice word 1 of 2. L3 says it.", None),
+        (JOYPAD_L3, "Said: voice word 1 of 2.", Some(0)),
+        (
+            JOYPAD_SELECT,
+            "Voice word 2 of 2, あいア. L3 says it.",
+            None,
+        ),
+        (
+            JOYPAD_SELECT,
+            "Speech that matches no word. L3 says it.",
+            None,
+        ),
+        (JOYPAD_SELECT, "Voice word 1 of 2. L3 says it.", None),
+        (
+            JOYPAD_SELECT,
+            "Voice word 2 of 2, あいア. L3 says it.",
+            None,
+        ),
+        (JOYPAD_L3, "Said: voice word 2 of 2, あいア.", Some(1)),
+    ] {
+        assert_eq!(press(core, button), [notice]);
+        // The game reads each utterance, and the unit listens again.
+        core.run(1);
+        if let Some(answer) = answer {
+            assert_eq!(voice_answer(core), answer, "{notice}");
+        }
+    }
+    // Holding Select steps once.
+    HELD.lock().unwrap()[0] = 1 << JOYPAD_SELECT;
+    core.run(3);
+    HELD.lock().unwrap()[0] = 0;
+    core.run(1);
+    assert_eq!(take_notices(), ["Speech that matches no word. L3 says it."]);
+    // Live Pak changes cannot reach the unit's port.
+    change_option(3, c"rumble");
+    core.run(1);
+    assert!(
+        take_notices()
+            .iter()
+            .any(|notice| notice.contains("holds the Voice Recognition Unit")),
+    );
+    // Reset keeps the unit, which powers up not listening.
+    core.reset();
+    assert_eq!(
+        press(core, JOYPAD_L3),
+        [
+            "The Voice Recognition Unit is not listening. Hold the game's talk button, then press L3 again."
+        ]
+    );
+    drop(pak_core);
+
+    // Without the option the buttons do nothing.
+    // (A controller in port 4 would halt this guest, so use another.)
+    let core = Core::load_with(&counter(), || {
+        *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+            version: Some(1),
+            accepts_extended: true,
+            ..MessageFrontend::default()
+        });
+    })
+    .unwrap();
+    assert!(
+        !INPUT_NAMES
+            .lock()
+            .unwrap()
+            .contains_key(&(0, DEVICE_JOYPAD, 0, JOYPAD_L3))
+    );
+    core.run(RUNS);
+    let notices = press(&core, JOYPAD_SELECT);
+    assert!(notices.is_empty(), "{notices:?}");
+    assert!(press(&core, JOYPAD_L3).is_empty());
+}
+
+/// Whether the voice test's first callback has been replaced, and the
+/// commands that reached it afterwards.
+static REPLACED: Mutex<bool> = Mutex::new(false);
+static RETIRED_COMMANDS: Mutex<Vec<c_uint>> = Mutex::new(Vec::new());
+
+#[test]
+fn the_voice_option_query_can_replace_the_environment_before_input_descriptors() {
+    // This callback replaces itself while answering the voice option, as a
+    // frontend may. Later commands must reach the replacement.
+    unsafe extern "C" fn first(command: c_uint, data: *mut c_void) -> bool {
+        if *REPLACED.lock().unwrap() {
+            RETIRED_COMMANDS.lock().unwrap().push(command);
+            return false;
+        }
+        if command == ENVIRONMENT_GET_VARIABLE {
+            // SAFETY: the core passes a writable variable with a NUL-terminated key.
+            let variable = unsafe { &mut *data.cast::<Variable>() };
+            // SAFETY: as above.
+            let key = unsafe { std::ffi::CStr::from_ptr(variable.key) };
+            if key == c"pinch64_voice_unit" {
+                *REPLACED.lock().unwrap() = true;
+                // SAFETY: the frontend may replace its callback reentrantly.
+                unsafe { retro_set_environment(Some(environment)) };
+                variable.value = c"controller 4".as_ptr();
+                return true;
+            }
+        }
+        // SAFETY: forward the core's original command and data unchanged.
+        unsafe { environment(command, data) }
+    }
+
+    let core = Core::load(&counter()).unwrap();
+    // SAFETY: still holding the initialized core's turn between loads.
+    unsafe {
+        retro_unload_game();
+        retro_set_environment(Some(first));
+    }
+    *REPLACED.lock().unwrap() = false;
+    RETIRED_COMMANDS.lock().unwrap().clear();
+    INPUT_NAMES.lock().unwrap().clear();
+    *VOICE_OPTION.lock().unwrap() = Some(c"controller 4");
+    assert!(core.load_content(None, &voice_guest()));
+    assert!(*REPLACED.lock().unwrap());
+    assert_eq!(*RETIRED_COMMANDS.lock().unwrap(), Vec::<c_uint>::new());
+    assert!(
+        INPUT_NAMES
+            .lock()
+            .unwrap()
+            .contains_key(&(0, DEVICE_JOYPAD, 0, JOYPAD_L3))
+    );
+}
+
+/// RDRAM address of the mouse guest's PIF frame, and of the sums it keeps.
+const MOUSE_FRAME: u32 = 0x1000;
+const MOUSE_SUMS: u32 = 0x1080;
+
+/// A guest that reads controller 2 with the controller read command over
+/// and over, adds each reply's signed X and Y bytes to running sums, and
+/// copies the sums and the latest buttons to SRAM.
+fn mouse_guest() -> Vec<u8> {
+    let read = pif_frame(1, &[1, 4, 1], 4);
+    // The reply follows one skipped channel and the three packet bytes.
+    let reply = PIF_REPLY + 4;
+    let mut code = vec![
+        0x0000_8021, // s0 = 0, the X sum
+        0x0000_8821, // s1 = 0, the Y sum
+    ];
+    configure_ntsc_vi(&mut code);
+    let top = code.len();
+    code.extend(pif_exchange(MOUSE_FRAME));
+    code.extend([
+        0x3c0c_a000,               // t4 = uncached RDRAM
+        0x818e_0000 | (reply + 2), // lb t6, X
+        0x020e_8021,               // s0 += t6
+        0x818e_0000 | (reply + 3), // lb t6, Y
+        0x022e_8821,               // s1 += t6
+        0x958d_0000 | reply,       // lhu t5, buttons
+        0xad90_0000 | MOUSE_SUMS,
+        0xad91_0000 | (MOUSE_SUMS + 4),
+        0xad8d_0000 | (MOUSE_SUMS + 8),
+        0x3c08_a460,              // lui t0, PI
+        0x3409_0000 | MOUSE_SUMS, // t1 = the sums
+        0x3c0a_0800,              // t2 = SRAM, PI address 0x0800_0000
+        0x340b_000f,              // t3 = 16 bytes minus one
+        0xad09_0000,              // PI_DRAM_ADDR
+        0xad0a_0004,              // PI_CART_ADDR
+        0xad0b_0008,              // PI_RD_LEN copies RDRAM to SRAM
+    ]);
+    code.extend(pi_wait());
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    assert!(0x400 + 4 * code.len() as u32 <= PIF_REPLY);
+    code.resize(((MOUSE_FRAME - 0x400) / 4) as usize, 0);
+    code.extend(read);
+    compatibility_rom(code, true)
+}
+
+/// The mouse guest's X and Y sums and latest buttons. SRAM's file stores
+/// each 32-bit word's bytes reversed.
+fn mouse_sums(core: &mut Core) -> (i32, i32, u16) {
+    let sram = &core.save_ram()[SRAM];
+    let word = |at: usize| i32::from_le_bytes(sram[at..at + 4].try_into().unwrap());
+    (word(0), word(4), word(8) as u16)
+}
+
+#[test]
+fn the_frontends_mouse_drives_an_n64_mouse() {
+    let mut core = Core::load_with(&mouse_guest(), || {
+        *MOUSE_OPTION.lock().unwrap() = Some(c"controller 2");
+        // The mouse takes the port's controller.
+        HELD.lock().unwrap()[1] = 1 << JOYPAD_START;
+    })
+    .unwrap();
+    core.run(RUNS);
+    assert_eq!(mouse_sums(&mut core), (0, 0, 0));
+    // Motion reaches the guest once, with libretro's downward Y upward.
+    let moves = [
+        (5, 3, false, false),
+        (-20, -7, true, false),
+        (0, 0, false, true),
+    ];
+    let mut sums = (0, 0);
+    for (x, y, left, right) in moves {
+        MICE.lock().unwrap()[1] = [x, y, i16::from(left), i16::from(right)];
+        core.run(1);
+        MICE.lock().unwrap()[1] = [0, 0, i16::from(left), i16::from(right)];
+        core.run(2);
+        sums = (sums.0 + i32::from(x), sums.1 - i32::from(y));
+        let buttons = if left { 0x8000 } else { 0 } | if right { 0x4000 } else { 0 };
+        assert_eq!(mouse_sums(&mut core), (sums.0, sums.1, buttons));
+    }
+    // A move past a signed byte saturates.
+    MICE.lock().unwrap()[1] = [300, 0, 0, 0];
+    core.run(1);
+    MICE.lock().unwrap()[1] = [0; 4];
+    core.run(2);
+    assert_eq!(mouse_sums(&mut core).0, sums.0 + 127);
+    // So does one past the other end, in each axis.
+    MICE.lock().unwrap()[1] = [-300, 300, 0, 0];
+    core.run(1);
+    MICE.lock().unwrap()[1] = [0; 4];
+    core.run(2);
+    assert_eq!(mouse_sums(&mut core), (sums.0 + 127 - 128, sums.1 - 128, 0));
+    // Reset keeps the mouse.
+    core.reset();
+    core.run(RUNS);
+    MICE.lock().unwrap()[1] = [9, 0, 0, 0];
+    core.run(1);
+    MICE.lock().unwrap()[1] = [0; 4];
+    core.run(2);
+    assert_eq!(mouse_sums(&mut core), (9, 0, 0));
+}
+
+#[test]
+fn the_voice_unit_keeps_its_port_when_the_mouse_option_names_it() {
+    // The mouse stays out, and the unit there still works.
+    let core = Core::load_with(&voice_guest(), || {
+        *VOICE_OPTION.lock().unwrap() = Some(c"controller 4");
+        *MOUSE_OPTION.lock().unwrap() = Some(c"controller 4");
+        *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+            version: Some(1),
+            accepts_extended: true,
+            ..MessageFrontend::default()
+        });
+    })
+    .unwrap();
+    core.run(RUNS);
+    take_notices();
+    assert_eq!(
+        press(&core, JOYPAD_SELECT),
+        ["Voice word 1 of 2. L3 says it."]
+    );
+}
+
+// The 64DD. Disk-only content needs a drive IPL that a drive CIC
+// authenticates, which no public fixture is, so these tests boot the drive
+// beside a cartridge, where its IPL does not run, and check only that
+// disk-only content looks for its IPL by the disk's region.
+
+const SUBSYSTEM_DISK_DRIVE: c_uint = 2;
+const ENVIRONMENT_GET_SYSTEM_DIRECTORY: c_uint = 9;
+const ENVIRONMENT_GET_SAVE_DIRECTORY: c_uint = 31;
+const ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: c_uint = 58;
+/// An NDD dump's size.
+const NDD_BYTES: usize = 0x3dec800;
+/// A zone 0 block: 85 sectors of 232 bytes.
+const DISK_BLOCK: usize = 232 * 85;
+const JAPAN: u32 = 0xe848_d316;
+const USA: u32 = 0x2263_ee56;
+
+/// `struct retro_disk_control_ext_callback` from libretro.h.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DiskControl {
+    set_eject_state: unsafe extern "C" fn(bool) -> bool,
+    get_eject_state: unsafe extern "C" fn() -> bool,
+    get_image_index: unsafe extern "C" fn() -> c_uint,
+    set_image_index: unsafe extern "C" fn(c_uint) -> bool,
+    get_num_images: unsafe extern "C" fn() -> c_uint,
+    replace_image_index: unsafe extern "C" fn(c_uint, *const GameInfo) -> bool,
+    add_image_index: unsafe extern "C" fn() -> bool,
+    set_initial_image: Option<unsafe extern "C" fn(c_uint, *const c_char) -> bool>,
+    get_image_path: Option<unsafe extern "C" fn(c_uint, *mut c_char, usize) -> bool>,
+    get_image_label: Option<unsafe extern "C" fn(c_uint, *mut c_char, usize) -> bool>,
+}
+
+/// A retail NDD dump of type 0 with no defects for `region` (the system
+/// area's first word), whose LBA 24 starts with `mark`.
+fn disk_image(region: u32, mark: u8) -> Vec<u8> {
+    let mut record = [0u8; 0xe8];
+    record[..4].copy_from_slice(&region.to_be_bytes());
+    record[4] = 0x10;
+    record[5] = 0x10;
+    record[0x18..0x1c].fill(0xff);
+    record[0x1c] = 0x80;
+    let mut bytes = vec![0; NDD_BYTES];
+    for lba in [0, 1, 8, 9] {
+        for sector in bytes[lba * DISK_BLOCK..(lba + 1) * DISK_BLOCK]
+            .as_chunks_mut::<0xe8>()
+            .0
+        {
+            *sector = record;
+        }
+    }
+    bytes[24 * DISK_BLOCK] = mark;
+    bytes
+}
+
+/// An IPL with the drive IPL's signature that no drive CIC authenticates.
+fn unsigned_ipl() -> Vec<u8> {
+    let mut ipl = vec![0; 4 << 20];
+    ipl[..4].copy_from_slice(&[0x80, 0x27, 0x07, 0x40]);
+    ipl
+}
+
+/// A fresh system directory named `name` holding `files`.
+fn system_directory(name: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    for (file, bytes) in files {
+        std::fs::write(directory.join(file), bytes).unwrap();
+    }
+    directory
+}
+
+fn set_system_directory(directory: Option<&std::path::Path>) {
+    *SYSTEM_DIRECTORY.lock().unwrap() = directory.map(c_path);
+    *SAVE_DIRECTORY.lock().unwrap() = None;
+    *DISK_CONTROL.lock().unwrap() = None;
+}
+
+fn c_path(path: &std::path::Path) -> std::ffi::CString {
+    std::ffi::CString::new(path.to_str().unwrap()).unwrap()
+}
+
+fn disk_control() -> DiskControl {
+    DISK_CONTROL
+        .lock()
+        .unwrap()
+        .expect("the core offers disk control with a drive")
+}
+
+/// The disk control text query `query` answers for `index`.
+fn disk_text(
+    query: Option<unsafe extern "C" fn(c_uint, *mut c_char, usize) -> bool>,
+    index: c_uint,
+) -> Option<String> {
+    let mut text = [0 as c_char; 256];
+    // SAFETY: `text` is writable for its length.
+    unsafe { query.unwrap()(index, text.as_mut_ptr(), text.len()) }.then(|| {
+        // SAFETY: the core wrote a NUL-terminated string.
+        unsafe { std::ffi::CStr::from_ptr(text.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+impl Core {
+    /// Load the 64DD subsystem: `n64` with a drive holding `disk`, read
+    /// from `disk_path`, and the IPL from `directory`.
+    fn load_disk_drive(
+        n64: &[u8],
+        disk: &[u8],
+        disk_path: Option<&std::ffi::CStr>,
+        directory: Option<&std::path::Path>,
+    ) -> Option<Self> {
+        Self::load_disk_drive_configured(n64, disk, disk_path, directory, || {})
+    }
+
+    /// [`Self::load_disk_drive`], with `configure` run before loading, once
+    /// the core is initialized.
+    fn load_disk_drive_configured(
+        n64: &[u8],
+        disk: &[u8],
+        disk_path: Option<&std::ffi::CStr>,
+        directory: Option<&std::path::Path>,
+        configure: impl FnOnce(),
+    ) -> Option<Self> {
+        Self::load_subsystem(
+            SUBSYSTEM_DISK_DRIVE,
+            n64,
+            disk,
+            disk_path,
+            directory,
+            configure,
+        )
+    }
+
+    /// Load subsystem `kind` with `n64` and `second`, read from
+    /// `second_path`, and `directory` as the system directory, after
+    /// `configure` runs once the core is initialized.
+    fn load_subsystem(
+        kind: c_uint,
+        n64: &[u8],
+        second: &[u8],
+        second_path: Option<&std::ffi::CStr>,
+        directory: Option<&std::path::Path>,
+        configure: impl FnOnce(),
+    ) -> Option<Self> {
+        let turn = INSTANCE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *HELD.lock().unwrap() = [0; 4];
+        *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
+        *EXPANSION_OPTION.lock().unwrap() = None;
+        *STICK_OPTION.lock().unwrap() = None;
+        *EEPROM_OPTION.lock().unwrap() = None;
+        *VOICE_OPTION.lock().unwrap() = None;
+        *MOUSE_OPTION.lock().unwrap() = None;
+        *BIO_OPTION.lock().unwrap() = None;
+        *DEBUG_OPTION.lock().unwrap() = None;
+        *GAMESHARK_OPTION.lock().unwrap() = None;
+        *OPTION_UPDATE.lock().unwrap() = None;
+        *PAK_OPTION.lock().unwrap() = [None; 4];
+        *PROTECT_OPTION.lock().unwrap() = None;
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
+        *ACCEPT_AV_INFO.lock().unwrap() = true;
+        *MESSAGES.lock().unwrap() = None;
+        set_system_directory(directory);
+        // SAFETY: the callbacks keep libretro's signatures.
+        unsafe {
+            retro_set_environment(Some(environment));
+            retro_set_video_refresh(Some(video));
+            retro_set_audio_sample_batch(Some(audio));
+            retro_set_input_poll(Some(poll));
+            retro_set_input_state(Some(input));
+            retro_init();
+        }
+        configure();
+        let info = [(n64, None), (second, second_path)].map(|(content, path)| GameInfo {
+            path: path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr),
+            data: content.as_ptr().cast(),
+            size: content.len(),
+            meta: std::ptr::null(),
+        });
+        // SAFETY: the core is initialized; `info` and its data outlive the call.
+        let loaded = unsafe { retro_load_game_special(kind, info.as_ptr(), 2) };
+        if !loaded {
+            // SAFETY: as above.
+            unsafe { retro_deinit() };
+            return None;
+        }
+        Some(Self { _turn: turn })
+    }
+
+    fn save_state(&self) -> Vec<u8> {
+        // SAFETY: content is loaded and the buffer is writable for its size.
+        unsafe {
+            let mut state = vec![0; retro_serialize_size()];
+            assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+            state
+        }
+    }
+
+    fn load_state(&self, state: &[u8]) -> bool {
+        // SAFETY: content is loaded and the buffer is readable for its size.
+        unsafe { retro_unserialize(state.as_ptr().cast(), state.len()) }
+    }
+}
+
+#[test]
+fn disk_content_needs_the_ipl_for_its_region_in_the_system_directory() {
+    let japanese = disk_image(JAPAN, 0);
+    let american = disk_image(USA, 0);
+    // No system directory, or none with the IPL the disk's region needs.
+    let wrong = system_directory("dd-wrong-ipl", &[("64DD_IPL_US.bin", &unsigned_ipl())]);
+    for (disk, directory) in [
+        (&japanese, None),
+        (&japanese, Some(wrong.as_path())),
+        (
+            &american,
+            Some(system_directory("dd-no-ipl", &[]).as_path()),
+        ),
+    ] {
+        assert!(
+            Core::load_with(disk, || set_system_directory(directory)).is_none(),
+            "{directory:?}"
+        );
+    }
+    // The US IPL is found for the US disk (the adapter's unit tests check
+    // which file each region needs); no drive CIC authenticates it, so the
+    // boot still fails.
+    assert!(Core::load_with(&american, || set_system_directory(Some(&wrong))).is_none());
+    // A file that is not a disk image is not loaded as one.
+    let mut short = japanese.clone();
+    short.truncate(NDD_BYTES - 1);
+    assert!(
+        Core::load_configured(Some(c"short.ndd"), &short, || set_system_directory(Some(
+            &wrong
+        )))
+        .is_none()
+    );
+}
+
+#[test]
+fn the_disk_drive_subsystem_swaps_disks_through_disk_control() {
+    let n64 = compatibility_rom(vec![0x1000_ffff, 0], false);
+    let first = disk_image(JAPAN, 1);
+    let second = disk_image(JAPAN, 2);
+    // Beside a cartridge, no drive CIC needs to authenticate the IPL.
+    let directory = system_directory("dd-subsystem", &[("64DD_IPL.bin", &unsigned_ipl())]);
+    // The subsystem needs the IPL too.
+    assert!(Core::load_disk_drive(&n64, &first, None, None).is_none());
+    let core = Core::load_disk_drive(
+        &n64,
+        &first,
+        Some(c"/games/First Disk.ndd"),
+        Some(&directory),
+    )
+    .unwrap();
+    let control = disk_control();
+    // SAFETY: these calls happen between runs, as a frontend makes them.
+    unsafe {
+        assert_eq!((control.get_num_images)(), 1);
+        assert_eq!((control.get_image_index)(), 0);
+        assert!(!(control.get_eject_state)());
+        // The tray must be open to select another disk.
+        assert!(!(control.set_image_index)(0));
+    }
+    assert_eq!(
+        disk_text(control.get_image_label, 0).as_deref(),
+        Some("First Disk")
+    );
+    assert_eq!(
+        disk_text(control.get_image_path, 0).as_deref(),
+        Some("/games/First Disk.ndd")
+    );
+    assert_eq!(disk_text(control.get_image_label, 1), None);
+    core.run(RUNS);
+    let with_first = core.save_state();
+
+    // RetroArch's "Load New Disc": open the tray, add an index, give it a
+    // disk read from its path, select it and close the tray. An added index
+    // cannot be selected before it has a disk. This guest never writes the
+    // disk; core tests cover what an ejected disk keeps.
+    let file = directory.join("Second Disk.ndd");
+    std::fs::write(&file, &second).unwrap();
+    let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+    let info = GameInfo {
+        path: path.as_ptr(),
+        data: std::ptr::null(),
+        size: 0,
+        meta: std::ptr::null(),
+    };
+    // SAFETY: as above; `info` and its path outlive the call.
+    unsafe {
+        assert!(
+            !(control.replace_image_index)(0, &info),
+            "the tray is closed"
+        );
+        assert!((control.set_eject_state)(true));
+        assert!((control.get_eject_state)());
+        assert!((control.set_eject_state)(true), "already open");
+        assert!((control.add_image_index)());
+        assert_eq!((control.get_num_images)(), 2);
+        assert_eq!(disk_text(control.get_image_label, 1), None);
+        assert!(!(control.set_image_index)(1));
+        assert!((control.replace_image_index)(1, &info));
+        assert!((control.set_image_index)(1));
+        assert!((control.set_eject_state)(false));
+        assert_eq!((control.get_image_index)(), 1);
+    }
+    assert_eq!(
+        disk_text(control.get_image_label, 1).as_deref(),
+        Some("Second Disk")
+    );
+    core.run(RUNS);
+    // A state names its disk, so one saved with the first disk is refused
+    // while the second is in the drive.
+    let with_second = core.save_state();
+    assert!(!core.load_state(&with_first));
+    assert!(core.load_state(&with_second));
+
+    // A disk that is not an image is refused and changes nothing.
+    let bad = GameInfo {
+        path: std::ptr::null(),
+        data: [0u8; 64].as_ptr().cast(),
+        size: 64,
+        meta: std::ptr::null(),
+    };
+    // SAFETY: as above.
+    unsafe {
+        assert!((control.set_eject_state)(true));
+        assert!(!(control.replace_image_index)(1, &bad));
+        assert_eq!((control.get_num_images)(), 2);
+        // Back to the first disk, as the guest left it: unwritten, so the
+        // first state loads again.
+        assert!((control.set_image_index)(0));
+        assert!((control.set_eject_state)(false));
+    }
+    assert!(core.load_state(&with_first));
+
+    // Removing the selected disk leaves the tray empty; closing it leaves
+    // the drive without a disk, which a state with one cannot restore.
+    // SAFETY: as above.
+    unsafe {
+        assert!((control.set_eject_state)(true));
+        assert!((control.replace_image_index)(0, std::ptr::null()));
+        assert_eq!((control.get_num_images)(), 1);
+        assert_eq!((control.get_image_index)(), 1, "no disk selected");
+        assert!((control.set_eject_state)(false));
+    }
+    core.run(RUNS);
+    assert!(!core.load_state(&with_second));
+    drop(core);
+}
+
+#[test]
+fn a_cartridge_without_a_drive_offers_no_disk_control() {
+    let directory = system_directory("dd-none", &[("64DD_IPL.bin", &unsigned_ipl())]);
+    let n64 = compatibility_rom(vec![0x1000_ffff, 0], false);
+    {
+        let _core =
+            Core::load_disk_drive(&n64, &disk_image(JAPAN, 0), None, Some(&directory)).unwrap();
+        assert!(DISK_CONTROL.lock().unwrap().is_some());
+    }
+    let _core = Core::load_with(&n64, || {}).unwrap();
+    assert!(DISK_CONTROL.lock().unwrap().is_none());
+    // A frontend that sets the environment again, as RetroArch does on a
+    // driver restart, still gets none.
+    // SAFETY: the callback keeps libretro's signature.
+    unsafe { retro_set_environment(Some(environment)) };
+    assert!(DISK_CONTROL.lock().unwrap().is_none());
+}
+
+/// A save file holding a write of `fill` to LBA 30 of `disk`, in the
+/// format the core documents.
+fn disk_writes_file(disk: &[u8], fill: Option<u8>) -> Vec<u8> {
+    let image = pinch64_core::DiskImage::from_dump(disk).unwrap();
+    let mut file = b"P64DDW\x00\x01".to_vec();
+    file.extend(image.sha256());
+    file.extend(u32::from(fill.is_some()).to_be_bytes());
+    if let Some(fill) = fill {
+        file.extend(30u16.to_be_bytes());
+        file.extend(vec![fill; DISK_BLOCK]);
+    }
+    file
+}
+
+#[test]
+fn disk_writes_are_kept_in_the_save_directory_between_sessions() {
+    let n64 = compatibility_rom(vec![0x1000_ffff, 0], false);
+    let disk = disk_image(JAPAN, 1);
+    let directory = system_directory("dd-saves", &[("64DD_IPL.bin", &unsigned_ipl())]);
+    let saves = system_directory("dd-saves-files", &[]);
+    let file = saves.join("Saved Disk.pinch64-disk");
+    let load = |protect: Option<&'static std::ffi::CStr>| {
+        Core::load_disk_drive_configured(
+            &n64,
+            &disk,
+            Some(c"/games/Saved Disk.ndd"),
+            Some(&directory),
+            || {
+                *SAVE_DIRECTORY.lock().unwrap() = Some(c_path(&saves));
+                *PROTECT_OPTION.lock().unwrap() = protect;
+            },
+        )
+        .unwrap()
+    };
+
+    // Unwritten, the disk leaves no file.
+    let core = load(None);
+    core.run(RUNS);
+    let unwritten = core.save_state();
+    assert!(core.load_state(&unwritten));
+    drop(core);
+    assert!(!file.exists());
+
+    // A file the core saved before puts its writes back at load. Save
+    // protection then refuses a state without them, and a session that
+    // changes nothing leaves the file as it is.
+    let written = disk_writes_file(&disk, Some(0x5a));
+    std::fs::write(&file, &written).unwrap();
+    let core = load(None);
+    core.run(RUNS);
+    assert!(!core.load_state(&unwritten));
+    let with_writes = core.save_state();
+    drop(core);
+    assert_eq!(std::fs::read(&file).unwrap(), written);
+
+    // Rolling back is saved when the disk is ejected, and again at unload.
+    let core = load(Some(c"allow rollback"));
+    assert!(core.load_state(&unwritten));
+    let control = disk_control();
+    // SAFETY: these calls happen between runs, as a frontend makes them.
+    unsafe { assert!((control.set_eject_state)(true)) };
+    let empty = disk_writes_file(&disk, None);
+    assert_eq!(std::fs::read(&file).unwrap(), empty);
+    assert!(!saves.join("Saved Disk.pinch64-disk.tmp").exists());
+    // SAFETY: as above.
+    unsafe { assert!((control.set_eject_state)(false)) };
+    assert!(core.load_state(&with_writes));
+    drop(core);
+    assert_eq!(std::fs::read(&file).unwrap(), written);
+
+    // A file for another disk is left as it is, and nothing is saved.
+    let other = disk_writes_file(&disk_image(JAPAN, 2), Some(1));
+    std::fs::write(&file, &other).unwrap();
+    let core = load(Some(c"allow rollback"));
+    assert!(core.load_state(&with_writes));
+    core.run(RUNS);
+    drop(core);
+    assert_eq!(std::fs::read(&file).unwrap(), other);
+    std::fs::remove_dir_all(&saves).unwrap();
+}
+
+#[test]
+fn a_playlist_lists_its_disks_and_starts_with_the_frontends_choice() {
+    let n64 = compatibility_rom(vec![0x1000_ffff, 0], false);
+    let directory = system_directory(
+        "dd-playlist",
+        &[
+            ("64DD_IPL.bin", &unsigned_ipl()),
+            ("First.ndd", &disk_image(JAPAN, 1)),
+            ("Second.d64", b"not a disk"),
+        ],
+    );
+    std::fs::create_dir(directory.join("sub")).unwrap();
+    std::fs::write(directory.join("sub/Second.ndd"), disk_image(JAPAN, 2)).unwrap();
+    let playlist = directory.join("Set.m3u");
+    let text = b"# two disks\nFirst.ndd\nsub/Second.ndd | Disk B\n";
+    std::fs::write(&playlist, text).unwrap();
+    let second = c_path(&directory.join("sub/Second.ndd"));
+    let load = |initial: Option<(c_uint, &std::ffi::CStr)>| {
+        Core::load_disk_drive_configured(
+            &n64,
+            text,
+            Some(&c_path(&playlist)),
+            Some(&directory),
+            || {
+                // Offered before content, so the frontend can choose.
+                let control = disk_control();
+                if let Some((index, path)) = initial {
+                    // SAFETY: a frontend calls this before loading content.
+                    assert!(unsafe { control.set_initial_image.unwrap()(index, path.as_ptr()) });
+                }
+            },
+        )
+    };
+
+    let core = load(Some((1, &second))).unwrap();
+    let control = disk_control();
+    // SAFETY: these calls happen between runs, as a frontend makes them.
+    unsafe {
+        assert_eq!((control.get_num_images)(), 2);
+        assert_eq!((control.get_image_index)(), 1);
+    }
+    assert_eq!(
+        disk_text(control.get_image_label, 0).as_deref(),
+        Some("First")
+    );
+    assert_eq!(
+        disk_text(control.get_image_label, 1).as_deref(),
+        Some("Disk B")
+    );
+    assert_eq!(
+        disk_text(control.get_image_path, 1).as_deref(),
+        second.to_str().ok()
+    );
+    core.run(RUNS);
+    drop(core);
+
+    // A choice whose path does not match its index starts with the first.
+    let core = load(Some((0, &second))).unwrap();
+    // SAFETY: as above.
+    assert_eq!(unsafe { (disk_control().get_image_index)() }, 0);
+    drop(core);
+    let core = load(None).unwrap();
+    // SAFETY: as above.
+    assert_eq!(unsafe { (disk_control().get_image_index)() }, 0);
+    drop(core);
+
+    // A playlist naming a file that is not a disk image is refused.
+    let bad = b"First.ndd\nSecond.d64\n";
+    std::fs::write(&playlist, bad).unwrap();
+    assert!(Core::load_disk_drive(&n64, bad, Some(&c_path(&playlist)), Some(&directory)).is_none());
+}
+
+/// RDRAM address of the Bio Sensor guest's PIF frames.
+const BIO_FRAMES: u32 = 0x1000;
+
+/// A guest that asks for controller 1's status, then reads Pak block
+/// 0xc000 (address checksum 0x1b) over and over and copies the first
+/// data byte to SRAM: 0x00 during a beat and 0x03 between beats on a Bio
+/// Sensor (Raphnet's measurements).
+fn bio_guest() -> Vec<u8> {
+    let status = pif_frame(0, &[1, 3, 0], 3);
+    let read = pif_frame(0, &[3, 33, 2, 0xc0, 0x1b], 33);
+    let mut code = Vec::new();
+    configure_ntsc_vi(&mut code);
+    // Ask for the status each time, as games do: the Pak reports its
+    // insertion again whenever its controller connects.
+    let top = code.len();
+    code.extend(pif_exchange(BIO_FRAMES));
+    code.extend(pif_exchange(BIO_FRAMES + 64));
+    code.extend([
+        0x3c0c_a000,                   // t4 = uncached RDRAM
+        0x918d_0000 | (PIF_REPLY + 5), // t5 = the first data byte
+        0xad8d_0000 | (PIF_REPLY + 0x80),
+        0x3c08_a460,                      // lui t0, PI
+        0x3409_0000 | (PIF_REPLY + 0x80), // t1 = the copy
+        0x3c0a_0800,                      // t2 = SRAM, PI address 0x0800_0000
+        0x340b_0003,                      // t3 = 4 bytes minus one
+        0xad09_0000,                      // PI_DRAM_ADDR
+        0xad0a_0004,                      // PI_CART_ADDR
+        0xad0b_0008,                      // PI_RD_LEN copies RDRAM to SRAM
+    ]);
+    code.extend(pi_wait());
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    assert!(0x400 + 4 * code.len() as u32 <= PIF_REPLY);
+    code.resize(((BIO_FRAMES - 0x400) / 4) as usize, 0);
+    code.extend(status);
+    code.extend(read);
+    compatibility_rom(code, true)
+}
+
+/// The Bio Sensor guest's byte, which it stores as the low byte of a
+/// 32-bit word; SRAM's file stores each word's bytes reversed.
+fn bio_byte(core: &mut Core) -> u8 {
+    core.save_ram()[SRAM][0]
+}
+
+/// Run `fields` single fields and return each beat's first field, counted
+/// from the start, and its length in fields. A beat already under way at
+/// the start is left out.
+fn beat_runs(core: &mut Core, fields: usize) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut last = bio_byte(core);
+    for field in 0..fields {
+        core.run(1);
+        let now = bio_byte(core);
+        assert!(now == 0x00 || now == 0x03, "{now:#x}");
+        match (last, now) {
+            (0x03, 0x00) => runs.push((field, 1)),
+            (0x00, 0x00) => {
+                if let Some(run) = runs.last_mut().filter(|run| run.0 + run.1 == field) {
+                    run.1 += 1;
+                }
+            }
+            _ => {}
+        }
+        last = now;
+    }
+    runs
+}
+
+#[test]
+fn the_bio_sensor_option_beats_in_controller_1() {
+    // PakCore resets the Pak options while it still holds the turn.
+    let mut core = PakCore(
+        Core::load_with(&bio_guest(), || {
+            *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
+            // Controller 1's Pak option is set, but the sensor takes the slot.
+            PAK_OPTION.lock().unwrap()[0] = Some(c"rumble");
+        })
+        .unwrap(),
+    );
+    core.0.run(RUNS);
+    // 60 beats a minute, each 200 ms: at about 60 fields a second, a beat
+    // starts every 60 fields and reads for 12.
+    let runs = beat_runs(&mut core.0, 300);
+    assert!((4..=6).contains(&runs.len()), "{runs:?}");
+    for pair in runs.windows(2) {
+        assert!(pair[1].0.abs_diff(pair[0].0).abs_diff(60) <= 1, "{runs:?}");
+    }
+    // The last run may be cut off by the end of the window.
+    for &(_, length) in &runs[..runs.len() - 1] {
+        assert!(length.abs_diff(12) <= 1, "{runs:?}");
+    }
+    // Reset keeps the sensor.
+    core.0.reset();
+    core.0.run(RUNS);
+    let mut seen = [false; 2];
+    for _ in 0..90 {
+        core.0.run(1);
+        seen[usize::from(bio_byte(&mut core.0) == 0x03)] = true;
+    }
+    assert_eq!(seen, [true; 2]);
+    drop(core);
+
+    // Without the option, the slot answers as it holds: here a Rumble Pak,
+    // whose 0xc000 block reads zero, and never 0x03.
+    let mut core = PakCore(
+        Core::load_with(&bio_guest(), || {
+            PAK_OPTION.lock().unwrap()[0] = Some(c"rumble");
+        })
+        .unwrap(),
+    );
+    core.0.run(RUNS);
+    for _ in 0..90 {
+        core.0.run(1);
+        assert_eq!(bio_byte(&mut core.0), 0x00);
+    }
+}
+
+#[test]
+fn a_state_with_the_bio_sensor_loads_only_at_the_same_rate() {
+    let state = {
+        let core = Core::load_with(&bio_guest(), || {
+            *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
+        })
+        .unwrap();
+        core.run(RUNS);
+        serialize()
+    };
+    for (rate, accepted) in [
+        (Some(c"70 bpm"), false),
+        (None, false),
+        (Some(c"60 bpm"), true),
+    ] {
+        // Allow the older save in the state, so only the sensor decides.
+        let mut core = Core::load_with(&bio_guest(), || {
+            allow_rollback();
+            *BIO_OPTION.lock().unwrap() = rate;
+        })
+        .unwrap();
+        core.run(1);
+        assert_eq!(unserialize(&state), accepted, "{rate:?}");
+        if accepted {
+            // The restored sensor still beats.
+            assert!(!beat_runs(&mut core, 120).is_empty());
+        }
+    }
+}
+
+#[test]
+fn the_mouse_option_cannot_take_the_bio_sensors_controller() {
+    // The mouse would unplug controller 1's Pak slot; the sensor stays and
+    // still beats there.
+    let mut core = Core::load_with(&bio_guest(), || {
+        *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
+        *MOUSE_OPTION.lock().unwrap() = Some(c"controller 1");
+    })
+    .unwrap();
+    core.run(RUNS);
+    assert!(!beat_runs(&mut core, 120).is_empty());
+}
+
+#[test]
+fn the_transfer_pak_subsystem_keeps_controller_1_from_the_bio_sensor() {
+    // The Transfer Pak stays in controller 1, so its block never reads
+    // the sensor's resting 0x03.
+    let mut core = Core::load_transfer_pak_with(&bio_guest(), &game_boy_rom(), || {
+        *BIO_OPTION.lock().unwrap() = Some(c"60 bpm");
+    })
+    .unwrap();
+    core.run(RUNS);
+    for _ in 0..90 {
+        core.run(1);
+        assert_ne!(bio_byte(&mut core), 0x03);
+    }
+}
+
+/// libdragon's UNFLoader USB log, which runs only with a SummerCart64.
+const USB_LOG: &[u8] =
+    include_bytes!("../../pinch64-headless/tests/fixtures/libdragon-sc64-usb/usblog.z64");
+
+#[test]
+fn a_state_with_the_debug_boards_loads_only_with_them() {
+    let state = {
+        let core = Core::load_with(USB_LOG, || {
+            *DEBUG_OPTION.lock().unwrap() = Some(c"on");
+        })
+        .unwrap();
+        core.run(RUNS);
+        serialize()
+    };
+    let without = {
+        let core = Core::load_with(USB_LOG, || {}).unwrap();
+        core.run(RUNS);
+        serialize()
+    };
+    for (option, accepted) in [(None, false), (Some(c"off"), false), (Some(c"on"), true)] {
+        let core = Core::load_with(USB_LOG, || {
+            allow_rollback();
+            *DEBUG_OPTION.lock().unwrap() = option;
+        })
+        .unwrap();
+        core.run(1);
+        assert_eq!(unserialize(&state), accepted, "{option:?}");
+        // A state without the boards loads only without them.
+        assert_eq!(unserialize(&without), !accepted, "{option:?}");
+        if accepted {
+            // Reset keeps the boards.
+            core.reset();
+            core.run(RUNS);
+            assert!(unserialize(&state));
+            core.run(RUNS);
+        }
+    }
+}
+
+// The SummerCart64 subsystem's SD card.
+
+const SUBSYSTEM_SD_CARD: c_uint = 3;
+
+/// A cartridge that unlocks its SummerCart64, initializes the SD card and
+/// writes `marker` to the start of sector 1, as libcart's `sc_*` driver
+/// does, then waits.
+fn sd_card_writer(marker: &[u8; 4]) -> Vec<u8> {
+    // Each store is followed by a load, so the next finds the PI idle.
+    let put = |code: &mut Vec<u32>, offset: u32, value: u32| {
+        code.extend(store(offset, value));
+        code.push(0x8d00_0000 | offset); // lw zero, offset(t0)
+    };
+    let mut code = vec![0x3c08_bfff]; // lui t0, the register file
+    for key in [0, 0x5f55_4e4c, 0x4f43_4b5f] {
+        put(&mut code, 0x10, key);
+    }
+    let command = |code: &mut Vec<u32>, command: u8, data0: u32, data1: u32| {
+        put(code, 4, data0);
+        put(code, 8, data1);
+        put(code, 0, u32::from(command));
+    };
+    command(&mut code, b'i', 0, 1); // SD init
+    code.push(0x3c08_bffe); // lui t0, the data buffer
+    put(&mut code, 0, u32::from_be_bytes(*marker));
+    code.push(0x3c08_bfff);
+    command(&mut code, b'I', 1, 0); // sector 1
+    command(&mut code, b'S', 0x1ffe_0000, 1); // write one sector
+    code.extend([0x1000_ffff, 0]);
+    compatibility_rom(code, false)
+}
+
+/// Four sectors of 0x11.
+fn sd_card_image() -> Vec<u8> {
+    vec![0x11; 4 * 512]
+}
+
+/// The writes file the core keeps for `card` with sector 1 starting
+/// with `marker` and zero after it, or with nothing written.
+fn sd_card_writes_file(card: &[u8], marker: Option<&[u8; 4]>) -> Vec<u8> {
+    let image = pinch64_core::SdCardImage::new(card.into()).unwrap();
+    let mut file = b"P64SDW\x00\x01".to_vec();
+    file.extend(image.sha256());
+    file.extend(u32::from(marker.is_some()).to_be_bytes());
+    if let Some(marker) = marker {
+        file.extend(1u32.to_be_bytes());
+        let mut sector = vec![0; 512];
+        sector[..4].copy_from_slice(marker);
+        file.extend(sector);
+    }
+    file
+}
+
+#[test]
+fn sd_card_writes_are_kept_in_the_save_directory_between_sessions() {
+    let card = sd_card_image();
+    let saves = system_directory("sd-saves-files", &[]);
+    let file = saves.join("Homebrew Card.pinch64-sd");
+    let load = |n64: &[u8], card: &[u8], protect: Option<&'static std::ffi::CStr>| {
+        Core::load_subsystem(
+            SUBSYSTEM_SD_CARD,
+            n64,
+            card,
+            Some(c"/cards/Homebrew Card.img"),
+            None,
+            || {
+                *SAVE_DIRECTORY.lock().unwrap() = Some(c_path(&saves));
+                *PROTECT_OPTION.lock().unwrap() = protect;
+            },
+        )
+    };
+    let first = sd_card_writer(b"ONE!");
+    let second = sd_card_writer(b"TWO!");
+
+    // The guest's write reaches the file when the content closes.
+    let core = load(&first, &card, None).unwrap();
+    let unwritten = core.save_state();
+    core.run(RUNS);
+    let one = core.save_state();
+    // Save protection refuses a state from before the write.
+    assert!(!core.load_state(&unwritten));
+    drop(core);
+    let written = sd_card_writes_file(&card, Some(b"ONE!"));
+    assert_eq!(std::fs::read(&file).unwrap(), written);
+    assert!(!saves.join("Homebrew Card.pinch64-sd.tmp").exists());
+
+    // The next session starts with the card as the guest left it, under the
+    // same identity: the first session's state loads, a state without the
+    // write does not, and a guest that writes the same bytes changes
+    // nothing.
+    let core = load(&first, &card, None).unwrap();
+    assert!(core.load_state(&one));
+    assert!(!core.load_state(&unwritten));
+    core.run(RUNS);
+    drop(core);
+    assert_eq!(std::fs::read(&file).unwrap(), written);
+
+    // New writes replace the file; with rollback allowed, a state from
+    // before them takes the card back, and that is saved too.
+    let core = load(&second, &card, Some(c"allow rollback")).unwrap();
+    let before_two = core.save_state();
+    core.run(RUNS);
+    drop(core);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        sd_card_writes_file(&card, Some(b"TWO!"))
+    );
+    let core = load(&second, &card, Some(c"allow rollback")).unwrap();
+    assert!(core.load_state(&before_two));
+    drop(core);
+    assert_eq!(std::fs::read(&file).unwrap(), written);
+
+    // The state from before the first write, refused under protection
+    // above, loads with rollback allowed, and the empty card is saved: the
+    // SD card check is what refused it.
+    let core = load(&first, &card, Some(c"allow rollback")).unwrap();
+    assert!(core.load_state(&unwritten));
+    drop(core);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        sd_card_writes_file(&card, None)
+    );
+
+    // A file for another card is left as it is, and nothing is saved.
+    let other = sd_card_writes_file(&vec![0x22; 512], Some(b"ONE!"));
+    std::fs::write(&file, &other).unwrap();
+    let core = load(&first, &card, None).unwrap();
+    core.run(RUNS);
+    drop(core);
+    assert_eq!(std::fs::read(&file).unwrap(), other);
+
+    // The subsystem needs a cartridge and a card of whole sectors.
+    assert!(load(&card, &card, None).is_none());
+    assert!(load(&first, &card[..511], None).is_none());
+    assert!(load(&first, &[], None).is_none());
+    std::fs::remove_dir_all(&saves).unwrap();
 }

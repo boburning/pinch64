@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use pinch64_core::{Machine, PhysicalAddress, VirtualAddress};
+use pinch64_core::{CodeLine, Machine, PhysicalAddress, VirtualAddress};
 
 /// The largest ELF read. libdragon builds with DWARF are a few MiB.
 const MAX_ELF_BYTES: u64 = 256 << 20;
@@ -65,6 +65,80 @@ impl Lookup {
     }
 }
 
+/// Every unmapped function symbol compared with RDRAM, in address order.
+#[derive(Default, serde::Serialize)]
+pub struct Code {
+    pub functions: usize,
+    pub verified: usize,
+    pub memory_differs: usize,
+    pub not_loaded: usize,
+    pub outside_ram: usize,
+    pub first_differs: Option<Differs>,
+}
+
+#[derive(serde::Serialize)]
+pub struct Differs {
+    pub address: String,
+    pub symbol: String,
+}
+
+impl Code {
+    pub fn text(&self) -> String {
+        let mut text = format!(
+            "{} functions: {} verified, {} memory differs, {} not loaded, {} outside RAM",
+            self.functions, self.verified, self.memory_differs, self.not_loaded, self.outside_ram
+        );
+        if let Some(first) = &self.first_differs {
+            text += &format!("; first differs {} {}", first.address, first.symbol);
+        }
+        text
+    }
+}
+
+/// Every recorded instruction-cache fill compared with the ELF.
+#[derive(Default, serde::Serialize)]
+pub struct Fills {
+    pub lines: usize,
+    /// Every word the ELF loads at the line equals the fill.
+    pub matching: usize,
+    /// A word the ELF loads at the line differs from the fill.
+    pub differing: usize,
+    /// The ELF loads nothing at the line's KSEG0 address.
+    pub outside_elf: usize,
+    /// The earliest fill that differs.
+    pub first_differs: Option<FillDiffers>,
+}
+
+#[derive(serde::Serialize)]
+pub struct FillDiffers {
+    pub ticks: u64,
+    /// The first differing word, named like any other address.
+    pub word: Lookup,
+}
+
+impl Fills {
+    pub fn text(&self) -> String {
+        let mut text = format!(
+            "{} lines: {} match the ELF, {} differ, {} outside the ELF",
+            self.lines, self.matching, self.differing, self.outside_elf
+        );
+        if let Some(first) = &self.first_differs {
+            text += &format!(
+                "; first differs at tick {} {} {}",
+                first.ticks,
+                first.word.address,
+                first.word.text()
+            );
+        }
+        text
+    }
+}
+
+/// Only KSEG0 and KSEG1 name RDRAM without the guest's TLB.
+fn unmapped(address: u32) -> bool {
+    (0x8000_0000..0xc000_0000).contains(&address)
+}
+
 /// Read `path`, or say why it cannot name anything.
 pub fn read(path: &Path) -> Result<Symbols, String> {
     let bytes = crate::case::read_bounded(path, MAX_ELF_BYTES, "symbol file")
@@ -102,23 +176,100 @@ impl Symbols {
             return lookup("no_symbol", None, None);
         };
         let offset = low - symbol.start;
-        // Only KSEG0 and KSEG1 name RDRAM without the guest's TLB.
-        if !(0x8000_0000..0xc000_0000).contains(&symbol.start) {
-            return lookup("mapped_address", Some(symbol), Some(offset));
+        lookup(self.check(machine, symbol), Some(symbol), Some(offset))
+    }
+
+    /// Compare every unmapped function's loaded bytes with guest RDRAM, so
+    /// a stale ELF, an overlay or code changed in memory is reported.
+    pub fn code(&self, machine: &Machine) -> Code {
+        let mut code = Code::default();
+        for symbol in self.unmapped_functions() {
+            code.functions += 1;
+            match self.check(machine, symbol) {
+                "verified" => code.verified += 1,
+                "not_loaded" => code.not_loaded += 1,
+                "outside_ram" => code.outside_ram += 1,
+                status => {
+                    debug_assert_eq!(status, "memory_differs");
+                    code.memory_differs += 1;
+                    code.first_differs.get_or_insert_with(|| Differs {
+                        address: crate::result::hex64(i64::from(symbol.start as i32) as u64),
+                        symbol: self.name(symbol),
+                    });
+                }
+            }
         }
-        // The whole symbol, so a verified name covers the reported offset.
+        code
+    }
+
+    /// Compare each recorded fill with the bytes the ELF loads at the
+    /// same KSEG0 address, so code that ran without being the ELF's is
+    /// found with the guest time it first ran.
+    pub fn fills(&self, machine: &Machine, lines: &[CodeLine]) -> Fills {
+        let mut fills = Fills::default();
+        let mut first: Option<(u64, u32)> = None;
+        for line in lines {
+            fills.lines += 1;
+            let base = 0x8000_0000 | line.physical.0;
+            let mut covered = false;
+            let mut differs = None;
+            for (index, word) in line.bytes.as_chunks::<4>().0.iter().enumerate() {
+                let address = base + 4 * index as u32;
+                let Some(expected) = self.loaded(address, 4) else {
+                    continue;
+                };
+                covered = true;
+                if expected != word.as_slice() {
+                    differs.get_or_insert(address);
+                }
+            }
+            match (covered, differs) {
+                (false, _) => fills.outside_elf += 1,
+                (true, None) => fills.matching += 1,
+                (true, Some(address)) => {
+                    fills.differing += 1;
+                    let ticks = line.at.ticks();
+                    if first.is_none_or(|(earliest, _)| ticks < earliest) {
+                        first = Some((ticks, address));
+                    }
+                }
+            }
+        }
+        fills.first_differs = first.map(|(ticks, address)| FillDiffers {
+            ticks,
+            word: self.lookup(machine, VirtualAddress(i64::from(address as i32) as u64)),
+        });
+        fills
+    }
+
+    /// Unmapped functions by address, each range once: an alias names the
+    /// same bytes again.
+    fn unmapped_functions(&self) -> Vec<&Symbol> {
+        let mut functions: Vec<&Symbol> = self
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.function && unmapped(symbol.start))
+            .collect();
+        functions.sort_by_key(|symbol| (symbol.start, symbol.size));
+        functions.dedup_by_key(|symbol| (symbol.start, symbol.size));
+        functions
+    }
+
+    /// Whether the whole of `symbol`, so any offset in it, is in RDRAM as
+    /// the ELF loads it.
+    fn check(&self, machine: &Machine, symbol: &Symbol) -> &'static str {
+        if !unmapped(symbol.start) {
+            return "mapped_address";
+        }
         let len = symbol.size;
         let Some(expected) = self.loaded(symbol.start, len) else {
-            return lookup("not_loaded", Some(symbol), Some(offset));
+            return "not_loaded";
         };
-        let status = match machine
-            .observe_bytes(PhysicalAddress(symbol.start & 0x1fff_ffff), len as usize)
-        {
+        match machine.observe_bytes(PhysicalAddress(symbol.start & 0x1fff_ffff), len as usize) {
             None => "outside_ram",
             Some(actual) if actual == expected => "verified",
             Some(_) => "memory_differs",
-        };
-        lookup(status, Some(symbol), Some(offset))
+        }
     }
 
     fn name(&self, symbol: &Symbol) -> String {
@@ -332,6 +483,22 @@ mod tests {
         assert_eq!(table.name(table.containing(0xffff_fffe).unwrap()), "high");
         assert!(table.containing(0x8000_e9e0).is_none());
         assert!(table.containing(0x7fff_ffff).is_none());
+    }
+
+    #[test]
+    fn aliases_count_once_in_any_order() {
+        let table = symbols(&[
+            ("a", 0x8000_0000, 0x10),
+            ("b", 0x8000_0000, 0x20),
+            ("c", 0x8000_0000, 0x10),
+            ("mapped", 0x0040_0000, 0x10),
+        ]);
+        let ranges: Vec<_> = table
+            .unmapped_functions()
+            .iter()
+            .map(|symbol| (symbol.start, symbol.size))
+            .collect();
+        assert_eq!(ranges, [(0x8000_0000, 0x10), (0x8000_0000, 0x20)]);
     }
 
     #[test]

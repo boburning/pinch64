@@ -105,6 +105,7 @@ fn native_hot_doubleword_preserves_all_bits_and_load_store_interlocks() {
 
 #[test]
 fn native_hot_doubleword_retries_a_refused_store_in_its_delay_slot() {
+    super::refuse_fills();
     let (hot, mut engine) = warm();
     for (address, exit, retired) in [
         (COLD_SLOT, ExecutionExit::BudgetExhausted, 1),

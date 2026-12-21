@@ -423,7 +423,7 @@ impl Renderer {
             let bytes = range.start as usize..range.end as usize;
             let start = bytes.start;
             runs.extend(
-                changed_runs(&self.rdram[bytes.clone()], &self.scratch[bytes.clone()])
+                upload_spans(&self.rdram[bytes.clone()], &self.scratch[bytes.clone()])
                     .map(|run| start + run.start..start + run.end),
             );
         }
@@ -1170,6 +1170,22 @@ fn first_difference(before: &[u8], after: &[u8]) -> Option<usize> {
     None
 }
 
+/// Upload at most one span per dirty page, even after a full comparison.
+/// Until the next draw the scratch bytes are authoritative, including
+/// unchanged gaps. Publication back to the machine cannot assume this.
+fn upload_spans<'a>(before: &'a [u8], after: &'a [u8]) -> impl Iterator<Item = Range<usize>> + 'a {
+    const PAGE: usize = 4096;
+    before
+        .chunks(PAGE)
+        .zip(after.chunks(PAGE))
+        .enumerate()
+        .filter_map(|(page, (old, new))| {
+            let span = changed_span(old, new)?;
+            let base = page * PAGE;
+            Some(base + span.start..base + span.end)
+        })
+}
+
 /// The index ranges where `after` differs from `before`, in order.
 fn changed_runs<'a>(before: &'a [u8], after: &'a [u8]) -> impl Iterator<Item = Range<usize>> + 'a {
     let mut index = 0;
@@ -1414,6 +1430,57 @@ mod tests {
         let scissor = [0x2d00_0000, 0x0000_0fff];
         let all = targets(&[&wide, &scissor, &FILL]);
         assert_eq!(all.as_slice(), std::slice::from_ref(&(0..RDRAM)));
+    }
+
+    #[test]
+    fn uploads_bound_sparse_changes_to_each_page() {
+        let before = [0xa5; 4 * 4096];
+        let mut after = before;
+        assert_eq!(upload_spans(&before, &after).next(), None);
+        for index in [63, 64, 4095, 4096, 4101, 16383] {
+            after[index] = 0x5a;
+        }
+
+        // The middle of a page can be copied, but no span crosses into the
+        // next page. The third page needs no upload at all.
+        let spans: Vec<_> = upload_spans(&before, &after).collect();
+        assert_eq!(spans, [63..4096, 4096..4102, 16383..16384]);
+    }
+
+    #[test]
+    fn sparse_upload_preserves_gaps_across_a_page_boundary() {
+        use pinch64_core::{CartridgeImage, PhysicalAddress, VirtualAddress};
+
+        let mut rom = vec![0; 0x1004];
+        rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        let mut machine = Machine::load_cartridge_test_program(
+            CartridgeImage::from_bytes(rom).unwrap(),
+            VirtualAddress(0xffff_ffff_b000_1000),
+        )
+        .unwrap();
+        let mut renderer = Renderer::new().unwrap();
+        const BASE: usize = 0x0008_1000 - 8;
+        for offset in 0..16 {
+            machine
+                .record_test_write(PhysicalAddress((BASE + offset) as u32), offset as u8)
+                .unwrap();
+        }
+        renderer.sync(&mut machine).unwrap();
+
+        for (offset, value) in [(1, 31), (7, 37), (8, 38), (13, 43)] {
+            machine
+                .record_test_write(PhysicalAddress((BASE + offset) as u32), value)
+                .unwrap();
+        }
+        renderer.sync(&mut machine).unwrap();
+
+        let expected = [0, 31, 2, 3, 4, 5, 6, 37, 38, 9, 10, 11, 12, 43, 14, 15];
+        let mut actual = [0; 16];
+        let access = renderer.rdp.rdram().unwrap();
+        access.read(BASE, &mut actual).unwrap();
+        access.finish().unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(renderer.rdram[BASE..BASE + 16], expected);
     }
 
     #[test]

@@ -9,28 +9,39 @@ owns qualification, and the [implementation plan](IMPLEMENTATION_PLAN.md#general
 and existing issues own delivery. This assessment does not establish new game,
 host or performance support.
 
+The December 20 owner-approved priority is the
+[prepared-native gameplay and transfer proof](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+under #3/#4 (E20). Earlier experiments below retain their measured scope and
+dispositions; their reopening criteria do not gate this distinct runtime proof.
+
 ## Feasibility and intended outcome
 
 Make increasingly automated whole-game recompilation and native execution a
 first-class long-term objective. A user supplies an original ROM; Pinch64 runs
 it through the best qualified combination of interpretation, compilation and
-optional program knowledge. Compatibility must not require a decompilation,
-symbols, manual annotations or a separately maintained native port. Improve
-understanding and execution progressively while preserving the original machine
-experience. Whole-game preparation and standalone native packages remain later
-capabilities, not PC beta requirements.
+optional program knowledge. Players must not need to supply a decompilation,
+symbols or manual annotations, or manage separately maintained native ports.
+Validated imported, shipped and learned facts may assist preparation; record
+their manual cost and separate them from behavioral patches. Improve execution
+while preserving the intended game experience under the declared contract.
+Bounded preparation is part of E20 now; library-wide closure and standalone
+exports remain later capabilities. None adds a PC beta requirement.
 
 **Generalized mixed execution is a credible engineering direction. Automatic,
 complete, compiled-only conversion of every ROM, revision and modification is
 not demonstrated by the reviewed projects or by Pinch64.** Existing emulators
 demonstrate dynamic discovery, native translation and fallback; curated ports
 demonstrate extensive preparation and native services. Combining those mechanisms
-under faithful timing, visibility and continuation contracts is the work. No
-single compiler removes the need to implement the N64 correctly.
+under declared, independently qualified contracts is the work. Machine-equivalent
+engines retain faithful timing, visibility and continuation. A service-replacing
+runtime needs its own behavior, state and feature evidence. No single compiler
+supplies that qualification.
 
-Incomplete knowledge should reduce optimization, not make otherwise supported
-gameplay fail. A useful platform may always interpret cold, unusual or modified
-code. Compiling that last fraction can cost more startup time, memory, energy
+Incomplete knowledge must preserve ordinary supported launch. Inside a running
+session, fallback must share that runtime's declared memory and service contract;
+handoff to the exact emulator needs separate state-conversion evidence. A useful
+platform may always interpret cold, unusual or modified code. Compiling that
+last fraction can cost more startup time, memory, energy
 and maintenance than it saves. Optimize complete workloads and the player
 experience, not an instruction percentage.
 
@@ -69,6 +80,27 @@ and Pinch64 experiments, including rejected optimizations that remain relevant.
 | [QEMU TCG](https://www.qemu.org/docs/master/devel/tcg.html) | Context-keyed blocks, mandatory event exits, direct-link retirement, software MMU helpers and precise fault reconstruction are established DBT mechanisms. | Generic translation supplies no N64 cache, floating-point or RCP timing truth. Copy contracts selectively, not QEMU's machine assumptions. |
 | [FEX AOT IR](https://skmp.dev/blog/fex-aotir/) and [2026 cache work](https://fex-emu.com/FEX-2601/) | Persisting IR and native objects are distinct choices; preparation exchanges time and storage for later compilation savings. | ELF symbols/unwind data provide discovery information an opaque ROM may lack. Historical single-workload results do not predict N64 cost or coverage. |
 
+### Reuse inputs for the prepared-runtime proof
+
+The December 20 ecosystem review broadens the candidate set for E20 without
+selecting another production stack. [N64Recomp](https://github.com/N64Recomp/N64Recomp)
+and [N64ModernRuntime](https://github.com/N64Recomp/N64ModernRuntime) are translator
+and native-service integration candidates. [N64Recomp-X's analyzer](https://github.com/TechProGabe/N64Recomp-X/blob/main/docs/analyzer.md)
+and [game inputs](https://github.com/TechProGabe/N64Recomp-X/blob/main/games/README.md)
+provide concrete discovery/learning research: a ROM-only player workflow can
+still depend on shipped facts and behavioral patches. Measure those separately;
+its Xbox runtime and author-reported compatibility are not PC qualification.
+
+[Killer Instinct Gold's state design](https://github.com/geno55/kigold-recomp/blob/main/docs/technical.md)
+and [DKR-R's versioned architecture](https://github.com/ThatGuyMcd/DKR-R/blob/Version1.0.21/docs/ARCHITECTURE.md)
+are inputs for native state and replay planning, with title/build-specific
+assumptions. They neither make checkpoints impossible nor qualify them for
+Pinch64. [World Driver Championship's BOSS translation](https://github.com/alondero/worlddriverchampionship-recomp/blob/main/src/boss_rsp.cpp)
+and [renderer boundary](https://github.com/alondero/worlddriverchampionship-recomp/blob/main/src/renderer.cpp)
+are examples to inspect when evaluating RSP-to-RDP integration. Reusing a CPU
+translator does not require changing Pinch64's renderer or frontend. Inspect the
+actual incorporated revisions, licensing, build cost and consumed interfaces.
+
 ## Execution techniques and disposition
 
 These techniques are complementary choices. No row is an obligation to implement
@@ -78,9 +110,9 @@ a separate engine. CPU and RSP semantic operations remain distinct.
 | --- | --- | --- |
 | Reference interpretation | Correctness diagnosis, cold/uncovered instructions, restricted hosts, fallback | Permanent capability; continue independent conformance and ordinary performance work. |
 | Cached or optimized IR interpretation | Reduce decode/dispatch without executable memory | Compare only against a measured decode/dispatch cost. Reuse semantic facts and honor fetch visibility; retain existing negative experiments. |
-| Dynamic recompilation / DBT | Discover actual code and compile under current mapping/mode | Main incremental native route. Broaden useful coverage under existing semantics and exact exits before adding another backend. |
-| Static/AOT recompilation | Prepare justified executable candidates before demand | Useful optional producer of the same guarded translations. Unknown control flow retains generic dispatch. Source/function recovery is not a prerequisite. |
-| Hybrid static/dynamic execution | Combine static candidates, runtime discovery and fallback | Recommended long-term composition; no separate guest state or semantic implementation. |
+| Dynamic recompilation / DBT | Discover actual code and compile under current mapping/mode | Retain the qualified ordinary-machine path and exact exits. Its CPU speed campaign is [parked](#native-cpu-speed-parked); broader coverage alone did not pay for entry. A changed runtime is evaluated separately in E20. |
+| Static/AOT recompilation | Prepare justified executable candidates before demand | M3-09 produces ordinary-machine guarded translations; E20 may use an established translator under a declared runtime contract. Count preparation and manual facts, and qualify unprepared targets. Source recovery is not a player prerequisite. |
+| Hybrid static/dynamic execution | Combine static candidates, runtime discovery and fallback | Priority composition for E20. Share knowledge and suitable product services; qualify native/interpreted transitions within the selected runtime without requiring the existing machine's live layout. |
 | Persistent compiled-code reuse | Avoid repeated compilation across launches | E12 experiment after relevant lifetime qualification; adopt only with worthwhile cold/warm or frame-tail benefit and bounded storage/trust costs. |
 | Tiered compilation | Cheap first execution, deeper optimization of repeatedly costly code | Prototype when a profile shows enough reusable hot work. Keep publication/cancellation safe; no general tier scheduler before a consumer. |
 | Guest profile-guided optimization | Select hot regions, likely paths and preparation order | Profiles guide effort and guarded speculation; they never prove unseen paths impossible. Keep host Rust PGO, already documented in the benchmark guide, a separate measurement. |
@@ -89,7 +121,7 @@ a separate engine. CPU and RSP semantic operations remain distinct.
 | Functions / interprocedural optimization | Inline or optimize proved compatible calls and memory effects | Optional knowledge. Guest calls need not be well-nested host calls; interior entries, exceptions and indirect returns remain valid. |
 | Whole-program optimization | Offline optimization when code and effects are sufficiently constrained | Later scoped experiment; large code coverage alone does not prove call targets, aliasing, effects or closed discovery. |
 | RSP recompilation | Accelerate measured scalar/vector microcode costs | Block compiler under #32, default in x86-64 player builds ([RSP block compilation](#rsp-block-compilation)). Keep accumulators/flags, DMA, IMEM lifetime, status and CPU/RSP clocks exact. Unknown/custom microcode keeps generic low-level execution. |
-| Native routine/service replacement | Remove emulated work with independently qualified effects | D30/E17/E18, independent from instruction recompilation. Recognition alone cannot select it; retain the delivered receive-window experiments. |
+| Native routine/service replacement | Remove emulated work with independently qualified effects | D30/E17/E18 retain their scope; E20 tests a reusable prepared runtime independently. Recognition alone cannot authorize replacement, and prior authored experiments do not prove full runtime benefit. |
 | Decompilation-assisted analysis | Improve symbols, control-flow hypotheses, relocation and diagnostics | Optional, revision-scoped evidence. Do not require source recovery or port build systems during normal play. |
 | Copy-and-patch, alternate IR/backend, bounded proof | Resolve demonstrated compiler latency, footprint or transformation uncertainty | Keep D11/D12/D15 experiments conditional; reject a permanent second stack without net benefit. |
 
@@ -130,6 +162,11 @@ and contention within predeclared player budgets. Qualify Steam Deck separately.
 
 ### Compiler choice
 
+E20 may reuse an established translator/runtime integration to test its changed
+execution premise. This is a bounded research candidate, not adoption of another
+permanent production compiler. The following comparisons concern improving
+ordinary-machine code generation under the same effects and helpers.
+
 [Cranelift](https://cranelift.dev/) supports both JIT and AOT; its
 [object module](https://docs.rs/cranelift-object/latest/cranelift_object/struct.ObjectModule.html)
 can emit object files. Retain it as the production starting backend. Improving
@@ -152,8 +189,8 @@ justified by the desire for AOT alone.
 [#32](https://github.com/boburning/pinch64/issues/32) evaluates RSP
 compilation on the same Cranelift crate as the CPU loops (`pinch64-native`,
 module `rsp`). The `native-rsp` feature is on by default in the desktop,
-libretro and Qt player builds. Headless enables it only through its own
-feature, even when a workspace build unifies it into the host, so reference
+libretro and standalone player builds. Headless enables it only through
+its own feature, even when a workspace build unifies it into the host, so reference
 runs interpret unless asked. Blocks run by default only on x86-64:
 retail runs measured them on Windows x86-64, and other x86-64 hosts rely on
 the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
@@ -320,6 +357,8 @@ memory accesses saves more than validation and state reconstruction cost.
 A changed instruction view, unknown target, exception or deadline must
 return the exact completed prefix. Include first-use compilation, code
 size and invalidation in the [transfer trial](#decisions-unresolved-questions-and-next-result).
+CPU region speed work is [parked](#native-cpu-speed-parked) until its
+reopen condition is met.
 
 **RSP regions.** [Ready blocks already chain](../crates/pinch64-core/src/rsp/blocks.rs).
 If returning to the host between them is expensive, test compiling a hot
@@ -347,6 +386,36 @@ extends this approach beyond loop shapes. It counts recurring entry PCs after
 completed branch slots and longer stalls, behind the existing accelerators.
 The stall check can identify an entry even when a request or a restore
 resumes partway through the wait. All outstanding clocks are still due.
+
+In kernel mode, blocks start in cached KSEG0 or in a TLB-mapped 32-bit
+segment: the user segment, or KSSEG and KSEG3 without KSEG3's last page,
+so that no successor PC passes the top of the address space. Discovery
+reads no word outside the entry's segment, except a delay slot, which can
+occupy that last page. Their loads and stores use cached KSEG0, which
+each access checks against Config K0 because entry checks K0 only for
+KSEG0 code, or a valid cached TLB mapping for the current ASID, with
+Dirty set for a store. A miss fills its line under the preconditions of a
+resident fill: an identity RDRAM map, a dirty victim in RAM, and no
+deferred RDP output that stepping would publish before the fill. It uses the
+stepping path's line service and timing (`LineTiming`) at the issue tick of
+its word. That tick follows from the block's schedule, the pass and the
+step's exit position, which generated code passes to each transfer, plus the
+fills and COP1 waits earlier in the run. In an alternate span the position
+selects that path's own retired words and clocks. A timed fill must issue before the next device service
+(`device_deadlines.next`). Runs end before any service other than a VI scanout
+read, and apply those reads to the RDRAM row history only at their end, while
+stepping applies them when they fall due. A fill whose word retires last stays
+owed to the next issue, as after stepping. Each fill must fit the run's
+unreserved clocks at its longest service (`MAX_DATA_LINE_STALL`); a repeating
+block reserves room per pass for the fill clocks of its previous run. Two cases look past the
+block's words in stepping, so the block refuses them: an LW miss whose
+successor could be an SW (the Accu64 IRB1 refill), and an SW whose dirty
+KSEG0 victim may share the successor's instruction line. Faults and uncached
+accesses go to stepping. A TLB write or an ASID change can give a
+mapped PC other words, or none, without changing the I-cache. So only a
+complete KSEG0 block may skip its word checks while the I-cache view is
+unchanged. A mapped block reads every word it will run again through the
+live translation and the resident I-cache line at each entry.
 
 Within the [resident interpreter](../crates/pinch64-core/src/reference/resident.rs),
 a block miss can use the same entry history without returning to dispatch.
@@ -425,8 +494,8 @@ block holds a link to released code, and compilation counters include
 code that has since left the cache.
 
 On reset or a successful state load in the same cartridge session, the
-experimental Qt and libretro native CPU paths keep only resident blocks
-that retired work on the previous timeline.
+experimental native CPU paths in the standalone player and libretro keep
+only resident blocks that retired work on the previous timeline.
 Each keeps its PC and owned code and costs one slot. It must retire work
 again to earn a second chance or survive another restart. Warmup counts,
 failed attempts, loop plans and execution counters start over. The ordinary
@@ -513,11 +582,17 @@ same target calculation as the interpreter, with high bits from the slot PC.
 A refused slot retains the link and the pending call target. A prefix ending
 before the call leaves the link untouched.
 
-When the caller through the slot is too short for a block, discovery can
-continue at the direct callee in cached KSEG0. Both spans need live
-instruction checks. The callee can precede or overlap the caller. Count
-the first visit to a stop PC, and complete the call even if the first
-callee access refuses.
+On the main path, discovery continues at a direct callee in the same
+segment, cached KSEG0, the mapped user segment or mapped KSSEG and
+KSEG3. A call in an alternate span still ends it. Every piece needs live instruction checks. The
+callee can precede or overlap the caller. Count the first visit to a stop
+PC, and complete the call even if the first callee access refuses. Unlike
+a guard, a followed call always offers cuts after its slot and, unless it
+is the first word, before the call. A later JR through register 31
+continues in the caller after the innermost followed call. Generated code
+first compares the live register 31 with that link. On a mismatch the
+block exits after the return's slot and resumes at the live link, as a
+terminal return would.
 
 An observed loop can combine straight-line register work, JAL, a
 read-only leaf returning through JR 31, and the closing ordinary branch.
@@ -528,14 +603,15 @@ must survive the whole loop, including the work before the call. Count
 that work on early exits and use the actual call PC for the link and
 target. This local proof requires neither symbols nor a host call stack.
 
-A terminal JR through register 31 uses the live value produced by the
+A JR through register 31 with no followed call to return to ends the block.
+It uses the live value produced by the
 prefix. Only admit a slot proved to preserve register 31, so the value
 at exit is also the target sampled before the slot. A refused slot owes
 that same target. No call pairing or target alignment is assumed.
 A block ending this way needs at least four words, including the return
 and slot. This admits short leaves such as a cached COP1 store and
-reload. Other blocks still need six words. Other register jumps, conditional
-links and nested control flow remain outside this path.
+reload. Other blocks still need six words. Other register jumps and
+conditional links remain outside this path.
 
 A forward integer branch with a common slot can extend the block along
 one successor. A successor is warm when its exact PC has a block or is at
@@ -558,10 +634,11 @@ that starts with an ordinary non-link integer branch back to the block
 entry. An unavailable or unsupported first successor word leaves the
 branch terminal.
 
-A block can follow one nonsequential edge in cached KSEG0. Check the two resident
-spans separately up to the selected prefix. Skipped words neither retire
-nor limit a pass. A stop among those words still applies on an exit to
-the skipped path. Price a slot interlock against its actual successor.
+A block can join up to six nonsequential edges in all, counting followed
+branches, calls and returns, within one of those segments. Check each
+resident piece separately up to the selected prefix. Skipped words neither retire nor limit a pass. A stop
+among those words still applies on an exit to the skipped path. Price a slot
+interlock against its actual successor.
 
 Generated code tests the saved predicate after the slot and returns on
 the other outcome. Each exit records the sequential PC offset of its
@@ -569,6 +646,34 @@ last retirement. Apply the corresponding branch decision there, including
 when the first target instruction refuses. The slot is then complete
 and any exception belongs to the target. Earlier decisions cannot override
 a later branch, even after several passes around a loop.
+
+A block whose main path does not repeat can also compile up to four
+alternate spans. Each starts on the other side of a main-path decision
+whose other successor stays in the same segment. It is discovered like the
+main path for at most 16 words, without joins, inner decisions or repeats,
+and can end in one terminal branch. A run enters an alternate only with no
+stop address, with budget and clocks for the longest path, and with COP1
+usable if any span uses it. Otherwise the decision exits as before. Exits
+are numbered by position across all spans and record the words their own
+path retired. A COP1 result in the decision's slot still interlocks with
+the alternate's first word. Entry checks each alternate's words at its own
+address.
+
+A block without COP1 operations or a Count read can hold a function
+unit instead. Its main path holds up to 64 words, follows unconditional
+jumps in its segment, and continues past other direct branches, with the
+taken side as an alternate. Likely branches become annulling guards: the
+slot runs only on the side that leaves the main path, and the other side
+owes the discarded slot's clock. Up to 16 alternates may hold their own
+decisions. An alternate that reaches a planned word, or a backward
+branch to one, rejoins it. Generated code then adds the rejoining route's
+retirements and clocks to runtime adjustments. Each rejoin checks them
+against a slack: the instructions left beyond the longest exit position
+and half the clocks left after its reservation. Without slack it exits at
+the end of its span. A guard may end the main path when its side
+continues in an alternate. If discovery finds a rejoin in a block with
+COP1 operations or a Count read, it plans that block again without
+rejoins, because their timing keys on static exit positions.
 
 When extending a prefix that could already compile, keep exits immediately
 before the decision and immediately after its slot. The core can select a
@@ -627,13 +732,26 @@ portability is not delivered by this strategy.
 
 ### Recommended composition and knowledge flow
 
-The [existing execution contract](ARCHITECTURE.md#shared-compiler-and-code-lifetime)
-is the center. Ordinary dispatch, runtime observations and optional static
+For ordinary-machine execution, the
+[existing contract](ARCHITECTURE.md#shared-compiler-and-code-lifetime)
+remains the center. Ordinary dispatch, runtime observations and optional static
 analysis produce candidates for one semantic lowering/publication path. The
 execution owner validates candidates, compiles eligible work, enters it under
 live guards and returns exact continuation to the same machine. Hardware, memory
 translation, events and debugging retain their existing owners. CPU and RSP
 can share compiler utilities where useful while retaining different operations.
+
+E20 instead declares a [prepared runtime](ARCHITECTURE.md#prepared-native-runtime)
+and evaluates useful existing components. Shared content identity, validated
+knowledge, diagnostics, tests, saves and suitable host services do not require
+one live execution layout or scheduler. The long-term target is one original-ROM
+application with reusable preparation and product services. Discovery method,
+compilation timing, compiler backend and execution contract are independent
+choices: more initial preparation can remove repeated analysis/compilation, but
+does not by itself remove runtime entry, memory or scheduling costs. Use known
+exact-revision inputs as an integration control when useful, then measure what
+ROM analysis and execution learning supply without them. Keep manual descriptions
+and behavioral patches visible through the frozen second-workload test.
 
 Start program knowledge with a projection needed by a real diagnostic/compiler
 consumer: content identity, executable span or loaded object, source/provenance,
@@ -644,6 +762,10 @@ are hints. Independently qualify transformations and service replacements.
 
 Separate portable analysis/profile data, prepared guest representation, and
 host-native artifacts. They have different invalidation and portability needs.
+Track original content, transformed executable, loaded instance and native artifact
+identity at the consumer boundary; a name or ROM revision alone does not validate
+code currently mapped for execution. Preserve the distinction between descriptive
+observations/hypotheses, validated executable candidates and behavioral replacements.
 Add persistence only when repeated work or multiple consumers justify it; no
 metadata server, universal knowledge graph, mandatory trace recorder or public
 compiler ABI is required. Share only provenance-cleared non-executable metadata
@@ -655,15 +777,54 @@ worker consumes immutable inputs and revalidates before publication. Profiles
 cannot authorize missing effects. Failed preparation, cancellation, memory
 pressure or a new target must preserve an available ordinary path. Deep analysis
 and expensive preparation stay opt-in until measured budgets justify automation.
+Preparation uses temporary outputs, publishes only validated results and releases
+gameplay save locks before expensive work. An ordinary launch after rejected
+preparation is distinct from fallback inside an active native session.
+
+### Long-term adoption and maintenance
+
+Prove a concrete headless prepared session before extracting common player
+interfaces. Share suitable services at session/output boundaries; keep live
+execution and memory accesses under each qualified contract's own owners. Validate
+the actual RSP/device/renderer bridge early: raw RDP support does not resolve an
+`OSTask` interface or the current machine's scheduling and visibility obligations.
+Instruction fallback must run genuinely unprepared code and return to native
+execution while preserving memory and pending effects; it cannot replace missing
+service/device semantics.
+
+After useful gameplay, require the bounded
+[continuation proof](TESTING.md#native-continuation-before-adoption) before
+substantial production commitment. Freeze reusable continuation machinery with
+the runtime and preparation for the different-workload trial. Qualify full
+checkpoint/replay/rewind/netplay and other features separately. One host persistence
+owner handles ordinary saves; runtime-specific checkpoints and save interchange
+remain separate compatibility claims.
+
+Judge generalization across reusable execution, automatic discovery/preparation,
+state reconstruction, product integration and ongoing maintenance. Report the
+manual effort in each, including title facts encoded as data and compiler/runtime
+fork upkeep. Separate cold and known-information controls, learned warm runs,
+same-process reuse, persisted reuse, withheld scenes and changed revisions. A
+frozen second workload supports the next bounded investment, not a library-wide
+support claim. The adoption decision identifies what remains shared and which
+engines or compiler forks coexist, converge or retire; it does not precommit to
+two engines, a universal IR or a plugin framework. Useful observations, fixes,
+knowledge and regressions return to the ordinary product even if a candidate is
+rejected. Default-player performance, compatibility and beta delivery continue.
 
 ### Preparation across scene changes
+
+This is the ordinary-machine E14/E15 protocol. Its local-observation-first
+comparison and same-machine demand baseline are not entry gates for E20, whose
+[gameplay and transfer evidence](TESTING.md#prepared-native-gameplay-and-transfer)
+compares a declared runtime with the default player on equivalent routes.
 
 The [compiler-stop experiment](https://github.com/boburning/pinch64/issues/3#issuecomment-7734702598)
 lost all 17,492,296 generated retirements in the suffix after request 12
 on the authored phases case. After request 16, both runs executed the same
 13,694,042 generated instructions in the shorter suffix.
 Use this diagnostic to locate transitions. Keep demand compilation available
-in all play comparisons.
+in the ordinary-machine play comparisons under this protocol.
 
 1. Use the existing phase change as a control. Train on one route and withhold
    a later scene or indirect target. Compare fresh demand compilation with
@@ -691,7 +852,7 @@ in all play comparisons.
 
 ### Learning from misses
 
-For E15, select one recurring expensive fallback from the scene-change trial.
+For ordinary-machine E15 work, select one recurring expensive fallback from the scene-change trial.
 Use a bounded local trace from the last relevant writer to the first visible
 fetch. Distinguish ROM offset, PI DMA, CPU copy or generated code, transformed
 output, relocation, physical mapping and instruction-cache state where known.
@@ -715,6 +876,11 @@ input and benefit on the frozen second workload. A higher symbol count alone
 cannot justify a new preparation path.
 
 ## Technical challenges and research exits
+
+Exact-state, instruction-visibility and continuation requirements below apply
+to machine-equivalence claims. E20 must declare how its runtime handles these
+challenges, unsupported content and external effects; it inherits no feature
+qualification from the ordinary machine.
 
 | Challenge | Credible approach and evidence needed |
 | --- | --- |
@@ -790,43 +956,339 @@ publishing ROM bytes, proprietary recovered code, personal saves or raw traces.
 
 ## Decisions, unresolved questions and next result
 
-Keep one machine, reference execution, distinct CPU/RSP semantics, Cranelift
-and exact continuation. Improve [existing RSP blocks](#rsp-block-compilation)
-or CPU regions where the installed player spends time. Keep synchronous
-demand as the control. Revisit [scheduling](#compiler-scheduling-and-promotion),
-preparation or persistent reuse when stalls or repeated costs justify their
-resource and lifetime costs. A second backend needs a measured gap. Native
-services retain their own equivalence or separate-runtime obligations.
+Keep reference CPU execution, distinct CPU/RSP semantics and the ordinary
+machine's correctness and lifetime guarantees. Continue measured default-player,
+RSP, audio and graphics work. The CPU block/unit speed campaign remains
+[parked](#native-cpu-speed-parked); optional caching and scheduling need a useful
+consumer and a changed measured premise.
 
-Reject mandatory decompilations/symbols, compiling every ROM byte as code,
-profiles treated as complete control flow, library-name substitution, per-title
-timing bypasses in faithful execution, untrusted native-cache import, unbounded
-background preparation and a second compiler adopted without measured value.
-Reconsider a deferred technique only when its measured premise changes.
+The next native result is **E20 prepared gameplay and transfer**, owned by
+[#3](https://github.com/boburning/pinch64/issues/3) and
+[#4](https://github.com/boburning/pinch64/issues/4), with #10 measurement.
+Follow the [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer):
+select a reusable component integration and declare its contract; demonstrate
+useful gameplay, preparation and internal fallback; prove bounded native
+continuation; freeze for a materially different workload; then decide adoption
+before Slint product qualification.
+The first checkpoint sets a finite implementation budget and numerical
+route-level success/stop criteria against the reproduced default-player baseline.
+A longer preparation step is permitted when measured play or launch benefit
+repays it. Record first and repeated launches, tails, memory and manual work.
 
-**Test transfer before expanding an optimization.** Use
-[M6-01 / #3](https://github.com/boburning/pinch64/issues/3) with M3-02/03/07
-to pursue [G3](#capability-levels) alongside PC qualification.
+Preserve E17/E18 and #792 as scoped evidence rather than prerequisites to repeat.
+Freeze runtime, translator changes, integration bridge, recognizers, preparation
+and reusable continuation machinery before the holdout. Declare allowable per-game
+facts; behavioral patches and adapters carry separate maintenance costs and cannot
+hide a port behind data files. If shared code changes, record the failed transfer
+and use a fresh holdout for the next claim. A reusable runtime with manual
+preparation is a partial result; a fast first game alone does not establish
+generalization.
 
-1. Locate a costly transition in a runnable game. Verify fetched code,
-   mapping and visibility, actual exits and deadlines. Bound the host time
-   recoverable after required guest and device work. If even that saving
-   would be immaterial, investigate the larger cost.
-2. Choose a different engine that exercises the same mechanism and keep it
-   out of tuning. Freeze one guarded region or knowledge consumer. Compare
-   against demand on first visit and replay, including an unaffected control.
-   Require a useful benefit beyond variation on the exposed holdout without
-   per-game code. Account for manual hints, startup, audio gaps, stalls, CPU
-   time per guest second, code growth and peak memory.
-3. Challenge a near match, unknown target, DMA replacement, interrupt exit
-   and restore without generated code. Verify intermediate effects and
-   ordinary continuation. To test for lost compilation capacity, repeat
-   A → B → A code replacement and compare the next stable scene with a fresh
-   run. Check actual replacement, remaining capacity, useful native work and
-   stalls before considering any change to eviction or compilation limits.
+Reject unsupported authority from names or profiles, unvalidated artifacts,
+unbounded preparation and changes to default machine fidelity within this
+experiment. Candidate outcomes are reuse, adapt, narrow or reject, with useful
+diagnostics retained. Neither research failure nor optional advanced features
+add beta gates. Production adoption still needs the applicable owner decision,
+host evidence and current save/audio/package qualification.
 
-If only diagnosis transfers, keep that result at its demonstrated level.
-Use the [existing owners](IMPLEMENTATION_PLAN.md#generalized-whole-game-progression)
-for a later complete playthrough and a separate late-game or unfamiliar-engine
-test. Discovery, service equivalence, restricted-platform loading and performance
-across the library remain open.
+### Native CPU speed (parked)
+
+The stop/reopen rules in this section govern the measured block, trace,
+prepared-unit and resident-unit campaigns, including their tested relaxed
+variants. They are not feasibility bounds or entry criteria for E20's
+service-level prepared runtime. E20 has its own declared behavior and cost model.
+
+Decision of December 20, 2026, recorded on
+[#3](https://github.com/boburning/pinch64/issues/3#issuecomment-7879290129)
+with its independent evaluation, and extended by the
+[prepared-unit outcome](https://github.com/boburning/pinch64/issues/3#issuecomment-7879688475).
+A bounded native execution experiment
+rejected its window and linking design and its prepared-unit design as
+routes to the speed target
+(native at or below 0.85 × reference emulation-thread CPU, about 15% lower),
+and native CPU speed work is parked as the
+[deferral rule above](#decisions-unresolved-questions-and-next-result) describes.
+The reference CPU stays the default. The native CPU path, its correctness
+tooling and its regression coverage remain.
+
+- **Baseline.** On frozen `0f6ec6a0`, native ran 1.09 times reference
+  emulation-thread CPU cold and 1.10 warm on Ocarina of Time, and 1.09 cold
+  and warm on Banjo-Kazooie. Compilation does not explain the gap.
+- **Where the time goes.** On Ocarina of Time, generated code is about 4% of
+  the native thread, entry glue about 7%, integer memory and COP1 callbacks
+  about 4% and miss fills about 1%. An entry costs about as much as the
+  resident instructions it replaces, so more coverage alone does not help.
+- **Measured prototype.** Running consecutive blocks inside one admitted
+  window, in Rust, kept retail output identical. Instruction counts rose
+  0.3% and CPU time was unchanged, because only about a third of block exits
+  reach another compiled block. The experiment stopped there, before inline
+  memory, preparation and the planned paired gate, because the bound below
+  could not reach the target.
+- **Coverage ceiling.** With capacity 16,384 blocks, 65,536 site slots and a
+  threshold of 16 visits, the native share of Ocarina of Time's non-idle
+  work rose from about 53% to 75%. Still, only 36% of block exits land on
+  compiled code (45% on Banjo-Kazooie). Most of the rest end at stop words
+  (instructions discovery cannot compile) or at exits that leave a block
+  before completing a branch delay slot and land on a PC with no site, such
+  as refusals and data guards. The remainder are cold, paused or aliased
+  sites and backedges handed to loop regions.
+- **Bound (projected).** The ratio is the warm ratio × (1 − share of
+  native time removed). From the 1.10 warm ratio, removing all entry glue on
+  every entry, inlining cached D-cache hits and adding the ceiling's coverage
+  gives about 0.97–1.01. Even at an unrealistic floor, with every
+  native-specific cost except compilation at zero and all moved resident
+  cost removed, the ratio is about 0.92.
+- **Prepared larger units (bounded, not built).** Unlike the floor above,
+  which keeps today's unit formation, this bound lets every exit that better
+  formation, stop-word support or COP1 support could fix land on compiled
+  code. Even with perfect formation, linked units, inline D-cache hits and
+  free exact timing, the most that Ocarina of Time could reach is about
+  0.84–0.87 × reference. That is about at the target, with no margin. The
+  bound used the cost figures of a hot microbenchmark that had no misses, so
+  the retail ratio is likely higher (a smaller saving). A scratch exit
+  classifier measured that preparation could keep at most 83% of block exits
+  on compiled code (92% on Banjo-Kazooie). That share counts stop-word and
+  COP1 discovery failures as fixable and counts exits, not time. The rest are
+  data-guard refusals, budget prefixes, refused delay slots and paused sites.
+  The declared design, profile-formed units without stop-word, COP1 or
+  data-guard work, projects to 0.88–0.90 or worse. Its feasibility was not
+  measured.
+- **Preparation before play.** Compiling the same code earlier does not
+  change sustained cost: the warm ratio is no better than the cold one. Its
+  effect on first-use stalls was not measured and stays with
+  [E19](#compiler-scheduling-and-promotion), the
+  [scene-change protocol](#preparation-across-scene-changes) and
+  [#7](https://github.com/boburning/pinch64/issues/7). Profile-formed
+  larger units are bounded as above. Profile-specialized data guards remain
+  untested. Persistent reuse ([#6](https://github.com/boburning/pinch64/issues/6))
+  is not justified for sustained speed: it depends on earlier compilation or
+  better prepared code earning its cost, and its earlier compile-cache bound
+  was 0.1–0.5%.
+
+**Reopen** after a premise changes: stop-word support, removal of data-guard
+refusals, or COP1 arithmetic compiled inline. Then measure, at default
+settings and at the ceiling settings above, the non-idle native share, the
+share of exits that land on compiled code weighted by the resident time that
+follows them, glue per entry, callback share, and retail per-instruction
+cost of compiled and resident code. The landing classifier is the scratch
+diagnostic described in the linked records. Reopen when those inputs
+project a warm native/reference ratio at or below 0.85 on Ocarina of Time,
+with Banjo-Kazooie not slower than reference. Paper Mario (USA) stays
+withheld for that evaluation.
+Increased capacity, short blocks, compiler settings and lookup changes are
+measured or bounded negative results. The long-term objective under
+[D29](DECISIONS.md#d29-delivery-boundaries) is unchanged.
+
+#### Relaxed timing contract (reopened and measured)
+
+The owner reopened these questions on December 20, 2026, after the parking
+above. The owner asked whether the surrounding machinery and the exact timing
+contract limit native execution, and authorized isolated, declared
+alternative contracts. The
+[outcome](https://github.com/boburning/pinch64/issues/3#issuecomment-7884361989)
+was reviewed independently (supported with changes, all applied), then
+[corrected and extended](https://github.com/boburning/pinch64/issues/3#issuecomment-7885056604),
+and [re-measured solo](https://github.com/boburning/pinch64/issues/3#issuecomment-7885697430).
+A [larger solo sample](https://github.com/boburning/pinch64/issues/3#issuecomment-7887939385) then superseded the
+exact native and R2 ratios. The reference CPU stays the default and native CPU speed stays
+parked.
+
+- **Experiment.** A research-only runtime ("contract R") runs relaxed
+  traces that Cranelift compiles from RDRAM words. It charges 1 tick per
+  instruction and a fixed fill cost per D-cache miss, inlines D-cache hits,
+  and has no I-cache or stall model inside traces. Invalidation comes through
+  guest I-cache operations. Writes by DMA, or by the CPU without an I-cache
+  operation, are not caught. Contract R allows this. It keeps the resident
+  entry gate and deadline, and it exits precisely before refused words. Its
+  output was deterministic and reached the same scenes as reference, with a
+  timing offset. It was not proposed for merge.
+- **Follow-up (R2).** R2 adds three things to R. COP1 operations and COP1
+  memory access run inside traces through host helpers. Each fill checks its
+  own budget, replacing a worst-case reservation per block. Calls and
+  returns link straight to the next trace within the same budget. R2 output
+  was also deterministic and reached the same scenes.
+- **Measured.** These are emulation-thread CPU ratios to reference on
+  Ocarina of Time, window from field 1800 to 2999, against the mean of
+  three reference runs (18.6 s). Each arm ran alone, one after another, two
+  or three runs each. For the relaxed arms, trace
+  formation was frozen at field 1800 and the existing traces kept running.
+  The native arm compiled on demand, which costs about 1% when warm.
+
+  | Arm | Ratio to reference |
+  |---|---|
+  | Exact native, compiling on demand | 1.02–1.04 |
+  | R, prepared | 1.09–1.10 |
+  | R2, prepared | 0.88–0.92 |
+  | R2 with each guest word compiled once, prepared | 0.88–0.91 |
+
+  With compilation on demand, R cost 1.46–1.69 on the development set and
+  3.3 on the Paper Mario holdout (concurrent runs). All runs were in a
+  4-vCPU cloud container, not on the owner's PC or a handheld.
+  [Re-measured solo](https://github.com/boburning/pinch64/issues/3#issuecomment-7885697430);
+  earlier figures came from arms run concurrently and are superseded.
+  Sharing the host biased them, and it inflated the compiled arms' ratios
+  more than the reference's.
+  A [larger sample in a later session](https://github.com/boburning/pinch64/issues/3#issuecomment-7887939385)
+  superseded the exact native and R2 rows. There, exact native was 1.15
+  and R2 1.00, so both rows above came from too few runs, a session
+  or binary effect, or both.
+- **Interpretation.** Relaxing timing alone does not help: R is slower than
+  exact native. R2's advantage over exact native, about 13% (10–16% across
+  runs), comes from what it added inside units (COP1 in traces, linked
+  calls and returns, per-fill budget), which an exact-contract compiler
+  could add too.
+  - R's units averaged about 10 instructions per entry. They ended mostly
+    at calls and returns and at COP1, CACHE and COP0 words.
+  - R2 moved most non-idle work into traces. In profiled runs its compiled
+    path cost about 27 ns per guest instruction including entry (16 ns in
+    generated code), against the interpreter's 33 ns.
+  - Compiling each guest word only once cut live code from 99 MB to 12 MB.
+    A profiled run put its compiled path at about 18–21 ns per guest
+    instruction, about 8 ns of it in entry glue (about 110 ns per entry).
+    Run alone without the profiler, it was no faster than R2, so the
+    difference between the two profiles is within run-to-run variation.
+  - Overshooting a scheduler deadline livelocked the run loop, so every
+    budget check must stay exact.
+
+  The timing contract is not the limit. Unit coverage and per-entry cost
+  are, and no variant came near the 5 ns bar below.
+- **Preparation.** Compiling the same code earlier removes compile time but
+  creates no sustained win. Better code (cheap entry and coverage of FPU,
+  CACHE and COP0 words inside units) is the lever, and it does
+  not depend on the contract. Reuse across launches
+  ([#6](https://github.com/boburning/pinch64/issues/6)) waits for that.
+- **Faithful transfer follow-up.**
+  The owner then authorized a bounded follow-up: can the existing exact
+  native engine keep part of R2's result? The
+  [scope and criteria](https://github.com/boburning/pinch64/issues/3#issuecomment-7887149947)
+  were fixed before any measurement.
+  - Classification. Exact native blocks already run COP1 inside units and
+    follow calls and returns. Three more R2 mechanisms would fit the
+    existing engine: chaining between blocks, inline D-cache hits and a
+    per-fill budget. Their combined bound is at most 3.5–6% of current
+    native. A fresh count on current main found the same chainable share,
+    31% of block exits. R2's long multi-entry traces are a different unit
+    architecture. Its missing I-cache model and its 1 tick per instruction
+    are relaxed semantics.
+  - Gate. A cost-only control gives a lower bound on the exact I-cache
+    cost. It adds a tag compare per line that each basic block touches,
+    against a shadow tag array, and a host call that only counts each miss.
+    It does no line fill, fill stall, budget recheck or check of the filled
+    words, and its tags ignore interpreted code and CACHE operations. It also does not change behavior. Exact static timing adds no
+    runtime work, but it would change guest progress, so the control is not
+    a faithful engine. R2 also does different guest work from reference and
+    native.
+  - Results. Ocarina of Time, same window, solo sequential runs in balanced
+    order, with one binary for every arm. The design grew beyond the
+    declared 3 runs per arm, adding a native arm and a second balanced
+    round. Means with bootstrap 95% intervals:
+
+    | Arms (runs) | Ratio |
+    |---|---|
+    | Exact native / reference (4 / 7) | 1.15 (1.10–1.20) |
+    | R2 / reference (7) | 1.00 (0.92–1.08) |
+    | R2 with I-cache checks / R2 (7) | 0.99 (0.93–1.07) |
+    | R2 with I-cache checks / exact native | 0.87 (0.83–0.90) |
+
+    Pooled with the earlier solo runs, which probably used a different
+    binary, native/reference is 1.11 and R2/reference 0.98 (0.91–1.04).
+    Reference windows spread from 16.4 to 19.5 s. A
+    [later check](https://github.com/boburning/pinch64/issues/10#issuecomment-7888321333)
+    found that the fastest and slowest layouts did not reproduce their
+    times when repeated, so no controllable layout effect was found.
+  - Decision: stop. No cost of the I-cache checks was resolved, but the
+    interval allows up to about 7–8%. Against current native, about 12%
+    is an upper bound on what a faithful trace engine could keep, and that
+    only reaches parity with the interpreter. Getting it would mean
+    replacing native block formation with trace units, which is not
+    contained. The contained candidates cannot reach the 5% adoption bar,
+    so nothing was built or merged. A faithful trace-unit program could
+    be proposed, but its expected value is parity, not a speed-up.
+  - Preparation. Compiling earlier would remove first-use stalls: R2
+    compiled for 47–56 s of CPU on demand, all before field 1800. Against
+    the interpreter there is no recurring gain to repay a longer load.
+    Against current native, a 12% saving would repay that compile time
+    after roughly 25,000 fields, about 7 minutes of play, but native is not
+    the default. The player runs at fixed 1x, so this matters only on hosts
+    that cannot keep up. Reuse across launches was not built, and its
+    benefit is unmeasured.
+  - Not tested: gameplay routes, a fresh holdout, the owner's PC and
+    handhelds.
+- **Ceiling.** The CPU is about 50–60% of the emulation thread and the RSP
+  about a quarter. Even with CPU time near zero, the CPU-side ceiling is
+  roughly 2–2.5 times faster. That figure is arithmetic, not a measurement.
+
+**Reopen these campaigns** under either measured contract when a prototype's compiled path costs at most
+5 ns per guest instruction including entry, on Ocarina of Time warm play,
+with Cranelift at `opt_level=speed`, the project's setting. The earlier
+reopen premises above (stop-word support, removal of data-guard refusals,
+inline COP1 without helper calls) still apply. Adopting another production
+runtime needs its applicable evidence and a product decision. These figures do
+not gate E20. [D22](DECISIONS.md#d22-delivery-boundaries) cannot select a runtime;
+any future automatic launch policy needs a separate product decision.
+
+#### Compiled units inside resident windows (measured, stopped)
+
+The owner authorized one bounded native architecture milestone on
+December 20, 2026, which allowed a meaningful internal change. Its
+[checkpoint](https://github.com/boburning/pinch64/issues/3#issuecomment-7891209281)
+chose one hypothesis with a changed premise and was reviewed independently
+(supported with changes, all applied). The result below was also reviewed
+independently (supported with changes, all applied).
+
+- **Hypothesis.** Native units fail because every entry pays for a separate
+  admission, deadline check and return to the dispatch loop. So the units
+  ran inside the reference interpreter's resident window instead. They
+  shared its one admission, deadline and room. A unit that could not finish
+  fell back in place to resident execution. Static timing and load-use
+  interlocks were decided when the unit was formed, and a unit was valid
+  while its I-cache line held the same words.
+- **Gate A (declared before building).** The unit path costs at most 15 ns
+  per guest instruction. Stage B, with inline D-cache hits, projects to at
+  most 0.85 times reference. Reports stay identical. If the measured thread
+  ratio misses the model by more than its noise, the model is wrong and the
+  work stops.
+- **Deviation.** The checkpoint's Stage A compiled the units with Cranelift.
+  The first build (Stage A1) used a Rust executor for the same units
+  instead, to isolate what preparation alone contributes. The stop rule
+  still applies: the model's input, unit cost per instruction, was measured
+  inside its assumed range, and compiling can only reduce the execution
+  share.
+- **Result.** Retail reports were byte-identical with units on and off. On
+  Ocarina of Time (1,200 fields, 10 paired rounds in alternating order, one
+  binary, 65,536-entry unit table), units made the emulation thread 1.036
+  times as slow (bootstrap 95% interval 1.012–1.059). Callgrind agreed:
+  300 fields took 2.9% more instructions on the emulation thread. One perf
+  run attributes about 13–15 ns per guest instruction to the unit path, so
+  its self cost passed. Units averaged only 3.2 words. Of 21.4 million
+  entries in 600 fields, 11.4 million ended at a branch, 5.5 million at the
+  end of an I-cache line, 4.0 million at a word they could not model and
+  2.1 million at a load or store as the last word of the line. About half
+  of the unit path was the table lookup, line fetch and word check, and
+  about a third was execution. The profile does not show which resident
+  words were displaced. The net loss shows that entry cost outweighed the
+  work removed.
+- **Decision: stop.** The model projected Stage A at 0.87–0.90, and the
+  first stage measured a loss of about 0.13 against it. Unit execution was
+  about 4–6% of the thread. Removing all of it would leave about 0.97–0.99
+  of reference, and inline D-cache hits could not close the rest of the gap
+  to 0.85. Nothing was merged except this record. The withheld titles
+  (F-Zero X and Diddy Kong Racing) and the owner's PC belonged to Stage B,
+  which the stop rule ruled out. A host difference is unlikely to turn a
+  3.6% loss into a 15% gain. Scope: one title, one cloud x86-64 host and
+  units-off as the baseline. The check that the candidate's reference path
+  matches main was not run, since nothing merges.
+- **Preparation.** Stage A1 was preparation alone. It decided timing and
+  interlocks ahead of time and gave no benefit. There was no compile step to
+  move earlier. Reuse across launches was not built and is unmeasured.
+
+Across the window, prepared-unit, relaxed-contract, faithful-transfer and
+resident-unit experiments, no native CPU design under the exact or the
+relaxed contract has shown a clear gain over the reference interpreter on
+retail play. In this design, the per-entry lookup and check cost more than
+the resident work they replaced, because units were short. Native CPU speed
+stays parked under the reopen rules above, and the 5 ns bar set aside for
+this milestone applies again within that campaign. Another exact-model attempt
+must first show, with a measured account, a large removable share of the
+emulation thread. E20 separately tests a prepared runtime and must earn its own
+gameplay, transfer and adoption evidence; it does not revise these measurements.

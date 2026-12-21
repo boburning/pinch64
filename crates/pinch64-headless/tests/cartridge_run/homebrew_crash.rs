@@ -7,7 +7,8 @@
 //! --symbols`, which stops when the fault is delivered and names the same
 //! PC from the local ELF after checking its bytes in guest RDRAM.
 //! `cartridge run --symbols` lets the handler run and names the first
-//! exception the guest took.
+//! exception the guest took. A bounded `cartridge boot` trace ends at the
+//! call site that libdragon's backtrace names as the caller.
 
 use super::*;
 
@@ -68,6 +69,11 @@ fn guest_and_host_name_the_same_faulting_function() {
     );
     // The general exception vector has no symbol in this program.
     assert_eq!(report["symbols"]["pc"]["status"], "no_symbol");
+    // Every function in RDRAM is the one the ELF loads.
+    let code = &report["symbols"]["code"];
+    assert!(code["functions"].as_u64().unwrap() > 100, "{code}");
+    assert_eq!(code["verified"], code["functions"]);
+    assert_eq!(code["first_differs"], serde_json::Value::Null);
     assert_eq!(
         report["symbols"]["sha256"],
         sha256_hex(&std::fs::read(fixture("crash.elf")).unwrap())
@@ -113,6 +119,17 @@ fn rejected_or_mismatched_symbols_leave_the_run_unchanged() {
     same_run(&output, &report);
     assert_eq!(report["symbols"]["epc"]["symbol"], "store_result");
     assert_eq!(report["symbols"]["epc"]["status"], "memory_differs");
+    // The code check finds the same function without an exception there.
+    let code = &report["symbols"]["code"];
+    assert_eq!(code["memory_differs"], 1, "{code}");
+    assert_eq!(
+        code["verified"].as_u64().unwrap() + 1,
+        code["functions"].as_u64().unwrap()
+    );
+    assert_eq!(
+        code["first_differs"],
+        serde_json::json!({"address": "0xFFFFFFFF8000E9C0", "symbol": "store_result"})
+    );
 
     // A missing file is reported the same way.
     let (output, report) = boot(Some(&scratch.0.join("missing.elf")));
@@ -150,6 +167,9 @@ fn a_run_names_its_first_exception_and_runs_unchanged() {
     );
     // libdragon's handler then waits in its inspector.
     assert_eq!(run["symbols"]["pc"]["status"], "verified", "{run}");
+    // After the handler ran, the code is still the code the ELF loads.
+    let code = &run["symbols"]["code"];
+    assert_eq!(code["verified"], code["functions"], "{code}");
 
     let scratch = Scratch::new("crash-run-symbols");
     let missing = scratch.0.join("missing.elf");
@@ -180,4 +200,115 @@ fn a_run_names_its_first_exception_and_runs_unchanged() {
         "{output:?}"
     );
     assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&elf).unwrap());
+}
+
+#[test]
+fn a_bounded_trace_names_the_call_into_the_fault_and_runs_unchanged() {
+    let rom = fixture("crash.z64");
+    let elf = fixture("crash.elf");
+    let (_, plain) = boot(None);
+    let retired = plain["retired"].as_u64().unwrap();
+    // Rerun from six instructions before the stop with room for eight.
+    let from = (retired - 6).to_string();
+    let output = pinch64(&[
+        "cartridge",
+        "boot",
+        "--instruction-budget",
+        "4000000",
+        "--format",
+        "json",
+        "--symbols",
+        elf.to_str().unwrap(),
+        "--trace-budget",
+        "8",
+        "--trace-from-retired",
+        &from,
+        rom.to_str().unwrap(),
+    ]);
+    let traced: Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Stepping one instruction at a time changes nothing the guest sees.
+    for key in [
+        "pc",
+        "retired",
+        "stop_reason",
+        "stop_detail",
+        "state_digest",
+    ] {
+        assert_eq!(traced[key], plain[key], "{key}");
+    }
+    let trace = traced["trace"].as_array().unwrap();
+    let retired_before: Vec<_> = trace
+        .iter()
+        .map(|entry| entry["retired"].as_u64().unwrap())
+        .collect();
+    assert_eq!(retired_before, (retired - 6..retired).collect::<Vec<_>>());
+    // libdragon's backtrace names the caller frame `main+0x2c [0x8000ea0c]`:
+    // the call and its delay slot are the last instructions to retire
+    // before the store in store_result faults.
+    let named: Vec<_> = trace[4..]
+        .iter()
+        .map(|entry| {
+            let symbol = &entry["symbol"];
+            assert_eq!(symbol["status"], "verified", "{entry}");
+            (
+                entry["pc"].as_str().unwrap(),
+                symbol["symbol"].as_str().unwrap(),
+                symbol["offset"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("0xFFFFFFFF8000EA0C", "main", 0x2c),
+            ("0xFFFFFFFF8000EA10", "main", 0x30)
+        ]
+    );
+
+    // With --until-output, output is still checked only where the untraced
+    // run checks it. The marker is printed before the trace starts, and
+    // both runs find it at the fault.
+    let until = |trace: &[&str]| -> Value {
+        let arguments = [
+            &[
+                "cartridge",
+                "boot",
+                "--instruction-budget",
+                "4000000",
+                "--format",
+                "json",
+                "--is-viewer",
+                "--until-output",
+                "P64-CRASH start",
+            ][..],
+            trace,
+            &[rom.to_str().unwrap()][..],
+        ]
+        .concat();
+        serde_json::from_slice(&pinch64(&arguments).stdout).unwrap()
+    };
+    let plain = until(&[]);
+    assert_eq!(plain["is_viewer"]["output_found"], true, "{plain}");
+    let from = (plain["retired"].as_u64().unwrap() - 6).to_string();
+    let traced = until(&["--trace-budget", "8", "--trace-from-retired", &from]);
+    for key in ["pc", "retired", "stop_reason", "state_digest", "is_viewer"] {
+        assert_eq!(traced[key], plain[key], "{key}");
+    }
+    assert_eq!(traced["trace"].as_array().unwrap().len(), 6, "{traced}");
+
+    // Tracing needs a positive budget and the reference engine.
+    for arguments in [
+        &["--trace-from-retired", "5"][..],
+        &["--trace-budget", "4", "--engine", "integer-ir"][..],
+    ] {
+        let output = pinch64(
+            &[
+                &["cartridge", "boot", "--instruction-budget", "10"][..],
+                arguments,
+                &[rom.to_str().unwrap()][..],
+            ]
+            .concat(),
+        );
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+    }
 }

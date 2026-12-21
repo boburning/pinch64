@@ -4,9 +4,9 @@
 //! 16-bit cartridge bus, memory bank controller (MBC) and external RAM.
 //!
 //! Mapper behavior follows Pan Docs (gbdev.io/pandocs: The Cartridge Header,
-//! No MBC, MBC1, MBC2, MBC3 and MBC5). Values that Pan Docs calls undefined
-//! or open bus are a modeling choice here and are documented where they are
-//! made.
+//! No MBC, MBC1, MBC2, MBC3, MBC5 and Game Boy Camera). Values that Pan Docs
+//! calls undefined or open bus are a modeling choice here and are documented
+//! where they are made.
 
 use std::sync::Arc;
 
@@ -42,6 +42,11 @@ pub enum GameBoyMapper {
     /// MBC3, with or without the real-time clock.
     Mbc3,
     Mbc5,
+    /// The Game Boy Camera (Pocket Camera) controller: its ROM, its RAM of
+    /// saved photos and its register interface. Live capture is not
+    /// modeled: a capture the guest starts never finishes (see
+    /// [`GameBoyCartridge::camera_capturing`]).
+    PocketCamera,
 }
 
 /// Why a Game Boy cartridge image cannot be mounted.
@@ -51,7 +56,7 @@ pub enum GameBoyCartridgeError {
     /// The image ends before the cartridge header does.
     TooShort { bytes: usize },
     /// The header's cartridge type byte (0x147) names hardware that is not
-    /// modeled, such as the Pocket Camera, HuC or MBC7.
+    /// modeled, such as HuC or MBC7.
     UnsupportedType { code: u8 },
     /// The header's ROM size byte (0x148) is not a supported size.
     UnsupportedRomSize { code: u8 },
@@ -117,6 +122,9 @@ struct Registers {
     secondary: u8,
     /// MBC1 banking mode 1.
     advanced: bool,
+    /// The Game Boy Camera's A000 register, which keeps its low three bits.
+    /// Bit 0 is set while a capture runs.
+    camera_trigger: u8,
 }
 
 impl Registers {
@@ -126,7 +134,11 @@ impl Registers {
             // 00→01 translation. Pan Docs gives no MBC5 power-on bank; MBC5
             // starts at bank 1 here so that every MBC maps bank 1 at power
             // on, as Mupen64Plus's `gb_cart.c` also does. Unqualified.
-            rom_bank: u16::from(mapper == GameBoyMapper::Mbc5),
+            // The camera maps bank 1 at power on (Pan Docs).
+            rom_bank: u16::from(matches!(
+                mapper,
+                GameBoyMapper::Mbc5 | GameBoyMapper::PocketCamera
+            )),
             ..Self::default()
         }
     }
@@ -287,6 +299,7 @@ impl GameBoyCartridge {
             0x19 | 0x1c => (GameBoyMapper::Mbc5, false, false),
             0x1a | 0x1d => (GameBoyMapper::Mbc5, true, false),
             0x1b | 0x1e => (GameBoyMapper::Mbc5, true, true),
+            0xfc => (GameBoyMapper::PocketCamera, true, true),
             code => return Err(GameBoyCartridgeError::UnsupportedType { code }),
         };
         let rom_code = rom[ROM_SIZE];
@@ -472,6 +485,31 @@ impl GameBoyCartridge {
         self.mapper == GameBoyMapper::RomOnly || self.registers.ram_enabled
     }
 
+    /// The Game Boy Camera is capturing: the guest wrote bit 0 of A000 and
+    /// has not cleared it. RAM reads zero meanwhile, as Pan Docs describes
+    /// for a running capture. Real hardware finishes after Pan Docs' cycle
+    /// count and writes the image into battery-backed RAM bank 0; finishing
+    /// here would invent that image in the user's save, so this lasts until
+    /// the guest stops it or the cartridge is reset.
+    pub fn camera_capturing(&self) -> bool {
+        self.mapper == GameBoyMapper::PocketCamera && self.registers.camera_trigger & 1 != 0
+    }
+
+    /// The camera's A000–BFFF window: a register, when bit 4 of the bank
+    /// register selects them, else the offset of the RAM byte. Pan Docs:
+    /// RAM reads are always enabled, and the registers repeat every 0x80
+    /// bytes.
+    fn camera_window(&self, address: u16) -> Result<usize, u16> {
+        let select = self.registers.secondary;
+        if select & 0x10 != 0 {
+            return Err(address & 0x7f);
+        }
+        let offset =
+            usize::from(select & 0x0f) * RAM_BANK_BYTES + usize::from(address) % RAM_BANK_BYTES;
+        // RAM sizes are powers of two; an image without RAM has no bytes.
+        Ok(offset & self.ram.len().saturating_sub(1))
+    }
+
     /// The RAM bank mapped at A000–BFFF, or `None` when MBC3 maps an RTC
     /// register there instead.
     fn ram_bank(&self) -> Option<usize> {
@@ -492,6 +530,7 @@ impl GameBoyCartridge {
             // Pan Docs: a rumble cartridge wires bit 3 to the motor instead.
             GameBoyMapper::Mbc5 if self.rumble => Some(usize::from(registers.secondary & 7)),
             GameBoyMapper::Mbc5 => Some(usize::from(registers.secondary)),
+            GameBoyMapper::PocketCamera => unreachable!("the camera maps RAM in camera_window"),
         }
     }
 
@@ -516,7 +555,8 @@ impl GameBoyCartridge {
                     usize::from(registers.rom_bank.max(1))
                 }
             }
-            GameBoyMapper::Mbc5 => {
+            // Pan Docs: 4000–7FFF can map any bank, bank 0 included.
+            GameBoyMapper::Mbc5 | GameBoyMapper::PocketCamera => {
                 if low_half {
                     0
                 } else {
@@ -530,6 +570,15 @@ impl GameBoyCartridge {
     pub(super) fn read(&self, address: u16) -> u8 {
         match address {
             0x0000..0x8000 => self.rom_byte(self.rom_bank(address), address),
+            0xa000..0xc000 if self.mapper == GameBoyMapper::PocketCamera => {
+                match self.camera_window(address) {
+                    // Only A000 reads back; the others read zero (Pan Docs).
+                    Err(0) => self.registers.camera_trigger,
+                    Err(_) => 0,
+                    Ok(_) if self.camera_capturing() => 0,
+                    Ok(offset) => self.ram.get(offset).copied().unwrap_or(OPEN_BUS),
+                }
+            }
             0xa000..0xc000 => {
                 if let Some(select) = self.rtc_select() {
                     return self.clock.as_ref().expect("a timer").read(select);
@@ -559,6 +608,20 @@ impl GameBoyCartridge {
     pub(super) fn write(&mut self, address: u16, value: u8, time: GuestTime) {
         match address {
             0x0000..0x8000 => self.write_register(address, value, time),
+            0xa000..0xc000 if self.mapper == GameBoyMapper::PocketCamera => {
+                match self.camera_window(address) {
+                    // A001–A035 configure the sensor and the dithering
+                    // matrix for a capture, which is not modeled.
+                    Err(0) => self.registers.camera_trigger = value & 7,
+                    Err(_) => {}
+                    Ok(_) if self.camera_capturing() || !self.registers.ram_enabled => {}
+                    Ok(offset) => {
+                        if let Some(byte) = self.ram.get_mut(offset) {
+                            *byte = value;
+                        }
+                    }
+                }
+            }
             0xa000..0xc000 => {
                 if let Some(select) = self.rtc_select() {
                     let clock = self.clock.as_mut().expect("a timer");
@@ -617,6 +680,14 @@ impl GameBoyCartridge {
             }
             (GameBoyMapper::Mbc5, 2) => registers.secondary = value & 0x0f,
             (GameBoyMapper::Mbc5, _) => {}
+            // Pan Docs defines bank values 00-3F and selects with bit 4;
+            // dropping the other bits (so 0x20-0x2F map RAM) is Pinch64's
+            // choice. RAM writes are accepted after 0x0A, although Pan Docs
+            // gates them on the cartridge's PHI pin, which the Transfer Pak
+            // may not drive (unqualified).
+            (GameBoyMapper::PocketCamera, 1) => registers.rom_bank = u16::from(value & 0x3f),
+            (GameBoyMapper::PocketCamera, 2) => registers.secondary = value & 0x1f,
+            (GameBoyMapper::PocketCamera, _) => {}
         }
     }
 
@@ -629,6 +700,7 @@ impl GameBoyCartridge {
             GameBoyMapper::Mbc2 => 2,
             GameBoyMapper::Mbc3 => 3,
             GameBoyMapper::Mbc5 => 5,
+            GameBoyMapper::PocketCamera => 0xfc,
         });
         output.push(u8::from(self.battery));
         output.push(u8::from(self.rumble));
@@ -637,6 +709,7 @@ impl GameBoyCartridge {
         output.extend(registers.rom_bank.to_be_bytes());
         output.push(registers.secondary);
         output.push(u8::from(registers.advanced));
+        output.push(registers.camera_trigger);
         output.extend((self.ram.len() as u32).to_be_bytes());
         output.extend(&self.ram);
         output.push(u8::from(self.clock.is_some()));
@@ -686,10 +759,9 @@ mod tests {
             GameBoyCartridge::new(vec![0; 0x100].into(), None),
             Err(GameBoyCartridgeError::TooShort { bytes: 0x100 })
         );
-        // The Pocket Camera waits for its own model.
         assert_eq!(
-            GameBoyCartridge::new(rom(0xfc, 6, 3), None),
-            Err(GameBoyCartridgeError::UnsupportedType { code: 0xfc })
+            GameBoyCartridge::new(rom(0xfe, 6, 3), None),
+            Err(GameBoyCartridgeError::UnsupportedType { code: 0xfe })
         );
         let mut short = rom(0x01, 2, 0).to_vec();
         short.truncate(0x8000);
@@ -713,6 +785,105 @@ mod tests {
         );
     }
 
+    /// A Game Boy Camera: 1 MiB of ROM and 128 KiB of RAM, as the cartridge
+    /// header declares, with each RAM bank's bytes naming the bank.
+    fn camera() -> GameBoyCartridge {
+        let save: Vec<u8> = (0..16u8)
+            .flat_map(|bank| std::iter::repeat_n(0x80 | bank, 0x2000))
+            .collect();
+        GameBoyCartridge::new(rom(0xfc, 5, 4), Some(save.into())).unwrap()
+    }
+
+    #[test]
+    fn the_camera_banks_rom_and_its_saved_photos() {
+        let mut cartridge = camera();
+        assert_eq!(cartridge.mapper(), GameBoyMapper::PocketCamera);
+        assert_eq!(cartridge.save().map(<[u8]>::len), Some(0x2_0000));
+        // Bank 1 at power on, and any bank, 0 included, after a write.
+        assert_eq!(cartridge.read(0x4000), 1);
+        cartridge.write(0x2000, 0x3f, T);
+        assert_eq!(cartridge.read(0x7fff), 0x3f);
+        cartridge.write(0x2000, 0, T);
+        assert_eq!(cartridge.read(0x4000), 0);
+        assert_eq!(cartridge.read(0x0000), 0);
+        // RAM reads need no enable; bank 0 is mapped at power on.
+        assert_eq!(cartridge.read(0xa000), 0x80);
+        cartridge.write(0x4000, 0x0f, T);
+        assert_eq!(cartridge.read(0xbfff), 0x8f);
+        // Writes need 0x0A.
+        cartridge.write(0xa123, 0x55, T);
+        assert_eq!(cartridge.read(0xa123), 0x8f);
+        cartridge.write(0x0000, 0x0a, T);
+        cartridge.write(0xa123, 0x55, T);
+        assert_eq!(cartridge.read(0xa123), 0x55);
+        assert_eq!(cartridge.save().unwrap()[15 * 0x2000 + 0x123], 0x55);
+    }
+
+    #[test]
+    fn camera_registers_take_writes_without_ram_enable_and_count_in_the_digest() {
+        let mut cartridge = camera();
+        cartridge.write(0x4000, 0x10, T);
+        let mut idle = Vec::new();
+        cartridge.encode(&mut idle);
+        cartridge.write(0xa000, 1, T);
+        assert!(cartridge.camera_capturing());
+        assert_eq!(cartridge.read(0xa000), 1);
+        let mut capturing = Vec::new();
+        cartridge.encode(&mut capturing);
+        assert_ne!(idle, capturing);
+        cartridge.write(0xa000, 0, T);
+        let mut stopped = Vec::new();
+        cartridge.encode(&mut stopped);
+        assert_eq!(idle, stopped);
+        // A disable after an enable stops RAM writes again.
+        cartridge.write(0x4000, 0, T);
+        cartridge.write(0x0000, 0x0a, T);
+        cartridge.write(0x0000, 0x00, T);
+        cartridge.write(0xa000, 0x55, T);
+        assert_eq!(cartridge.read(0xa000), 0x80);
+        // A camera image without RAM reads open bus and ignores writes.
+        let mut bare = GameBoyCartridge::new(rom(0xfc, 5, 0), None).unwrap();
+        assert_eq!(bare.save(), None);
+        bare.write(0x0000, 0x0a, T);
+        bare.write(0xa000, 0x12, T);
+        assert_eq!(bare.read(0xa000), 0xff);
+    }
+
+    #[test]
+    fn the_camera_registers_read_back_only_a000_and_a_capture_never_finishes() {
+        let mut cartridge = camera();
+        cartridge.write(0x0000, 0x0a, T);
+        // Bit 4 selects the registers, repeated every 0x80 bytes.
+        cartridge.write(0x4000, 0x10, T);
+        assert_eq!(cartridge.read(0xa000), 0);
+        cartridge.write(0xa080, 0xfe, T);
+        assert_eq!(cartridge.read(0xa000), 6, "A000 keeps its low three bits");
+        cartridge.write(0xa001, 0xff, T);
+        assert_eq!(cartridge.read(0xa001), 0, "A001-A035 are write-only");
+        assert!(!cartridge.camera_capturing());
+        // Starting a capture: A000 bit 0 stays set, and RAM reads zero and
+        // ignores writes until the guest stops it.
+        let before = cartridge.save().unwrap().to_vec();
+        cartridge.write(0xa000, 0x01, T);
+        assert!(cartridge.camera_capturing());
+        assert_eq!(cartridge.read(0xb000), 1);
+        cartridge.write(0x4000, 0x02, T);
+        assert_eq!(cartridge.read(0xa000), 0);
+        cartridge.write(0xa000, 0x33, T);
+        cartridge.write(0x4000, 0x13, T);
+        assert_eq!(cartridge.read(0xa000) & 1, 1);
+        cartridge.write(0xa000, 0, T);
+        cartridge.write(0x4000, 0x02, T);
+        assert_eq!(cartridge.read(0xa000), 0x82);
+        assert_eq!(cartridge.save().unwrap(), before.as_slice());
+        // A reset stops a capture too.
+        cartridge.write(0x4000, 0x10, T);
+        cartridge.write(0xa000, 1, T);
+        cartridge.reset();
+        assert!(!cartridge.camera_capturing());
+        assert_eq!(cartridge.read(0xa000), 0x80, "bank 0 after reset");
+    }
+
     #[test]
     fn borrowed_rom_check_reports_header_errors_in_order() {
         use GameBoyCartridgeError::{
@@ -720,14 +891,14 @@ mod tests {
         };
 
         let mut image = vec![0; 0x8000];
-        image[0x147..=0x149].copy_from_slice(&[0xfc, 9, 6]);
+        image[0x147..=0x149].copy_from_slice(&[0xfe, 9, 6]);
         assert_eq!(
             GameBoyCartridge::check_rom(&image[..0x14f]),
             Err(TooShort { bytes: 0x14f })
         );
         assert_eq!(
             GameBoyCartridge::check_rom(&image),
-            Err(UnsupportedType { code: 0xfc })
+            Err(UnsupportedType { code: 0xfe })
         );
         image[0x147] = 0x03;
         assert_eq!(

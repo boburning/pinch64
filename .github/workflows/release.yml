@@ -1,6 +1,6 @@
 name: Release
 
-# Publishes a preview pre-release of the Qt player and the libretro cores. The nightly run takes
+# Publishes a preview pre-release of the standalone player and the libretro cores. The nightly run takes
 # the next `v<version>-preview.<n>` tag for the newest main commit whose
 # Required run passed, when no preview has released it or a later commit
 # yet. A manual run releases that commit with the next preview number. Pushing a `v*` tag releases that tag's commit under its own name.
@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 50
     permissions:
       contents: read
-      checks: read
+      actions: read
       issues: read
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
@@ -57,22 +57,11 @@ jobs:
             echo "- $1" >> "$GITHUB_STEP_SUMMARY"
             failed=1
           }
-          # The state of Required on commit $1 as pushed to main: success,
-          # running, failed or missing. A pull request's run tested its merge
-          # ref, not the commit, so only main's push runs count.
           required() {
-            local runs id suite status conclusion
-            runs=$(gh api "repos/$REPOSITORY/commits/$1/check-runs?check_name=Required&per_page=100" \
-              --jq '.check_runs[] | select(.app.slug == "github-actions") | "\(.check_suite.id) \(.status) \(.conclusion)"')
-            state=missing
-            while read -r id status conclusion; do
-              [[ -n $id ]] || continue
-              suite=$(gh api "repos/$REPOSITORY/check-suites/$id" --jq .head_branch)
-              [[ $suite == main ]] || continue
-              if [[ $conclusion == success ]]; then state=success; return; fi
-              if [[ $status != completed ]]; then state=running
-              elif [[ $state == missing ]]; then state=failed; fi
-            done <<< "$runs"
+            if ! state=$(python3 -IB tools/ci/preview_ci.py "$1"); then
+              fail "Could not verify main push CI for $1. Check the workflow log before retrying."
+              exit 1
+            fi
           }
           if [[ $EVENT == push ]]; then
             # A pushed tag names its commit.
@@ -97,13 +86,16 @@ jobs:
           # The tag's version is the chosen commit's, which may predate the tip.
           git fetch --quiet --depth=1 origin "$commit"
           git show "$commit:Cargo.toml" > "$RUNNER_TEMP/Cargo.toml"
+          git show "$commit:tools/package/release.py" > "$RUNNER_TEMP/selected-release.py"
           python3 -I -B tools/package/release.py plan --event "$EVENT" --ref "$REF" \
             --commit "$commit" --tags "$RUNNER_TEMP/tags.txt" \
+            --release-tools "$RUNNER_TEMP/selected-release.py" \
             --cargo-toml "$RUNNER_TEMP/Cargo.toml" > "$RUNNER_TEMP/plan.txt"
           cat "$RUNNER_TEMP/plan.txt"
           tag=$(sed -n 's/^tag=//p' "$RUNNER_TEMP/plan.txt")
           build=$(sed -n 's/^build=//p' "$RUNNER_TEMP/plan.txt")
           latest=$(sed -n 's/^latest=//p' "$RUNNER_TEMP/plan.txt")
+          reason=$(sed -n 's/^reason=//p' "$RUNNER_TEMP/plan.txt")
           {
             echo "commit=$commit"
             echo "tag=$tag"
@@ -122,22 +114,34 @@ jobs:
             fi
           fi
           if [[ $build != true ]]; then
-            echo "No release: the latest preview already has commit $commit or a newer one." >> "$GITHUB_STEP_SUMMARY"
+            if [[ $reason == release-tools ]]; then
+              echo "No release: the selected Required-passed commit $commit predates this release-tool contract. Waiting for a compatible main commit to pass Required; no packages were built." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "No release: the latest preview already has commit $commit or a newer one." >> "$GITHUB_STEP_SUMMARY"
+            fi
             echo "build=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ $EVENT == push ]]; then
             # Wait for the tagged commit's Required run, which may not have
             # started yet right after a merge.
+            started=false
             for attempt in $(seq 40); do
               required "$commit"
-              [[ $state == running || ($state == missing && $attempt -le 5) ]] || break
+              [[ $state == running || $state == missing ]] || break
+              # A push in progress can still be waiting for parallel jobs.
+              # Allow five minutes for GitHub to list the run itself.
+              if [[ $state == running ]]; then
+                started=true
+              elif [[ $attempt -gt 5 && $started == false ]]; then
+                break
+              fi
               [[ $attempt -lt 40 ]] || break
               echo "Required is $state on main for $commit (check $attempt)."
               sleep 60
             done
             if [[ $state != success ]]; then
-              fail "Required has not passed on main for $commit ($state). Re-run CI on that commit, then push the tag again."
+              fail "Required has not passed on main for $commit ($state). Re-run the main push CI for that commit, then push the tag again."
             fi
           fi
           # Gate: the commit is on main.
@@ -208,27 +212,27 @@ jobs:
       commit: ${{ needs.plan.outputs.commit }}
       artifact: release-windows
 
-  qt-linux:
-    name: Qt player for Linux
+  player-linux:
+    name: Player for Linux
     needs: plan
     if: needs.plan.outputs.build == 'true'
-    uses: ./.github/workflows/qt-player.yml
+    uses: ./.github/workflows/player.yml
     with:
       commit: ${{ needs.plan.outputs.commit }}
-      artifact: release-qt-linux
+      artifact: release-player-linux
 
-  qt-windows:
-    name: Qt player for Windows
+  player-windows:
+    name: Player for Windows
     needs: plan
     if: needs.plan.outputs.build == 'true'
-    uses: ./.github/workflows/windows-qt.yml
+    uses: ./.github/workflows/windows-player.yml
     with:
       commit: ${{ needs.plan.outputs.commit }}
-      artifact: release-qt-windows
+      artifact: release-player-windows
 
   publish:
     name: Publish the release
-    needs: [plan, linux, windows, qt-linux, qt-windows]
+    needs: [plan, linux, windows, player-linux, player-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -247,17 +251,19 @@ jobs:
           path: ${{ runner.temp }}/built
       - name: Assemble the assets, SHA256SUMS and notes
         env:
+          GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ needs.plan.outputs.commit }}
           TAG: ${{ needs.plan.outputs.tag }}
         run: |
           set -euo pipefail
+          python3 -I -B tools/package/release.py changes --commit "$COMMIT" --tag "$TAG" \
+            > "$RUNNER_TEMP/changes.json"
           python3 -I -B tools/package/release.py assemble --commit "$COMMIT" --tag "$TAG" \
-            --out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-qt-linux" \
-            "$RUNNER_TEMP/built/release-windows" "$RUNNER_TEMP/built/release-qt-windows" \
+            --changes "$RUNNER_TEMP/changes.json" \
+            --out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-player-linux" \
+            "$RUNNER_TEMP/built/release-windows" "$RUNNER_TEMP/built/release-player-windows" \
             > "$RUNNER_TEMP/assets.txt"
-          python3 -I -B tools/package/release.py qt-sources-tag > "$RUNNER_TEMP/qt-sources-tag.txt"
           (cd "$RUNNER_TEMP/release/release" && sha256sum -c SHA256SUMS)
-          (cd "$RUNNER_TEMP/release/qt-sources" && sha256sum -c SHA256SUMS)
       - name: Create the tag and the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -267,41 +273,19 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          mapfile -t assets < <(sed -n 's|^release/||p' "$RUNNER_TEMP/assets.txt")
-          mapfile -t sources < <(sed -n 's|^qt-sources/||p' "$RUNNER_TEMP/assets.txt")
-          QT_TAG=$(cat "$RUNNER_TEMP/qt-sources-tag.txt")
-          if (( ${#assets[@]} != 7 || ${#sources[@]} < 2 )); then
-            echo "::error::Unexpected assembled assets (${#assets[@]} release, ${#sources[@]} Qt sources). Nothing was published."
+          python3 -I -B tools/package/release.py inventory --tag "$TAG" > "$RUNNER_TEMP/expected-assets.txt"
+          sed -n 's|^release/||p' "$RUNNER_TEMP/assets.txt" > "$RUNNER_TEMP/publish-assets.txt"
+          if ! diff -u "$RUNNER_TEMP/expected-assets.txt" "$RUNNER_TEMP/publish-assets.txt"; then
+            echo "::error::The assembled assets do not match the release inventory. Nothing was published."
             echo "No release: unexpected assembled assets." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+          mapfile -t assets < "$RUNNER_TEMP/publish-assets.txt"
           # Gate again: an issue labelled release-blocker during the build.
           blockers=$(gh api "repos/$REPOSITORY/issues?state=open&labels=release-blocker&per_page=100" \
             --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")')
           if [[ -n $blockers ]]; then
             echo "::error::Release blockers opened during the build: $blockers. Nothing was published."
-            exit 1
-          fi
-          # The players' Qt and ICU sources live in one release per Qt pin,
-          # which every preview links to. Publish it the first time a pin
-          # ships; later, check that it still has exactly the pinned archives.
-          # Its tag includes a digest of the pins, so a changed pin gets a new
-          # release. It is a pre-release so it never becomes the latest.
-          cd "$RUNNER_TEMP/release/qt-sources"
-          if error=$(gh api "repos/$REPOSITORY/releases/tags/$QT_TAG" 2>&1 > "$RUNNER_TEMP/qt-release.json"); then
-            if ! python3 -I -B "$GITHUB_WORKSPACE/tools/package/release.py" check-qt-sources \
-              "$RUNNER_TEMP/qt-release.json" .; then
-              echo "::error::Release $QT_TAG does not hold exactly the pinned Qt and ICU sources. Nothing was published."
-              echo "No release: $QT_TAG does not hold exactly the pinned Qt and ICU sources." >> "$GITHUB_STEP_SUMMARY"
-              exit 1
-            fi
-          elif [[ $error == *"HTTP 404"* ]]; then
-            gh release create "$QT_TAG" --repo "$REPOSITORY" --target "$COMMIT" --prerelease \
-              --title "Qt and ICU sources for the Pinch64 players ($QT_TAG)" --notes-file NOTES.md "${sources[@]}"
-            echo "Published [$QT_TAG](https://github.com/$REPOSITORY/releases/tag/$QT_TAG)." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::error::Could not look up release $QT_TAG: ${error//$'\n'/ }. Nothing was published."
-            echo "No release: could not look up $QT_TAG." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           resolves() {

@@ -13,6 +13,7 @@
 //! The staged Granite sources use the local instance-dispatch patch and pinned
 //! Volk input. The upstream submodule remains unmodified.
 
+use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -104,6 +105,7 @@ fn main() {
             "native/render-pass-count.patch",
             "native/upscaled-hidden.patch",
             "native/upscaled-allocation.patch",
+            "native/scratch-reuse.patch",
         ],
     );
 
@@ -155,6 +157,25 @@ fn main() {
         includes.len()
     );
 
+    fingerprint(
+        &[
+            ("out", staging.as_path()),
+            ("upstream", upstream.as_path()),
+            ("crate", manifest.as_path()),
+        ],
+        includes
+            .iter()
+            .chain(&cxx_sources)
+            .chain(&c_sources)
+            .cloned()
+            .chain(
+                ["native/shim.cpp", "native/shim.h"]
+                    .into_iter()
+                    .map(|path| manifest.join(path)),
+            ),
+        &staging.join("source_digest.rs"),
+    );
+
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let mut c = cc::Build::new();
     c.files(&c_sources).includes(&includes).warnings(false);
@@ -199,6 +220,58 @@ fn main() {
             println!("cargo:rustc-link-lib=dl");
         }
     }
+}
+
+/// Writes the SHA-256 of every file the renderer is compiled from to
+/// `digest`: each listed file, and every file under each listed directory,
+/// once, after staging and patches, with CRLF read as LF. Each file is named
+/// relative to the first root that holds it, so a checkout's location never
+/// changes the digest. Compiler, flags and Vulkan driver are not included,
+/// and the crate's Rust sources count in `pinch64-host`'s build digest, so a
+/// change to them does not compile the renderer again.
+fn fingerprint(roots: &[(&str, &Path)], paths: impl Iterator<Item = PathBuf>, digest: &Path) {
+    fn walk(path: &Path, files: &mut Vec<PathBuf>) {
+        if path.is_dir() {
+            for entry in fs::read_dir(path).expect("readable renderer directory") {
+                walk(&entry.expect("readable renderer entry").path(), files);
+            }
+        } else {
+            files.push(path.to_path_buf());
+        }
+    }
+    let mut named = std::collections::BTreeMap::new();
+    for path in paths {
+        let mut files = Vec::new();
+        walk(&path, &mut files);
+        for file in files {
+            let (label, relative) = roots
+                .iter()
+                .find_map(|(label, root)| {
+                    file.strip_prefix(root)
+                        .ok()
+                        .map(|relative| (label, relative))
+                })
+                .expect("a renderer file under a known root");
+            let name = format!("{label}/{}", relative.to_string_lossy().replace('\\', "/"));
+            named.insert(name, file);
+        }
+    }
+    let mut hash = Sha256::new();
+    for (name, file) in named {
+        let bytes = fs::read(&file).expect("readable renderer file");
+        let mut text = Vec::with_capacity(bytes.len());
+        for (index, &byte) in bytes.iter().enumerate() {
+            if !(byte == b'\r' && bytes.get(index + 1) == Some(&b'\n')) {
+                text.push(byte);
+            }
+        }
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update((text.len() as u64).to_le_bytes());
+        hash.update(&text);
+    }
+    let value: [u8; 32] = hash.finalize().into();
+    fs::write(digest, format!("{value:?}")).expect("writable OUT_DIR");
 }
 
 /// Whether one of the variables cc reads for the C++ runtime is set.

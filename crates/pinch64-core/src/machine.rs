@@ -96,6 +96,17 @@ pub struct ExceptionRegisters {
     pub fcsr: u32,
 }
 
+/// Registers a debugger shows beside the GPRs, sampled without a guest
+/// access. `status`, `bad_vaddr` and `cause` are absent without CP0.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DebugRegisters {
+    pub hi: u64,
+    pub lo: u64,
+    pub status: Option<u32>,
+    pub bad_vaddr: Option<VirtualAddress>,
+    pub cause: Option<u32>,
+}
+
 /// Explicit CPU fields at an instruction boundary. `pc` is the next instruction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CpuObservation {
@@ -116,6 +127,26 @@ impl CpuObservation {
         &self.gpr
     }
 }
+
+/// Why [`Machine::load_for_host`] or [`Machine::store_for_host`] refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostAccessError {
+    /// The size is not 1, 2, 4 or 8 bytes, or the address is not aligned to it.
+    Unaligned,
+    /// No installed RDRAM backs the whole access.
+    OutsideRdram,
+}
+
+impl std::fmt::Display for HostAccessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unaligned => "the access is not 1, 2, 4 or 8 bytes aligned to its size",
+            Self::OutsideRdram => "no installed RDRAM backs the address",
+        })
+    }
+}
+
+impl std::error::Error for HostAccessError {}
 
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HiLo {
@@ -155,6 +186,8 @@ pub struct Machine {
     pub(crate) cartridge_save: Option<crate::cartridge::ParallelSave>,
     pub(crate) is_viewer: Option<crate::is_viewer::IsViewer>,
     pub(crate) sc64: Option<crate::sc64::Sc64>,
+    /// A 64DD on the cartridge bus.
+    pub(crate) disk_drive: Option<crate::disk_drive::DiskDrive>,
     pub(crate) pif_rom: Option<std::sync::Arc<[u8; PIF_ROM_BYTES]>>,
     pub(crate) rsp: Option<crate::rsp::Rsp>,
     pub(crate) pi: Option<crate::pi::Pi>,
@@ -222,6 +255,12 @@ impl std::fmt::Debug for Machine {
 }
 
 impl Machine {
+    /// Whether the machine boots media on the cartridge bus: a cartridge,
+    /// a 64DD, or both. Such a machine has the full console profile.
+    pub(crate) fn has_cartridge_bus_media(&self) -> bool {
+        self.cartridge.is_some() || self.disk_drive.is_some()
+    }
+
     pub(crate) const M0_RAM_BYTES: usize = 0x4000;
     pub(crate) const BASE_RDRAM_BYTES: usize = 4 * 1024 * 1024;
 
@@ -250,6 +289,7 @@ impl Machine {
             cartridge_save: None,
             is_viewer: None,
             sc64: None,
+            disk_drive: None,
             pif_rom: None,
             rsp: None,
             pi: None,
@@ -383,6 +423,18 @@ impl Machine {
         })
     }
 
+    /// HI, LO and the CP0 registers a debugger shows, without a guest access.
+    pub fn debug_registers(&self) -> DebugRegisters {
+        let cp0 = self.cop0.as_ref();
+        DebugRegisters {
+            hi: self.hi_lo.hi,
+            lo: self.hi_lo.lo,
+            status: cp0.map(|cp0| cp0.status),
+            bad_vaddr: cp0.map(|cp0| cp0.bad_vaddr),
+            cause: cp0.map(|cp0| cp0.cause(self.rcp_interrupt_requested())),
+        }
+    }
+
     /// Inspect bytes in the implemented physical RAM window without a CPU access.
     /// The requested bytes must occupy a contiguous range of backing memory.
     pub fn observe_bytes(&self, address: PhysicalAddress, length: usize) -> Option<&[u8]> {
@@ -396,6 +448,106 @@ impl Machine {
         }
         let bytes = self.observe_bytes(address, 4)?;
         Some(u32::from_be_bytes(bytes.try_into().ok()?))
+    }
+
+    /// Read `output.len()` bytes (1, 2, 4 or 8, aligned to that size) of
+    /// installed RDRAM at `address` as a cached CPU load would see them
+    /// between requests: from a data-cache line that holds the address (the
+    /// line at the address's KSEG0 index first, then its alias), otherwise
+    /// from RDRAM as the RDRAM interface currently returns it. Nothing
+    /// changes, including cache state.
+    pub fn load_for_host(
+        &self,
+        address: PhysicalAddress,
+        output: &mut [u8],
+    ) -> Result<(), HostAccessError> {
+        let range = self.host_access_range(address, output.len())?;
+        match self.dcache.as_ref().and_then(|cache| cache.held(address)) {
+            Some(line) => output.copy_from_slice(line.read_bytes(address, output.len())),
+            None => self.rdram_map().copy_read(&self.ram, range, output),
+        }
+        Ok(())
+    }
+
+    /// Copy RDRAM from physical address 0 into `output`, as cached CPU
+    /// loads would see it between requests: each address from a data-cache
+    /// line that holds it (the line at its KSEG0 index first, then its
+    /// alias), otherwise from RDRAM as the RDRAM interface currently
+    /// returns it, as [`Self::load_for_host`] reads one address. Addresses
+    /// that no RDRAM device answers read as zero. Nothing changes,
+    /// including cache state.
+    pub fn read_rdram_for_host(&self, output: &mut [u8]) {
+        const CHIP_BYTES: usize = 1 << 21;
+        let map = self.rdram_map();
+        for (chip, chunk) in output.chunks_mut(CHIP_BYTES).enumerate() {
+            let address = PhysicalAddress((chip * CHIP_BYTES) as u32);
+            match map.range(address, chunk.len()) {
+                Some(range) => map.copy_read(&self.ram, range, chunk),
+                None => {
+                    chunk.fill(0);
+                    // Linear RDRAM can end inside a chip's span.
+                    let start = chip * CHIP_BYTES;
+                    if let crate::ri::RdramMap::Linear(bytes) = map
+                        && let Some(ram) = self.ram.get(start..bytes.min(start + chunk.len()))
+                    {
+                        chunk[..ram.len()].copy_from_slice(ram);
+                    }
+                }
+            }
+        }
+        if let Some(cache) = &self.dcache {
+            cache.overlay_for_host(output, |line| {
+                map.range(line, crate::dcache::LINE_BYTES).is_some()
+            });
+        }
+    }
+
+    /// Store `bytes` (1, 2, 4 or 8, aligned to that size) to installed RDRAM
+    /// at `address` between requests, on behalf of something outside the
+    /// guest program, such as a cheat device.
+    ///
+    /// With `cached`, every data-cache line that holds the address takes
+    /// the bytes and becomes dirty, so the program's later loads see them.
+    /// Unlike a CPU store, an address no line holds does not allocate a
+    /// line: RDRAM takes the bytes instead, which the program's later loads
+    /// also see. Without `cached`, RDRAM takes them and a line that holds
+    /// the address keeps its older bytes, as after an uncached store. Bytes
+    /// written to RDRAM join the renderer's record of written RDRAM. The
+    /// store takes no guest time and leaves the instruction cache and RDRAM
+    /// timing state alone: code already in the instruction cache runs
+    /// unchanged until it is refilled, as on the console. Call it only
+    /// between requests.
+    pub fn store_for_host(
+        &mut self,
+        address: PhysicalAddress,
+        bytes: &[u8],
+        cached: bool,
+    ) -> Result<(), HostAccessError> {
+        let range = self.host_access_range(address, bytes.len())?;
+        let mut held = false;
+        if cached && let Some(cache) = &mut self.dcache {
+            for line in cache.holding(address) {
+                line.write(address, bytes);
+                held = true;
+            }
+        }
+        if !held {
+            self.ram[range.clone()].copy_from_slice(bytes);
+            crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
+        }
+        Ok(())
+    }
+
+    fn host_access_range(
+        &self,
+        address: PhysicalAddress,
+        length: usize,
+    ) -> Result<std::ops::Range<usize>, HostAccessError> {
+        if !matches!(length, 1 | 2 | 4 | 8) || !(address.0 as usize).is_multiple_of(length) {
+            return Err(HostAccessError::Unaligned);
+        }
+        self.rdram_range(address, length)
+            .ok_or(HostAccessError::OutsideRdram)
     }
 
     pub(crate) fn rdram_map(&self) -> crate::ri::RdramMap {
@@ -424,3 +576,7 @@ impl Machine {
         (end <= ram_bytes).then_some(start..end)
     }
 }
+
+#[cfg(test)]
+#[path = "host_access_tests.rs"]
+mod host_access_tests;

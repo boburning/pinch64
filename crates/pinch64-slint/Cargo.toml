@@ -1,0 +1,66 @@
+[package]
+name = "pinch64-slint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pinch64 desktop player for Windows and Linux"
+
+[[bin]]
+name = "pinch64"
+path = "src/main.rs"
+# The headless diagnostic also installs a binary called pinch64.
+required-features = ["player"]
+
+[features]
+player = [
+    "dep:clap", "dep:dirs", "dep:i-slint-backend-selector", "dep:pinch64-player", "dep:rfd",
+    "dep:i-slint-compiler",
+    "dep:async-io", "dep:futures-lite", "dep:url", "dep:x11rb", "dep:zbus",
+    "dep:windows", "dep:windows-core",
+    "dep:serde_json", "dep:sha2", "dep:slint", "dep:slint-build", "dep:tempfile", "dep:toml",
+]
+native-cpu = ["player", "pinch64-player/native-cpu"]
+
+[dependencies]
+clap = { workspace = true, optional = true }
+# Read the active platform’s double-click interval for destructive confirmations.
+i-slint-backend-selector = { version = "=1.19.1", default-features = false, optional = true }
+dirs = { version = "6.0.0", optional = true }
+pinch64-player = { path = "../pinch64-player", optional = true }
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"], optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+tempfile = { version = "3.27.0", optional = true }
+slint = { version = "~1.19.1", optional = true, default-features = false, features = [
+    "std", "compat-1-18", "accessibility", "backend-winit", "renderer-femtovg-wgpu",
+    "renderer-software", "raw-window-handle-06", "unstable-winit-030",
+    # Identify the graphics API of Slint's own device in local reports.
+    "unstable-wgpu-30",
+] }
+
+# Use facilities already built for the Slint player to read system contrast
+# and negotiate copy-only drops with the source before opening a game.
+[target.'cfg(target_os = "linux")'.dependencies]
+async-io = { version = "2.7.0", optional = true }
+futures-lite = { version = "2.7.0", optional = true }
+url = { version = "2.5.9", optional = true }
+x11rb = { version = "0.13.2", optional = true }
+zbus = { version = "5.19.0", default-features = false, features = ["async-io"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", optional = true, features = [
+    "Foundation", "UI_ViewManagement", "Win32_Graphics_Gdi",
+    "Win32_System_Com_StructuredStorage", "Win32_System_Ole",
+    "Win32_System_SystemServices", "Win32_UI_Shell",
+] }
+windows-core = { version = "0.62.2", optional = true }
+
+[build-dependencies]
+# Read the same syntax tree as slint-build to exercise every @tr in pseudolocales.
+i-slint-compiler = { version = "=1.19.1", default-features = false, optional = true }
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"], optional = true }
+slint-build = { version = "~1.19.1", optional = true }
+
+[dev-dependencies]
+i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }

@@ -234,6 +234,7 @@ unsafe extern "C" {
         capable: *mut u32,
         copied: *mut u64,
     ) -> i32;
+    pub(crate) fn p64_rdp_reused_scratch_buffers(rdp: *const Rdp, reused: *mut u32) -> i32;
     pub(crate) fn p64_rdp_set_pass_budget(rdp: *mut Rdp, passes: u64) -> i32;
     pub(crate) fn p64_rdp_pass_budget_stats(
         rdp: *const Rdp,

@@ -714,18 +714,23 @@ fn restoring_a_snapshot_replays_the_same_fields() {
         assert_eq!(other.run_field(input), CartridgeField::Field);
         assert_eq!(other.machine().state_digest(), digest);
     }
-    // The unrendered header ends after tag, flags and length. Earlier
-    // envelopes (v1 without the header checksum, v2 over a SHA-256 core
-    // trailer, v3 without an EEPROM mode) are explicitly incompatible.
-    assert_eq!(&bytes[..30], b"pinch64/cartridge-snapshot/v4\0");
+    // The unrendered header ends after tag, flags, the cheats byte and
+    // length. Earlier envelopes (v1 without the header checksum, v2 over a
+    // SHA-256 core trailer, v3 without an EEPROM mode, v4 without cheats)
+    // are explicitly incompatible.
+    assert_eq!(&bytes[..30], b"pinch64/cartridge-snapshot/v5\0");
+    assert_eq!(bytes[32], 0, "no cheats");
+    let mut v4 = bytes.clone();
+    v4[..30].copy_from_slice(b"pinch64/cartridge-snapshot/v4\0");
+    v4.remove(32);
     let mut v3 = bytes.clone();
     v3[..30].copy_from_slice(b"pinch64/cartridge-snapshot/v3\0");
     let mut v2 = bytes.clone();
     v2[..30].copy_from_slice(b"pinch64/cartridge-snapshot/v2\0");
     let mut v1 = bytes.clone();
     v1[..30].copy_from_slice(b"pinch64/cartridge-snapshot/v1\0");
-    v1.drain(40..72);
-    for old in [v1, v2, v3] {
+    v1.drain(41..73);
+    for old in [v1, v2, v3, v4] {
         assert_eq!(
             CartridgeSnapshot::from_bytes(&old, &other).err(),
             Some(RestoreError::State(SnapshotError::Incompatible))
@@ -739,7 +744,7 @@ fn restoring_a_snapshot_replays_the_same_fields() {
         Some(RestoreError::State(SnapshotError::InvalidState))
     );
     let mut damaged = bytes.clone();
-    damaged[40] ^= 1;
+    damaged[41] ^= 1; // the header checksum
     assert_eq!(
         CartridgeSnapshot::from_bytes(&damaged, &other).err(),
         Some(RestoreError::State(SnapshotError::InvalidState))
@@ -4262,10 +4267,262 @@ fn a_restored_state_continues_alike_without_the_compiled_code() {
     assert!(cold.stats().retired > 0, "{:?}", cold.stats());
 
     // The same bytes in the original session, keeping productive code
-    // across a restart, as libretro and Qt do.
+    // across a restart, as libretro and the standalone player do.
     let state = CartridgeSnapshot::from_bytes(&bytes, &session).unwrap();
     session.restore_owned(state).unwrap();
     warm.restart();
     assert_eq!(run(&mut session, &mut warm, AFTER), expected);
     assert!(warm.stats().reused_blocks > 0, "{:?}", warm.stats());
+}
+
+#[test]
+fn cheats_apply_only_while_the_game_has_the_vi_enabled() {
+    // The guest enables the VI, spins for about four fields, turns the VI
+    // off again and idles.
+    let mut guest = Guest::default().video();
+    guest.code.extend([
+        0x3c0c_0020, // lui t4, 0x20: about 2.1 million iterations
+        0x258c_ffff, // addiu t4, t4, -1
+        0x1580_fffe, // bnez t4, back one
+        0,
+        0x3c08_a440, // lui t0, VI
+        0xad00_0000, // VI_CTRL = 0: blank
+    ]);
+    let mut session = guest.idle().boot();
+    let cheats = pinch64_host::cheats::Cheats::parse("80003000 0001", 4 << 20).unwrap();
+    session.set_cheats(Some(cheats));
+    let at_boot = session.snapshot().unwrap();
+    // The boot code runs with the VI blank, so codes wait: nothing is
+    // stored or even attempted (RDRAM is not mapped yet either).
+    let waiting = pinch64_host::cheats::Applied::default();
+    assert_eq!(session.apply_cheats(), waiting);
+    let mut applied = Vec::new();
+    let mut fields = Vec::new();
+    for _ in 0..12 {
+        fields.push(session.run_field(ControllerState::default()));
+        applied.push(session.apply_cheats().stores);
+    }
+    // Codes apply after every request that leaves the VI enabled, and stop
+    // once the game blanks it, when fields stop too.
+    let enabled = applied.iter().take_while(|&&stores| stores == 1).count();
+    assert!(enabled >= 2, "{applied:?}");
+    assert!(
+        applied[enabled..].iter().all(|&stores| stores == 0),
+        "{applied:?}"
+    );
+    assert!(enabled < applied.len(), "{applied:?}");
+    assert!(
+        fields[..enabled]
+            .iter()
+            .all(|field| *field == CartridgeField::Field),
+        "{fields:?}"
+    );
+    assert_eq!(fields.last(), Some(&CartridgeField::NoField));
+    // A state saved at boot restores a blank VI: codes wait again.
+    session.restore(&at_boot).unwrap();
+    assert_eq!(session.apply_cheats(), waiting);
+}
+
+#[test]
+fn boot_time_cheats_apply_once_per_boot_when_codes_start() {
+    let parse = |text| pinch64_host::cheats::Cheats::parse(text, 4 << 20).unwrap();
+    let mut session = Guest::default().video().idle().boot();
+    let word = |session: &CartridgeSession| {
+        let mut bytes = [0; 2];
+        session
+            .machine()
+            .load_for_host(pinch64_core::PhysicalAddress(0x3000), &mut bytes)
+            .unwrap();
+        bytes
+    };
+    // The boot code still runs with the VI off: nothing is due yet, and a
+    // state saved now has not started codes.
+    session.set_cheats(Some(parse("F1003000 1234\n80003002 0001")));
+    let waiting = pinch64_host::cheats::Applied::default();
+    assert_eq!(session.apply_cheats(), waiting);
+    let at_boot = session.snapshot().unwrap().to_bytes();
+    assert_eq!(at_boot[32] & 2, 0);
+    // The first boundary that finds the VI enabled makes the boot store
+    // and the other code; later ones only the other code.
+    let mut applied = Vec::new();
+    for _ in 0..3 {
+        session.run_field(ControllerState::default());
+        applied.push(session.apply_cheats().stores);
+    }
+    assert_eq!(applied, [2, 1, 1]);
+    assert_eq!(word(&session), [0x12, 0x34]);
+    let started = session.snapshot().unwrap().to_bytes();
+    assert_eq!(started[32], 0b11);
+    // A state saved after the start keeps it started; one from boot
+    // makes the boot store again when codes start. Both restore paths
+    // carry it.
+    session
+        .restore(&CartridgeSnapshot::from_bytes(&started, &session).unwrap())
+        .unwrap();
+    assert_eq!(session.apply_cheats().stores, 1);
+    session
+        .restore_owned(CartridgeSnapshot::from_bytes(&at_boot, &session).unwrap())
+        .unwrap();
+    session.run_field(ControllerState::default());
+    assert_eq!(session.apply_cheats().stores, 2);
+    // A refused restore of a boot state leaves codes started.
+    let refused = CartridgeSnapshot::from_bytes(&at_boot, &session).unwrap();
+    session.set_cheats(Some(parse("F1003000 1234")));
+    assert!(session.restore(&refused).is_err());
+    session.set_cheats(Some(parse("F1003000 1234\n80003002 0001")));
+    session.run_field(ControllerState::default());
+    assert_eq!(session.apply_cheats().stores, 1);
+    session
+        .restore(&CartridgeSnapshot::from_bytes(&at_boot, &session).unwrap())
+        .unwrap();
+    session.run_field(ControllerState::default());
+    assert_eq!(session.apply_cheats().stores, 2);
+    // Boot codes set after the start wait for a reset, which starts a new
+    // boot.
+    session.set_cheats(Some(parse("F0003000 0099")));
+    session.run_field(ControllerState::default());
+    assert_eq!(session.apply_cheats(), waiting);
+    session.reset();
+    assert_eq!(session.apply_cheats(), waiting);
+    session.run_field(ControllerState::default());
+    assert_eq!(session.apply_cheats().stores, 1);
+    assert_eq!(word(&session)[0], 0x99);
+}
+
+#[test]
+fn button_cheats_store_only_while_the_host_holds_the_gameshark_button() {
+    let parse = |text| pinch64_host::cheats::Cheats::parse(text, 4 << 20).unwrap();
+    let mut session = Guest::default().video().idle().boot();
+    let word = |session: &CartridgeSession| {
+        let mut bytes = [0; 2];
+        session
+            .machine()
+            .load_for_host(pinch64_core::PhysicalAddress(0x3000), &mut bytes)
+            .unwrap();
+        bytes
+    };
+    session.set_cheats(Some(parse("89003000 1234\n80003002 0001")));
+    // Released, only the other code stores; held, both; released again,
+    // the button code's value stays where it was stored.
+    let mut applied = Vec::new();
+    for held in [false, true, false] {
+        session.run_field(ControllerState::default());
+        session.set_gameshark_button(held);
+        applied.push((session.apply_cheats().stores, word(&session)));
+    }
+    assert_eq!(applied, [(1, [0, 0]), (2, [0x12, 0x34]), (1, [0x12, 0x34])]);
+}
+
+#[test]
+fn a_snapshot_restores_only_with_the_cheats_it_was_saved_with() {
+    let parse = |text| pinch64_host::cheats::Cheats::parse(text, 4 << 20).unwrap();
+    let mut session = Guest::default().video().idle().boot();
+    // No cheats, and empty cheats, are the same identity.
+    let plain = session.snapshot().unwrap().to_bytes();
+    session.set_cheats(Some(parse("# none")));
+    assert!(session.cheats().is_none());
+    session
+        .restore(&CartridgeSnapshot::from_bytes(&plain, &session).unwrap())
+        .unwrap();
+
+    session.set_cheats(Some(parse("80003000 0001\n")));
+    let lives = session.snapshot().unwrap().to_bytes();
+    // The digest of the active codes follows the cheats byte.
+    assert_eq!(lives[32], 1);
+    let expected: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(b"80003000 0001\n").into();
+    assert_eq!(lives[33..65], expected);
+    assert_eq!(lives.len(), plain.len() + 32);
+    let digest = session.machine().state_digest();
+    // Codes spelled another way are the same cheats.
+    session.set_cheats(Some(parse("# lives\n80003000   0001")));
+    session
+        .restore(&CartridgeSnapshot::from_bytes(&lives, &session).unwrap())
+        .unwrap();
+    assert_eq!(session.machine().state_digest(), digest);
+
+    // Other codes, more codes or no codes refuse both ways, before the
+    // machine changes.
+    for (active, saved_with, expected) in [
+        (Some("80003000 0002"), &lives, (true, true)),
+        (Some("80003000 0001\n80003002 0001"), &lives, (true, true)),
+        (None, &lives, (true, false)),
+        (Some("80003000 0001"), &plain, (false, true)),
+    ] {
+        session.set_cheats(active.map(parse));
+        let state = CartridgeSnapshot::from_bytes(saved_with, &session).unwrap();
+        let refusal = RestoreError::OtherCheats {
+            saved_with: expected.0,
+            active: expected.1,
+        };
+        assert_eq!(state.check_cheats(&session).err(), Some(refusal.clone()));
+        session.run_field(ControllerState::default());
+        let before = session.machine().state_digest();
+        assert_eq!(session.restore(&state).err(), Some(refusal.clone()));
+        assert_eq!(session.restore_owned(state).err(), Some(refusal));
+        assert_eq!(session.machine().state_digest(), before);
+    }
+    assert_eq!(
+        RestoreError::OtherCheats {
+            saved_with: false,
+            active: true
+        }
+        .to_string(),
+        "the state was saved without cheats; turn every cheat off to load it"
+    );
+
+    // A damaged cheats byte is not a state.
+    let mut damaged = lives.clone();
+    damaged[32] = 2;
+    assert_eq!(
+        CartridgeSnapshot::from_bytes(&damaged, &session).err(),
+        Some(RestoreError::State(SnapshotError::InvalidState))
+    );
+}
+
+#[test]
+fn a_mouse_stays_through_resets_unless_port_1_gets_a_pak() {
+    let guest = Guest::default().video().idle();
+    let mut session = guest.boot();
+    // A refused mouse leaves port 1's controller and its Pak alone.
+    session.reset_with_accessory(Some(Accessory::RumblePak));
+    let before = session.machine().state_digest();
+    assert!(!session.attach_mouse(0));
+    assert_eq!(session.machine().state_digest(), before);
+    session.reset_with_accessory(None);
+    assert!(session.attach_mouse(0));
+    assert_eq!(session.machine().mouse_port(), Some(0));
+    session.reset_with_accessory(None);
+    assert_eq!(session.machine().mouse_port(), Some(0));
+    assert_eq!(
+        session.run_field_with_ports([None; 4]),
+        CartridgeField::Field
+    );
+    // A Pak for port 1 needs its controller back.
+    session.reset_with_accessory(Some(Accessory::RumblePak));
+    assert_eq!(session.machine().mouse_port(), None);
+    assert!(session.rumble().is_some());
+    // A mouse in another port stays.
+    assert!(session.attach_mouse(2));
+    session.reset_with_accessory(Some(Accessory::RumblePak));
+    assert_eq!(session.machine().mouse_port(), Some(2));
+}
+
+#[test]
+fn bio_sensors_stay_through_resets() {
+    let guest = Guest::default().video().idle();
+    let mut session = guest.boot();
+    let sensor = |beats_per_minute| Some(Accessory::BioSensor { beats_per_minute });
+    session.reset_with_accessory(sensor(64));
+    assert!(session.set_extra_accessory(2, sensor(90)));
+    assert_eq!(session.machine().bio_sensor(0), Some(64));
+    assert_eq!(session.machine().bio_sensor(2), Some(90));
+    assert_eq!(session.machine().bio_sensor(1), None);
+    assert!(session.rumble().is_none());
+    // A plain reset keeps both; another port-1 accessory replaces only it.
+    session.reset();
+    assert_eq!(session.machine().bio_sensor(0), Some(64));
+    assert_eq!(session.machine().bio_sensor(2), Some(90));
+    session.reset_with_accessory(Some(Accessory::RumblePak));
+    assert_eq!(session.machine().bio_sensor(0), None);
+    assert_eq!(session.machine().bio_sensor(2), Some(90));
 }

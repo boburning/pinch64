@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+
+#[test]
+fn a_slow_observer_gets_only_the_latest_owned_frame_and_sees_retirement_once() {
+    let mut player = Player::new(|| {}).unwrap();
+    {
+        let mut out = player.exchange.output.lock().unwrap();
+        out.phase = Phase::Paused;
+        for field in 1..=3 {
+            out.fields = field;
+            out.frame = Some(Frame {
+                width: 1,
+                height: 1,
+                pixels: vec![[field as u8, 10, 20, 255]],
+            });
+            out.frame_changed = true;
+        }
+    }
+    let first = player.observe(false);
+    let FrameUpdate::Replace(frame) = first.frame else {
+        panic!("latest image missing")
+    };
+    assert_eq!(first.revision.field, 3);
+    assert!(matches!(
+        player.observe(false).frame,
+        FrameUpdate::Unchanged
+    ));
+    {
+        let mut out = player.exchange.output.lock().unwrap();
+        out.timeline += 1;
+        out.frame_changed = true;
+    }
+    let next = player.observe(false);
+    assert_ne!(first.revision.timeline, next.revision.timeline);
+    assert!(matches!(next.frame, FrameUpdate::Clear));
+    assert!(matches!(
+        player.observe(false).frame,
+        FrameUpdate::Unchanged
+    ));
+    assert_eq!(frame.pixels, [[3, 10, 20, 255]]);
+}
+
+#[test]
+fn rejected_requests_do_not_replace_a_completed_result_or_consume_a_revision() {
+    let _devices = crate::player::DESKTOP_IO_TEST.lock().unwrap();
+    let (send, wakes) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = send.send(());
+    })
+    .unwrap();
+    assert!(!player.request(Action::Pause));
+    assert!(player.request(Action::RecoverCard {
+        profile: PathBuf::new(),
+        source: PathBuf::new(),
+    }));
+    // No video field or timer is needed to observe a failed operation.
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!player.request(Action::ConfirmRecovery { request: 1 }));
+    let after = player.observe(false);
+    assert_eq!(after.revision.request, 1);
+    assert_eq!(after.pending, Pending::None);
+    assert_eq!(after.recovery, Recovery::Invalid);
+    assert_eq!(player.observe(false).recovery, Recovery::Invalid);
+    assert!(wakes.try_recv().is_err());
+}
+
+#[test]
+fn archive_labels_survive_cancel_and_invalid_rows_never_start_work() {
+    let mut player = Player::new(|| {}).unwrap();
+    {
+        let mut out = player.exchange.output.lock().unwrap();
+        out.pending = Pending::Choosing;
+        out.archive_labels = Arc::from([String::from("one"), String::from("two")]);
+    }
+    let choosing = player.observe(false);
+    assert!(!player.request(Action::Select {
+        request: 0,
+        index: 2
+    }));
+    assert!(!player.request(Action::Select {
+        request: 0,
+        index: usize::MAX
+    }));
+    assert!(!player.request(Action::Select {
+        request: 1,
+        index: 0
+    }));
+    let same = player.observe(false);
+    assert_eq!(choosing.revision, same.revision);
+    assert!(Arc::ptr_eq(&choosing.archive_labels, &same.archive_labels));
+    assert!(player.cancel_open());
+    drop(player);
+    assert_eq!(&*choosing.archive_labels, ["one", "two"]);
+}
+
+#[test]
+fn a_home_action_reports_worker_failure_before_the_completion_wake_returns() {
+    let (notify, pending) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let mut player = Player::spawn(move |exchange, requests| {
+        assert!(matches!(requests.recv(), Ok(Action::CreateCard { .. })));
+        assert_eq!(exchange.observation().pending, Pending::InstallingCards);
+        // Hold the worker inside the wake. The UI cannot rely on an already
+        // finished thread or a second poll from the gameplay device timer.
+        let wake = move || {
+            let _ = notify.send(());
+            let _ = resume.recv_timeout(Duration::from_secs(5));
+        };
+        let _completed = Completed {
+            exchange,
+            wake: &wake,
+        };
+        panic!("failed outside the observation lock");
+    })
+    .unwrap();
+    assert!(player.request(Action::CreateCard {
+        profile: PathBuf::new(),
+    }));
+    pending.recv_timeout(Duration::from_secs(5)).unwrap();
+    let view = player.observe(false);
+    assert!(!player.worker.as_ref().unwrap().is_finished());
+    release.send(()).unwrap();
+    assert!(player.finish().is_err());
+    assert_eq!(view.problem, Problem::Worker);
+    assert_eq!(view.pending, Pending::None);
+}
+
+#[test]
+fn failed_end_survives_a_missed_wakeup_and_fails_the_join() {
+    for observe in [true, false] {
+        let (notify, pending) = mpsc::channel();
+        let mut player = Player::spawn(move |exchange, requests| {
+            assert!(matches!(requests.recv(), Ok(Action::Return { .. })));
+            let mut output = exchange.output.lock().unwrap();
+            assert_eq!(output.pending, Pending::Returning);
+            // A partial publication must not be interpreted as a successful End.
+            output.phase = Phase::Home;
+            notify.send(()).unwrap();
+            panic!("session failed while ending");
+        })
+        .unwrap();
+        player.exchange.output.lock().unwrap().phase = Phase::Paused;
+        assert!(player.request(Action::Return {
+            discard_programming: false
+        }));
+        pending.recv_timeout(Duration::from_secs(5)).unwrap();
+        if observe {
+            let failed = player.observe(false);
+            assert_eq!(failed.problem, Problem::Worker);
+            assert_eq!(failed.pending, Pending::None);
+            assert!(matches!(failed.frame, FrameUpdate::Clear));
+            assert_eq!(player.observe(false).problem, Problem::Worker);
+            assert!(!player.request(Action::Pause));
+        }
+        assert!(player.finish().is_err());
+    }
+}
+
+#[test]
+fn failed_progress_flush_is_returned_even_without_a_window() {
+    let player = Player::spawn(|_, requests| {
+        assert!(requests.recv().is_err());
+        Err(std::io::Error::other("flush failed"))
+    })
+    .unwrap();
+    assert_eq!(player.finish().unwrap_err().to_string(), "flush failed");
+}
+
+#[test]
+fn startup_wait_belongs_to_the_accepted_request_and_ends_at_shutdown() {
+    #[derive(Clone, Copy)]
+    enum Release {
+        Ready,
+        Cancel,
+        Shutdown,
+    }
+
+    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    for release in [Release::Ready, Release::Cancel, Release::Shutdown] {
+        let (waiting, prepared) = mpsc::channel();
+        let (released, done) = mpsc::channel();
+        let limit = Duration::from_secs(10);
+        let mut player = Player::spawn(move |exchange, requests| {
+            let Action::Open(request) = requests.recv().unwrap() else {
+                panic!("expected open");
+            };
+            let Start::AwaitWindow(ready) = request.start else {
+                panic!("positional launch missed the startup wait");
+            };
+            assert_eq!(ready.try_recv(), Err(mpsc::TryRecvError::Empty));
+            waiting.send(()).unwrap();
+            assert_eq!(
+                ready.recv_timeout(limit),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
+            released
+                .send(exchange.cancel_open.load(Ordering::Relaxed))
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let open = |player: &mut Player| {
+            player.open_during_startup(PathBuf::from("game"), PathBuf::from("profile"))
+        };
+        assert!(open(&mut player));
+        prepared.recv_timeout(limit).unwrap();
+        assert_eq!(player.observe(false).pending, Pending::Opening);
+        assert!(!open(&mut player));
+        match release {
+            Release::Ready => {
+                player.window_ready();
+                player.window_ready();
+            }
+            Release::Cancel => assert!(player.cancel_open()),
+            Release::Shutdown => player.stop().unwrap(),
+        }
+        assert_eq!(
+            done.recv_timeout(limit).unwrap(),
+            !matches!(release, Release::Ready)
+        );
+        player.finish().unwrap();
+    }
+}
+
+#[test]
+fn ordinary_and_paused_starts_need_no_window() {
+    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    for paused in [false, true] {
+        let mut player = Player::spawn(move |_, requests| {
+            let Action::Open(request) = requests.recv().unwrap() else {
+                panic!("expected open");
+            };
+            assert!(matches!(
+                (paused, request.start),
+                (true, Start::Paused) | (false, Start::Play)
+            ));
+            Ok(())
+        })
+        .unwrap();
+        assert!(player.open("game".into(), "profile".into(), None, paused, false));
+        player.finish().unwrap();
+    }
+}
+
+#[test]
+fn unreadable_startup_game_finishes_before_window_ready() {
+    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let (send, wakes) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = send.send(());
+    })
+    .unwrap();
+    assert!(player.open_during_startup(PathBuf::new(), PathBuf::new()));
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    let failed = player.observe(false);
+    assert_eq!(failed.phase, Phase::Home);
+    assert_eq!(failed.problem, Problem::ReadGame);
+    assert_eq!(failed.pending, Pending::None);
+    // Another open remains independent, even before the late redraw.
+    assert!(player.open(PathBuf::new(), PathBuf::new(), None, false, false));
+    player.window_ready();
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    let next = player.observe(false);
+    assert_eq!(next.revision.request, 2);
+    assert_eq!(next.problem, Problem::ReadGame);
+    player.finish().unwrap();
+}

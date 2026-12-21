@@ -10,19 +10,21 @@ records the upstream comparisons. This roadmap makes no compatibility or release
 
 **Can a player install Pinch64, open a game offline, earn progress at normal
 speed, quit, reopen and keep playing?** Test that journey on Windows and Linux
-in Qt and in a real libretro frontend. Keep a result for each path. Start from
+in the Slint replacement and in a real libretro frontend. Keep a result for each
+path. Start from
 the [same candidate and representative sessions](IMPLEMENTATION_PLAN.md#near-term-evidence-and-parallel-work)
 while development continues. All [beta criteria](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
 still apply, including accessible controls, local multiplayer and recovery.
 
 | When work competes | What should change the next decision |
 | --- | --- |
+| Verify the desktop player | Follow the [Slint acceptance checks](SLINT_MIGRATION.md#6-final-acceptance-matrix) under #370. Resolve failures in ordinary play on the integrated candidate. Shared services and libretro continue independently. |
 | Protect progress first | Resolve ambiguous media ownership, older states that can undo newer saves and unsafe upgrades before widening defaults. Players must be able to recover their cartridge and Pak progress. |
 | Prove ordinary play | Start package, compatibility and sustained trials together. Follow the first failure from Open to the next session. A guest timing error that changes input, sound or rendering can outrank another speed improvement. |
 | Improve execution in parallel | Follow [the time lost during play](IMPLEMENTATION_PLAN.md#gameplay-efficiency). Favor changes that help several games or make a larger improvement possible. Test the unchanged candidate on an unfamiliar engine and retain ordinary execution. |
 | Expand after evidence | Qualify fixed native resolution and startup choices first. Spend on higher scales, live changes, shared images or additional platforms when they solve a measured problem and can preserve progress and guest behavior. |
 
-The first preview starts with the standalone player. On the
+The standalone preview announcement retains its installed-player criteria. On the
 [installed Windows routes](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790917686),
 all three games slowed down and ran short of audio in demanding sections.
 Recheck those sections with real playback after changes to
@@ -52,17 +54,34 @@ only when they can inform a specific decision.
 
 ## Shared execution direction — December 10, 2026
 
-D29/D30 make Pinch64-owned emulation, program analysis, recompilation and native
-technology one long-term objective. Recovered knowledge should improve common
-diagnostics and compilation; native work should return reusable behavior and
-evidence to the machine. Preserve ordinary cartridge execution, arbitrary covered
-RSP microcode, shared host services and the existing M0–M6 work-package owners.
+D29/D30 make emulation, program analysis, recompilation and native technology one
+long-term objective. The December 20 revision makes reusable preparation and
+native gameplay the next research priority under existing M6-01/#3 and M6-02/#4
+owners. Ordinary Windows/Linux player delivery continues alongside it. Preserve
+ordinary cartridge execution, arbitrary covered RSP microcode, suitable shared
+host services and the existing M0–M6 IDs.
 
-The [unified execution sequence](IMPLEMENTATION_PLAN.md#unified-execution-delivery)
-starts from current-cost evidence, useful mixed native regions and small
-program-information consumers. Optional cache and known-code preparation remain
-M3-08/09. M6-01 can begin diagnostic/offline analysis early and later qualify
-broader discovery and cross-game recognition against the ordinary compiler.
+E20's [prepared-gameplay checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+select a bounded runtime integration, demonstrate useful gameplay and fallback,
+freeze the shared implementation for a different workload, then decide whether to
+adopt it. Established translator and runtime components may be reused where they
+fit. A separate contract can use different live state, memory access and scheduling
+while sharing content identity, knowledge, diagnostics, tests and qualified product
+services. The target remains one original-ROM application. Prototype the candidate
+through a coarse headless session adapter, then extract the shared player interfaces
+its proof actually needs. This research decision does not adopt a second production
+engine or commit to a general rewrite.
+
+Optional cache and known-code preparation remain M3-08/09 within their current
+machine contract. Preparation for the new proof initially belongs to #3/#4.
+Existing exact-revision information may bootstrap integration; distinguish it
+from automatically discovered or execution-learned facts and from title-specific
+behavior. Players must not need source, symbols, manual annotations or separate
+per-game projects or an installed compiler. Preparation can take longer when the
+benefit earns it, with progress, cancellation and safe publication of validated
+results. Keep knowledge, translated program representations and replaceable host
+artifacts distinct; persistent caching remains optional. Measure how preparation
+and maintenance improve across games.
 
 The [fn64 comparison and experiments](IMPLEMENTATION_PLAN.md#fn64-follow-through)
 prioritize fixes that help several games, controls that respond at the right
@@ -78,57 +97,86 @@ RSP improvements. Background compilation and learned hints remain optional.
 Keep ordinary execution available for unknown or changed code and when
 the host refuses compilation.
 
-M6-02 now has three independently claimable stages: an equivalent native routine
-(E17), an early authored timer/message/yield service with translated callbacks
-(E18), and later native-game delivery followed by a second different-engine or
-service-pattern game on the same shared implementation revision. The authored
-experiment waits only for its consumed executable subset. A native service either
-proves ordinary reference/IR continuation at every exposed boundary with native
-substitutions disabled or gets a separately qualified runtime contract.
+E17's equivalent routine and E18's authored service results remain scoped evidence;
+their completion is not a prerequisite for E20. A shared-machine substitution
+must still prove ordinary reference/IR continuation at every exposed boundary
+with substitutions disabled. A separate runtime qualifies its own behavior and
+exercises interpreted fallback within that contract; transfer into an ordinary
+running machine needs its own proof.
 
-Measure reuse using withheld workloads, rejected near matches, changed game
-revisions and compiler/timing upgrades. Record common implementation, per-game
-data/adapters and maintenance, plus useful transfer in both directions between
-machine observations and native work. No production backend, native runtime or
-game support is claimed by this approval.
+The [qualification](TESTING.md#prepared-native-gameplay-and-transfer) measures real
+game progression, input, audio, ordinary save/reload, first preparation, repeat
+launch, sustained headroom and resources against the current default player.
+Longer preparation is allowed when its measured benefit earns the cost. Freeze
+the runtime, translator changes, integration bridge, recognizers, preparation and
+reusable continuation machinery before the second game; account separately for
+manual facts, reconstruction adaptations and behavioral patches. Retain negative
+results and distinguish runtime reuse from automated preparation.
 
-Qt integration, player controls, saves, audio/pacing, libretro and packaging
-continue in parallel through existing M4/M5 owners. This direction adds no beta
-gate, paid service, telemetry or additional-device prerequisite. D22 Auto keeps
-its host-quality scope; a future separate native session requires explicit
-content, feature and progress compatibility at launch.
+Between first gameplay and the frozen transfer trial, require the
+[bounded continuation demonstration](TESTING.md#native-continuation-before-adoption)
+before substantial production commitment:
+capture, destroy/recreate and resume with pending work and the unprepared-code
+transition, preserving effects and measuring the wait for a usable boundary and
+restoration cost. A same-build runtime-specific payload is sufficient for this
+architectural evidence. It does not require cross-runtime handoff or make full
+snapshots, rewind or netplay prerequisites for the first gameplay proof. Adoption
+must also account for maintenance owners, upstream forks and the runtime/compiler
+paths that will coexist, converge, remain diagnostic-only or retire. A permanent
+second runtime is an outcome to justify, not an assumption of the experiment.
+
+The completed Slint migration remains the product foundation. Player controls,
+saves, audio/pacing, libretro and packaging continue through existing M4/M5 owners.
+After an adoption decision, qualify an optional native path in those same services,
+initially selected explicitly at launch for supported content and features.
+Expose runtime identity separately from CPU execution mode and advertise only its
+qualified capabilities. Retain one ordinary-save persistence owner with verified
+interchange, while checkpoints identify their own runtime contract. Snapshots,
+rewind, replay, netplay, achievements, Android and libretro qualify separately
+before being offered. D22 Auto cannot change runtimes; future automatic launch-time
+selection needs a separate product decision. This work adds no beta gate, paid
+service, telemetry or additional-device prerequisite and claims no new game support.
 
 ## PPSSPP 2.0 follow-through — December 13, 2026
 
 The [architecture-aware comparison](ECOSYSTEM.md#ppsspp-20-applicability) refines
 two existing work items: a bounded generated native-comparison pilot under
 M3-02/M5-01, and measurement of save/snapshot stalls under M4-03/M4-04 with the
-actual Qt player. Their [scope and acceptance](IMPLEMENTATION_PLAN.md#comparative-engineering-follow-through)
+actual standalone adapter. Preserve recorded Qt observations as the baseline and
+qualify affected integration on Slint. Their [scope and acceptance](IMPLEMENTATION_PLAN.md#comparative-engineering-follow-through)
 allow a narrow or deferred result when added machinery does not repay its cost.
 They add no milestone or beta gate. Shared execution, conditional preparation and
 native-service research, the renderer/frontend choices and existing enhancement
 owners remain the applicable routes for the other lessons.
 
-## Frontend direction — December 9, 2026
+## Frontend direction — December 18, 2026
 
-D13 selects Qt Quick/QML with shared Rust session services. The
-[standalone player](../frontend/qt/README.md) now opens local cartridges, presents
-real renderer output, and supports play, pause, end session and ordinary
-cartridge saves. SDL desktop and Kotlin Android diagnostics remain available.
-See the [frontend plan](FRONTEND.md#delivery-through-existing-work-packages) for
-the remaining player, Android and packaging work and the
-[qualification record](TESTING.md#frontend-integration-qualification) for the
-tested scope. Optional library,
+[D13](DECISIONS.md#d13-frontend-delivery-boundaries) selects a single Slint
+desktop player for Windows and Linux. The
+[frontend](../crates/pinch64-slint/README.md) opens local games, presents
+renderer output and provides the controls for play, pause, progress and per-port
+controller and Pak choices. The [Rust service](../crates/pinch64-player/README.md)
+owns the session, command results and recovery.
+
+[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) owns the
+[cutover and acceptance checks](SLINT_MIGRATION.md#6-final-acceptance-matrix).
+M5-05 verifies delivered packages. M4-05 owns later Android integration.
+Keep the SDL desktop and Kotlin Android diagnostics available. Follow the
+[frontend stages](FRONTEND.md#delivery-through-existing-work-packages)
+and [qualification record](TESTING.md#frontend-integration-qualification).
+
+Apply the [future-work mapping](SLINT_MIGRATION.md#future-roadmap-work) when
+an older recommendation names Qt or QML. Keep each feature's owner, priority
+and acceptance criteria. Optional library features,
 [RetroAchievements (M6-26)](https://github.com/boburning/pinch64/issues/973)
 and online play remain M6 work.
 
-Since the [December 11 assessment](audits/2026-12-11-architecture.md), Qt
-has gained per-port controller and Pak choices. Qualify the installed player
-with real controllers and saved media. Ordinary Qt builds use the reference
-CPU, with [native CPU comparison builds](../frontend/qt/README.md#build-and-stage)
-available. On x86-64 the desktop, libretro and Qt builds default to
-[compiled RSP blocks](EXECUTION_STRATEGY.md#rsp-block-compilation) for covered
-work. Record both engines actually used when comparing builds.
+Use the reference CPU for the standalone player by default. Native CPU builds
+are opt-in comparisons. On x86-64 the SDL desktop diagnostic, libretro and
+Slint player default to [compiled RSP blocks](EXECUTION_STRATEGY.md#rsp-block-compilation)
+for covered work. Record both engines actually used when comparing builds.
+Keep historical Qt evidence scoped to the tested builds. Verify native input,
+rendering, dialogs and accessibility on the Slint player.
 
 ## Compressed cartridge loading
 
@@ -185,7 +233,7 @@ SteamGridDB is the preferred richer-art candidate once a supported access model
 is established. Authenticated imports and additional providers follow evidenced
 gaps; independent catalog corrections follow a useful first integration.
 
-Keep matching, acquisition and cache policy in shared Rust host services; QML
+Keep matching, acquisition and cache policy in shared Rust host services; Slint
 consumes local results. Preserve explicit overrides, offline cached art and
 account-free direct Open. Catalog/artwork records cannot govern progress,
 effective content or compatibility. The first pilot needs no always-on proxy,
@@ -210,7 +258,7 @@ govern PC progression.
 | Acceleration and research | No production Cranelift path, persistent native cache, or static preparation. [#2](https://github.com/boburning/pinch64/issues/2) tracks guarded native execution and dependency acceptance. D18 selected paraLLEl-RSP as a comparator for M2. [#372](https://github.com/boburning/pinch64/pull/372) already integrated decompilation-assisted diagnosis and staged use of reusable code knowledge under D21. |
 | Renderer and host | paraLLEl-RDP/Vulkan-backed headless and desktop work exists within test coverage. Libretro has an interim core-owned Vulkan device with a software video callback and frontend-owned save memory. Negotiated Vulkan, renderer-capable checkpoints, device timing and actual product pacing remain owned by M2–M4. |
 | Persistence and input | Desktop can pass exact-size ordinary saves and one Pak by file. Libretro exposes a combined save-memory envelope. Desktop field scripts and M1 portable diagnostics exist. The current cartridge replay diagnostic can write to the supplied save paths. The renderer-backed cartridge snapshot, general save management, four-port product workflows, and product replay do not follow from those diagnostics. |
-| Frontends | The audited repository contains the SDL3 desktop diagnostic and the Android M1 diagnostic shell. The then-current egui/Kotlin product choices are superseded by the December 9 D13 update above; neither egui nor the Qt product frontend was implemented at this audit. M4-09 owns the product journey. The audit found no separate visual prototype in the repository or linked PRs, so visual fidelity and accessibility of a separate prototype remain unverified. |
+| Frontends | The audited repository contains the SDL3 desktop diagnostic and the Android M1 diagnostic shell. The then-current egui/Kotlin product choices were superseded by the December 9 Qt decision and now the approved December 18 Slint replacement; neither egui nor the Qt product frontend was implemented at this audit. M4-09 owns the product journey. The audit found no separate visual prototype in the repository or linked PRs, so visual fidelity and accessibility of a separate prototype remain unverified. |
 | Concurrent delivery | Multiplayer [#415](https://github.com/boburning/pinch64/pull/415) and hardware/peripherals [#417](https://github.com/boburning/pinch64/pull/417) landed D24/D25 and own M6-03 through M6-17. They share machine restore, ports, timing, evidence and save ownership with this work. Player experience [#366](https://github.com/boburning/pinch64/pull/366), compatibility [#39](https://github.com/boburning/pinch64/issues/39), and recompilation [#2](https://github.com/boburning/pinch64/issues/2) retain their existing implementation owners. |
 
 The subsequent [automatic hardware audit](HARDWARE_RESEARCH.md#pinch64-audit)
@@ -228,7 +276,7 @@ paths. Measure each pillar independently.
 | --- | --- |
 | Dependable defaults | Time clean-profile Open to usable output and first control response. Count required choices, restarts and workarounds. The declared default cohort needs zero technical per-title changes. Verify applicable memory, save hardware and per-port accessory defaults, with an intelligible recovery path when media or capabilities are missing. |
 | Intelligent performance | For the first beta, qualify fixed native 1× under actual pacing ([D32](DECISIONS.md#d32-delivery-boundaries)). Once a release enables Auto, compare it with qualified fixed native settings under actual pacing. Report 1× guest progression, deadline and audio misses, latency, effective quality, transition costs and recovery. Admit a smaller set of controls when a transition cannot preserve the guest contract. |
-| Modern execution | Run the same workload and observations through reference, IR and actual native execution. Attribute cold cost, coverage, guards/state transfer, fallback, tail stalls, memory and sustained benefit. Measure local preparation before crediting external hints. For D29/D30 expansion, demonstrate shared implementation on withheld workloads, rejected near matches, revision maintenance and feedback in both directions; scope separate-runtime product comparisons explicitly. |
+| Modern execution | Compare exact observations for shared-machine claims and equivalent game outcomes for declared separate runtimes. Attribute preparation, actual native/service work, fallback, tail stalls, memory and sustained benefit against the current default player. Keep M3-09's local-before-metadata comparison within its scope. E20 demonstrates useful native gameplay and frozen transfer, accounting separately for inferred/learned facts, imported knowledge, manual work and behavioral patches. |
 | Preservation and player progress | Interrupt ordinary save commits and verify the last durable or complete new save. Restore unfinished guest work and compare continuation. For each claimed import, show progress on the exact revision after cold reload, byte-level reversibility where claimed, and original preservation. |
 | Connected N64 ecosystem | Reproduce a hardware or homebrew issue with redistributable inputs and trace the first expected difference. Launch a supported content profile from an external frontend with the same identity/save owner. Count publicly reproducible compatibility observations by scenario and build. |
 | Accessible, consistent usability | Observe a fresh evaluator completing Open, Play, Pause, Return and recovery with supported input and assistive technology. Record task completion, interventions and unusable focus or status transitions. Qualify per platform and frontend. |
@@ -243,11 +291,13 @@ of canonical guest state. Apply file and execution trust boundaries when their
 owning paths are introduced. Existing M2/M3 and M4 packages can advance
 independently wherever their consumed contracts already hold.
 
-**Shared execution research.** Use the [early entry points](IMPLEMENTATION_PLAN.md#unified-execution-delivery)
-for diagnosis, compiler improvements and authored native-service feasibility.
-Whole-M5 closure, optional cache adoption and a production-JIT speedup are not
-blanket research prerequisites. Later native-game and separate-runtime features
-retain their applicable host, state, progress, output and distribution evidence.
+**Shared execution research.** Prioritize E20's [prepared-gameplay and transfer proof](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+through #3/#4, consuming the completed diagnostic, compiler and service evidence.
+Whole-M5 closure, optional persistence, a production-JIT speedup and completion of
+E17/E18 are not prerequisites. Keep measured default-player improvements active
+and preserve the prior CPU campaign's stop decision within its scope. Product
+adoption follows demonstrated benefit, transfer and an explicit decision; its
+features retain their host, state, progress, output and distribution evidence.
 Optional outcomes do not delay an independently qualified player release.
 
 **Agent control and testing.** [M2-07](https://github.com/boburning/pinch64/issues/454)
@@ -315,7 +365,7 @@ host and distribution evidence for their actual use.
 | H. Trust | D02/D21, bounded diagnostic cases, dependency policy and private reporting are in place. Extend them through existing owners. | Set bounds before allocation and filesystem authority at open/commit. Verify failed inputs preserve active state and the last durable commit. Use focused format/property tests and optional local fuzzing when input surfaces warrant it. |
 | I. Distribution | M5-05 owns packaging, recovery and the approved [Preview/Stable direction](#preview-and-stable-updates). | Qualify a portable Windows package, one Linux package and a separate libretro artifact within their tested envelopes. Stage update discovery and authenticated installation with preserved progress and recoverable failures. Keep Android qualification independent. |
 | J. Integration | M4-09 owns standalone, M4-06 libretro, M5-05 shipped artifact behavior. Adopt a thin documented launch contract, then one M6-24 external pilot. | Validate argument passing, storage ownership, exit/focus return, paths and actionable failures. Publish a small versioned capability result only when a real consumer needs it. |
-| K. Access and localization | M4-09 already owns keyboard, visible focus and legible errors. Adopt a screen-reader/controller acceptance slice within the existing technology evaluation. Stage deeper access and localization in M6-23. | Exercise real assistive technology and device navigation. Keep translated strings, remapping and host presentation outside the guest. A toolkit change needs tested user benefit and lifecycle/dependency cost evidence. |
+| K. Access and localization | M4-09 already owns keyboard, visible focus and legible errors. Retain the basic screen-reader/controller acceptance slice within M4-09 qualification. Stage deeper access and localization in M6-23. | Exercise real assistive technology and device navigation. Keep translated strings, remapping and host presentation outside the guest. The approved Slint cutover retains implemented behavior and qualifies its lifecycle, input and dependency boundaries; further access work stays with M6-23. |
 | L. Sustainability | Existing shared agent policy, independent review, reproducible toolchain and native evidence rules are strong. Adopt only a small support and release handoff in existing docs. | A second maintainer should be able to rebuild, verify and recover from a release using repository instructions. Keep provider-specific credentials and ordinary workflow knowledge out of personal channels. |
 
 Costs are relative. Save and patch conversion are small implementations with
@@ -387,9 +437,11 @@ own the remaining workflow, authenticity and recovery work; existing preview
 announcement and beta criteria remain in force.
 
 Keep delivery within the [**$0 upfront and recurring budget**](../CONTRIBUTING.md#files-privacy-costs-and-license).
-First prove a maintained updater on the existing Windows portable bundle.
-AppImage is the preferred single Linux format for both channels; retain the
-tarball until AppImage qualifies and reuse the updater where it fits. Installers,
+Prove a maintained updater on the
+[Windows portable player](../tools/package/README.md#standalone-player-candidate).
+AppImage is the preferred single Linux format for the Slint player in both
+channels; retain the tarball until AppImage qualifies and reuse the updater
+where it fits. Installers,
 Flatpak and additional formats remain later options with demonstrated demand.
 The [package and updater qualification](IMPLEMENTATION_PLAN.md#package-and-updater-qualification)
 owns the bounded first upgrade proof and expansion of supported upgrade paths.
@@ -466,5 +518,5 @@ declared PC desktop/libretro path and the existing milestone scope.
 | Evaluate later | HDR, VRR certification, encoder/streaming suite and interpolation | M6-20 qualifies native cadence, display recovery and capture first; prefer existing capture tools. Evaluate advanced presentation by visual, latency and guest-behavior evidence. Scoped game-specific widescreen/FPS pilots are planned in M6-25, separate from interpolation. |
 | Defer | Universal movies, cross-version deterministic guarantees, arbitrary remote scripting, TAS editor and hardware playback | Confirm deterministic observation and restore, establish a small movie scope and validate input-poll correspondence on actual hardware. Revisit after verified community use and agreed integrity rules. |
 | Defer | Standalone RetroAchievements, managed online services, all package channels or platforms | [M6-26](https://github.com/boburning/pinch64/issues/973) qualifies supported libretro paths first for achievements, with standalone as a later optional stage. Respect the multiplayer decision for online delivery. Use official package channels only with a qualified build, support owner and sustainable obligations. |
-| Defer | Additional complete product frontends or replacement of the revised D13 choice | Keep Qt as the product frontend. Reconsider Slint or a platform-specific alternative only against a concrete rendering, lifecycle, access or sustainable-build limitation and representative evidence. Do not maintain parallel product shells. [Decision checkpoint](FRONTEND.md#decision-checkpoint). |
+| Defer | Additional complete product frontends | Keep one Slint desktop player. Require a demonstrated limitation and separate qualification before adding a platform-specific interface. See the [decision checkpoint](FRONTEND.md#decision-checkpoint). |
 | Unsupported | Per-title default fidelity workarounds, automatic native code imports or external executable plugins | Diagnose hardware behavior and use qualified fallback. Local D21 compilation can use verified descriptive hints within the existing pipeline. Behavior-changing enhancements require a separate decision and reproducible scope. |

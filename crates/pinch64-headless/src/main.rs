@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 mod case;
+mod disk;
+mod gdb;
 mod migrate;
 mod result;
 mod run;
@@ -39,6 +41,35 @@ enum Command {
         #[command(subcommand)]
         action: Box<CartridgeAction>,
     },
+}
+
+/// The 64DD media of `cartridge run`, beside `--disk-drive`.
+#[derive(clap::Args)]
+struct DriveMediaArgs {
+    /// Attach a 64DD holding this 4 MiB IPL ROM beside the cartridge
+    /// IMAGE, which still boots and finds the drive.
+    #[arg(long, value_name = "IPL", group = "drive")]
+    disk_drive_ipl: Option<PathBuf>,
+    /// Insert this 64DD disk, an NDD, MAME or D64 image, into the drive. The file is
+    /// only read; guest writes stay in the session, across resets.
+    #[arg(long, value_name = "IMAGE", requires = "drive")]
+    disk: Option<PathBuf>,
+    /// Before request N, counted from 0 like script fields, take the disk
+    /// out (`none`), even while the guest is using it, or insert a copy of
+    /// the disk image FILE into the empty drive. A disk of an image taken
+    /// out earlier in the run, from any file of that image, goes back in as
+    /// the same disk, with what the guest wrote to it. Changes
+    /// for one N apply in the given order, so `N:none` then `N:FILE` swaps
+    /// disks. Repeatable; N must be less than --fields. Each change is
+    /// reported; a refused change, or one not made by the end, fails the
+    /// run. Write a disk named `none` as `./none`.
+    #[arg(long, value_name = "N:none|FILE", value_parser = disk::planned_change, requires = "drive")]
+    disk_change: Vec<disk::PlannedChange>,
+    /// After the run, write the disk in the drive as an NDD image with the
+    /// guest's writes applied to this new file, whatever ended the run. An
+    /// empty drive at the end fails the run.
+    #[arg(long, value_name = "FILE", requires = "drive")]
+    disk_out: Option<PathBuf>,
 }
 
 /// Observed-code recording options of `cartridge run`.
@@ -101,7 +132,8 @@ struct InputArgs {
     /// holds controller 1 at rest and ports 2–4 empty. A script that
     /// names another cartridge or start, or ends before the last
     /// request, is refused. A declared boot must match the Expansion Pak, save,
-    /// and controller accessories. It excludes --is-viewer. A cartridge clock starts
+    /// and controller accessories. It excludes --is-viewer, --sd-card and
+    /// --disk-drive-ipl. A cartridge clock starts
     /// at 2000-01-01 unless the boot names one.
     #[arg(long, value_name = "SCRIPT")]
     input: Option<PathBuf>,
@@ -119,6 +151,61 @@ struct InputArgs {
     /// request matches.
     #[arg(long, value_name = "TRACE")]
     verify_trace: Option<PathBuf>,
+    /// Replay and verify a --movie-out movie: its request count, controller
+    /// script and trace rows. Supply the same image, save, controller
+    /// accessories, memory choices and rendering, a --pak-change for each
+    /// of the movie's `pak` lines at its request, the same 64DD IPL and
+    /// boot --disk, and a --disk-change for each `disk` line at its request.
+    /// The movie supplies its mouse and Bio Sensors, so no option may put a
+    /// Pak in their ports.
+    /// Stop at the first request that differs. Succeed only when every request matches, and when the movie
+    /// records a halt, the run halts the same way at its end. A movie from
+    /// another core build is reported, not refused, unless this build
+    /// resolves the image's save board, television or clock differently.
+    #[arg(long, value_name = "MOVIE", conflicts_with_all = ["input", "poll_input", "verify_trace"])]
+    movie: Option<PathBuf>,
+    /// After a run that performs every requested field, or that a guest-side
+    /// halt ends, write a new movie file: the core build, rendering, the
+    /// resolved cartridge hardware, the controller script with the boot media
+    /// identities, each Pak change at the request it took effect, any halt,
+    /// and each request's trace row.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["poll_input", "movie", "verify_trace", "roundtrip_after", "until_memory", "until_output", "sd_card", "is_viewer"])]
+    movie_out: Option<PathBuf>,
+    /// Apply this GameShark cheat file before every field request while the
+    /// game has the VI enabled: one
+    /// `XXXXXXXX YYYY` code per line, `#` comments. Supported: 80/81 cached
+    /// and A0/A1 uncached stores, D0-D3 conditionals, the 50 repeater,
+    /// F0/F1 boot-time stores, made once when codes first apply, and
+    /// 88/89/A8/A9 stores, made while the GameShark button is held
+    /// (--gameshark-press). `cartridge GAME VV` or `cartridge sha256 HEX`
+    /// lines before the codes name the revisions the file is for, and the
+    /// run refuses any other cartridge.
+    /// Any other code, or an address outside installed RDRAM, refuses the
+    /// whole file before boot. `--movie-out` records the codes in the movie,
+    /// and `--movie` applies the movie's own codes, so it refuses this
+    /// option. A --verify-trace trace, like its --input, needs the same
+    /// file again. Code-record files do not record cheats, so
+    /// --code-verify refuses this option.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["movie", "code_verify"])]
+    cheats: Option<PathBuf>,
+    /// Apply this BPS patch to the cartridge image before boot. Repeat to
+    /// apply several in the given order, each to the previous result. A
+    /// patch's source checksum must match the bytes as given or their
+    /// canonical z64 order, so a patch for another revision is refused; the
+    /// image file is not changed. The run's cartridge SHA-256, which movies,
+    /// traces and snapshots bind, is the patched image's.
+    #[arg(long = "patch", value_name = "FILE", conflicts_with = "disk_drive")]
+    patches: Vec<PathBuf>,
+    /// Hold the GameShark button before this field request, so the cheat
+    /// file's button codes apply there. Repeat for more requests.
+    /// `--movie-out` records the presses and `--movie` replays its own.
+    #[arg(
+        long = "gameshark-press",
+        value_name = "REQUEST",
+        requires = "cheats",
+        conflicts_with_all = ["movie", "code_verify"]
+    )]
+    gameshark_presses: Vec<u32>,
 }
 
 #[derive(Subcommand)]
@@ -176,6 +263,13 @@ enum CartridgeAction {
     Boot {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
+        /// IMAGE is a 4 MiB 64DD IPL ROM in big-endian order: boot a console
+        /// with the 64DD attached, no cartridge and no disk unless --disk.
+        #[arg(long, conflicts_with = "sd_card")]
+        disk_drive: bool,
+        /// Insert this 64DD disk, an NDD, MAME or D64 image, into the drive.
+        #[arg(long, value_name = "IMAGE", requires = "disk_drive")]
+        disk: Option<PathBuf>,
         /// Maximum retired instructions, starting at the IPL2 handoff.
         #[arg(long, value_name = "N")]
         instruction_budget: u64,
@@ -196,6 +290,7 @@ enum CartridgeAction {
         expansion_pak: bool,
         /// Attach a SummerCart64 board with this raw disk image in its SD
         /// slot. The file is only read; guest writes stay in the machine.
+        /// The report includes the text the guest sends over its USB port.
         #[arg(long, value_name = "FILE")]
         sd_card: Option<PathBuf>,
         /// After the run, write the SD card image with the guest's writes
@@ -219,6 +314,156 @@ enum CartridgeAction {
         /// missing or rejected file changes neither the run nor its status.
         #[arg(long, value_name = "ELF")]
         symbols: Option<PathBuf>,
+        /// Record up to N retired instruction PCs, named with --symbols;
+        /// zero disables tracing. Reference engine only.
+        #[arg(long, value_name = "N", default_value_t = 0)]
+        trace_budget: usize,
+        /// Start the trace after N instructions have retired, for example
+        /// a few instructions before a stop seen in an untraced run.
+        #[arg(long, value_name = "N")]
+        trace_from_retired: Option<u64>,
+    },
+    /// Run a controller script as a rollback session would, where some
+    /// ports' entries arrive late, and report the confirmed timeline.
+    ///
+    /// Boots the image as `cartridge run` does, with the reference CPU
+    /// engine unless a native-cpu build is given --engine native. Each --late port's entry for a request becomes known that many
+    /// requests later; until then the session repeats the port's last known
+    /// state. When an entry contradicts the state a request ran with, the
+    /// session restores the latest in-memory checkpoint at or before that
+    /// request and runs the requests again with what it now knows. After
+    /// the last request every entry is known and the remaining predictions
+    /// are repaired. Each request reports the replay trace line of its last
+    /// execution, which a correct session shares with `cartridge run
+    /// --replay-trace` on the same script, and the report adds rollback
+    /// counts and host times. Audio, the save and Rumble Pak motor states
+    /// are published only from confirmed requests, and so are Controller Pak
+    /// bytes, each port's to its own --pak-out. Exits 0 when every request
+    /// ran, every prediction was repaired, rerun published requests matched
+    /// and every --save-out and --pak-out was written; otherwise 1.
+    Rollback {
+        /// A raw z64, v64 or n64 image.
+        image: PathBuf,
+        /// Number of VI field requests.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        fields: u32,
+        /// A per-field controller script for ports 1–4, in the desktop's
+        /// format. Occupancy of a late port must not change.
+        #[arg(long, value_name = "FILE")]
+        input: PathBuf,
+        /// Entries for port PORT (1–4) arrive REQUESTS (1–15) requests late.
+        /// Repeat for each late port; other ports are local.
+        #[arg(long, value_name = "PORT=REQUESTS", required = true, value_parser = run::rollback::parse_late)]
+        late: Vec<(usize, u32)>,
+        /// Boot with this file as the cartridge save board's committed bytes.
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
+        /// After the session, write the save board's bytes as of the last
+        /// published request: the last one confirmed together with every
+        /// request before it. Fails for an image without a save board.
+        #[arg(long, value_name = "FILE")]
+        save_out: Option<PathBuf>,
+        /// Take a checkpoint only before every Nth request. Fewer
+        /// checkpoints make repairs start earlier, so a repair can run
+        /// requests whose effects were already published; it checks them.
+        #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
+        checkpoint_every: u32,
+        /// Mount a Rumble Pak on port 1, as for `cartridge run`. Its motor
+        /// states are published only from confirmed requests.
+        #[arg(long)]
+        rumble_pak: bool,
+        /// Mount a Rumble Pak on port 2, 3 or 4. Repeatable.
+        #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(2..=4))]
+        port_rumble_pak: Vec<u8>,
+        /// Mount a copy of an existing 32 KiB Controller Pak on port 1, as
+        /// for `cartridge run`. Its bytes are published only from confirmed
+        /// requests.
+        #[arg(long, value_name = "FILE", conflicts_with = "rumble_pak")]
+        controller_pak: Option<PathBuf>,
+        /// Mount a copy of an existing Controller Pak on port 2, 3 or 4.
+        /// Repeatable.
+        #[arg(long, value_name = "PORT=FILE", value_parser = run::extra_port_file)]
+        port_controller_pak: Vec<(usize, PathBuf)>,
+        /// After the session, write port PORT's Controller Pak as of the
+        /// last published request to a new file. Each card goes only to
+        /// its own port's file. Repeat once per card; existing files are
+        /// never replaced.
+        #[arg(long, value_name = "PORT=FILE", value_parser = run::port_file)]
+        pak_out: Vec<(usize, PathBuf)>,
+        /// Run as a delay-based session instead: apply every port's entries
+        /// the greatest --late requests late, so nothing is predicted,
+        /// checkpointed or rolled back, at the cost of that much input lag
+        /// on every port.
+        #[arg(long, conflicts_with = "checkpoint_every")]
+        delay: bool,
+        /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
+        #[arg(long)]
+        expansion_pak: bool,
+        /// Select the CPU engine. The native engine starts a new timeline
+        /// after each restore and keeps only its guarded blocks.
+        #[cfg(feature = "native-cpu")]
+        #[arg(long, value_enum, default_value_t = FieldEngine::Reference)]
+        engine: FieldEngine,
+        /// Apply this BPS patch to the cartridge image before boot, as for
+        /// `cartridge run`. Repeat to apply several in order.
+        #[arg(long = "patch", value_name = "FILE")]
+        patches: Vec<PathBuf>,
+        /// Write this peer's session contract before the session: what it
+        /// boots, which another peer passes to --join.
+        #[arg(long, value_name = "FILE")]
+        contract_out: Option<PathBuf>,
+        /// Compare this peer with the session contract another peer wrote
+        /// and refuse to start, naming every difference, unless they agree.
+        #[arg(long, value_name = "FILE")]
+        join: Option<PathBuf>,
+        /// End as a lost connection would: entries after the last request
+        /// never arrive, so the session's last predictions are neither
+        /// repaired nor published. Exits 0 when every request ran, rerun
+        /// published requests matched and every output was written.
+        #[arg(long, conflicts_with = "delay")]
+        interrupt: bool,
+        /// After the session, write the machine as of the last published
+        /// request, with this peer's session contract, to FILE.
+        #[arg(long, value_name = "FILE")]
+        recovery_out: Option<PathBuf>,
+        /// Continue a session from its --recovery-out FILE: boot as it did,
+        /// refuse unless the contracts agree, restore its state and run
+        /// the script from the request after it. --fields counts from the
+        /// session's first request.
+        #[arg(long, value_name = "FILE")]
+        resume: Option<PathBuf>,
+        /// Render RDP work and scan out each field with paraLLEl-RDP on the
+        /// first usable Vulkan device (requires the `rdp` build feature).
+        /// Checkpoints then include the renderer's continuation.
+        #[arg(long)]
+        render: bool,
+        /// Output encoding.
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
+    /// Serve one GDB remote protocol client on the reference machine.
+    ///
+    /// Boots the image as `cartridge boot` does and waits for one client on
+    /// a loopback address. Registers and RAM are read without advancing the
+    /// guest. The client can step, continue, set software breakpoints that
+    /// the stub keeps (guest memory is never written) and interrupt with
+    /// Ctrl-C. A delivered guest exception other than an interrupt stops the
+    /// client before the guest's handler runs. Exits 0 when the client
+    /// detaches, kills or disconnects.
+    Gdb {
+        /// A raw z64, v64 or n64 image.
+        image: PathBuf,
+        /// The loopback address and port to listen on, such as
+        /// 127.0.0.1:2345. Port 0 picks a free port; the bound address is
+        /// printed on stderr.
+        #[arg(long, value_name = "ADDRESS")]
+        listen: std::net::SocketAddr,
+        /// Attach an IS-Viewer 64 board.
+        #[arg(long)]
+        is_viewer: bool,
+        /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
+        #[arg(long)]
+        expansion_pak: bool,
     },
     /// Boot normally through the host cartridge session and run VI field requests.
     ///
@@ -232,10 +477,17 @@ enum CartridgeAction {
     Run {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
+        /// IMAGE is a 4 MiB 64DD IPL ROM in big-endian order: boot a console
+        /// with the 64DD attached, no cartridge and no disk unless --disk.
+        #[arg(long, group = "drive", conflicts_with_all = ["save", "save_out", "sd_card"])]
+        disk_drive: bool,
+        #[command(flatten)]
+        drive_media: Box<DriveMediaArgs>,
         /// Number of field requests. A request with a blank VI ends at the
         /// session's field budget and is reported as `no_field`.
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
-        fields: u32,
+        /// Required unless --movie supplies it.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..), required_unless_present = "movie")]
+        fields: Option<u32>,
         /// Select the CPU engine used by the cartridge session.
         #[cfg(feature = "native-cpu")]
         #[arg(long, value_enum, default_value_t = FieldEngine::Reference)]
@@ -356,9 +608,14 @@ enum CartridgeAction {
         save_out: Option<PathBuf>,
         #[command(flatten)]
         paks: Box<run::PakOptions>,
+        #[command(flatten)]
+        voice: Box<run::VoiceOptions>,
+        #[command(flatten)]
+        mouse: run::MouseOptions,
         /// Attach a SummerCart64 board with this raw disk image in its SD
         /// slot. The file is only read; guest writes stay in the session,
-        /// across resets. A script that declares a start excludes it.
+        /// across resets. The report includes the text the guest sends over
+        /// its USB port. A script that declares a start excludes it.
         #[arg(long, value_name = "FILE")]
         sd_card: Option<PathBuf>,
         /// After the run, write the SD card image with the guest's writes
@@ -421,7 +678,9 @@ enum StartupStage {
     ReadPak,
     Boot,
     Input,
+    Contract,
     Renderer,
+    Resume,
 }
 
 impl Format {
@@ -517,6 +776,8 @@ fn main() -> ExitCode {
                 }),
                 CartridgeAction::Boot {
                     image,
+                    disk_drive,
+                    disk,
                     instruction_budget,
                     stop_at,
                     format,
@@ -527,23 +788,112 @@ fn main() -> ExitCode {
                     sd_card_out,
                     until_output,
                     symbols,
-                } => boot_cartridge(
-                    &image,
-                    BootLimits {
-                        instruction_budget,
-                        stop_at,
-                        until_output,
-                    },
-                    format,
+                    trace_budget,
+                    trace_from_retired,
+                } => {
+                    if trace_from_retired.is_some() && trace_budget == 0 {
+                        Cli::command()
+                            .error(
+                                clap::error::ErrorKind::MissingRequiredArgument,
+                                "--trace-from-retired requires a positive --trace-budget",
+                            )
+                            .exit();
+                    }
+                    if trace_budget > 0 && !matches!(engine, BootEngine::Reference) {
+                        Cli::command()
+                            .error(
+                                clap::error::ErrorKind::ArgumentConflict,
+                                "--trace-budget requires --engine reference",
+                            )
+                            .exit();
+                    }
+                    boot_cartridge(
+                        &image,
+                        BootLimits {
+                            instruction_budget,
+                            stop_at,
+                            until_output,
+                            trace_budget,
+                            trace_from_retired: trace_from_retired.unwrap_or(0),
+                        },
+                        format,
+                        engine,
+                        BootBoard {
+                            disk_drive,
+                            disk,
+                            is_viewer,
+                            expansion_pak,
+                            sd_card,
+                            sd_card_out,
+                        },
+                        symbols.as_deref(),
+                    )
+                }
+                CartridgeAction::Rollback {
+                    image,
+                    fields,
+                    input,
+                    late,
+                    save,
+                    save_out,
+                    checkpoint_every,
+                    rumble_pak,
+                    port_rumble_pak,
+                    controller_pak,
+                    port_controller_pak,
+                    pak_out,
+                    delay,
+                    expansion_pak,
+                    #[cfg(feature = "native-cpu")]
                     engine,
-                    BootBoard {
-                        is_viewer,
-                        expansion_pak,
-                        sd_card,
-                        sd_card_out,
-                    },
-                    symbols.as_deref(),
-                ),
+                    patches,
+                    contract_out,
+                    join,
+                    interrupt,
+                    recovery_out,
+                    resume,
+                    render,
+                    format,
+                } => run::rollback::run(&run::rollback::RollbackOptions {
+                    image: &image,
+                    fields,
+                    input: &input,
+                    late: &late,
+                    save: save.as_deref(),
+                    save_out: save_out.as_deref(),
+                    checkpoint_every,
+                    rumble_paks: &rumble_pak
+                        .then_some(0)
+                        .into_iter()
+                        .chain(port_rumble_pak.iter().map(|&port| usize::from(port - 1)))
+                        .collect::<Vec<_>>(),
+                    controller_paks: &controller_pak
+                        .map(|path| (0, path))
+                        .into_iter()
+                        .chain(port_controller_pak)
+                        .collect::<Vec<_>>(),
+                    pak_out: &pak_out,
+                    delay,
+                    expansion_pak,
+                    #[cfg(feature = "native-cpu")]
+                    native_cpu: matches!(engine, FieldEngine::Native),
+                    #[cfg(not(feature = "native-cpu"))]
+                    native_cpu: false,
+                    patches: &patches,
+                    contract_out: contract_out.as_deref(),
+                    join: join.as_deref(),
+                    interrupt,
+                    recovery_out: recovery_out.as_deref(),
+                    resume: resume.as_deref(),
+                    render,
+                    format,
+                }),
+                CartridgeAction::Gdb {
+                    image,
+                    listen,
+                    is_viewer,
+                    expansion_pak,
+                } => gdb_cartridge(&image, listen, is_viewer, expansion_pak),
                 #[cfg(feature = "native-cpu")]
                 CartridgeAction::Run {
                     engine: FieldEngine::Reference,
@@ -579,6 +929,8 @@ fn main() -> ExitCode {
                     .exit(),
                 CartridgeAction::Run {
                     image,
+                    disk_drive,
+                    drive_media,
                     fields,
                     #[cfg(feature = "native-cpu")]
                     engine,
@@ -611,6 +963,8 @@ fn main() -> ExitCode {
                     save,
                     save_out,
                     paks,
+                    voice,
+                    mouse,
                     expansion_pak,
                     buffered_eeprom,
                     is_viewer,
@@ -623,6 +977,11 @@ fn main() -> ExitCode {
                     format,
                 } => run::run(&run::RunOptions {
                     image: &image,
+                    disk_drive,
+                    disk_drive_ipl: drive_media.disk_drive_ipl.as_deref(),
+                    disk: drive_media.disk.as_deref(),
+                    disk_out: drive_media.disk_out.as_deref(),
+                    disk_changes: &drive_media.disk_change,
                     fields,
                     #[cfg(feature = "native-cpu")]
                     native_cpu: matches!(engine, FieldEngine::Native),
@@ -657,6 +1016,8 @@ fn main() -> ExitCode {
                     save: save.as_deref(),
                     save_out: save_out.as_deref(),
                     paks: &paks,
+                    voice: &voice,
+                    mouse: &mouse,
                     hardware: pinch64_host::LaunchHardware {
                         expansion_pak,
                         is_viewer,
@@ -672,6 +1033,11 @@ fn main() -> ExitCode {
                     poll_input: inputs.poll_input.as_deref(),
                     input_digest: inputs.input_digest || inputs.poll_input.is_some(),
                     verify_trace: inputs.verify_trace.as_deref(),
+                    movie: inputs.movie.as_deref(),
+                    movie_out: inputs.movie_out.as_deref(),
+                    cheats: inputs.cheats.as_deref(),
+                    patches: &inputs.patches,
+                    gameshark_presses: &inputs.gameshark_presses,
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
                     code_record: code.code_record.as_deref(),
@@ -702,6 +1068,34 @@ fn report_publication_failure(native: Option<&pinch64_core::NativeCpu>) {
     if let Some(reason) = native.and_then(pinch64_core::NativeCpu::publication_failure) {
         eprintln!("native CPU compilation stopped after code publication failed ({reason})");
     }
+}
+
+pub(crate) fn read_disk_image(
+    path: &Path,
+    format: Format,
+) -> Result<pinch64_core::DiskImage, String> {
+    let bytes = case::read_bounded(
+        path,
+        pinch64_core::DISK_DUMP_MAX_BYTES as u64,
+        "64DD disk image",
+    )
+    .inspect_err(|_| format.startup_failure(StartupStage::ReadImage))
+    .map_err(|error| error.to_string())?;
+    pinch64_core::DiskImage::from_dump(&bytes)
+        .inspect_err(|_| format.startup_failure(StartupStage::Boot))
+        .map_err(|error| format!("64DD disk {}: {error}", path.display()))
+}
+
+pub(crate) fn read_disk_drive_ipl(
+    path: &Path,
+    format: Format,
+) -> Result<pinch64_core::DiskDriveIpl, String> {
+    let bytes = case::read_bounded(path, pinch64_core::DISK_DRIVE_IPL_BYTES as u64, "64DD IPL")
+        .inspect_err(|_| format.startup_failure(StartupStage::ReadImage))
+        .map_err(|error| error.to_string())?;
+    pinch64_core::DiskDriveIpl::new(bytes.into())
+        .inspect_err(|_| format.startup_failure(StartupStage::Boot))
+        .map_err(|error| format!("64DD IPL {}: {error}", path.display()))
 }
 
 fn read_cartridge(path: &Path, format: Format) -> Result<CartridgeImage, String> {
@@ -750,6 +1144,28 @@ fn inspect_cartridge(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn gdb_cartridge(
+    path: &Path,
+    listen: std::net::SocketAddr,
+    is_viewer: bool,
+    expansion_pak: bool,
+) -> Result<ExitCode, String> {
+    let image = read_cartridge(path, Format::Text)?;
+    let mut machine = Machine::start_cartridge_ipl3(image)
+        .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    if expansion_pak {
+        machine
+            .install_expansion_pak()
+            .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    }
+    if is_viewer {
+        machine
+            .attach_is_viewer()
+            .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    }
+    gdb::serve(machine, listen)
+}
+
 fn parse_boot_pc(text: &str) -> Result<VirtualAddress, String> {
     case::parse_hex(text, 16)
         .map(VirtualAddress)
@@ -760,9 +1176,13 @@ struct BootLimits {
     instruction_budget: u64,
     stop_at: Option<VirtualAddress>,
     until_output: Option<String>,
+    trace_budget: usize,
+    trace_from_retired: u64,
 }
 
 struct BootBoard {
+    disk_drive: bool,
+    disk: Option<PathBuf>,
     is_viewer: bool,
     expansion_pak: bool,
     sd_card: Option<PathBuf>,
@@ -782,16 +1202,35 @@ fn boot_cartridge(
     // Read before running, so the report states the file the run used.
     let symbols = symbols.map(symbols::read);
     let BootBoard {
+        disk_drive,
+        disk,
         is_viewer,
         expansion_pak,
         sd_card,
         sd_card_out,
     } = board;
-    let image = read_cartridge(path, format)?;
-    let cartridge_sha256 = result::lower_hex(&image.sha256());
-    let mut machine = Machine::start_cartridge_ipl3(image)
-        .inspect_err(|_| format.startup_failure(StartupStage::Boot))
-        .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    let (cartridge_sha256, mut machine) = if disk_drive {
+        let ipl = read_disk_drive_ipl(path, format)?;
+        let disk = disk
+            .map(|disk| read_disk_image(&disk, format))
+            .transpose()?;
+        // The disk names the game; without one, the IPL names the console.
+        let sha256 = result::lower_hex(&disk.as_ref().map_or(ipl.sha256(), |disk| disk.sha256()));
+        let mut machine = Machine::start_disk_drive_ipl3(ipl, None)
+            .inspect_err(|_| format.startup_failure(StartupStage::Boot))
+            .map_err(|error| format!("64DD IPL {}: {error}", path.display()))?;
+        if let Some(disk) = disk {
+            assert!(machine.insert_disk(disk), "a fresh drive is empty");
+        }
+        (sha256, machine)
+    } else {
+        let image = read_cartridge(path, format)?;
+        let sha256 = result::lower_hex(&image.sha256());
+        let machine = Machine::start_cartridge_ipl3(image)
+            .inspect_err(|_| format.startup_failure(StartupStage::Boot))
+            .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+        (sha256, machine)
+    };
     if expansion_pak {
         machine
             .install_expansion_pak()
@@ -847,11 +1286,31 @@ fn boot_cartridge(
     let mut native = matches!(engine, BootEngine::Native).then(pinch64_core::NativeCpu::default);
     let mut output = viewer::Transcript::default();
     let mut found_output;
+    let mut usb = sd_card::UsbLog::default();
+    // Output is drained and checked where an untraced run's slice ends, so
+    // tracing leaves the stop where it was.
+    let mut check_at = slice;
+    // (instructions retired before it, PC) for each traced instruction.
+    let mut trace: Vec<(u64, VirtualAddress)> = Vec::new();
     // Always issue one request so that a zero budget still checks the stop PC.
     loop {
+        // Step one instruction at a time only while recording; the prefix
+        // before the trace runs in bulk.
+        let recording =
+            report.retired >= limits.trace_from_retired && trace.len() < limits.trace_budget;
+        let step_limit = if recording {
+            1
+        } else if trace.len() < limits.trace_budget {
+            limits.trace_from_retired - report.retired
+        } else {
+            slice
+        };
+        let before = recording.then(|| (report.retired, machine.observe_cpu().pc));
         let request = RunRequest {
             stop_at: limits.stop_at,
-            instruction_budget: (limits.instruction_budget - report.retired).min(slice),
+            instruction_budget: (limits.instruction_budget - report.retired)
+                .min(check_at - report.retired)
+                .min(step_limit),
             event_at: None,
         };
         let step = match engine {
@@ -866,16 +1325,25 @@ fn boot_cartridge(
                 machine.run_native(request, native.as_mut().expect("native engine"))
             }
         };
+        if let Some(entry) = before
+            && step.retired == 1
+        {
+            trace.push(entry);
+        }
         report.retired += step.retired;
         report.exit = step.exit;
+        let ended = step.exit != ExecutionExit::BudgetExhausted
+            || report.retired >= limits.instruction_budget;
+        if !ended && report.retired < check_at {
+            continue;
+        }
+        check_at = report.retired.saturating_add(slice);
         found_output = output.append(
             machine.take_is_viewer_output(),
             limits.until_output.as_deref(),
         );
-        if found_output
-            || step.exit != ExecutionExit::BudgetExhausted
-            || report.retired >= limits.instruction_budget
-        {
+        usb.append(machine.take_sc64_usb_output());
+        if found_output || ended {
             break;
         }
     }
@@ -883,7 +1351,7 @@ fn boot_cartridge(
     report_publication_failure(native.as_ref());
     let sd_card_report = sd_card
         .as_ref()
-        .map(|_| sd_card::report(&machine, sd_card_out.as_deref()));
+        .map(|_| sd_card::report(&machine, sd_card_out.as_deref(), usb));
     let stop_at = limits.stop_at;
     let pc = result::hex64(machine.observe_cpu().pc.0);
     let state_digest = result::lower_hex(&machine.state_digest());
@@ -897,9 +1365,17 @@ fn boot_cartridge(
                     .expect("an exception needs CP0");
                 names.push(("epc", symbols.lookup(&machine, registers.epc)));
             }
-            (symbols.sha256(), names)
+            (symbols.sha256(), names, symbols.code(&machine))
         })
     });
+    let symbols = symbols.as_ref().and_then(|symbols| symbols.as_ref().ok());
+    let trace: Vec<_> = trace
+        .into_iter()
+        .map(|(retired, pc)| {
+            let name = symbols.map(|symbols| symbols.lookup(&machine, pc));
+            (retired, result::hex64(pc.0), name)
+        })
+        .collect();
     match format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -911,7 +1387,7 @@ fn boot_cartridge(
             }
             println!("State digest {state_digest}");
             match &names {
-                Some(Ok((sha256, names))) => {
+                Some(Ok((sha256, names, code))) => {
                     println!("Symbols SHA-256 {sha256}");
                     for (what, name) in names {
                         println!(
@@ -921,9 +1397,16 @@ fn boot_cartridge(
                             name.text()
                         );
                     }
+                    println!("Symbol code {}", code.text());
                 }
                 Some(Err(why)) => println!("Symbols rejected: {why}"),
                 None => {}
+            }
+            for (retired, pc, name) in &trace {
+                match name {
+                    Some(name) => println!("Trace {retired} {pc} {}", name.text()),
+                    None => println!("Trace {retired} {pc}"),
+                }
             }
             if let Some(ir_retired) = ir_retired {
                 println!("Engine integer-ir");
@@ -957,14 +1440,26 @@ fn boot_cartridge(
                 "state_digest": state_digest,
             });
             match &names {
-                Some(Ok((sha256, names))) => {
-                    json["symbols"] = serde_json::json!({ "sha256": sha256 });
+                Some(Ok((sha256, names, code))) => {
+                    json["symbols"] = serde_json::json!({ "sha256": sha256, "code": code });
                     for (what, name) in names {
                         json["symbols"][*what] = serde_json::to_value(name).expect("serializable");
                     }
                 }
                 Some(Err(why)) => json["symbols"] = serde_json::json!({ "rejected": why }),
                 None => {}
+            }
+            if limits.trace_budget > 0 {
+                json["trace"] = trace
+                    .iter()
+                    .map(|(retired, pc, name)| {
+                        let mut entry = serde_json::json!({ "retired": retired, "pc": pc });
+                        if let Some(name) = name {
+                            entry["symbol"] = serde_json::to_value(name).expect("serializable");
+                        }
+                        entry
+                    })
+                    .collect();
             }
             if let Some(ir_retired) = ir_retired {
                 json["execution"] = serde_json::json!({

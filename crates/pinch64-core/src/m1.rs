@@ -13,7 +13,10 @@ pub use si::{
     Accessory, CONTROLLER_PAK_BYTES, CartridgeClock, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
     GameBoyCartridgeError, GameBoyClock, GameBoyMapper, PakChange, PakChangeError,
 };
-pub use si::{ControllerPolls, ControllerState};
+pub use si::{
+    ControllerPolls, ControllerState, MOUSE_BUTTONS, MouseInput, SnapStationStatus, Utterance,
+    VoiceOutcomes,
+};
 pub use vi::{VideoError, VideoFrame};
 
 use crate::{GuestTime, Machine, RunReport, RunRequest, ri::RdramMap};
@@ -131,9 +134,10 @@ impl Machine {
 
     /// Connect a controller at port 1 if absent and set its held input. The
     /// input is sampled at a Joybus read request.
-    /// Returns `false`, changing nothing, without a controller port or inside a
-    /// tick whose host-rendered RDP submission has not finished: host input is
-    /// accepted only at finished tick boundaries.
+    /// Returns `false`, changing nothing, without a controller port, while
+    /// the mouse holds port 1, or inside a tick whose host-rendered RDP
+    /// submission has not finished: host input is accepted only at finished
+    /// tick boundaries.
     pub fn set_controller(&mut self, state: ControllerState) -> bool {
         if self.input_closed() {
             return false;
@@ -143,9 +147,7 @@ impl Machine {
             .as_mut()
             .map(|devices| &mut devices.si)
             .or(self.cartridge_si.as_mut());
-        let Some(si) = si else { return false };
-        si.set_controller(state);
-        true
+        si.is_some_and(|si| si.set_controller(state))
     }
 
     /// Connect, update or disconnect a standard controller in port 2, 3 or 4.
@@ -205,8 +207,9 @@ impl Machine {
     /// or 4, numbered as in [`Self::set_extra_controller`]. The slot keeps
     /// its accessory while the port is empty; the accessory answers only
     /// through a connected controller. An inserted accessory, a Controller
-    /// Pak with these contents, a Rumble Pak with its motor stopped or an
-    /// unpowered Transfer Pak, reports its insertion on the next status
+    /// Pak with these contents, a Rumble Pak with its motor stopped, an
+    /// unpowered Transfer Pak or a Bio Sensor whose pulse counts from this
+    /// tick, reports its insertion on the next status
     /// request that controller answers, and again after the port's
     /// controller is connected or disconnected, which also stops a Rumble
     /// Pak's motor and powers a Transfer Pak down. Returns `false`,
@@ -219,6 +222,99 @@ impl Machine {
         self.cartridge_si
             .as_mut()
             .is_some_and(|si| si.set_extra_pak(port, accessory, self.cpu.time))
+    }
+
+    /// Plug a Voice Recognition Unit, reset and with an empty dictionary,
+    /// into port 2, 3 or 4 (`port` 1–3), numbered as in
+    /// [`Self::set_extra_controller`]. The port then answers as the unit and
+    /// refuses a controller. Returns `false`, changing nothing, for another
+    /// port, without cartridge SI, inside an unfinished tick, with a unit
+    /// already plugged in, or while that port has a controller or a Pak.
+    /// The port's Pak slot then refuses accessories.
+    pub fn attach_voice_unit(&mut self, port: usize) -> bool {
+        if self.input_closed() {
+            return false;
+        }
+        self.cartridge_si
+            .as_mut()
+            .is_some_and(|si| si.attach_voice(port))
+    }
+
+    /// Tell the Voice Recognition Unit what the player said. It answers the
+    /// guest's next result request with that dictionary word, or with no
+    /// match. Returns `false`, changing nothing, without a unit, inside an
+    /// unfinished tick, when the unit is not listening or already heard
+    /// something, or for a word index outside its dictionary.
+    pub fn say(&mut self, utterance: Utterance) -> bool {
+        if self.input_closed() {
+            return false;
+        }
+        self.cartridge_si
+            .as_mut()
+            .is_some_and(|si| si.hear(utterance))
+    }
+
+    /// The Voice Recognition Unit's dictionary words in loading order, as
+    /// the guest passed them, or `None` without a unit.
+    pub fn voice_words(&self) -> Option<&[Box<[u8]>]> {
+        self.cartridge_si.as_ref()?.voice_words()
+    }
+
+    /// How many utterances the Voice Recognition Unit delivered to the
+    /// guest and how many init, start, stop or a reset discarded before the
+    /// guest read them, or `None` without a unit.
+    pub fn voice_outcomes(&self) -> Option<VoiceOutcomes> {
+        self.cartridge_si.as_ref()?.voice_outcomes()
+    }
+
+    /// The port of the Voice Recognition Unit, numbered as in
+    /// [`Self::attach_voice_unit`], or `None` without one.
+    pub fn voice_unit_port(&self) -> Option<usize> {
+        self.cartridge_si.as_ref()?.voice_port()
+    }
+
+    /// Whether the Voice Recognition Unit is listening and has heard
+    /// nothing yet.
+    pub fn voice_listening(&self) -> bool {
+        self.cartridge_si
+            .as_ref()
+            .is_some_and(|si| si.voice_listening())
+    }
+
+    /// Plug an N64 Mouse, with no motion and no buttons held, into `port`
+    /// (0–3, port 1 first), unplugging the controller there. The port then
+    /// answers as the mouse and refuses a controller. Returns `false`,
+    /// changing nothing, for another port, without cartridge SI, inside an
+    /// unfinished tick, with a mouse already plugged in, or while that port
+    /// has a Pak or the Voice Recognition Unit. The port's Pak slot then
+    /// refuses accessories.
+    pub fn attach_mouse(&mut self, port: usize) -> bool {
+        if self.input_closed() {
+            return false;
+        }
+        self.cartridge_si
+            .as_mut()
+            .is_some_and(|si| si.attach_mouse(port))
+    }
+
+    /// Hold the mouse's buttons (A and B, see [`MOUSE_BUTTONS`]) and add
+    /// its motion since the previous input. The guest's next read returns
+    /// the motion summed since its previous read, each axis saturating at a
+    /// signed byte. Returns `false`, changing nothing, without a mouse or
+    /// inside an unfinished tick.
+    pub fn move_mouse(&mut self, input: MouseInput) -> bool {
+        if self.input_closed() {
+            return false;
+        }
+        self.cartridge_si
+            .as_mut()
+            .is_some_and(|si| si.move_mouse(input))
+    }
+
+    /// The port of the mouse, numbered as in [`Self::attach_mouse`], or
+    /// `None` without one.
+    pub fn mouse_port(&self) -> Option<usize> {
+        self.cartridge_si.as_ref()?.mouse_port()
     }
 
     /// Committed contents of the Controller Pak in port 2, 3 or 4 (`port`
@@ -238,6 +334,18 @@ impl Machine {
     /// [`GameBoyCartridge::settle_clock`] on a copy before inserting it.
     pub fn extra_transfer_pak(&self, port: usize) -> Option<Option<&GameBoyCartridge>> {
         self.cartridge_si.as_ref()?.extra_transfer_pak(port)
+    }
+
+    /// The beats per minute of a Bio Sensor in controller `port + 1`
+    /// (`port` 0–3), or `None` without one there.
+    pub fn bio_sensor(&self, port: usize) -> Option<u16> {
+        self.cartridge_si.as_ref()?.bio_sensor(port)
+    }
+
+    /// The Snap Station in controller `port + 1` (`port` 0–3), or `None`
+    /// without one there.
+    pub fn snap_station(&self, port: usize) -> Option<SnapStationStatus> {
+        self.cartridge_si.as_ref()?.snap_station(port)
     }
 
     /// Whether the Rumble Pak in port 2, 3 or 4 (`port` 1–3) runs its motor,

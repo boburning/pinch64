@@ -821,6 +821,112 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
     assert_eq!(json["halt"]["pc"], "0xFFFFFFFF8000043C");
     assert_eq!(json["halt"]["ticks"], fields[0]["ticks"]);
 
+    // A halted run still fails, but its movie ends at the halted request
+    // and names the halt, so the stop can be shared and checked.
+    let movie = scratch.0.join("halt.movie");
+    let movie_path = movie.to_str().unwrap();
+    let (output, halted) = run_json(
+        &rom,
+        &["--fields", "3", "--replay-trace", "--movie-out", movie_path],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert_eq!(
+        halted["movie_out"],
+        serde_json::json!({"requests": 1, "written": true, "sha256": sha256_hex(text.as_bytes())})
+    );
+    assert!(
+        text.contains("\nend 1\nhalt unsupported_address\ntrace\n0 "),
+        "{text}"
+    );
+    assert_eq!(
+        text.lines().last(),
+        halted["fields"][0]["replay_trace"].as_str()
+    );
+    // The replay reproduces the halt at the same request: verified.
+    let (output, replay) = run_json(&rom, &["--movie", movie_path]);
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete");
+    assert_eq!(replay["movie"]["matched"], 1);
+    assert_eq!(replay["movie"]["halt"], "unsupported_address");
+    assert_eq!(replay["halt"]["kind"], "unsupported_address");
+    let text_run = pinch64(&[
+        "cartridge",
+        "run",
+        "--movie",
+        movie_path,
+        rom.to_str().unwrap(),
+    ]);
+    assert!(text_run.status.success());
+    assert!(
+        String::from_utf8_lossy(&text_run.stdout)
+            .contains("Movie halt unsupported_address during request 0"),
+    );
+    // Another recorded kind, or no `halt` line, fails the same replay.
+    let other = scratch.file(
+        "other.movie",
+        text.replacen("halt unsupported_address", "halt address_error", 1)
+            .as_bytes(),
+    );
+    let (output, replay) = run_json(&rom, &["--movie", other.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{replay}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(
+            "--movie: request 0 halted as unsupported_address, but the recording halted as address_error"
+        )
+    );
+    let unexpected = scratch.file(
+        "unexpected.movie",
+        text.replacen("halt unsupported_address\n", "", 1)
+            .as_bytes(),
+    );
+    let (output, replay) = run_json(&rom, &["--movie", unexpected.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete");
+    assert_eq!(replay["halt"]["kind"], "unsupported_address");
+    // A recorded halt that the replay does not reach fails too.
+    let idle = scratch.file("idle.z64", &image(&[video(), IDLE.to_vec()].concat(), &[]));
+    let idle_movie = scratch.0.join("idle.movie");
+    let (output, recorded) = run_json(
+        &idle,
+        &["--fields", "1", "--movie-out", idle_movie.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "{recorded}");
+    let idle_text = std::fs::read_to_string(&idle_movie).unwrap();
+    let claimed = scratch.file(
+        "claimed.movie",
+        idle_text
+            .replacen("\ntrace\n", "\nhalt unsupported_address\ntrace\n", 1)
+            .as_bytes(),
+    );
+    let (output, replay) = run_json(&idle, &["--movie", claimed.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{replay}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(
+            "--movie: the recording halted during request 0 as unsupported_address, but this run did not halt"
+        )
+    );
+    // A Pak change planned after the halt was never made: no movie.
+    let unmade = scratch.0.join("unmade.movie");
+    let (output, refused) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--pak-change",
+            "1:1=rumble",
+            "--movie-out",
+            unmade.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(refused["movie_out"]["written"], false);
+    assert!(!unmade.exists());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("--pak-change 1:1=rumble was not made by the end")
+    );
+
     let (output, mut observed) = run_json(
         &rom,
         &[
@@ -1698,6 +1804,18 @@ mod homebrew_scene;
 
 #[path = "cartridge_run/homebrew_crash.rs"]
 mod homebrew_crash;
+
+#[path = "cartridge_run/homebrew_overlay.rs"]
+mod homebrew_overlay;
+
+#[path = "cartridge_run/homebrew_gdb.rs"]
+mod homebrew_gdb;
+
+#[path = "cartridge_run/homebrew_usb.rs"]
+mod homebrew_usb;
+
+#[path = "cartridge_run/rollback.rs"]
+mod rollback;
 
 #[cfg(feature = "rdp")]
 #[path = "cartridge_run/coverage_restore.rs"]
@@ -3130,6 +3248,680 @@ fn a_recorded_trace_verifies_and_reports_the_first_changed_input() {
             "input",
         );
     }
+}
+
+#[test]
+fn a_movie_records_a_run_and_verifies_its_replay() {
+    let scratch = Scratch::new("movie");
+    let rom_bytes = controller_image();
+    let rom = scratch.file("poll.z64", &rom_bytes);
+    let input = scratch.file(
+        "play.script",
+        b"0 0x1000 0 0\n1 port 3 0x8000 5 -7\n1 port 4 0x0001 0 0\n2 0x8000 -2 9\n3 none\n3 port 2 0x0020 1 1\n",
+    );
+    let path = |name: &str| scratch.0.join(name).to_str().unwrap().to_owned();
+    let movie = path("run.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "4",
+            "--input",
+            input.to_str().unwrap(),
+            "--replay-trace",
+            "--movie-out",
+            &movie,
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert_eq!(
+        json["movie_out"],
+        serde_json::json!({"requests": 4, "written": true, "sha256": sha256_hex(text.as_bytes())})
+    );
+    // The movie names the build, rendering and start, then the script the
+    // run used and the trace rows it reported.
+    let rows: Vec<&str> = json["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field["replay_trace"].as_str().unwrap())
+        .collect();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "pinch64-movie 2");
+    assert!(
+        lines[1].starts_with("core ") && lines[1].len() == 69,
+        "{text}"
+    );
+    assert_eq!(
+        lines[2..14],
+        [
+            "render off",
+            // The test header declares no save, a North American game and
+            // no clock.
+            "cartridge save none television ntsc clock no",
+            &format!("program {}", sha256_hex(&rom_bytes)),
+            "start boot",
+            "0 0x1000 0 0",
+            "1 port 3 0x8000 5 -7",
+            "1 port 4 0x0001 0 0",
+            "2 0x8000 -2 9",
+            "3 none",
+            "3 port 2 0x0020 1 1",
+            "end 4",
+            "trace",
+        ]
+    );
+    assert_eq!(lines[14..], rows);
+
+    // The movie alone drives the same run, also across a restore, and every
+    // request matches. The report names the movie and the core builds.
+    for extra in [&[][..], &["--roundtrip-after", "2"], &["--fields", "4"]] {
+        let (output, json) = run_json(&rom, &[&["--movie", movie.as_str()], extra].concat());
+        assert!(output.status.success(), "{json}");
+        let report = &json["movie"];
+        assert_eq!(report["result"], "complete", "{report}");
+        assert_eq!(report["matched"], 4);
+        assert_eq!(report["core"]["same"], true);
+        assert_eq!(report["core"]["recorded"], &lines[1][5..]);
+        assert_eq!(json["requested_fields"], 4);
+        assert_eq!(
+            json["input"],
+            serde_json::json!({"source": "movie", "movie_sha256": sha256_hex(text.as_bytes())})
+        );
+        assert!(json.get("verify_trace").is_none());
+    }
+
+    let edited = |name: &str, from: &str, to: &str| {
+        assert!(text.contains(from), "{from}");
+        scratch.file(name, text.replacen(from, to, 1).as_bytes())
+    };
+    // Another button in request 2 diverges there, on the state column.
+    let changed = edited("changed.movie", "2 0x8000 -2 9", "2 0x4000 -2 9");
+    let (output, json) = run_json(&rom, &["--movie", changed.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["movie"]["result"], "diverged");
+    assert_eq!(json["movie"]["divergence"]["request"], 2);
+    assert_eq!(
+        json["movie"]["divergence"]["columns"],
+        serde_json::json!(["state"])
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--movie: request 2 differs in state")
+    );
+
+    // A movie from another core build still verifies, and says so.
+    let other_core = edited("core.movie", lines[1], &format!("core {}", "0".repeat(64)));
+    let text_run = pinch64(&[
+        "cartridge",
+        "run",
+        "--movie",
+        other_core.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert!(text_run.status.success());
+    let stdout = String::from_utf8(text_run.stdout).unwrap();
+    assert!(
+        stdout.contains(&format!("Movie core differs recorded {}", "0".repeat(64))),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Verify complete 4 of 4 requests matched"),
+        "{stdout}"
+    );
+
+    // Other launch choices, media, rendering, request counts or a damaged
+    // file are refused before the first request.
+    let truncated = scratch.file("short.movie", &text.as_bytes()[..text.len() - 20]);
+    let no_rows = edited("rows.movie", &format!("{}\n", rows[3]), "");
+    let rendered = edited("render.movie", "render off", "render 1");
+    let other_rom = edited("rom.movie", &sha256_hex(&rom_bytes), &"1".repeat(64));
+    let header = edited("header.movie", "pinch64-movie 2", "pinch64-movie 9");
+    let version_1 = edited("version-1.movie", "pinch64-movie 2", "pinch64-movie 1");
+    let movie_arg = |movie: &Path| vec!["--movie".to_owned(), movie.to_str().unwrap().to_owned()];
+    let original = PathBuf::from(&movie);
+    for args in [
+        movie_arg(&truncated),
+        movie_arg(&no_rows),
+        movie_arg(&rendered),
+        movie_arg(&other_rom),
+        movie_arg(&header),
+        movie_arg(&version_1),
+        [movie_arg(&original), vec!["--expansion-pak".to_owned()]].concat(),
+        [movie_arg(&original), vec!["--rumble-pak".to_owned()]].concat(),
+        [
+            movie_arg(&original),
+            vec!["--fields".to_owned(), "3".to_owned()],
+        ]
+        .concat(),
+    ] {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        assert_startup_error(&rom, &args, "input");
+    }
+
+    // A recording never replaces a file, and needs a whole run.
+    assert_startup_error(
+        &rom,
+        &["--fields", "4", "--movie-out", &movie],
+        "output_paths",
+    );
+    let conflict = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "4",
+        "--roundtrip-after",
+        "2",
+        "--movie-out",
+        &path("restored.movie"),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(!scratch.0.join("restored.movie").exists());
+}
+
+#[test]
+fn a_movie_refuses_a_build_that_resolves_the_cartridge_differently() {
+    let scratch = Scratch::new("movie-cartridge");
+    // Libdragon's header extension declares a 4 Kbit EEPROM.
+    let mut rom = image(&[video(), IDLE.to_vec()].concat(), &[]);
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x10");
+    let rom = scratch.file("eeprom.z64", &rom);
+    let save = scratch.file("eeprom.sav", &(0..512).map(|i| i as u8).collect::<Vec<_>>());
+    let save = save.to_str().unwrap();
+    let movie = scratch.0.join("eeprom.movie");
+    let movie = movie.to_str().unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &["--fields", "2", "--save", save, "--movie-out", movie],
+    );
+    assert!(output.status.success(), "{json}");
+    let text = std::fs::read_to_string(movie).unwrap();
+    let build_line = "cartridge save eeprom-512 television ntsc clock no";
+    assert_eq!(text.lines().nth(3), Some(build_line), "{text}");
+    let out = scratch.0.join("out.sav");
+    let out = out.to_str().unwrap();
+    let (output, json) = run_json(&rom, &["--movie", movie, "--save", save, "--save-out", out]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "complete");
+    std::fs::remove_file(out).unwrap();
+
+    // A build whose tables gave this image another save board, television
+    // or clock would run another machine: refused before the first
+    // request, and nothing is written.
+    for (index, movie_line) in [
+        "cartridge save eeprom-2048 television ntsc clock no",
+        "cartridge save none television ntsc clock no",
+        "cartridge save sram-32768 television ntsc clock no",
+        "cartridge save eeprom-512 television pal clock no",
+        "cartridge save eeprom-512 television ntsc clock yes",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let edited = scratch.file(
+            &format!("edited-{index}.movie"),
+            text.replacen(build_line, movie_line, 1).as_bytes(),
+        );
+        let output = assert_startup_error(
+            &rom,
+            &[
+                "--movie",
+                edited.to_str().unwrap(),
+                "--save",
+                save,
+                "--save-out",
+                out,
+            ],
+            "input",
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("recorded where the core resolved this image as `{movie_line}`, but this build resolves `{build_line}`")),
+            "{stderr}"
+        );
+        assert!(!Path::new(out).exists());
+    }
+    // The save a movie of another resolution was made with may not fit the
+    // board this build resolves, which boot would refuse; the movie's reason
+    // comes first.
+    let large = scratch.file("large.sav", &[0; 2048]);
+    let edited = scratch.file(
+        "large.movie",
+        text.replacen(
+            build_line,
+            "cartridge save eeprom-2048 television ntsc clock no",
+            1,
+        )
+        .as_bytes(),
+    );
+    let output = assert_startup_error(
+        &rom,
+        &[
+            "--movie",
+            edited.to_str().unwrap(),
+            "--save",
+            large.to_str().unwrap(),
+        ],
+        "input",
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("as `cartridge save eeprom-2048"));
+    // Without a movie, the same save is refused at boot.
+    assert_startup_error(
+        &rom,
+        &["--fields", "1", "--save", large.to_str().unwrap()],
+        "boot",
+    );
+}
+
+#[test]
+fn a_movie_records_pak_changes_where_they_took_effect() {
+    let scratch = Scratch::new("movie-paks");
+    // Poll once, then leave SI idle so the changes can apply.
+    let code = [poll_four_ports(), video(), IDLE.to_vec()].concat();
+    let rom = scratch.file("poll-once.z64", &image(&code, &poll_frame()));
+    let card = scratch.file("card.pak", &vec![0x5a; 32 * 1024]);
+    let other_card = scratch.file("other.pak", &vec![0xa5; 32 * 1024]);
+    let card = card.to_str().unwrap();
+    let movie = scratch.0.join("paks.movie");
+    let movie = movie.to_str().unwrap();
+    let planned = ["1:1=none", "2:3=rumble", "3:1=CARD"].map(|plan| plan.replace("CARD", card));
+    let changes = |plans: &[String]| -> Vec<String> {
+        plans
+            .iter()
+            .flat_map(|plan| ["--pak-change".to_owned(), plan.clone()])
+            .collect()
+    };
+    let strs = |args: &[String]| args.iter().map(String::clone).collect::<Vec<_>>();
+    let recording = [
+        strs(&["--fields".into(), "6".into(), "--rumble-pak".into()]),
+        changes(&planned),
+        strs(&["--movie-out".into(), movie.into()]),
+    ]
+    .concat();
+    let args: Vec<&str> = recording.iter().map(String::as_str).collect();
+    let (output, json) = run_json(&rom, &args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(json["movie_out"]["written"], true, "{json}");
+
+    // Each change is recorded at the request where it took effect. That is
+    // later than planned when the guest's serial work is in flight; here it
+    // is not, so the requests match the plan.
+    let made = json["pak_changes"].as_array().unwrap();
+    assert_eq!(made.len(), 3);
+    let card_sha = sha256_hex(&vec![0x5a; 32 * 1024]);
+    // The plan: remove port 1's Rumble Pak at 1, insert a Rumble Pak in
+    // port 3 at 2 and the card in port 1 at 3.
+    let expected: Vec<(u64, u64, String)> = vec![
+        (1, 1, "none".to_owned()),
+        (2, 3, "rumble".to_owned()),
+        (3, 1, format!("controller {card_sha}")),
+    ];
+    let mut reported: Vec<(u64, u64, String)> = made
+        .iter()
+        .map(|change| {
+            assert_eq!(change["outcome"], "done", "{change}");
+            let slot = match change["change"].as_str().unwrap() {
+                "controller" => format!("controller {card_sha}"),
+                other => other.to_owned(),
+            };
+            (
+                change["request"].as_u64().unwrap(),
+                change["port"].as_u64().unwrap(),
+                slot,
+            )
+        })
+        .collect();
+    reported.sort();
+    assert_eq!(reported, expected);
+    let text = std::fs::read_to_string(movie).unwrap();
+    let lines: Vec<String> = expected
+        .iter()
+        .map(|(request, port, slot)| format!("pak {request} {port} {slot}"))
+        .collect();
+    assert!(
+        text.contains(&format!("\nend 6\n{}\ntrace\n", lines.join("\n"))),
+        "{text}"
+    );
+
+    // Replaying needs one --pak-change per `pak` line, at its request.
+    let at_made: Vec<String> = expected
+        .iter()
+        .map(|(request, port, slot)| {
+            let target = if slot.starts_with("controller") {
+                card
+            } else {
+                slot.as_str()
+            };
+            format!("{request}:{port}={target}")
+        })
+        .collect();
+    let verify = |plans: &[String]| {
+        let args = [
+            strs(&["--movie".into(), movie.into(), "--rumble-pak".into()]),
+            changes(plans),
+        ]
+        .concat();
+        let args: Vec<String> = args;
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_json(&rom, &args)
+    };
+    let (output, json) = verify(&at_made);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "complete", "{json}");
+    assert_eq!(json["movie"]["matched"], 6);
+
+    // Missing, moved or different changes are refused before boot.
+    let moved = at_made[0].replacen(
+        &format!("{}:", expected[0].0),
+        &format!("{}:", expected[0].0 + 1),
+        1,
+    );
+    let other = at_made
+        .iter()
+        .map(|plan| plan.replace(card, other_card.to_str().unwrap()))
+        .collect::<Vec<_>>();
+    let extra = [at_made.clone(), vec!["4:2=rumble".to_owned()]].concat();
+    for plans in [
+        at_made[..2].to_vec(),
+        [vec![moved], at_made[1..].to_vec()].concat(),
+        other,
+        extra,
+    ] {
+        let (output, json) = verify(&plans);
+        assert_eq!(output.status.code(), Some(1), "{json}");
+        assert_eq!(json["stage"], "input", "{json}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("the movie's Pak changes are"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    // A movie without Pak changes refuses one too.
+    let plain = scratch.0.join("plain.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "6",
+            "--rumble-pak",
+            "--movie-out",
+            plain.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert!(!std::fs::read_to_string(&plain).unwrap().contains("\npak "));
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--movie",
+            plain.to_str().unwrap(),
+            "--rumble-pak",
+            "--pak-change",
+            "1:1=none",
+        ],
+    );
+    assert_eq!(json["stage"], "input", "{json}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("the movie's Pak changes are none"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // A refused change leaves no movie: port 2 has no Pak to remove.
+    let refused = scratch.0.join("refused.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--pak-change",
+            "1:2=none",
+            "--movie-out",
+            refused.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["movie_out"]["written"], false);
+    assert!(!refused.exists());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("was not made (outcome empty)"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// PIF frames for a Voice Recognition Unit in port 4, as ultralib's
+/// `src/voice` builds them: three skipped channels, a padding byte, the
+/// packet at address 0 (codeword 0), the end marker and the configure bit.
+fn voice_frames() -> Vec<u32> {
+    let write4 = |data: [u8; 4]| [vec![0xff, 7, 1, 0x0c, 0, 0], data.to_vec(), vec![0xff]].concat();
+    let read36 = [vec![0xff, 3, 37, 0x09, 0, 0], vec![0xff; 37]].concat();
+    // One dictionary word as osVoiceSetWord writes it: leading zeros, the
+    // marker 3, a zero halfword, the word's Shift JIS characters あ and い
+    // as little-endian halfwords, and a closing zero halfword.
+    let mut word = vec![0xff, 23, 1, 0x0a, 0, 0];
+    word.extend([0; 10]);
+    word.extend([3, 0, 0, 0, 0xa0, 0x82, 0xa2, 0x82, 0, 0]);
+    word.push(0xff);
+    let read2 = [vec![0xff, 3, 3, 0x0b, 0, 0], vec![0xff; 3]].concat();
+    // Init, room for one word, the word, the status read that loads it,
+    // then the loop: result, read the 36 result bytes, start again.
+    let packets = [
+        write4([0, 0, 1, 0]),
+        write4([2, 0, 1, 0]),
+        word,
+        read2,
+        write4([0, 0, 6, 0]),
+        read36,
+        write4([5, 0, 0, 0]),
+    ];
+    let mut bytes = Vec::new();
+    for packet in packets {
+        let mut frame = vec![0; 3];
+        frame.extend(packet);
+        frame.push(0xfe);
+        frame.resize(64, 0);
+        frame[63] = 1;
+        bytes.extend(frame);
+    }
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect()
+}
+
+/// Initialize the unit and load one word, then ask it for a result, read
+/// it, start recognition again and wait, over and over.
+fn voice_image() -> Vec<u8> {
+    const REPLY: u32 = PAYLOAD_END;
+    // The seven frames end at the payload's end, the last four at RDP_LIST.
+    const FRAMES: u32 = RDP_LIST - 3 * 64;
+    let frame = |index: u32| FRAMES + 64 * index;
+    let mut code = Vec::new();
+    for index in 0..4 {
+        code.extend(joybus_exchange(frame(index), REPLY));
+    }
+    code.extend(video());
+    let top = code.len();
+    for index in 4..7 {
+        code.extend(joybus_exchange(frame(index), REPLY));
+    }
+    // Listen for most of each lap, so that utterances find the unit
+    // listening at most request boundaries.
+    code.extend([
+        0x340b_8000, // t3 = 0x8000
+        0x256b_ffff, // t3 -= 1
+        0x1560_fffe, // until zero
+        0,
+    ]);
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    assert!(SEGMENT + 4 * code.len() as u32 <= FRAMES);
+    code.resize(((FRAMES - SEGMENT) / 4) as usize, 0);
+    let frames = voice_frames();
+    let (first, list) = frames.split_at(3 * 16);
+    code.extend(first);
+    image(&code, list)
+}
+
+#[test]
+fn a_movie_records_utterances_and_says_them_again() {
+    let scratch = Scratch::new("movie-voice");
+    let rom = scratch.file("voice.z64", &voice_image());
+    let path = |name: &str| scratch.0.join(name).to_str().unwrap().to_owned();
+    let movie = path("voice.movie");
+    let stderr = |output: &Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "8",
+            "--voice-unit",
+            "4",
+            "--say",
+            "2=none",
+            "--say",
+            "2=none",
+            "--movie-out",
+            &movie,
+        ],
+    );
+    assert!(output.status.success(), "{json} {}", stderr(&output));
+    assert_eq!(
+        json["voice_unit"]["dictionary"],
+        serde_json::json!(["82a082a2"])
+    );
+    assert_eq!(json["voice_unit"]["names"], serde_json::json!(["あい"]));
+    let said = &json["voice_unit"]["said"];
+    assert_eq!(said[0]["outcome"], "answered", "{json}");
+    let request = said[0]["request"].as_u64().unwrap();
+    assert!((2..8).contains(&request), "{json}");
+    // The second waits until the game has read the first.
+    assert_eq!(said[1]["outcome"], "answered", "{json}");
+    let second = said[1]["request"].as_u64().unwrap();
+    assert!((request + 1..8).contains(&second), "{json}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert!(
+        text.contains(&format!(
+            "\nend 8\nvoice-unit 4\nsay {request} none\nsay {second} none\ntrace\n"
+        )),
+        "{text}"
+    );
+
+    // The movie plugs in the unit and says each word at its request.
+    let (output, json) = run_json(&rom, &["--movie", &movie]);
+    assert!(output.status.success(), "{json} {}", stderr(&output));
+    assert_eq!(json["movie"]["result"], "complete", "{json}");
+    for (said, at) in json["voice_unit"]["said"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([request, second])
+    {
+        assert_eq!(said["request"], at, "{json}");
+        assert_eq!(said["planned"], at, "{json}");
+        assert_eq!(said["outcome"], "answered", "{json}");
+    }
+    assert_eq!(json["voice_unit"]["said"].as_array().unwrap().len(), 2);
+
+    // Without the utterance, or without the unit, the run differs.
+    let edit = |name: &str, from: &str, to: &str| {
+        let edited = path(name);
+        assert!(text.contains(from));
+        std::fs::write(&edited, text.replacen(from, to, 1)).unwrap();
+        edited
+    };
+    // The unit's state is part of each row, so the run without the unit
+    // differs at once and the one without the utterance where it was said.
+    for (edited, differs) in [
+        (
+            edit("unsaid.movie", &format!("say {request} none\n"), ""),
+            request,
+        ),
+        (
+            edit(
+                "no-unit.movie",
+                &format!("voice-unit 4\nsay {request} none\nsay {second} none\n"),
+                "",
+            ),
+            0,
+        ),
+    ] {
+        let (output, json) = run_json(&rom, &["--movie", &edited]);
+        assert_eq!(output.status.code(), Some(1), "{json}");
+        assert_eq!(json["movie"]["result"], "diverged", "{json}");
+        assert_eq!(json["movie"]["divergence"]["request"], differs, "{json}");
+    }
+    // The run without the first utterance stops there, before the second.
+    let (output, _) = run_json(&rom, &["--movie", &path("unsaid.movie")]);
+    assert!(
+        stderr(&output).contains(&format!(
+            "--movie `say {second} none`: not reached before the run ended"
+        )),
+        "{}",
+        stderr(&output)
+    );
+
+    // Before the first field the unit is not listening, so it refuses.
+    let early = edit("early.movie", &format!("say {request} none"), "say 0 none");
+    let (output, json) = run_json(&rom, &["--movie", &early]);
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert!(
+        stderr(&output).contains("--movie `say 0 none`: the unit refused it before request 0"),
+        "{}",
+        stderr(&output)
+    );
+
+    // The movie's unit replaces the options.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--movie",
+        &movie,
+        "--voice-unit",
+        "4",
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("cannot be used with"),
+        "{}",
+        stderr(&output)
+    );
+
+    // A word the dictionary lacks is never said, so no movie is written.
+    let unsaid = path("word.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "4",
+            "--voice-unit",
+            "4",
+            "--say",
+            "1=1",
+            "--movie-out",
+            &unsaid,
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["movie_out"]["written"], false, "{json}");
+    assert!(!Path::new(&unsaid).exists());
+    assert!(
+        stderr(&output)
+            .contains("--movie-out: an utterance planned by --say was not said or not read"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[test]
@@ -4850,7 +5642,7 @@ fn migrated_sram_progress_continues_in_a_cold_run() {
     let sources = [
         ("mupen64plus", scratch.file("Counter.sra", &sra)),
         ("combined", scratch.file("Counter.srm", &srm)),
-        ("project64", scratch.file("COUNTER.sra", &sra[..4])),
+        ("project64", scratch.file("Project64.sra", &sra[..4])),
     ];
     for (profile, source) in sources {
         let original = std::fs::read(&source).unwrap();
@@ -4868,8 +5660,8 @@ fn migrated_sram_progress_continues_in_a_cold_run() {
             "json",
             source.to_str().unwrap(),
         ]);
+        assert!(output.status.success(), "{profile}: {output:?}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert!(output.status.success(), "{report}");
         assert_eq!(report["image"]["board"], "SRAM 32768 bytes");
         assert_eq!(report["image"]["mismatch"], Value::Null);
         let ends_early = report["uncertainties"]
@@ -5067,4 +5859,1686 @@ fn migrate_save_refuses_mismatches_without_writing() {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(!back.exists());
     }
+}
+
+#[test]
+fn cheats_reach_the_value_a_program_keeps_in_a_dirty_cache_line() {
+    let scratch = Scratch::new("cheats");
+    // The program stores 3 at 0x8000_3000 (cached), so the word lives in a
+    // dirty data-cache line over zeroed RDRAM. It then copies the cached
+    // word to uncached 0xA000_3100 forever, so RDRAM at 0x3100 shows what
+    // the program reads.
+    let code = [
+        video(),
+        vec![
+            0x3c08_8000, // lui t0, 0x8000
+            0x3508_3000, // ori t0, t0, 0x3000
+            0x3c0a_a000, // lui t2, 0xa000
+            0x354a_3100, // ori t2, t2, 0x3100
+            0x2409_0003, // addiu t1, zero, 3
+            0xad09_0000, // sw t1, 0(t0)
+            0x8d0b_0000, // loop: lw t3, 0(t0)
+            0xad4b_0000, // sw t3, 0(t2)
+            0x1000_fffd, // beq zero, zero, loop
+            0,
+        ],
+    ]
+    .concat();
+    let rom = scratch.file("lives.z64", &image(&code, &[]));
+    let word = |value: u8| sha256_hex(&[0, 0, 0, value]);
+    let run = |name: &str, cheats: &str| {
+        let file = scratch.file(name, cheats.as_bytes());
+        let (output, json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "3",
+                "--cheats",
+                file.to_str().unwrap(),
+                "--memory",
+                "0x3100:4",
+                "--memory",
+                "0x3000:4",
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+        assert_eq!(json["cheats"]["sha256"], sha256_hex(cheats.as_bytes()));
+        let seen = json["memory"][0]["sha256"].as_str().unwrap().to_owned();
+        let rdram = json["memory"][1]["sha256"].as_str().unwrap().to_owned();
+        (json["cheats"].clone(), seen, rdram)
+    };
+    // Without a cheat, the program reads its own 3 and RDRAM stays stale.
+    let (report, seen, rdram) = run("none.cht", "# nothing\n");
+    assert_eq!(report["codes"], 0);
+    assert_eq!(report["stores"], 0);
+    assert_eq!(report["skipped"], 0);
+    assert_eq!((seen, rdram), (word(3), word(0)));
+    // A cached store reaches the line the program reads. Codes apply only
+    // while the VI is enabled: the program enables it during request 0,
+    // so they apply before requests 1 and 2.
+    let (report, seen, rdram) = run("cached.cht", "80003003 0063\n");
+    assert_eq!(report["codes"], 1);
+    assert_eq!(report["stores"], 2);
+    assert_eq!(report["skipped"], 0);
+    assert_eq!((seen, rdram), (word(0x63), word(0)));
+    // The text report names the file and what it did.
+    let text = scratch.file("text.cht", b"80003003 0063\n");
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "3",
+        "--cheats",
+        text.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let expected = format!(
+        "Cheats 1 codes SHA-256 {} stores 2 skipped 0",
+        sha256_hex(b"80003003 0063\n")
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&expected));
+    // An uncached store reaches RDRAM only; the program keeps its line.
+    let (_, seen, rdram) = run("uncached.cht", "A0003003 0063\n");
+    assert_eq!((seen, rdram), (word(3), word(0x63)));
+    // A conditional reads what the program would: 3 matches once, then the
+    // store has changed it; 4 never matches.
+    let (report, seen, _) = run("once.cht", "D0003003 0003\n80003003 0063\n");
+    assert_eq!(report["stores"], 1);
+    assert_eq!(seen, word(0x63));
+    let (report, seen, _) = run("never.cht", "D0003003 0004\n80003003 0063\n");
+    assert_eq!(report["stores"], 0);
+    assert_eq!(seen, word(3));
+    // A boot-time code stores once, when codes start before request 1,
+    // and the program keeps the value.
+    let (report, seen, _) = run("boot.cht", "F0003003 0063\n");
+    assert_eq!(report["codes"], 1);
+    assert_eq!(report["stores"], 1);
+    assert_eq!(seen, word(0x63));
+
+    // A file with an unsupported code or an address beyond installed RDRAM
+    // is refused before boot.
+    for (name, text) in [
+        ("button.cht", "D8003000 0001\n80003000 0001\n"),
+        ("high.cht", "80400000 0001\n"),
+    ] {
+        let file = scratch.file(name, text.as_bytes());
+        let output = assert_startup_error(
+            &rom,
+            &["--fields", "1", "--cheats", file.to_str().unwrap()],
+            "input",
+        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--cheats"));
+    }
+    let high = scratch.file("high-8.cht", b"80400000 0001\n");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--expansion-pak",
+            "--cheats",
+            high.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    // A file that names its cartridges runs only on one of them.
+    let rom_sha256 = sha256_hex(&std::fs::read(&rom).unwrap());
+    let (report, seen, _) = run(
+        "named.cht",
+        &format!("cartridge NZZE 00\ncartridge sha256 {rom_sha256}\n80003003 0063\n"),
+    );
+    assert_eq!(report["stores"], 2);
+    assert_eq!(seen, word(0x63));
+    let other = scratch.file("other.cht", b"cartridge NZZE 00\n80003003 0063\n");
+    let output = assert_startup_error(
+        &rom,
+        &["--fields", "1", "--cheats", other.to_str().unwrap()],
+        "input",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the codes are for cartridge NZZE 00, but this cartridge is")
+            && stderr.contains(&rom_sha256),
+        "{stderr}"
+    );
+    // A movie records the codes and its replay applies them. Comments,
+    // blank lines and extra spaces do not reach the movie.
+    let cached = scratch.file("movie.cht", b"# lives\n\n80003003  0063\n");
+    let movie = scratch.0.join("cheat.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--cheats",
+            cached.to_str().unwrap(),
+            "--movie-out",
+            movie.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie_out"]["written"], true, "{json}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert!(
+        text.contains("\nend 3\ncheat 80003003 0063\ntrace\n"),
+        "{text}"
+    );
+    let replay = |movie: &std::path::Path| {
+        run_json(
+            &rom,
+            &["--movie", movie.to_str().unwrap(), "--memory", "0x3100:4"],
+        )
+    };
+    let (output, json) = replay(&movie);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "complete", "{json}");
+    assert_eq!(json["movie"]["matched"], 3, "{json}");
+    assert_eq!(json["cheats"]["codes"], 1, "{json}");
+    assert_eq!(json["cheats"]["stores"], 2, "{json}");
+    assert_eq!(json["cheats"]["sha256"], sha256_hex(b"80003003 0063\n"));
+    assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
+    // A trace binds no cheats, as it binds no input: verifying the movie's
+    // rows needs the same cheat file again.
+    let trace = scratch.file(
+        "cheat.trace",
+        text.split("\ntrace\n").nth(1).unwrap().as_bytes(),
+    );
+    let verify = |cheats: Option<&std::path::Path>| {
+        let mut args = vec!["--fields", "3", "--verify-trace", trace.to_str().unwrap()];
+        if let Some(cheats) = cheats {
+            args.extend(["--cheats", cheats.to_str().unwrap()]);
+        }
+        run_json(&rom, &args)
+    };
+    let (output, json) = verify(Some(&cached));
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["verify_trace"]["result"], "complete", "{json}");
+    let (output, json) = verify(None);
+    assert!(!output.status.success(), "{json}");
+    assert_eq!(json["verify_trace"]["divergence"]["request"], 1, "{json}");
+    // A snapshot keeps the active cheats, so a run restores its own
+    // checkpoint and goes on applying them.
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--cheats",
+            cached.to_str().unwrap(),
+            "--roundtrip-after",
+            "1",
+            "--memory",
+            "0x3100:4",
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["cheats"]["stores"], 2, "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
+    // Without its cheat line the replay runs another game from request 1,
+    // where the codes first applied.
+    let bare = scratch.file(
+        "bare.movie",
+        text.replace("cheat 80003003 0063\n", "").as_bytes(),
+    );
+    let (output, json) = replay(&bare);
+    assert!(!output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "diverged", "{json}");
+    assert_eq!(json["movie"]["divergence"]["request"], 1, "{json}");
+    assert!(json["cheats"].is_null(), "{json}");
+    // A movie's code that the start line's RDRAM cannot hold is refused
+    // before boot, and the replay refuses another cheat file.
+    let high_movie = scratch.file(
+        "high.movie",
+        text.replace("cheat 80003003 0063", "cheat 80400000 0001")
+            .as_bytes(),
+    );
+    let output = assert_startup_error(&rom, &["--movie", high_movie.to_str().unwrap()], "input");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("the `cheat` lines"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let conflict = pinch64(&[
+        "cartridge",
+        "run",
+        "--movie",
+        movie.to_str().unwrap(),
+        "--cheats",
+        cached.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    // Code-record files do not record cheats.
+    let conflict = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--cheats",
+        high.to_str().unwrap(),
+        "--code-verify",
+        high.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    // A button code stores only at the requests where the script holds the
+    // GameShark button. Codes start before request 1, so a press at 0 does
+    // nothing, and one at 2 stores once.
+    let button = scratch.file("button-code.cht", b"88003003 0063\n");
+    let pressed = |presses: &[&str], movie: Option<&std::path::Path>| {
+        let mut args = vec![
+            "--fields",
+            "3",
+            "--cheats",
+            button.to_str().unwrap(),
+            "--memory",
+            "0x3100:4",
+        ];
+        for press in presses {
+            args.extend(["--gameshark-press", press]);
+        }
+        if let Some(movie) = movie {
+            args.extend(["--movie-out", movie.to_str().unwrap()]);
+        }
+        let (output, json) = run_json(&rom, &args);
+        assert!(output.status.success(), "{json}");
+        json
+    };
+    let json = pressed(&[], None);
+    assert_eq!(json["cheats"]["stores"], 0, "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(3), "{json}");
+    let json = pressed(&["0"], None);
+    assert_eq!(json["cheats"]["stores"], 0, "{json}");
+    let button_movie = scratch.0.join("button.movie");
+    let json = pressed(&["2", "0", "2"], Some(&button_movie));
+    assert_eq!(json["cheats"]["stores"], 1, "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
+    // The movie records each press the run covers once, in order, and its
+    // replay holds the button at the same requests.
+    let text = std::fs::read_to_string(&button_movie).unwrap();
+    assert!(
+        text.contains("\ncheat 88003003 0063\ngameshark 0\ngameshark 2\ntrace\n"),
+        "{text}"
+    );
+    let (output, json) = replay(&button_movie);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "complete", "{json}");
+    assert_eq!(json["cheats"]["stores"], 1, "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
+    // Without its press the replay diverges at the request it stored in.
+    let unpressed = scratch.file(
+        "unpressed.movie",
+        text.replace("gameshark 2\n", "").as_bytes(),
+    );
+    let (output, json) = replay(&unpressed);
+    assert!(!output.status.success(), "{json}");
+    assert_eq!(json["movie"]["divergence"]["request"], 2, "{json}");
+    // A press beyond the run is refused, as for the other per-request
+    // options.
+    let output = assert_startup_error(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--cheats",
+            button.to_str().unwrap(),
+            "--gameshark-press",
+            "3",
+        ],
+        "input",
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--gameshark-press"));
+    // A press needs a cheat file, and the replay takes its presses from
+    // the movie alone.
+    let conflict = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--gameshark-press",
+        "0",
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    let conflict = pinch64(&[
+        "cartridge",
+        "run",
+        "--movie",
+        button_movie.to_str().unwrap(),
+        "--gameshark-press",
+        "1",
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+}
+
+/// A BPS patch, built by the public format specification, that copies
+/// `source` but replaces the byte at `at` with `value`.
+fn bps_replacing(source: &[u8], at: usize, value: u8) -> Vec<u8> {
+    fn number(mut value: u64, out: &mut Vec<u8>) {
+        loop {
+            let low = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                out.push(0x80 | low);
+                return;
+            }
+            out.push(low);
+            value -= 1;
+        }
+    }
+    let mut target = source.to_vec();
+    target[at] = value;
+    let mut bytes = b"BPS1".to_vec();
+    number(source.len() as u64, &mut bytes);
+    number(target.len() as u64, &mut bytes);
+    number(0, &mut bytes);
+    // SourceRead (action 0) up to the byte, TargetRead it, SourceCopy the
+    // rest.
+    number((at as u64 - 1) << 2, &mut bytes);
+    number(1, &mut bytes);
+    bytes.push(value);
+    number(((source.len() - at - 1) as u64 - 1) << 2 | 2, &mut bytes);
+    number((at as u64 + 1) << 1, &mut bytes);
+    bytes.extend_from_slice(&crc32fast::hash(source).to_le_bytes());
+    bytes.extend_from_slice(&crc32fast::hash(&target).to_le_bytes());
+    let crc = crc32fast::hash(&bytes);
+    bytes.extend_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn a_bps_patch_changes_the_image_that_boots_and_its_identity() {
+    let scratch = Scratch::new("patch");
+    // The program stores 3 to uncached RDRAM at 0x3100 and stops.
+    let code = [
+        video(),
+        vec![
+            0x3c0a_a000, // lui t2, 0xa000
+            0x354a_3100, // ori t2, t2, 0x3100
+            0x2409_0003, // addiu t1, zero, 3
+            0xad49_0000, // loop: sw t1, 0(t2)
+            0x1000_fffe, // beq zero, zero, loop
+            0,
+        ],
+    ]
+    .concat();
+    let original = image(&code, &[]);
+    let rom = scratch.file("plain.z64", &original);
+    let at = original
+        .windows(4)
+        .position(|word| word == [0x24, 0x09, 0x00, 0x03])
+        .unwrap()
+        + 3;
+    let patch = bps_replacing(&original, at, 0x63);
+    let patch_file = scratch.file("lives.bps", &patch);
+    let mut patched = original.clone();
+    patched[at] = 0x63;
+    let word = |value: u8| sha256_hex(&[0, 0, 0, value]);
+    let run = |rom: &Path, patches: &[&Path]| {
+        let mut args = vec!["--fields", "2", "--memory", "0x3100:4"];
+        for patch in patches {
+            args.extend(["--patch", patch.to_str().unwrap()]);
+        }
+        run_json(rom, &args)
+    };
+    let (output, json) = run(&rom, &[]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(3), "{json}");
+    assert!(json["patches"].is_null());
+    // Patched, the program stores 0x63, and the run's identity is the
+    // patched image's; the report names the original and the patch.
+    let (output, json) = run(&rom, &[&patch_file]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(0x63), "{json}");
+    assert_eq!(json["cartridge_sha256"], sha256_hex(&patched));
+    assert_eq!(json["patches"]["original_sha256"], sha256_hex(&original));
+    assert_eq!(json["patches"]["applied"][0]["sha256"], sha256_hex(&patch));
+    assert_eq!(json["patches"]["applied"][0]["source"], "as_given");
+    // A byte-swapped dump of the same image takes the same patch through
+    // its canonical order and boots the same patched image.
+    let mut swapped = original.clone();
+    for pair in swapped.as_chunks_mut::<2>().0 {
+        pair.swap(0, 1);
+    }
+    let v64 = scratch.file("plain.v64", &swapped);
+    let (output, json) = run(&v64, &[&patch_file]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["cartridge_sha256"], sha256_hex(&patched));
+    assert_eq!(json["patches"]["applied"][0]["source"], "canonical");
+    // Patches apply in order: a second patch made for the first's result
+    // applies after it, and in the other order the first one is refused.
+    let second = scratch.file("more.bps", &bps_replacing(&patched, at, 0x44));
+    let (output, json) = run(&rom, &[&patch_file, &second]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["memory"][0]["sha256"], word(0x44), "{json}");
+    let output = assert_startup_error(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--patch",
+            second.to_str().unwrap(),
+            "--patch",
+            patch_file.to_str().unwrap(),
+        ],
+        "input",
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("it was made for another image"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // A damaged patch is refused, and neither file changes.
+    let mut damaged = patch.clone();
+    damaged[8] ^= 1;
+    let damaged = scratch.file("damaged.bps", &damaged);
+    let output = assert_startup_error(
+        &rom,
+        &["--fields", "1", "--patch", damaged.to_str().unwrap()],
+        "input",
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("damaged"));
+    // A patch whose result is no cartridge image is refused as the patched
+    // image, not as the file.
+    let broken = scratch.file("broken.bps", &bps_replacing(&original, 1, 0x00));
+    let output = assert_startup_error(
+        &rom,
+        &["--fields", "1", "--patch", broken.to_str().unwrap()],
+        "input",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the patched image") && !stderr.contains("plain.z64"),
+        "{stderr}"
+    );
+    // An output path that names a patch is refused before anything runs.
+    let movie_over_patch = assert_startup_error(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--patch",
+            patch_file.to_str().unwrap(),
+            "--movie-out",
+            patch_file.to_str().unwrap(),
+        ],
+        "output_paths",
+    );
+    assert!(String::from_utf8_lossy(&movie_over_patch.stderr).contains("--patch"));
+    assert_eq!(std::fs::read(&rom).unwrap(), original);
+    assert_eq!(std::fs::read(&patch_file).unwrap(), patch);
+    // A movie of the patched run binds the patched image: its replay needs
+    // the patch again.
+    let movie = scratch.0.join("patched.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--patch",
+            patch_file.to_str().unwrap(),
+            "--movie-out",
+            movie.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--movie",
+            movie.to_str().unwrap(),
+            "--patch",
+            patch_file.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["movie"]["result"], "complete", "{json}");
+    let (output, json) = run_json(&rom, &["--movie", movie.to_str().unwrap()]);
+    assert!(!output.status.success(), "{json}");
+}
+
+#[test]
+fn a_mouse_reports_scripted_motion_once_per_read() {
+    let scratch = Scratch::new("mouse");
+    let rom = scratch.file("poll.z64", &controller_image());
+    // Port 1 holds the mouse: A and motion (5, -3), then B and no motion,
+    // then (100, 100). A script entry holds until the next, so each request
+    // moves the mouse again.
+    let input = scratch.file(
+        "mouse.script",
+        b"0 0x8000 5 -3\n0 port 3 0x1000 7 7\n1 0x4000 0 0\n2 0x0000 100 100\n",
+    );
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "4",
+            "--mouse",
+            "1",
+            "--input",
+            input.to_str().unwrap(),
+            "--controller-polls",
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["mouse"]["port"], 1, "{json}");
+    let polls = |request: usize| json["fields"][request]["polls"][0].clone();
+    // The guest polls many times a request: the first read of a request
+    // takes its motion, and later reads see none.
+    for (request, buttons, motion) in [
+        (0, 0x80, [5, 0xfd]),
+        (1, 0x40, [0, 0]),
+        (2, 0x00, [100, 100]),
+        (3, 0x00, [100, 100]),
+    ] {
+        let port = polls(request);
+        assert!(port["count"].as_u64().unwrap() > 1, "{json}");
+        assert_eq!(
+            port["first"]["bytes"],
+            serde_json::json!([buttons, 0, motion[0], motion[1]]),
+            "{json}"
+        );
+        assert_eq!(
+            port["bytes"],
+            serde_json::json!([buttons, 0, 0, 0]),
+            "{json}"
+        );
+    }
+    // Port 3's controller still reads its own scripted stick.
+    assert_eq!(
+        json["fields"][0]["polls"][2]["bytes"],
+        serde_json::json!([0x10, 0, 7, 7])
+    );
+
+    // Poll input expects controllers only.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--mouse",
+        "1",
+        "--poll-input",
+        input.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+
+    // The mouse has no Pak slot.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--mouse",
+        "1",
+        "--rumble-pak",
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--mouse port 1, which must be free"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // A movie names the mouse's port, and its script holds the mouse's
+    // input, so a replay needs no --mouse and matches every request.
+    let movie = scratch.0.join("mouse.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "4",
+            "--mouse",
+            "1",
+            "--input",
+            input.to_str().unwrap(),
+            "--movie-out",
+            movie.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert!(text.contains("\n0 0x8000 5 -3\n"), "{text}");
+    assert!(text.contains("\nend 4\nmouse 1\ntrace\n"), "{text}");
+    let (output, replay) = run_json(&rom, &["--movie", movie.to_str().unwrap()]);
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete", "{replay}");
+    assert_eq!(replay["mouse"]["port"], 1, "{replay}");
+    // Without the line, port 1 is a controller and the run differs.
+    let plain = scratch.file("plain.movie", text.replace("mouse 1\n", "").as_bytes());
+    let (_, replay) = run_json(&rom, &["--movie", plain.to_str().unwrap()]);
+    assert_eq!(replay["movie"]["result"], "diverged", "{replay}");
+    // A Pak option on the movie's mouse port is refused.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--rumble-pak",
+        "--movie",
+        movie.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("the movie's `mouse` line names port 1, which must be free"),
+        "{output:?}"
+    );
+    // The movie supplies the mouse, so --mouse is refused beside it.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--mouse",
+        "1",
+        "--movie",
+        movie.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+}
+
+/// Read block 0xc000 (address CRC 0x1b) on port 1 once, after a status
+/// query on every port reports the insertion.
+fn bio_sensor_image() -> Vec<u8> {
+    let frames = [pak_frame(1, &[0x02, 0xc0, 0x1b], 33)];
+    let mut code = vec![0x3c08_a000]; // t0 = uncached RDRAM
+    for (offset, word) in [
+        (0, 0x0103_0000),
+        (4, 0x0000_0103),
+        (8, 0x0000_0000),
+        (12, 0x0103_0000),
+        (16, 0x0000_0103),
+        (20, 0x0000_0000),
+        (24, 0xfe00_0000),
+        (60, 1),
+    ] {
+        code.extend(store(PAK_STATUS_FRAME + offset, word));
+    }
+    code.extend(joybus_exchange(PAK_STATUS_FRAME, PAK_REPLIES));
+    code.extend(joybus_exchange(RDP_LIST, PAK_REPLIES));
+    code.extend(video());
+    code.extend(IDLE);
+    let words: Vec<u32> = frames
+        .as_flattened()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect();
+    image(&code, &words)
+}
+
+#[test]
+fn a_bio_sensor_answers_its_pulse_block_and_is_reported() {
+    let scratch = Scratch::new("bio-sensor");
+    let rom = scratch.file("bio.z64", &bio_sensor_image());
+    // The data follows the packet's TX, RX, command and two address bytes.
+    let data = format!("{:#x}:33", PAK_REPLIES + 5);
+    // Zero beats per minute rests: every byte 0x03, then their CRC.
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--bio-sensor",
+            "1=0",
+            "--bio-sensor",
+            "3=72",
+            "--memory",
+            &data,
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    let mut expected = vec![0x03; 32];
+    // The Joybus data CRC (polynomial 0x85) of 32 0x03 bytes.
+    expected.push(0xb8);
+    assert_eq!(
+        report["memory"][0]["sha256"],
+        sha256_hex(&expected).as_str()
+    );
+    assert_eq!(
+        report["paks"],
+        serde_json::json!([
+            {"kind": "bio_sensor", "beats_per_minute": 0},
+            null,
+            {"kind": "bio_sensor", "beats_per_minute": 72},
+            null,
+        ])
+    );
+    // A movie names each sensor and its rate, and a replay fits them.
+    let rom_path = rom.to_str().unwrap();
+    let movie = scratch.0.join("bio.movie");
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--bio-sensor",
+        "1=0",
+        "--bio-sensor",
+        "3=72",
+        "--movie-out",
+        movie.to_str().unwrap(),
+        rom_path,
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    assert!(
+        text.contains("\nend 1\nbio-sensor 1 0\nbio-sensor 3 72\ntrace\n"),
+        "{text}"
+    );
+    let (output, replay) = run_json(&rom, &["--movie", movie.to_str().unwrap()]);
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete", "{replay}");
+    assert_eq!(replay["paks"], report["paks"], "{replay}");
+    // Another rate on port 1 beats in the read block, so the run differs.
+    let other = scratch.file(
+        "other.movie",
+        text.replace("bio-sensor 1 0\n", "bio-sensor 1 150\n")
+            .as_bytes(),
+    );
+    let (_, replay) = run_json(&rom, &["--movie", other.to_str().unwrap()]);
+    assert_eq!(replay["movie"]["result"], "diverged", "{replay}");
+    // The movie fits the sensors, so a Pak option on their port is refused.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--rumble-pak",
+        "--movie",
+        movie.to_str().unwrap(),
+        rom_path,
+    ]);
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("port 1 holds the movie's Bio Sensor, but the options put a Pak there"),
+        "{output:?}"
+    );
+    // One Pak a port, ports 1–4 and whole rates; options are refused
+    // beside a movie, which fits the sensors itself.
+    for (extra, reason) in [
+        (
+            ["--bio-sensor", "1=60", "--rumble-pak"].as_slice(),
+            "more than one Pak for port 1",
+        ),
+        (&["--bio-sensor", "5=60"], "a port from 1 to 4"),
+        (
+            &["--bio-sensor", "1=fast"],
+            "a whole number of beats per minute",
+        ),
+        (
+            &["--bio-sensor", "1=60", "--movie", movie.to_str().unwrap()],
+            "cannot be used with",
+        ),
+    ] {
+        let output =
+            pinch64(&[&["cartridge", "run", "--fields", "1"], extra, &[rom_path]].concat());
+        assert!(!output.status.success(), "{extra:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{extra:?}: {stderr}");
+    }
+    // A script that declares a start describes a console without it.
+    let script = format!(
+        "program {}\nstart boot\n0 0x0000 0 0\nend 1\n",
+        sha256_hex(&bio_sensor_image())
+    );
+    let input = scratch.file("bio.script", script.as_bytes());
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--bio-sensor",
+        "1=60",
+        "--input",
+        input.to_str().unwrap(),
+        rom_path,
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("omit --bio-sensor"), "{stderr}");
+    // Text output names the sensor.
+    let text = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--bio-sensor",
+        "2=80",
+        rom_path,
+    ]);
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains("Port 2 Bio Sensor at 80 beats per minute"),
+        "{text:?}"
+    );
+}
+
+// libdragon `joybus_accessory_calculate_addr_checksum`.
+fn pak_address(address: u16) -> [u8; 2] {
+    const XOR: [u16; 16] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x1f, 0x0b, 0x16, 0x19, 0x07, 0x0e, 0x1c, 0x0d, 0x1a,
+        0x01,
+    ];
+    let checksum = (5..16)
+        .filter(|bit| address >> bit & 1 != 0)
+        .fold(0, |checksum, bit| checksum ^ XOR[bit]);
+    (address & !0x1f | checksum & 0x1f).to_be_bytes()
+}
+
+/// A ROM-only Game Boy cartridge (type 0x09, ROM+RAM+BATTERY) with 32 KiB
+/// of ROM and 8 KiB of RAM, which needs no MBC enable.
+fn game_boy_rom() -> Vec<u8> {
+    let mut rom = vec![0; 0x8000];
+    rom[0x134..0x13f].copy_from_slice(b"PINCH64TEST");
+    rom[0x147] = 0x09;
+    rom[0x149] = 0x02;
+    rom
+}
+
+/// Query port 1's status, which reports the insertion and readies the Pak.
+/// Then, following libdragon's `tpak.h`, power the Transfer Pak on (0x84 at
+/// 0x8000), turn access mode on (1 at 0xB000), select bank 2 (0xA000),
+/// which maps Game Boy A000 (cartridge RAM) at 0xE000, and write 32 bytes
+/// of 0x5A there.
+fn transfer_pak_image() -> Vec<u8> {
+    let frames: Vec<[u8; 64]> = [(0x8000, 0x84), (0xb000, 1), (0xa000, 2), (0xe000, 0x5a)]
+        .into_iter()
+        .map(|(address, value)| {
+            let mut command = vec![0x03];
+            command.extend(pak_address(address));
+            command.extend([value; 32]);
+            pak_frame(1, &command, 1)
+        })
+        .collect();
+    let mut code = vec![0x3c08_a000]; // t0 = uncached RDRAM
+    for (offset, word) in [(0, 0x0103_0000), (4, 0x0000_fe00), (60, 1)] {
+        code.extend(store(PAK_STATUS_FRAME + offset, word));
+    }
+    code.extend(joybus_exchange(PAK_STATUS_FRAME, PAK_REPLIES));
+    for frame in 0..frames.len() as u32 {
+        code.extend(joybus_exchange(RDP_LIST + 64 * frame, PAK_REPLIES));
+    }
+    code.extend(video());
+    code.extend(IDLE);
+    let words: Vec<u32> = frames
+        .as_flattened()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect();
+    image(&code, &words)
+}
+
+#[test]
+fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
+    let scratch = Scratch::new("transfer-pak");
+    let rom = scratch.file("tpak.z64", &transfer_pak_image());
+    let game_boy = scratch.file("game.gb", &game_boy_rom());
+    let game_boy_path = format!("1={}", game_boy.to_str().unwrap());
+    let mut ram = vec![0; 0x2000];
+    // Without a save, RAM starts at zero.
+    let out = scratch.0.join("blank.sav");
+    let out_path = format!("1={}", out.to_str().unwrap());
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--transfer-pak",
+            &game_boy_path,
+            "--game-boy-save-out",
+            &out_path,
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    let initial = sha256_hex(&ram);
+    ram[..32].fill(0x5a);
+    assert!(std::fs::read(&out).unwrap() == ram, "{report}");
+    assert_eq!(
+        report["paks"],
+        serde_json::json!([
+            {
+                "kind": "transfer_pak",
+                "rom_sha256": sha256_hex(&game_boy_rom()),
+                "initial_ram_sha256": initial,
+                "final_ram_sha256": sha256_hex(&ram),
+                "changed": true,
+                "written": true,
+            },
+            null,
+            null,
+            null,
+        ])
+    );
+    // A save seeds RAM, is never written, and the guest's bytes replace
+    // only the block it wrote.
+    let mut seeded = vec![0xa5; 0x2000];
+    let save = scratch.file("seeded.sav", &seeded);
+    let save_path = format!("1={}", save.to_str().unwrap());
+    let out = scratch.0.join("seeded-out.sav");
+    let out_path = format!("1={}", out.to_str().unwrap());
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--transfer-pak",
+            &game_boy_path,
+            "--game-boy-save",
+            &save_path,
+            "--game-boy-save-out",
+            &out_path,
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    assert!(std::fs::read(&save).unwrap() == seeded);
+    assert_eq!(
+        report["paks"][0]["initial_ram_sha256"],
+        sha256_hex(&seeded).as_str()
+    );
+    seeded[..32].fill(0x5a);
+    assert!(std::fs::read(&out).unwrap() == seeded);
+    assert_eq!(
+        report["paks"][0]["final_ram_sha256"],
+        sha256_hex(&seeded).as_str()
+    );
+    // The output is never replaced: a second run with the same file fails
+    // and leaves it as it was.
+    let (output, _) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--transfer-pak",
+            &game_boy_path,
+            "--game-boy-save-out",
+            &out_path,
+        ],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--game-boy-save-out") && stderr.contains("seeded-out.sav"),
+        "{stderr}"
+    );
+    assert!(std::fs::read(&out).unwrap() == seeded);
+    // Port 3 holds its own Pak, which this guest never touches, and an MBC3
+    // timer's save keeps its 48-byte footer: five running registers, five
+    // latched copies (32-bit little-endian each), then the 64-bit Unix time
+    // of writing.
+    let mut clock_rom = game_boy_rom();
+    clock_rom[0x147] = 0x10; // MBC3+TIMER+RAM+BATTERY
+    let clock_game = scratch.file("clock.gbc", &clock_rom);
+    let mut clock_save = vec![0x3c; 0x2000];
+    for _copy in 0..2 {
+        for register in [12_u32, 34, 5, 0x67, 0] {
+            clock_save.extend(register.to_le_bytes());
+        }
+    }
+    clock_save.extend(1_000_000_000_u64.to_le_bytes());
+    let clock_in = scratch.file("clock.sav", &clock_save);
+    let clock_out = scratch.0.join("clock-out.sav");
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--transfer-pak",
+            &format!("3={}", clock_game.to_str().unwrap()),
+            "--game-boy-save",
+            &format!("3={}", clock_in.to_str().unwrap()),
+            "--game-boy-save-out",
+            &format!("3={}", clock_out.to_str().unwrap()),
+        ],
+    );
+    let after = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(output.status.success(), "{report}");
+    let ram = sha256_hex(&clock_save[..0x2000]);
+    assert_eq!(
+        report["paks"],
+        serde_json::json!([
+            null,
+            null,
+            {
+                "kind": "transfer_pak",
+                "rom_sha256": sha256_hex(&clock_rom),
+                "initial_ram_sha256": ram,
+                "final_ram_sha256": ram,
+                "changed": false,
+                "written": true,
+            },
+            null,
+        ])
+    );
+    let written = std::fs::read(&clock_out).unwrap();
+    assert_eq!(written.len(), 0x2000 + 48);
+    // One field is far less than a second, so the registers are unchanged.
+    assert!(written[..0x2000 + 40] == clock_save[..0x2000 + 40]);
+    let time = u64::from_le_bytes(written[0x2000 + 40..].try_into().unwrap());
+    assert!((before..=after).contains(&time), "{time}");
+    // Text output names the cartridge.
+    let rom_path = rom.to_str().unwrap();
+    let text = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--transfer-pak",
+        &game_boy_path,
+        rom_path,
+    ]);
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        stdout.contains(&format!(
+            "Port 1 Transfer Pak Game Boy ROM {}",
+            sha256_hex(&game_boy_rom())
+        )),
+        "{text:?}"
+    );
+    // A save needs its Transfer Pak, one each per port, and one Pak a port;
+    // a file that is not a cartridge and a save of the wrong length are
+    // refused.
+    let junk = scratch.file("junk.gb", &[0; 16]);
+    let junk_path = format!("1={}", junk.to_str().unwrap());
+    let short = scratch.file("short.sav", &[0; 100]);
+    let short_path = format!("1={}", short.to_str().unwrap());
+    let mut no_save_rom = game_boy_rom();
+    no_save_rom[0x147] = 0x00; // ROM only
+    no_save_rom[0x149] = 0x00;
+    let no_save = scratch.file("plain.gb", &no_save_rom);
+    let no_save_path = format!("1={}", no_save.to_str().unwrap());
+    let pak_out = format!("1={}", scratch.0.join("card.pak").to_str().unwrap());
+    let no_save_out = format!("1={}", scratch.0.join("plain.sav").to_str().unwrap());
+    for (extra, reason) in [
+        (
+            ["--game-boy-save", save_path.as_str()].as_slice(),
+            "--game-boy-save 1 needs a Game Boy cartridge: --transfer-pak 1=GB_ROM",
+        ),
+        (
+            &[
+                "--transfer-pak",
+                &game_boy_path,
+                "--game-boy-save",
+                &save_path,
+                "--game-boy-save",
+                &save_path,
+            ],
+            "more than one --game-boy-save for port 1",
+        ),
+        (
+            &["--transfer-pak", &game_boy_path, "--rumble-pak"],
+            "more than one Pak for port 1",
+        ),
+        (
+            &[
+                "--transfer-pak",
+                &game_boy_path,
+                "--transfer-pak",
+                &game_boy_path,
+            ],
+            "more than one Pak for port 1",
+        ),
+        (
+            &["--transfer-pak", &junk_path],
+            "cannot insert the Game Boy cartridge",
+        ),
+        (
+            &[
+                "--transfer-pak",
+                &game_boy_path,
+                "--game-boy-save",
+                &short_path,
+            ],
+            "cannot insert the Game Boy cartridge",
+        ),
+        (
+            &["--transfer-pak", &game_boy_path, "--pak-out", &pak_out],
+            "requires a Controller Pak",
+        ),
+        (
+            &[
+                "--transfer-pak",
+                &no_save_path,
+                "--game-boy-save-out",
+                &no_save_out,
+            ],
+            "--game-boy-save-out 1: the Game Boy cartridge keeps no save",
+        ),
+    ] {
+        let output =
+            pinch64(&[&["cartridge", "run", "--fields", "1"], extra, &[rom_path]].concat());
+        assert!(!output.status.success(), "{extra:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{extra:?}: {stderr}");
+    }
+    // A Transfer Pak stays in its slot: --pak-change is refused before boot.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "2",
+        "--transfer-pak",
+        &game_boy_path,
+        "--pak-change",
+        "1:1=rumble",
+        rom_path,
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--pak-change cannot change port 1, which holds a Transfer Pak"),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty());
+    // A start names each Game Boy ROM and save file by SHA-256, after
+    // `port P` for ports 2–4. A movie with the same files replays.
+    let clock_game_path = format!("3={}", clock_game.to_str().unwrap());
+    let clock_save_path = format!("3={}", clock_in.to_str().unwrap());
+    let paks = [
+        "--transfer-pak",
+        game_boy_path.as_str(),
+        "--game-boy-save",
+        save_path.as_str(),
+        "--transfer-pak",
+        clock_game_path.as_str(),
+        "--game-boy-save",
+        clock_save_path.as_str(),
+    ];
+    let movie = scratch.0.join("tpak.movie");
+    let movie_path = movie.to_str().unwrap();
+    let (output, recorded) = run_json(
+        &rom,
+        &[
+            ["--fields", "2", "--replay-trace", "--movie-out", movie_path].as_slice(),
+            &paks,
+        ]
+        .concat(),
+    );
+    assert!(output.status.success(), "{recorded}");
+    let text = std::fs::read_to_string(&movie).unwrap();
+    let start = format!(
+        "start boot transfer {} gbsave {} port 3 transfer {} gbsave {}",
+        sha256_hex(&game_boy_rom()),
+        sha256_hex(&std::fs::read(&save).unwrap()),
+        sha256_hex(&clock_rom),
+        sha256_hex(&clock_save),
+    );
+    assert!(text.contains(&format!("{start}\n")), "{text}");
+    let (output, replay) = run_json(&rom, &[["--movie", movie_path].as_slice(), &paks].concat());
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete");
+    assert_eq!(replay["movie"]["matched"], 2);
+    assert_eq!(replay["paks"], recorded["paks"]);
+    // Without a Pak, or with another save file, the start differs and the
+    // replay is refused before boot. The file's bytes are its identity, so
+    // the same RAM and registers written at another time differ too.
+    let blank = scratch.file("blank-in.sav", &[0; 0x2000]);
+    let blank_path = format!("1={}", blank.to_str().unwrap());
+    let mut later = clock_save.clone();
+    let footer_time = later.len() - 8;
+    later[footer_time..].copy_from_slice(&2_000_000_000_u64.to_le_bytes());
+    let later = scratch.file("later.sav", &later);
+    let later_path = format!("3={}", later.to_str().unwrap());
+    let mut other_save = paks;
+    assert_eq!(other_save[3], save_path);
+    other_save[3] = &blank_path;
+    let mut later_footer = paks;
+    assert_eq!(later_footer[7], clock_save_path);
+    later_footer[7] = &later_path;
+    for extra in [&paks[..4], &other_save[..], &later_footer[..]] {
+        let output = pinch64(
+            &[
+                &["cartridge", "run", "--movie", movie_path],
+                extra,
+                &[rom_path],
+            ]
+            .concat(),
+        );
+        assert!(!output.status.success(), "{extra:?}");
+        assert!(output.stdout.is_empty(), "{extra:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(&format!("declares `{start}`")), "{stderr}");
+    }
+    // A declared start in an input script, as the desktop records one,
+    // replays the same way.
+    let script = format!(
+        "program {}\n{start}\n0 0x0000 0 0\nend 2\n",
+        sha256_hex(&transfer_pak_image())
+    );
+    let input = scratch.file("tpak.script", script.as_bytes());
+    let input_path = input.to_str().unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &[["--fields", "2", "--input", input_path].as_slice(), &paks].concat(),
+    );
+    assert!(output.status.success(), "{json}");
+    let output = pinch64(
+        &[
+            ["cartridge", "run", "--fields", "2", "--input", input_path].as_slice(),
+            &other_save,
+            &[rom_path],
+        ]
+        .concat(),
+    );
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(&format!("declares `{start}`")), "{stderr}");
+    // A trace checks the cartridges through the machine state: the same
+    // files match every request, and another save diverges at once.
+    let lines: Vec<&str> = recorded["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field["replay_trace"].as_str().unwrap())
+        .collect();
+    let trace = scratch.file("tpak.trace", (lines.join("\n") + "\n").as_bytes());
+    let trace_path = trace.to_str().unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &[
+            ["--fields", "2", "--verify-trace", trace_path].as_slice(),
+            &paks,
+        ]
+        .concat(),
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(
+        json["verify_trace"],
+        serde_json::json!({"result": "complete", "requests": 2, "matched": 2, "divergence": null})
+    );
+    let (output, json) = run_json(
+        &rom,
+        &[
+            ["--fields", "2", "--verify-trace", trace_path].as_slice(),
+            &other_save,
+        ]
+        .concat(),
+    );
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["verify_trace"]["result"], "diverged");
+    assert_eq!(json["verify_trace"]["divergence"]["request"], 0);
+}
+
+#[test]
+fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
+    let scratch = Scratch::new("empty-transfer-pak");
+    let rom = scratch.file("tpak.z64", &transfer_pak_image());
+    let rom_path = rom.to_str().unwrap();
+    // Empty Paks in port 1 and in port 3, which uses the extra-port path,
+    // report no cartridge and nothing to save.
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--replay-trace",
+            "--transfer-pak",
+            "1=none",
+            "--transfer-pak",
+            "3=none",
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let empty = serde_json::json!({"kind": "transfer_pak", "changed": false});
+    assert_eq!(json["paks"], serde_json::json!([empty, null, empty, null]));
+    let text = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--transfer-pak",
+        "1=none",
+        "--transfer-pak",
+        "3=none",
+        rom_path,
+    ]);
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    for port in [1, 3] {
+        assert!(
+            stdout.contains(&format!("Port {port} Transfer Pak with no cartridge")),
+            "{text:?}"
+        );
+    }
+    // A trace checks the empty Pak through the machine state: it matches
+    // with the empty Pak and diverges at once with a cartridge in it.
+    let lines: Vec<&str> = json["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field["replay_trace"].as_str().unwrap())
+        .collect();
+    let trace = scratch.file("empty.trace", (lines.join("\n") + "\n").as_bytes());
+    let trace_path = trace.to_str().unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--verify-trace",
+            trace_path,
+            "--transfer-pak",
+            "1=none",
+            "--transfer-pak",
+            "3=none",
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["verify_trace"]["matched"], 2);
+    let game_boy = scratch.file("game.gb", &game_boy_rom());
+    let game_boy_path = format!("1={}", game_boy.to_str().unwrap());
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--verify-trace",
+            trace_path,
+            "--transfer-pak",
+            &game_boy_path,
+            "--transfer-pak",
+            "3=none",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["verify_trace"]["divergence"]["request"], 0);
+    // A start names a Pak only by its cartridge, so movies and declared
+    // starts refuse an empty one, and it takes no save.
+    let movie = scratch.0.join("plain.movie");
+    let (output, json) = run_json(
+        &rom,
+        &["--fields", "2", "--movie-out", movie.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "{json}");
+    let plain = scratch.file(
+        "plain.script",
+        format!(
+            "program {}\nstart boot\n0 0x0000 0 0\nend 2\n",
+            sha256_hex(&transfer_pak_image())
+        )
+        .as_bytes(),
+    );
+    let save = scratch.file("save.sav", &[0; 0x2000]);
+    let save_path = format!("1={}", save.to_str().unwrap());
+    let empty_movie = scratch.0.join("empty.movie");
+    for (extra, reason) in [
+        (
+            ["--movie-out", empty_movie.to_str().unwrap()].as_slice(),
+            "--movie-out cannot name the empty Transfer Pak in port 1",
+        ),
+        (
+            &["--movie", movie.to_str().unwrap()],
+            "--movie cannot name the empty Transfer Pak in port 1",
+        ),
+        (
+            &["--input", plain.to_str().unwrap()],
+            "omit --transfer-pak PORT=none",
+        ),
+        (
+            &["--game-boy-save", &save_path],
+            "--game-boy-save 1 needs a Game Boy cartridge",
+        ),
+        (
+            &["--game-boy-save-out", &save_path],
+            "--game-boy-save-out 1 needs a Game Boy cartridge",
+        ),
+        (
+            &["--transfer-pak", "1=none"],
+            "more than one Pak for port 1",
+        ),
+        (&["--rumble-pak"], "more than one Pak for port 1"),
+        (
+            &["--pak-change", "1:1=rumble"],
+            "--pak-change cannot change port 1, which holds a Transfer Pak",
+        ),
+    ] {
+        let output = pinch64(
+            &[
+                &[
+                    "cartridge",
+                    "run",
+                    "--fields",
+                    "2",
+                    "--transfer-pak",
+                    "1=none",
+                ],
+                extra,
+                &[rom_path],
+            ]
+            .concat(),
+        );
+        assert!(!output.status.success(), "{extra:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{extra:?}: {stderr}");
+    }
+    assert!(!empty_movie.exists());
+}
+
+/// Port 4 frames for the Snap Station guests, at `RDP_LIST`: the status
+/// query, a read of block 0xc000 (address CRC 0x1b) and a write of 32
+/// bytes of `step` there.
+fn snap_station_frames(step: u8) -> Vec<u32> {
+    let mut write = vec![0x03, 0xc0, 0x1b];
+    write.extend([step; 32]);
+    let frames = [
+        pak_frame(4, &[0x00], 3),
+        pak_frame(4, &[0x02, 0xc0, 0x1b], 33),
+        pak_frame(4, &write, 1),
+    ];
+    frames
+        .as_flattened()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect()
+}
+
+/// The last data byte of the 0xc000 read: port 4's packet follows three
+/// skipped channels, then TX, RX, command and two address bytes.
+const SNAP_STEP_REPLY: u32 = PAK_REPLIES + 3 + 5 + 31;
+
+/// Report the station, read its step, and write `step` unless the step
+/// read is already `step`; then show green.
+fn snap_station_image(step: u8) -> Vec<u8> {
+    let mut code = joybus_exchange(RDP_LIST, PAK_REPLIES);
+    code.extend(joybus_exchange(RDP_LIST + 64, PAK_REPLIES));
+    let write = joybus_exchange(RDP_LIST + 128, PAK_STATUS_FRAME);
+    code.extend([
+        0x3c0c_a000,                      // t4 = uncached RDRAM
+        0x918b_0000 | SNAP_STEP_REPLY,    // t3 = the step read
+        0x340d_0000 | u32::from(step),    // t5 = step
+        0x116d_0000 | write.len() as u32, // beq t3, t5, past the write
+        0,
+    ]);
+    code.extend(write);
+    code.extend(cpu_fill_green());
+    code.extend(video());
+    code.extend(IDLE);
+    image(&code, &snap_station_frames(step))
+}
+
+#[test]
+fn the_snap_station_resets_the_console_when_the_game_asks() {
+    let scratch = Scratch::new("snap-station-reset");
+    let rom = scratch.file("reset.z64", &snap_station_image(0x5a));
+    let step = format!("{SNAP_STEP_REPLY:#x}:1");
+    // The first boot reads step 0 and writes 0x5a, so the run resets the
+    // console before request 1. The station keeps its step, so the second
+    // boot reads 0x5a and writes nothing.
+    let (output, report) = run_json(
+        &rom,
+        &["--fields", "3", "--snap-station", "--memory", &step],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(
+        report["snap_station"],
+        serde_json::json!({
+            "port": 4,
+            "step": 0x5a,
+            "photos_shown": 0,
+            "photos_captured": null,
+            "photos_missed": null,
+            "resets_before": [1],
+            "reset_due": false,
+            "out": null,
+        })
+    );
+    assert_eq!(report["memory"][0]["sha256"], sha256_hex(&[0x5a]).as_str());
+    // The reset waits for the next request, so a run that ends with the
+    // request that asked for it reports that request's console: the first
+    // boot read step 0.
+    let (output, report) = run_json(
+        &rom,
+        &["--fields", "1", "--snap-station", "--memory", &step],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(
+        report["snap_station"]["resets_before"],
+        serde_json::json!([])
+    );
+    assert_eq!(report["snap_station"]["reset_due"], true);
+    assert_eq!(report["memory"][0]["sha256"], sha256_hex(&[0x00]).as_str());
+    assert_eq!(
+        report["paks"],
+        serde_json::json!([null, null, null, {"kind": "snap_station", "step": 0x5a, "photos_shown": 0}])
+    );
+    // Port 4 is the station's, a station takes no Pak beside it, and
+    // movies do not record it.
+    let script = scratch.file("port4.txt", b"0 port 4 0x0000 0 0\n");
+    let rom_path = rom.to_str().unwrap();
+    let movie = scratch.0.join("snap.movie");
+    let record = scratch.0.join("snap.code");
+    for (extra, reason) in [
+        (
+            ["--input", script.to_str().unwrap()].as_slice(),
+            "port 4, which holds the Snap Station",
+        ),
+        (&["--port-rumble-pak", "4"], "more than one Pak for port 4"),
+        (&["--movie-out", movie.to_str().unwrap()], "--movie-out"),
+        // Diagnostics that live in the machine do not survive its reset.
+        (&["--ai-activity"], "--ai-activity does not survive"),
+        (
+            &["--code-record", record.to_str().unwrap()],
+            "--code-record does not survive",
+        ),
+    ] {
+        let mut args = vec!["cartridge", "run", "--fields", "2", "--snap-station"];
+        args.extend_from_slice(extra);
+        args.push(rom_path);
+        let output = pinch64(&args);
+        assert_eq!(
+            output.status.code(),
+            if reason == "--movie-out" {
+                Some(2)
+            } else {
+                Some(1)
+            },
+            "{reason}"
+        );
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(text.contains(reason), "{reason}: {text}");
+    }
+}
+
+#[cfg(feature = "rdp")]
+#[test]
+fn the_snap_station_keeps_each_photo_the_game_shows() {
+    let scratch = Scratch::new("snap-station-photo");
+    let rom = scratch.file("photo.z64", &snap_station_image(0x02));
+    let out = scratch.0.join("photos");
+    std::fs::create_dir(&out).unwrap();
+    // The game shows one photo at boot; a field a quarter second later,
+    // about 15 fields, is kept.
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "30",
+            "--render",
+            "--snap-station",
+            "--snap-station-out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["snap_station"]["photos_shown"], 1);
+    assert_eq!(
+        report["snap_station"]["photos_captured"],
+        serde_json::json!([1])
+    );
+    let photo = std::fs::read(out.join("photo-01.ppm")).unwrap();
+    let header = b"P6\n640 240\n255\n";
+    assert_eq!(&photo[..header.len()], header);
+    // The kept field is one the run scanned out, a quarter second (15 or
+    // 16 fields) after the guest showed the photo during request 0, and it
+    // shows the guest's green screen.
+    let pixels = &photo[header.len()..];
+    let digest = sha256_hex(pixels);
+    let kept: Vec<usize> = report["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| field["scanout"]["rgb_sha256"] == digest.as_str())
+        .map(|(index, _)| index)
+        .collect();
+    assert!(
+        kept.iter().any(|index| (14..=16).contains(index)),
+        "{kept:?}"
+    );
+    // Sample away from the VI window's blanked edges; only the upper five
+    // bits of each channel are specified (see `rendered`).
+    for (x, y) in [(16, 1), (320, 120), (624, 237)] {
+        let at = 3 * (y * WIDTH + x) as usize;
+        let pixel = [pixels[at] >> 3, pixels[at + 1] >> 3, pixels[at + 2] >> 3];
+        assert_eq!(pixel, [0, 31, 0], "green at ({x}, {y})");
+    }
+    // A second run would replace it, which is refused.
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "30",
+            "--render",
+            "--snap-station",
+            "--snap-station-out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    // A directory that does not exist fails before the run.
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "30",
+            "--render",
+            "--snap-station",
+            "--snap-station-out",
+            scratch.0.join("missing").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert!(report.get("snap_station").is_none(), "{report}");
+    // Ending within the hold misses the photo.
+    let (output, report) = run_json(&rom, &["--fields", "5", "--render", "--snap-station"]);
+    assert!(output.status.success(), "{report}");
+    assert_eq!(
+        report["snap_station"]["photos_missed"],
+        serde_json::json!([1])
+    );
 }

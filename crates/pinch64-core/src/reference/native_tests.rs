@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::NativeCpu;
+use super::block::refuse_fills;
 use crate::tlb::TlbOperation;
 use crate::{
     Access, CartridgeImage, DelaySlot, ExecutionExit, GuestTime, Machine, PhysicalAddress,
     RunReport, RunRequest, SoftwareException, TlbFault, VirtualAddress,
 };
 
+#[path = "native_tests/block_fill.rs"]
+mod block_fill;
 #[path = "native_tests/branch_slot.rs"]
 mod branch_slot;
 #[path = "native_tests/byte_update.rs"]
@@ -15,8 +18,12 @@ mod byte_update;
 mod cache_stream;
 #[path = "native_tests/call_loop.rs"]
 mod call_loop;
+#[path = "native_tests/call_return.rs"]
+mod call_return;
 #[path = "native_tests/chain.rs"]
 mod chain;
+#[path = "native_tests/code_patch.rs"]
+mod code_patch;
 #[path = "native_tests/conditional.rs"]
 mod conditional;
 #[path = "native_tests/direct_call.rs"]
@@ -25,6 +32,8 @@ mod direct_call;
 mod dma_overlay;
 #[path = "native_tests/fallthrough.rs"]
 mod fallthrough;
+#[path = "native_tests/generated_blocks.rs"]
+mod generated_blocks;
 #[path = "native_tests/halfword_copy.rs"]
 mod halfword_copy;
 #[path = "native_tests/halfword_scan.rs"]
@@ -59,6 +68,8 @@ mod indexed;
 mod indirect_target;
 #[path = "native_tests/long_block.rs"]
 mod long_block;
+#[path = "native_tests/mapped_code.rs"]
+mod mapped_code;
 #[path = "poll_tests.rs"]
 mod poll;
 #[path = "receive_service_tests.rs"]
@@ -3726,8 +3737,8 @@ fn native_loop_preserves_sp_dma_beats_while_interrupts_are_masked() {
 }
 
 #[test]
-fn native_fallback_observes_the_lockstep_rsp_at_sp_and_xbus_accesses() {
-    use crate::reference::rsp_lead_tests::{compare, compare_xbus};
+fn native_fallback_observes_the_lockstep_rsp_at_sp_xbus_and_current_accesses() {
+    use crate::reference::rsp_lead_tests::{compare, compare_current_polls, compare_xbus};
     let mut native = NativeCpu::default();
     for observed in [0, 0x4_0010, 0x8_0000] {
         for delay in [1, 200] {
@@ -3737,7 +3748,10 @@ fn native_fallback_observes_the_lockstep_rsp_at_sp_and_xbus_accesses() {
         }
     }
     compare_xbus(|m, request| m.run_native(request, &mut native));
-    assert_eq!(native.stats().entries, 0);
+    compare_current_polls(|m, request| m.run_native(request, &mut native));
+    // Blocks may run the polling loops between the device accesses,
+    // which stepping still performs.
+    assert!(native.stats().reference_retired > 0);
 }
 
 #[test]
@@ -4573,4 +4587,197 @@ fn native_fill_waits_for_deferred_rdp_output_before_writing_the_color_page() {
         machine.ram[COLOR - 8..COLOR + 40],
         VALUE.to_be_bytes().repeat(6)
     );
+}
+
+/// While RDP output is deferred, a block's D-cache fill proceeds when its
+/// line and victim lie outside the deferred commands' footprint, as
+/// stepping's does, and stops for the output only on a line the draw
+/// writes.
+#[test]
+fn native_fills_outside_deferred_rdp_output_proceed() {
+    const LOOP: VirtualAddress = VirtualAddress(0xffff_ffff_8000_100c);
+    const DATA: u64 = 0xffff_ffff_8004_0000;
+    const COLOR: u64 = 0xffff_ffff_8010_0000;
+    let program = [
+        0xad0a_0000u32, // sw t2, DPC_START(t0)
+        0xad0b_0004,    // sw t3, DPC_END(t0)
+        0,
+        0x8daf_0000, // loop: lw t7, 0(t5)
+        0x4019_6000, // mfc0 t9, Status (loop regions refuse it)
+        0x01f0_8021, // addu s0, t7, s0
+        0x25ce_ffff, // addiu t6, t6, -1
+        0x15c0_fffb, // bnez t6, loop
+        0x25ad_0010, // addiu t5, t5, 16
+        0,
+    ];
+    // A copy would not keep the host's deferral, so build each engine.
+    // Deferral needs timed execution. Each pass loads from the next
+    // line, so every load misses.
+    let make_with = |program: &[u32]| {
+        let mut machine = deferred_draw(program);
+        machine.cpu_stall = Some(Default::default());
+        machine.cpu.gpr[13] = DATA;
+        machine.cpu.gpr[14] = 12_000;
+        for (i, byte) in machine.ram[0x4_0000..0x7_0000].iter_mut().enumerate() {
+            *byte = i as u8;
+        }
+        machine
+    };
+    let make = || make_with(&program);
+    let (mut native, mut reference, mut stepped) = (make(), make(), make());
+    let mut engine = NativeCpu::default();
+    let to_end = RunRequest {
+        stop_at: Some(VirtualAddress(LOOP.0 + 24)),
+        ..budget(100_000)
+    };
+    let report = native.run_native(to_end, &mut engine);
+    assert_eq!(report.exit, ExecutionExit::ReachedPc);
+    assert!(native.rdp_output_deferred());
+    assert!(engine.stats().data_fills > 1_000, "{:?}", engine.stats());
+    assert_eq!(reference.run(to_end), report);
+    assert_eq!(stepped.run_integer_ir(to_end).run, report);
+    for other in [&reference, &stepped] {
+        assert_eq!(other.observe_cpu(), native.observe_cpu());
+        assert_eq!(other.state_digest(), native.state_digest());
+    }
+
+    // The same loop run up to the draw's color page stops for the output
+    // at its first load there in every engine, after native fills below.
+    let fills = engine.stats().data_fills;
+    for machine in [&mut native, &mut reference, &mut stepped] {
+        machine.cpu.pc = LOOP;
+        machine.cpu.gpr[13] = COLOR - 0x100;
+        machine.cpu.gpr[14] = 100;
+    }
+    let report = native.run_native(to_end, &mut engine);
+    assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
+    assert_eq!(native.cpu.gpr[13], COLOR);
+    assert!(engine.stats().data_fills > fills);
+    assert_eq!(reference.run(to_end), report);
+    assert_eq!(stepped.run_integer_ir(to_end).run, report);
+    for other in [&reference, &stepped] {
+        assert_eq!(other.observe_cpu(), native.observe_cpu());
+        assert_eq!(other.state_digest(), native.state_digest());
+    }
+
+    // Without the Status read or a stop, the reference runs the loop in
+    // its resident path, which fills the same lines.
+    let mut resident_program = program;
+    resident_program[4] = 0;
+    let resident_fills = || crate::reference::resident::DATA_FILLS.with(std::cell::Cell::get);
+    let (mut reference, mut stepped) = (make_with(&resident_program), make_with(&resident_program));
+    let before = resident_fills();
+    let passes = budget(3 + 6 * 12_000);
+    let report = reference.run(passes);
+    assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(reference.cpu.pc, VirtualAddress(LOOP.0 + 24));
+    assert!(reference.rdp_output_deferred());
+    assert!(
+        resident_fills() - before > 1_000,
+        "{}",
+        resident_fills() - before
+    );
+    assert_eq!(stepped.run_integer_ir(passes).run, report);
+    assert_eq!(stepped.observe_cpu(), reference.observe_cpu());
+    assert_eq!(stepped.state_digest(), reference.state_digest());
+}
+
+/// A fill whose dirty victim is a line the deferred draw writes stops for
+/// the output in every engine, even in a block that is already hot.
+#[test]
+fn native_fill_stops_for_deferred_output_on_a_dirty_victim() {
+    const LOOP: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1014);
+    // Index 0, like the color line at 0x10_0000.
+    const VICTIM_INDEX: u64 = 0xffff_ffff_8004_2000;
+    for status in [true, false] {
+        let mut program = [
+            0x8d89_0000u32, // lw t1, 0(t4)
+            0xad8c_0000,    // sw t4, 0(t4): dirty the color line
+            0xad0a_0000,    // sw t2, DPC_START(t0)
+            0xad0b_0004,    // sw t3, DPC_END(t0)
+            0,
+            0x8daf_0000, // loop: lw t7, 0(t5)
+            0x4019_6000, // mfc0 t9, Status (loop regions refuse it)
+            0x01f0_8021, // addu s0, t7, s0
+            0x25ce_ffff, // addiu t6, t6, -1
+            0x15c0_fffb, // bnez t6, loop
+            0x25ad_0010, // addiu t5, t5, 16
+            0,
+        ];
+        // Without the Status read and stops, the reference runs the loop
+        // in its resident path instead of a native block.
+        if !status {
+            program[6] = 0;
+        }
+        let make = || {
+            let mut machine = deferred_draw(&program);
+            machine.cpu_stall = Some(Default::default());
+            machine.cpu.gpr[12] = 0xffff_ffff_8010_0000;
+            machine
+        };
+        let (mut fast, mut stepped) = (make(), make());
+        let mut engine = NativeCpu::default();
+        let run = |fast: &mut Machine, stepped: &mut Machine, engine: &mut NativeCpu, request| {
+            let report = if status {
+                fast.run_native(request, engine)
+            } else {
+                fast.run(request)
+            };
+            assert_eq!(stepped.run_integer_ir(request).run, report);
+            assert_eq!(stepped.observe_cpu(), fast.observe_cpu());
+            assert_eq!(stepped.state_digest(), fast.state_digest());
+            report
+        };
+        // Warm the loop before the draw, so that a block is hot.
+        for machine in [&mut fast, &mut stepped] {
+            machine.cpu.pc = LOOP;
+            machine.cpu.gpr[13] = 0xffff_ffff_8006_0000;
+            machine.cpu.gpr[14] = 6_000;
+        }
+        let warm = if status {
+            RunRequest {
+                stop_at: Some(VirtualAddress(LOOP.0 + 24)),
+                ..budget(100_000)
+            }
+        } else {
+            budget(6 * 6_000)
+        };
+        let fills = (
+            engine.stats().data_fills,
+            crate::reference::resident::DATA_FILLS.with(std::cell::Cell::get),
+        );
+        run(&mut fast, &mut stepped, &mut engine, warm);
+        assert_eq!(fast.cpu.pc, VirtualAddress(LOOP.0 + 24));
+        // Dirty the color line, start the draw, then walk up to a line that
+        // evicts it.
+        for machine in [&mut fast, &mut stepped] {
+            machine.cpu.pc = VirtualAddress(0xffff_ffff_8000_1000);
+            machine.cpu.gpr[13] = VICTIM_INDEX - 0x100;
+            machine.cpu.gpr[14] = 100;
+        }
+        let rest = if status {
+            RunRequest {
+                stop_at: Some(VirtualAddress(LOOP.0 + 24)),
+                ..budget(1_000)
+            }
+        } else {
+            budget(5 + 6 * 100)
+        };
+        let before = (
+            engine.stats().data_fills,
+            crate::reference::resident::DATA_FILLS.with(std::cell::Cell::get),
+        );
+        assert!(before.0 > fills.0 || before.1 > fills.1);
+        let report = run(&mut fast, &mut stepped, &mut engine, rest);
+        assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
+        assert_eq!(fast.cpu.gpr[13], VICTIM_INDEX);
+        // Lines below it filled on the fast path while output was deferred.
+        let after = if status {
+            engine.stats().data_fills - before.0
+        } else {
+            crate::reference::resident::DATA_FILLS.with(std::cell::Cell::get) - before.1
+        };
+        assert!(after >= 10, "{after}");
+        assert_eq!(fast.ram[0x10_0000..0x10_0004], [0; 4]);
+    }
 }

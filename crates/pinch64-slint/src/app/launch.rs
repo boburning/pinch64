@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Each picker owns one launch request. Neither the next picker, a dropped
+//! file nor a command-line game can inherit its save timing or startup state.
+
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+use slint::{ComponentHandle, SharedString, winit_030::WinitWindowAccessor};
+
+use super::Desktop;
+use crate::{AppWindow, PlayerMessages, SetupAction};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Launch {
+    Play,
+    Paused,
+    Buffered,
+    Import,
+    Restore,
+    Cards,
+}
+
+// A drop can precede the startup timer, or follow a failed command-line
+// open before the first redraw. Only the command-line request may wait.
+pub(super) enum GameOpen {
+    CommandLine,
+    Drop,
+    Picker(Launch),
+}
+
+impl GameOpen {
+    fn plan(self, awaiting_window: bool) -> (Launch, bool) {
+        match self {
+            Self::CommandLine => (Launch::Play, awaiting_window),
+            Self::Drop => (Launch::Play, false),
+            Self::Picker(mode) => (mode, false),
+        }
+    }
+}
+
+// Hold paths only until the one picker transaction ends. Import never asks
+// the worker to open the game if either selection was cancelled.
+enum Selection {
+    Game(PathBuf),
+    Import { game: PathBuf, source: PathBuf },
+    Restore(PathBuf),
+    Cards(PathBuf),
+}
+
+async fn choose(
+    ui: &AppWindow,
+    desktop: &std::rc::Weak<RefCell<Desktop>>,
+    mode: Launch,
+) -> Option<Selection> {
+    let text = ui.global::<PlayerMessages>();
+    let dialog = |title: SharedString, filter: SharedString, formats: &[&str]| {
+        rfd::AsyncFileDialog::new()
+            .set_parent(&ui.window().window_handle())
+            .set_title(title.as_str())
+            .add_filter(filter.as_str(), formats)
+            .add_filter(text.get_all_files().as_str(), &["*"])
+    };
+    let mut source = None;
+    let title = match mode {
+        Launch::Play => text.get_open_title(),
+        Launch::Paused => text.get_paused_title(),
+        Launch::Buffered => text.get_buffered_title(),
+        Launch::Cards => {
+            let file = dialog(
+                text.get_cards_title(),
+                text.get_cards_filter(),
+                &["mpk", "raw", "srm"],
+            )
+            .pick_file()
+            .await?;
+            return Some(Selection::Cards(file.path().to_owned()));
+        }
+        Launch::Restore => {
+            let card = dialog(
+                text.get_restore_title(),
+                text.get_card_filter(),
+                &["mpk", "raw"],
+            )
+            .pick_file()
+            .await?;
+            return Some(Selection::Restore(card.path().to_owned()));
+        }
+        Launch::Import => {
+            let save = dialog(
+                text.get_import_title(),
+                text.get_save_filter(),
+                &["sav", "raw", "eep", "sra", "fla", "srm"],
+            )
+            .pick_file()
+            .await?;
+            if desktop.upgrade()?.borrow().closing {
+                return None;
+            }
+            source = Some(save.path().to_owned());
+            text.get_match_title()
+        }
+    };
+    let game = dialog(title, text.get_game_filter(), &["z64", "n64", "v64", "zip"])
+        .pick_file()
+        .await?
+        .path()
+        .to_owned();
+    Some(match source {
+        None => Selection::Game(game),
+        Some(source) => Selection::Import { game, source },
+    })
+}
+
+impl Desktop {
+    pub(super) fn open(&mut self, ui: &AppWindow, path: PathBuf, source: GameOpen) -> bool {
+        if !self.idle() {
+            return false;
+        }
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.message = SharedString::default();
+        let (launch, wait) = source.plan(self.awaiting_window);
+        let accepted = if wait {
+            self.player.open_during_startup(path, self.profile.clone())
+        } else {
+            self.player.open(
+                path,
+                self.profile.clone(),
+                None,
+                launch != Launch::Play,
+                launch == Launch::Buffered,
+            )
+        };
+        if accepted {
+            self.recovery = None;
+            self.setup.launched(launch);
+            ui.set_game_name(name.into());
+            self.ensure_timer(ui);
+        } else {
+            self.message = ui.global::<PlayerMessages>().get_open_failed();
+        }
+        self.observe(ui, false);
+        accepted
+    }
+
+    pub(super) fn pick(
+        state: &Rc<RefCell<Self>>,
+        ui: &AppWindow,
+        setup: Option<(SetupAction, SharedString)>,
+    ) {
+        let mut desktop = state.borrow_mut();
+        if desktop.closing || desktop.picking {
+            return;
+        }
+        let mode = if let Some((action, key)) = setup {
+            let desktop = &mut *desktop;
+            let Some(mode) = desktop.setup.begin_launch(&desktop.view, action, key) else {
+                return;
+            };
+            mode
+        } else if desktop.idle() {
+            Launch::Play
+        } else {
+            return;
+        };
+        desktop.picking = true;
+        // A canceled chooser must not dismiss a storage warning. Replace
+        // the previous result only when the worker accepts a new request.
+        desktop.message = SharedString::default();
+        desktop.menu.invalidate();
+        desktop.publish_keys();
+        desktop.observe(ui, false);
+        if !ui.window().has_winit_window() {
+            desktop.finish_pick(ui, mode, Err(()));
+            return;
+        }
+        // rfd copies the raw handles. Retain the actual owner until the dialog
+        // resolves. Closing the window during a pick invalidates the selection.
+        let parent = ui.clone_strong();
+        let weak = Rc::downgrade(state);
+        let task = slint::spawn_local(async move {
+            let file = choose(&parent, &weak, mode).await;
+            if let Some(state) = weak.upgrade() {
+                state.borrow_mut().finish_pick(&parent, mode, Ok(file));
+            }
+        });
+        if task.is_err() {
+            desktop.finish_pick(ui, mode, Err(()));
+        }
+    }
+
+    fn finish_pick(&mut self, ui: &AppWindow, mode: Launch, file: Result<Option<Selection>, ()>) {
+        self.picking = false;
+        self.menu.invalidate();
+        if !self.closing && (mode == Launch::Play || self.setup.finish_launch(&self.view, &file)) {
+            match file {
+                Ok(Some(Selection::Cards(source))) => self.import_cards(source),
+                Ok(Some(Selection::Game(path))) if self.idle() => {
+                    self.open(ui, path, GameOpen::Picker(mode));
+                    return;
+                }
+                Ok(Some(Selection::Import { game, source })) if self.idle() => {
+                    self.recover(ui, source, Some(game));
+                    return;
+                }
+                Ok(Some(Selection::Restore(source))) if self.idle() => {
+                    self.recover(ui, source, None);
+                    return;
+                }
+                Err(()) if mode == Launch::Play => {
+                    self.message = ui.global::<PlayerMessages>().get_picker_failed()
+                }
+                _ => {}
+            }
+        }
+        self.observe(ui, false);
+    }
+}
+
+#[test]
+fn a_retry_before_the_first_redraw_does_not_inherit_the_startup_wait() {
+    assert!(matches!(
+        GameOpen::CommandLine.plan(true),
+        (Launch::Play, true)
+    ));
+    assert!(matches!(GameOpen::Drop.plan(true), (Launch::Play, false)));
+    for mode in [Launch::Play, Launch::Paused, Launch::Buffered] {
+        let (launch, wait) = GameOpen::Picker(mode).plan(true);
+        assert!(launch == mode && !wait);
+    }
+    assert!(matches!(
+        GameOpen::CommandLine.plan(false),
+        (Launch::Play, false)
+    ));
+}

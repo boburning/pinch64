@@ -14,12 +14,14 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
+use crate::cheats::Cheats;
+
 use pinch64_core::{
     AudioBatch, BootTelevision, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage,
-    CartridgeImageError, ControllerState, EepromMode, ExceptionRegisters, ExecutionExit,
-    ExpansionPakError, FlashModel, GameBoyCartridge, Ipl3BootError, IsViewerAttachError,
-    IsViewerOutput, Machine, SaveBoard, SaveDevice, SaveSource, Sc64AttachError, SdCardImage,
-    Snapshot, SnapshotError,
+    CartridgeImageError, ControllerState, DiskDriveIpl, DiskImage, EepromMode, ExceptionRegisters,
+    ExecutionExit, ExpansionPakError, FlashModel, GameBoyCartridge, Ipl3BootError,
+    IsViewerAttachError, IsViewerOutput, Machine, SaveBoard, SaveDevice, SaveSource,
+    Sc64AttachError, SdCardImage, Snapshot, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -39,6 +41,13 @@ pub enum Accessory {
     /// session's time first, or its clock loses the time since its last
     /// update; resets do this themselves.
     TransferPak(Option<GameBoyCartridge>),
+    /// A Bio Sensor beating this many times a minute of guest time from its
+    /// insertion; zero never beats.
+    BioSensor { beats_per_minute: u16 },
+    /// A Pokémon Snap Station's console link at this print step with this
+    /// many photos shown; a new one is at step 0 with none. Resets keep its
+    /// step, as the kiosk keeps its own state when it resets the console.
+    SnapStation { step: u8, photos_shown: u32 },
 }
 
 impl From<Accessory> for pinch64_core::Accessory {
@@ -47,6 +56,10 @@ impl From<Accessory> for pinch64_core::Accessory {
             Accessory::ControllerPak(pak) => Self::ControllerPak(pak),
             Accessory::RumblePak => Self::RumblePak,
             Accessory::TransferPak(game_boy) => Self::TransferPak(game_boy),
+            Accessory::BioSensor { beats_per_minute } => Self::BioSensor { beats_per_minute },
+            Accessory::SnapStation { step, photos_shown } => {
+                Self::SnapStation { step, photos_shown }
+            }
         }
     }
 }
@@ -515,17 +528,23 @@ pub struct CartridgeSnapshot {
 #[derive(Clone)]
 struct SnapshotHeader {
     hardware: LaunchHardware,
+    /// [`Cheats::sha256`] of the session's active cheats, if any.
+    cheats: Option<[u8; 32]>,
+    /// Whether this boot's codes have started ([`CartridgeSession::apply_cheats`]).
+    cheats_started: bool,
     #[cfg(feature = "rdp")]
     renderer: Option<Continuation>,
 }
 
 /// Tag of [`CartridgeSnapshot::to_bytes`]: then a hardware byte (bit 0
 /// Expansion Pak, bit 1 IS-Viewer, bit 2 buffered EEPROM), a renderer byte (0 none, 1 three
-/// little-endian continuation words follow), the length of the core's
+/// little-endian continuation words follow), a cheats byte (bit 0: the
+/// SHA-256 of the active cheats follows; bit 1: this boot's codes have
+/// started, so boot-time codes were due), the length of the core's
 /// snapshot bytes as a little-endian u64, SHA-256 of this header and the
 /// core snapshot's 4-byte CRC-32 trailer, then the core bytes including that
 /// trailer.
-const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v4\0";
+const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v5\0";
 
 // Bind the continuation to the same checkpoint without hashing RDRAM
 // twice. The core validates the trailer against its own body on decode.
@@ -556,6 +575,8 @@ impl SnapshotHeader {
         for word in renderer.into_iter().flatten() {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
+        bytes.push(u8::from(self.cheats.is_some()) | u8::from(self.cheats_started) << 1);
+        bytes.extend_from_slice(self.cheats.as_ref().map_or(&[][..], |digest| &digest[..]));
         bytes.extend_from_slice(&(machine.len() as u64).to_le_bytes());
         let digest = header_digest(&bytes, machine).expect("core snapshots carry a CRC-32 trailer");
         bytes.extend_from_slice(&digest);
@@ -620,6 +641,21 @@ impl CartridgeSnapshot {
             }
             _ => return Err(RestoreError::State(SnapshotError::InvalidState)),
         };
+        let (&cheats_byte, rest) = rest
+            .split_first()
+            .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+        if cheats_byte > 0b11 {
+            return Err(RestoreError::State(SnapshotError::InvalidState));
+        }
+        let (cheats, rest) = if cheats_byte & 1 != 0 {
+            let (digest, rest) = rest
+                .split_first_chunk::<32>()
+                .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+            (Some(*digest), rest)
+        } else {
+            (None, rest)
+        };
+        let cheats_started = cheats_byte & 2 != 0;
         let (length, rest) = rest
             .split_first_chunk::<8>()
             .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
@@ -653,10 +689,25 @@ impl CartridgeSnapshot {
             cartridge_sha256: session.cartridge_sha256(),
             header: SnapshotHeader {
                 hardware,
+                cheats,
+                cheats_started,
                 #[cfg(feature = "rdp")]
                 renderer,
             },
             machine,
+        })
+    }
+
+    /// Whether the checkpoint was saved with `session`'s active cheats,
+    /// which [`CartridgeSession::restore`] also requires.
+    pub fn check_cheats(&self, session: &CartridgeSession) -> Result<(), RestoreError> {
+        let active = session.cheats.as_ref().map(Cheats::sha256);
+        if self.header.cheats == active {
+            return Ok(());
+        }
+        Err(RestoreError::OtherCheats {
+            saved_with: self.header.cheats.is_some(),
+            active: active.is_some(),
         })
     }
 
@@ -698,6 +749,17 @@ impl CartridgeSnapshot {
         self.machine.matches_cartridge_clock(&session.machine)
     }
 
+    /// Whether the checkpoint's 64DD disk writes match the session's.
+    pub fn matches_disk_writes(&self, session: &CartridgeSession) -> bool {
+        self.machine.matches_disk_writes(&session.machine)
+    }
+
+    /// Whether the checkpoint holds the SD card sectors the guest wrote in
+    /// `session`, so restoring it keeps the card's progress.
+    pub fn matches_sd_card_writes(&self, session: &CartridgeSession) -> bool {
+        self.machine.matches_sd_card_writes(&session.machine)
+    }
+
     /// Controller 1's memory Pak contents included in the checkpoint.
     pub fn controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         self.machine.cartridge_controller_pak()
@@ -734,6 +796,15 @@ pub enum RestoreError {
     OtherAccessories,
     /// The snapshot and session differ in whether a renderer is configured.
     OtherRenderer,
+    /// The state was saved with other active cheats than the session's
+    /// ([`CartridgeSession::set_cheats`]). It holds what those cheats
+    /// wrote, and a replay or rewind from it would apply other codes.
+    OtherCheats {
+        /// Whether the state was saved with any cheats active.
+        saved_with: bool,
+        /// Whether the session has any cheats active.
+        active: bool,
+    },
     /// A renderer is configured but detached, waiting for a device: nothing
     /// was changed, and the state can be restored once a device returns.
     #[cfg(feature = "rdp")]
@@ -779,6 +850,11 @@ impl std::fmt::Display for RestoreError {
             Self::OtherRenderer => formatter.write_str(
                 "the state was saved with the RDP renderer attached in one session and not the other",
             ),
+            Self::OtherCheats { saved_with, active } => formatter.write_str(match (saved_with, active) {
+                (true, true) => "the state was saved with other cheats; apply the cheats it was saved with",
+                (true, false) => "the state was saved with cheats; apply the cheats it was saved with",
+                _ => "the state was saved without cheats; turn every cheat off to load it",
+            }),
             #[cfg(feature = "rdp")]
             Self::NoRenderDevice => formatter.write_str(
                 "no video device to rebuild the renderer on; load the state once the video context returns",
@@ -831,7 +907,28 @@ struct RendererRecovery {
     cold: bool,
 }
 
-/// One booted cartridge and its instance-owned machine.
+/// What a session cold-boots from.
+enum BootMedia {
+    /// A cartridge, with a 64DD attached beside it if any.
+    Cartridge(Arc<CartridgeImage>, Option<DriveMedia>),
+    /// A 64DD and an empty cartridge slot.
+    DiskDrive(DriveMedia),
+}
+
+/// An attached 64DD's IPL and the disk inserted in it, if any.
+struct DriveMedia {
+    ipl: DiskDriveIpl,
+    disk: Option<DiskImage>,
+}
+
+fn insert_fresh_disk(machine: &mut Machine, disk: Option<DiskImage>) {
+    if let Some(disk) = disk {
+        assert!(machine.insert_disk(disk), "a fresh drive is empty");
+    }
+}
+
+/// One booted cartridge, with or without a 64DD, or 64DD with no cartridge,
+/// and its instance-owned machine.
 pub struct CartridgeSession {
     hardware: LaunchHardware,
     machine: Machine,
@@ -856,6 +953,15 @@ pub struct CartridgeSession {
     retired_renderer: Option<Renderer>,
     /// Host policy: whether local RSP windows run compiled blocks.
     native_rsp: bool,
+    /// The player's active cheats, never empty.
+    cheats: Option<Cheats>,
+    /// Whether codes have started in this boot: whether a request boundary
+    /// since the last cold boot or reset found the VI enabled, with or
+    /// without cheats. Boot-time codes apply only at the first.
+    cheats_started: bool,
+    /// Host input: whether the GameShark button is held for the next
+    /// [`Self::apply_cheats`]. Not machine state, as controller input is not.
+    gameshark_button: bool,
 }
 
 impl CartridgeSession {
@@ -916,8 +1022,56 @@ impl CartridgeSession {
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
     ) -> Result<Self, CartridgeLoadError> {
-        let machine = Self::start(Arc::new(cartridge), save, hardware, accessory)?;
-        Ok(Self {
+        let machine = Self::start(
+            BootMedia::Cartridge(Arc::new(cartridge), None),
+            save,
+            hardware,
+            accessory,
+        )?;
+        Ok(Self::with_machine(hardware, machine))
+    }
+
+    /// Authenticate a 64DD IPL and cold-boot a console with the drive
+    /// attached, `disk` inserted if any, and an empty cartridge slot. The
+    /// session has no save, and resets boot the same IPL and disk again.
+    pub fn boot_disk_drive(
+        ipl: DiskDriveIpl,
+        disk: Option<DiskImage>,
+        hardware: LaunchHardware,
+        accessory: Option<Accessory>,
+    ) -> Result<Self, CartridgeLoadError> {
+        let machine = Self::start(
+            BootMedia::DiskDrive(DriveMedia { ipl, disk }),
+            None,
+            hardware,
+            accessory,
+        )?;
+        Ok(Self::with_machine(hardware, machine))
+    }
+
+    /// [`Self::boot_image`] with a 64DD holding `ipl` attached and `disk`
+    /// inserted, if any: the console boots the cartridge, which finds the
+    /// drive. The IPL is not authenticated, since nothing boots it. Resets
+    /// keep the drive, its disk and what the guest wrote to it.
+    pub fn boot_image_with_disk_drive(
+        cartridge: CartridgeImage,
+        save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
+        accessory: Option<Accessory>,
+        ipl: DiskDriveIpl,
+        disk: Option<DiskImage>,
+    ) -> Result<Self, CartridgeLoadError> {
+        let machine = Self::start(
+            BootMedia::Cartridge(Arc::new(cartridge), Some(DriveMedia { ipl, disk })),
+            save,
+            hardware,
+            accessory,
+        )?;
+        Ok(Self::with_machine(hardware, machine))
+    }
+
+    fn with_machine(hardware: LaunchHardware, machine: Machine) -> Self {
+        Self {
             hardware,
             machine,
             halted: None,
@@ -932,7 +1086,10 @@ impl CartridgeSession {
             #[cfg(feature = "rdp")]
             retired_renderer: None,
             native_rsp: native_rsp_default(),
-        })
+            cheats: None,
+            cheats_started: false,
+            gameshark_button: false,
+        }
     }
 
     /// Whether local RSP windows run compiled blocks. Guest behavior is the
@@ -951,17 +1108,38 @@ impl CartridgeSession {
     }
 
     fn start(
-        cartridge: Arc<CartridgeImage>,
+        media: BootMedia,
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
     ) -> Result<Machine, CartridgeLoadError> {
-        let mut machine = Machine::start_shared_cartridge_ipl3(
-            cartridge,
-            save,
-            accessory.map(Into::into),
-            hardware.eeprom_mode,
-        )
+        let accessory = accessory.map(Into::into);
+        let mut machine = match media {
+            BootMedia::Cartridge(cartridge, drive) => Machine::start_shared_cartridge_ipl3(
+                cartridge,
+                save,
+                accessory,
+                hardware.eeprom_mode,
+            )
+            .map(|mut machine| {
+                if let Some(DriveMedia { ipl, disk }) = drive {
+                    assert!(
+                        machine.attach_disk_drive(ipl),
+                        "a fresh cartridge console takes a drive"
+                    );
+                    insert_fresh_disk(&mut machine, disk);
+                }
+                machine
+            }),
+            // No cartridge, so no save board to take the bytes.
+            BootMedia::DiskDrive(..) if save.is_some() => Err(Ipl3BootError::SaveNotDeclared),
+            BootMedia::DiskDrive(DriveMedia { ipl, disk }) => {
+                Machine::start_disk_drive_ipl3(ipl, accessory).map(|mut machine| {
+                    insert_fresh_disk(&mut machine, disk);
+                    machine
+                })
+            }
+        }
         .map_err(CartridgeLoadError::Boot)?;
         if hardware.expansion_pak {
             machine
@@ -1000,12 +1178,68 @@ impl CartridgeSession {
 
     /// Cold-boot the same image with the committed save and `accessory`, if
     /// any, in port 1, as changing the Pak before power-on would. A Rumble
-    /// Pak's motor starts stopped.
+    /// Pak's motor starts stopped. An accessory replaces a mouse in port 1
+    /// with a controller.
     pub fn reset_with_accessory(&mut self, accessory: Option<Accessory>) {
         // The image booted once with this save layout, and a Pak never
         // changes whether it boots.
         self.reset_with_media(None, accessory)
             .expect("a booted image boots again");
+    }
+
+    /// Apply player cheats at the boundary between requests. Call it before
+    /// every request. Codes apply only while the game has the VI enabled
+    /// (`VI_CTRL` selects a pixel type), which can start while the screen
+    /// is still black: boot code runs with the VI off, and a write then can
+    /// stop a game from starting. A game that turns the VI off pauses them.
+    /// The rule reads guest state, and snapshots record whether this boot's
+    /// codes have started, so a restored snapshot or a replayed run applies
+    /// codes at the same requests. Boot-time `F0`/`F1` codes apply once, at
+    /// the first boundary after a cold boot or reset that finds the VI
+    /// enabled, before the other codes; set later, they wait for a reset.
+    /// A halted session, which may have stopped inside an unfinished tick,
+    /// applies nothing.
+    pub fn apply_cheats(&mut self) -> crate::cheats::Applied {
+        let displaying = self
+            .machine
+            .video_registers()
+            .is_some_and(|registers| registers[0] & 3 != 0);
+        if self.halted.is_some() || !displaying {
+            return crate::cheats::Applied::default();
+        }
+        let first = !std::mem::replace(&mut self.cheats_started, true);
+        let Some(cheats) = &self.cheats else {
+            return crate::cheats::Applied::default();
+        };
+        let mut applied = if first {
+            cheats.apply_boot(&mut self.machine)
+        } else {
+            crate::cheats::Applied::default()
+        };
+        let later = cheats.apply(&mut self.machine, self.gameshark_button);
+        applied.stores += later.stores;
+        applied.skipped += later.skipped;
+        applied
+    }
+
+    /// Set the player's active cheats, which [`Self::apply_cheats`] applies
+    /// and snapshots record. Codes already written stay: turning cheats off
+    /// does not undo them. Empty cheats count as none. Check codes against
+    /// this session's installed RDRAM; a store beyond it is skipped.
+    pub fn set_cheats(&mut self, cheats: Option<Cheats>) {
+        self.cheats = cheats.filter(|cheats| !cheats.is_empty());
+    }
+
+    /// Hold or release the GameShark button: while held, [`Self::apply_cheats`]
+    /// also makes the button codes (`88`/`89`/`A8`/`A9`). Adapters set it
+    /// before every request from their input, as they set the controllers.
+    pub fn set_gameshark_button(&mut self, held: bool) {
+        self.gameshark_button = held;
+    }
+
+    /// The active cheats set by [`Self::set_cheats`].
+    pub fn cheats(&self) -> Option<&Cheats> {
+        self.cheats.as_ref()
     }
 
     /// Remove or insert a standard Pak on port 0–3 between guest requests.
@@ -1024,6 +1258,69 @@ impl CartridgeSession {
         self.machine.change_pak(port, change)
     }
 
+    /// Take the disk out of the attached 64DD between requests, as pressing
+    /// its eject button would, even while the guest is using it. Returns the
+    /// disk as an NDD dump with what the guest wrote to it in place, and the
+    /// number of blocks the guest wrote: an adapter that keeps the disk
+    /// keeps these bytes, since the session forgets them. Returns `None`
+    /// without a drive or a disk, or after a halt. A console booted from the
+    /// drive alone then names its IPL in [`Self::cartridge_sha256`].
+    pub fn eject_disk(&mut self) -> Option<(Vec<u8>, usize)> {
+        if self.halted.is_some() {
+            return None;
+        }
+        self.machine.eject_disk()
+    }
+
+    /// Insert `disk` into the attached 64DD's empty slot between requests.
+    /// The drive reports a disk present and changed, and the disk stays
+    /// across resets. Returns `false`, changing nothing, without a drive,
+    /// while it holds a disk, or after a halt. A console booted from the
+    /// drive alone then names this disk in [`Self::cartridge_sha256`].
+    pub fn insert_disk(&mut self, disk: DiskImage) -> bool {
+        self.halted.is_none() && self.machine.insert_disk(disk)
+    }
+
+    /// Take the disk out as [`Self::eject_disk`] does, returning the
+    /// inserted image unchanged and the guest's writes beside it, so
+    /// [`Self::insert_disk_with_writes`] can put it back as the same disk.
+    /// Returns `None` without a disk or after a halt.
+    pub fn take_disk(&mut self) -> Option<(DiskImage, pinch64_core::DiskWrites)> {
+        if self.halted.is_some() {
+            return None;
+        }
+        self.machine.take_disk()
+    }
+
+    /// Insert `disk` as [`Self::insert_disk`] does, with `writes` as what
+    /// the guest wrote to it before. Returns `false`, changing nothing,
+    /// also when `writes` does not fit `disk`.
+    pub fn insert_disk_with_writes(
+        &mut self,
+        disk: DiskImage,
+        writes: pinch64_core::DiskWrites,
+    ) -> bool {
+        self.halted.is_none() && self.machine.insert_disk_with_writes(disk, writes)
+    }
+
+    /// Put back what the guest wrote to the inserted disk in an earlier
+    /// session, in place of its writes so far. Call it before the console
+    /// runs: later, the disk would change under the guest. Returns `false`,
+    /// changing nothing, without a disk, after a halt, or when `writes` does
+    /// not fit the disk.
+    pub fn resume_disk_writes(&mut self, writes: pinch64_core::DiskWrites) -> bool {
+        self.halted.is_none() && self.machine.set_disk_writes(writes)
+    }
+
+    /// Put back what the guest wrote to the SD card in an earlier session,
+    /// in place of its writes so far, as [`Self::resume_disk_writes`] does
+    /// for a disk. Returns `false`, changing nothing, without a card, once
+    /// the console has run, after a halt, or when `writes` does not fit
+    /// the card.
+    pub fn resume_sd_card_writes(&mut self, writes: pinch64_core::SdCardWrites) -> bool {
+        self.halted.is_none() && self.machine.set_sd_card_writes(writes)
+    }
+
     /// Insert, replace or remove the accessory in the Pak slot of port 2, 3
     /// or 4 (`port` 1–3, as `Machine::set_extra_controller` numbers them),
     /// at the boundary between requests, as plugging a Pak into that
@@ -1036,6 +1333,48 @@ impl CartridgeSession {
     /// an unfinished tick.
     pub fn set_extra_accessory(&mut self, port: usize, accessory: Option<Accessory>) -> bool {
         self.machine.set_extra_pak(port, accessory.map(Into::into))
+    }
+
+    /// Plug a Voice Recognition Unit into port 2, 3 or 4 (`port` 1–3) at
+    /// the boundary between requests. It stays plugged in across resets,
+    /// powering up with an empty dictionary. Every later request must leave
+    /// that port's controller input `None`. Returns `false`, changing
+    /// nothing, under the conditions `Machine::attach_voice_unit` names or
+    /// after a halt.
+    ///
+    /// # Panics
+    ///
+    /// A later request panics if it gives that port controller input.
+    pub fn attach_voice_unit(&mut self, port: usize) -> bool {
+        self.halted.is_none() && self.machine.attach_voice_unit(port)
+    }
+
+    /// Plug an N64 Mouse into `port` (0–3) at the boundary between
+    /// requests, in place of its controller and with no Pak. It stays
+    /// plugged in across resets, with no motion, except a reset that puts
+    /// an accessory in port 1 takes a mouse there out, since only a
+    /// controller holds a Pak. Every later request must
+    /// leave that port's controller input `None`; [`Self::move_mouse`]
+    /// drives the mouse instead. Returns `false`, changing nothing, under
+    /// the conditions `Machine::attach_mouse` names or after a halt.
+    ///
+    /// # Panics
+    ///
+    /// A later request panics if it gives that port controller input.
+    pub fn attach_mouse(&mut self, port: usize) -> bool {
+        self.halted.is_none() && self.machine.attach_mouse(port)
+    }
+
+    /// Hold the mouse's buttons and add its motion, between requests. See
+    /// `Machine::move_mouse`.
+    pub fn move_mouse(&mut self, input: crate::MouseInput) -> bool {
+        self.halted.is_none() && self.machine.move_mouse(input)
+    }
+
+    /// Tell the Voice Recognition Unit what the player said, between
+    /// requests. See `Machine::say`.
+    pub fn say(&mut self, utterance: crate::Utterance) -> bool {
+        self.halted.is_none() && self.machine.say(utterance)
     }
 
     /// Committed bytes of the Controller Pak in port 2, 3 or 4 (`port` 1–3),
@@ -1059,6 +1398,15 @@ impl CartridgeSession {
             }
             if let Some(game_boy) = self.extra_transfer_pak(port) {
                 return Some(Accessory::TransferPak(self.settled(game_boy)));
+            }
+            if let Some(beats_per_minute) = self.machine.bio_sensor(port) {
+                return Some(Accessory::BioSensor { beats_per_minute });
+            }
+            if let Some(station) = self.machine.snap_station(port) {
+                return Some(Accessory::SnapStation {
+                    step: station.step,
+                    photos_shown: station.photos_shown,
+                });
             }
             self.extra_rumble(port).map(|_| Accessory::RumblePak)
         })
@@ -1103,12 +1451,23 @@ impl CartridgeSession {
         if let Some(game_boy) = self.transfer_pak() {
             return Some(Accessory::TransferPak(self.settled(game_boy)));
         }
+        if let Some(beats_per_minute) = self.machine.bio_sensor(0) {
+            return Some(Accessory::BioSensor { beats_per_minute });
+        }
+        if let Some(station) = self.machine.snap_station(0) {
+            return Some(Accessory::SnapStation {
+                step: station.step,
+                photos_shown: station.photos_shown,
+            });
+        }
         self.rumble().map(|_| Accessory::RumblePak)
     }
 
     /// Cold-boot once with controller 1's selected accessory and an optional
     /// replacement cartridge save. Omitting the save keeps committed bytes.
-    /// Ports 2–4 keep their accessories as in [`Self::reset`]. A rejected save
+    /// Ports 2–4 keep their accessories as in [`Self::reset`]. A mouse stays
+    /// plugged in, except that an accessory for port 1 replaces a mouse
+    /// there with a controller. A rejected save
     /// leaves all media and the running session unchanged. Renderer failure
     /// after a successful boot halts the new session as in [`Self::reset`].
     pub fn reset_with_media(
@@ -1118,15 +1477,23 @@ impl CartridgeSession {
     ) -> Result<(), CartridgeLoadError> {
         let save = save.or_else(|| self.save().map(Box::from));
         let extras = self.extra_copies();
+        let voice = self.machine.voice_unit_port();
+        // Only a controller holds port 1's accessory, so it replaces a mouse.
+        let mouse = self
+            .machine
+            .mouse_port()
+            .filter(|&port| port != 0 || accessory.is_none());
         // The battery-backed clock keeps counting across a reset.
         let clock = self.machine.cartridge_clock();
-        let image = Arc::clone(self.image());
-        let mut machine = Self::start(image, save, self.hardware, accessory)?;
+        let mut machine = Self::start(self.media(), save, self.hardware, accessory)?;
         // The SD card keeps what the guest wrote to it.
         machine
             .carry_sc64_from(&self.machine)
             .expect("a fresh machine with a cartridge takes the board");
+        // So do the 64DD's battery-backed clock and what the guest wrote to its disk.
+        machine.carry_disk_drive_from(&self.machine);
         self.machine = machine;
+        self.cheats_started = false;
         if let Some(clock) = clock {
             let accepted = self.machine.set_cartridge_clock(clock);
             assert!(
@@ -1139,6 +1506,14 @@ impl CartridgeSession {
             if accessory.is_some() {
                 assert!(self.set_extra_accessory(port, accessory));
             }
+        }
+        // A Voice Recognition Unit stays plugged in and powers up empty.
+        if let Some(port) = voice {
+            assert!(self.machine.attach_voice_unit(port));
+        }
+        // So does a mouse, with no motion.
+        if let Some(port) = mouse {
+            assert!(self.machine.attach_mouse(port));
         }
         self.halted = None;
         #[cfg(feature = "rdp")]
@@ -1171,13 +1546,35 @@ impl CartridgeSession {
         Ok(())
     }
 
+    #[cfg(test)]
     fn image(&self) -> &Arc<CartridgeImage> {
         self.machine.cartridge_image().expect("a booted image")
     }
 
-    /// Canonical SHA-256 of the cartridge, independent of the dump's byte order.
+    fn media(&self) -> BootMedia {
+        let drive = self.machine.disk_drive_ipl().map(|ipl| DriveMedia {
+            ipl: ipl.clone(),
+            disk: self.machine.disk_image().cloned(),
+        });
+        match (self.machine.cartridge_image(), drive) {
+            (Some(cartridge), drive) => BootMedia::Cartridge(Arc::clone(cartridge), drive),
+            (None, Some(drive)) => BootMedia::DiskDrive(drive),
+            (None, None) => unreachable!("a session boots a cartridge or a 64DD IPL"),
+        }
+    }
+
+    /// Canonical SHA-256 of the cartridge, independent of the dump's byte
+    /// order, also with a 64DD attached. A console booted from a 64DD with no
+    /// cartridge reports its disk's SHA-256, or its IPL's with no disk: the
+    /// session's identity for snapshots and per-game settings.
     pub fn cartridge_sha256(&self) -> [u8; 32] {
-        self.image().sha256()
+        match self.media() {
+            BootMedia::Cartridge(cartridge, _) => cartridge.sha256(),
+            BootMedia::DiskDrive(DriveMedia {
+                disk: Some(disk), ..
+            }) => disk.sha256(),
+            BootMedia::DiskDrive(DriveMedia { ipl, disk: None }) => ipl.sha256(),
+        }
     }
 
     /// Hold `input` on controller port 1, leave ports 2–4 empty, and run to
@@ -1256,6 +1653,20 @@ impl CartridgeSession {
             return CartridgeField::Halted(halt.clone());
         }
         // Every request ends at a finished tick, where input is accepted.
+        if let Some(port) = self.machine.voice_unit_port() {
+            assert!(
+                ports[port].is_none(),
+                "controller input for port {}, which holds the Voice Recognition Unit",
+                port + 1
+            );
+        }
+        if let Some(port) = self.machine.mouse_port() {
+            assert!(
+                ports[port].is_none(),
+                "controller input for port {}, which holds the mouse",
+                port + 1
+            );
+        }
         for (port, input) in ports.into_iter().enumerate() {
             assert!(self.machine.set_cartridge_controller(port, input));
         }
@@ -1433,6 +1844,12 @@ impl CartridgeSession {
     /// Drain the IS-Viewer text sent so far. Empty without the board.
     pub fn take_is_viewer_output(&mut self) -> IsViewerOutput {
         self.machine.take_is_viewer_output()
+    }
+
+    /// Drain the USB packets sent through the SummerCart64 board so far,
+    /// including ones sent before a reset. Empty without the board.
+    pub fn take_sc64_usb_output(&mut self) -> pinch64_core::Sc64UsbOutput {
+        self.machine.take_sc64_usb_output()
     }
 
     /// Attach a SummerCart64 board with `card`, or an empty SD slot, before
@@ -1628,6 +2045,8 @@ impl CartridgeSession {
         };
         Some(SnapshotHeader {
             hardware: self.hardware,
+            cheats: self.cheats.as_ref().map(Cheats::sha256),
+            cheats_started: self.cheats_started,
             #[cfg(feature = "rdp")]
             renderer,
         })
@@ -1644,6 +2063,7 @@ impl CartridgeSession {
     pub fn restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
         self.prepare_restore(snapshot)?;
         self.machine.restore(&snapshot.machine);
+        self.cheats_started = snapshot.header.cheats_started;
         Ok(())
     }
 
@@ -1651,6 +2071,7 @@ impl CartridgeSession {
     /// one-use checkpoint so its RAM can become the machine's RAM directly.
     pub fn restore_owned(&mut self, snapshot: CartridgeSnapshot) -> Result<(), RestoreError> {
         self.prepare_restore(&snapshot)?;
+        self.cheats_started = snapshot.header.cheats_started;
         self.machine.restore_owned(snapshot.machine);
         Ok(())
     }
@@ -1664,6 +2085,8 @@ impl CartridgeSession {
         let scale = self.render_scale;
         // Detached, there is nothing to rebuild on: refuse before retiring
         // anything, so the session and its recovery stay as they are.
+        // Name another identity before a wait that would not help.
+        snapshot.check_cheats(self)?;
         #[cfg(feature = "rdp")]
         if snapshot.rendered() && device.is_none() {
             return Err(RestoreError::NoRenderDevice);
@@ -1691,15 +2114,18 @@ impl CartridgeSession {
         if snapshot.cartridge_sha256 != self.cartridge_sha256() {
             return Err(RestoreError::OtherCartridge);
         }
-        // The SummerCart64 board and its card image are launch media too.
+        // The SummerCart64 board and its card image are launch media too,
+        // as are a 64DD beside the cartridge, its IPL and its disk.
         if snapshot.header.hardware != self.hardware
             || !snapshot.machine.matches_sd_card(&self.machine)
+            || !snapshot.machine.matches_disk_drive(&self.machine)
         {
             return Err(RestoreError::OtherHardware);
         }
         if !snapshot.machine.matches_cartridge_paks(&self.machine) {
             return Err(RestoreError::OtherAccessories);
         }
+        snapshot.check_cheats(self)?;
         if snapshot.rendered() != self.renderer_attached() {
             return Err(RestoreError::OtherRenderer);
         }
@@ -2308,6 +2734,161 @@ mod tests {
             AutoPak::lookup(modified.sha256(), &catalog),
             [AutoPak::Empty; 4]
         );
+    }
+
+    /// A retail NDD dump with only its system blocks: disk type 0, no defects.
+    fn blank_disk() -> DiskImage {
+        blank_disk_with(0)
+    }
+
+    /// A blank type 0 disk whose last byte is `last`.
+    fn blank_disk_with(last: u8) -> DiskImage {
+        const BLOCK: usize = 232 * 85;
+        let mut record = [0u8; 0xe8];
+        record[..4].copy_from_slice(&0xe848_d316u32.to_be_bytes());
+        record[4] = 0x10;
+        record[5] = 0x10;
+        record[0x18..0x1c].fill(0xff);
+        record[0x1c] = 0x80;
+        let mut bytes = vec![0; pinch64_core::DISK_IMAGE_BYTES];
+        for lba in [0, 1, 8, 9] {
+            for sector in bytes[lba * BLOCK..(lba + 1) * BLOCK]
+                .as_chunks_mut::<0xe8>()
+                .0
+            {
+                *sector = record;
+            }
+        }
+        *bytes.last_mut().unwrap() = last;
+        DiskImage::new(bytes.into()).unwrap()
+    }
+
+    #[test]
+    fn a_cartridge_with_a_disk_drive_keeps_both_across_a_reset() {
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let cartridge = CartridgeImage::from_bytes(raw.to_vec()).unwrap();
+        let sha256 = cartridge.sha256();
+        // No drive CIC authenticates this IPL, and none needs to.
+        let mut ipl = vec![0; pinch64_core::DISK_DRIVE_IPL_BYTES];
+        ipl[..4].copy_from_slice(&0x8027_0740u32.to_be_bytes());
+        let ipl = DiskDriveIpl::new(ipl.into()).unwrap();
+        let disk = blank_disk();
+        let mut session = CartridgeSession::boot_image_with_disk_drive(
+            cartridge,
+            None,
+            LaunchHardware::default(),
+            None,
+            ipl.clone(),
+            Some(disk.clone()),
+        )
+        .unwrap();
+        // IPL2 booted the cartridge: s3 names it, not the drive.
+        assert_eq!(session.machine.observe_cpu().register(19), Some(0));
+        for _ in 0..2 {
+            assert_eq!(session.cartridge_sha256(), sha256);
+            assert!(session.machine.cartridge_image().is_some());
+            assert_eq!(
+                session.machine.disk_drive_ipl().unwrap().sha256(),
+                ipl.sha256()
+            );
+            assert_eq!(
+                session.machine.disk_image().unwrap().sha256(),
+                disk.sha256()
+            );
+            session.run_field(ControllerState::default());
+            session.reset();
+        }
+    }
+
+    #[test]
+    fn a_swapped_disk_stays_across_a_reset_and_a_restore_needs_it() {
+        let mut ipl = vec![0; pinch64_core::DISK_DRIVE_IPL_BYTES];
+        ipl[..4].copy_from_slice(&0x8027_0740u32.to_be_bytes());
+        let ipl = DiskDriveIpl::new(ipl.into()).unwrap();
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut session = CartridgeSession::boot_image_with_disk_drive(
+            CartridgeImage::from_bytes(raw.to_vec()).unwrap(),
+            None,
+            LaunchHardware::default(),
+            None,
+            ipl,
+            Some(blank_disk()),
+        )
+        .unwrap();
+        let first = session.snapshot().unwrap();
+        let other = blank_disk_with(1);
+        assert!(!session.insert_disk(other.clone()), "the drive is full");
+        let (ejected, written) = session.eject_disk().unwrap();
+        assert_eq!(written, 0);
+        assert_eq!(
+            DiskImage::new(ejected.into()).unwrap().sha256(),
+            blank_disk().sha256()
+        );
+        assert!(session.eject_disk().is_none());
+        assert!(session.insert_disk(other.clone()));
+        session.run_field(ControllerState::default());
+        session.reset();
+        assert_eq!(
+            session.machine.disk_image().unwrap().sha256(),
+            other.sha256()
+        );
+        assert!(matches!(
+            session.restore(&first),
+            Err(RestoreError::OtherHardware)
+        ));
+        assert!(session.eject_disk().is_some());
+        assert!(session.insert_disk(blank_disk()));
+        session.restore(&first).unwrap();
+    }
+
+    #[test]
+    fn a_restore_needs_the_same_drive_beside_the_cartridge() {
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let image = || CartridgeImage::from_bytes(raw.to_vec()).unwrap();
+        let ipl = |marker: u8| {
+            let mut bytes = vec![0; pinch64_core::DISK_DRIVE_IPL_BYTES];
+            bytes[..4].copy_from_slice(&0x8027_0740u32.to_be_bytes());
+            bytes[4] = marker;
+            DiskDriveIpl::new(bytes.into()).unwrap()
+        };
+        let with_drive = |ipl: DiskDriveIpl, disk: Option<DiskImage>| {
+            CartridgeSession::boot_image_with_disk_drive(
+                image(),
+                None,
+                LaunchHardware::default(),
+                None,
+                ipl,
+                disk,
+            )
+            .unwrap()
+        };
+        let mut alone =
+            CartridgeSession::boot_image(image(), None, LaunchHardware::default(), None).unwrap();
+        let mut beside = with_drive(ipl(0), Some(blank_disk()));
+        let alone_snapshot = alone.snapshot().unwrap();
+        let beside_snapshot = beside.snapshot().unwrap();
+        assert!(matches!(
+            beside.restore(&alone_snapshot),
+            Err(RestoreError::OtherHardware)
+        ));
+        assert!(matches!(
+            alone.restore(&beside_snapshot),
+            Err(RestoreError::OtherHardware)
+        ));
+        assert!(alone.machine.disk_drive_ipl().is_none());
+        assert!(beside.machine.disk_image().is_some());
+        for mut other in [
+            with_drive(ipl(1), Some(blank_disk())),
+            with_drive(ipl(0), None),
+        ] {
+            assert!(matches!(
+                other.restore(&beside_snapshot),
+                Err(RestoreError::OtherHardware)
+            ));
+        }
+        let mut same = with_drive(ipl(0), Some(blank_disk()));
+        same.restore(&beside_snapshot).unwrap();
+        assert!(same.machine.disk_image().is_some());
     }
 
     #[test]

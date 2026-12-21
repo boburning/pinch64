@@ -17,9 +17,13 @@
 //!   that memory only through its raw pointer, under the frontend lock
 //!   ([`SaveMemory`]), and writes it only in `retro_load_game`,
 //!   `retro_load_game_special` and `retro_run`.
-//!   The Transfer Pak subsystem's Game Boy save memory
-//!   ([`GAME_BOY_SAVE_MEMORY`]) and a cartridge clock's `RETRO_MEMORY_RTC`
+//!   The Transfer Pak subsystems' Game Boy save memories
+//!   ([`GAME_BOY_SAVE_MEMORY`] onward) and a cartridge clock's `RETRO_MEMORY_RTC`
 //!   ([`ClockMemory`]) follow the same rules.
+//! - the frontend accesses `RETRO_MEMORY_SYSTEM_RAM` ([`SystemMemory`]) only
+//!   between entry points, as rcheevos does after each `retro_run`: Rust code
+//!   rewrites it in `retro_run`, `retro_reset`, `retro_unserialize` and the
+//!   first `retro_get_memory_data` that asks for it.
 //!
 //! Frontends re-enter the core from inside callbacks: RetroArch 1.18 calls
 //! `retro_set_environment` and `retro_get_system_av_info` from inside
@@ -36,7 +40,11 @@
 //! are therefore process-fatal here; this adapter does not catch them. The
 //! poison recovery in [`frontend`] and [`callbacks`] only matters to tests.
 
+mod debug_log;
+mod disk;
 mod pacing;
+mod sd_card;
+mod voice;
 
 use core::ffi::{CStr, c_char, c_uint, c_void};
 use core::mem::MaybeUninit;
@@ -87,25 +95,35 @@ const HOMEBREW_EEPROM: &CStr = c"pinch64_homebrew_eeprom";
 
 const STICK_DEADZONE: &CStr = c"pinch64_stick_deadzone";
 
+const VOICE_UNIT: &CStr = c"pinch64_voice_unit";
+
+const MOUSE: &CStr = c"pinch64_mouse";
+
+const BIO_SENSOR: &CStr = c"pinch64_bio_sensor";
+
+const DEBUG_BOARDS: &CStr = c"pinch64_debug_boards";
+
+const GAMESHARK_BUTTON: &CStr = c"pinch64_gameshark_button";
+
 /// The core options for controller Paks, console memory, saves and input, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
-const OPTIONS: [(&CStr, &CStr); PORTS + 4] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 9] = [
     (
         c"pinch64_pak1",
-        c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none",
+        c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer",
     ),
     (
         c"pinch64_pak2",
-        c"Controller 2 Pak (auto on reset, remove via none); auto|memory|rumble|none",
+        c"Controller 2 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer",
     ),
     (
         c"pinch64_pak3",
-        c"Controller 3 Pak (auto on reset, remove via none); auto|memory|rumble|none",
+        c"Controller 3 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer",
     ),
     (
         c"pinch64_pak4",
-        c"Controller 4 Pak (auto on reset, remove via none); auto|memory|rumble|none",
+        c"Controller 4 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer",
     ),
     (
         EXPANSION_PAK,
@@ -120,25 +138,104 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 4] = [
         c"Homebrew EEPROM writes (reload game); timed|buffered",
     ),
     (STICK_DEADZONE, c"Left stick dead zone; standard|frontend"),
+    (
+        VOICE_UNIT,
+        c"Voice Recognition Unit (reload game, controller 1 Select picks a word, L3 says it); off|controller 4|controller 3|controller 2",
+    ),
+    (
+        MOUSE,
+        c"N64 Mouse (reload game, reads the frontend's mouse for that port); off|controller 1|controller 2|controller 3|controller 4",
+    ),
+    (
+        BIO_SENSOR,
+        c"Bio Sensor in controller 1 (reload game, replaces its Pak); off|40 bpm|50 bpm|60 bpm|70 bpm|80 bpm|90 bpm|100 bpm|110 bpm|120 bpm|130 bpm|140 bpm|150 bpm",
+    ),
+    (
+        DEBUG_BOARDS,
+        c"Homebrew debug boards (reload game, IS-Viewer 64 and SummerCart64 USB text go to the log); off|on",
+    ),
+    (
+        GAMESHARK_BUTTON,
+        c"GameShark button for 88, 89, A8 and A9 cheats (reload game, controller 1 Select, not with a Voice Recognition Unit); off|on",
+    ),
 ];
+
+/// Whether the debug boards option is on, read at load.
+fn debug_boards() -> bool {
+    option(DEBUG_BOARDS, |value| value == b"on").unwrap_or(false)
+}
+
+/// Whether the GameShark button option is on, read at load.
+fn gameshark_button() -> bool {
+    option(GAMESHARK_BUTTON, |value| value == b"on").unwrap_or(false)
+}
+
+/// The port, counted from 0, that the voice unit option names, read at load.
+fn voice_unit_port() -> Option<usize> {
+    option(VOICE_UNIT, |value| match value {
+        b"controller 2" => Some(1),
+        b"controller 3" => Some(2),
+        b"controller 4" => Some(3),
+        _ => None,
+    })
+    .flatten()
+}
+
+/// The port, counted from 0, that the mouse option names, read at load.
+fn mouse_port() -> Option<usize> {
+    option(MOUSE, |value| match value {
+        b"controller 1" => Some(0),
+        b"controller 2" => Some(1),
+        b"controller 3" => Some(2),
+        b"controller 4" => Some(3),
+        _ => None,
+    })
+    .flatten()
+}
+
+/// The beats per minute of the Bio Sensor option, read at load, or `None`
+/// when it is off, missing or not one of the offered rates.
+fn bio_sensor_rate() -> Option<u16> {
+    option(BIO_SENSOR, |value| {
+        (40..=150)
+            .step_by(10)
+            .find(|rate| value == format!("{rate} bpm").as_bytes())
+    })
+    .flatten()
+}
 
 /// `retro_load_game_special`'s game type for the Transfer Pak subsystem.
 const TRANSFER_PAK_SUBSYSTEM: c_uint = 1;
-/// The Game Boy save of the Transfer Pak subsystem's cartridge, which the
-/// frontend persists as `<Game Boy ROM name>.sav` (see
-/// [`host::game_boy_save`]): its RAM and, for an MBC3 timer, the 48-byte clock
-/// footer that BGB, VBA-M and SameBoy share. Subsystem memory types start at
-/// 0x100 (libretro.h).
+/// `retro_load_game_special`'s game type for a cartridge with a 64DD disk.
+const DISK_DRIVE_SUBSYSTEM: c_uint = 2;
+/// `retro_load_game_special`'s game type for a cartridge in a SummerCart64
+/// with an SD card.
+const SD_CARD_SUBSYSTEM: c_uint = 3;
+/// `retro_load_game_special`'s game types for Transfer Paks in controllers
+/// 1–2, 1–3 and 1–4: [`TRANSFER_PAKS_BASE`] + the number of Paks, so 4 to 6.
+const TRANSFER_PAKS_BASE: c_uint = 2;
+/// The Game Boy save of the cartridge in controller *n*'s Transfer Pak is
+/// memory type `GAME_BOY_SAVE_MEMORY + n - 1`, which the frontend persists as
+/// `<Game Boy ROM name>.sav` (see [`host::game_boy_save`]): its RAM and, for
+/// an MBC3 timer, the 48-byte clock footer that BGB, VBA-M and SameBoy share.
+/// Subsystem memory types start at 0x100 (libretro.h).
 const GAME_BOY_SAVE_MEMORY: c_uint = 0x100;
 
+/// The Transfer Pak port whose Game Boy save is memory type `id`.
+fn game_boy_save_port(id: c_uint) -> Option<usize> {
+    id.checked_sub(GAME_BOY_SAVE_MEMORY)
+        .map(|port| port as usize)
+        .filter(|&port| port < PORTS)
+}
+
 /// `RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO` data, which the frontend keeps.
-struct SubsystemInfo([sys::retro_subsystem_info; 2]);
+struct SubsystemInfo([sys::retro_subsystem_info; 7]);
 // SAFETY: every pointer is to immutable static data.
 unsafe impl Sync for SubsystemInfo {}
 
-struct SubsystemRoms([sys::retro_subsystem_rom_info; 2]);
+struct SubsystemRoms<const N: usize>([sys::retro_subsystem_rom_info; N]);
 // SAFETY: as above.
-unsafe impl Sync for SubsystemRoms {}
+unsafe impl<const N: usize> Sync for SubsystemRoms<N> {}
 
 struct SubsystemMemory<const N: usize>([sys::retro_subsystem_memory_info; N]);
 // SAFETY: as above.
@@ -158,12 +255,77 @@ static N64_SAVE: SubsystemMemory<2> = SubsystemMemory([
     },
 ]);
 
-static GAME_BOY_SAVE: SubsystemMemory<1> = SubsystemMemory([sys::retro_subsystem_memory_info {
-    extension: c"sav".as_ptr(),
-    type_: GAME_BOY_SAVE_MEMORY,
-}]);
+/// Each Transfer Pak's Game Boy save, by port.
+static GAME_BOY_SAVES: [SubsystemMemory<1>; PORTS] = {
+    let mut saves = [const {
+        SubsystemMemory([sys::retro_subsystem_memory_info {
+            extension: c"sav".as_ptr(),
+            type_: GAME_BOY_SAVE_MEMORY,
+        }])
+    }; PORTS];
+    let mut port = 0;
+    while port < PORTS {
+        saves[port].0[0].type_ = GAME_BOY_SAVE_MEMORY + port as c_uint;
+        port += 1;
+    }
+    saves
+};
 
-static TRANSFER_PAK_ROMS: SubsystemRoms = SubsystemRoms([
+const N64_ROM: sys::retro_subsystem_rom_info = sys::retro_subsystem_rom_info {
+    desc: c"N64 Cartridge".as_ptr(),
+    valid_extensions: c"n64|v64|z64".as_ptr(),
+    need_fullpath: false,
+    block_extract: false,
+    required: true,
+    memory: N64_SAVE.0.as_ptr(),
+    num_memory: N64_SAVE.0.len() as c_uint,
+};
+
+/// The N64 cartridge, then the Game Boy cartridges for controllers 1 to
+/// `N - 1`.
+const fn transfer_pak_roms<const N: usize>(descriptions: [&'static CStr; N]) -> SubsystemRoms<N> {
+    let mut roms = [N64_ROM; N];
+    let mut index = 1;
+    while index < N {
+        roms[index] = sys::retro_subsystem_rom_info {
+            desc: descriptions[index].as_ptr(),
+            valid_extensions: c"gb|gbc".as_ptr(),
+            need_fullpath: false,
+            block_extract: false,
+            required: true,
+            memory: GAME_BOY_SAVES[index - 1].0.as_ptr(),
+            num_memory: 1,
+        };
+        index += 1;
+    }
+    SubsystemRoms(roms)
+}
+
+static TRANSFER_PAK_ROMS: SubsystemRoms<2> =
+    transfer_pak_roms([c"N64 Cartridge", c"Game Boy Cartridge"]);
+static TRANSFER_PAKS_2_ROMS: SubsystemRoms<3> = transfer_pak_roms([
+    c"N64 Cartridge",
+    c"Game Boy Cartridge (Controller 1)",
+    c"Game Boy Cartridge (Controller 2)",
+]);
+static TRANSFER_PAKS_3_ROMS: SubsystemRoms<4> = transfer_pak_roms([
+    c"N64 Cartridge",
+    c"Game Boy Cartridge (Controller 1)",
+    c"Game Boy Cartridge (Controller 2)",
+    c"Game Boy Cartridge (Controller 3)",
+]);
+static TRANSFER_PAKS_4_ROMS: SubsystemRoms<5> = transfer_pak_roms([
+    c"N64 Cartridge",
+    c"Game Boy Cartridge (Controller 1)",
+    c"Game Boy Cartridge (Controller 2)",
+    c"Game Boy Cartridge (Controller 3)",
+    c"Game Boy Cartridge (Controller 4)",
+]);
+
+/// The cartridge keeps its own saves. The core keeps the disk's writes in
+/// the save directory itself, so the disk has no memory for the frontend.
+/// The disk may be an M3U playlist of disks.
+static DISK_DRIVE_ROMS: SubsystemRoms<2> = SubsystemRoms([
     sys::retro_subsystem_rom_info {
         desc: c"N64 Cartridge".as_ptr(),
         valid_extensions: c"n64|v64|z64".as_ptr(),
@@ -174,13 +336,36 @@ static TRANSFER_PAK_ROMS: SubsystemRoms = SubsystemRoms([
         num_memory: N64_SAVE.0.len() as c_uint,
     },
     sys::retro_subsystem_rom_info {
-        desc: c"Game Boy Cartridge".as_ptr(),
-        valid_extensions: c"gb|gbc".as_ptr(),
+        desc: c"64DD Disk".as_ptr(),
+        valid_extensions: c"ndd|d64|m3u".as_ptr(),
         need_fullpath: false,
         block_extract: false,
         required: true,
-        memory: GAME_BOY_SAVE.0.as_ptr(),
-        num_memory: 1,
+        memory: core::ptr::null(),
+        num_memory: 0,
+    },
+]);
+
+/// The cartridge keeps its own saves. The core keeps the card's writes in
+/// the save directory itself, so the card has no memory for the frontend.
+static SD_CARD_ROMS: SubsystemRoms<2> = SubsystemRoms([
+    sys::retro_subsystem_rom_info {
+        desc: c"N64 Cartridge".as_ptr(),
+        valid_extensions: c"n64|v64|z64".as_ptr(),
+        need_fullpath: false,
+        block_extract: false,
+        required: true,
+        memory: N64_SAVE.0.as_ptr(),
+        num_memory: N64_SAVE.0.len() as c_uint,
+    },
+    sys::retro_subsystem_rom_info {
+        desc: c"SD Card Image".as_ptr(),
+        valid_extensions: c"img".as_ptr(),
+        need_fullpath: false,
+        block_extract: false,
+        required: true,
+        memory: core::ptr::null(),
+        num_memory: 0,
     },
 ]);
 
@@ -193,6 +378,41 @@ static SUBSYSTEMS: SubsystemInfo = SubsystemInfo([
         id: TRANSFER_PAK_SUBSYSTEM,
     },
     sys::retro_subsystem_info {
+        desc: c"N64 Cartridge and 64DD Disk".as_ptr(),
+        ident: c"ndd".as_ptr(),
+        roms: DISK_DRIVE_ROMS.0.as_ptr(),
+        num_roms: DISK_DRIVE_ROMS.0.len() as c_uint,
+        id: DISK_DRIVE_SUBSYSTEM,
+    },
+    sys::retro_subsystem_info {
+        desc: c"N64 Cartridge and SD Card (SummerCart64)".as_ptr(),
+        ident: c"sc64".as_ptr(),
+        roms: SD_CARD_ROMS.0.as_ptr(),
+        num_roms: SD_CARD_ROMS.0.len() as c_uint,
+        id: SD_CARD_SUBSYSTEM,
+    },
+    sys::retro_subsystem_info {
+        desc: c"N64 Transfer Paks (Controllers 1-2)".as_ptr(),
+        ident: c"transferpak2".as_ptr(),
+        roms: TRANSFER_PAKS_2_ROMS.0.as_ptr(),
+        num_roms: TRANSFER_PAKS_2_ROMS.0.len() as c_uint,
+        id: TRANSFER_PAKS_BASE + 2,
+    },
+    sys::retro_subsystem_info {
+        desc: c"N64 Transfer Paks (Controllers 1-3)".as_ptr(),
+        ident: c"transferpak3".as_ptr(),
+        roms: TRANSFER_PAKS_3_ROMS.0.as_ptr(),
+        num_roms: TRANSFER_PAKS_3_ROMS.0.len() as c_uint,
+        id: TRANSFER_PAKS_BASE + 3,
+    },
+    sys::retro_subsystem_info {
+        desc: c"N64 Transfer Paks (Controllers 1-4)".as_ptr(),
+        ident: c"transferpak4".as_ptr(),
+        roms: TRANSFER_PAKS_4_ROMS.0.as_ptr(),
+        num_roms: TRANSFER_PAKS_4_ROMS.0.len() as c_uint,
+        id: TRANSFER_PAKS_BASE + 4,
+    },
+    sys::retro_subsystem_info {
         desc: core::ptr::null(),
         ident: core::ptr::null(),
         roms: core::ptr::null(),
@@ -201,9 +421,9 @@ static SUBSYSTEMS: SubsystemInfo = SubsystemInfo([
     },
 ]);
 
-/// The Transfer Pak subsystem's Game Boy cartridge in controller 1 and its
-/// save memory, which the frontend writes the loaded file into after
-/// `retro_load_game_special` and persists.
+/// A Transfer Pak subsystem's Game Boy cartridge and its save memory, which
+/// the frontend writes the loaded file into after `retro_load_game_special`
+/// and persists.
 struct GameBoyMemory {
     rom: Arc<[u8]>,
     /// The save file's bytes; empty for a cartridge that keeps no save. Its
@@ -250,6 +470,37 @@ impl GameBoyMemory {
 /// `retro_load_game`: the 32-byte layout of
 /// [`host::cartridge_clock`]. Its address and size stay fixed until unload.
 struct ClockMemory(FrontendMemory);
+
+/// RDRAM as `RETRO_MEMORY_SYSTEM_RAM`, for frontend tools such as
+/// RetroAchievements (rcheevos) and memory viewers. It follows
+/// mupen64plus-libretro's layout, which N64 achievement sets are written
+/// against: 8 MiB whatever is installed, with each 32-bit word in host byte
+/// order, so on a little-endian host N64 byte `a` sits at offset `a ^ 3`.
+/// Bytes past installed RDRAM read as zero. The core copies the machine's
+/// view (as the CPU would load it, data cache included) only once the
+/// frontend has asked for the memory, and then after every run, reset and
+/// restore. It is read-only: the next copy replaces what the frontend
+/// writes. Its address stays fixed until unload.
+struct SystemMemory(FrontendMemory);
+
+impl SystemMemory {
+    const BYTES: usize = 8 << 20;
+
+    fn new(machine: &pinch64_core::Machine) -> Self {
+        let mut memory = Self(FrontendMemory::new(vec![0; Self::BYTES].into_boxed_slice()));
+        memory.refresh(machine);
+        memory
+    }
+
+    fn refresh(&mut self, machine: &pinch64_core::Machine) {
+        self.0.fill(|bytes| {
+            machine.read_rdram_for_host(bytes);
+            for word in bytes.as_chunks_mut::<4>().0 {
+                *word = u32::from_be_bytes(*word).to_ne_bytes();
+            }
+        });
+    }
+}
 
 impl ClockMemory {
     /// An unwritten file, so a frontend without one starts the clock at
@@ -354,16 +605,23 @@ impl StickDeadZone {
     }
 }
 
-/// What a controller's Pak slot holds, as its core option chooses, or for
-/// controller 1 under the Transfer Pak subsystem, its Transfer Pak.
+/// What a controller's Pak slot holds, as its core option chooses, or for a
+/// controller that a Transfer Pak subsystem gives a Game Boy cartridge, its
+/// Transfer Pak.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PakChoice {
     Memory,
     Rumble,
     Empty,
-    /// The Transfer Pak with the subsystem's Game Boy cartridge. No option
-    /// chooses it.
+    /// The Transfer Pak with the subsystem's Game Boy cartridge for this
+    /// controller. No option chooses it.
     Transfer,
+    /// A Transfer Pak with no cartridge, which the Pak option chooses at
+    /// load or reset.
+    EmptyTransfer,
+    /// A Bio Sensor at this many beats per minute, which only the Bio
+    /// Sensor option chooses, for controller 1 at load.
+    Bio(u16),
 }
 
 /// Only a boot or reset resolves Auto. Live swaps require an explicit
@@ -413,7 +671,7 @@ impl PakRequest {
                 }
                 PakChoice::Empty => "no verified Pak recommendation, leaving slot empty",
                 PakChoice::Memory => "Controller Pak verified for saving on this revision",
-                PakChoice::Transfer => continue,
+                PakChoice::Transfer | PakChoice::EmptyTransfer | PakChoice::Bio(_) => continue,
             };
             let message = std::ffi::CString::new(format!(
                 "Pinch64: controller {} Pak auto, {reason}\n",
@@ -443,6 +701,7 @@ impl PakRequest {
             b"memory" => Some(Self::Manual(PakChoice::Memory)),
             b"rumble" => Some(Self::Manual(PakChoice::Rumble)),
             b"none" => Some(Self::Manual(PakChoice::Empty)),
+            b"transfer" => Some(Self::Manual(PakChoice::EmptyTransfer)),
             _ => None,
         })
         .flatten()
@@ -748,12 +1007,29 @@ pub(crate) struct Cartridge {
     motors: [Motor; PORTS],
     /// Converts guest PCM to [`CARTRIDGE_SAMPLE_RATE`] (see [`Self::audio`]).
     resampler: host::Resampler,
-    /// Under the Transfer Pak subsystem, controller 1's Game Boy cartridge.
-    game_boy: Option<GameBoyMemory>,
+    /// Under a Transfer Pak subsystem, each controller's Game Boy cartridge.
+    game_boy: [Option<GameBoyMemory>; PORTS],
     /// For a cartridge with a Joybus clock, its file.
     clock: Option<ClockMemory>,
     /// `retro_serialize_size`, fixed from load to unload (see [`STATE_MARGIN`]).
     state_size: usize,
+    /// A Voice Recognition Unit plugged in at load, and its word picker.
+    voice: Option<voice::VoicePicker>,
+    /// The port of an N64 Mouse plugged in at load.
+    mouse: Option<usize>,
+    /// Whether controller 1's [`retro::GAMESHARK`] button is the GameShark
+    /// button, set at load.
+    gameshark: bool,
+    /// The rate of the Bio Sensor the option put in controller 1 at load.
+    bio_sensor: Option<u16>,
+    /// With a 64DD attached, the frontend's disk list and the tray.
+    disks: Option<disk::Disks>,
+    /// Created when the frontend first asks for it.
+    system_memory: Option<SystemMemory>,
+    /// With the debug boards attached at load, their text in progress.
+    debug_log: Option<debug_log::DebugLog>,
+    /// Under the SummerCart64 subsystem, its SD card and save file.
+    sd_card: Option<sd_card::SdCard>,
 }
 
 /// Room above the state measured at load for what can grow later in the
@@ -761,6 +1037,10 @@ pub(crate) struct Cartridge {
 /// renderer's continuation, captured RDP commands and growing counters. It is
 /// a best effort, not a proven bound: a state that outgrows it is refused.
 const STATE_MARGIN: usize = 1 << 20;
+
+/// More room with a 64DD, whose written blocks are guest state: about 400
+/// blocks of the largest zone. Also a best effort.
+const DISK_STATE_MARGIN: usize = 8 << 20;
 
 // SAFETY: with `rdp`, the paraLLEl-RDP renderer is held first by Cartridge
 // and then by its session. Its Vulkan state is not Send.
@@ -812,7 +1092,7 @@ impl Cartridge {
     fn new(
         session: CartridgeSession,
         pak: [PakChoice; PORTS],
-        game_boy: Option<GameBoyMemory>,
+        game_boy: [Option<GameBoyMemory>; PORTS],
         protect_saves: bool,
     ) -> Self {
         let mut save_memory = SaveMemory::new(save::layout_of(session.machine()));
@@ -856,19 +1136,71 @@ impl Cartridge {
             clock,
             game_boy,
             state_size: 0,
+            voice: None,
+            mouse: None,
+            gameshark: false,
+            bio_sensor: None,
+            disks: None,
+            system_memory: None,
+            debug_log: None,
+            sd_card: None,
         };
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
         }
-        // A booted machine that has not run offers a state; without one the
-        // content offers none.
-        cartridge.state_size = cartridge
+        cartridge.measure_state();
+        cartridge
+    }
+
+    /// Fix `retro_serialize_size` from the machine as it is now, before
+    /// anything runs. A booted machine that has not run offers a state;
+    /// without one the content offers none.
+    fn measure_state(&mut self) {
+        self.state_size = self
             .session
             .encoded_snapshot_parts()
             .map_or(0, |(header, machine)| {
-                header.len() + machine.len() + STATE_MARGIN
+                // Another listed disk can bring its earlier writes.
+                let disk = self
+                    .disks
+                    .as_ref()
+                    .map_or(0, |disks| DISK_STATE_MARGIN + disks.largest_writes());
+                header.len() + machine.len() + STATE_MARGIN + disk
             });
-        cartridge
+    }
+
+    /// Plug a Voice Recognition Unit into controller `port + 1` (2–4) before
+    /// anything runs. The load left that port's Pak slot empty.
+    fn attach_voice(&mut self, port: usize) -> bool {
+        let attached = self.session.attach_voice_unit(port);
+        if attached {
+            self.voice = Some(voice::VoicePicker::new(port));
+            self.measure_state();
+        }
+        attached
+    }
+
+    /// Plug an N64 Mouse into controller `port + 1` before anything runs.
+    /// The load left that port's Pak slot empty.
+    fn attach_mouse(&mut self, port: usize) -> bool {
+        let attached = self.session.attach_mouse(port);
+        if attached {
+            self.mouse = Some(port);
+            self.measure_state();
+        }
+        attached
+    }
+
+    /// For a port that holds an accessory without a Pak slot, the notice a
+    /// Pak change there gets.
+    fn slotless(&self, port: usize) -> Option<&'static CStr> {
+        if self.voice.as_ref().is_some_and(|voice| voice.port == port) {
+            Some(c"That controller holds the Voice Recognition Unit, which has no Pak slot.")
+        } else if self.mouse == Some(port) {
+            Some(c"That port holds the N64 Mouse, which has no Pak slot.")
+        } else {
+            None
+        }
     }
 
     fn update_stick_deadzone(&mut self, choice: StickDeadZone) -> Option<StickDeadZone> {
@@ -926,6 +1258,14 @@ impl Cartridge {
         let marked = input.strip_prefix(AUTO_WRITE);
         let state = host::CartridgeSnapshot::from_bytes(marked.unwrap_or(input), &self.session)
             .map_err(StateRefusal::other)?;
+        // A state binds the cheats it was saved with, so a rewind cannot
+        // cross a change of cheats either.
+        if let Err(refusal) = state.check_cheats(&self.session) {
+            return Err(StateRefusal {
+                detail: refusal.to_string(),
+                notice: c"No load (cheats)\nApply the state's cheats.",
+            });
+        }
         if self.protect_saves {
             // The frontend may copy its SRAM backup back immediately after
             // unserialize. We publish at retro_run, so refuse conflicts here.
@@ -953,6 +1293,18 @@ impl Cartridge {
                 return Err(StateRefusal {
                     detail: "save protection blocked a change to the cartridge clock".into(),
                     notice: c"No load (clock)\nProgress protected.",
+                });
+            }
+            if !state.matches_disk_writes(&self.session) {
+                return Err(StateRefusal {
+                    detail: "save protection blocked a change to 64DD disk progress".into(),
+                    notice: c"No load (disk)\nProgress protected.",
+                });
+            }
+            if !state.matches_sd_card_writes(&self.session) {
+                return Err(StateRefusal {
+                    detail: "save protection blocked a change to SD card progress".into(),
+                    notice: c"No load (SD card)\nProgress protected.",
                 });
             }
         }
@@ -986,6 +1338,7 @@ impl Cartridge {
         // restored one: frontends read it between runs (module contract).
         // A later restore with empty slots leaves removed cards alone.
         self.removed_after_restore.get_or_insert_default();
+        self.refresh_system_memory();
         Ok(())
     }
 
@@ -1029,10 +1382,11 @@ impl Cartridge {
             )),
             PakChoice::Rumble => Some(Accessory::RumblePak),
             PakChoice::Empty => None,
-            PakChoice::Transfer => self
-                .game_boy
+            PakChoice::Transfer => self.game_boy[port]
                 .as_ref()
                 .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
+            PakChoice::EmptyTransfer => Some(Accessory::TransferPak(None)),
+            PakChoice::Bio(beats_per_minute) => Some(Accessory::BioSensor { beats_per_minute }),
         }
     }
 
@@ -1057,7 +1411,9 @@ impl Cartridge {
 
     fn select_auto_cards(&mut self, requests: [PakRequest; PORTS], choices: [PakChoice; PORTS]) {
         self.auto_cards = std::array::from_fn(|port| {
-            !(port == 0 && self.game_boy.is_some())
+            self.game_boy[port].is_none()
+                && !(port == 0 && self.bio_sensor.is_some())
+                && self.slotless(port).is_none()
                 && choices[port] == PakChoice::Memory
                 && requests[port].protects_card(self.session.cartridge_sha256())
         });
@@ -1100,15 +1456,31 @@ impl Cartridge {
                     PakChoice::Memory
                 };
         }
+        // The Voice Recognition Unit's and the mouse's ports have no Pak slot.
+        for (port, choice) in choices.iter_mut().enumerate() {
+            if self.slotless(port).is_some() {
+                *choice = PakChoice::Empty;
+            }
+        }
     }
 
     /// Cold-boot again with the committed save, as `retro_reset` does, with
     /// `choices` in the controllers' Pak slots. A slot whose choice is
     /// unchanged keeps its accessory and contents.
     fn reset(&mut self, mut choices: [PakChoice; PORTS]) {
-        // The subsystem's Transfer Pak stays in controller 1.
-        if self.game_boy.is_some() {
-            choices[0] = PakChoice::Transfer;
+        // Text from before the reset does not join text after it.
+        if let Some(log) = self.debug_log.as_mut() {
+            log.end_lines();
+        }
+        // The subsystem's Transfer Paks stay in their controllers.
+        for (choice, game_boy) in choices.iter_mut().zip(&self.game_boy) {
+            if game_boy.is_some() {
+                *choice = PakChoice::Transfer;
+            }
+        }
+        // So does the option's Bio Sensor.
+        if let Some(rate) = self.bio_sensor {
+            choices[0] = PakChoice::Bio(rate);
         }
         self.pending_paks = [None; PORTS];
         self.report_paks = true;
@@ -1206,7 +1578,11 @@ impl Cartridge {
         // The fresh machine is at a finished tick, even on a reset before
         // the first run. No later boot needs to copy these Paks again.
         for port in 1..PORTS {
-            if choices[port] != self.pak[port] || choices[port] == PakChoice::Memory {
+            // Cards and Game Boy saves come from the frontend's memory,
+            // which it may have written since the last boot.
+            if choices[port] != self.pak[port]
+                || matches!(choices[port], PakChoice::Memory | PakChoice::Transfer)
+            {
                 self.insert_extra(port, choices[port]);
             }
         }
@@ -1233,7 +1609,19 @@ impl Cartridge {
                 continue;
             };
             let current = self.pak[port];
-            if current == next || current == PakChoice::Transfer {
+            // Transfer Paks and the Bio Sensor stay until the game is
+            // loaded again or reset, so the Pak option is ignored while
+            // they are in.
+            if current == next || matches!(current, PakChoice::Transfer | PakChoice::Bio(_)) {
+                continue;
+            }
+            // The Pak option put this one in, so say how to take it out.
+            if current == PakChoice::EmptyTransfer {
+                notice = Some(c"Reset to remove the Transfer Pak.");
+                continue;
+            }
+            if let Some(slotless) = self.slotless(port) {
+                notice = Some(slotless);
                 continue;
             }
             if current != PakChoice::Empty && next != PakChoice::Empty {
@@ -1248,7 +1636,12 @@ impl Cartridge {
                     host::PakChange::InsertController(&card)
                 }
                 PakChoice::Rumble => host::PakChange::InsertRumble,
-                PakChoice::Transfer => continue,
+                // A Transfer Pak goes in only at load or reset.
+                PakChoice::EmptyTransfer => {
+                    notice = Some(c"Reset to insert the Transfer Pak.");
+                    continue;
+                }
+                PakChoice::Transfer | PakChoice::Bio(_) => continue,
             };
             match self.session.change_pak(port, change) {
                 Ok(removed) => {
@@ -1281,6 +1674,13 @@ impl Cartridge {
         notice
     }
 
+    /// Bring `RETRO_MEMORY_SYSTEM_RAM` up to date, if the frontend uses it.
+    fn refresh_system_memory(&mut self) {
+        if let Some(memory) = self.system_memory.as_mut() {
+            memory.refresh(self.session.machine());
+        }
+    }
+
     /// Store the committed save and Controller Paks in save memory, for the
     /// frontend to persist.
     fn publish_save(&mut self) {
@@ -1296,12 +1696,15 @@ impl Cartridge {
                 self.save_memory.publish_pak(port, pak);
             }
         }
-        if let Some(game_boy) = &mut self.game_boy
-            && let Some(file) = self.session.game_boy_save_file(0, unix_now())
-        {
-            // The same ROM's save file always has the same length.
-            debug_assert_eq!(file.len(), game_boy.memory.len());
-            game_boy.memory.write(0, &file);
+        let now = unix_now();
+        for (port, game_boy) in self.game_boy.iter_mut().enumerate() {
+            if let Some(game_boy) = game_boy
+                && let Some(file) = self.session.game_boy_save_file(port, now)
+            {
+                // The same ROM's save file always has the same length.
+                debug_assert_eq!(file.len(), game_boy.memory.len());
+                game_boy.memory.write(0, &file);
+            }
         }
         if let Some(clock) = &mut self.clock
             && let Some(file) = self.session.cartridge_clock_file(unix_now())
@@ -1398,6 +1801,22 @@ struct Frontend {
     refusal_streak: Option<&'static CStr>,
     /// A state load was refused since the last run.
     refused_since_run: bool,
+    /// The frontend's cheat entries by index, applied in index order.
+    cheats: std::collections::BTreeMap<c_uint, CheatEntry>,
+    /// Whether `cheats` was checked against the loaded cartridge's RDRAM
+    /// and installed in its session since the entries or the cartridge
+    /// last changed.
+    cheats_checked: bool,
+    /// The latest check's refused entries, reported by the next run.
+    cheat_refusals: Vec<String>,
+}
+
+/// One `retro_cheat_set` entry.
+struct CheatEntry {
+    enabled: bool,
+    code: String,
+    /// The entry's codes once checked; `None` while disabled or refused.
+    checked: Option<host::cheats::Cheats>,
 }
 
 static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
@@ -1414,6 +1833,9 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     state_notice: None,
     refusal_streak: None,
     refused_since_run: false,
+    cheats: std::collections::BTreeMap::new(),
+    cheats_checked: false,
+    cheat_refusals: Vec::new(),
 });
 
 /// Keep region queries and every AV announcement on the same boot profile.
@@ -1604,7 +2026,7 @@ const LIBRARY_VERSION: &CStr =
         Ok(version) => version,
         Err(_) => panic!("the package version contains a NUL"),
     };
-const EXTENSIONS: &CStr = c"z64|n64|v64|bin";
+const EXTENSIONS: &CStr = c"z64|n64|v64|bin|ndd|d64|m3u";
 
 // The exported signatures must match the declarations generated from the pinned
 // header. Building this array fails to compile if any of them differ.
@@ -1744,6 +2166,17 @@ pub unsafe extern "C" fn retro_set_environment(callback: sys::retro_environment_
             SUBSYSTEMS.0.as_ptr().cast_mut().cast(),
         );
     }
+    // Before any content, so the frontend can choose a playlist's first
+    // disk. A frontend can call this again with content loaded, which keeps
+    // whether that content offers it.
+    let offer = match &frontend().content {
+        Some(Content::Cartridge(cartridge)) => cartridge.disks.is_some(),
+        Some(Content::Program(_)) => false,
+        None => true,
+    };
+    if let Some(environment) = registration.callback() {
+        offer_disk_control(environment, offer);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1780,6 +2213,7 @@ pub unsafe extern "C" fn retro_init() {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_deinit() {
     pacing::stop();
+    save_disk_writes(false);
     let rumble = std::mem::replace(&mut *callbacks(), NO_CALLBACKS).rumble;
     let vibrating = {
         let mut state = frontend();
@@ -1789,6 +2223,40 @@ pub unsafe extern "C" fn retro_deinit() {
     set_rumbles(rumble, vibrating);
 }
 
+/// Save new writes to the 64DD disk in the drive to its file: after a run,
+/// every [`disk::SAVE_RUNS`] runs, else at once. A failure is logged once
+/// the frontend lock is released.
+fn save_disk_writes(after_run: bool) {
+    let (disk_warning, card_warning) = {
+        let mut state = frontend();
+        match state.content.as_mut() {
+            Some(Content::Cartridge(cartridge)) => (
+                cartridge.disks.as_mut().and_then(|disks| {
+                    if after_run {
+                        disks.after_run(&cartridge.session)
+                    } else {
+                        disks.save(&cartridge.session)
+                    }
+                }),
+                cartridge.sd_card.as_mut().and_then(|card| {
+                    if after_run {
+                        card.after_run(&cartridge.session)
+                    } else {
+                        card.save(&cartridge.session)
+                    }
+                }),
+            ),
+            _ => (None, None),
+        }
+    };
+    if let Some(warning) = disk_warning {
+        disk::report(&warning);
+    }
+    if let Some(warning) = card_warning {
+        sd_card::report(&warning);
+    }
+}
+
 /// Drop the content; a stop for each controller it left vibrating.
 fn unload(state: &mut Frontend) -> [Option<MotorCommand>; PORTS] {
     ANNOUNCED_FPS.store(0, Ordering::Relaxed);
@@ -1796,6 +2264,10 @@ fn unload(state: &mut Frontend) -> [Option<MotorCommand>; PORTS] {
     state.state_notice = None;
     state.refusal_streak = None;
     state.refused_since_run = false;
+    // The frontend sets each game's cheats again after loading it.
+    state.cheats.clear();
+    state.cheats_checked = false;
+    state.cheat_refusals.clear();
     match state.content.take() {
         Some(Content::Cartridge(cartridge)) => {
             cartridge.motors.map(|mut motor| motor.request(false))
@@ -1907,6 +2379,7 @@ pub unsafe extern "C" fn retro_reset() {
                 let choices = PakRequest::resolve(requests, cartridge.session.cartridge_sha256());
                 cartridge.select_auto_cards(requests, choices);
                 cartridge.reset(choices);
+                cartridge.refresh_system_memory();
                 resolved = Some((cartridge.pak, cartridge.auto_cards));
                 cartridge.rumble_change(false)
             }
@@ -1966,11 +2439,16 @@ pub unsafe extern "C" fn retro_run() {
     let mut renderer_refused = false;
     let mut pak_notice = None;
     let mut eeprom_notice = false;
+    let mut cheat_refusals = Vec::new();
     #[cfg(feature = "native-cpu")]
     let mut native_report = None;
     let mut pak_report = None;
     let mut stick_report = None;
-    let ports = read_pads().map(|pad| pad.map(retro::controller));
+    let pads = read_pads();
+    let mouse = read_mouse();
+    let ports = pads.map(|pad| pad.map(retro::controller));
+    let mut voice_message = None;
+    let mut debug_lines = Vec::new();
     // These interfaces are acquired at load and have no per-run setters.
     let Callbacks {
         log,
@@ -2049,8 +2527,34 @@ pub unsafe extern "C" fn retro_run() {
                 // RetroPad already combines the frontend's input devices.
                 // Direct-load diagnostic programs retain raw signed bytes.
                 let travel = cartridge.stick_deadzone.travel();
-                let ports =
+                let mut ports =
                     ports.map(|port| port.map(|pad| travel.gameplay(pad, Default::default())));
+                // The unit's port has no controller. Controller 1's free
+                // buttons pick and say its words, between runs.
+                if let Some(picker) = cartridge.voice.as_mut() {
+                    ports[picker.port] = None;
+                    let buttons = pads[0].map_or(0, |pad| pad.buttons);
+                    voice_message = picker.update(&mut cartridge.session, buttons);
+                }
+                // The mouse's port has no controller either.
+                if let Some(port) = cartridge.mouse {
+                    ports[port] = None;
+                    if let Some(input) = mouse {
+                        cartridge.session.move_mouse(input);
+                    }
+                }
+                cheat_refusals = std::mem::take(&mut state.cheat_refusals);
+                cheat_refusals.extend(Frontend::install_cheats(
+                    &mut state.cheats,
+                    &mut state.cheats_checked,
+                    &mut cartridge.session,
+                ));
+                // Button codes store only while the GameShark button is held.
+                let held = pads[0].is_some_and(|pad| pad.buttons & (1 << retro::GAMESHARK) != 0);
+                cartridge
+                    .session
+                    .set_gameshark_button(cartridge.gameshark && held);
+                cartridge.session.apply_cheats();
                 #[cfg(not(feature = "native-cpu"))]
                 let outcome = cartridge.session.run_field_with_ports(ports);
                 #[cfg(feature = "native-cpu")]
@@ -2068,12 +2572,13 @@ pub unsafe extern "C" fn retro_run() {
                     result
                 };
                 let started = matches!(outcome, CartridgeField::Field);
-                // Give halts, state refusals and Pak warnings priority.
+                // Give halts, state refusals, Pak and cheat warnings priority.
                 if started
                     && !state.reported_eeprom_busy
                     && outputs & VIDEO != 0
                     && state.state_notice.is_none()
                     && pak_notice.is_none()
+                    && cheat_refusals.is_empty()
                     && cartridge.busy_accesses() != cartridge.busy_at_restore
                 {
                     state.reported_eeprom_busy = true;
@@ -2085,6 +2590,15 @@ pub unsafe extern "C" fn retro_run() {
                     None
                 });
                 cartridge.publish_save();
+                cartridge.refresh_system_memory();
+                if let Some(log) = cartridge.debug_log.as_mut() {
+                    // A halted guest sends nothing more to end its line.
+                    if matches!(outcome, CartridgeField::Halted(_)) {
+                        log.take_output(&mut cartridge.session);
+                        log.end_lines();
+                    }
+                    debug_lines = log.drain(&mut cartridge.session);
+                }
                 rumble = cartridge.rumble_change(matches!(outcome, CartridgeField::Halted(_)));
                 let halt = match outcome {
                     CartridgeField::Halted(halt) if !state.reported_halt => {
@@ -2139,6 +2653,9 @@ pub unsafe extern "C" fn retro_run() {
     };
 
     set_rumbles(set_rumble, rumble);
+    for line in &debug_lines {
+        info_text(line);
+    }
     #[cfg(feature = "native-cpu")]
     if let Some((generated, reference)) = native_report {
         info_text(&format!(
@@ -2165,6 +2682,29 @@ pub unsafe extern "C" fn retro_run() {
     {
         notify_warning(environment, message);
     }
+    if let Some(message) = voice_message
+        && let Ok(text) = std::ffi::CString::new(message)
+        && let Some(environment) = environment()
+    {
+        display(
+            environment,
+            &text,
+            sys::retro_message_target::RETRO_MESSAGE_TARGET_OSD,
+            sys::retro_log_level::RETRO_LOG_INFO,
+            3,
+        );
+    }
+    for refusal in &cheat_refusals {
+        warn_text(refusal);
+    }
+    if !cheat_refusals.is_empty()
+        && let Some(environment) = environment()
+    {
+        notify_warning(
+            environment,
+            c"A cheat uses an unsupported code and was not applied. The log names it.",
+        );
+    }
     if let Some((message, notice)) = halted {
         warn_text(&message);
         if let Some(notice) = notice
@@ -2184,6 +2724,7 @@ pub unsafe extern "C" fn retro_run() {
             c"Pinch64: guest audio capture was incomplete; delivering the captured samples\n",
         );
     }
+    save_disk_writes(true);
     let rate = audio
         .as_ref()
         .filter(|batch| !batch.samples.is_empty() && batch.clocks_per_sample != 0)
@@ -2628,6 +3169,18 @@ fn display_warning(
     text: &'static CStr,
     target: sys::retro_message_target,
 ) {
+    display(query, text, target, sys::retro_log_level::RETRO_LOG_WARN, 8);
+}
+
+/// Show `text` for `seconds`. libretro.h has the frontend copy the message
+/// and its string during the call.
+fn display(
+    query: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+    text: &CStr,
+    target: sys::retro_message_target,
+    level: sys::retro_log_level,
+    seconds: c_uint,
+) {
     let mut version: c_uint = 0;
     // SAFETY: the frontend writes an unsigned interface version during the call.
     if unsafe {
@@ -2641,14 +3194,14 @@ fn display_warning(
         let Some(send) = environment() else { return };
         let mut message = sys::retro_message_ext {
             msg: text.as_ptr(),
-            duration: 8000,
+            duration: seconds * 1000,
             priority: 1,
-            level: sys::retro_log_level::RETRO_LOG_WARN,
+            level,
             target,
             type_: sys::retro_message_type::RETRO_MESSAGE_TYPE_NOTIFICATION,
             progress: -1,
         };
-        // SAFETY: the v1 message lives through the callback and its text is static.
+        // SAFETY: the v1 message and its text live through the callback.
         if unsafe {
             send(
                 sys::RETRO_ENVIRONMENT_SET_MESSAGE_EXT,
@@ -2661,9 +3214,9 @@ fn display_warning(
     let Some(send) = environment() else { return };
     let mut message = sys::retro_message {
         msg: text.as_ptr(),
-        frames: 480,
+        frames: seconds * 60,
     };
-    // SAFETY: the legacy message lives through the callback and its text is static.
+    // SAFETY: the legacy message and its text live through the callback.
     unsafe {
         send(
             sys::RETRO_ENVIRONMENT_SET_MESSAGE,
@@ -2702,6 +3255,34 @@ fn read_pads() -> [Option<RetroPad>; PORTS] {
     })
 }
 
+/// The mouse's left and right buttons, as the controller's A and B.
+const MOUSE_LEFT: u16 = 0x8000;
+const MOUSE_RIGHT: u16 = 0x4000;
+const _: () = assert!(MOUSE_LEFT | MOUSE_RIGHT == host::MOUSE_BUTTONS);
+
+/// The loaded cartridge's mouse input since the last run, from the
+/// frontend's mouse for that port, after this run's poll. libretro's motion
+/// is positive downward; the guest's is positive upward.
+fn read_mouse() -> Option<host::MouseInput> {
+    let port = match frontend().content.as_ref() {
+        Some(Content::Cartridge(cartridge)) => cartridge.mouse?,
+        _ => return None,
+    };
+    let input = callbacks().input_state?;
+    let read = |id| {
+        // SAFETY: frontend callback (module contract), after this run's poll.
+        unsafe { input(port as c_uint, sys::RETRO_DEVICE_MOUSE, 0, id) }
+    };
+    let held = |id, bit| if read(id) != 0 { bit } else { 0 };
+    Some(host::MouseInput {
+        // The left button is A and the right B.
+        buttons: held(sys::RETRO_DEVICE_ID_MOUSE_LEFT, MOUSE_LEFT)
+            | held(sys::RETRO_DEVICE_ID_MOUSE_RIGHT, MOUSE_RIGHT),
+        x: i32::from(read(sys::RETRO_DEVICE_ID_MOUSE_X)),
+        y: -i32::from(read(sys::RETRO_DEVICE_ID_MOUSE_Y)),
+    })
+}
+
 fn read_pad(port: usize) -> RetroPad {
     let port = port as c_uint;
     let read = |device, index, id| {
@@ -2711,10 +3292,13 @@ fn read_pad(port: usize) -> RetroPad {
         // SAFETY: frontend callback (module contract), after this run's poll.
         unsafe { input(port, device, index, id) }
     };
+    // The voice buttons map to no N64 button; the word picker reads them.
     let buttons = retro::BUTTON_MAP
         .iter()
-        .filter(|(id, _, _)| read(sys::RETRO_DEVICE_JOYPAD, 0, *id) != 0)
-        .fold(0_u16, |bits, (id, _, _)| bits | (1 << id));
+        .map(|&(id, _, _)| id)
+        .chain([retro::VOICE_NEXT, retro::VOICE_SAY])
+        .filter(|&id| read(sys::RETRO_DEVICE_JOYPAD, 0, id) != 0)
+        .fold(0_u16, |bits, id| bits | (1 << id));
     let analog = |index, id| read(sys::RETRO_DEVICE_ANALOG, index, id);
     RetroPad {
         buttons,
@@ -2858,9 +3442,15 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
                 .restore_state(input)
                 .map(|()| [None; PORTS])
                 .map_err(StateRefusal::other),
-            Some(Content::Cartridge(cartridge)) => cartridge
-                .load_state(input)
-                .map(|()| cartridge.rumble_change(false)),
+            Some(Content::Cartridge(cartridge)) => {
+                let result = cartridge.load_state(input);
+                if result.is_ok()
+                    && let Some(log) = cartridge.debug_log.as_mut()
+                {
+                    log.end_lines();
+                }
+                result.map(|()| cartridge.rumble_change(false))
+            }
             None => return false,
         };
         if result.is_ok() {
@@ -2904,11 +3494,110 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     }
 }
 
+/// Remove every cheat entry. Earlier stores stay in guest memory.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn retro_cheat_reset() {}
+pub unsafe extern "C" fn retro_cheat_reset() {
+    let mut state = frontend();
+    state.cheats.clear();
+    state.cheats_checked = false;
+    state.install_loaded_cheats();
+}
 
+/// Set entry `index` to the GameShark codes in `code`, enabled or not. The
+/// codes are checked against the loaded cartridge at once, so the next
+/// state saved or loaded binds them; an entry with any unsupported code
+/// applies none of them.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn retro_cheat_set(_index: c_uint, _enabled: bool, _code: *const c_char) {}
+pub unsafe extern "C" fn retro_cheat_set(index: c_uint, enabled: bool, code: *const c_char) {
+    let code = if code.is_null() {
+        String::new()
+    } else {
+        // SAFETY: a non-null `code` is a NUL-terminated string for this
+        // call (libretro API).
+        unsafe { CStr::from_ptr(code) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    let mut state = frontend();
+    state.cheats.insert(
+        index,
+        CheatEntry {
+            enabled,
+            code,
+            checked: None,
+        },
+    );
+    state.cheats_checked = false;
+    state.install_loaded_cheats();
+}
+
+impl Frontend {
+    /// Install the entries in the loaded cartridge's session, if any, and
+    /// keep the refusals of every entry for the next run to report.
+    fn install_loaded_cheats(&mut self) {
+        if let Some(Content::Cartridge(cartridge)) = self.content.as_mut() {
+            let refusals = Self::install_cheats(
+                &mut self.cheats,
+                &mut self.cheats_checked,
+                &mut cartridge.session,
+            );
+            // Each install checks every entry again, so its refusals
+            // replace the earlier ones: a refused entry is reported once
+            // per batch the frontend sends.
+            self.cheat_refusals = refusals;
+        }
+    }
+
+    /// Check entries changed since they were last installed against the
+    /// cartridge's installed RDRAM, install every enabled entry in index
+    /// order as the session's cheats, and return the refusals to report.
+    fn install_cheats(
+        cheats: &mut std::collections::BTreeMap<c_uint, CheatEntry>,
+        checked: &mut bool,
+        session: &mut CartridgeSession,
+    ) -> Vec<String> {
+        let mut refusals = Vec::new();
+        if std::mem::replace(checked, true) {
+            return refusals;
+        }
+        {
+            let rdram_bytes = if session.hardware().expansion_pak {
+                8 << 20
+            } else {
+                4 << 20
+            };
+            for (index, entry) in cheats.iter_mut() {
+                entry.checked = None;
+                if !entry.enabled {
+                    continue;
+                }
+                match host::cheats::Cheats::parse_entry(&entry.code, rdram_bytes) {
+                    Ok(codes) => entry.checked = Some(codes),
+                    Err(reason) => {
+                        // Frontends number only the cheats they send, so
+                        // name the code as well.
+                        let mut code: String = entry.code.chars().take(60).collect();
+                        if code.len() < entry.code.len() {
+                            code.push('…');
+                        }
+                        refusals.push(format!(
+                            "Pinch64: cheat {index} ({code:?}) was not applied: {reason}\n"
+                        ));
+                    }
+                }
+            }
+        }
+        let mut active: Option<host::cheats::Cheats> = None;
+        for codes in cheats.values().filter_map(|entry| entry.checked.as_ref()) {
+            match &mut active {
+                Some(active) => active.append(codes),
+                None => active = Some(codes.clone()),
+            }
+        }
+        session.set_cheats(active);
+        refusals
+    }
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> bool {
@@ -2925,7 +3614,7 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     // SAFETY: a non-null path is a NUL-terminated string readable during this
     // call (module contract).
     let path = (!game.path.is_null()).then(|| unsafe { CStr::from_ptr(game.path) });
-    load(program, path, None)
+    load(program, path, &[], None, None)
 }
 
 fn save_board_line(plan: host::LaunchPlan) -> String {
@@ -2935,10 +3624,18 @@ fn save_board_line(plan: host::LaunchPlan) -> String {
     )
 }
 
-/// Load `program`, a cartridge image or a direct-load program, with
-/// `game_boy` in controller 1's Transfer Pak for the subsystem, which needs
-/// a cartridge.
-fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
+/// Load `program`, a cartridge image, a 64DD disk image or a direct-load
+/// program, with `game_boys` in the Transfer Paks of controllers 1 onward, or a 64DD with
+/// `disk` (its bytes and path) beside the cartridge, or in a SummerCart64
+/// with `sd_card` (its bytes and path), for the subsystems, which need a
+/// cartridge.
+fn load(
+    program: &[u8],
+    path: Option<&CStr>,
+    game_boys: &[&[u8]],
+    disk: Option<(&[u8], Option<&CStr>)>,
+    sd_card: Option<(&[u8], Option<&CStr>)>,
+) -> bool {
     let Some(set_format) = environment() else {
         return false;
     };
@@ -2952,8 +3649,18 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     } {
         return false;
     }
+    // Read the option first: the query can replace the environment.
+    // The subsystem's Transfer Paks hold their controllers.
+    let requested_voice_port = voice_unit_port();
+    let voice_port = requested_voice_port.filter(|&port| port >= game_boys.len());
+    let mouse_port = mouse_port();
+    let bio_sensor = bio_sensor_rate();
+    let debug_boards = debug_boards();
+    // The unit's word picker already uses controller 1's free buttons.
+    let gameshark_option = gameshark_button();
+    let gameshark = gameshark_option && voice_port.is_none();
     if let Some(current) = environment() {
-        describe_inputs(current);
+        describe_inputs(current, voice_port.is_some(), gameshark);
     }
     let mut log = sys::retro_log_callback { log: None };
     let has_log = environment().is_some_and(|current| {
@@ -2967,9 +3674,22 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     });
     let logger = log.log.filter(|_| has_log);
     callbacks().log = logger;
+    if let Some(port) = requested_voice_port.filter(|_| voice_port.is_none()) {
+        warn_text(&format!(
+            "Pinch64: controller {} holds a Transfer Pak, so the Voice Recognition Unit is not plugged in\n",
+            port + 1
+        ));
+    }
+    if gameshark_option && !gameshark {
+        warn_text(
+            "Pinch64: the Voice Recognition Unit uses controller 1 Select, so it is not the GameShark button\n",
+        );
+    }
     // The frontend still owns both buffers. Check their layouts before
     // copying either ROM, even when a dump extension selected this path.
     let cartridge = is_cartridge(path, program);
+    let disk_only =
+        !cartridge && game_boys.is_empty() && disk.is_none() && disk::is_disk(path, program);
     if cartridge {
         let signature = program.first_chunk().copied().unwrap_or_default();
         if let Err(error) = CartridgeImage::check_layout(signature, program.len()) {
@@ -2978,19 +3698,69 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             ));
             return false;
         }
-    } else if game_boy.is_some() {
+    } else if !game_boys.is_empty() {
         warn_text("Pinch64: the Transfer Pak needs an N64 cartridge image\n");
         return false;
+    } else if disk.is_some() {
+        warn_text("Pinch64: a 64DD disk beside a cartridge needs an N64 cartridge image\n");
+        return false;
+    } else if sd_card.is_some() {
+        warn_text("Pinch64: a SummerCart64 SD card needs an N64 cartridge image\n");
+        return false;
     }
-    let game_boy = match game_boy.map(GameBoyMemory::new).transpose() {
-        Ok(memory) => memory,
+    let media = match (disk_only, disk) {
+        (true, _) => Some((program, path)),
+        (false, disk) => disk,
+    };
+    let saves = media.as_ref().and_then(|_| save_directory());
+    let drive = match media
+        .map(|(bytes, disk_path)| {
+            let media = disk::Media::read(bytes, disk_path, saves.as_deref())?;
+            let system = system_directory();
+            disk::read_ipl(system.as_deref(), media.first().image())
+                .map(|(ipl, ipl_path)| (ipl, ipl_path, media))
+        })
+        .transpose()
+    {
+        Ok(drive) => drive,
         Err(error) => {
-            warn_text(&format!(
-                "Pinch64: the Game Boy cartridge was not loaded: {error}\n"
-            ));
+            warn_text(&format!("Pinch64: the disk was not loaded: {error}\n"));
             return false;
         }
     };
+    for warning in drive.iter().flat_map(|(_, _, media)| &media.warnings) {
+        disk::report(warning);
+    }
+    let sd_card = match sd_card
+        .map(|(bytes, card_path)| {
+            sd_card::SdCard::read(bytes, card_path, save_directory().as_deref())
+        })
+        .transpose()
+    {
+        Ok(card) => card.map(|(card, warning)| {
+            if let Some(warning) = warning {
+                sd_card::report(&warning);
+            }
+            card
+        }),
+        Err(error) => {
+            warn_text(&format!("Pinch64: the SD card was not loaded: {error}\n"));
+            return false;
+        }
+    };
+    let mut game_boy: [Option<GameBoyMemory>; PORTS] = Default::default();
+    for (port, bytes) in game_boys.iter().enumerate() {
+        match GameBoyMemory::new(bytes) {
+            Ok(memory) => game_boy[port] = Some(memory),
+            Err(error) => {
+                warn_text(&format!(
+                    "Pinch64: the Game Boy cartridge for controller {} was not loaded: {error}\n",
+                    port + 1
+                ));
+                return false;
+            }
+        }
+    }
     let mut rumble = sys::retro_rumble_interface {
         set_rumble_state: None,
     };
@@ -3007,7 +3777,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     let mut resolved_paks = None;
     let missing_expansion;
     let mut save_board_report = None;
-    let content = if cartridge {
+    let content = if cartridge || disk_only {
         let requests = std::array::from_fn(PakRequest::current);
         let requested = option(EXPANSION_PAK, |value| match value {
             b"enabled" => Some(true),
@@ -3015,18 +3785,67 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             _ => None,
         })
         .flatten();
-        let image = match CartridgeImage::from_bytes(program.to_vec()) {
-            Ok(image) => image,
-            Err(error) => {
-                warn_text(&format!(
-                    "Pinch64: the cartridge was not loaded: cartridge image: {error}\n"
-                ));
-                return false;
+        let image = if cartridge {
+            match CartridgeImage::from_bytes(program.to_vec()) {
+                Ok(image) => Some(image),
+                Err(error) => {
+                    warn_text(&format!(
+                        "Pinch64: the cartridge was not loaded: cartridge image: {error}\n"
+                    ));
+                    return false;
+                }
             }
+        } else {
+            None
         };
-        let mut choice = PakRequest::resolve(requests, image.sha256());
-        if game_boy.is_some() {
-            choice[0] = PakChoice::Transfer;
+        // The cartridge names the game, or else the disk.
+        let identity = match (&image, &drive) {
+            (Some(image), _) => image.sha256(),
+            (None, Some((_, _, media))) => media.names().image().sha256(),
+            (None, None) => unreachable!("a disk-only load has a disk"),
+        };
+        let mut choice = PakRequest::resolve(requests, identity);
+        for (choice, game_boy) in choice.iter_mut().zip(&game_boy) {
+            if game_boy.is_some() {
+                *choice = PakChoice::Transfer;
+            }
+        }
+        // The Bio Sensor takes controller 1's Pak slot, unless the
+        // Transfer Pak subsystem holds it.
+        let bio_sensor = bio_sensor.filter(|_| {
+            if game_boy[0].is_some() {
+                warn_text("Pinch64: controller 1 holds the Transfer Pak, so the Bio Sensor is not inserted\n");
+            }
+            game_boy[0].is_none()
+        });
+        if let Some(rate) = bio_sensor {
+            choice[0] = PakChoice::Bio(rate);
+        }
+        // The Voice Recognition Unit takes its port's controller and Pak.
+        if let Some(port) = voice_port {
+            choice[port] = PakChoice::Empty;
+        }
+        // So does the mouse, unless the unit or the Transfer Pak is there.
+        let mouse_port = mouse_port.filter(|&port| {
+            let taken = if voice_port == Some(port) {
+                Some("the Voice Recognition Unit")
+            } else if game_boy[port].is_some() {
+                Some("the Transfer Pak")
+            } else if port == 0 && bio_sensor.is_some() {
+                Some("the Bio Sensor")
+            } else {
+                None
+            };
+            if let Some(taken) = taken {
+                warn_text(&format!(
+                    "Pinch64: controller {} holds {taken}, so the N64 Mouse is not plugged in\n",
+                    port + 1
+                ));
+            }
+            taken.is_none()
+        });
+        if let Some(port) = mouse_port {
+            choice[port] = PakChoice::Empty;
         }
         resolved_paks = Some((requests, choice));
         // Match the initial save RAM so a new card needs no second boot.
@@ -3035,25 +3854,110 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             PakChoice::Rumble => Some(Accessory::RumblePak),
             PakChoice::Empty => None,
             // A new cartridge until the frontend loads its save.
-            PakChoice::Transfer => game_boy
+            PakChoice::Transfer => game_boy[0]
                 .as_ref()
                 .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
+            PakChoice::EmptyTransfer => Some(Accessory::TransferPak(None)),
+            PakChoice::Bio(beats_per_minute) => Some(Accessory::BioSensor { beats_per_minute }),
         };
         let buffer_homebrew_eeprom = option(HOMEBREW_EEPROM, |v| v == b"buffered").unwrap_or(false);
-        let plan = LaunchHardware::for_play(&image, requested, buffer_homebrew_eeprom);
+        let plan = image
+            .as_ref()
+            .map(|image| LaunchHardware::for_play(image, requested, buffer_homebrew_eeprom));
         // Defer the board report and conflict notice until the frontend
         // can query the loaded content from the callback.
-        missing_expansion = plan.expansion_use.required() && !plan.hardware.expansion_pak;
+        missing_expansion =
+            plan.is_some_and(|plan| plan.expansion_use.required() && !plan.hardware.expansion_pak);
         if logger.is_some() {
-            info_text(&format!(
-                "Pinch64: {}, television {}\n",
-                plan.memory_description(),
-                plan.television_description()
-            ));
-            save_board_report = Some(save_board_line(plan));
+            if let Some(plan) = plan {
+                info_text(&format!(
+                    "Pinch64: {}, television {}\n",
+                    plan.memory_description(),
+                    plan.television_description()
+                ));
+                save_board_report = Some(save_board_line(plan));
+            }
+            if let Some((ipl, ipl_path, media)) = &drive {
+                let disk = media.first();
+                info_text(&format!(
+                    "Pinch64: 64DD IPL {} ({}), disk {} of type {}, {} written blocks restored\n",
+                    ipl_path.display(),
+                    String::from_utf8_lossy(&ipl.game_code()),
+                    disk.label(),
+                    disk.image().disk_type(),
+                    disk.writes().len()
+                ));
+            }
         }
-        CartridgeSession::boot_image(image, None, plan.hardware, accessory)
-            .map(|session| {
+        // Retail 64DD consoles shipped with the Expansion Pak.
+        let mut hardware = plan.map_or(
+            LaunchHardware {
+                expansion_pak: requested.unwrap_or(true),
+                is_viewer: false,
+                eeprom_mode: pinch64_core::EepromMode::Timed,
+            },
+            |plan| plan.hardware,
+        );
+        // The debug boards need a cartridge, and the IS-Viewer a free window.
+        if debug_boards && image.is_none() {
+            info_text("Pinch64: no debug boards for a disk loaded alone, which has no cartridge\n");
+        }
+        let debug_boards = debug_boards && image.is_some();
+        hardware.is_viewer = debug_boards
+            && image
+                .as_ref()
+                .is_some_and(CartridgeImage::leaves_is_viewer_window);
+        let (drive_ipl, media) = drive.map(|(ipl, _, media)| (ipl, media)).unzip();
+        let inserted = media.as_ref().map(|media| media.first().image().clone());
+        let booted = match (image, drive_ipl) {
+            (Some(image), None) => CartridgeSession::boot_image(image, None, hardware, accessory),
+            (Some(image), Some(ipl)) => CartridgeSession::boot_image_with_disk_drive(
+                image, None, hardware, accessory, ipl, inserted,
+            ),
+            (None, Some(ipl)) => {
+                CartridgeSession::boot_disk_drive(ipl, inserted, hardware, accessory)
+            }
+            (None, None) => unreachable!("a disk-only load has a disk"),
+        };
+        let what = if cartridge { "cartridge" } else { "disk" };
+        booted
+            .map(|mut session| {
+                if debug_boards || sd_card.is_some() {
+                    session
+                        .attach_sd_card(sd_card.as_ref().map(|card| card.image().clone()))
+                        .expect("a cartridge session that has not run takes one board");
+                }
+                if let Some(card) = &sd_card {
+                    assert!(
+                        session.resume_sd_card_writes(card.saved().clone()),
+                        "a booted board holds the card its saved writes were read for"
+                    );
+                    info_text(&format!(
+                        "Pinch64: SummerCart64 with an SD card of {} sectors, {} written sectors restored{}\n",
+                        card.image().sectors(),
+                        card.saved().len(),
+                        if card.saves() {
+                            ""
+                        } else {
+                            "; its writes are not saved"
+                        }
+                    ));
+                }
+                if debug_boards {
+                    let slot = if sd_card.is_some() { "SD card" } else { "empty SD slot" };
+                    info_text(&if hardware.is_viewer {
+                        format!("Pinch64: IS-Viewer 64 and SummerCart64 ({slot}) attached; their text goes to the log\n")
+                    } else {
+                        format!("Pinch64: SummerCart64 ({slot}) attached; its USB text goes to the log. The ROM covers the IS-Viewer 64 window\n")
+                    });
+                }
+                // The disk goes in as the guest left it in an earlier session.
+                if let Some(media) = &media {
+                    assert!(
+                        session.resume_disk_writes(media.first().writes().clone()),
+                        "a booted drive holds the disk its saved writes were read for"
+                    );
+                }
                 // A frontend can persist the old default of "disabled" without
                 // the player ever choosing it. Require an explicit opt-in before
                 // a state load can replace progress, even on an upgrade.
@@ -3061,6 +3965,38 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                     option(PROTECT_SAVES, |v| v != b"allow rollback").unwrap_or(true);
                 let mut cartridge =
                     Box::new(Cartridge::new(session, choice, game_boy, protect_saves));
+                if debug_boards {
+                    cartridge.debug_log = Some(debug_log::DebugLog::new());
+                }
+                cartridge.sd_card = sd_card;
+                if let Some(rate) = bio_sensor {
+                    cartridge.bio_sensor = Some(rate);
+                    info_text(&format!(
+                        "Pinch64: Bio Sensor in controller 1 at {rate} beats per minute\n"
+                    ));
+                }
+                if let Some(media) = media {
+                    cartridge.disks = Some(disk::Disks::new(media, saves));
+                    cartridge.measure_state();
+                }
+                if let Some(port) = voice_port {
+                    assert!(
+                        cartridge.attach_voice(port),
+                        "a booted cartridge that has not run takes the unit in an empty port"
+                    );
+                    info_text(&format!(
+                        "Pinch64: Voice Recognition Unit in controller {}\n",
+                        port + 1
+                    ));
+                }
+                if let Some(port) = mouse_port {
+                    assert!(
+                        cartridge.attach_mouse(port),
+                        "a booted cartridge that has not run takes the mouse in an empty port"
+                    );
+                    info_text(&format!("Pinch64: N64 Mouse in controller {}\n", port + 1));
+                }
+                cartridge.gameshark = gameshark;
                 cartridge.stick_deadzone = StickDeadZone::current();
                 cartridge.select_auto_cards(requests, choice);
                 // With the frontend's Vulkan context, the renderer arrives
@@ -3072,7 +4008,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 }
                 Content::Cartridge(cartridge)
             })
-            .map_err(|error| format!("the cartridge was not loaded: {error}"))
+            .map_err(|error| format!("the {what} was not loaded: {error}"))
     } else {
         missing_expansion = false;
         Session::load(program)
@@ -3083,6 +4019,8 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         Ok(content) => {
             // Direct-load programs pass guest PCM unresampled, announcing its
             // rate once audio arrives; cartridges use one fixed rate.
+            let drive_attached =
+                matches!(&content, Content::Cartridge(cart) if cart.disks.is_some());
             let (pal, rate, extended_sram, cartridge_options) = match &content {
                 Content::Cartridge(cart) => (
                     cart.session.machine().uses_pal_video_clock(),
@@ -3100,6 +4038,8 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             let max = (cfg!(feature = "rdp") && matches!(content, Content::Cartridge(_)))
                 .then_some((MAX_WIDTH as u16, CARTRIDGE_MAX_HEIGHT));
             state.content = Some(content);
+            state.cheats_checked = false;
+            state.install_loaded_cheats();
             state.state_notice = None;
             state.refusal_streak = None;
             state.refused_since_run = false;
@@ -3130,6 +4070,9 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             // Both the launch logs and the warning can replace or clear
             // the environment. Never call a retired frontend callback.
             if let Some(current) = environment() {
+                offer_disk_control(current, drive_attached);
+            }
+            if let Some(current) = environment() {
                 warn_launch(current, extended_sram, missing_expansion);
             }
             if logger.is_some()
@@ -3146,7 +4089,55 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     }
 }
 
-fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) {
+/// The frontend's system directory, where the player keeps firmware.
+fn system_directory() -> Option<std::path::PathBuf> {
+    frontend_directory(sys::RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY)
+}
+
+/// The frontend's save directory, where the player's saves are kept.
+fn save_directory() -> Option<std::path::PathBuf> {
+    frontend_directory(sys::RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY)
+}
+
+/// The directory a `GET_*_DIRECTORY` environment `command` returns.
+fn frontend_directory(command: c_uint) -> Option<std::path::PathBuf> {
+    let current = environment()?;
+    let mut directory: *const c_char = core::ptr::null();
+    // SAFETY: frontend callback with writable `const char *` storage; a
+    // non-null result is a NUL-terminated path readable during this call.
+    unsafe {
+        if !current(command, (&raw mut directory).cast()) || directory.is_null() {
+            return None;
+        }
+        Some(disk::path_of(CStr::from_ptr(directory)))
+    }
+}
+
+/// Offer disk control, or withdraw it so a frontend shows no disk list for
+/// content without a 64DD. The core offers it before any content, for a
+/// playlist's first disk, and again after loading content with a drive.
+fn offer_disk_control(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool, offer: bool) {
+    let interface = if offer {
+        (&raw const disk::DISK_CONTROL).cast_mut().cast()
+    } else {
+        core::ptr::null_mut()
+    };
+    // SAFETY: frontend callback with a static `retro_disk_control_ext_callback`
+    // the frontend only reads, or null to deregister. No lock is held.
+    unsafe {
+        environment(
+            sys::RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE,
+            interface,
+        )
+    };
+}
+
+/// `voice`: whether controller 1's free buttons drive the word picker.
+fn describe_inputs(
+    environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+    voice: bool,
+    gameshark: bool,
+) {
     let joypad = retro::BUTTON_MAP
         .into_iter()
         .map(|(id, _, name)| (sys::RETRO_DEVICE_JOYPAD, 0, id, name));
@@ -3174,6 +4165,13 @@ fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> boo
     ]
     .map(|(index, id, name)| (sys::RETRO_DEVICE_ANALOG, index, id, name));
     let inputs: Vec<_> = joypad.chain(analog).collect();
+    // With a Voice Recognition Unit, controller 1's free buttons drive the
+    // word picker.
+    let voice = voice.then_some([
+        (retro::VOICE_NEXT, c"Voice word: next"),
+        (retro::VOICE_SAY, c"Voice word: say"),
+    ]);
+    let gameshark = gameshark.then_some((retro::GAMESHARK, c"GameShark button"));
     let mut descriptors: Vec<sys::retro_input_descriptor> = (0..PORTS as c_uint)
         .flat_map(|port| {
             inputs.iter().map(
@@ -3186,6 +4184,19 @@ fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> boo
                 },
             )
         })
+        .chain(
+            voice
+                .into_iter()
+                .flatten()
+                .chain(gameshark)
+                .map(|(id, name)| sys::retro_input_descriptor {
+                    port: 0,
+                    device: sys::RETRO_DEVICE_JOYPAD,
+                    index: 0,
+                    id,
+                    description: name.as_ptr(),
+                }),
+        )
         .collect();
     descriptors.push(sys::retro_input_descriptor {
         port: 0,
@@ -3210,32 +4221,79 @@ pub unsafe extern "C" fn retro_load_game_special(
     info: *const sys::retro_game_info,
     count: usize,
 ) -> bool {
-    if kind != TRANSFER_PAK_SUBSYSTEM || count != TRANSFER_PAK_ROMS.0.len() || info.is_null() {
+    let expected = match kind {
+        TRANSFER_PAK_SUBSYSTEM | DISK_DRIVE_SUBSYSTEM | SD_CARD_SUBSYSTEM => 2,
+        _ => match kind.checked_sub(TRANSFER_PAKS_BASE) {
+            Some(paks @ 2..=4) => paks as usize + 1,
+            _ => return false,
+        },
+    };
+    if count != expected || info.is_null() {
         return false;
     }
     // SAFETY: `info` holds `count` readable entries during this call, each
     // `data` readable for `size` bytes and each non-null path NUL-terminated
     // (module contract).
-    let [n64, game_boy] = (unsafe { core::slice::from_raw_parts(info, count) }) else {
-        return false;
-    };
-    if n64.data.is_null() || game_boy.data.is_null() {
+    let entries = unsafe { core::slice::from_raw_parts(info, count) };
+    if entries.iter().any(|entry| entry.data.is_null()) {
         return false;
     }
     // SAFETY: as above.
-    let (program, rom, path) = unsafe {
-        (
-            core::slice::from_raw_parts(n64.data.cast::<u8>(), n64.size),
-            core::slice::from_raw_parts(game_boy.data.cast::<u8>(), game_boy.size),
-            (!n64.path.is_null()).then(|| CStr::from_ptr(n64.path)),
-        )
+    let contents: Vec<(&[u8], Option<&CStr>)> = entries
+        .iter()
+        .map(|entry| unsafe {
+            (
+                core::slice::from_raw_parts(entry.data.cast::<u8>(), entry.size),
+                (!entry.path.is_null()).then(|| CStr::from_ptr(entry.path)),
+            )
+        })
+        .collect();
+    let [(program, path), (bytes, second_path), ..] = contents[..] else {
+        return false;
     };
-    load(program, path, Some(rom))
+    // Frontends name each Game Boy save after its ROM's file name, so two
+    // cartridges with one name would overwrite each other's save.
+    if kind != DISK_DRIVE_SUBSYSTEM && kind != SD_CARD_SUBSYSTEM {
+        let mut names = Vec::new();
+        for (_, path) in &contents[1..] {
+            // RetroArch's save name: the part after the last folder or
+            // archive separator, without its last extension.
+            let Some(path) = path else { continue };
+            let bytes = path.to_bytes();
+            let base = bytes
+                .rsplit(|&byte| matches!(byte, b'/' | b'\\' | b'#'))
+                .next()
+                .unwrap_or(bytes);
+            let name = match base.iter().rposition(|&byte| byte == b'.') {
+                Some(dot) if dot > 0 => &base[..dot],
+                _ => base,
+            };
+            if name.is_empty() {
+                continue;
+            }
+            if names.contains(&name) {
+                warn_text(
+                    "Pinch64: two Game Boy cartridges share a file name, so their saves would overwrite each other\n",
+                );
+                return false;
+            }
+            names.push(name);
+        }
+    }
+    match kind {
+        DISK_DRIVE_SUBSYSTEM => load(program, path, &[], Some((bytes, second_path)), None),
+        SD_CARD_SUBSYSTEM => load(program, path, &[], None, Some((bytes, second_path))),
+        _ => {
+            let game_boys: Vec<&[u8]> = contents[1..].iter().map(|(bytes, _)| *bytes).collect();
+            load(program, path, &game_boys, None, None)
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_unload_game() {
     pacing::stop();
+    save_disk_writes(false);
     let vibrating = {
         let mut state = frontend();
         let vibrating = unload(&mut state);
@@ -3260,9 +4318,10 @@ pub unsafe extern "C" fn retro_get_region() -> c_uint {
 
 /// A cartridge's save memory as `RETRO_MEMORY_SAVE_RAM`, a cartridge clock's
 /// file as `RETRO_MEMORY_RTC` and under the Transfer Pak subsystem the Game
-/// Boy save as [`GAME_BOY_SAVE_MEMORY`], which the frontend persists; no
-/// other memory is exposed. The address stays fixed until the
-/// content is unloaded (see [`SaveMemory`]).
+/// Boy save as [`GAME_BOY_SAVE_MEMORY`], which the frontend persists, and
+/// RDRAM as `RETRO_MEMORY_SYSTEM_RAM` (see [`SystemMemory`]); no other
+/// memory is exposed. Each address stays fixed until the content is unloaded
+/// (see [`SaveMemory`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
     match frontend().content.as_mut() {
@@ -3273,8 +4332,20 @@ pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
             .clock
             .as_mut()
             .map_or(core::ptr::null_mut(), |clock| clock.0.as_ptr().cast()),
-        Some(Content::Cartridge(cartridge)) if id == GAME_BOY_SAVE_MEMORY => cartridge
-            .game_boy
+        Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_SYSTEM_RAM => {
+            let Cartridge {
+                system_memory,
+                session,
+                ..
+            } = &mut **cartridge;
+            system_memory
+                .get_or_insert_with(|| SystemMemory::new(session.machine()))
+                .0
+                .as_ptr()
+                .cast()
+        }
+        Some(Content::Cartridge(cartridge)) if let Some(port) = game_boy_save_port(id) => cartridge
+            .game_boy[port]
             .as_mut()
             .filter(|game_boy| !game_boy.memory.is_empty())
             .map_or(core::ptr::null_mut(), |game_boy| {
@@ -3293,8 +4364,9 @@ pub unsafe extern "C" fn retro_get_memory_size(id: c_uint) -> usize {
         Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_RTC => {
             cartridge.clock.as_ref().map_or(0, |clock| clock.0.len())
         }
-        Some(Content::Cartridge(cartridge)) if id == GAME_BOY_SAVE_MEMORY => cartridge
-            .game_boy
+        Some(Content::Cartridge(_)) if id == sys::RETRO_MEMORY_SYSTEM_RAM => SystemMemory::BYTES,
+        Some(Content::Cartridge(cartridge)) if let Some(port) = game_boy_save_port(id) => cartridge
+            .game_boy[port]
             .as_ref()
             .map_or(0, |game_boy| game_boy.memory.len()),
         _ => 0,
@@ -3481,7 +4553,7 @@ mod tests {
         let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
         for choice in [Memory, Rumble] {
             let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
-            let mut cart = Cartridge::new(session, [Empty; PORTS], None, false);
+            let mut cart = Cartridge::new(session, [Empty; PORTS], Default::default(), false);
             let choices = [Memory, Empty, Empty, Empty];
             cart.select_auto_cards([PakRequest::Auto; PORTS], choices);
             let mut damaged = fresh_card(0);
@@ -3511,11 +4583,110 @@ mod tests {
     }
 
     #[test]
+    fn the_voice_units_port_never_takes_a_card() {
+        use PakChoice::{Empty, Memory};
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+        let mut cart = Cartridge::new(session, [Empty; PORTS], Default::default(), false);
+        assert!(cart.attach_voice(3));
+        // Even an automatic card recommendation for its port is dropped, at
+        // the first run and at a later reset.
+        let choices = [Memory, Empty, Empty, Memory];
+        for started in [false, true] {
+            cart.started = started;
+            cart.select_auto_cards([PakRequest::Auto; PORTS], choices);
+            assert!(!cart.auto_cards[3]);
+            cart.auto_cards[3] = true;
+            if started {
+                cart.reset(choices);
+            } else {
+                cart.adopt_memory(Some(choices));
+            }
+            assert_eq!(cart.pak, [Memory, Empty, Empty, Empty]);
+            assert!(cart.session.extra_controller_pak(3).is_none());
+            assert_eq!(cart.session.machine().voice_unit_port(), Some(3));
+        }
+    }
+
+    #[test]
+    fn the_mouses_port_never_takes_a_card() {
+        use PakChoice::{Empty, Memory};
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+        let mut cart = Cartridge::new(session, [Empty; PORTS], Default::default(), false);
+        assert!(cart.attach_mouse(0));
+        // An automatic card for controller 1 is dropped at the first run and
+        // at a later reset, and the mouse stays.
+        let choices = [Memory, Empty, Memory, Empty];
+        for started in [false, true] {
+            cart.started = started;
+            cart.select_auto_cards([PakRequest::Auto; PORTS], choices);
+            assert!(!cart.auto_cards[0]);
+            cart.auto_cards[0] = true;
+            if started {
+                cart.reset(choices);
+            } else {
+                cart.adopt_memory(Some(choices));
+            }
+            assert_eq!(cart.pak, [Empty, Empty, Memory, Empty]);
+            assert!(cart.session.controller_pak().is_none());
+            assert_eq!(cart.session.machine().mouse_port(), Some(0));
+        }
+        // A live Pak change cannot reach it.
+        cart.pending_paks[0] = Some(Memory);
+        assert_eq!(
+            cart.change_paks(None),
+            Some(c"That port holds the N64 Mouse, which has no Pak slot.")
+        );
+        assert_eq!(cart.pak[0], Empty);
+    }
+
+    #[test]
+    fn the_bio_sensor_keeps_controller_1s_slot() {
+        use PakChoice::{Bio, Empty, Memory};
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let session = CartridgeSession::boot_image(
+            CartridgeImage::from_bytes(raw.to_vec()).unwrap(),
+            None,
+            LaunchHardware::default(),
+            Some(Accessory::BioSensor {
+                beats_per_minute: 60,
+            }),
+        )
+        .unwrap();
+        let mut cart = Cartridge::new(
+            session,
+            [Bio(60), Empty, Empty, Empty],
+            Default::default(),
+            false,
+        );
+        cart.bio_sensor = Some(60);
+        // An automatic card for controller 1 is dropped at the first run and
+        // at a later reset, and the sensor stays.
+        let choices = [Memory, Empty, Memory, Empty];
+        for started in [false, true] {
+            cart.started = started;
+            cart.select_auto_cards([PakRequest::Auto; PORTS], choices);
+            assert!(!cart.auto_cards[0]);
+            // Before the first run, reset adopts the memory itself.
+            cart.reset(choices);
+            assert_eq!(cart.pak, [Bio(60), Empty, Memory, Empty]);
+            assert_eq!(cart.session.machine().bio_sensor(0), Some(60));
+        }
+        // A live Pak change cannot replace it, and is ignored without a
+        // notice, as for the Transfer Pak.
+        cart.pending_paks[0] = Some(Empty);
+        assert_eq!(cart.change_paks(None), None);
+        assert_eq!(cart.pak[0], Bio(60));
+        assert_eq!(cart.session.machine().bio_sensor(0), Some(60));
+    }
+
+    #[test]
     fn auto_rechecks_loaded_cards_before_boot_and_reset() {
         use PakChoice::{Empty, Memory};
         let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
         let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
-        let mut cart = Cartridge::new(session, [Empty; PORTS], None, false);
+        let mut cart = Cartridge::new(session, [Empty; PORTS], Default::default(), false);
         let choices = [Memory, Empty, Empty, Empty];
         cart.select_auto_cards([PakRequest::Auto; PORTS], choices);
         cart.adopt_memory(Some(choices));
@@ -3570,7 +4741,7 @@ mod tests {
         let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
         let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
         let choices = [Rumble, Rumble, Empty, Empty];
-        let mut cart = Cartridge::new(session, choices, None, false);
+        let mut cart = Cartridge::new(session, choices, Default::default(), false);
         assert!(std::mem::take(&mut cart.report_paks));
         assert!(!cart.report_paks);
         cart.reset(choices);
@@ -3593,11 +4764,69 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_transfer_pak_goes_in_at_reset_and_stays_until_the_next() {
+        use PakChoice::{Empty, EmptyTransfer, Rumble};
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+        let mut cart = Cartridge::new(session, [Empty; PORTS], Default::default(), false);
+        let choices = [EmptyTransfer, EmptyTransfer, Empty, Empty];
+        cart.reset(choices);
+        assert_eq!(cart.pak, choices);
+        assert_eq!(cart.session.transfer_pak(), Some(None));
+        assert_eq!(cart.session.extra_transfer_pak(1), Some(None));
+        // A live option change neither removes it nor inserts another.
+        let notice = cart.change_paks(Some([Some(Empty), Some(Rumble), None, None]));
+        assert_eq!(notice, Some(c"Reset to remove the Transfer Pak."));
+        let notice = cart.change_paks(Some([None, None, Some(EmptyTransfer), None]));
+        assert_eq!(notice, Some(c"Reset to insert the Transfer Pak."));
+        assert_eq!(cart.pak, choices);
+        assert_eq!(cart.session.extra_transfer_pak(1), Some(None));
+        assert_eq!(cart.session.extra_transfer_pak(2), None);
+        cart.started = true;
+        cart.reset([Empty, Empty, EmptyTransfer, Empty]);
+        assert_eq!(cart.session.transfer_pak(), None);
+        assert_eq!(cart.session.extra_transfer_pak(1), None);
+        assert_eq!(cart.session.extra_transfer_pak(2), Some(None));
+    }
+
+    #[test]
+    fn reset_keeps_each_subsystem_transfer_pak_in_its_controller() {
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+        let game = || Some(GameBoyMemory::new(&[0; 0x8000]).unwrap());
+        let transfer = [
+            PakChoice::Empty,
+            PakChoice::Transfer,
+            PakChoice::Empty,
+            PakChoice::Transfer,
+        ];
+        let mut cart = Cartridge::new(session, transfer, [None, game(), None, game()], false);
+        cart.started = true;
+        cart.reset([PakChoice::Rumble; PORTS]);
+        assert_eq!(
+            cart.pak,
+            [
+                PakChoice::Rumble,
+                PakChoice::Transfer,
+                PakChoice::Rumble,
+                PakChoice::Transfer
+            ]
+        );
+        assert!(cart.session.extra_transfer_pak(1).flatten().is_some());
+        assert!(cart.session.extra_transfer_pak(3).flatten().is_some());
+    }
+
+    #[test]
     fn reset_keeps_the_transfer_pak_ahead_of_an_auto_save_card() {
         let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
         let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
         let game = GameBoyMemory::new(&[0; 0x8000]).unwrap();
-        let mut cart = Cartridge::new(session, [PakChoice::Empty; PORTS], Some(game), false);
+        let mut cart = Cartridge::new(
+            session,
+            [PakChoice::Empty; PORTS],
+            [Some(game), None, None, None],
+            false,
+        );
         let mut choices = [PakChoice::Empty; PORTS];
         choices[0] = PakChoice::Memory;
         for started in [false, true] {

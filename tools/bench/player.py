@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compare Qt sessions or measure one continuous run between paused reports.
+"""Compare sessions from one player or measure a run between paused reports.
 
 For separate sessions use PINCH64_INPUT_DIGEST=1 and match the final request.
 For one interval use --qpc with independent clock markers. Verify game,
@@ -14,6 +14,8 @@ import sys
 
 GUEST_RATE = 93_750_000
 EEPROM_COUNTS = "writes_accepted writes_busy reads_busy"
+QT = "pinch64-qt-player"
+SLINT = "pinch64-slint-player"
 
 
 def require(condition, message):
@@ -40,9 +42,33 @@ def counters(section, names):
     return values
 
 
+def slint_setup(backend, session):
+    """Only compare observations with an identified native presentation path."""
+    renderer, graphics = backend["slint_renderer"], backend["slint_graphics"]
+    require(backend["window_system"] in ("win32", "x11", "wayland")
+            and backend["slint_backend"] == "winit"
+            and ((renderer == "software" and graphics == "software")
+                 or (renderer == "femtovg-wgpu" and graphics in ("vulkan", "dx12", "metal", "gl"))),
+            "unavailable or inconsistent Slint presentation backend")
+    device = backend["guest_vulkan"]
+    require(backend["configured_guest_renderer"] == "parallel-rdp-vulkan"
+            and (device["api_version"] >> 22) & 0x7f
+            and device["rdram"] in ("imported", "mirrored"), "missing guest Vulkan observation")
+    require(session["cpu_engine"] == ("native" if "native_cpu" in session else "reference"),
+            "inconsistent CPU engine evidence")
+    require(session["rsp_engine"] in ("native", "reference"), "missing RSP engine evidence")
+    picture = session["picture_quality"]
+    require(picture["mode"] == "fixed" and type(picture["scale"]) is int and picture["scale"] in (1, 2),
+            "invalid picture scale")
+    # CPU trials can compare a native build with a distinct reference control.
+    # The selected RSP path and effective guest render scale must stay fixed.
+    return {"rsp_engine": session["rsp_engine"], "render_scale": picture["scale"]}
+
+
 def observation(report):
-    require(report["scope"] == "pinch64-qt-player" and type(report["schema"]) is int
-            and report["schema"] == 1, "expected a Qt player schema 1 report")
+    scope = report["scope"]
+    require(scope in (QT, SLINT) and type(report["schema"]) is int and report["schema"] == 1,
+            "expected a Slint or Qt player schema 1 report")
     session, build, backend = report["session"], report["build"], report["backend"]
     require(report["outcome"] == "observed" and report["failure_category"] == "none"
             and session["phase"] in ("Playing", "Paused") and session["save_blocked"] is False
@@ -52,8 +78,10 @@ def observation(report):
     require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest), "invalid executable_sha256")
 
     device = backend["guest_vulkan"]
-    for value in (build["architecture"], build["qt_runtime"], backend["window_system"],
-                  backend["configured_guest_renderer"], backend["qt_graphics"],
+    version = build["slint_version"] if scope == SLINT else build["qt_runtime"]
+    graphics = backend["slint_graphics"] if scope == SLINT else backend["qt_graphics"]
+    for value in (build["architecture"], version, backend["window_system"],
+                  backend["configured_guest_renderer"], graphics,
                   device["device_type"], device["rdram"]):
         require(isinstance(value, str) and value, "missing build or backend identity")
     counters(device, "vendor_id device_id driver_id driver_version api_version")
@@ -82,7 +110,7 @@ def observation(report):
                      "startup_silence_frames recovery_silence_frames dropped_frames peak_queued_frames")
     pulls = counters(session["audio_callback"], "requests short_pulls low_after_pull missing_frames "
                      "failed_writes failed_write_frames low_at_step_start")
-    if "trimmed_frames" in session["audio_callback"]:
+    if scope == SLINT or "trimmed_frames" in session["audio_callback"]:
         pulls.update(counters(session["audio_callback"], "trimmed_frames"))
     short = pulls["short_pulls"]
     require(short <= pulls["low_after_pull"] <= pulls["requests"]
@@ -91,9 +119,12 @@ def observation(report):
             "inconsistent audio demand")
 
     matched = {
-        "architecture": build["architecture"], "qt_runtime": build["qt_runtime"],
+        "scope": scope, "architecture": build["architecture"], "toolkit_version": version,
         "backend": backend, "phase": session["phase"], "save_board": session.get("save_board"),
     }
+    if scope == SLINT:
+        require(version != "unavailable", "missing Slint version")
+        matched.update(slint_setup(backend, session))
     for key in ("controller_modes", "requested_paks", "active_paks",
                 "requested_memory_mib", "active_memory_mib", "expansion_conflict"):
         matched[key] = session[key]
@@ -118,6 +149,8 @@ def sample(report):
                    last_window_guest_ns=interval["guest_ns"],
                    guest_audio_batches=audio["batches"] + audio["unavailable_batches"],
                    eeprom_activity=session.get("eeprom_activity"))
+    if matched["scope"] == SLINT:
+        matched.update(counters(session["worker_pacing"], "guest_ticks"))
     metrics = {**pacing, **audio, **pulls, "last_window_work_ns": interval["work_ns"]}
 
     if "native_cpu" in session:
@@ -141,7 +174,7 @@ def read(path, number):
     try:
         return json.loads(path.read_bytes(), object_pairs_hook=unique_keys, parse_constant=invalid_number)
     except (OSError, ValueError, RecursionError):
-        sys.exit(f"report {number}: unreadable or invalid Qt player report")
+        sys.exit(f"report {number}: unreadable or invalid player report")
 
 
 def compare(paths):
@@ -179,11 +212,12 @@ def compare(paths):
         except KeyError as error:
             sys.exit(f"report {number}: missing {error.args[0]}")
         except (OSError, TypeError, AttributeError, UnicodeError, json.JSONDecodeError, RecursionError):
-            sys.exit(f"report {number}: unreadable or invalid Qt player report")
+            sys.exit(f"report {number}: unreadable or invalid player report")
         except ValueError as error:
             sys.exit(f"report {number}: {error}")
+    toolkit = "Slint" if baseline["scope"] == SLINT else "Qt"
     return {
-        "scope": "Qt worker and queue counters only. Verify game, guest output and playback separately.",
+        "scope": f"{toolkit} worker and queue counters only. Verify game, guest output and playback separately.",
         "requests": baseline["requests"], "guest_audio_batches": baseline["guest_audio_batches"],
         "last_window_guest_ns": baseline["last_window_guest_ns"], "samples": samples,
     }
@@ -254,7 +288,13 @@ def measure(reports, qpc):
                 and all("buffered" not in item or item["buffered"] is True for item in (old, new)),
                 "inconsistent EEPROM mode")
         changes(counters(old, EEPROM_COUNTS), counters(new, EEPROM_COUNTS))
-    clock = [counters(r["session"]["worker_pacing"], "guest_ticks")["guest_ticks"] for r in reports]
+    pacing = [r["session"]["worker_pacing"] for r in reports]
+    if a["scope"] == SLINT:
+        # Resume clears the load/restart message even when the clock changed.
+        # Older players omit the timeline from both reports.
+        timeline = [counters(p, "timeline")["timeline"] if "timeline" in p else None for p in pacing]
+        require(timeline[0] == timeline[1], "changed or missing guest timeline")
+    clock = [counters(p, "guest_ticks")["guest_ticks"] for p in pacing]
     ticks = clock[1] - clock[0]
     require(ticks > 0, "no forward guest progress")
     run = counters(after["session"]["worker_run"], "requests late_requests late_bursts "

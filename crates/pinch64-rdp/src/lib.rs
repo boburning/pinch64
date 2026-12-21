@@ -21,6 +21,11 @@ mod ffi;
 
 pub use ffi::FrontendDevice;
 
+/// SHA-256 of the native sources the renderer was compiled from, after the
+/// pinned patches: paraLLEl-RDP, Granite, Volk, the headers they include and
+/// the C ABI shim. It does not identify the compiler or the Vulkan driver.
+pub const SOURCE_DIGEST: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/source_digest.rs"));
+
 /// Base RDRAM capacity (4 MiB). Upstream's copy fallback needs a power of two.
 pub const RDRAM_BASE_BYTES: usize = 4 << 20;
 /// Expanded RDRAM capacity (8 MiB).
@@ -1028,6 +1033,16 @@ impl Rdp {
         Ok((capable != 0, copied))
     }
 
+    /// Report how many renderer scratch buffers the current processor took
+    /// over from the processor that a rebuild retired.
+    #[doc(hidden)]
+    pub fn reused_scratch_buffers(&self) -> Result<u32, RdpError> {
+        let mut reused = 0;
+        // SAFETY: raw and the output pointer remain live throughout the call.
+        check(unsafe { ffi::p64_rdp_reused_scratch_buffers(self.raw.as_ptr(), &mut reused) })?;
+        Ok(reused)
+    }
+
     /// Set how many render passes the renderer submits before it rotates the
     /// native frame context, between passes (512 by default). For tests.
     #[doc(hidden)]
@@ -1622,6 +1637,14 @@ mod frontend_device_tests {
     }
 
     fn rebuild_starts_fresh(device: &RdpDevice) {
+        let picture = |rdp: &mut Rdp| {
+            draw_and_show(rdp);
+            let scanout = rdp.scanout().unwrap();
+            let mut ram = vec![0; 320 * 240 * 2];
+            rdp.rdram().unwrap().read(FB as usize, &mut ram).unwrap();
+            (ram, scanout.rgba)
+        };
+        let fresh = picture(&mut Rdp::on_device(RDRAM_BASE_BYTES, device).unwrap());
         let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, device).unwrap();
         let initial = rdp.continuation().unwrap().to_words();
         // A second replacement also exercises the reused device's pools.
@@ -1676,6 +1699,11 @@ mod frontend_device_tests {
             rdp.rdram().unwrap().read(0, &mut ram).unwrap();
             assert!(ram.iter().all(|&v| v == 0));
         }
+        // A rebuilt processor draws what a fresh one draws.
+        assert!(
+            picture(&mut rdp) == fresh,
+            "a rebuilt processor draws differently"
+        );
     }
 
     #[test]

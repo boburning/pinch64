@@ -1,18 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import hashlib
+import io
 import json
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 import zipfile
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import libretro
 import release
-
-ORIGINAL = release.qt_source_names
 
 A = "a" * 40
 B = "b" * 40
@@ -87,193 +88,548 @@ class Cli(unittest.TestCase):
             ).stdout
         self.assertEqual(out.splitlines(), ["tag=v0.2.0-preview.2", "build=true", f"latest={B}"])
 
+    def selected_tools_plan(self, event, source):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cargo, tags, script = root / "Cargo.toml", root / "tags", root / "release.py"
+            cargo.write_text('[workspace.package]\nversion = "0.1.0"\n')
+            tags.write_text(f"{B}\trefs/tags/v0.1.0-preview.3\n")
+            script.write_text(source)
+            return subprocess.run(
+                [sys.executable, "-I", "-B", release.__file__, "plan", "--event", event,
+                 "--ref", "refs/heads/main", "--commit", A, "--tags", tags, "--cargo-toml", cargo,
+                 "--release-tools", script], capture_output=True, text=True,
+            )
 
-QT_SOURCES = ("qtbase-everywhere-src-6.12.1.tar.xz", "icu4c-73_2-src.tgz")
+    def test_schedule_skips_an_older_selected_tool_revision_before_building(self):
+        # Older releases provided plan/assemble but no workflow contract or new
+        # commands. The source is inspected rather than imported or executed.
+        legacy = 'import argparse\nraise RuntimeError("must not execute selected tools")\n'
+        result = self.selected_tools_plan("schedule", legacy)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "tag=v0.1.0-preview.4", "build=false", f"latest={B}", "reason=release-tools",
+        ])
+
+    def test_manual_run_explains_an_older_selected_revision_without_building(self):
+        result = self.selected_tools_plan("workflow_dispatch", "# legacy tools without a contract\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("selected commit lacks release-tool contract", result.stderr)
+        self.assertIn("wait for Required on a compatible main commit", result.stderr)
+        self.assertNotIn("build=true", result.stdout)
+
+    def test_compatible_selected_revision_keeps_scheduled_and_manual_builds(self):
+        for event in ("schedule", "workflow_dispatch"):
+            result = self.selected_tools_plan(event, Path(release.__file__).read_text())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["tag=v0.1.0-preview.4", "build=true", f"latest={B}"])
+
+    def test_contract_requires_one_literal_declaration_not_a_comment_or_dynamic_value(self):
+        for source in ('# RELEASE_CONTRACT = "pinch64-release/v2"\n',
+                       'RELEASE_CONTRACT = "pinch64-release/future"\n',
+                       'RELEASE_CONTRACT = get_contract()\n',
+                       'RELEASE_CONTRACT = "pinch64-release/v2"\n' * 2,
+                       'this is not valid Python !'):
+            with self.subTest(source=source):
+                self.assertFalse(release.compatible_tools(source))
 
 
-def fake_sources(folder):
-    """Write stand-in Qt and ICU archives and pin their digests."""
-    pinned = {}
-    for name in QT_SOURCES:
-        data = b"upstream " + name.encode()
-        (Path(folder) / name).write_bytes(data)
-        pinned[name] = hashlib.sha256(data).hexdigest()
-    return pinned
+TAG = "v0.1.0-preview.4"
+RUNTIME_SOURCES = [
+    "type2-runtime-fedfad51acc2.tar.gz",
+    "fuse-3.15.0.tar.xz",
+    "squashfuse-0.5.2.tar.gz",
+    "zstd-1.5.7.tar.gz",
+    "musl-1.2.5.tar.gz",
+    "alpine-musl-1.2.5-r12.tar.gz",
+]
+PUBLIC = [
+    "Pinch64-0.1.0-preview.4-Windows-x64.zip",
+    "Pinch64-0.1.0-preview.4-Linux-x64.tar.gz",
+    "Pinch64-RetroArch-core-0.1.0-preview.4-Windows-x64.zip",
+    "Pinch64-RetroArch-core-0.1.0-preview.4-Linux-x64.zip",
+    "Pinch64-0.1.0-preview.4-source.tar.gz",
+    "Pinch64-0.1.0-preview.4-Linux-x64.AppImage",
+    "Pinch64-0.1.0-preview.4-AppImage-runtime-source.tar.gz",
+    "Pinch64-0.1.0-preview.4-debug-symbols.zip",
+    "SHA256SUMS",
+]
+STAMP = (2026, 12, 18, 12, 3, 48)
+CHANGES = {
+    "format": "pinch64-release-changes/v1", "tag": TAG, "commit": A,
+    "previous": "v0.1.0-preview.3", "previous_commit": B,
+    "commits": [{"sha": A, "message": "Simplify release downloads\n\nRelease-note: Find the player and Linux fallback more easily."}],
+}
+
+
+def write_archive(path, entries):
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, data in entries:
+                archive.writestr(zipfile.ZipInfo(name, STAMP), data)
+    else:
+        with tarfile.open(path, "w:gz") as archive:
+            for name, data in entries:
+                member = tarfile.TarInfo(name)
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+
+
+class Changes(unittest.TestCase):
+    @staticmethod
+    def published(tag, **overrides):
+        return {"tag_name": tag, "published_at": "2026-12-18T12:00:00Z",
+                "draft": False, "prerelease": True,
+                "assets": [{"name": f"Pinch64-{tag.removeprefix('v')}-Windows-x64.zip",
+                            "state": "uploaded", "size": 40}], **overrides}
+
+    @staticmethod
+    def comparison(rows, status="ahead", base=B, total=None):
+        return {"status": status, "base_commit": {"sha": base},
+                "total_commits": len(rows) if total is None else total,
+                "commits": [{"sha": sha, "commit": {"message": message}} for sha, message in rows]}
+
+    def test_previous_preview_excludes_drafts_stable_source_only_and_current_release(self):
+        previous = "v0.1.0-preview.3"
+        publications = [self.published(TAG), self.published("v0.1.0-preview.9", draft=True),
+                        self.published("v0.1.0", prerelease=False),
+                        self.published("qt-sources-6.12.1"),
+                        self.published("v0.1.0-preview.8", assets=[]),
+                        self.published(previous)]
+        with mock.patch.object(release, "gh_pages", side_effect=[
+            [publications[:3], publications[3:]],
+            [self.comparison([("c" * 40, "First change")], total=2),
+             self.comparison([(A, "Second change")], total=2)],
+        ]) as api:
+            result = release.collect_changes(TAG, A)
+        self.assertEqual(result["previous"], previous)
+        self.assertEqual([row["sha"] for row in result["commits"]], ["c" * 40, A])
+        self.assertEqual(api.call_args_list, [mock.call("releases?per_page=100"),
+                         mock.call(f"compare/{previous}...{A}?per_page=100")])
+
+    def test_a_newer_or_divergent_preview_does_not_become_an_older_tags_baseline(self):
+        releases = [self.published("v0.1.0-preview.7", published_at="2026-12-20T00:00:00Z"),
+                    self.published("v0.1.0-preview.6", published_at="2026-12-19T00:00:00Z"),
+                    self.published("v0.1.0-preview.3")]
+        with mock.patch.object(release, "gh_pages", side_effect=[
+            [releases], [self.comparison([], "behind")], [self.comparison([], "diverged")],
+            [self.comparison([(A, "Correct interval")])],
+        ]):
+            result = release.collect_changes(TAG, A)
+        self.assertEqual(result["previous"], "v0.1.0-preview.3")
+
+    def test_first_preview_identifies_only_the_exact_commit(self):
+        with mock.patch.object(release, "gh_pages", side_effect=[
+            [[]], [{"sha": A, "commit": {"message": "Initial application preview"}}],
+        ]):
+            result = release.collect_changes(TAG, A)
+        summary, expanded = release.change_notes(result)
+        self.assertIsNone(result["previous"])
+        self.assertIn("First application preview", summary)
+        self.assertIn("Initial application preview", summary)
+        self.assertIn(A[:12], expanded)
+
+    def test_identical_commit_has_no_invented_changes(self):
+        with mock.patch.object(release, "gh_pages", side_effect=[
+            [[self.published("v0.1.0-preview.3")]], [self.comparison([], "identical", base=A)],
+        ]):
+            result = release.collect_changes(TAG, A)
+        self.assertEqual(result["commits"], [])
+        self.assertIn("No source changes", release.change_notes(result)[0])
+
+    def test_truncated_or_changed_comparison_pages_fail(self):
+        correct = self.comparison([(A, "Candidate")])
+        bad_pages = [[], [{**correct, "total_commits": 2}],
+                     [self.comparison([("c" * 40, "First")], total=2),
+                      self.comparison([(A, "Second")], base="d" * 40, total=2)],
+                     [self.comparison([(A, "Duplicate"), (A, "Duplicate")])]]
+        for pages in bad_pages:
+            with self.subTest(pages=pages), mock.patch.object(release, "gh_pages", side_effect=[
+                [[self.published("v0.1.0-preview.3")]], pages,
+            ]), self.assertRaises(release.Failure):
+                release.collect_changes(TAG, A)
+
+    def test_notes_use_reviewed_release_lines_and_escape_commit_markup(self):
+        changes = {**CHANGES, "commits": [
+            {"sha": "c" * 40, "message": "Routine dependency maintenance"},
+            {"sha": A, "message": "Fix launch\n\nRelease-note: Open <games> without [guessing](https://example.org)."},
+        ]}
+        summary, expanded = release.change_notes(changes)
+        self.assertNotIn("Routine dependency", summary)
+        self.assertIn("Routine dependency", expanded)
+        self.assertIn("Open &lt;games&gt; without \\[guessing\\]", summary)
+        self.assertNotIn("[guessing](https", summary)
+        self.assertIn(f"/compare/{B}...{A}", summary)
+
+    def test_ordinary_commit_subjects_are_a_concrete_fallback(self):
+        changes = {**CHANGES, "commits": [{"sha": A, "message": "Correct the AppImage filename example\n\nDetails."}]}
+        summary, _ = release.change_notes(changes)
+        self.assertIn("Correct the AppImage filename example", summary)
+        self.assertNotIn("Details.", summary)
+
+    def test_missing_duplicate_or_wrong_revision_changes_fail(self):
+        for changes in ({**CHANGES, "commits": []},
+                        {**CHANGES, "commits": CHANGES["commits"] * 2},
+                        {**CHANGES, "commits": [{"sha": B, "message": "Wrong build"}]},
+                        {**CHANGES, "previous": "qt-sources-6.12.1"},
+                        {**CHANGES, "commit": B}):
+            with self.subTest(changes=changes), self.assertRaises(release.Failure):
+                release.notes(TAG, A, "1.19.1", changes)
+
+    def test_inventory_command_reports_the_exact_public_contract(self):
+        result = subprocess.run([sys.executable, "-I", "-B", release.__file__, "inventory", "--tag", TAG],
+                                check=True, capture_output=True, text=True)
+        self.assertEqual(result.stdout.splitlines(), PUBLIC)
 
 
 class Assemble(unittest.TestCase):
     def setUp(self):
-        self.pinned = {}
-        patcher = mock.patch.object(release, "qt_source_names", lambda: self.pinned)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.out = root / "out"
+        self.changes = root / "changes.json"
+        self.changes.write_text(json.dumps(CHANGES))
+        self.inputs = []
+        self.players = {}
+        self.cores = {}
+        self.symbols = {}
+        self.records = {}
+        for host, target, ext, binary, key in (
+            ("linux", "x86_64-unknown-linux-gnu", ".tar.gz", "bin/pinch64", "9" * 40),
+            ("windows", "x86_64-pc-windows-msvc", ".zip", "pinch64.exe", "76ACE822af000"),
+        ):
+            core_dir, player_dir = root / f"release-{host}", root / f"release-player-{host}"
+            core_dir.mkdir()
+            player_dir.mkdir()
+            self.inputs.extend((core_dir, player_dir))
+            self.players[host] = player_dir / f"pinch64-player-{A[:12]}-{target}{ext}"
+            self.cores[host] = core_dir / f"pinch64_libretro-{A[:12]}-{host}-x86_64.zip"
+            self.symbols[host] = core_dir / f"pinch64_libretro-{A[:12]}-{host}-x86_64-symbols.zip"
+            identity = {"target": target, "commit": A}
+            manifest = {**identity, "parallel_rdp_export": B, "missing_license_texts": []}
+            self.records[self.players[host]] = {
+                **manifest, "format": "pinch64-player-candidate/v1", "slint": "1.19.1",
+                "license": "GPL-3.0-only", "cpu": "reference", "native_rsp_default": True,
+                "player": binary,
+            }
+            self.records[self.cores[host]] = {
+                **manifest, "format": "pinch64-libretro-package/v1", "build_id": key,
+            }
+            self.records[self.symbols[host]] = {
+                **identity, "format": "pinch64-libretro-symbols/v1", "build_id": key,
+            }
+        for path, record in self.records.items():
+            self.write_record(path, record)
+        self.source = self.inputs[0] / f"pinch64-{A[:12]}-source.tar.gz"
+        self.write_source(A, B)
+        # Calculate the expected digest independently of the release reader.
+        inputs = hashlib.sha256()
+        for path, content in sorted(self.entries.items()):
+            inputs.update(path.encode() + b"\0")
+            inputs.update(hashlib.sha256(content).digest())
+        for package in self.players.values():
+            receipt = package.with_name(package.name + ".source-sha256")
+            binary = hashlib.sha256(package.read_bytes()).hexdigest()
+            receipt.write_bytes(f"{binary} {inputs.hexdigest()}\n".encode())
+        player = self.players["linux"]
+        self.image = player.with_name(f"pinch64-player-{A[:12]}-x86_64-unknown-linux-gnu.AppImage")
+        self.image.write_bytes(b"packed player")
+        self.sources = [player.with_name(name) for name in RUNTIME_SOURCES]
+        for path in self.sources:
+            path.write_bytes(path.name.encode())
+        self.image_receipt = self.image.with_name(self.image.name + ".inputs.json")
+        self.proof = {
+            "player": hashlib.sha256(player.read_bytes()).hexdigest(),
+            "image": hashlib.sha256(self.image.read_bytes()).hexdigest(),
+            "sources": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in self.sources},
+        }
+        self.image_receipt.write_bytes((json.dumps(self.proof, sort_keys=True) + "\n").encode())
+        # Never publish a different source archive from a different job.
+        (self.inputs[2] / self.source.name).write_bytes(b"second source")
 
-    def test_the_real_source_pins_come_from_qt_py(self):
-        with mock.patch.object(release, "qt_source_names", ORIGINAL):
-            names = release.qt_source_names()
-        self.assertIn("qttranslations-everywhere-src-6.12.1.tar.xz", names)
-        self.assertIn("icu4c-73_2-src.tgz", names)
-        self.assertEqual(len(names), 5)
+    def write_source(self, commit, renderer):
+        self.entries = {
+            ".cargo/config.toml": b"vendored", "Cargo.toml": b"root", "Cargo.lock": b"lock",
+            "SOURCE.md": libretro.source_note(commit, renderer),
+            "crates/pinch64-libretro/Cargo.toml": b"core",
+            "crates/pinch64-player/Cargo.toml": b"player",
+            "crates/pinch64-slint/Cargo.toml": b"slint",
+            "third_party/parallel-rdp-standalone/input": b"renderer",
+            "vendor/log-1/lib.rs": b"crate",
+        }
+        self.pack()
 
-    def write_inputs(self, temp):
-        """Stand-in Linux and Windows build folders for commit A."""
-        linux, windows = Path(temp) / "linux", Path(temp) / "windows"
-        linux.mkdir()
-        windows.mkdir()
-        self.pinned = fake_sources(linux)
-        for name in release.asset_names(A[:12]):
-            if name in self.pinned:
-                continue
-            for folder in (linux, windows):
-                if folder.name not in name and ("linux" in name or "windows" in name):
-                    continue
-                path = folder / name
-                if name.endswith("-symbols.zip"):
-                    with zipfile.ZipFile(path, "w") as archive:
-                        archive.writestr(zipfile.ZipInfo("SYMBOLS.json", (2026, 12, 18, 12, 3, 48)), folder.name)
-                        archive.writestr(zipfile.ZipInfo("key/core.debug", (2026, 12, 18, 12, 3, 48)), b"debug " + name.encode())
-                else:
-                    path.write_bytes(folder.name.encode() + b" " + name.encode())
-        return linux, windows
+    def pack(self):
+        write_archive(self.source, [
+            (f"pinch64-{A[:12]}/{path}", data) for path, data in sorted(self.entries.items())
+        ])
 
-    def test_assets_get_plain_names_with_sums_and_notes(self):
-        tag = "v0.1.0-preview.4"
-        with tempfile.TemporaryDirectory() as temp:
-            linux, windows = self.write_inputs(temp)
-            out = Path(temp) / "out"
-            published, sources = release.assemble(A, tag, out, [linux, windows])
-            names = [path.name for path in published]
-            self.assertEqual(names, [
-                "Pinch64-0.1.0-preview.4-Windows-x64.zip",
-                "Pinch64-0.1.0-preview.4-Linux-x64.tar.gz",
-                "Pinch64-RetroArch-core-0.1.0-preview.4-Windows-x64.zip",
-                "Pinch64-RetroArch-core-0.1.0-preview.4-Linux-x64.zip",
-                "Pinch64-0.1.0-preview.4-source.tar.gz",
-                "Pinch64-0.1.0-preview.4-debug-symbols.zip",
-                "SHA256SUMS",
-            ])
-            self.assertTrue(all(path.parent == out / "release" for path in published))
-            self.assertEqual(
-                (out / "release/Pinch64-0.1.0-preview.4-source.tar.gz").read_bytes(),
-                f"linux pinch64-{A[:12]}-source.tar.gz".encode(),
-            )
-            self.assertEqual(
-                (out / "release/Pinch64-0.1.0-preview.4-Windows-x64.zip").read_bytes(),
-                f"windows pinch64-qt-{A[:12]}-x86_64-pc-windows-msvc.zip".encode(),
-            )
-            sums = (out / "release/SHA256SUMS").read_text(encoding="utf-8").splitlines()
-            self.assertEqual(len(sums), 6)
-            for line, path in zip(sums, published):
-                self.assertEqual(line, hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name)
-            text = (out / "release/NOTES.md").read_text(encoding="utf-8")
-            self.assertIn(f"/commit/{A}", text)
-            self.assertIn(tag, text)
-            self.assertIn("Which download do I need?", text)
-            for name in names[:4]:
-                self.assertIn(f"`{name}`", text)
-            self.assertIn(f"/releases/tag/{release.qt_sources_tag()}", text)
-            self.assertNotIn("everywhere-src", text)
-            self.assertEqual([path.name for path in sources], sorted(self.pinned) + ["SHA256SUMS"])
-            self.assertTrue(all(path.parent == out / "qt-sources" for path in sources))
-            qt_sums = (out / "qt-sources/SHA256SUMS").read_text(encoding="utf-8").splitlines()
-            self.assertEqual(qt_sums, [f"{self.pinned[name]}  {name}" for name in sorted(self.pinned)])
-            self.assertTrue((out / "qt-sources/NOTES.md").is_file())
+    def write_record(self, path, record):
+        data = json.dumps(record).encode()
+        if path in self.symbols.values():
+            write_archive(path, [("SYMBOLS.json", data), ("key/core.debug", path.name.encode())])
+        else:
+            write_archive(path, [("MANIFEST.json", data), ("payload", path.name.encode())])
+
+    def assemble(self):
+        return release.assemble(A, TAG, self.out, self.inputs, CHANGES)
+
+    def test_only_the_nine_public_files_and_notes_are_staged(self):
+        published = self.assemble()
+        folder = self.out / "release"
+        self.assertEqual(list(self.out.iterdir()), [folder])
+        self.assertEqual(published, [folder / name for name in PUBLIC])
+        self.assertCountEqual(folder.iterdir(), [*published, folder / "NOTES.md"])
+        inputs = [self.players["windows"], self.players["linux"],
+                  self.cores["windows"], self.cores["linux"], self.source, self.image]
+        for path, original in zip(published, inputs):
+            self.assertEqual(path.read_bytes(), original.read_bytes())
+        self.assertEqual(published[-1].read_text().splitlines(), [
+            f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}" for path in published[:-1]
+        ])
+        text = (folder / "NOTES.md").read_text(encoding="utf-8")
+        self.assertIn(f"/commit/{A}", text)
+        self.assertIn(f"/blob/{A}/tools/package/PLAYER.md", text)
+        self.assertIn("Get Pinch64", text)
+        for name in PUBLIC:
+            self.assertIn(f"[`{name}`](https://github.com/boburning/pinch64/releases/download/{TAG}/{name})", text)
+        for detail in ("Slint 1.19.1", "GPL-3.0-only", "GPL-3.0-or-later", "SOURCE.md",
+                       "pinch64.exe", "./bin/pinch64", "--profile", "chmod +x", "FUSE"):
+            self.assertIn(detail, text)
+        for obsolete in ("Qt", "ICU", "qt-sources", "Pinch64 package:"):
+            self.assertNotIn(obsolete, text)
+        # Public checksums cover the eight uploaded payloads, never old
+        # component names that are now nested in the runtime-source bundle.
+        self.assertEqual(len(published), 9)
+        for name in RUNTIME_SOURCES:
+            self.assertNotIn(name, published[-1].read_text())
+            self.assertNotIn(f"/download/{TAG}/{name}", text)
+        with tarfile.open(published[-3]) as bundle:
+            root = "Pinch64-0.1.0-preview.4-AppImage-runtime-source/"
+            for original in self.sources:
+                self.assertEqual(bundle.extractfile(root + original.name).read(), original.read_bytes())
+            self.assertEqual(bundle.extractfile(root + "type2-runtime.commit").read().decode().strip(),
+                             "fedfad51acc2860b2916a1eef32ba4a500ff31ef")
+            self.assertEqual(bundle.extractfile(root + "aports.commit").read().decode().strip(),
+                             "5245849e14d213abe18d589b4b80d65793327940")
+
+    def test_download_hierarchy_and_changes_are_version_bound(self):
+        self.assemble()
+        text = (self.out / "release/NOTES.md").read_text()
+        self.assertLess(text.index("### What changed"), text.index("### Get Pinch64"))
+        primary = text.split("| To play on | Download |", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(primary.count("/releases/download/"), 2)
+        self.assertIn("Find the player and Linux fallback more easily.", text)
+        self.assertIn(f"/compare/{B}...{A}", text)
+        self.assertIn("Linux without FUSE", text)
+        self.assertIn("### Using RetroArch", text)
+        self.assertLess(text.index("### Source and download verification"), text.index("<details>"))
+        self.assertNotIn("/latest", text)
+        self.assertNotIn("/blob/main/", text)
+
+    def test_runtime_bundle_is_reproducible_and_keeps_the_verified_source_bytes(self):
+        first = self.assemble()
+        self.out = self.out.parent / "second"
+        second = self.assemble()
+        self.assertEqual(first[-3].read_bytes(), second[-3].read_bytes())
+        release.appimage.check_source_bundle(first[-3], {path.name: path for path in self.sources}, TAG, A)
+
+    def test_stale_output_is_not_reused_for_a_different_asset_inventory(self):
+        (self.out / "release").mkdir(parents=True)
+        stale = self.out / "release/old-source.tar.gz"
+        stale.write_bytes(b"previous attempt")
+        with self.assertRaises(FileExistsError):
+            self.assemble()
+        self.assertEqual(list(stale.parent.iterdir()), [stale])
+
+    def test_changes_must_describe_this_exact_release_before_staging(self):
+        for changes in ({**CHANGES, "commit": B}, {**CHANGES, "tag": "v0.1.0-preview.3"}):
+            with self.assertRaisesRegex(release.Failure, "release changes"):
+                release.assemble(A, TAG, self.out, self.inputs, changes)
+        self.assertFalse(self.out.exists())
 
     def test_the_symbols_merge_into_one_reproducible_archive(self):
-        with tempfile.TemporaryDirectory() as temp:
-            linux, windows = self.write_inputs(temp)
-            first, _ = release.assemble(A, "v0.1.0-preview.4", Path(temp) / "one", [linux, windows])
-            second, _ = release.assemble(A, "v0.1.0-preview.4", Path(temp) / "two", [linux, windows])
-            self.assertEqual(first[5].read_bytes(), second[5].read_bytes())
-            with zipfile.ZipFile(first[5]) as merged:
-                self.assertEqual(merged.namelist(), [
-                    "linux-x64/SYMBOLS.json", "linux-x64/key/core.debug",
-                    "windows-x64/SYMBOLS.json", "windows-x64/key/core.debug",
-                ])
-                self.assertEqual(merged.read("windows-x64/SYMBOLS.json"), b"windows")
-                self.assertEqual(merged.getinfo("linux-x64/key/core.debug").date_time, (2026, 12, 18, 12, 3, 48))
+        first = self.assemble()
+        self.out = self.out.parent / "second"
+        second = self.assemble()
+        self.assertEqual(first[-2].read_bytes(), second[-2].read_bytes())
+        with zipfile.ZipFile(first[-2]) as merged:
+            self.assertEqual(merged.namelist(), [
+                "linux-x64/SYMBOLS.json", "linux-x64/key/core.debug",
+                "windows-x64/SYMBOLS.json", "windows-x64/key/core.debug",
+            ])
+            for host, path in self.symbols.items():
+                self.assertEqual(json.loads(merged.read(f"{host}-x64/SYMBOLS.json")), self.records[path])
+                debug = f"{host}-x64/key/core.debug"
+                self.assertEqual(merged.read(debug), path.name.encode())
+                self.assertEqual(merged.getinfo(debug).date_time, STAMP)
 
-    def test_the_qt_sources_tag_changes_with_any_pin_but_not_their_order(self):
-        with mock.patch.object(release, "qt_source_names", ORIGINAL):
-            real = release.qt_sources_tag()
-        self.assertRegex(real, r"^qt-sources-6\.12\.1-[0-9a-f]{8}$")
-        self.pinned = {"qtbase.tar.xz": "1" * 64, "icu.tgz": "2" * 64}
-        tag = release.qt_sources_tag()
-        self.pinned = {"icu.tgz": "2" * 64, "qtbase.tar.xz": "1" * 64}
-        self.assertEqual(release.qt_sources_tag(), tag)
-        for changed in (
-            {"icu.tgz": "3" * 64, "qtbase.tar.xz": "1" * 64},
-            {"icu.tgz": "2" * 64, "qtbase.tar.xz": "1" * 64, "qtsvg.tar.xz": "4" * 64},
+    def test_the_command_line_prints_only_release_asset_paths(self):
+        out = subprocess.run(
+            [sys.executable, "-I", "-B", release.__file__, "assemble",
+             "--commit", A, "--tag", TAG, "--changes", self.changes, "--out", self.out, *self.inputs],
+            check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+        self.assertEqual(out, ["release/" + name for name in PUBLIC])
+
+    def test_the_source_must_come_from_the_linux_core_job(self):
+        with self.assertRaisesRegex(release.Failure, "missing release assets: .*linux-x86_64.zip"):
+            release.assemble(A, TAG, self.out, self.inputs[2:] + self.inputs[:2], CHANGES)
+        self.source.unlink()
+        with self.assertRaisesRegex(release.Failure, "missing release assets: .*source.tar.gz"):
+            self.assemble()
+
+    def test_the_source_must_match_both_commits(self):
+        for commit, renderer in ((A[:12] + "c" * 28, B), (A, A), (B, A)):
+            self.write_source(commit, renderer)
+            with self.assertRaisesRegex(release.Failure, "SOURCE.md"):
+                self.assemble()
+
+    def test_valid_note_does_not_cover_missing_or_replaced_build_inputs(self):
+        for name in ("vendor/log-1/lib.rs", "third_party/parallel-rdp-standalone/input",
+                     "Cargo.lock", "crates/pinch64-player/Cargo.toml"):
+            with self.subTest(name):
+                saved = self.entries.pop(name)
+                self.pack()
+                with self.assertRaisesRegex(release.Failure, "missing source inputs"):
+                    self.assemble()
+                self.entries[name] = b"changed"
+                self.pack()
+                with self.assertRaisesRegex(release.Failure, "offline rebuild"):
+                    self.assemble()
+                self.entries[name] = saved
+
+    def test_duplicate_source_names_cannot_hide_a_replacement(self):
+        root = f"pinch64-{A[:12]}"
+        write_archive(self.source, [(f"{root}/Cargo.lock", value)
+                                    for value in (b"lock", b"replacement")])
+        with self.assertRaisesRegex(release.Failure, "unexpected source entry"):
+            self.assemble()
+
+    def test_both_player_archives_need_their_own_rebuild_receipt(self):
+        for path in self.players.values():
+            receipt = path.with_name(path.name + ".source-sha256")
+            saved = receipt.read_bytes()
+            receipt.unlink()
+            with self.assertRaisesRegex(release.Failure, "offline rebuild"):
+                self.assemble()
+            receipt.write_bytes(saved)
+            self.write_record(path, {**self.records[path], "new": True})
+            with self.assertRaisesRegex(release.Failure, "offline rebuild"):
+                self.assemble()
+            self.write_record(path, self.records[path])
+
+    def test_image_and_all_six_sources_must_travel_with_the_verified_player(self):
+        for path in [self.image, *self.sources, self.image_receipt]:
+            with self.subTest(path=path.name):
+                other = path.rename(self.inputs[2] / path.name)
+                with self.assertRaisesRegex(release.Failure, "AppImage"):
+                    self.assemble()
+                path.write_bytes(b"changed after the build")
+                with self.assertRaisesRegex(release.Failure, "AppImage"):
+                    self.assemble()
+                other.replace(path)
+        self.assertFalse(self.out.exists())
+
+    def test_image_must_come_from_the_exact_linux_player_archive(self):
+        proof = {**self.proof, "player": hashlib.sha256(b"other archive").hexdigest()}
+        self.image_receipt.write_bytes((json.dumps(proof, sort_keys=True) + "\n").encode())
+        with self.assertRaisesRegex(release.Failure, "AppImage"):
+            self.assemble()
+        self.assertFalse(self.out.exists())
+
+    def test_missing_players_cores_or_symbols_stop_assembly(self):
+        for path in self.records:
+            with self.subTest(path=path.name):
+                path.unlink()
+                with self.assertRaisesRegex(release.Failure, "missing release assets"):
+                    self.assemble()
+                self.write_record(path, self.records[path])
+
+    def test_records_bind_the_full_commit_and_target_even_when_filenames_match(self):
+        for path, record in self.records.items():
+            for changes in ({"commit": A[:12] + "c" * 28}, {"commit": None}, {"target": "other"}):
+                with self.subTest(path=path.name, changes=changes):
+                    self.write_record(path, {**record, **changes})
+                    with self.assertRaisesRegex(release.Failure, "commit .* and target"):
+                        self.assemble()
+            self.write_record(path, record)
+        self.assertFalse(self.out.exists())
+
+    def test_player_manifest_must_be_present_and_unambiguous(self):
+        for path in self.players.values():
+            write_archive(path, [("bin/MANIFEST.json", b"{}")])
+            with self.assertRaisesRegex(release.Failure, "exactly one MANIFEST.json"):
+                self.assemble()
+            write_archive(path, [("MANIFEST.json", b"malformed")])
+            with self.assertRaisesRegex(release.Failure, "invalid MANIFEST.json"):
+                self.assemble()
+            self.write_record(path, self.records[path])
+        path = self.players["linux"]
+        write_archive(path, [("MANIFEST.json", json.dumps(self.records[path]).encode())] * 2)
+        with self.assertRaisesRegex(release.Failure, "exactly one MANIFEST.json"):
+            self.assemble()
+
+    def test_checks_the_manifests_before_copying_anything(self):
+        for path, changes, error in (
+            (self.players["linux"], {"format": "unsupported"}, "format"),
+            (self.players["windows"], {"license": "GPL-3.0-or-later"}, "player license"),
+            (self.players["linux"], {"slint": "1.19.2"}, "different Slint versions"),
+            (self.players["windows"], {"slint": None}, "valid Slint version"),
+            (self.players["windows"], {"missing_license_texts": ["slint"]}, "license texts"),
+            (self.cores["linux"], {"parallel_rdp_export": "c" * 40}, "renderer commit"),
+            (self.symbols["windows"], {"build_id": "another"}, "match its core"),
         ):
-            self.pinned = changed
-            self.assertNotEqual(release.qt_sources_tag(), tag)
-            self.assertTrue(release.qt_sources_tag().startswith("qt-sources-6.12.1-"))
+            with self.subTest(path=path.name, changes=changes):
+                self.write_record(path, {**self.records[path], **changes})
+                with self.assertRaisesRegex(release.Failure, error):
+                    self.assemble()
+                self.write_record(path, self.records[path])
+        self.assertFalse(self.out.exists())
 
-    def test_a_published_qt_sources_release_must_hold_the_pinned_files(self):
-        with tempfile.TemporaryDirectory() as temp:
-            linux, windows = self.write_inputs(temp)
-            _, sources = release.assemble(A, "v0.1.0-preview.4", Path(temp) / "out", [linux, windows])
-            folder = sources[0].parent
+    def test_requires_a_full_revision_and_preview_tag(self):
+        for commit, tag in ((A[:12], TAG), (A, "v0.1.0")):
+            with self.assertRaises(release.Failure):
+                release.assemble(commit, tag, self.out, self.inputs, CHANGES)
 
-            def published(**changes):
-                assets = [{
-                    "name": path.name, "state": "uploaded", "size": path.stat().st_size,
-                    "digest": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
-                } for path in sources]
-                for asset in assets:
-                    asset.update(changes.get(asset["name"], {}))
-                return {"tag_name": "qt-sources-6.12.1", "assets": assets}
 
-            release.check_qt_sources(published(), folder)
-            unreported = published(**{path.name: {"digest": None} for path in sources})
-            release.check_qt_sources(unreported, folder)
-            for changes, error in (
-                ({"icu4c-73_2-src.tgz": {"digest": "sha256:" + "0" * 64}}, "icu4c-73_2-src.tgz in release"),
-                ({"icu4c-73_2-src.tgz": {"size": 1, "digest": None}}, "icu4c-73_2-src.tgz in release"),
-                ({"icu4c-73_2-src.tgz": {"state": "open"}}, "not the pinned"),
-            ):
-                with self.subTest(changes=changes), self.assertRaisesRegex(release.Failure, error):
-                    release.check_qt_sources(published(**changes), folder)
-            extra = published()
-            extra["assets"].append({"name": "other.tar.xz", "state": "uploaded", "size": 1, "digest": None})
-            with self.assertRaisesRegex(release.Failure, "not the pinned"):
-                release.check_qt_sources(extra, folder)
-
-    def test_the_command_line_prints_paths_under_out(self):
-        with tempfile.TemporaryDirectory() as temp:
-            linux, windows = self.write_inputs(temp)
-            sources = json.dumps(self.pinned)
-            script = (
-                "import json, sys; sys.path.insert(0, sys.argv[1]); import release;"
-                f"release.qt_source_names = lambda: json.loads({sources!r});"
-                "sys.argv = sys.argv[1:]; sys.exit(release.main())"
-            )
-            out = subprocess.run(
-                [sys.executable, "-I", "-B", "-c", script, str(Path(release.__file__).parent), "assemble",
-                 "--commit", A, "--tag", "v0.1.0-preview.4", "--out", str(Path(temp) / "out"),
-                 str(linux), str(windows)],
-                check=True, capture_output=True, text=True,
-            ).stdout.splitlines()
-            self.assertEqual(out[0], "release/Pinch64-0.1.0-preview.4-Windows-x64.zip")
-            self.assertEqual(out[6], "release/SHA256SUMS")
-            self.assertEqual(out[7:], [f"qt-sources/{name}" for name in sorted(self.pinned)] + ["qt-sources/SHA256SUMS"])
-
-    def test_a_changed_qt_source_fails(self):
-        c12 = A[:12]
-        with tempfile.TemporaryDirectory() as temp:
-            self.pinned = fake_sources(temp)
-            for name in release.asset_names(c12):
-                if name not in self.pinned:
-                    (Path(temp) / name).write_bytes(b"x")
-            (Path(temp) / "icu4c-73_2-src.tgz").write_bytes(b"changed")
-            with self.assertRaisesRegex(release.Failure, "icu4c-73_2-src.tgz is not the pinned"):
-                release.find_assets(c12, [temp])
-
-    def test_a_missing_asset_fails(self):
-        with tempfile.TemporaryDirectory() as temp:
-            (Path(temp) / f"pinch64-{A[:12]}-source.tar.gz").write_bytes(b"x")
-            with self.assertRaisesRegex(release.Failure, "windows-x86_64.zip"):
-                release.find_assets(A[:12], [temp])
+class ReleaseWorkflow(unittest.TestCase):
+    def test_the_two_players_feed_the_same_preview_as_the_cores(self):
+        workflow = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        planning = workflow.split("\n  plan:\n")[1].split("\n  linux:\n")[0]
+        self.assertIn('git show "$commit:tools/package/release.py" > "$RUNNER_TEMP/selected-release.py"', planning)
+        self.assertIn('--release-tools "$RUNNER_TEMP/selected-release.py"', planning)
+        self.assertIn('if [[ $reason == release-tools ]]', planning)
+        self.assertIn('no packages were built', planning)
+        for job, filename in (("player-linux", "player.yml"), ("player-windows", "windows-player.yml")):
+            block = workflow.split(f"\n  {job}:\n")[1].split("\n\n")[0]
+            self.assertIn("if: needs.plan.outputs.build == 'true'", block)
+            self.assertIn(f"uses: ./.github/workflows/{filename}", block)
+            self.assertIn("commit: ${{ needs.plan.outputs.commit }}", block)
+            self.assertIn(f"artifact: release-{job}", block)
+            player = (release.ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
+            self.assertIn(".source-sha256", player)
+            if job == "player-linux":
+                self.assertIn("appimage.py pack --verify", player)
+                self.assertIn("pinch64-player-*.AppImage.inputs.json", player)
+                self.assertIn("appimage.py published", player)
+        publish = workflow.split("\n  publish:\n")[1]
+        self.assertIn("needs: [plan, linux, windows, player-linux, player-windows]", publish)
+        self.assertIn('ref: ${{ needs.plan.outputs.commit }}', publish)
+        self.assertIn('--out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux"', publish)
+        for job in ("player-linux", "windows", "player-windows"):
+            self.assertIn(f'"$RUNNER_TEMP/built/release-{job}"', publish)
+        self.assertIn('release.py inventory --tag "$TAG"', publish)
+        self.assertIn('diff -u "$RUNNER_TEMP/expected-assets.txt" "$RUNNER_TEMP/publish-assets.txt"', publish)
+        self.assertIn('release.py changes --commit "$COMMIT" --tag "$TAG"', publish)
+        self.assertIn('--changes "$RUNNER_TEMP/changes.json"', publish)
+        self.assertIn("sha256sum -c SHA256SUMS", publish)
+        self.assertIn("labels=release-blocker", publish)
+        self.assertIn("--verify-tag", publish)
+        self.assertEqual(publish.count("gh release create "), 1)
+        self.assertNotIn("gh release edit", publish)
+        self.assertNotIn("qt-sources", workflow)
 
 
 if __name__ == "__main__":

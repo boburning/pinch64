@@ -1,5 +1,16 @@
 # Agent skill research and evaluation — December 11, 2026
 
+> **Archive note.** The QML skill has since retired from both catalogs.
+> [Source details and license](../SKILLS.md#third-party-provenance)
+> remain available for reproducing the evaluation.
+
+**Frontend tooling direction superseded — December 18, 2026.** Future Qt
+profiling, testing and build-tool adoption below is no longer a product work
+queue. The retained QML skill serves baseline inspection and retirement;
+new standalone tooling follows [Slint's actual consumers](../SLINT_MIGRATION.md#future-roadmap-work)
+under #641/#370. Preserve the original evaluations, upstream provenance and
+license records below; this change adds no new skill or tooling requirement.
+
 Owner: [#641](https://github.com/boburning/pinch64/issues/641).
 Initial source and accepted policy: `3d5509f14f04b75c6e5b94b172faa007afbc00d4`.
 This record separates research, instruction evaluation, filesystem portability
@@ -89,7 +100,7 @@ bytes, not measured model tokens. Reference-only material is not redistributed.
 ### Qt adaptation and trust review
 
 The complete selected QML entry was read before adaptation. The exact source
-and retained license fingerprints are in [provenance.json](../../tools/skills/provenance.json).
+and retained license fingerprints are in [provenance.json](../../tools/skills/evals/retired-qml/provenance.json).
 BSD-3-Clause terms are preserved, with original Pinch64 contributions under the
 repository's GPL-3.0-or-later grant. MIT/Apache candidates remain references;
 their collection licenses do not authorize unrelated linked binaries/assets.

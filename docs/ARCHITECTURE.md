@@ -18,14 +18,18 @@ The [decision register](DECISIONS.md) records accepted choices, the
 
 Pinch64 runs ordinary supported N64 cartridge images through one instance-owned Rust machine. Native compilation accelerates that machine; normal play does not require a decompilation, a recovered function map, or a separately compiled game port. Arbitrary RSP microcode runs through the modeled processor and device interfaces.
 
-[D29](DECISIONS.md#d29-delivery-boundaries) extends this foundation into shared,
-Pinch64-owned execution technology.
-Program analysis, demand and prepared compilation, qualified native routines,
-and emulation observations should improve the same machine, compiler and tools.
-[D30](DECISIONS.md#d30-delivery-boundaries) adds staged native specialization and
-service experiments, with a separate native session contract only when ordinary guest continuation cannot represent
-the needed behavior. These capabilities are planned; their individual evidence
-and delivery owners remain in the implementation plan and live issues.
+[D29](DECISIONS.md#d29-delivery-boundaries) extends this foundation into increasingly
+automatic preparation and native execution from original ROMs. Shared program
+knowledge, diagnostics, tests and suitable application services should improve
+both ordinary execution and native research. [D30](DECISIONS.md#d30-delivery-boundaries)
+permits a [prepared native runtime](#prepared-native-runtime) with a declared
+execution contract, including reuse of established translator and service
+components. It need not share the ordinary machine's live layout, helper boundary
+or scheduler. The machine-equivalence requirements below govern ordinary engines
+and substitutions claiming that contract; a separate runtime must qualify its
+own behavior and features. Ownership, code lifetime, user-data protection,
+offline operation and honest evidence apply to both. This direction selects a
+research priority, not a second production engine or a game-support claim.
 
 Windows and Linux remain the first complete standalone targets, alongside a first-class libretro core and headless tools. Routine work can use applicable native execution evidence from capable authorized local/cloud runners without access to the owner's PC. The PC remains the current hardware-specific product/performance reference; qualify each actual OS/backend configuration separately under the [host policy](TESTING.md#current-host-verification-scope). Preserve ARM64/Android portability early through suitable design, cross-builds and execution checks; additional product-device qualification is optional for now and complete Android product qualification remains later work. Unverified hosts do not block the qualified PC path. Initial host scope is 64-bit. macOS, 64DD, netplay, additional systems, and broader enhancements remain expansion work.
 
@@ -47,14 +51,18 @@ Classify a material choice as an equivalent implementation optimization, a host 
 | Power and heat | Pace ordinary play and measure sustained behavior within the current PC scope. Warmed-up handheld qualification belongs to a later claim for that host and does not gate PC delivery. Reduce optional quality or background preparation when useful; preserve guest clocks and platform thermal protection. Do not treat a short burst as sustained capacity. |
 | Saves and restore | Data safety takes priority over speed. Capture complete modeled state and unfinished operations, test continuation, and rebuild host objects/caches. Version pre-release snapshots and clearly reject incompatible ones; perpetual pre-release snapshot compatibility is not required. Rewind/runahead remain later opt-in work after ordinary restore; runahead defaults off. |
 | Auto and enhancements | Ordinary quality preferences share the guest-fidelity contract. Start new/unqualified devices conservatively using qualified native settings; raise optional quality only within measured headroom and user bounds, with slower recovery. Native fidelity takes priority over upscale. Backend capabilities, output goals, resources and user intent set eligible scales, without a universal 2×/4× ceiling. Live scaling requires state/history/lifetime and change/rollback qualification; startup-only selection is valid. Explain an unreachable target when no safe adjustment helps. Behavior-changing enhancements need a separate decision. |
-| Acceleration and ownership | Start with Cranelift demand JIT and measure it; a concrete limitation may trigger a bounded alternative experiment before qualification succeeds. D21 stages production compilation and code lifetime ahead of optional reuse/preparation. D29 shares those mechanisms with analysis and static discovery; D30 permits bounded native research when its consumed contracts exist. Extra production optimization tiers need measured benefit. D18 keeps paraLLEl-RSP as a comparator while arbitrary-microcode execution remains supported. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
+| Acceleration and ownership | Retain Cranelift as the first native CPU backend. D21 stages ordinary-machine compilation and code lifetime ahead of its optional reuse/preparation. D29 shares useful analysis and discovery; D30/E20 permits established translator/runtime components under a separately declared contract without a production-JIT speedup prerequisite. Extra production engines or optimization tiers need measured benefit and an adoption decision. D18 keeps paraLLEl-RSP as a comparator while arbitrary-microcode execution remains supported. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
 | Complexity and diagnosis | Prefer removing redundant work, improving locality, safe batching, guarded reuse/specialization, and useful host capabilities before larger mechanisms. This is a heuristic, not a mandatory checklist. Start with clear ownership and justified copies; remove measured expensive copies safely. Use concrete modules, meaningful narrow wrappers, mature dependencies, ordinary CLI diagnostics and opt-in bounded traces. A localized complex optimization can earn its cost through evidence. |
 
 The [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) defines proportional evidence and decision authority. D23 adds no work package; D21/D22 mechanism ordering and focused validation still apply within each host scope. Its [current host policy](TESTING.md#current-host-verification-scope) replaces earlier cross-host milestone gates: PC-qualified behavior can advance while other-host qualification stays pending.
 
 ## Ownership
 
-These are ownership boundaries, not a mandate for one crate per row. Start with a small workspace and split crates when dependencies or deployment justify it.
+These are ownership boundaries for the ordinary machine and its product adapters,
+not a mandate for one crate per row. Start with a small workspace and split crates
+when dependencies or deployment justify it. A D30 separate runtime declares its
+execution owners explicitly and shares the product services it can qualify;
+adapters do not acquire their own competing execution or save owners.
 
 | Component | Owns | Boundary |
 | --- | --- | --- |
@@ -80,8 +88,10 @@ contracts. Add interfaces when a diagnostic, compiler or service consumes them.
 
 The core, shared host library, headless binary and desktop binary forbid unsafe
 Rust in first-party production code. JNI, libretro and the renderer own their
-foreign interfaces. The `pinch64-qt` adapter owns the Qt bridge's foreign
-interface. Document the safety obligations at those interfaces.
+foreign interfaces. The desktop [player service](../crates/pinch64-player/README.md)
+also owns [SDL audio calls](../crates/pinch64-player/src/audio.rs), including
+detaching the playback callback before its Rust state can be dropped.
+Document the safety obligations of interfaces still present.
 Integration tests may exercise a foreign interface directly when that is the
 boundary being verified.
 
@@ -110,12 +120,14 @@ at the boundary they share.
 
 ## Standalone UI and presentation
 
-D13 selects Qt Quick/QML for the product interface. The [frontend plan](FRONTEND.md)
-owns the rationale and delivery sequence. Keep launch/configuration, session
-control, input/Pak policy, progress/recovery and effective capability state in
-shared Rust services. UI-generated types, QObjects, native handles and display
-strings stay out of the guest machine and durable domain representations.
-Headless and libretro deployment remain independent of Qt.
+Under [D13](DECISIONS.md#d13-frontend-delivery-boundaries),
+[`pinch64-player`](../crates/pinch64-player/README.md) owns application
+commands, observations, lifecycle and recovery.
+[`pinch64-slint`](../crates/pinch64-slint/README.md) owns the executable,
+compiled UI, view models, input and dialog integration, and presentation.
+The service can build and run its tests independently of Slint. Generated
+UI types, native handles and display strings stay out of the guest machine
+and durable state. Headless and libretro retain separate entry points.
 
 Use typed requests and observations across the narrow UI boundary. Distinguish
 accepted from completed operations and preserve session/resource identity so
@@ -125,12 +137,27 @@ through a serialized UI command channel. Reuse the [session and agent-control
 contracts](AGENT_TESTING.md#session-control-and-observations) instead of a second UI-only command/state model. A new
 external protocol or universal frontend abstraction is not required.
 
-Emulation scheduling and audio timing remain independent of the Qt UI/render
+Emulation scheduling and audio timing remain independent of UI/render
 callbacks. Give the standalone integration one explicit owner for its window,
 application event loop and presentation resources. Reuse SDL input/audio where
 qualified, with explicit event pumping, thread and focus rules; do not run
 competing window/swapchain or pacing owners. UI overlays, modal interactions
 and controller navigation must obey the same session pause/input policy.
+
+Slint owns the main-thread window and event loop. The
+[desktop adapter](../crates/pinch64-slint/src/app.rs) submits work to the
+[player](../crates/pinch64-player/src/player.rs), observes results and
+projects the active session onto the window. A worker owns emulation.
+Preserve SDL thread affinity. Keep physical gameplay keys separate from
+logical shortcuts and text. Enforce modal and held-input rules in Rust.
+Wait for required writes before quitting the event loop. A failed save
+can return the player to Pause. Finish the worker before exiting.
+
+The [presenter](../crates/pinch64-slint/src/video.rs) copies the guest
+colors into an opaque RGBA image. See the
+[Slint contract](SLINT_MIGRATION.md#3-slint-specific-implementation-contract)
+for backend initialization, dialog lifetime and bounded notifications.
+Native image sharing requires separate qualification.
 
 Negotiate the renderer's instance/device/queue requirements before resource
 creation, including required presentation extensions and synchronization.
@@ -143,7 +170,7 @@ contracts; surface loss does not itself reset guest state or grant a second
 save writer. Presentation may still be affected by UI contention and must be
 measured rather than assumed independent.
 
-Prefer shared QML components with platform-appropriate desktop/Android layouts.
+Use shared Rust/Slint components with platform-appropriate desktop/Android layouts.
 Keep Android grants, lifecycle and native services with their platform owner.
 The existing diagnostic shell need not be rewritten before useful core work.
 Qualify actual Android behavior under its release scope; do not infer it from
@@ -1103,6 +1130,16 @@ the [pinned mapped-alias probe](https://github.com/thelemmy/nemu64-test/blob/9a8
 [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
 and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs).
 
+Between requests, `Machine::load_for_host` and `Machine::store_for_host` give
+host features such as cheats aligned 1, 2, 4 or 8 byte access to installed
+RDRAM. A load reads the line that holds the physical address (its KSEG0
+index first, then the alias index), otherwise RDRAM as the RDRAM interface
+returns it. A cached store writes every holding line and marks it dirty. On a
+miss it writes RDRAM instead of allocating, so the program's later loads see
+the same value without an eviction. An uncached store writes RDRAM and leaves
+a holding line stale. RDRAM writes join the renderer's written-page record.
+Neither takes guest time or changes RI row state or the I-cache.
+
 Covered CACHE operations use the canonical translation and cache effects,
 including the current aliases and before-effect device and address checks. The
 [pinned split-page probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/cross_page_exec.rs)
@@ -1445,10 +1482,10 @@ never count as retail boot compatibility.
 | Area | Supported | Not supported or not qualified |
 |---|---|---|
 | Image | z64, v64 and n64 byte orders with the standard PI timing word, 4 KiB to 252 MiB. Identity is the SHA-256 of the normalized image. | Other first words, shorter or larger images and partial swap units are refused (`CartridgeImageError`). |
-| Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge) and 6106/7106, identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. Live serial CIC exchanges and the boot watchdog are not modeled. 5167 (64DD conversion cartridges), 64DD and Aleck64 seeds are not supported; the iQue Player is a different console. |
+| Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge) and 6106/7106, identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. Live serial CIC exchanges and the boot watchdog are not modeled. 5167 (64DD conversion cartridges) and Aleck64 seeds are not supported; the iQue Player is a different console. A 64DD IPL boots a console with no cartridge (see the 64DD paragraph below), not a cartridge. |
 | Boot code | Retail IPL3s of those families, and libdragon's production and compatibility IPL3s (both signed for 6102/7101). | Other IPL3s boot only if they reproduce a supported checksum; otherwise `Ipl3BootError::ChecksumMismatch`. |
 | Region | NTSC, or PAL by the header destination code, as listed in the [handoff](#cartridge-ipl3-handoff). An ED header can declare region-free, which boots NTSC. | MPAL (Brazil) consoles. |
-| Memory | 4 MiB, or 8 MiB with the Expansion Pak, chosen at cold boot (`Machine::install_expansion_pak`). Qt and libretro Auto install the Pak unless an ED header declares it unused; the core entries, `CartridgeSession::boot` and headless default to 4 MiB. | Changing memory without a cold boot. |
+| Memory | 4 MiB, or 8 MiB with the Expansion Pak, chosen at cold boot (`Machine::install_expansion_pak`). In the standalone player and libretro, Auto installs the Pak unless an ED header declares it unused. The core entries, `CartridgeSession::boot` and headless default to 4 MiB. | Changing memory without a cold boot. |
 | Save board, ED header | 4 and 16 Kibit EEPROM, 32 KiB SRAM, banked 96 KiB SRAM, linear 128 KiB SRAM (SummerCart64 wiring), Matsushita FlashRAM, Joybus clock (bit 0 of `0x3F`). | Exact flashcart write and commit timing. |
 | Save board, retail | EEPROM, 32 and 96 KiB SRAM and FlashRAM (Matsushita, or MX29L1100 for eight game IDs) from a table taken from ares and keyed by header game ID, and by region and revision for a few IDs; the clock for game ID `NAF`. | The table is a header inference, not identity-scoped: hacks that keep a retail ID inherit its board. FlashRAM of unknown model assumes Matsushita. Unlisted IDs get no save device. |
 | EEPROM mode | Timed by default: an accepted block programs for the [documented upper bound](#cartridge-si-eeprom-and-controller-pak) while the chip answers busy. Buffered only by explicit choice for ED-declared EEPROM. | Measured retail and flashcart commit times. |
@@ -1504,7 +1541,7 @@ All of these work before a machine starts.
   The [pinned table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749)
   names MX29L1100 for eight IDs and leaves twelve models unknown.
   Matsushita is a fallback for those twelve and ED-declared FlashRAM.
-- `pinch64-host`: Qt and libretro call `LaunchHardware::for_play` before
+- The player service and libretro call `LaunchHardware::for_play` before
   opening progress. The `LaunchPlan` keeps the memory request, evidence
   (`ExpansionPakUse`) and effective hardware separate, and reports the
   television profile, save board and Joybus clock. Only the effective
@@ -1569,9 +1606,10 @@ uses the first offset. The values follow pinned ares
 and [DMA](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp#L1-L53).
 These offsets lack a direct hardware capture here.
 
-The cartridge profile has no 64DD. Its register window
+A cartridge console has no 64DD unless one is attached. Its register window
 `0x05000000–0x05ffffff` and IPL window `0x06000000–0x07ffffff` expose
-the PI open bus. The save window `0x08000000–0x0fffffff` also exposes
+the PI open bus (see the 64DD paragraph below for a console with a
+drive). The save window `0x08000000–0x0fffffff` also exposes
 open bus when no parallel save device is attached. An idle CPU word
 load receives the low halfword of the cartridge bus address twice.
 Its PI_CART_ADDR advances by one bus word when the PI is idle. A pending
@@ -1681,6 +1719,141 @@ ROM space.
 Retail games probe the window for a development board and must see the
 open bus rather than a stop.
 
+`Machine::start_disk_drive_ipl3` boots a console with a 64DD attached, no
+disk inserted and an empty cartridge slot, from a user-supplied 4 MiB IPL
+ROM whose first word is `0x80270740`. IPL2 authenticates the IPL's IPL3
+with the CIC-NUS-8303 or 8401 seed `0xdd` or the US development seed
+`0xde` and the pinned ares checksums, sets PI Domain 1 timing from that
+first word and hands off with `s3 = 1` (the 64DD), as the
+[mupen64plus boot ROM HLE](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c)
+does. The drive decodes its C2 and sector buffers, ASIC registers and
+microsequencer RAM at `0x05000000–0x050005bf` and the read-only IPL at
+`0x06000000–0x063fffff`; the rest of both windows and the empty cartridge
+slot stay open bus. Registers are the high halfword of each PI word, with
+the names and bits of libultra's driver
+([ultralib `piint.h`](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/include/PRinternal/piint.h)).
+PI DMA moves buffers either way and the IPL toward RDRAM. A command sets
+BUSY, completes after a delay and raises the mechanism interrupt, which
+reaches the CPU as Cause bit 11 (libultra's `CAUSE_IP4`, in `OS_IM_CART`) until a BM_CTL write with
+`CLR_MECHANIC_INTR`. Without a disk, commands that need one set the
+mechanism error, and the results, delays, drive ID and HARD_RESET key
+follow the pinned
+[ares comparator](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/dd);
+the delays are its estimates, not measurements. The drive clock is BCD
+year, month, day, hour, minute and second, counted in guest seconds from
+2000-01-01 00:00:00 and kept across HARD_RESET and a host reset; each
+clock command brings it up to date first, as mupen64plus's
+`dd_controller.c` does. Snapshots name the IPL by SHA-256 and take
+the image from the restoring machine. Byte and halfword stores to the drive's register window stop
+before any effect, as libleo and the IPL store whole words; narrow loads
+use the PI halfword lanes. The retail Japanese IPL reaches its no-disk logo and clock
+screen in a private check; headless `cartridge run --disk-drive IPL`
+boots this console.
+
+`Machine::insert_disk` inserts a `DiskImage`, a validated NDD dump
+(`0x3DEC800` bytes: the 4,316 logical blocks in order, 85 user sectors
+each, no C2 parity). The drive then reports DISK_PRESENT and DISK_CHANGE,
+as ares's `connect` does. A system area block (LBA 0, 1, 8 or 9 on a
+retail disk, 2, 3, 10 or 11 on a development disk) must repeat a valid
+record in all its sectors, and one of the disk ID blocks (LBAs 14 and 15)
+must repeat its first sector. The record's defect lists must end in
+order within its 192 entries. Its disk type and defect tables
+place each LBA at a head, track and block, with the tables and steps of
+[mupen64plus `disk.c`](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/dd/disk.c)
+(`LBAToPhys`); positions with no LBA read zero. As ares's
+[importer](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64dd.cpp)
+marks them, a retail disk's LBA 12, a retail disk's invalid system blocks
+and all of a development disk's retail system blocks and invalid
+development ones read with C1 errors (BM_STATUS C1SINGLE and C1DOUBLE);
+the retail IPL treats a readable LBA 12 as an unauthorized copy and does
+not boot. A disk ID block that does not repeat also reads with C1 errors,
+and an image with neither is refused: Pinch64 choices, as ares marks
+table positions 14 and 15 (LBAs 15 and 14) and accepts the image.
+With a disk, READ_SEEK and WRITE_SEEK (head bit 12, track at most `0x5D7`,
+else an invalid-parameter mechanism error), RECALIBRATION and START move
+the heads and set ASIC_CUR_TK with the lock bits `0x6000`. WRITE_SEEK
+into the disk type's read-only zones sets the write-protect and mechanism
+errors (ares `seekTrack`). A seek spins the motor up, active from its
+completion; an active motor retracts its heads to standby after the
+standby delay and stops after the sleep delay (3 and 1 seconds from
+power-on; SET_STANDBY and SET_SLEEP take seconds in ASIC_DATA's low byte,
+and bit 8 disables the delay, as in mupen64plus's `dd_controller.c`).
+STANDBY and SLEEP move the motor directly. The buffer manager follows
+ares's `bmRequest`. A BM_CTL write with START begins at the written
+sector of the current track; each step raises the BM interrupt, which
+shares Cause bit 11 with the mechanism interrupt and shows as
+ASIC_STATUS bit 10. In read mode, steps for user sectors 0–84 copy
+ASIC_HOST_SECBYTE + 1 bytes into the sector buffer and set DATA_REQ;
+three C2 steps follow, and the last sets C2_XFER and either stops the
+buffer manager or, with BLOCK, clears BLOCK and continues at the track's
+other block. In write mode each step writes the sector buffer as the
+sector the previous step requested and requests the next; the step
+after the last sector acknowledges it. Writes go to a per-disk set of
+written blocks, kept as guest state beside the read-only image, so
+snapshots carry them; `carry_disk_drive_from` keeps them, with the
+clock, across a host reset. Releasing a held BM_CTL RESET stops the
+buffer manager and clears its requests and errors. Reading ASIC_STATUS
+while the BM interrupt is raised lowers it and schedules the next step,
+as ares's `io.cpp` does; a transfer step keeps the motor active, as
+mupen64plus does. Seek, per-track, standby, buffer-manager start and
+next-sector delays are ares's estimates, halved to Pinch64 ticks, not
+measured hardware timing. Spin-up from standby or a stopped motor is
+mupen64plus's estimate, a hundredth of ares's (about 11 ms): the F-Zero X
+Expansion Kit sets zero-second standby and sleep delays, so its motor
+stops after every track, and with ares's estimate its title screen
+appears before the image has loaded from disk. ares never reaches that
+case, as its SET_STANDBY and SET_SLEEP disable the delays. The SLEEP
+and STANDBY commands keep ares's delays and condition (about 0.44 s and
+0.34 s, charged only from a spinning motor); mupen64plus uses a
+hundredth of each, charged only from standby or a stopped motor.
+Snapshots name the disk by SHA-256 and need the restoring machine to
+hold the same disk. `Machine::written_disk_image` returns the inserted
+disk as an NDD dump with the written blocks in place, and how many
+there are; the inserted image never changes. `Machine::eject_disk`
+takes the disk out at any point, as ares's `dd.cpp` `disconnect` does:
+the drive reports no disk, a command in progress completes with a
+mechanic error, a running buffer manager stops with an error and the
+motor stops. The disk-change flag stays as it was until a disk is
+inserted, which sets it. `Machine::eject_disk` returns the ejected disk
+as an NDD dump with its writes, and the drive forgets them.
+`Machine::take_disk` takes it out the same way but returns the unchanged
+image and its `DiskWrites`, which `insert_disk_with_writes` puts back under
+the same identity; the headless runner and the libretro core keep disks
+this way. A swapped disk stays across a console reset.
+`DiskImage::from_dump` also reads a MAME dump (`0x435B0C0` bytes, every
+physical track zone by zone, two blocks per track) and an SDK D64 image (a
+0x200-byte header holding the system record and, at 0x100, the disk ID,
+then the ROM area's blocks from LBA 24 and the header's RAM area blocks)
+and converts each to the NDD dump of the same disk, following ares's
+importer; snapshots, reports and `--disk-out` then use the NDD form. As in
+ares, a D64 becomes a development disk: its header's first 0xC0 bytes,
+with the format byte 0x10 and the disk type's 0x10 flag, repeat in the
+development system blocks, and both disk ID blocks repeat its ID. Pinch64
+also sets the record's reserved word at 0x18 to `0xFFFFFFFF`, as an NDD
+system record holds it. The guest sees that word, where ares and
+mupen64plus show the header's zero, but the NDD form must load again
+after an eject or from `--disk-out`, and an NDD system record without it
+is refused. ares's
+rule that no LBA past the RAM area is stored also applies. A MAME dump
+whose defect lists outgrow a zone's spare tracks is refused. A host-set clock is not modeled. With the retail Japanese
+IPL and a retail disk-only title, a private check boots the disk to the
+title's title screen; headless `cartridge run --disk-drive IPL --disk
+IMAGE` inserts a disk.
+
+`Machine::attach_disk_drive` attaches a 64DD to a cartridge console
+before guest time starts, as when both are present at power-on. IPL2
+still authenticates and boots the cartridge (`s3 = 0`), so the drive's
+IPL is not authenticated; the drive's register and IPL windows decode
+as above beside the cartridge, which finds the drive through them, and
+`insert_disk` works as on a console with no cartridge.
+`CartridgeSession::boot_image_with_disk_drive` boots this console; resets
+keep the drive, its disk and written blocks, and the session's identity
+stays the cartridge's, so a restore also needs the same drive, IPL and
+disk (`Snapshot::matches_disk_drive`). In a private check the retail Japanese F-Zero X
+cartridge with its Expansion Kit disk (disk type 3) loads from the disk
+to the kit's title screen and attract demo; headless `cartridge run
+IMAGE --disk-drive-ipl IPL --disk DISK` boots this console.
+
 A launch may also attach a SummerCart64 board, with a raw SD card image or
 an empty SD slot, before the first retired instruction. The model follows
 the pinned firmware 2.20.2 sources: the
@@ -1707,8 +1880,9 @@ depends on the command and the card. The model finishes it at the command
 halfword, so `CMD_BUSY` never reads as set; this is a comparator choice,
 not a timing claim. Modeled commands are IDENTIFIER_GET, VERSION_GET
 (2.20.2), CONFIG_GET for options 0–3 and 6, CONFIG_SET of ROM write enable,
-SD_CARD_OP init, deinit, status and byte swap, SD_SECTOR_SET, and SD_READ and
-SD_WRITE to the data buffer. Results and error codes follow `cfg.c` and
+SD_CARD_OP init, deinit, status and byte swap, SD_SECTOR_SET, SD_READ and
+SD_WRITE to the data buffer, USB_WRITE_STATUS, USB_READ_STATUS and
+USB_WRITE. Results and error codes follow `cfg.c` and
 `sd.c` in their check order, including the SD lock that init takes and
 deinit releases, and the sector advance after each transfer. A transfer's
 success reply returns the address that `cfg_translate_address` rewrote:
@@ -1717,40 +1891,72 @@ reports the cartridge's save board. CONFIG_GET returns ROM write enable as
 the unshifted SCR bit (4). An initialized card reports a high-capacity card
 in 50 MHz mode.
 
+The USB port has a virtual host attached. It takes each packet as soon as
+the firmware sends it and never sends data, so USB_WRITE_STATUS reports
+idle and USB_READ_STATUS reports no data. This too is a comparator choice:
+the firmware streams through the board's USB chip and an attached host
+drains it. USB_WRITE translates its address like `cfg_translate_address`
+with SDRAM and the data buffer, returns the rewritten address, and sends
+the packet's datatype (the length argument's top byte) and bytes to the
+host. With ROM write enabled, PI DMA from RDRAM may write SDRAM past the
+cartridge image, below an attached IS-Viewer's window. The board keeps
+those bytes, marked one by one, so USB_WRITE can send them; libdragon's
+UNFLoader driver writes its debug area at `0x13800000` this way. A packet
+must lie in the data buffer or in bytes the guest wrote. Sent packets are
+host output, bounded at 1 MiB undrained (each packet also counts 64 bytes)
+with every later packet counted as dropped until the next drain, like
+IS-Viewer text: snapshots, restores and the state digest
+leave them out.
+
 The model refuses, before any effect, a command or window it does not
-represent: other configuration options, GET_INFO, time, settings, USB, AUX,
+represent: other configuration options, GET_INFO, time, settings,
+USB_READ (which waits for host data that never comes), AUX,
 64DD, writeback, flash and diagnostics commands, a command-finished
 interrupt request, SD transfers that would reach SDRAM, flash or the
 board's EEPROM buffer, a transfer whose length passes the firmware's
 32-bit range check only by wrapping, sectors past the card's end, the ROM
 shadow and save buffers in the unlocked windows, DMA that leaves the data
 buffer, open-bus DMA that would reach a window the board decodes, and ROM
-stores while ROM write is enabled. Unknown command IDs and the invalid
+stores while ROM write is enabled, PI DMA that would write SDRAM over
+the cartridge image or with ROM write disabled, a USB packet from an odd
+address (odd lengths are accepted: libdragon sends them, and the firmware
+passes the length to the USB DMA unchanged) or from SDRAM the guest did
+not write, and any CPU load or PI DMA
+that would read SDRAM the guest wrote. Unknown command IDs and the invalid
 arguments of the modeled commands return the firmware's error codes
 instead; CONFIG_SET of another option is refused. ROM beyond the mounted
 image keeps the retail open-bus model rather than the board's SDRAM, a
-qualified choice. The board starts with zero results and buffer, an
-uninitialized card and a free SD lock; leftovers from the board's
-bootloader or menu are not modeled.
+qualified choice, except that reads of bytes the guest wrote stop. The
+board starts with zero results and buffer, an uninitialized card and a free
+SD lock; leftovers from the board's bootloader or menu are not modeled.
 
-Two common libdragon paths therefore stop. `debug_init(DEBUG_FEATURE_ALL)`
-starts USB logging first, and its SC64 heartbeat issues a USB command.
+libdragon's UNFLoader USB log runs, as the
+[USB log fixture](../crates/pinch64-headless/tests/fixtures/libdragon-sc64-usb/README.md)
+checks. `debug_init(DEBUG_FEATURE_ALL)` with a FAT16 card image was also
+seen to send its heartbeat and `debugf` text and to write a file through
+the mounted SD filesystem, in a manual run for
+[#1691](https://github.com/boburning/pinch64/pull/1691) that no test repeats.
 libcart's `sc_init` turns ROM write on and leaves it on, so a later ROM
 store, such as libdragon's IS-Viewer probe at `0x13FF0000` without an
-attached IS-Viewer board, stops. `debug_init_isviewer()` followed by
-`debug_init_sdfs()` runs.
+attached IS-Viewer board, stops.
 
 The card image is read-only media. The machine keeps each sector the guest
 writes that differs from the image, and snapshots carry those sectors and
 name the image by its SHA-256; decoding a snapshot requires the same
 image, and an in-memory snapshot carries the image like the cartridge. A host
-exports the image with the written sectors applied as a new file. The host cartridge session attaches the board at launch and keeps it, and
+exports the image with the written sectors applied as a new file, or keeps
+the written sectors in an `SdCardWrites` file (the image's SHA-256 and each
+sector by number) and puts them back before the console runs, which keeps
+the card's identity, so states from the earlier session still match. The host cartridge session attaches the board at launch and keeps it, and
 the card's written sectors, across a reset. A reset is a power cycle, so
-the board starts locked with its card uninitialized while the card keeps
-its contents. A restored state needs the same board and card image and
+the board starts locked with its card uninitialized and no SDRAM written,
+while the card keeps its contents. USB packets nobody drained stay
+host output across the reset. A restored state needs the same board and card image and
 brings back the card contents it was taken with. Headless
-`cartridge boot` and `cartridge run` attach it so far; the players do not
-yet.
+`cartridge boot` and `cartridge run` attach it. The libretro core attaches
+it for its SummerCart64 subsystem, with the card and its writes file in the
+save directory, and for its debug boards option, which logs the board's
+USB text; the desktop players do not yet.
 
 PI_WR_LEN can read one unpopulated window into RDRAM. The initial
 physical address supplies the low halfword for the open bus. The PI
@@ -1839,7 +2045,7 @@ Hosts choose it per session (`LaunchHardware` in `pinch64-host`), and a
 renderer must use the matching 8 MiB RDRAM size.
 See [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944).
 
-For Qt and libretro Auto, the shared host reads the normalized homebrew declaration
+For the player and libretro in Auto mode, the shared host reads the normalized homebrew declaration
 ([`ED` at 0x3C–0x3D](https://n64brew.dev/wiki/ROM_Header?oldid=5943#Homebrew_ROM_Header_special_flags),
 [libdragon producer](https://github.com/DragonMinded/libdragon/pull/1005)).
 Bits 3:2 at 0x3F encode unspecified, unused, recommended or required in
@@ -1856,7 +2062,7 @@ there. The `ED` declaration describes the supplied bytes and confers no
 known-revision identity or save assignment. A manual choice wins. Libretro
 logs the selection, its source (declaration or exact revision) and effective
 memory when possible and warns on a disabled required Pak, declared or
-recorded. Reset keeps the resolved hardware. Qt resolves the selected raw or
+recorded. Reset keeps the resolved hardware. The player resolves the raw or
 ZIP image before opening progress and reports a conflict during play and
 pause. Diagnostic CLI launches retain their existing explicit policies.
 
@@ -3129,13 +3335,16 @@ each access, including cacheability and store permission.
 
 A KSEG0 data miss can retire in the same run when each installed RDRAM
 byte maps to its own physical address at stable current, the requested
-line and any dirty victim lie in that RAM, and no RDP output is deferred.
+line and any dirty victim lie in that RAM, and deferred RDP output, if
+any, could neither write the line nor read or write the victim's line. The
+stepping fill would stop for the host to publish exactly in that case.
 Use the ordinary fill at the issue tick, including dirty writeback,
 hidden bits, row history and the resulting wait. An SW that writes back
 over its successor still fetches the old instruction first. Leave mapped
 misses, watch matches and other bus configurations to ordinary stepping.
 CACHE Index Writeback Invalidate D with a KSEG0 operand retires under
-the same conditions, as in a whole-cache writeback loop. It uses the
+the same conditions, except that no RDP output may be deferred, as in a
+whole-cache writeback loop. It uses the
 ordinary operation at the issue tick, including the dirty victim's
 writeback, hidden bits and both stall terms.
 
@@ -3165,14 +3374,31 @@ its individual ticks.
 
 Reference execution, including fallback in a native request, may clock
 a CPU-clocked RSP ahead of the CPU. While
-the RSP is running without SP DMA, single-step, a pending tick or XBUS
-command fetch, a request can clock up to 1,536 CPU ticks of local work at
-once, never past the request's event. Local issues change only SP local
-memory and RSP state. They include MFC0 from SP registers 0–7, including
+the RSP is running without SP DMA, single-step or a pending tick, a
+request can clock up to 1,536 CPU ticks of local work at once, never past
+the request's event. XBUS does not prevent a lead: the DPC fetches
+commands only at a DPC write, so an XBUS fetch reads DMEM after the CPU
+catches the lead up or at the RSP's own full tick. Local issues change
+only SP local memory and RSP state. They include MFC0 from SP registers 0–7, including
 the semaphore test and set, and MTC0 to the two DMA address registers and
 the semaphore. Length writes start DMA and status writes can halt or
-signal, so both require a full tick, as do all DPC moves and BREAK.
-A local word that pairs with one of these also waits for that full tick.
+signal, so both require a full tick, as do BREAK and DPC moves other
+than a read of DPC_CURRENT that FREEZE leaves known. A local word that
+pairs with one of these, or with a following read of DPC_CURRENT, also
+waits for that full tick.
+
+Microcode polls DPC_CURRENT while it waits for the RDP to drain an RDRAM
+command buffer. Only a DPC write changes what CURRENT reports at a tick,
+and a lead ends before any, so a lead reads CURRENT from a copy of the
+DPC intakes taken when it began. A replay reads the same copy: device
+ticks during the lead may retire intakes that earlier ticks still report.
+A lead clocks the common poll loops (the read, an optional LW of the
+value to compare with, then BEQ back to the read with a NOP slot) by
+whole laps. After a read whose lap is certain to branch back, it keeps the
+RSP state. Once the state after a read and its issue phase match those
+one or two laps earlier, every later lap repeats them exactly while
+CURRENT holds. The lead then advances through the laps that end before
+CURRENT can change or the window ends, and issues the next read as usual.
 
 A CPU read of SP_STATUS, including through a mirror, sees the same bits
 throughout a lead. No local issue can change HALT, BROKE, DMA state,
@@ -4304,14 +4530,16 @@ comparable only with each other.
 A renderer failure surfaces at the batch's publication rather than at the
 submission, so the host halts after any audio, IS-Viewer text or save writes
 the guest produced in between. Any request without deferral publishes
-deferred output on entry. With deferral enabled, generated CPU regions
-may continue if their instructions are resident and they transfer no data
-to or from backing memory. This includes register work, data-cache hits
-and cache walks that cannot issue a writeback. A cached store may dirty a
-line on a page the RDP writes. The dirty line stays distinct from RDRAM,
-just as in ordinary execution. Misses and writebacks return to the ordinary
-footprint checks. Regions with possible uncached transfers, including
-conditional paths, remain ineligible until publication and revalidation.
+deferred output on entry. With deferral enabled, generated CPU code may
+continue if its instructions are resident. Register work, data-cache hits
+and cache walks that cannot issue a writeback need no check. A cached
+store may dirty a line on a page the RDP writes. The dirty line stays
+distinct from RDRAM, just as in ordinary execution. A data-cache fill in a
+native block or a resident run checks the line and any dirty victim
+against the deferred footprint, as stepping does, and leaves the fill to
+stepping where that check would publish. Loop regions with possible
+uncached transfers, including conditional paths, remain ineligible until
+publication and revalidation.
 
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,
@@ -4414,9 +4642,11 @@ trusted to come from this build's encoder: the trailer detects damage, not
 crafted bytes. The RI chip decode is derived again after decoding and the TLB's
 recent lookups start empty, so a state cannot carry a cache that disagrees with
 its source; an RI chain of another size than the restoring machine's is
-refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own v4 tag,
+refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own v5 tag,
 launch hardware (bit 0 Expansion Pak, bit 1 IS-Viewer, bit 2 buffered EEPROM),
-optional renderer continuation and core byte length. A
+optional renderer continuation, the optional SHA-256 of the session's active
+cheats, whether this boot's cheats have started (boot-time codes are made
+once) and core byte length. Restore requires the same active cheats. A
 separate SHA-256 covers that header through the length followed by the core
 snapshot's 4-byte CRC-32 trailer. This binds the renderer continuation to the
 same machine checkpoint without hashing RAM twice. A change to the core
@@ -4446,7 +4676,8 @@ A cold cartridge Count write sets it to the written value and the origin
 to the issue tick plus two, saturating at the end of guest time. Until
 the origin, the value stays fixed. Snapshots carry both fields. The
 build schema rejects earlier serialized states. The fingerprint appends
-the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
+the canonical ROM SHA-256 after the kernel CPU fields (absent on a 64DD
+console with no cartridge), followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
 one-byte pending-slot flag and, if pending, the BE u16 slot resume PC.
@@ -4480,7 +4711,8 @@ RDRAM to SRAM = 2, linear FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4,
 unpopulated PI window to RDRAM = 5, RDRAM to unpopulated PI window = 6,
 large-page byte-indexed FlashRAM array read crossing a 32 KiB boundary = 7,
 halfword-indexed FlashRAM array read = 8, SummerCart64 data buffer to
-RDRAM = 9, RDRAM to the SummerCart64 data buffer = 10),
+RDRAM = 9, RDRAM to the SummerCart64 data buffer = 10, 64DD to RDRAM = 11,
+RDRAM to a 64DD buffer = 12, RDRAM to SummerCart64 SDRAM = 13),
 remaining requested bytes and
 current buffer's fetched and published byte counts (BE u32 each), the start
 guest tick and the cumulative deadline in half CPU ticks
@@ -4493,7 +4725,8 @@ write (empty window, beyond linear SRAM or beyond the Matsushita array)
 appends `PIEW` and a zero. A pending SRAM write appends
 `PISW`, a zero and the store's starting physical address (BE u32). A pending
 IS-Viewer write appends `PIIW`, a zero and the same address, and a
-pending SummerCart64 write `PI6W`, a zero and the same address. Each
+pending SummerCart64 write `PI6W`, a zero and the same address, and a
+pending 64DD write `PIDW`, a zero and the same address. Each
 appends the latched word (BE u32), its start retirement and its duration
 in half CPU ticks (BE u64 each).
 The MI mask
@@ -4588,7 +4821,24 @@ each), then the 8 KiB data buffer. A board without a card ends with a zero
 byte. With a card it appends a one, its initialized, locked and byte-swap
 flags (one byte each), the image's SHA-256, the number of written sectors
 (BE u64) and each written sector's number (BE u32) and 512 bytes in
-ascending order.
+ascending order. Then come the number of SDRAM pages the guest wrote
+(BE u64) and, in ascending order, each 4 KiB page's number from
+`0x10000000` (BE u32), its bytes and its 512-byte written-byte mask, least
+significant bit first.
+An attached 64DD then appends `64DD` and a zero, the IPL's SHA-256, the
+disk's SHA-256 (zeros without a disk) and a disk-present byte, the number
+of written blocks (BE u64) and each written block's LBA (BE u16) and bytes
+in ascending LBA order, the 1 KiB C2 buffer, 256-byte sector buffer and
+64-byte microsequencer RAM, then ASIC_DATA, the kept status bits, the
+error flags, the kept BM_CTL bits, the kept BM_STATUS bits, ASIC_CUR_TK
+and the drive ID (BE u16 each), then one byte each for the current
+sector, microsequencer enable, host sector bytes, sector bytes, sector
+block, disk type, mechanism interrupt line, BM interrupt line and seek in
+progress, the standby and sleep delays (one byte each, 255 when disabled,
+each followed by an enabled byte), the six BCD clock bytes (year to
+second), the tick its current second began (BE u64), and the ticks the
+command in progress completes, the buffer manager's next step and the
+motor's next change (BE u64 each, all ones when none).
 The CPU stall model then appends `CPST`, a zero, the owed stall ticks
 (BE u32), and the prior COP1 result register (one byte, 0–31 or 255 for none).
 Only a pending Count writeback appends `CTWB`, a zero, and the destination
@@ -5006,36 +5256,45 @@ follow ares and are listed, with where Mupen64Plus differs and Pinch64's own
 choices, in `m1/si/transfer_pak.rs`. Plugging its controller in or out powers
 the Pak down, as Mupen64Plus does. `GameBoyCartridge::new` validates the ROM
 header and size and takes battery-backed RAM as its save. ROM-only, MBC1,
-MBC2, MBC3 and MBC5 follow Pan Docs; other mappers and the Pocket Camera are
-refused for now. The MBC3 timer counts guest time, one second per 93,750,000
-guest ticks, so replays read the same times; its rules and Pinch64's choices
-for undocumented details are in `m1/si/game_boy_clock.rs`. `with_clock` sets
-its counters, `clock_at` reads them at a machine time, and the timer counts
-from the guest time at which the cartridge is inserted. The host settles it
-before a reset copies the cartridge, so a reset keeps the counted time; time
-that passed outside the guest is the adapter's correction to make. A copy
-taken out of a machine needs `settle_clock` before it is inserted again.
-Inserting a cartridge starts its mapper at power-on, and entering access mode
-resets it, as ares does; RAM keeps its contents. `cartridge_transfer_pak` and
-`extra_transfer_pak` observe the Pak and its cartridge, whose `save` the adapter
-stores. A Transfer Pak appends `JTPK`, a zero byte, the insertion latch, its
-power, access, bank and reset-state bytes, a cartridge-presence byte and the
-cartridge (ROM SHA-256, mapper, battery, rumble, mapper registers, RAM length
-and bytes, and a timer flag with any timer state) where a Rumble Pak appends
-`JRMB`. The host's `Accessory::TransferPak` mounts it in any port and a reset
-keeps it with its RAM. `pinch64_host::game_boy_save` reads and writes an
-adapter's Game Boy save file: the RAM, then for an MBC3 timer the 48-byte clock
-footer that BGB, VBA-M and SameBoy share (a 44-byte footer or RAM alone is
-also read). Reading
-ignores the footer's latched copy and write time, so wall time between sessions
-does not advance the clock and replays stay deterministic.
-`CartridgeSession::game_boy_save_file` gives a mounted cartridge's file at the
-machine's current time. The desktop adapter's `--transfer-pak` and
-`--port-transfer-pak` options and the `transfer` part of a recording's start
-line are described in its README. The libretro adapter's "N64 Transfer Pak"
-subsystem puts a Game Boy cartridge in controller 1 and exposes its save file
-as subsystem memory for the frontend to persist; see its README. See #398 for
-the remaining slices.
+MBC2, MBC3, MBC5 and the Game Boy Camera's controller follow Pan Docs; other
+mappers are refused for now. The camera's ROM and RAM banks, RAM write enable
+and register select are modeled, with A000 keeping its low three bits and the
+other registers reading zero. Its sensor is not. Real hardware finishes a
+capture after Pan Docs' cycle count and writes the image into RAM bank 0,
+which is battery-backed and so the user's save; finishing here would invent
+that image. So a capture the guest starts never finishes: A000 bit 0 stays
+set and RAM reads zero until the guest clears the bit or the cartridge resets
+(`GameBoyCartridge::camera_capturing`). Pan Docs says camera RAM is written
+only while the cartridge's PHI pin is high; whether the Transfer Pak drives it
+is unverified, and the model accepts writes after `0x0A`. Saved photos, which
+live in its battery-backed RAM, are readable (#407). The MBC3 timer counts
+guest time, one second per 93,750,000 guest ticks, so replays read the same
+times; its rules and Pinch64's choices for undocumented details are in
+`m1/si/game_boy_clock.rs`. `with_clock` sets its counters, `clock_at` reads them
+at a machine time, and the timer counts from the guest time at which the
+cartridge is inserted. The host settles it before a reset copies the cartridge,
+so a reset keeps the counted time; time that passed outside the guest is the
+adapter's correction to make. A copy taken out of a machine needs `settle_clock`
+before it is inserted again. Inserting a cartridge starts its mapper at
+power-on, and entering access mode resets it, as ares does; RAM keeps its
+contents. `cartridge_transfer_pak` and `extra_transfer_pak` observe the Pak and
+its cartridge, whose `save` the adapter stores. A Transfer Pak appends `JTPK`, a
+zero byte, the insertion latch, its power, access, bank and reset-state bytes, a
+cartridge-presence byte and the cartridge (ROM SHA-256, mapper, battery, rumble,
+mapper registers, RAM length and bytes, and a timer flag with any timer state)
+where a Rumble Pak appends `JRMB`. The host's `Accessory::TransferPak` mounts it
+in any port and a reset keeps it with its RAM. `pinch64_host::game_boy_save`
+reads and writes an adapter's Game Boy save file: the RAM, then for an MBC3
+timer the 48-byte clock footer that BGB, VBA-M and SameBoy share (a 44-byte
+footer or RAM alone is also read). Reading ignores the footer's latched copy and
+write time, so wall time between sessions does not advance the clock and replays
+stay deterministic. `CartridgeSession::game_boy_save_file` gives a mounted
+cartridge's file at the machine's current time. The desktop adapter's
+`--transfer-pak` and `--port-transfer-pak` options and the `transfer` part of a
+recording's start line are described in its README. The libretro adapter's "N64
+Transfer Pak" subsystem puts a Game Boy cartridge in controller 1 and exposes
+its save file as subsystem memory for the frontend to persist; see its README.
+See #398 for the remaining slices.
 
 Aligned uncached CPU word accesses use PIF RAM at `0x1FC007C0–0x1FC007FF`.
 The PIF region `0x1FC00000–0x1FCFFFFF` mirrors this window using the low 11
@@ -5296,12 +5555,17 @@ ares layout has no version field; the format is that fixed layout.
 time, and `WallClock::now` reads the host's local time through jiff. The
 desktop adapter keeps the file with `--clock`, and the libretro core
 exposes it as `RETRO_MEMORY_RTC` for the frontend's `.rtc` file and mounts
-it before the first field. The Qt player keeps
-`saves/<image SHA-256>.rtc` in its profile and writes it when none exists,
-when the guest changes the control or block 1, and when the session ends;
-clock conflicts and write failures are shown in Pause (bit 5 of the
-failure masks) and retried without blocking the session, and a file of
-another length is left unused (the desktop adapter refuses one).
+it before the first field. The standalone player keeps
+`saves/<image SHA-256>.rtc` in its profile. It writes when the file is
+missing, when control or block 1 changes and when the session ends.
+While the session is open, Pause can show a clock failure (bit 5) and
+its file. Play can continue after a clock write failure. The player
+retries the initial write and unsaved clock settings during play. Ending
+normally also attempts the time write. Copying and ending skips that
+attempt. A final failure can appear only on standard error. At startup a
+failure to lock or read the clock file can prevent opening the game.
+A wrong-length file stays unused in the player. The desktop adapter refuses one.
+
 A recording's boot start names the clock's blocks (`clock HEX`), and a
 replay in the desktop adapter or `pinch64 cartridge run` boots that state
 instead of one corrected for the time now. `cartridge run` itself starts a
@@ -5360,6 +5624,126 @@ policy are outside these tests. See the
 [PIF phase ordering](https://n64brew.dev/wiki/PIF-NUS?oldid=5759),
 [SI registers](https://n64brew.dev/wiki/Serial_Interface?oldid=5663) and
 [pinned ares EEPROM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/joybus.cpp).
+
+### Voice Recognition Unit
+
+The host can plug a virtual Voice Recognition Unit into port 2, 3 or 4 in
+place of a controller (`Machine::attach_voice_unit`). The port then takes no
+controller and its Pak slot no accessory. No capture or public specification
+describes the unit, so the model takes its packets and fields from what
+ultralib's `src/voice` functions send and check, and qualifies only those.
+The unit answers Info and reset with type `00 01` and status 0 (reset also
+empties it; a line reset changes nothing), gives the four-port controller
+READ no response, as an empty port does, and accepts READ36 (`09`), WRITE20
+(`0A`), READ2 (`0B`) and WRITE4 (`0C`) at address 0 and SWRITE (`0D`) with a
+valid address-style check byte. WRITE4 must carry one of the five commands
+the library writes: init, clear dictionary for N words, start, result and
+stop. Any other voice command, length, address or check byte is unsupported.
+WRITE4 and WRITE20 echo the variable-length data CRC (generator `0x85`, the
+Controller Pak data CRC), READ2 and READ36 end with it, and SWRITE replies
+0, its error bit clear.
+
+WRITE20 data accumulates until READ2, which loads it: little-endian
+halfwords, leading zeros, then marker 3 and a zero halfword before a word's
+nonzero halfwords and a final zero halfword, or marker 4 before a mask
+pattern. A word past the cleared capacity reports error 1 (memory full) and
+any other block error 2 (bad word); the library shifts these into
+`__osVoiceCheckResult`'s high byte. ultralib's `osVoiceSetWord` layout and
+the English retail title's longer phonetic entries both load. The mask is
+kept but does not filter answers.
+
+Init and start make the unit listen (status 1); an English retail title
+polls for a result after init without sending start and reports the unit
+missing if init leaves it ready. The host's `Machine::say` gives it a word
+index or no match, which sets status 7 until the guest's result command
+(status 0). READ36 then returns the answer in the layout
+`osVoiceGetReadData` decodes, with fixed nominal level, signal-to-noise and
+duration values and no warnings, and the unit listens again. Stop makes it
+ready; init, start, stop and reset all drop anything heard and not yet read.
+`Machine::voice_outcomes` counts the utterances the guest read and those
+dropped, so a host can tell which happened. A lone voice transfer takes the
+settled one-port READ service plus 1,500 Count per further byte on the wire,
+as the Pak block estimate does. The unit is part of the snapshot and the
+cartridge fingerprint (`JVRU`, its port, then its state), and a restore
+requires it in the same port. It has no microphone; the recognized word is
+host input applied between requests. A movie records the unit's port and
+each utterance with the request it was said before, so a replay says the
+same words at the same requests ([movies](TESTING.md#headless-cartridge-field-runs)).
+
+### N64 Mouse
+
+The host can plug a virtual N64 Mouse (NUS-017) into any controller port
+in place of a controller (`Machine::attach_mouse`). The port then takes no
+controller and its Pak slot no accessory. libdragon's `joybus.h` and
+`joypad.c` identify the mouse by Info type `02 00` and read it with the
+controller READ, whose stick bytes report "the relative value since it was
+last read", with only A and B. ares `n64/controller/mouse` is the
+comparator for the rest. Info and reset answer `02 00 02` (no accessory),
+READ returns the held buttons (A left, B right, other bits clear) and the
+X and Y motion as signed bytes, positive to the right and upward, and Pak
+commands get no response. READ takes the four-port poll's controller
+service time. No capture shows how the mouse sums motion between reads, so
+these are model choices: the host's `Machine::move_mouse` adds motion
+between requests, each axis saturating at a signed byte, and READ (even one
+that receives only the buttons) and reset clear it. Pak commands to the
+mouse take the timing of an empty port's. Attaching the mouse unplugs the
+port's controller; a reset that puts an accessory in port 1 brings that
+controller back in place of a mouse there. The mouse is part of the
+snapshot and the cartridge fingerprint (`JMOU`, its port, its buttons and
+unread motion), and a restore requires it in the same port. Headless
+movies name its port in a `mouse` line ([movies](TESTING.md#headless-cartridge-field-runs));
+traces do not record it.
+
+### Bio Sensor
+
+The host can put a SETA Bio Sensor in any controller's Pak slot
+(`Accessory::BioSensor { beats_per_minute }`). Raphnet measured the game
+that uses it reading 32-byte blocks from `0xc000` at a constant interval,
+without writes, and every byte reading `0x00` during a pulse and `0x03`
+between pulses. Its sample shows only uniform blocks; what a block read
+across an edge returns is unmeasured. The model answers Pak
+reads from `0xc000` and above with 32 bytes of `0x00` or `0x03` and a
+normal data CRC, other blocks with zeros, and ignores writes. ares answers
+`0x81` from `0x8000`; no measurement shows a probe there, so this model
+does not. The pulse is synthetic and runs on guest time, so runs are
+deterministic: a beat starts every `60 / beats_per_minute` seconds from
+the sensor's insertion (power-on, or a later insertion) and lasts 200 ms,
+as ares chooses, or half the period when that is shorter. Zero beats per
+minute never beats. A block reads at one instant, so it never mixes the two
+values. The width, the phase and the edge are model choices until a
+capture measures a real unit. The sensor is part of the snapshot and the
+cartridge fingerprint (`JBIO`, insertion report, rate and insertion time),
+a restore requires the same rate in the same slot, and a console reset
+inserts it again at the new power-on. Headless movies name it in a
+`bio-sensor` line ([movies](TESTING.md#headless-cartridge-field-runs)); traces do not record it.
+
+### Snap Station
+
+The host can plug a Pokémon Snap Station's console link into controller
+port 4 (`Accessory::SnapStation { step, photos_shown }`). The model follows
+James Chambers' 2021 [protocol write-up](https://jamchamb.github.io/2021/08/17/snap-station.html) and his Project64 experiment, read
+for facts only; no capture of a kiosk exists. The port answers as a
+controller with the station in its Pak slot. A read from `0x8000` returns
+32 bytes of `0x85`, the identifier the game checks at power-on after it
+writes `0xfe` and `0x85` blocks there. The write-up's log shows zeros read
+after the `0xfe` write; answering `0x85` always follows the Project64
+station and is a model choice. Only the last byte of a write to
+`0xc000` counts: it sets the station's step. The game writes `0xcc` before
+its save and `0x33` after it, `0x5a` when the kiosk may reset the console,
+and `0x01`, then `0x02` for each photo, then `0x04` around the print
+display. A read from `0xc000` returns 31 zeros and then the step, so the
+game sees its own step echoed. For half a second of guest time after a
+`0x02` the last byte is `0x08` instead, so the game holds each photo on
+screen; after `0x5a` it stays `0x08` until the console resets. Other blocks
+read zeros. The echo, the hold length and the busy byte are model choices
+that agree with the reported game replies. The station is part of the
+snapshot and the cartridge fingerprint (`JSNP`), and a restore needs a
+station in the same port. The station asks for a reset rather than doing
+it; the host chooses how. The headless kiosk cold boots before the next
+request, after the request's results are sampled, and keeps the station's
+step and photo count and the cartridge save. Movies and
+traces do not record it yet. The kiosk board, cartridge selector, printer
+and print format are unmodeled.
 
 ### Cartridge audio DMA
 
@@ -5647,6 +6031,13 @@ the same hardware. Adapters remain responsible for checking durable card
 and save bindings. A compatible restore clears any halt and rebuilds an
 attached renderer (below).
 
+`apply_cheats` applies a parsed `pinch64_host::cheats` file through those
+host accesses at the boundary between requests, after the request has
+published any deferred RDP output. It applies nothing to a halted session
+or while `VI_CTRL` selects no pixel type, as during boot, so the start
+depends on guest state alone and restored snapshots agree. The headless
+runner and the libretro core's `retro_cheat_set` entries use it.
+
 The machine stores RDRAM in guest byte order. paraLLEl-RDP addresses it as
 little-endian 32-bit words, with guest byte `a` at host byte `a ^ 3`; the
 crate builds only for little-endian hosts. The crate exposes guest byte order
@@ -5668,7 +6059,12 @@ of its own RDRAM and hidden RDRAM. To update the renderer before drawing,
 it compares only the pages the machine reports as written since
 the previous update (`Machine::take_rdram_writes_for_rdp`, described with
 hidden RDRAM above), so comparing costs about as much as the pages the guest
-wrote.
+wrote. Within each such 4 KiB page, the host uploads ordinary RDRAM from
+the first through the last difference. The page has already been read in
+full for this submission, so copying unchanged bytes between differences
+preserves the input. An unchanged page needs no data upload. Hidden values
+are compared and uploaded separately. A new or invalidated mirror still
+needs a full upload.
 
 On synchronous readback the host can repeat the preceding progressive
 scanout. It compares all VI registers except the aligned framebuffer
@@ -5913,8 +6309,9 @@ machine. A caller can switch engines at a stop or after restoring a snapshot.
 
 ### Shared compiler and code lifetime
 
-Demand compilation, preparation from observed code, and broader static discovery
-differ in how they find and prioritize work. They consume the same qualified N64
+Within the ordinary machine contract, demand compilation, preparation from
+observed code, and broader static discovery differ in how they find and prioritize
+work. They consume the same qualified N64
 semantics, lowering, publication, dispatch and exit mechanisms. Source recovery or
 a complete function map is unnecessary for partial useful compilation. Broader
 regions must retain valid alternate exits and unknown indirect destinations.
@@ -5950,7 +6347,10 @@ depend on adopting or deciding persistence; use adopted reuse in comparisons
 when available. M6-01
 owns broader discovery; useful diagnostic analysis can begin earlier. D30's bounded
 native experiments consume their relevant contracts without waiting for all M3,
-M5, cache adoption or beta delivery. Their product qualification remains separate.
+M5, cache adoption or beta delivery. M3-08/#6 and M3-09/#7 retain this same-machine
+scope. Preparation and artifact lifetime for a separate runtime initially belong
+to M6-01/#3 and M6-02/#4, with reuse of common facilities where their actual
+consumers justify it. Their product qualification remains separate.
 
 ### Execution strategy selection
 
@@ -5977,9 +6377,10 @@ persisted snapshots retain D31's current core-build compatibility boundary.
 ### Research inputs and prepared code
 
 Use the existing loader for normalized cartridge identity, developer tooling for
-trace annotations and the execution owner for candidate preparation. Keep external
-data optional and outside the guest machine, boot requirements and serialized
-state. Header fields and revision catalogs can locate records. Exact normalized
+trace annotations and the execution owner for candidate preparation. For ordinary
+machine execution, keep external data optional and outside the guest machine,
+boot requirements and serialized state. Header fields and revision catalogs can
+locate records. Exact normalized
 identity scopes their use. Only the actual instruction view and runtime mapping
 can establish the scanned words for a translation, particularly after relocation,
 decompression, DMA, cache operations or an overlay replacement.
@@ -6007,9 +6408,19 @@ path and remain replaceable. A matching digest of untrusted native code cannot
 establish safety. Missing, stale or rejected optional information leaves the
 supported ordinary path available. See [ecosystem findings and experiments](ECOSYSTEM.md#where-research-enters-the-machine).
 
+A prepared-runtime integration may begin with validated exact-revision facts
+before demonstrating automatic discovery. Players must not need to supply source,
+symbols or manual annotations. Distinguish inferred and execution-learned facts,
+imported or shipped facts, manual descriptions and behavioral patches; record
+their provenance, applicability, acquisition effort and maintenance separately.
+Imported knowledge can establish a useful integration control without proving
+automatic preparation. Ordinary supported ROM launch remains independently
+available when optional knowledge is absent or rejected.
+
 ### Native specialization and services
 
-D30 places two distinct experiments under M6-02. E17 qualifies a bounded native
+D30 retains the E17/E18 experiments under M6-02 alongside the independently
+claimable [prepared-runtime proof](#prepared-native-runtime). E17 qualifies a bounded native
 routine against its best ordinary compiled form. Begin with a diagnostic capability
 and qualify the declared scope before production activation. Define code identity,
 calling convention, memory/aliasing requirements, faults and flags, guest-time effects,
@@ -6042,6 +6453,86 @@ achievements and libretro support do not follow automatically. D22 never selects
 or switches execution runtimes to meet a quality target. No public plugin ABI or
 process framework is needed before a real consumer requires one. See the
 [execution qualification cases](TESTING.md#shared-execution-and-native-qualification).
+
+### Prepared native runtime
+
+For E20, M6-01/#3 owns preparation and program knowledge; M6-02/#4 owns the
+integrated runtime and useful gameplay proof. Select established components by measured fit,
+provenance and maintenance cost. A research use of another translator does not
+approve a permanent additional compiler or a complete external runtime stack.
+The existing E17/E18 findings and authored receive-window evidence are inputs;
+completing or repeating those experiments is not a prerequisite for this distinct
+contract. Add only the missing semantic and ownership checks the candidate needs.
+
+Before implementation, identify the owners of authoritative execution data,
+memory, scheduling, service state, callbacks, pending work and external effects.
+The current [player's `Active` state](../crates/pinch64-player/src/player.rs)
+owns a concrete [CartridgeSession](../crates/pinch64-host/src/cartridge.rs),
+progress, snapshot, pacer and mixer. `CartridgeSession` owns `Machine` and its
+renderer; [run_native](../crates/pinch64-core/src/reference.rs) still executes
+that same machine. Prototype a coarse candidate session adapter headlessly,
+then extract the product interfaces actually consumed by the gameplay proof.
+Do not make the first experiment depend on a general backend framework.
+
+| Boundary | Existing implementation and candidate responsibility |
+| --- | --- |
+| Memory and live state | `Machine` owns ordinary memory, CPU and device state. The candidate declares authoritative memory, code visibility and live-state owners, including the state its interpreted fallback consumes. Sharing content identity does not require the same live layout or two mirrored authorities. |
+| Scheduling, services and fallback | The [reference engine](../crates/pinch64-core/src/reference.rs) advances machine time and unfinished operations. The candidate owns its clock, scheduling, service state, callbacks and pending effects, and the rules for entering and leaving unprepared code. |
+| RSP | The [RSP implementation](../crates/pinch64-core/src/rsp.rs) and DMA/clock integration are machine-bound. The public [run_rsp](../crates/pinch64-core/src/diagnostic.rs) is a diagnostic entry, not a general task adapter. Identify the candidate's execution, memory, DMA and completion route for the required microcode; reuse must qualify that bridge. |
+| Rendering | The low-level [Rdp wrapper](../crates/pinch64-rdp/src/lib.rs) exposes commands, controlled RDRAM access and VI/scanout independently of `Machine`. The host [Renderer](../crates/pinch64-host/src/render.rs) synchronizes memory and publishes effects through `Machine`. A candidate bridge owns input versions, completion, memory visibility and resource generations before reusing this renderer stack. |
+| Audio and input/output | The current player drains session audio and images, samples input and paces from machine ticks. The candidate supplies its declared input boundaries, clock and output batches; shared presenters, mixer and pacing policy require the corresponding timing, cancellation and lifecycle evidence. |
+| Progress | [Progress](../crates/pinch64-player/src/progress.rs) reads saves, clocks and Paks through `CartridgeSession`. Adapt the consumed progress interface after proof, retaining exactly one persistence owner and qualified ordinary-save interchange. An imported runtime must not start a competing save writer. |
+
+Share content identity, validated knowledge, ordinary saves, input/output services
+and evidence through qualified interfaces. Keep knowledge and provenance distinct
+from a guest program representation consumed by translation, and from disposable
+host artifacts. Add representation detail for an actual consumer rather than
+requiring one universal IR. Persistence is an independent option. Preparation may
+run before play, with bounded resources, visible progress, cancellation and
+validated publication; a failed or cancelled attempt must preserve usable
+content, saves and prior prepared data. Players need no installed compiler or
+separate per-game project. Do not hold active progress ownership unnecessarily
+while preparing code.
+
+Describe pause, stop, reset, failure and resume, including state in host stacks
+or threads. D31's current machine snapshot format does not prescribe the candidate
+live layout. Native calls, reconstructible continuations or a hybrid may be
+appropriate; neither native stacks nor explicit continuations alone decide
+restorability. Before substantial production commitment, demonstrate the
+[bounded continuation contract](TESTING.md#native-continuation-before-adoption).
+Runtime-specific, same-build checkpoints are sufficient for this evidence; they
+need their own identity and qualification before being offered as a feature.
+
+Compiled functions and interpreted fallback may cooperate inside the runtime's
+declared memory and scheduling contract. Exercise a transition through unprepared
+code and back with the route's relevant service/device effects and callbacks,
+without lost or duplicated effects. An interpreter supplies CPU execution, not
+missing service semantics. A mid-session handoff to the ordinary machine requires
+separately proven state conversion; ordinary launch availability does not provide
+that conversion. Retain distinct CPU/RSP semantics and qualify the actual
+graphics/audio handoff. This experiment does not authorize broad service or task
+substitutions in the default machine.
+
+Use a bounded real-game route, then freeze the shared runtime, translator
+modifications, integration bridge, generic recognizers, preparation and reusable
+continuation machinery before a different engine or service-pattern workload.
+Qualify runtime reuse and automatic preparation separately, following the [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+and [gameplay and transfer evidence](TESTING.md#prepared-native-gameplay-and-transfer).
+Longer preparation can earn adoption through measured benefit; persistence is
+independent. A successful demonstration ends in an adopt, adapt, narrow or reject
+decision before product integration, accounting for maintained runtime/compiler
+paths, upstream changes and whether those paths coexist, converge or retire.
+
+An adopted path uses existing Slint and Rust session services where qualified,
+initially with explicit launch-time selection for supported content. Identify the
+runtime and its contract version separately from the existing native/reference
+CPU mode, and expose only qualified capabilities to launch, progress, reports and
+controls. Future automatic launch selection needs its own product decision;
+D22 quality control cannot choose or switch runtimes. Ordinary-save compatibility,
+checkpoints, replay, rewind, netplay, achievements, Android and libretro each need
+their own evidence. Design state ownership early; these complete feature
+implementations are not gates for the first gameplay proof or the ordinary
+Windows/Linux beta.
 
 ## Graphics, restore and persistence
 
@@ -6238,7 +6729,7 @@ community corrections as ordinary source changes with a scoped evidence record
 and regression, without requiring a separate service. See the
 [source audit](HARDWARE_RESEARCH.md#data-sources-and-adoption).
 
-For Qt and libretro, Auto uses 8 MiB unless the normalized `ED` header
+For the player and libretro, Auto uses 8 MiB unless the normalized `ED` header
 declares the Pak unused. If memory use is unspecified, an exact match in
 [Expansion Pak requirements](HARDWARE_RESEARCH.md#expansion-pak-requirements)
 records a requirement. A manual 4 MiB selection still boots and reports a
@@ -6462,7 +6953,7 @@ correction cannot select saves, alter compatibility/hardware decisions or gate
 launch. Unknown content remains eligible for local artwork and ordinary Open.
 
 Shared Rust application services own matching, background acquisition, cache
-policy and durable overrides; QML receives local references and availability.
+policy and durable overrides; the frontend receives local references and availability.
 Preserve user selections across provider/catalog updates and keep local originals
 and protected selections outside evictable caches. Downloads and data updates
 use bounded, validated staging and retain usable permitted local results on

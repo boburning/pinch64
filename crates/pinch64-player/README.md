@@ -1,0 +1,429 @@
+# Desktop player service
+
+For playing, importing or copying progress, see the
+[desktop player guide](../pinch64-slint/README.md). This reference covers
+the shared Rust service, files it writes and observations the desktop
+report can support. Keep profiles local. Use a new, isolated profile and
+authored inputs to reproduce a problem.
+
+## Who owns a request
+
+[Player](src/player.rs) accepts commands and publishes observations.
+The desktop thread services SDL input, audio device events and changes
+to controller assignments. The [Slint adapter](../pinch64-slint/src/app.rs)
+owns window events, control focus, chooser results and presentation.
+The session worker owns the cartridge machine, render requests, progress
+and guest audio conversion. The SDL callback consumes the bounded audio
+queue. It can run while the worker or window is stalled.
+
+Use the current phase and pending operation together. A request can be
+accepted while its result is still pending. A queued action, the latest
+displayed field and a completed write are different observations. Keep
+the command and its answer tied to the same operation. When the user
+selects a different file, a response to an earlier review cannot approve
+the new pair. Check the response before retiring the current question.
+Recheck content before publication. The [recovery code](src/progress.rs)
+also has to handle a change outside the application during review.
+
+A positional launch can start preparing a cartridge before the window
+requests its first redraw. In that case `open_during_startup` keeps the
+operation in `Opening` after preparation. The adapter calls `window_ready`
+on the first redraw request. Cancellation and shutdown also release the
+wait. If no redraw arrives, the worker times out this wait after three
+seconds. The prepared session can hold its save locks while waiting.
+The UI can still read the observation and cancel. The worker checks for
+cancellation again before publishing the session. If preparation has
+already created a dedicated card and its owner record, canceling leaves
+both files in place.
+
+The startup wait precedes the first paced step. Measure launch time
+separately from `worker_pacing`. Drops, picker requests and paused starts
+proceed without waiting for a redraw.
+
+At a pause, inspect the last published result. A pause can leave
+programming in progress on the cartridge. Ending or restarting can lose
+that unfinished write. A temporary state can carry pending operations.
+A load that would change protected save data, an accepted write or the
+mounted Pak configuration can be refused. Keep both the live game and
+the state available after a refusal. Restart and a successful load start
+a new execution timeline inside the open session.
+
+## Local profile
+
+Use the SHA-256 of the normalized cartridge image as the game key.
+Different paths and ZIP entries can lead to the same game. The short
+hint in a ZIP label describes the member as stored. Never use it to pick
+a progress file. See [content loading](../pinch64-host/src/content.rs),
+[profile handling](src/settings.rs) and [save ownership](src/progress.rs).
+
+| Relative path | Meaning |
+| --- | --- |
+| `saves/<digest>.sav` | Cartridge progress for a recognized save board. The expected length depends on the board. |
+| `saves/<digest>.rtc` | A separate 32-byte cartridge clock record on boards with a Joybus clock. |
+| `paks/controller-1.mpk` through `controller-4.mpk` | Numbered 32 KiB cards. A card can contain notes from several games. |
+| `paks/<digest>.mpk` and its owner record | A dedicated card for a supported game. The owner binds the game and card ID. Preserve both files together. |
+| `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
+| `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
+| `toggles.bin` | Buttons that toggle on each port. |
+
+### Resolving settings
+
+Explicit choices in the current Home setup take priority over saved game
+preferences, which in turn override profile defaults. A live Pak swap
+alone leaves the next launch unchanged. An Auto choice asks the player
+to resolve the device. An inherited choice delegates to the profile.
+Keep these distinct in the UI, files and tests.
+
+- [Setup](../pinch64-sdl/src/setup.rs) begins with `P64SET`, a version,
+  memory code, four connection codes and four accessory codes. Memory
+  values 0 and 1 select 4 and 8 MiB. Connections 0, 1 and 2 select Auto,
+  Connected and Empty. Accessory codes 0, 1 and 2 mean No Pak, Controller
+  Pak and Rumble Pak. Version 1 stops there. Version 2 also requires a
+  final 1 to enable pause on solo disconnect. Both require memory 0 or 1.
+  Version 3 requires Auto memory (2) and a final pause flag of 0 or 1.
+  Version 4 accepts all three memory codes with either flag and adds
+  Auto accessories (4).
+- [Game ports](../pinch64-sdl/src/game_ports.rs) begins with `P64PRT`,
+  a version, the 32 digest bytes and four connection codes. Version 1
+  inherits all accessories. Version 2 adds four accessory bytes. Code 3
+  on either kind of choice inherits the profile. Version 3 adds Auto
+  accessories. Version 4 adds codes 6 through 9 for explicit card numbers
+  1 through 4. Code 5 stays reserved. The writer selects the earliest
+  version that represents the choices.
+- [Keyboard](../pinch64-sdl/src/keyboard.rs),
+  [gamepad buttons](../pinch64-sdl/src/pad_bindings.rs) and
+  [stick settings](../pinch64-sdl/src/stick_settings.rs) use `P64KEY`,
+  `P64PAD` and `P64STK` with version 1. The stick record stores four
+  dead zone and full travel byte pairs. [Center and travel
+  measurements](src/player/stick_center.rs) follow a connected device
+  until disconnection, SDL remapping or game exit.
+- [Toggle settings](../pinch64-sdl/src/toggles.rs) use `P64TGL` version 1
+  and a little-endian 16-bit button mask for each of the four ports.
+
+Keep damaged or unsupported records intact. Defaults may still be usable.
+When an unreadable game preference could select a different numbered
+card, automatic mounting can stop before progress opens. A concurrent
+edit can also prevent a settings update. Reopen to see the current file.
+
+### Cartridge stick range
+
+By default the [shared input code](../pinch64-host/src/input.rs) treats
+a radius of up to 12 signed stick units as rest, about 9% of full travel. Beyond
+that radius, input scales linearly to a guest radius of 85. Full diagonal
+travel gives about 60 per axis. A keyboard direction overrides its axis
+at full travel. Combining both axes still respects the circular limit.
+
+The player can change the dead zone and full travel per port. Libretro
+[applies its choice of dead zone](../pinch64-libretro/README.md#left-stick-dead-zone)
+after the frontend processes RetroPad input. Keep the original samples in
+recordings and direct-load diagnostics.
+
+The maximum follows [libdragon’s approximate range for an original stick](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/include/joypad.h#L242-L275).
+The [SDK recommendations for games](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContGetReadData.html)
+describe a smaller usable range. The circular limit and resting zone are
+player policy. Exact gate shape and hardware origin reset need separate
+qualification.
+
+### Writes, copies and recovery
+
+A save belongs to the machine until the service publishes it. If the game
+issues an EEPROM write while the board is busy, it can reject the write.
+A retry by the game can still succeed. Buffered EEPROM skips the normal
+delay and uses the same progress file. Use an explicit copy before
+resuming a buffered session. A file with the expected size and digest
+can still contain incomplete game progress.
+
+For cartridge saves and cards, compare the active file with the last
+known bytes before publishing changed progress. Closing also rechecks
+previously published data. An external replacement can block closing even
+when the guest has made no further change. Report the affected medium,
+keep the session for retry and let independent media save. A failed
+write to the clock alone still allows the game to end. Clock control and
+block 1 are protected progress. Clock time follows the loaded state.
+During play the service retries the initial write and changes to the
+clock settings. Ordinary close also tries to save the resulting time.
+A final clock failure can appear only on standard error. **Copy saves
+and end…** leaves the clock out and skips that last attempt. A wrong-length
+`.rtc` stays untouched and unused. In that case the clock starts at
+local time and runs without saving.
+
+[Host storage](../pinch64-host/src/storage.rs) coordinates participating
+local writers. Linux locks the existing destination or uses a directory
+lock for creation. Windows uses `.pinch64-publish.lock` in the destination
+directory during publication. Keep paths and links stable. These measures
+cannot prevent an unrelated editor or a sync tool racing publication.
+A failure before replacement leaves the old destination intact. If
+directory sync fails after replacement, the new file is visible but its
+durability is uncertain. Compare with that replacement on retry. Keep
+the source, active files, owner records and history.
+
+- **History.** Look beside each save or card for `<filename>.previous`.
+  A retained generation is `pinch64-<sha256>.raw` named for its bytes.
+  During play the two most recent distinct outgoing versions and the
+  version at open or insertion can overlap. Rotation can temporarily need
+  room for four generations plus active and staged files. After reopening,
+  modification time helps select a verified older copy. It cannot prove
+  which version the user wants. An interrupted replacement may leave
+  extra files or a generation identical to the active file.
+- **Missing media.** A remaining history directory can reserve a slot.
+  Refuse an implicit blank start in place of that history. Check the
+  selected file against the slot and digest before recovery. A dedicated
+  game card also needs its matching owner. Recheck both sides of a
+  replacement after confirmation. Keep an independent copy before play,
+  since later writes can rotate out the selected generation.
+- **Copy saves.** A new `Pinch64-copy-N` directory holds completed
+  cartridge progress and mounted cards under their raw filenames.
+  Temporary states, game images and the separate clock file are excluded.
+  A copy alone leaves a blocked write unresolved. When concluding a
+  session by copy, a still-pending cartridge operation can be lost.
+- **Receipt.** [The receipt reader and writer](src/progress/receipt.rs)
+  use `complete.sha256`. The ASCII first line is `Pinch64 copy 2`. Each
+  entry has a lowercase SHA-256, two spaces and the original filename.
+  Cartridge data comes first when present, followed by cards in port
+  order. The last line is `end`. Every line ends in LF. The reader can
+  verify a selected entry even if a sibling file is missing. Preserve
+  the folder and receipt together. Legacy empty `complete` markers have
+  weaker guarantees. Never create a marker to recover an incomplete copy.
+- **Import.** Confirm the normalized game, save board, selected member
+  and destination. A missing save can be created immediately. Replacing
+  an existing save requires review. A foreign `.eep`, `.sra`, `.fla`
+  or `.srm` needs the correct game even when its size matches. A multi-card
+  import may leave earlier successful cards in place if a later one fails.
+  [The service](src/progress.rs) keeps import and export separate from
+  temporary states. Check the source bytes as well as the converted result.
+
+## Reading a desktop report
+
+See [the producer](../pinch64-slint/src/report.rs),
+[the preview workflow](../pinch64-slint/src/app/diagnostics.rs) and
+[the comparison tool](../../tools/bench/player.py). Use the generated
+JSON preview for the selected observation. A successful save publishes
+those bytes to a new `.json` file, even if the session changed during the
+chooser. The report stays local. Review it before sharing.
+
+- Current reports use `schema` 1 and `scope` `pinch64-slint-player`.
+  The comparison tool also recognizes historical `pinch64-qt-player`
+  reports. Keep these populations separate.
+- `build` identifies architecture, Slint version and the running
+  executable's SHA-256. Hashing is attempted once per process and can
+  leave `executable_sha256` null. `backend` records the window system,
+  Slint backend, renderer and graphics API separately from the configured
+  guest renderer. A software UI still needs the guest Vulkan path.
+- `backend.guest_vulkan` requires an active session and usable device
+  observation. It reports numeric IDs, raw versions, device type and
+  imported or mirrored RDRAM. The report omits device and driver names.
+- Read `outcome` and `failure_category` before comparing sessions.
+  `observed` means no reported failure category. A failing recovery can
+  also identify a `recovery_target`. The JSON omits game names, local
+  file paths, save contents and the list of conflicting files.
+- Fields below belong to `session`. `phase` distinguishes Home, Playing,
+  Paused and Interrupted. A requested Auto setting can resolve differently
+  on different games. Compare requested and active hardware separately.
+  `save_board` can be known even after a failed open at Home. Active Pak,
+  engine, picture, pacing and audio observations require a session.
+
+### Progress and execution
+
+For EEPROM boards, `eeprom_activity` counts commands at Joybus exchange,
+before the SI reply. `writes_accepted` includes pending writes. In
+[buffered mode](../pinch64-core/src/m1/si/eeprom.rs) (`buffered`), a write
+becomes due at the SI reply, skipping the usual programming delay.
+Neither acceptance nor completion proves the file reached disk.
+`writes_busy` counts rejected writes and `reads_busy` counts reads that
+returned erased bytes. Retries count again. Restoring a state leaves
+these host counts intact. Restart begins with fresh counts. A
+[checkpoint](../pinch64-core/tests/cartridge_ipl3.rs) can contain the
+old save bytes and an accepted write that has yet to complete.
+
+Inspect `save_failures` by medium as well as the overall outcome.
+The [service](src/progress.rs) identifies each affected file. Pause can
+show the local paths. The report omits them.
+
+| Key | File |
+| --- | --- |
+| `cartridge` | Cartridge save |
+| `card_1` through `card_4` | Numbered profile card, even on another controller |
+| `cartridge_clock` | Separate clock file. A clock failure alone can leave the outcome at `observed`. |
+| `game_card` | The game’s card |
+| `game_card_owner` | The file binding that card to this game |
+
+The reason can be `conflict`, `storage_full`, `write_failed` or
+`replacement_unconfirmed`. For that last case the replacement is visible
+but the directory sync failed. A report after a successful retry may no
+longer show the failure. For `game_card_owner`, a conflict can mean
+that the service could not read the binding. Check the file and its
+permissions before concluding that another program changed it.
+
+Read `cpu_engine` and `rsp_engine` independently. The regular player
+package excludes the experimental native CPU. When present,
+`native_cpu` separates `native_retired` from `reference_retired`.
+An entry can leave without retiring an instruction. Check `entries` and
+`zero_retirement_entries` together. Compilation contributes to worker
+time. Inspect `compiled_regions`, `compiled_bytes` and `compilation_ns`.
+After restart or state load, `reused_blocks` counts distinct retained
+blocks that retired work on the new timeline. `reused_retired` is part
+of `native_retired`. Only productive resident blocks survive a restart
+or successful load. Before a retained block can run, its instruction
+view and the other [entry checks](../pinch64-core/src/reference/native/block.rs)
+must still match the live machine.
+These counters begin again on a new session, restart or successful load.
+Pause, cancellation and load refusal preserve them. Ending the game
+drops the in-memory code cache.
+
+### Timing boundaries
+
+Use [worker observations](src/player.rs) with the
+[host pacer](../pinch64-host/src/pacing.rs). Keep clock progress, step
+cost and completion relative to a deadline separate.
+
+| Observation | Scope and interpretation |
+| --- | --- |
+| `worker_pacing` | Session totals across requests, including those without a field. `guest_ticks` is the current clock and can move backwards on restart or a successful state load. |
+| `worker_run` | Latest uninterrupted run of positive guest progress. Omitted before a qualifying request. |
+| `worker_window` | Most recent complete interval of at least one guest second in that run. Omitted until then. |
+
+Pause retains the run and window. Resume, restart, a successful load, a
+halt, a request without guest progress or a frame-advance step clears them.
+A refused load preserves them. Slint reports `worker_pacing.timeline`, a
+counter local to the open session. Restart and a successful state load
+change it. Pause, resume and a refused load leave it alone.
+
+For a paced interval on a single uninterrupted timeline, divide the
+change in `guest_ticks` by 93,750,000 and by independently
+measured active wall seconds. Include stalls inside the interval. Bound
+marker timing error. Count neither frames nor requests as guest time.
+
+- `worker_pacing.requests` counts timed execution steps. `work_ns` includes
+  emulation, rendering, save synchronization, output handoff and stalls
+  inside the step. `requested_wait_ns` and `elapsed_wait_ns` cover
+  requested positive delays and actual time waiting. A command can
+  shorten a wait and host scheduling can extend it. Opening and paused
+  idle time fall outside these totals.
+- `late_requests` counts finishes past the cumulative guest deadline.
+  `max_late_ns` includes lag before a rebase. Lag beyond four current
+  request periods resets the schedule and increments `rebases`.
+- In `worker_run`, `work_over_period`, `work_over_two_periods` and
+  `work_over_four_periods` count work strictly above each multiple of
+  that request's own guest period. The counts overlap. A late finish
+  can follow a short step if an earlier step left the worker behind.
+  `late_bursts` counts groups of consecutive late requests,
+  `longest_late_burst` their maximum length and `consecutive_late` the
+  open run of late finishes. An on-time finish ends a burst. A rebase
+  alone leaves it open. `max_work_request` and `max_late_request` give
+  the first one-based session request at the corresponding peak in this
+  run. Lateness and its position stay zero when all requests are on time.
+- `worker_window` includes the whole step crossing the one-second
+  boundary. Compare `work_ns` with that window's `guest_ns`. Three
+  consecutive windows strictly above 110% set `sustained_over_budget`.
+  Five consecutive windows at or below 100% clear it. One long step
+  counts toward one window. The flag alone cannot identify a bottleneck,
+  establish display timing or confirm uninterrupted audio.
+
+A frame-advance hold (`Action::Advance`, see `Hold`) stops timed requests.
+Each step runs one request with the live input sample. Held steps are left
+out of `worker_pacing` and the input sampling totals, but `guest_ticks`,
+field counts and the input digest include them. Their audio is dropped and
+rumble stays off. Saves synchronize after each step as in play, so a held
+step's effects are not isolated. Pause, resume, return and a halt end the
+hold. A run toward a Pak change refuses a hold.
+
+### Picture and input
+
+`first_picture` starts at `starting` on open, restart or a loaded
+timeline. Any VI field counts as `shown`, including a black field.
+Ten guest seconds without one produces `missing`. A stalled host cannot
+reach this limit early. Check the failure category if execution stopped.
+An observed field alone says nothing about when a monitor showed it.
+
+`picture_quality.mode` is `fixed`. Scale 1 has reason
+`only_qualified_setting`. Other positive scales have reason
+`development_setting`. Missing device scale produces a null scale with
+reason `unavailable`. `limit` is `no_picture_setting_helps` while the
+worker reports sustained pressure and null otherwise. The flag changes
+neither the scale nor the guest clock.
+
+`input_sampling` counts changes to the mapped keyboard and gamepad states
+before combining them and applying port and stick settings. A connect
+or disconnect can change a gamepad state. Repeating identical state
+adds no sample. In each of `keyboard` and `gamepads`, `samples` counts
+requests that picked up a change. `superseded` counts intervening
+changes overwritten before pickup. Press and release between steps can
+produce one sample and one superseded change with neutral final input.
+`last_request` is the one-based session request or zero before the first
+sample. `last_wait_ns`, `max_wait_ns` and `total_wait_ns` measure
+publication to pickup using a monotonic clock. Leaving gameplay discards
+pending changes. The session totals exclude physical device latency,
+time before publication, guest polling and display.
+
+For a deliberate comparison, set `PINCH64_INPUT_DIGEST=1` before opening.
+`input_sha256` fingerprints the effective four-port inputs at worker
+requests. It spans the same requests as `worker_pacing`, including across
+restarts and loads. UI events and paused idle time add no requests.
+Reopen for a fresh sequence. The digest can identify a known sequence.
+Keep it off for ordinary reports. See [headless comparisons](../../docs/TESTING.md)
+for matching `--input-digest` observations.
+
+### Audio delivery
+
+[The mixer and callback](src/audio.rs) count 48 kHz stereo frames at
+the player queue before SDL conversion. Check
+[the queue policy](../pinch64-sdl/src/sound.rs) for thresholds.
+The worker publishes producer totals and `low_at_step_start`. Current
+queue depth and the other pull counters come from a separate queue
+observation. A callback can run between worker publications. Pausing
+clears the queue. Use session totals to examine earlier demand.
+
+| Field under `audio_producer` | What it counts |
+| --- | --- |
+| `batches` and `unavailable_batches` | Processed batches and those skipped when output was unavailable or reset during conversion. |
+| `peak_queued_frames` | Largest depth after a delivery, including startup silence. |
+| `dropped_frames` | Oldest frames discarded to enforce the 12,000-frame limit, including the skipped prefix of an oversized delivery. |
+| `dry_restarts` | Continuing batches planned with fewer than 16 frames queued. A full pull can drain the queue exactly. |
+| `startup_silence_frames` | Silence queued on the first delivery of an interval, including a partial top-up if frames remain. |
+| `recovery_silence_frames` | Reserve added after a short pull. Several short pulls before the next delivery trigger a single refill of 2,400 frames (50 ms). |
+
+A dry restart alone does not trigger a refill. Pause, a break in guest
+batches, a state load or device reset starts a fresh interval on the next
+delivery and cancels a pending refill. The silence counters exclude
+quiet guest PCM and unmet demand. Some queued silence may be cleared
+before any device receives it.
+
+For `audio_callback`, positive demand measurement begins with the first
+queued batch, including startup silence. An interval break disarms it
+until new output arrives. Session totals survive the break and restart
+on a new game.
+
+- `queued_frames` is the current depth. `requests` counts measured
+  pulls. `low_after_pull` counts pulls leaving fewer frames than that
+  pull requested, including full pulls. `short_pulls` counts pulls that
+  could not be filled. `missing_frames` sums their deficits.
+- `low_at_step_start` counts worker steps that sampled low reserve.
+  Several steps can observe one low interval. A refill can also clear
+  the signal before the next step.
+- `trimmed_frames` counts additional stale frames discarded when pulls
+  resume after at least 2,400 frames overflowed without a positive pull.
+  A full 12,000-frame queue followed by a 512-frame pull then discards
+  6,688, supplies 512 and retains 4,800. A zero-length pull leaves the
+  trim pending. Clearing the queue cancels it.
+- `failed_writes` and `failed_write_frames` count rejected submissions
+  to the SDL stream and the frames offered in them, including silence.
+  These counters can include the final drain. A device recovery keeps
+  the totals. Keep failed submissions separate from queue deficits,
+  overflow and trims.
+
+The desktop can run with no audio output. When SDL desktop services are
+active, failed opens retry at one-second intervals. SDL handles migration
+among live outputs. A temporary gap between requests alone leaves the
+device open. Check the actual endpoint and output separately. These
+counters can characterize queue pressure, while claims about audibility,
+latency or speaker output need native playback evidence.
+
+## Verification
+
+Run the [service and generated UI checks](../../docs/DEVELOPMENT.md#ci-and-merge-contract) separately.
+Use [report tests](../pinch64-slint/src/report/tests.rs) for field presence,
+failure categories and preview publication, and
+[comparison tests](../../tools/bench/test_player.py) for consumer behavior.
+A parser accepting an authored observation establishes format coverage.
+Use a real session for timing claims, byte comparisons for persistence
+and an isolated installation for package claims.

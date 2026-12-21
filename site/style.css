@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Shared color roles follow frontend/qt/Theme.qml. */
+/* See crates/pinch64-slint/ui/theme.slint for the player palette. */
 :root {
   color-scheme: light dark;
   --background: #f6f0e6;
@@ -129,6 +129,16 @@ summary { list-style: none; }
 .download-assets li + li { margin-block-start: 1.2rem; }
 .asset-meta { margin-block-start: 0.4rem; }
 .release-followup { margin-block-start: 1rem; font-size: 0.9rem; }
+.download-channel h4 { margin-block: 1.5rem 0.5rem; font-size: 1rem; }
+.download-platforms { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1.5rem; }
+.download-platform { min-width: 0; }
+.download-platform h5 { margin-block: 0.5rem; font-size: 1rem; }
+.download-platform .download-assets { margin-block-start: 0; }
+.download-hint, .download-unavailable, .download-fallback > p { margin-block: 0.75rem 0; color: var(--secondary); font-size: 0.9rem; }
+.download-fallback { margin-block-start: 1rem; }
+.download-file summary { display: inline-flex; align-items: center; min-height: 2.75rem; color: var(--action); font-size: 0.875rem; text-decoration: underline; }
+.download-file summary::before { content: "+"; width: 1rem; }
+.download-file[open] summary::before { content: "−"; }
 
 /* Compatibility: a task surface. One list, grouped by what each label promises. */
 .compat { padding-block: 2.25rem 4rem; scroll-margin-block-start: 0; }

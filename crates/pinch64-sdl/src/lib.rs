@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! SDL input mapping and audio output shared by the diagnostic and Qt player.
+//! SDL input mapping and audio output shared by the diagnostic and standalone player.
 
 #![forbid(unsafe_code)]
 
@@ -13,6 +13,7 @@ pub mod pad_bindings;
 pub mod setup;
 mod sound;
 pub mod stick_settings;
+pub mod toggles;
 
 pub use sound::{AudioPressure, HostAudio, QueuePlan, Sound};
 

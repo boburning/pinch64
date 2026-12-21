@@ -1,141 +1,111 @@
 # Pinch64 player
 
-This is a preview or test build. Keep it separate from an existing
-installation, and back up your profile before trying another version.
-Compatibility, speed and sound depend on the game and computer.
+This preview runs local games offline. Compatibility, speed and sound vary
+by game and computer. Keep your old player. Close it and back up the whole
+profile before you try another version.
 
-## Start
+## Start with a separate profile
 
-1. Extract the whole archive into a new folder. On Windows, right-click it
-   and choose **Extract All**. On Linux, use `tar -xzf` so links and execute
-   permissions survive. Keep all the files together.
-2. Install your GPU vendor's graphics driver with Vulkan. On Linux, also
-   install the system Vulkan loader and use an X11 or XWayland desktop with
-   OpenGL and the XCB libraries. See [startup help](#if-home-does-not-open)
-   for missing files.
-3. Start the player.
-   - **Windows:** double-click `pinch64.exe` in the extracted folder, not
-     inside the zip window. Previews are not code-signed. If Windows
-     SmartScreen says it protected your PC, choose **More info**, then
-     **Run anyway**. Smart App Control, where it is on, can block unsigned
-     apps without that choice.
-   - **Linux:** open a terminal in the extracted folder and run `./bin/pinch64`.
+Compare the download's SHA-256 with `SHA256SUMS` from the release.
+On Windows choose **Extract All**. On Linux choose the AppImage if your
+system allows FUSE mounts, or extract the tar archive with `tar -xzf`.
+For either archive, extract everything into a new folder and keep the
+files together.
 
-The player keeps saves and settings in your normal application data folder.
-If you started an earlier preview with `--profile`, your saves are in that
-folder, and a plain double-click will not show them. Keep starting the player
-from a terminal with the same `--profile` path, as below. To try a preview
-without touching your progress, start it with a separate, writable profile
-folder and keep using that path:
+The AppImage needs host FUSE support and `fusermount3`. If those are unavailable,
+choose the Linux tar archive; it contains the same player. Source archives and
+debug symbols are separate downloads for developers and are not needed to play.
 
-Windows PowerShell, in the extracted folder
+Use an x64 desktop and a graphics driver with Vulkan support. On Linux,
+install the system Vulkan loader, fonts and Fontconfig. Use X11 or XWayland
+and a working desktop file portal for the game picker.
+
+For the first run, choose a **new** writable profile folder. Run the
+command for your download from its folder. You can append the
+path to a game in quotes to launch it directly.
+
+**Windows PowerShell**
 
 ```powershell
 .\pinch64.exe --profile "$HOME\Pinch64 test"
 ```
 
-Linux
+**Linux AppImage**
+
+In the folder containing the AppImage, replace `YOUR-DOWNLOADED-FILENAME.AppImage`
+with the exact name of the file you downloaded. If mounting fails, use the
+tar archive with the same profile.
+
+```sh
+appimage="./YOUR-DOWNLOADED-FILENAME.AppImage"
+chmod +x "$appimage" &&
+    "$appimage" --profile "$HOME/Pinch64 test"
+```
+
+**Linux tar archive**
 
 ```sh
 ./bin/pinch64 --profile "$HOME/Pinch64 test"
 ```
 
-To check a download first, compare the archive's SHA-256 with the release's
-`SHA256SUMS`. A window opening alone does not establish that the game
-renderer works.
+Keep using the same profile path to see the same progress. Without
+`--profile`, including when you double-click `pinch64.exe`, Pinch64 looks
+in `%LOCALAPPDATA%\Pinch64` on Windows. On Linux it looks in
+`$XDG_DATA_HOME/Pinch64` or, by default, `~/.local/share/Pinch64`. If you
+already use one of those folders, a normal launch can update it.
 
 ## Play and return
 
-Choose **Open game** or drop one of your own local cartridge images or ZIP
-files on Home. Supported images include .z64, .v64 and .n64. Use a standard
-ZIP with Store or Deflate. For multiple entries, use the arrow keys and
-Enter. If names repeat, check the row number and the displayed revision
-and digest. Escape cancels selection.
+Choose **Open game** or drop a local cartridge image or ZIP on Home.
+Supported images include .z64, .v64 and .n64. Use a standard ZIP with Store
+or Deflate. If it contains several games, choose the entry you want. Check
+its row, revision and digest if names repeat. Escape cancels the choice.
 
-Controller 1 starts with the keyboard. Arrows move the stick. X, C, Z and
-Enter press A, B, Z and Start. Press Escape to pause and check controls.
-Use **Game setup** on Home for memory and accessories. Use **Open paused**
-to inspect the mounted cards before letting the game run.
+Controller 1 starts with the keyboard. Use the arrows for the stick and
+X, C, Z and Enter for A, B, Z and Start. Press Escape to pause. Choose
+**Resume** to continue or **End game** to return Home.
 
-Save in the game. Wait for writes to finish, close normally, then reopen the
-same game with the same profile. A temporary state lasts only for the current
-session. A ZIP entry and its equivalent raw image use the same cartridge save.
+Save in the game, wait for writes to finish and close normally. Reopen
+the same game with the same profile. A ZIP entry and its equivalent raw
+image share cartridge saves.
 
 ## Keep progress safe
 
-Close the player and copy the entire profile before trying another version.
-Keep the old player and that backup. For an upgrade check, point the new
-player at a separate copy. Keep `saves`, `paks`, settings and history together.
-A shared Controller Pak can hold saves for several games.
+To try an upgrade with existing progress, close the player and work with
+a separate copy of the whole profile. Keep `saves`, `paks`, settings and
+history together. A shared Controller Pak may hold saves for several games.
 
-If a write fails, pause, check the message and use **Copy saves…** to a
-different writable location before discarding anything. Check free space and
-close any other window using the same profile. Keep both copies if they
-differ. A forced exit can lose pending writes.
+If a write fails, pause and check the message. Check free space and close
+any other window using that profile. Keep both copies if the data differs.
+Forcing the player to exit can lose pending writes.
 
-For a report, use the commit and platform from `MANIFEST.json`. Include
-the action, symptom and any visible error. Review reports for personal paths.
-Keep games, saves and private logs local.
+## If the player won't start
 
-## If Home does not open
+- On Windows, extract the whole ZIP again if a runtime file such as
+  `vcruntime140.dll` or `msvcp140.dll` is missing. Never download individual
+  DLLs. Previews are unsigned. If your system blocks one, leave the
+  protection in place.
+- On Linux, start the player in a terminal on the graphical desktop. If a
+  library is missing, use your distribution's package manager. X11 needs
+  the xkbcommon X11 library. If the picker is unavailable, check the
+  session's desktop portal and its file chooser or pass a game on the
+  command line.
 
-### Windows x64
+For display trouble, close the player and try a software-rendered interface
+in a new terminal. The game renderer still needs Vulkan. On Linux run
+`SLINT_BACKEND=winit-software ./bin/pinch64 --profile "$HOME/Pinch64 test"`.
+For the AppImage, replace `./bin/pinch64` with `./` followed by the
+downloaded filename. On Windows use a new PowerShell window and run
 
-The player includes the Microsoft Visual C++ runtime DLLs it needs, such as
-`vcruntime140.dll` and `msvcp140.dll`, beside `pinch64.exe`. If Windows
-reports one of them or a Qt DLL missing, the archive was not fully extracted:
-extract the complete archive again into a new folder. Never download
-individual DLLs.
-
-### Linux
-
-Run from a terminal in your graphical desktop. If you see
-`could not connect to display`, check that X11 or XWayland is running
-and accessible from that terminal. The `xcb-cursor` message can appear
-for other failures too.
-
-For a missing library or an XCB plugin that was found but could not load,
-check **both** files from the root of a trusted, verified extraction.
-
-```sh
-ldd ./bin/pinch64 ./plugins/platforms/libqxcb.so
+```powershell
+$env:SLINT_BACKEND = "winit-software"
+.\pinch64.exe --profile "$HOME\Pinch64 test"
 ```
 
-Look for `not found`. For a missing Qt library or plugin, extract the
-archive again with `tar -xzf`. For a missing system library, use your
-distribution's package manager. Here are examples for Debian 13.
+Close the terminal to return to normal startup.
 
-| Missing file | Package |
-| --- | --- |
-| `libOpenGL.so.0` | `libopengl0` |
-| `libxcb-cursor.so.0` | `libxcb-cursor0` |
-| `libxcb-icccm.so.4` | `libxcb-icccm4` |
-| `libxkbcommon-x11.so.0` | `libxkbcommon-x11-0` |
-
-Retry the same launch command. If GLX or OpenGL fails to initialize,
-check the desktop's OpenGL driver. A clean `ldd` result cannot confirm
-a working driver.
-
-## Replace the Qt libraries
-
-The player loads Qt as ordinary shared libraries and plugins, so you can
-use your own Qt build in their place. `MANIFEST.json` lists the deployed
-files. The release notes link to the release that offers the unmodified Qt
-and ICU sources.
-
-- **Linux.** The player finds Qt through its RUNPATH
-  (`$ORIGIN:$ORIGIN/../lib`), so `bin/` is searched before `lib/`;
-  `LD_LIBRARY_PATH` takes precedence over both.
-  `bin/qt.conf` points Qt at the package root, so plugins load from
-  `plugins/` and QML modules from `qml/`. Replace a library such as
-  `lib/libQt6Core.so.6.12.1`, keeping its `.so.6` link, or the matching
-  plugin or QML module.
-- **Windows.** Qt's DLLs sit beside `pinch64.exe` at the top of the package,
-  which Windows searches first. `qt.conf` there points Qt at `plugins/` and
-  `qml/`. Replace `Qt6Core.dll` and the others in place.
-
-A replacement must be a Qt 6.12.1 build with the same modules, such as a
-modified build of the published sources, because the player's compiled QML
-uses Qt private API. To build the player against a different Qt,
-use the source archive of the same release and its Qt player build guide,
-`frontend/qt/README.md`.
+If you report a problem, include the action, symptom and any visible
+error. Include the commit and target from `MANIFEST.json` for an extracted
+archive. For the Linux x64 AppImage, include the commit from the release
+notes and mention the AppImage. Remove personal paths. Keep games, saves
+and private logs local.

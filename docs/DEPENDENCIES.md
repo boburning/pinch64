@@ -93,10 +93,11 @@ apply to their recorded inputs.
 
 ### Agent workflow inputs
 
-The instruction-only [repository skills](SKILLS.md) include a narrowed Qt QML
-adaptation. Its [source and license fingerprints](../tools/skills/provenance.json)
-pin the reviewed upstream revision; the complete BSD-3-Clause notice travels
-with both discovery copies. No upstream executable components are adopted.
+The instruction-only [repository skills](SKILLS.md) record active
+third-party adaptations in the [provenance file](../tools/skills/provenance.json).
+The retired QML workflow keeps its [source fingerprints](../tools/skills/evals/retired-qml/provenance.json)
+and [BSD-3-Clause notice](../tools/skills/evals/retired-qml/LICENSE.txt)
+beside its evaluation. Neither discovery catalog loads it.
 The [candidate assessment](audits/2026-12-11-agent-skills.md) records other
 dispositions. Use normal reviewed updates; skill instructions are not trusted
 merely because they come from an official or popular collection.
@@ -109,43 +110,81 @@ iterator API requires the exact version pin. The resolved path uses `flate2`
 and Rust `zlib-rs` for Deflate, with explicit stream-end and byte-count
 checks. `crc32fast` verifies each eligible cartridge's decoded CRC.
 Other compression methods and encryption
-features are disabled. The standalone Cargo targets enable this host capability
-by default. The headless diagnostic, libretro core and Android shell keep their
+features are disabled. The player service enables `pinch64-host/archive-content`.
+The headless diagnostic, libretro core and Android shell keep their
 existing delivery contracts. No native compression library or process is needed.
 See the [loading contract](ARCHITECTURE.md#local-cartridge-content-preparation).
 
-### Native Qt player
+### Standalone player
 
-The player uses the public Qt 6.12 SDK, starting at 6.12.1, for Qt Base
-(Core, GUI, Widgets and platform support) and Qt Declarative (QML, Quick,
-Quick Controls, Layouts and Dialogs). Qt SVG supports the optional local SVG
-wordmark. CMake owns Qt
-discovery, QML compilation/resources and the native deployment script. The
-default Cargo workspace, libretro and headless builds do not require a Qt SDK.
-See the [player build](../frontend/qt/README.md) for exact scope and commands.
+`pinch64-player` owns the session, controller, progress and audio services.
+Only `pinch64-slint` depends on the UI toolkit. Build its `pinch64` binary with
+`--features player` to select the reference CPU and native RSP. The opt-in
+`native-cpu` feature also enables the player. The workspace includes a
+headless binary with the same filename, so select the package explicitly.
 
-Use publicly available builds with an active security update path. The first
-player's Qt 6.8.3 evidence is historical at that SDK. Later patches in its LTS
-series require commercial access. The Qt Company publishes 6.12.1 for
-open-source use and lists fixes for affected Qt Base and Declarative components.
-Follow the [published security advisories](https://www.qt.io/security-advisories)
-and qualify the next public patch or series against the existing player workflow
-as maintenance coverage changes. Commercial LTS dates do not set the public
-patch availability for Pinch64.
+The [Slint 1.19.1 release](https://github.com/slint-ui/slint/releases/tag/v1.19.1)
+was rechecked on December 18, 2026. The [project](../crates/pinch64-slint/slint-project.json)
+selects language edition 1.19. The build script selects Fluent and embeds
+the resources as files. Keep runtime and build tooling in the same minor
+series because of the [versioned Winit API](https://docs.rs/slint/1.19.1/slint/winit_030/).
+Renovate groups the Slint release family. Update the exact backend selector, internal testing backend and build-time
+parser with the toolkit. Check the release notes and refresh both target
+graphs. Only the build script uses the internal compiler API. It reads the
+same Slint syntax used by `slint-build` to generate the development
+translations in Cargo's output directory. No translation utility or locale
+file is required at installation. Keep the testing backend in tests.
 
-The player links ordinary Qt shared libraries and plugins. Qt provides LGPLv3
-terms for the applicable modules, subject to the terms and third-party notices
-of the exact redistributed files. M5-05 owns the corresponding Qt/application
-source and license delivery, replacement of shared libraries, third-party
-notices and runtime/plugin inventory for a public package. The local staging
-command is for integration testing. See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-obligations).
+Use this check with each of `x86_64-pc-windows-msvc` and
+`x86_64-unknown-linux-gnu` as `TARGET`.
 
-CXX-Qt's [CMake integration](https://kdab.github.io/cxx-qt/book/getting-started/5-cmake-integration.html)
-generates Rust-defined QObjects and binds Qt types. The first player keeps Qt
-objects and images in Qt and exchanges a small typed snapshot, commands and
-borrowed frame bytes with Rust. This uses the existing C ABI toolchains and
-keeps CXX-Qt off the build until a real Qt-bound Rust API needs it. Reassess if
-the boundary expands enough that generated bindings would remove manual code.
+```sh
+cargo tree --locked -p pinch64-slint --features player --target "$TARGET" -e normal,build -f '{p} {f}'
+cargo tree --locked -p pinch64-player -e normal,build,dev --prefix none
+```
+
+The two selected desktop graphs use Winit with FemtoVG/WGPU and software.
+Automatic initialization leaves the software startup override available.
+The Linux file chooser uses the desktop portal and requires a running
+session bus and a file chooser backend such as GTK. X11 requires
+`libxkbcommon-x11` at runtime. Fontconfig development files support the
+Linux build. Use the native chooser on Windows. The player reads and follows
+the portal's `org.freedesktop.appearance` contrast preference on Linux and
+the system contrast setting and palette on Windows. These subscriptions
+are optional. Without a settings service, the player keeps its ordinary
+light or dark colors. Keep the renderer and SDL builds and their notices.
+The production graph excludes Qt, the Slint
+interpreter, the testing backend, MCP, live preview and Skia. The lock and
+all-target audit include additional platform code, including the Apple
+Skia path. The small `tiny-skia` Rust rasterizer is a separate dependency.
+The service, core, headless and libretro graphs exclude Slint.
+
+Choose [Slint's GPLv3 option](https://github.com/slint-ui/slint/blob/v1.19.1/LICENSE.md).
+Preserve the GPL-3.0-only notices when distributing the combined GPLv3
+player and its corresponding source. Pinch64's own sources remain under
+GPL-3.0-or-later. Preserve copyright, attribution and license texts for the
+chosen packages and their bundled resources. Review the [Slint resource
+declarations](https://github.com/slint-ui/slint/blob/v1.19.1/REUSE.toml)
+separately from the crate licenses. In particular, cover the [Fluent
+icons](https://github.com/microsoft/fluentui-system-icons/blob/main/LICENSE),
+the [Android spline](https://github.com/slint-ui/slint/blob/v1.19.1/internal/core/animations/simulations/android/spline.rs)
+and the [Wayland title font](https://github.com/PolyMeilex/sctk-adwaita/blob/d5f343c45c04d4a026db57f76760819b7325db00/src/title/ab_glyph_renderer.rs)
+(Cantarell, OFL 1.1). Check redistributable sources for additional assets
+even when a renderer or style is absent from a binary. Include the
+[clipboard-win license](https://github.com/DoumanAsh/clipboard-win/blob/a71229f8eab05000491982a0e6b4b3e66b3e0c6c/LICENSE)
+and [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/#distributing-executable-form)
+terms and source location for `option-ext`. The optional private branding
+directory stays external.
+
+#### Published Qt packages
+
+Keep the original source, notices and shared-library replacement
+instructions for existing Qt/ICU releases available. This includes Qt
+Base, Declarative and SVG libraries and plugins in the 6.12.1 packages.
+Retain the license texts of the files actually distributed. The
+[archived SDK inventory](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/docs/DEPENDENCIES.md#L458-L459)
+identifies the Linux and Windows archives and the original workflow pins.
+See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-obligations).
 
 ### Cargo graph
 
@@ -153,13 +192,22 @@ the boundary expands enough that generated bindings would remove manual code.
 | --- | --- | --- | --- | --- | --- |
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
-| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.1 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops and blocks, and RSP blocks (default in the desktop, libretro and Qt player builds) | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/af889753ac9218cb98eb0ed3ffd5e26ee8650c3e/cranelift) |
-| `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
+| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.1 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops and blocks, and RSP blocks (default in the desktop, libretro and standalone player builds) | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/af889753ac9218cb98eb0ed3ffd5e26ee8650c3e/cranelift) |
+| `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030`, `unstable-wgpu-30` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
+| `slint-build` 1.19.1, `i-slint-backend-testing` 1.19.1 (exact) | `pinch64-slint` | Build-time UI compiler and test-only backend | Default build features and test-only `renderer-software` | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
+| `rfd` 0.18.0 | `pinch64-slint` | Native file and folder choosers | `xdg-portal` only | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
+| `zbus` 5.19.0 | `pinch64-slint` | Linux desktop contrast preference and change notifications | No defaults. `async-io` | MIT | [zbus](https://docs.rs/zbus/5.19.0/zbus/) |
+| `futures-lite` 2.7.0 | `pinch64-slint` | Read Linux settings signals asynchronously | Default | Apache-2.0 OR MIT | [futures-lite](https://docs.rs/futures-lite/2.7.0/futures_lite/) |
+| `async-io` 2.7.0, `x11rb` 0.13.2, `url` 2.5.9 | `pinch64-slint` | Receive [XDND](https://www.freedesktop.org/specifications/xdnd/) offers on X11 and decode a single local file URI | Default | MIT OR Apache-2.0 | [async-io](https://docs.rs/async-io/2.7.0/async_io/), [x11rb](https://docs.rs/x11rb/0.13.2/x11rb/), [url](https://docs.rs/url/2.5.9/url/) |
+| `windows` and `windows-core` 0.62.2 | `pinch64-slint` | Windows contrast mode, system colors, change notifications and [copy-only drops](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop) | Default, `Foundation`, `UI_ViewManagement`, `Win32_Graphics_Gdi`, `Win32_System_Com_StructuredStorage`, `Win32_System_Ole`, `Win32_System_SystemServices`, `Win32_UI_Shell` | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.62.2/windows/), [windows-core](https://docs.rs/windows-core/0.62.2/windows_core/) |
+| `dirs` 6.0.0 | `pinch64-slint` | Local data directory for unchanged profile location | Default | MIT OR Apache-2.0 | [dirs](https://docs.rs/dirs/6.0.0/dirs/) |
+| `getrandom` 0.4.4 | `pinch64-player` | Nonzero Controller Pak serials from the OS | Default | MIT OR Apache-2.0 | [getrandom](https://docs.rs/getrandom/0.4.4/getrandom/) |
+| `clap` | `pinch64-headless`, `pinch64-desktop`, `pinch64-slint` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-core`, `pinch64-headless`, `pinch64-desktop` | Snapshot state types (D31); typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `postcard` 1.2.0 | `pinch64-core` | Persistent snapshot payload (D31) | `alloc` only (`default-features = false`: no `heapless`) | MIT OR Apache-2.0 | [jamesmunns/postcard](https://github.com/jamesmunns/postcard) |
-| `crc32fast` 1.5.6 | `pinch64-core`; optional `pinch64-host` (`archive-content`) | Snapshot trailer (D31); decoded ZIP entry CRCs | default (`std`) | MIT OR Apache-2.0 | [srijs/rust-crc32fast](https://github.com/srijs/rust-crc32fast) |
+| `crc32fast` 1.5.6 | `pinch64-core`, `pinch64-host`; `pinch64-headless` tests | Snapshot trailer (D31); decoded ZIP entry CRCs; BPS patch checksums | default (`std`) | MIT OR Apache-2.0 | [srijs/rust-crc32fast](https://github.com/srijs/rust-crc32fast) |
 | `serde_json` | `pinch64-headless`, `pinch64-desktop` | `pinch64-case`, `pinch64-result`, `pinch64-cartridge-run` and `pinch64-cartridge-startup` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
-| `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, opt-in `pinch64-qt` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
+| `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, `pinch64-player` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Select native build options | Linux `no-link`, all targets `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
 | `jiff` 1.1.1 | `pinch64-host` | Local date, time and UTC offset that seed and correct a cartridge clock (`cartridge_clock::WallClock::now`) | `std`, `tz-system`, `tzdb-zoneinfo`, `tzdb-concatenated`, `tzdb-bundle-platform` (no `perf-inline`, `tz-fat`, `serde` or logging) | Unlicense OR MIT | [BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
 | `jni` | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
@@ -223,7 +271,7 @@ the boundary expands enough that generated bindings would remove manual code.
   without default features for the target's `O_NONBLOCK` value. The standard
   library opens and locks the file. This adds no package or native library.
 - **CPU and RSP compilation.** RSP blocks (`native-rsp`) are built by default
-  into the desktop, libretro and Qt player and run by default on x86-64; CPU
+  into the desktop, libretro and standalone player and run by default on x86-64; CPU
   compilation stays opt-in.
   `pinch64-native` uses Cranelift's module for
   allocation, linking, finalization and executable-memory release. Pinch64
@@ -250,7 +298,7 @@ the boundary expands enough that generated bindings would remove manual code.
   four Wasmtime-repository crates ship no license file, so it packages
   `cranelift-codegen`'s text for them. The reference headless build uses
   neither the optional native crate nor the Cranelift graph. No Wasmtime runtime or persistent cache is included.
-- **SDL3 native build (desktop diagnostic and Qt player).**
+- **SDL3 native build (desktop diagnostic and standalone player).**
   Both desktop frontends link a static SDL from the pinned `sdl3-src` crate.
   On Linux the [shared SDL build script](../crates/pinch64-sdl/build.rs)
   stages the source under Cargo’s output directory and uses Git to apply
@@ -293,14 +341,13 @@ the boundary expands enough that generated bindings would remove manual code.
   X11, Wayland, ALSA, PulseAudio, PipeWire, JACK, sndio, D-Bus and udev at run
   time. Building needs CMake, a C compiler and those development headers
   (SDL's `docs/README-linux.md`); `Required` installs the Ubuntu 24.04 list in
-  [`ci.yml`](../.github/workflows/ci.yml) and prints SDL's effective
+  its [native setup](../.github/actions/native-setup/action.yml) and prints SDL's effective
   configuration. Optional FriBidi, libthai and liburing support stays off
   because their headers are not installed. Ubuntu 24.04 has no SDL3 package,
   so building from source is the supported route there. `pinch64-sdl` owns
   the source build's feature selection and shared input and audio services.
-  Both desktop frontends depend on it. The Qt player resolves its own renderer
-  via `pinch64-host` and has no Cargo edge to the desktop diagnostic or its
-  CLI and JSON dependencies. The core, headless, host and libretro crates do
+  Both desktop frontends depend on it. The standalone player resolves its
+  renderer via `pinch64-host` without a Cargo edge to the diagnostic. The core, headless, host and libretro crates do
   not link SDL.
 - **SDL3 vendored licenses.** SDL is Zlib. With this feature selection, the
   desktop binary links vendored `src/video/yuv2rgb` (BSD-3-Clause). SDL's
@@ -351,15 +398,15 @@ the boundary expands enough that generated bindings would remove manual code.
     them, plus `native/shim.cpp`, with the host C/C++ compiler through `cc`. It
     declares `links = "pinch64_parallel_rdp"`. See
     [paraLLEl-RDP integration](#parallel-rdp-integration).
-- **Graphics boundary.** `pinch64-rdp` is a workspace member outside
-  `default-members`. Only `pinch64-host`'s optional `rdp` feature depends on
-  it, which the optional `rdp` features of `pinch64-desktop`,
-  `pinch64-headless` and `pinch64-libretro` forward; the Qt crate's opt-in
-  `player` feature also enables the host renderer. No workspace crate enables
-  these features by default. Plain `cargo build` and `cargo test` therefore
-  need no paraLLEl-RDP submodule, C++ compiler or Vulkan for the renderer;
-  `--workspace`, `-p pinch64-rdp`, the applicable `rdp` features, and the
-  Qt `player` feature include it.
+- **Graphics boundary.** `pinch64-rdp` and `pinch64-player` are outside
+  the workspace default members. The player service enables
+  `pinch64-host/rdp`, including in service tests without Slint. The
+  `pinch64-slint` binary requires the `player` feature, which selects that
+  service. Desktop diagnostics, headless and libretro forward their
+  optional `rdp` features to the host. Plain `cargo build` and
+  `cargo test` at the workspace root omit the renderer. Building the
+  whole workspace, the service, the player with its UI, or an adapter
+  with `rdp` requires the renderer submodule and a C++ compiler.
 - **Licenses.** Use the resolved Cargo graph for package licenses and
   [deny.toml](../deny.toml) for the Cargo license policy. The workspace uses
   `GPL-3.0-or-later`. APFloat and applicable Cranelift/Wasmtime packages use
@@ -395,9 +442,9 @@ the boundary expands enough that generated bindings would remove manual code.
 as the single advisory, license, source and ban check. It covers:
 
 - every target, not just the build host, with all workspace features enabled
-  (including the optional native CPU, renderer and Qt player integrations).
+  (including the optional native CPU, renderer and standalone player integrations).
   This checks the resolved Cargo graph; it does not qualify native binaries,
-  Qt modules, Android Gradle artifacts, or every feature combination;
+  native system libraries, Android Gradle artifacts, or every feature combination;
 - RustSec vulnerability, unsound and unmaintained notices across the whole
   graph (`unsound` and `unmaintained` set to `all`; cargo-deny's default checks
   only direct dependencies), plus yanked crates;
@@ -428,6 +475,32 @@ sources ok`. Cargo found no duplicate versions and the lint found no unused
 crate dependencies. As a negative check, removing `MIT` from the allow-list made the
 license check fail, and so did emptying `allow-registry` for the sources check.
 
+For [#370](https://github.com/boburning/pinch64/issues/370), cargo-deny 0.22.3
+against RustSec revision `5d94d31d658764648610f41b095c1408ac29fa34` passed
+all four checks with 28 duplicate warnings on the initial desktop graph.
+They include platform bindings, WGPU, windowing, text and font libraries,
+and build-time macros. Keep their supported versions and review changes
+with `cargo tree --locked --workspace --all-features -d --target all`.
+The license check includes development dependencies. The additional GPLv3,
+BSD, ISC, Boost and MPL exceptions are per crate and version. Removing the
+Slint permission or omitting a required caller of the font parser from
+the advisory exception caused the respective checks to fail.
+
+Six transitive **unmaintained** notices have no fixed version at adoption.
+The [advisory policy](../deny.toml) limits each exception to the listed
+direct callers at their recorded versions through the review deadline of
+March 1, 2027. This pins the callers, so review the affected packages too on
+each lockfile change. The desktop integration owner should replace each
+exception at the first compatible update or reassess it before expiry.
+No vulnerability, unsoundness or yanked release is exempted.
+
+| Notice | Dependency at adoption | Why present and what to recheck |
+| --- | --- | --- |
+| [0192](https://rustsec.org/advisories/RUSTSEC-2026-0192) | `ttf-parser` 0.25.1 | Wayland window titles through sctk-adwaita, ab_glyph and owned_ttf_parser. Follow the font stack's parser update. |
+| [0370](https://rustsec.org/advisories/RUSTSEC-2026-0370), [0371](https://rustsec.org/advisories/RUSTSEC-2026-0371), [0372](https://rustsec.org/advisories/RUSTSEC-2026-0372) | `zvariant` and `zvariant_derive` 5.15.1, `zbus_names` 4.3.5 | Desktop settings and AT-SPI use the zbus 5 types and macros. Follow the coordinated zbus 6 migration and test both accessibility and desktop behavior. |
+| [0441](https://rustsec.org/advisories/RUSTSEC-2026-0441) | `pin-utils` 0.1.1 | Slint tools depend on spin_on. Check for a move to standard pinning. |
+| [0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) | `chrono` 0.4.46 | Slint calendar controls use host dates. Follow the toolkit's time dependency separately from guest time. |
+
 The advisory check downloads the database, so its result depends on the date.
 `Required` runs it on each PR and main integration. The same workflow runs
 weekly to reassess advisories when `Cargo.lock` is unchanged. CI downloads the
@@ -441,15 +514,16 @@ execution.
 | Rust, Cargo, rustfmt, Clippy | `rust-toolchain.toml` (1.100.1, minimal profile) | Rustup, `static.rust-lang.org` | All builds and checks |
 | C linker driver, binutils, C library headers | Host packages (`build-essential` on Debian 13) | OS distribution | Native Linux GNU linking |
 | `aarch64-unknown-linux-musl` target with `rust-lld` | Same Rust release | Rustup | Optional ARM64 cross-link check |
-| GitHub-hosted `ubuntu-24.04` runner, `actions/checkout`, `actions/setup-node`, `Swatinem/rust-cache`, `actions/cache` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24, rust-cache v2.9.3, cache v6.1.0) | GitHub Actions | `Required` CI and the optional Qt player workflow; caches are saved only by `main`, and the Qt archives are checked by SHA-256 on every run |
+| GitHub-hosted `ubuntu-24.04` and `ubuntu-24.04-arm` runners, `actions/checkout`, `actions/setup-node` and `Swatinem/rust-cache` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24, rust-cache v2.9.3) | GitHub Actions | `Required` CI (the Arm64 runner is free for public repositories and takes Rust from Rustup like the others). The [native CI setup](../.github/actions/native-setup/action.yml) and the [Linux player checks](../.github/workflows/player.yml) save dependency caches only on `main`. Linux player candidates skip this cache. |
 | GitHub-hosted `windows-2025`, Visual Studio x64 tools and Windows SDK | Runner label and installed toolchain | [Windows runner image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md) | Optional Windows checks with the same pinned checkout action. The libretro package job uses the developer shell for the MSVC 14.44 libraries, headers and `dumpbin` with the image’s LLVM 20.1.8. The Windows player ships that toolset's Visual C++ runtime DLLs app-locally (the newest `Microsoft.VC143.CRT` redistributable beside the developer shell's `VCToolsRedistDir`, which on the VS 2026 image holds only v145): each release copies them from the runner image's current v143 redistributable, and Windows Update does not service app-local copies. |
 | LLVM (`clang-cl`, `lld-link`) | Installed tools on Windows, compiler and linker versions recorded in the archive | Windows runner image or local LLVM installation | Map build paths in native code, link the MSVC-target DLL with a reproducible timestamp. No LLVM tools are shipped. |
-| Git, ShellCheck, 7-Zip | Runner packages | Runner image | Checkout; shell checks inside actionlint; Qt archive extraction in the Qt player workflow |
-| actionlint | 1.7.12, CI archive SHA-256 in `ci.yml` | GitHub Releases | Workflow lint in `Required`; [`actionlint.yaml`](../.github/actionlint.yaml) declares hosted runner labels it does not know yet; when updating actionlint, drop the labels it now knows |
-| Renovate config validator | npm `renovate` version in `ci.yml`, updated by Renovate's `customManagers:githubActionsVersions` monthly to a release at least three days old. Its transitive npm dependencies are not locked (the package has no shrinkwrap), so it runs with install scripts disabled and only in PR runs, which cannot save the cache | npm registry | `renovate-config-validator --strict --no-global` in `Required` when a PR changes `renovate.json` or `ci.yml` |
-| Qt SDK for CI | Qt 6.12.1 online-repository build `6.12.1-0-202611180427` for Linux x86-64: Qt Base, Qt Declarative, Qt SVG and ICU archives, each SHA-256 in [`qt-player.yml`](../.github/workflows/qt-player.yml), extracted with the runner's 7-Zip. The version and archive names come from the repository's `Updates.xml`, the checksums from Qt's `<archive>.sha256` files, confirmed against a fresh download | `download.qt.io` | Standalone checks are optional. [Preview releases](DEVELOPMENT.md#preview-releases) require both Qt workflows. Linux supplies the player plus Qt and ICU sources. For a patch, manually refresh both SDK build IDs and checksums together and check the [source pins](../tools/package/qt.py). A 404 usually means Qt republished the build under a new ID. |
-| Qt SDK for Windows checks | Qt 6.12.1 build `6.12.1-0-202611180427` for MSVC 2022 x64. Qt Base, Declarative, SVG, Tools and Translations, pinned by SHA-256 in [windows-qt.yml](../.github/workflows/windows-qt.yml) | [Qt repository metadata](https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/Updates.xml) and archive mirror lists, verified against fresh downloads | Build and install check with 7-Zip, CMake and Ninja. Standalone checks upload neither SDK nor player. For a release, Windows supplies the player ZIP and Qt translations source. |
-| CMake, C compiler, X11/Wayland/ALSA/PulseAudio/PipeWire/JACK/sndio/D-Bus/udev headers | Host packages, per SDL's `docs/README-linux.md`; Ubuntu 24.04 list in `ci.yml`, copied in `qt-player.yml` | OS distribution | Building SDL for `pinch64-desktop` |
+| Git and ShellCheck | Runner packages | Runner image | Checkout and shell checks inside actionlint |
+| actionlint | 1.7.12, CI archive SHA-256 in `ci.yml` | GitHub Releases | Workflow lint in the repository checks that `Required` gates; [`actionlint.yaml`](../.github/actionlint.yaml) declares hosted runner labels it does not know yet; when updating actionlint, drop the labels it now knows |
+| Renovate config validator | npm `renovate` version in `ci.yml`, updated by Renovate's `customManagers:githubActionsVersions` monthly to a release at least three days old. Its transitive npm dependencies are not locked (the package has no shrinkwrap), so it runs with install scripts disabled and only in PR runs, which cannot save the cache | npm registry | `renovate-config-validator --strict --no-global` in the repository checks that `Required` gates, when a PR changes `renovate.json` or `ci.yml` |
+| Linux player build and checks | Runner packages from Ubuntu, including Fontconfig, Xvfb, Xauth, Python Xlib, XKB, Mesa Vulkan drivers, SquashFS tools and FUSE 3 | [Linux player workflow](../.github/workflows/player.yml) | Build the UI and the native libraries, run the Slint controls and check guest pixels and progress under X11. Candidate builds produce the archive and AppImage. |
+| Windows player build and checks | Pinned Rust toolchain, MSVC and Windows SDK on `windows-2025` | [Windows player workflow](../.github/workflows/windows-player.yml) | Test the controls, rebuild from offline source and open and close the extracted player outside the source tree. A candidate supplies the player ZIP. |
+| AppImage runtime and its build root | AppImage type2-runtime commit `fedfad5` (MIT), built in CI by [`appimage.py`](../tools/package/appimage.py) from libfuse 3.15.0 (LGPL-2.1, with the runtime's patch), squashfuse 0.5.2 and zstd 1.5.7 release archives, in the Alpine 3.21.10 minirootfs. It links Alpine's `musl-dev` 1.2.5-r12 (musl 1.2.5 with the patches of aports `5245849`) and the GCC startup objects and libgcc of Alpine's `gcc`. The commits, the minirootfs, every archive and the `musl-dev` revision are pinned in `appimage.py`. The AppImage records the versions of the remaining Alpine packages | GitHub (runtime, libfuse, squashfuse, zstd, the aports mirror), `dl-cdn.alpinelinux.org`, `distfiles.alpinelinux.org` or `musl.libc.org`, Docker on the runner | The Linux AppImage in [Slint candidate and release runs](../.github/workflows/player.yml). Two runtime builds and two packs must match byte for byte. A release must offer every source archive. To update, change the pins together and rerun a candidate. A new `musl-dev` revision in Alpine stops the build until its pin and the aports commit move together. Other Alpine packages can change the runtime's bytes between runs, never within one. |
+| CMake, C compiler, X11/Wayland/ALSA/PulseAudio/PipeWire/JACK/sndio/D-Bus/udev headers | Host packages, per SDL's `docs/README-linux.md`; Ubuntu 24.04 list in `.github/actions/native-setup/action.yml`, also installed by [the Linux player workflow](../.github/workflows/player.yml) | OS distribution | Building SDL for `pinch64-desktop` |
 | `libretro.h` | libretro-common `ae22deb`, SHA-256 `469b0fbe…f9da`, MIT | GitHub (`libretro/libretro-common`) | Source of the committed binding in `pinch64-libretro` (see its README); not needed to build |
 | Python, GNU tar, binutils (`objdump`, `ld`) | Python 3.9 or later; host packages | OS distribution | [`tools/package`](../tools/package/README.md) libretro package build and its CI unit tests |
 | bindgen-cli with libclang | 0.73.2; libclang 18 | crates.io; OS distribution | Optional regeneration check of the libretro binding |
@@ -771,6 +845,31 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   renderer because host writes may already have changed the mapped bytes.
   Other internal upload paths still ignore the status. Remove the patch when
   the pinned export reports host publication errors to both callers.
+- **Rebuild scratch reuse.** A snapshot restore rebuilds the command
+  processor, and the pinned renderer then zero-fills about 56 MiB of new
+  scratch buffers at 1x, about 23 ms of CPU time per restore on lavapipe.
+  The [renderer patch](../crates/pinch64-rdp/native/scratch-reuse.patch)
+  lets the rebuilt renderer take over the retired one's TMEM instances,
+  span setups, binning and per-tile offset buffers, tile work list and
+  shaded color, depth, coverage and alpha tiles when size, domain and usage
+  match. The shim takes them only after the processor is idle. This is safe
+  only while every pass writes each of these buffers before it reads it:
+  TMEM instances before rasterization, each span line through
+  `max_y = yhi + 1` (the lookahead line), binning bits for every dispatched
+  group (coarse bits are read-modify-write but masked by `group_mask`),
+  per-tile offsets wherever a coarse bit is set, and shaded tiles wherever
+  depth blend reads them. One exception already exists upstream: a 1-cycle
+  pipelined TEXEL1 lookahead on a primitive covering all 1,024 lines, last in
+  its pass, reads one span slot past what the pass wrote. Fresh buffers give
+  zero there, a running processor gives older data, and after a restore it is
+  data from before the restore. The indirect dispatch counts, TMEM, hidden
+  RDRAM and the upscaling buffers carry state between passes and stay
+  excluded. The [rebuild fixture](../crates/pinch64-rdp/tests/rebuild_scratch.rs)
+  checks that all ten buffers are reused at 1x and 2x and that a textured,
+  depth-tested scene after a different one matches a fresh processor in
+  RDRAM and in the scanout, which at 2x includes the upscaled pass.
+  Recheck these shader rules on each renderer pin update. Remove the patch
+  when upstream reuses or stops zero-filling these buffers.
 - **Empty render-pass attachments.** The build stages Granite's Vulkan sources
   and applies the
   [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).
@@ -1136,9 +1235,12 @@ current releases, maintenance, features, and compatibility at adoption.
 | Commands and structured evidence | Clap; Serde/serde_json (adopted in M0-04; see [adopted inputs](#adopted-inputs)) | Command package and typed result/manifests. Define stable consumed schemas; do not grow a custom parser or report encoder unnecessarily. |
 | Errors, identity, observation | thiserror; BLAKE3; tracing | Add where useful. Preserve explicit guest outcomes, canonical bytes for digests, and bounded host logging separate from deterministic guest records. |
 | Compact snapshots | Postcard 1.2.0, adopted for persistent snapshots (D31; see the [Cargo graph](#cargo-graph)) | Bincode is unmaintained; Postcard's defaults selected an older heapless, so only `alloc` is enabled. The codec does not define compatibility: the core's source fingerprint refuses states from other builds, a CRC-32 trailer refuses damaged bytes, and decoding is bounded by the input. Floats are encoded as their bits. |
-| Standalone save replacement | Shared host writer (`write_state`) used by Qt and SDL. Evaluated and deferred atomic-write-file. | M4-03 qualifies ownership, durability and recovery across both callers and their filesystems. Qt holds a per-content lock and SDL requires exclusive explicit destinations. The [atomic-write-file 0.3.1](https://docs.rs/atomic-write-file/0.3.1/atomic_write_file/) trial (#36, Dec 2026) passed the desktop save, Pak and symlink tests. A failed commit left a temporary file behind, and the candidate added native/transitive inputs. Reassess a maintained facility when reproduced failure, temporary-file lifetime, or platform semantics justify changing the shared writer. |
+| Standalone save replacement | The Rust player service uses `SaveHistory::write` and the SDL diagnostic uses `write_state`. Both call the host’s `publish_state_file`. We evaluated and deferred atomic-write-file. | M4-03 qualifies ownership, durability and recovery across both callers and their filesystems. The player service locks cartridge saves, cartridge clocks and Controller Paks separately. For ordinary save writes on local Linux and Windows storage, both [lock the destination](../crates/pinch64-desktop/README.md#cartridges) from comparison through publication. The [atomic-write-file 0.3.1](https://docs.rs/atomic-write-file/0.3.1/atomic_write_file/) trial (#36, Dec 2026) passed the desktop save, Pak and symlink tests. A failed commit left a temporary file behind, and the candidate added native/transitive inputs. Reassess a maintained facility when reproduced failure, temporary-file lifetime, or platform semantics justify changing the shared writer. |
 | CPU floating-point reference | Berkeley SoftFloat/TestFloat; rustc_apfloat evaluation | Bounded M2 COP1 comparison/slow-path investigation. Check operation coverage, guest NaN/rounding/flag behavior, and instance state. These do not replace RSP vector semantics or require all runtime arithmetic in software. |
 | Focused testing and measurement | cargo test first; Proptest, cargo-fuzz, Criterion, or another tool at an actual need | Reuse generation/shrinking/benchmarks instead of custom frameworks. Preserve minimized regression inputs and independent expectations. Keep specialist toolchains separate when appropriate. |
+| Rollback session scheduler and peer protocol | [GGRS 0.13.0](../tools/ggrs-trial/README.md) (MIT OR Apache-2.0), trialled outside the workspace (Dec 2026). Adoption is deferred; see [the decision](MULTIPLAYER.md#ggrs-trial). | It schedules about as many saves, loads and advances as the in-repo rollback reference, and every trial layout matched the plain run. It brings `instant` 0.1 (RUSTSEC-2024-0384, BSD-3-Clause, not on the allow list) and `bincode` 1.3 (RUSTSEC-2025-0141), both unmaintained. Each save needs a checksum before GGRS knows which states it will check. Recheck when standalone rooms need a peer protocol. |
+| Standalone session transport | [Quinn 0.11.12](../tools/quic-trial/README.md) (MIT OR Apache-2.0) on rustls 0.23.49 with the `ring` provider, trialled outside the workspace (Dec 2026). Not adopted; see [the trial](MULTIPLAYER.md#quic-trial). | Two processes on loopback compared their session contracts (each file is trusted apart from its program, ports and timeline lines) over a pinned, mutually authenticated TLS 1.3 connection, carried inputs as datagrams with resends, and matched a plain run under loss, reordering and malformed datagrams in 8 of 8 runs of each case. No advisories. `ring`, `rustls-webpki` and `untrusted` (ISC terms) and `subtle` (BSD-3-Clause) are not on the allow list. rustls deprecates its `ring` provider (no post-quantum key exchange); its default `aws-lc-rs` provider needs a build measured on every target. Three- and four-peer rooms, host-routed and direct, also matched (60 of 60 runs). Recheck at adoption. |
+| BPS patches | `pinch64_host::patch`, written from the public-domain BPS specification (Dec 2026) | Evaluated at first use: `flips` 0.2.1 (GPL-3.0 bindings to C++ Flips, unchanged since 2020), `xps-rs` 0.1.0 (one release inside another application), `formatkit-patch` 0.2.5 (25 releases in a month, little use) and `rom-weaver-patches` 0.28.0 (AGPL-3.0). None offered a maintained, bounded decoder worth a new input for a format of four actions. Reassess when UPS, VCDIFF or patch creation is needed. |
 | Host audio queue | Existing host queue; rtrb only for a demonstrated SPSC gap | Preserve ownership and bounded full/empty/lifecycle behavior; avoid a second audio stack or a custom lock-free buffer. |
 | Hardware-table consistency | Existing [catalog reader](../tools/catalog/hardware_catalog.py) and [save-board verifier](../tools/catalog/save_boards.py) | M4-01 [#34](https://github.com/boburning/pinch64/issues/34) retains these constrained readers until repeated maintenance/drift or another real consumer justifies a shared structured source. Trial one table; require identical hardware choices, rejection of malformed/unsupported records and preserved source fingerprints/notices. Keep one editable authority and existing checks; stop if migration and generator upkeep outweigh demonstrated value. |
 
@@ -1689,7 +1791,10 @@ verification remain mandatory.
 
 ### Automation coverage
 
-[`renovate.json`](../renovate.json) covers Cargo manifests and `Cargo.lock`,
+[`renovate.json`](../renovate.json) covers Cargo manifests and `Cargo.lock`
+(except the unadopted [GGRS](../tools/ggrs-trial/README.md) and
+[QUIC](../tools/quic-trial/README.md) trials, whose own locks ship in no
+build; close their alerts with that note or refresh them there),
 `rust-toolchain.toml`, GitHub Actions (including Node and hosted runner labels),
 the paraLLEl-RDP gitlink, the Android Gradle plugin and Maven dependencies in
 Kotlin build files, and the Gradle wrapper. The existing workflow version preset
@@ -1697,8 +1802,7 @@ tracks the CI Renovate validator. A narrowly scoped regex manager uses Renovate'
 GitHub release attachments datasource to propose the actionlint tag and matching
 Linux x86-64 archive SHA-256. Update cargo-deny's version and checksum together
 by hand while Renovate cannot associate its filename-free checksum with the
-release archive. CI verifies both archives before executing them. Renovate does not
-track the Qt archives that the Qt player workflow checks; update them by hand.
+release archive. CI verifies both archives before executing them.
 Confirm coverage and artifact updates in the live dashboard and actual diffs when
 coverage changes.
 

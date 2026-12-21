@@ -7,189 +7,209 @@ digests. Neither command publishes anything.
 
 ## Standalone player candidate
 
-For [M5-05 #41](https://github.com/boburning/pinch64/issues/41) local testing.
-Use Python 3.9+, Ninja, Git, tar, and the native [Qt player prerequisites](../../frontend/qt/README.md#build-and-stage).
-Use a new short output path. On Linux use paths without spaces for the SDK,
-Cargo home and build. Use the open source Qt 6.12.1 SDK for the target
-compiler. The [Linux](../../.github/workflows/qt-player.yml) and
-[Windows](../../.github/workflows/windows-qt.yml) jobs pin their SDK archives
-by SHA-256. On Linux include ICU. Use an x64 Visual Studio Developer prompt
-for Windows with MSVC 14.44, its C++ redistributable and the Windows SDK; the
-player's Visual C++ runtime DLLs come from the newest redistributable folder
-beside `%VCToolsRedistDir%` with the toolset's CRT, `Microsoft.VC143.CRT` for
-14.44.
+Build a native x64 candidate on the host that will run it. The checked-in
+[Linux](../../.github/workflows/player.yml) and
+[Windows](../../.github/workflows/windows-player.yml) workflows list the
+host packages and select the compiler. No external game, profile or artwork
+is an input. Keep those files outside the source tree and output directory.
 
-From the checkout with `QtSdk` set to the SDK prefix, run on x86-64 Linux
+### Build the desktop player
+
+Use Git, the repository's Rust toolchain, a C and C++ compiler and CMake.
+SDL builds from source and the renderer builds the pinned paraLLEl-RDP
+export with the local patches. Initialize the renderer and run Cargo from
+the repository root. Use a new writable test profile when you start the
+result.
 
 ```sh
 git submodule update --init third_party/parallel-rdp-standalone
-python3 -I -B tools/package/qt.py --sdk "$QtSdk" --out target/pc --tests
-QT_QPA_PLATFORM=offscreen ctest --test-dir target/pc/build --no-tests=error --output-on-failure
+cargo build --locked --release -p pinch64-slint --no-default-features --features player --bin pinch64
 ```
 
-On Windows x64 use
-
-```bat
-git submodule update --init third_party/parallel-rdp-standalone
-python -I -B tools/package/qt.py --sdk "%QtSdk%" --out target\pc --tests
-```
-
-1. `qt.py` exports `HEAD` (or `--revision REV`) and the pinned renderer
-   from local Git objects. The checkout must have the renderer commit.
-   Changes to game and player source in the working tree stay out. The
-   package recipe and [player guide](PLAYER.md) come from the checkout
-   running the command. Keep these at the same reviewed revision for a pinned run.
-2. It builds a new CMake Release tree under `build/` with the reference CPU,
-   native RSP support and the normal SDL and Vulkan paths. `--tests` also
-   builds the native test and its fixtures outside the install. Cargo
-   uses locked versions and needs registry access or cached sources.
-3. It installs into `stage/`, checks the runtime layout and records the files,
-   digests, links, tools and source identity in `MANIFEST.json`. The Linux
-   tar.gz keeps relative library links and execute permissions. The Windows
-   ZIP uses ordinary files. The command extracts its own archive into
-   `unpacked/` and checks the full inventory before giving the archive its
-   final name. Keep the archive digest separately.
-4. `--verify` builds the same commit again under `verify/` with the same
-   options and requires a byte-identical archive. Candidate and release runs
-   of the Qt workflows use it. By hand, repeat with the same options and a
-   different new directory and compare both printed digests and manifests.
-   The same recipe, Qt SDK and compiler give the same bytes; differences in
-   any of them can change bytes. Verify each delivered artifact
-   independently. A successful extraction alone says nothing about
-   reproducibility across toolchains.
-
-The package also holds `SBOM.cdx.json`, a CycloneDX 1.5 bill of materials
-for the player. It lists the linked crates, SDL, the bundled native sources
-and the Rust standard library as for the [libretro core](#libretro-core).
-It also lists the deployed Qt modules (Qt's translations too where
-deployed), with their release tag and source archive and the commit the
-SDK's SPDX document records, and
-ICU on Linux or, on Windows, the Microsoft redistributables windeployqt adds
-and the Visual C++ runtime DLLs CMake's `InstallRequiredSystemLibraries`
-installs beside the player.
-A Qt module's license expression covers Qt's own code; the SDK's SPDX
-document, copied to `qt-sbom/`, lists the third-party code each module
-bundles. `THIRD_PARTY.md` names the same Qt sources. The command fails if
-the SDK lacks those SPDX documents, or if a shared library at the package's
-top on Windows or in `lib/` on Linux is not a Qt, ICU (Linux) or known
-Microsoft file. The Windows package keeps `pinch64.exe`, its DLLs and
-`qt.conf` at the top, so it starts with a double-click; Linux keeps `bin/`.
-`qt-sbom/` also holds the SDK's `config_<module>.opt` and `.summary` files,
-where the SDK has them, which record how Qt configured its binaries.
-
-`--qt-sources DIR` adds the Qt license texts, notices and source list that
-a public Qt package needs. `DIR` holds the upstream source archives of the
-deployed Qt modules and, on Linux, of ICU; `qt.py` pins them by SHA-256
-(`QT_SOURCES`, `ICU_SOURCES`) and fails if an expected archive is missing or
-differs from its pin. From them it puts the license texts named by the
-deployed modules' SDK inventories into `licenses/Qt/` (Qt is used under the
-LGPL, so the commercial license is left out) and writes
-`licenses/Qt/NOTICES.md` with each inventoried component's license and
-copyright (system libraries aside) and the acknowledgements the IJG,
-FreeType and Imlib2 terms ask for. ICU, which the Linux package ships, gets
-`licenses/ICU/LICENSE`. `THIRD_PARTY.md` and `MANIFEST.json` (`qt_sources`)
-list the archives with their digests. The archives stay outside the
-package: the Qt ones are the corresponding Qt source that a release of the
-package must offer, and ICU's is its upstream release, offered for
-convenience. Preview releases link to one `qt-sources-<Qt version>-<pin digest>`
-release that holds them.
-Without the option, `THIRD_PARTY.md` says the texts are missing. Fetch them
-once with
+- On Windows use a Visual Studio x64 developer prompt with MSVC 14.44,
+  the Windows SDK and Ninja. Start `target\release\pinch64.exe`.
+- On Ubuntu 24.04 install the development headers for Fontconfig, audio,
+  input and the desktop. Use a working Vulkan driver and loader. Start
+  `target/release/pinch64`. The package boot check also needs Xvfb, xauth,
+  python3-xlib and a Vulkan device. CI uses Mesa's software Vulkan driver.
 
 ```sh
-for m in qtbase qtdeclarative qtsvg qttranslations; do
-  curl -fLO https://download.qt.io/archive/qt/6.12/6.12.1/submodules/$m-everywhere-src-6.12.1.tar.xz
-done
-curl -fLO https://github.com/unicode-org/icu/releases/download/release-73-2/icu4c-73_2-src.tgz
+sudo apt-get install build-essential cmake pkg-config libfontconfig-dev fonts-dejavu-core \
+    libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
+    libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+    libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libxkbcommon-x11-0 \
+    libwayland-dev wayland-protocols libdecor-0-dev libdrm-dev libgbm-dev \
+    libgl-dev libegl-dev libdbus-1-dev libibus-1.0-dev libudev-dev \
+    libvulkan1 mesa-vulkan-drivers xvfb xauth python3-xlib
 ```
 
-`qttranslations` is used on Windows only and ICU on Linux only.
+The production player uses the reference CPU and native RSP. Its Slint
+interface uses Winit with FemtoVG and WGPU by default. Software UI startup
+is available separately. The guest still uses the Vulkan renderer.
+[PLAYER.md](PLAYER.md) explains profile selection and how to start an
+extracted player from any directory.
 
-`--source` also writes `pinch64-<commit>-source.tar.gz` into the output
-directory. It is the same archive that `libretro.py --source` writes for the
-commit on the same host, and the corresponding source of Pinch64 for both packages. The Qt
-player builds from the unpacked archive without the network
-(`CARGO_NET_OFFLINE=true`). Writing it runs `cargo vendor` offline, so the
-Cargo registry must hold every locked crate, as after `cargo fetch --locked`.
-It does not hold the Qt sources, nor ICU's on
-Linux; `--qt-sources` names the Qt archives a public release must offer
-with the Qt package. Preview releases link to a separate Qt sources release
-that holds them. See
-[Qt obligations](../../docs/DEPENDENCIES.md#native-qt-player) and
-[M5-05 #41](https://github.com/boburning/pinch64/issues/41).
+### Make a candidate
 
-On Windows the recipe asks the PE linker for a content-derived stamp
-(`/Brepro`). The MSVC 14.44 compiler also needs `/d1trimfile` for the
-build, Cargo and SDK roots. This keeps source locations in SDL and the
-renderer relative while preserving the file names in diagnostics. The
-[CL variable](https://learn.microsoft.com/en-us/cpp/build/reference/cl-environment-variables)
-passes the options through nested builds and has a 1,024-character limit.
-These switches are toolset-specific. Check them again on compiler upgrades.
-The recipe checks the configured linker flags and rejects literal roots
-found in the staged executable before archiving it. Check the whole package
-for private data before distributing any files.
+Use Python 3.11 or newer, tar and a short, fresh output path. The
+Windows compiler tools must include the matching x64 Visual C++ release
+redistributables. On Linux use paths without whitespace for Cargo and
+build inputs. Use `python` for the same commands on Windows.
 
-Keep the build through linking, packaging, CTest and any other checks that
-use it. Save the archive, digests and verification evidence outside the output
-tree before [cleanup](../../docs/DEVELOPMENT.md#build-output-cleanup).
-Treat the fresh output directory as one temporary package build. It includes
-source, staged files and CMake outputs. CMake can create `build/rust` before
-Cargo runs, so it may lack a Cargo cache tag. Never add a tag to bypass a
-cleanup refusal. Release the verified temporary directory through its owner.
+```sh
+cargo fetch --locked
+python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --tests --source --verify
+```
+
+- The script exports the named commit and pinned renderer, builds a
+  release binary, checks the selected target graph and stages the player.
+  Use the script from the revision being packaged. The script does not
+  include uncommitted changes in the export.
+- `--tests` runs the player service and generated UI tests with inspection
+  enabled **after** staging the production binary. The expected controls
+  and progress cases must appear and pass. This uses a semantic test
+  backend. It cannot establish a native picker or live GPU presentation.
+- `--source` writes the corresponding source with versioned crates from
+  the Cargo cache. With `--verify` the script rebuilds it offline under a
+  second path with an empty Cargo home and compares the complete player
+  archives. Without `--source`, verification repeats the Git export.
+  Compare on the same host with the same toolchain. A successful offline
+  comparison writes a `.source-sha256` file next to the player with the
+  player archive digest and the digest of every source path and file body.
+- The outputs are `pinch64-player-<commit12>-x86_64-pc-windows-msvc.zip`
+  or `pinch64-player-<commit12>-x86_64-unknown-linux-gnu.tar.gz`, plus
+  `pinch64-<commit12>-source.tar.gz` when requested. Keep build directories
+  private. Preserve the candidate and evidence before retiring those
+  directories under the [cleanup procedure](../../docs/DEVELOPMENT.md#build-output-cleanup).
 
 ### Verify the installed player
 
-Extract the archive again to a new path outside the build. Move the build,
-stage and SDK aside. Clear SDK additions to the search paths. Follow
-[PLAYER.md](PLAYER.md) in the extracted tree using a fresh profile, then
-repeat on an isolated copy of an earlier profile. Keep the previous player
-and untouched profile together. Check loaded library paths and actual game
-display, input and audio. Start with an ordinary save. Drop a ZIP containing
-that game, cancel and retry a duplicate-name selection, and confirm progress
-again after opening via the picker in another process. Check cartridge,
-Controller Pak and settings bytes, the other game's progress and unchanged
-sources. Record any manual fixes and keep the exact archive, platform,
-driver, effective settings and results together locally.
+Verify a trusted package from this build with
+`python3 -I -B tools/package/check_player.py PACKAGE`. The checker compares
+the manifest with every installed file, checks engine selection, executable
+layout and license texts, and requires the Windows runtime DLLs. It does
+not authenticate a download. Use the release checksums before opening one.
 
-Before claiming clean startup, repeat on a disposable system without a
-development SDK. Check the archive digest, record the OS and installed
-runtimes, and try Home before installing anything. If it fails, keep the
-first error and follow [the startup steps](PLAYER.md#if-home-does-not-open).
-Change one prerequisite at a time, then relaunch the same verified player
-with a fresh profile. Record which change resolved the failure. A
-software-rendered Home check covers startup only. Keep the installed-player
-checks above separate.
+For a Linux candidate, check both the archive and the
+[AppImage](#linux-appimage) on a private X11 display.
 
-### Tag build and handoff
+```sh
+xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py --boot PACKAGE.tar.gz
+xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py --boot PACKAGE.AppImage
+```
 
-An owner-selected `qt-candidate-*` tag starts both jobs. Select a reviewed
-commit on main with green integrated checks. Rehearse without a tag with
-`gh workflow run qt-player.yml --ref main` and
-`gh workflow run windows-qt.yml --ref main`. Verify both runs used the same
-commit. Linux runs the native test offscreen and loads the extracted command
-line with XCB. Windows runs selected UI tests then opens and closes the
-extracted Home window and checks loaded modules.
+The player starts from a different working directory, with its software
+UI, dummy audio and a fresh profile. A public boot guest must paint red
+in the player's own mapped window and write the expected 32 KiB SRAM.
+The checker requests a normal window close, requires a successful exit
+and checks the save again. Slint must report the software renderer in
+its startup diagnostics on both runners. This covers the X11 path. For a local development
+build the same guest check is available with `--executable target/debug/pinch64`.
 
-Candidate runs also run `check_qt.py`; Linux boots the public save guest in
-the extracted player. Tag and dispatched runs log identities and upload
-nothing. The [preview release workflow](../../docs/DEVELOPMENT.md#preview-releases)
-calls both workflows for its commit and publishes their packages. Use the
-commands above to retain the exact local package for qualification. A
-different digest means the local artifact needs its own evidence. Labeling a
-release for the site waits for the
-[preview conditions](../../docs/IMPLEMENTATION_PLAN.md#december-15-audit-follow-through).
+The Windows candidate workflow extracts to a path containing a space,
+starts Home from another folder, checks loaded CRT paths and closes the
+window normally. Record actual guest GPU, input, native picker, audio
+device and profile upgrade coverage separately on supported machines.
 
-The package includes Pinch64's license, available Rust and renderer notices,
-SDL, yuv2rgb and HIDAPI texts, and the SDK's Qt component inventories where
-supplied. The component inventories cover more than the deployed files.
-Preview releases refuse a package with missing license texts, publish the
-corresponding Pinch64 source beside it, link to the release that holds the
-Qt and ICU sources, and ship
-[library replacement instructions](PLAYER.md#replace-the-qt-libraries).
-The deployed Qt plugins, ICU and compiler runtime remain listed in the
-manifest and SBOM for audit.
-See [Qt obligations](../../docs/DEPENDENCIES.md) and
-[the release owner](https://github.com/boburning/pinch64/issues/41).
+### Candidate and release scope
+
+An owner-selected `player-candidate-*` tag or manual dispatch of the two
+workflows exercises both candidate paths. Check the tested SHA before
+comparing evidence. Only the release workflow requests retained player
+artifacts. It takes the matching source from the Linux libretro job. The
+Linux and Windows player jobs each upload a player archive and its rebuild
+receipt. The Linux job also supplies the AppImage and its runtime sources.
+The receipts stay internal to assembly.
+
+`MANIFEST.json` records the commit, renderer revision, toolchain, Slint
+version, selected features and file hashes. See `THIRD_PARTY.md`, the
+`licenses/` tree and `SBOM.cdx.json` for the components in the combined
+GPL-3.0-only player. Original Pinch64 source remains GPL-3.0-or-later.
+[Supplemental texts](licenses/NOTICES.txt) document their upstream inputs.
+Keep earlier releases' Qt and ICU sources available under the tags and
+links in those releases. Use their own guides for library replacement.
+
+### Linux AppImage
+
+`appimage.py` turns the Linux player archive into
+`pinch64-player-<commit12>-x86_64-unknown-linux-gnu.AppImage`. It holds the same files,
+plus `AppRun` (a link to `bin/pinch64`), a desktop entry, an icon and
+`licenses/AppImage-runtime/`. That folder holds the notices, the CycloneDX SBOM
+and the build records of the runtime in front of the image. The Linux candidate workflow
+builds and boots this image. Local builds need Git, Docker for the runtime
+and `squashfs-tools` 4.6 or later for the image.
+
+```sh
+python3 -I -B tools/package/appimage.py fetch target/ai-src
+python3 -I -B tools/package/appimage.py runtime target/ai-src target/ai-runtime
+player="target/pc/pinch64-player-$(git rev-parse HEAD | cut -c1-12)-x86_64-unknown-linux-gnu"
+python3 -I -B tools/package/appimage.py pack --verify "$player.tar.gz" \
+  target/ai-runtime target/ai-src "$player.AppImage"
+```
+
+1. `fetch` downloads the pinned Alpine 3.21.10 minirootfs and the release
+   archives of libfuse, squashfuse, zstd and musl, and checks each by SHA-256.
+   It writes the runtime source of its pinned commit and Alpine's musl
+   packaging (its patches) at a pinned aports commit with `git archive`, free
+   of the host's Git settings. Nothing prebuilt from AppImage is used.
+2. `runtime` checks those inputs, imports the minirootfs into Docker and
+   builds the AppImage type 2 runtime twice with
+   [build-runtime.sh](appimage/build-runtime.sh), at the same paths. The C
+   library is Alpine's pinned `musl-dev` revision, and clang links Alpine's
+   GCC startup objects and libgcc. Both builds must give identical bytes, the
+   same Alpine package list and the same link inputs. It prints the package
+   list and keeps `runtime.json`, `packages.txt` and `link-inputs.txt`. Alpine
+   keeps only its newest revisions, so a changed package can change the bytes
+   between runs, and a new `musl-dev` revision stops the build until its pin
+   and the aports commit are updated together.
+3. `pack` checks the runtime digest, build pins and source archive hashes
+   against the build record. It writes a zstd squashfs image with fixed modes
+   (0755 for folders and executables, 0644 otherwise), root ownership and the
+   archive's `SOURCE_DATE_EPOCH` for every time. The runtime goes in front of
+   it. The command reads the image back and compares its contents, links,
+   modes, owners and times with the tree. `--verify` packs again under
+   another path and requires the same bytes. It records the SHA-256 of the
+   player tarball, image and six runtime source archives in a private
+   `.AppImage.inputs.json` receipt. The squashfs-tools version can change
+   the bytes. CI uses Ubuntu 24.04's.
+
+The runtime statically links libfuse (LGPL-2.1) and musl, so a release with
+the AppImage must also offer every archive `appimage.py published` names.
+Release assembly preserves those six archives in
+`Pinch64-<version>-AppImage-runtime-source.tar.gz`, with their original filenames
+and bytes, the two revision markers, member checksums and reconstruction guide.
+The separate `Pinch64-<version>-source.tar.gz` remains the application/core source.
+Earlier releases retain their original individual runtime source downloads.
+`check_player.py` inspects a private copy without running it. It checks the
+entry point and icon links, runtime notices, build records, runtime digest
+and the same file inventory and hashes as the tarball. With `--boot`, it
+starts that copy, confirms the player runs from the mount and checks the
+guest, renderer and close as above. This requires FUSE (`fusermount3`).
+
+#### Reconstruct a released AppImage runtime
+
+Download both source archives from the same release and check them against its
+`SHA256SUMS`. Extract each into a fresh directory. From the extracted application
+source, use its matching scripts and the runtime-source directory:
+
+```sh
+# Replace this with the extracted directory for your exact release.
+runtime_sources="/path/to/Pinch64-VERSION-AppImage-runtime-source"
+python3 -I -B tools/package/appimage.py prepare-sources "$runtime_sources"
+python3 -I -B tools/package/appimage.py runtime "$runtime_sources" /path/to/new-runtime-output
+```
+
+`prepare-sources` verifies the extracted inventory, component hashes and revision
+markers, then downloads and verifies only the pinned Alpine minirootfs. It reuses
+an existing verified minirootfs. It does not replace the six released source
+archives. Do not run `fetch` over the extracted collection: that command creates
+a new source directory and obtains all inputs. Follow the collection's `README.md`
+to rebuild or modify the runtime and combine it with the player.
+
+The Docker runtime build still obtains Alpine build packages from the network.
+This is separate from the offline rebuild of the application and core from the
+common source archive. A component source collection is for rebuilding; players
+without working FUSE mounts can use the Linux player tar archive.
 
 ## Libretro core
 
@@ -255,27 +275,67 @@ in the save memory the core shares with the frontend. `--boot picture` also
 requires the red picture in the delivered frames. That needs a Vulkan device on
 the host, because without one the core delivers no VI picture.
 
-`check_qt.py PACKAGE` checks a player package for release: its manifest must
-list the license notices and SBOM, with no license text missing, and a Windows
-package must include `vcruntime140.dll`, `vcruntime140_1.dll` and
-`msvcp140.dll` beside `pinch64.exe`. With `--boot`, on Linux in an X
-session with `xwd` and a Vulkan device, it extracts the package and opens the
-`--boot` guest above in the packaged player with a fresh profile. The guest's
-saved word must reach the player's save file, its red picture must cover part
-of the screen, and the player must close cleanly when terminated. Candidate
-and release runs of the Qt workflows run it.
-
 `release.py` plans and assembles the [preview releases](../../docs/DEVELOPMENT.md#preview-releases).
 `release.py plan` chooses the next `v<version>-preview.<n>` tag from the
-remote tags. `release.py assemble` collects the release assets for one
-commit under plain public names (both players, both cores, the source archive
-and one archive merging both symbols archives) into `OUT/release`, and the
-pinned Qt and ICU source archives, whose digests it checks, into
-`OUT/qt-sources` for the separate `qt-sources-<Qt version>-<pin digest>`
-release. It writes
-`SHA256SUMS` and notes in each and prints the asset paths.
-`release.py check-qt-sources` checks that an existing Qt sources release
-holds exactly those files.
+remote tags. `release.py assemble` checks the input identities for one
+commit and writes nine public assets under a fresh `OUT/release`: the Windows
+player ZIP, Linux AppImage and tar archive, both core ZIPs, unchanged common source,
+one runtime-source collection, merged core symbols ZIP and `SHA256SUMS`.
+GitHub also supplies its own two source-code links; these do not replace the
+vendored corresponding source. `NOTES.md` becomes the release description and is
+not an uploaded asset.
+The plan job also inspects the selected commit's `RELEASE_CONTRACT` declaration
+through `plan --release-tools`, without executing that script. An older passing
+commit can predate the workflow's required commands or source handoff. A scheduled
+run skips it before any builds with an explicit compatibility reason; manual
+dispatch fails with instructions to wait for a compatible commit's `Required`.
+Keep this declaration and workflow consumers aligned when changing their interface.
+Pass the Linux core artifact folder first. Keep each player's
+`.source-sha256` beside it. Assembly checks both players against the actual
+source archive from the Linux core job, including the renderer and vendored
+crates. This comparison covers file paths and bytes across hosts. Permissions
+and archive compression can differ. In the Linux player folder include
+the AppImage, its `.inputs.json` receipt and each archive named by
+`appimage.py published`. Assembly checks the receipt against the player
+tarball, image and all six archives before aggregating the runtime sources.
+It reads back the deterministic source collection and compares every member with
+the verified input and generated metadata. The release-level `SHA256SUMS` covers
+the other eight assets; the collection contains its own component hashes. The
+receipts stay private. `release.py inventory --tag TAG` prints the expected public
+names, including `SHA256SUMS`; the workflow compares this exact list before publishing.
+
+#### Release changes and notes
+
+Before assembly, prepare changes with the existing authenticated GitHub CLI:
+
+```sh
+python3 -I -B tools/package/release.py changes --commit "$commit" --tag "$tag" > changes.json
+python3 -I -B tools/package/release.py assemble --commit "$commit" --tag "$tag" \
+  --changes changes.json --out /path/to/new-output \
+  /path/to/release-linux /path/to/release-player-linux \
+  /path/to/release-windows /path/to/release-player-windows
+```
+
+The changes command reads published application previews and compares the newest
+ancestor preview with the exact built commit. It skips drafts, stable versions,
+source-only releases and previews newer than or divergent from that commit, and
+checks every comparison page for completeness. The prepared JSON is bound to the
+tag and commit; stale notes fail assembly. Rebuilding the same commit is described
+as having no source changes.
+
+For a short player-facing summary, include a plain-text line such as
+`Release-note: Find the player and Linux fallback more easily.` in the normal
+reviewed PR description and retain it in the squash message. The publisher uses
+only lines from commits in this release's interval. Without such lines it lists
+the actual merged commit subjects, with a full comparison link. This optional
+handoff requires no new owner approval during an authorized nightly run. Describe
+observed effects; do not turn package checks into gameplay or performance claims.
+
+Notes show the Windows ZIP and Linux AppImage first, keep the Linux tar fallback
+visible, give RetroArch users their own section, and expose both source downloads
+and checksums before the expandable build details. Instructions and download URLs
+refer to this release's commit and tag. Debug symbols are for the libretro cores.
+This organization does not attach website approval labels or qualify an announcement.
 
 ### What the libretro command does
 
@@ -434,8 +494,8 @@ The parsing and archive steps have unit tests:
 - Before publishing a package, publish the source archive from `--source` for
   the same commit beside it. `THIRD_PARTY.md` only links to the sources.
   Keep the symbols archive of every published package with it, unpublished or
-  published separately. On Dec 17, 2026 the
-  compressed source archive written on Linux was about 62 MB.
+  published separately. The compressed source archive on Linux grew from about 62 MB
+  on Dec 17, 2026 to 131 MB with the Slint workspace at `fff632f566cd`.
 - On Dec 13, 2026, on Ubuntu 24.04 x86-64 (GCC 13.3.0, binutils 2.42,
   Rust 1.100.1), two builds in different directories were byte-identical
   (core SHA-256 `aaae61d5…87b76b` at `cf52cbc` and script revisions up to

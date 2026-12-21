@@ -37,6 +37,8 @@ work can proceed without closing every parent or qualifying every future host.
 
 M6-19 owns the [verified patch workflow](https://github.com/boburning/pinch64/issues/419)
 used by M6-25. Its patch slice can ship independently of the optional library.
+Headless runs apply exact-base BPS patches in order
+([exact-base patches](TESTING.md#exact-base-patches)).
 M4-06 owns the [libretro integration](https://github.com/boburning/pinch64/issues/13):
 frontend shaders, output scaling, speed controls and save ownership stay with
 the frontend. Core-owned enhancements still require explicit capability and
@@ -201,6 +203,15 @@ those actual revisions and modes. Do not open a permanent issue per game.
 | Cheats | Select a documented code-format subset after checking reusable implementations and licenses. Define bounded parsing, conditional codes, activation at guest boundaries, ordering/conflicting writes, code-cache invalidation and state-load behavior. Test invalid and unsupported codes without partially applying them. |
 | Modern-control patches | Reuse host remapping where it suffices. Qualify guest-changing aiming/control behavior separately by revision/mode, input polling/range, reconnect, restore and any multiplayer eligibility. |
 
+The [cheat pilot](TESTING.md#cheat-pilot) implements the documented
+GameShark subset for `pinch64 cartridge run` and the libretro core. A code
+patch in RDRAM takes effect when the program next fills the patched I-cache
+line; tests cover KSEG0 code under native, reference and stepped execution.
+Headless movies record and replay the codes, and save states restore only
+with the cheats they were saved with. A headless cheat file can name the
+cartridge revisions it is for and is refused on any other. The pilot does
+not yet cover a standalone player toggle.
+
 Keep original content identity, ordered patch recipe/effective content,
 guest-affecting runtime configuration and visual-asset/preset identity separate.
 Record mechanism, exact revision/digest, recipe version, provenance, applicable
@@ -254,6 +265,26 @@ aiming and accessible hold/toggle alternatives use the same guest input model
 and need their own usability/latency evidence. Native N64 Mouse emulation stays
 in M6-09; game-memory/control patches stay in M6-25.
 
+The shared hold/toggle model is `pinch64_host::ButtonLatch`, one per controller
+port. Selected buttons latch on a new host press and release on the next press;
+the stick and other buttons pass through. A frontend observes each host input
+sample when it publishes it, so a tap between two guest reads still toggles, and
+the guest sees only the resulting buttons at its ordinary sample point.
+Releasing gameplay input (focus loss, pause, session end) or applying a new
+selection releases every latch. The player saves a selection or a layout on
+its session worker like other settings and applies it only after the file is
+replaced. The first sample observed after that sets a
+new baseline: a button held in it must be released before its next press
+counts. A gamepad's first live sample after reactivation, assignment or
+reconnection is its baseline in the same way (`ButtonLatch::settle`). A
+gamepad that goes missing releases its port's toggles. Latches apply only to live host input. Recorded, scripted and
+diagnostic samples bypass them, and a recording stores the latched result. `pinch64_sdl::toggles` stores each
+port's selection in the profile's `toggles.bin`, so one port's choice never
+changes another's input. `pinch64_sdl::keyboard::Layout` adds left-hand and
+right-hand keyboard layouts that reach every control from one side and stay
+editable key by key. Frontend integration and usability evidence belong to the
+Slint player (#370, #423).
+
 M4-03 remains the single progress/state owner. M4-09 distinguishes ordinary game
 saves from save states and exposes the qualified save/load/resume actions.
 Optional thumbnails/history, undo-load and automatic resume need bounded
@@ -262,6 +293,11 @@ turn an incompatible snapshot into loss of ordinary progress. Rewind/run-ahead
 stay conditional under M4-07, with confirmed save/rumble/audio effects and
 external-read constraints. Frame advance and movies remain M6-21; define the
 guest observation boundary rather than treating a UI redraw as a game frame.
+The Slint player's first frame-advance control holds timed play on F9 and
+steps one cartridge request per press: to the next VI field start, or to the
+request budget while the VI is blank. It reports fields, not drawn frames,
+and uses the live input sample. Stepped audio is dropped. Saves are written
+through, so it does not isolate effects, and it records no movie.
 
 ## Qualification and completion
 
@@ -270,8 +306,10 @@ existing host/evidence policies. Every delivered family states its scope,
 default and opt-in behavior, owner, supported values/modes, application boundary,
 progress/state implications, measured cost and fallback. Global intent,
 per-game overrides, Auto and inheritance remain distinct; show requested and
-effective values, source, reason and reset. The Qt UI consumes these shared
-capabilities and operations; headless and libretro remain independent of Qt.
+effective values, source, reason and reset. Expose these capabilities through
+the Slint frontend and shared Rust player services under the [future-work routing](SLINT_MIGRATION.md#future-roadmap-work).
+Headless and libretro remain independent of the UI toolkit. Existing enhancement
+owners, dependencies and optional scope remain unchanged.
 
 Keep native/control comparisons at the behavior being claimed. A host-only
 enhancement preserves relevant guest state and events; a game modification is

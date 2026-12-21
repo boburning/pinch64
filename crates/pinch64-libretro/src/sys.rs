@@ -3,6 +3,7 @@
 pub const RETRO_API_VERSION: u32 = 1;
 pub const RETRO_DEVICE_NONE: u32 = 0;
 pub const RETRO_DEVICE_JOYPAD: u32 = 1;
+pub const RETRO_DEVICE_MOUSE: u32 = 2;
 pub const RETRO_DEVICE_ANALOG: u32 = 5;
 pub const RETRO_DEVICE_ID_JOYPAD_B: u32 = 0;
 pub const RETRO_DEVICE_ID_JOYPAD_Y: u32 = 1;
@@ -25,11 +26,17 @@ pub const RETRO_DEVICE_INDEX_ANALOG_LEFT: u32 = 0;
 pub const RETRO_DEVICE_INDEX_ANALOG_RIGHT: u32 = 1;
 pub const RETRO_DEVICE_ID_ANALOG_X: u32 = 0;
 pub const RETRO_DEVICE_ID_ANALOG_Y: u32 = 1;
+pub const RETRO_DEVICE_ID_MOUSE_X: u32 = 0;
+pub const RETRO_DEVICE_ID_MOUSE_Y: u32 = 1;
+pub const RETRO_DEVICE_ID_MOUSE_LEFT: u32 = 2;
+pub const RETRO_DEVICE_ID_MOUSE_RIGHT: u32 = 3;
 pub const RETRO_REGION_NTSC: u32 = 0;
 pub const RETRO_REGION_PAL: u32 = 1;
 pub const RETRO_MEMORY_SAVE_RAM: u32 = 0;
 pub const RETRO_MEMORY_RTC: u32 = 1;
+pub const RETRO_MEMORY_SYSTEM_RAM: u32 = 2;
 pub const RETRO_ENVIRONMENT_SET_MESSAGE: u32 = 6;
+pub const RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: u32 = 9;
 pub const RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: u32 = 10;
 pub const RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: u32 = 11;
 pub const RETRO_ENVIRONMENT_SET_HW_RENDER: u32 = 14;
@@ -38,12 +45,14 @@ pub const RETRO_ENVIRONMENT_SET_VARIABLES: u32 = 16;
 pub const RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: u32 = 17;
 pub const RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE: u32 = 23;
 pub const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
+pub const RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: u32 = 31;
 pub const RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: u32 = 32;
 pub const RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO: u32 = 34;
 pub const RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: u32 = 35;
 pub const RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE: u32 = 65577;
 pub const RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE: u32 = 65579;
 pub const RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: u32 = 65583;
+pub const RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: u32 = 58;
 pub const RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION: u32 = 59;
 pub const RETRO_ENVIRONMENT_SET_MESSAGE_EXT: u32 = 60;
 pub const RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK: u32 = 62;
@@ -344,6 +353,69 @@ const _: () = {
         [::core::mem::offset_of!(retro_hw_render_callback, context_destroy) - 48usize];
     ["Offset of field: retro_hw_render_callback::debug_context"]
         [::core::mem::offset_of!(retro_hw_render_callback, debug_context) - 56usize];
+};
+pub type retro_set_eject_state_t =
+    ::core::option::Option<unsafe extern "C" fn(ejected: bool) -> bool>;
+pub type retro_get_eject_state_t = ::core::option::Option<unsafe extern "C" fn() -> bool>;
+pub type retro_get_image_index_t =
+    ::core::option::Option<unsafe extern "C" fn() -> core::ffi::c_uint>;
+pub type retro_set_image_index_t =
+    ::core::option::Option<unsafe extern "C" fn(index: core::ffi::c_uint) -> bool>;
+pub type retro_get_num_images_t =
+    ::core::option::Option<unsafe extern "C" fn() -> core::ffi::c_uint>;
+pub type retro_replace_image_index_t = ::core::option::Option<
+    unsafe extern "C" fn(index: core::ffi::c_uint, info: *const retro_game_info) -> bool,
+>;
+pub type retro_add_image_index_t = ::core::option::Option<unsafe extern "C" fn() -> bool>;
+pub type retro_set_initial_image_t = ::core::option::Option<
+    unsafe extern "C" fn(index: core::ffi::c_uint, path: *const core::ffi::c_char) -> bool,
+>;
+pub type retro_get_image_path_t = ::core::option::Option<
+    unsafe extern "C" fn(index: core::ffi::c_uint, s: *mut core::ffi::c_char, len: usize) -> bool,
+>;
+pub type retro_get_image_label_t = ::core::option::Option<
+    unsafe extern "C" fn(index: core::ffi::c_uint, s: *mut core::ffi::c_char, len: usize) -> bool,
+>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_disk_control_ext_callback {
+    pub set_eject_state: retro_set_eject_state_t,
+    pub get_eject_state: retro_get_eject_state_t,
+    pub get_image_index: retro_get_image_index_t,
+    pub set_image_index: retro_set_image_index_t,
+    pub get_num_images: retro_get_num_images_t,
+    pub replace_image_index: retro_replace_image_index_t,
+    pub add_image_index: retro_add_image_index_t,
+    pub set_initial_image: retro_set_initial_image_t,
+    pub get_image_path: retro_get_image_path_t,
+    pub get_image_label: retro_get_image_label_t,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_disk_control_ext_callback"]
+        [::core::mem::size_of::<retro_disk_control_ext_callback>() - 80usize];
+    ["Alignment of retro_disk_control_ext_callback"]
+        [::core::mem::align_of::<retro_disk_control_ext_callback>() - 8usize];
+    ["Offset of field: retro_disk_control_ext_callback::set_eject_state"]
+        [::core::mem::offset_of!(retro_disk_control_ext_callback, set_eject_state) - 0usize];
+    ["Offset of field: retro_disk_control_ext_callback::get_eject_state"]
+        [::core::mem::offset_of!(retro_disk_control_ext_callback, get_eject_state) - 8usize];
+    ["Offset of field: retro_disk_control_ext_callback::get_image_index"]
+        [::core::mem::offset_of!(retro_disk_control_ext_callback, get_image_index) - 16usize];
+    ["Offset of field: retro_disk_control_ext_callback::set_image_index"]
+        [::core::mem::offset_of!(retro_disk_control_ext_callback, set_image_index) - 24usize];
+    ["Offset of field: retro_disk_control_ext_callback::get_num_images"]
+        [::core::mem::offset_of!(retro_disk_control_ext_callback, get_num_images) - 32usize];
+    ["Offset of field: retro_disk_control_ext_callback::replace_image_index"]
+        [::core::mem::offset_of!(retro_disk_control_ext_callback, replace_image_index) - 40usize];
+    ["Offset of field: retro_disk_control_ext_callback::add_image_index"]
+        [::core::mem::offset_of!(retro_disk_control_ext_callback, add_image_index) - 48usize];
+    ["Offset of field: retro_disk_control_ext_callback::set_initial_image"]
+        [::core::mem::offset_of!(retro_disk_control_ext_callback, set_initial_image) - 56usize];
+    ["Offset of field: retro_disk_control_ext_callback::get_image_path"]
+        [::core::mem::offset_of!(retro_disk_control_ext_callback, get_image_path) - 64usize];
+    ["Offset of field: retro_disk_control_ext_callback::get_image_label"]
+        [::core::mem::offset_of!(retro_disk_control_ext_callback, get_image_label) - 72usize];
 };
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
