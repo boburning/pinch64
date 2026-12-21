@@ -1067,13 +1067,14 @@ fell behind is not established: capture, drop and restore were not timed
 apart here (the [rollback reference](../../docs/MULTIPLAYER.md#measure-rollback-before-optimizing)
 timed them for a retail game). Each rollback runs requests again at the
 cost of a request. At delay 0 a peer
-made 54 to 60 rollbacks and ran 73 to 208 requests again on average per
+made 54 to 60 rollbacks and ran 72 to 208 requests again on average per
 profile in two-peer rooms, and 83 to 113 rollbacks and 113 to 385
 requests in four-peer rooms; no rollback went deeper than the window of
 8. Once behind, a peer's pace does not catch up, so these counts measure
 cost, not added latency: in the matrix a rollback peer waited at most
-about 0.3 s in all, at its window (a later two-peer room at 30 ms with
-jitter waited 0.6 s), while four-peer delay 2 rooms with jitter waited about
+about 0.3 s at its window (later two-peer rooms at 30 ms with jitter
+waited up to about 0.9 s there), and its wait for confirmation after its
+last request is not reported, while four-peer delay 2 rooms with jitter waited about
 4.4 s in all per peer.
 
 Making the machine skip its restore made a two-peer room at 30 ms report
