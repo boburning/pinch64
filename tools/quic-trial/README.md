@@ -112,6 +112,20 @@ A peer accepts links from some peers and connects to others:
   close with code 2 from the other peer counts as its final
   acknowledgement on that link. A peer exits 0 only after a complete
   session.
+- **Departure** (host-routed rooms). A guest given `--leave-at N` waits
+  before request N until the host holds its entries, then closes its link
+  with code 3 and exits 0. A guest given `--vanish-at N` exits there
+  without closing, so the host finds it only by the idle timeout, which is
+  `--timeout-ms`. A wait for an entry gives up only after twice that. When
+  a guest's link ends either way, the host takes the number of that
+  guest's entries it holds, H, and stops the room after request
+  H + DELAY: no peer can run a request past that, because it would need an
+  entry the host does not have. The host keeps relaying what it holds and
+  sends each remaining guest `stop S` on a new QUIC stream. Every remaining
+  peer runs exactly the requests before S, finishes its links for those
+  entries, exits 0 and reports `stopped_at`. A second departure can only
+  lower S. A guest whose link to the host ends still fails, as does every
+  peer of a direct room.
 
 The expectation does not come from the transport. `room` runs one plain
 session that applies the script with the same delay, records the SHA-256 of
@@ -161,7 +175,12 @@ peer that claims another seat holds an invitation altered to agree with
 its claim, so it passes its own checks. `refused` is then true only when
 every peer exits 1 before any field and reports no session. In
 `other-delay` the faulty peer's contract also carries its own delay, so it
-passes its local checks and another peer refuses it.
+passes its local checks and another peer refuses it. With
+`--case guest-leaves` or `guest-vanishes` (host-routed only) the last
+peer leaves or goes silent at request `--fields` / 2. `matched` is then
+true only when every remaining peer reports the same `stopped_at`, every
+peer's digests match the plain session up to where it stopped or left,
+and, for `guest-leaves`, the stop is the leaving request plus the delay.
 
 ## Results
 
@@ -299,9 +318,28 @@ contract whose `timeline`, `program` or `ports` line disagrees with
 `--delay`, the image or the script, and a script that unplugs a port in the
 middle of the session.
 
-The trial's own checks: `cargo test --release` (8 tests: the datagram
-format, the entry store, the drop choice, ports, seats, a room's coverage
-and the hello check), `cargo clippy --release --all-targets` and `cargo fmt --check`.
+### Departure
+
+Host-routed rooms of two, three and four peers (seats as above), 240
+requests at 60 Hz with delay 2 and `--timeout-ms 2000`. The last guest left
+or went silent at request 120. Each case ran with no faults and with 30%
+loss and reordering, twice: 24 of 24 rooms matched. Every remaining peer
+stopped at the same request, and every peer's digests matched the plain
+session up to its stop.
+
+- `guest-leaves` stopped at 122 every time, as the host held entries 0 to
+  119. The longest wait on a remaining peer was 0 to 45 ms.
+- `guest-vanishes` stopped at 122, or at 121 in two lossy rooms where the
+  host held one entry fewer. The remaining peers waited about 2 s, which is
+  the idle timeout.
+
+On the same code 6 normal rooms (both topologies) matched to the end, and
+12 refusal rooms (six cases, both topologies, three peers) were refused.
+The driver refuses a departure case in a direct room.
+
+The trial's own checks: `cargo test --release` (9 tests: the datagram
+format, the entry store, the drop choice, ports, seats, a room's coverage,
+the agreed stop and the hello check), `cargo clippy --release --all-targets` and `cargo fmt --check`.
 
 `cargo deny --config ../../deny.toml check` (cargo-deny 0.22.3) found no
 advisories. It reports four license errors, because these licenses are not
@@ -328,7 +366,11 @@ on every target before it is adopted.
 - More than one room per process, and late joiners.
 - Rollback over the transport. The trial runs delay sessions only.
 - Rendering, native engines, Windows, macOS and Android.
-- Reconnection and session recovery (M6-05, #413).
+- Reconnection and session recovery (M6-05, #413). After a departure the
+  room stops; nobody rejoins.
+- A departure in a direct room, and the host's own departure, which ends
+  the room without an agreed stop (host migration is M6-05).
+- Coordinated pause and resume, and saving the stopped session's progress.
 - A contract from another build: apart from the `program`, `ports` and
   `timeline` lines, the trial trusts its own file as written, and it always
   runs from boot with the reference engines and no patches.
