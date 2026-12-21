@@ -118,6 +118,20 @@ class Cli(unittest.TestCase):
         self.assertIn("wait for Required on a compatible main commit", result.stderr)
         self.assertNotIn("build=true", result.stdout)
 
+    def test_a_selected_revision_before_profile_guided_players_is_deferred(self):
+        # v2 tools predate player.py --pgo (#1773) or the assembly training
+        # check. The current workflows must not build or assemble with them.
+        before = 'RELEASE_CONTRACT = "pinch64-release/v2"\n'
+        result = self.selected_tools_plan("schedule", before)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "tag=v0.1.0-preview.4", "build=false", f"latest={B}", "reason=release-tools",
+        ])
+        result = self.selected_tools_plan("workflow_dispatch", before)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("lacks release-tool contract pinch64-release/v3", result.stderr)
+        self.assertNotIn("build=true", result.stdout)
+
     def test_compatible_selected_revision_keeps_scheduled_and_manual_builds(self):
         for event in ("schedule", "workflow_dispatch"):
             result = self.selected_tools_plan(event, Path(release.__file__).read_text())
@@ -125,10 +139,10 @@ class Cli(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines(), ["tag=v0.1.0-preview.4", "build=true", f"latest={B}"])
 
     def test_contract_requires_one_literal_declaration_not_a_comment_or_dynamic_value(self):
-        for source in ('# RELEASE_CONTRACT = "pinch64-release/v2"\n',
+        for source in ('# RELEASE_CONTRACT = "pinch64-release/v3"\n',
                        'RELEASE_CONTRACT = "pinch64-release/future"\n',
                        'RELEASE_CONTRACT = get_contract()\n',
-                       'RELEASE_CONTRACT = "pinch64-release/v2"\n' * 2,
+                       'RELEASE_CONTRACT = "pinch64-release/v3"\n' * 2,
                        'this is not valid Python !'):
             with self.subTest(source=source):
                 self.assertFalse(release.compatible_tools(source))

@@ -45,7 +45,8 @@ ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "https://github.com/boburning/pinch64"
 # Workflow commands and source handoff must agree with the chosen commit's tools.
 # Advance this identifier when those interfaces become incompatible.
-RELEASE_CONTRACT = "pinch64-release/v2"
+# v3: the player jobs pass --pgo and assembly requires a training record.
+RELEASE_CONTRACT = "pinch64-release/v3"
 PREVIEW = r"v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*"
 REVISION = r"[0-9a-f]{40}"
 
