@@ -116,9 +116,11 @@ impl State {
     /// Runtime word-swapped byte for big-endian offset `i`.
     fn runtime_line(&self, offset: usize) -> [u8; LINE] {
         let mut line = [0; LINE];
-        for (i, byte) in line.iter_mut().enumerate() {
-            // SAFETY: offset + i < GAME_BYTES, inside the runtime's mapping.
-            *byte = unsafe { *self.runtime.add((offset + i) ^ 3) };
+        for (i, word) in line.chunks_exact_mut(4).enumerate() {
+            // SAFETY: offset is line-aligned and inside the runtime's
+            // mapping; runtime words hold big-endian words in host order.
+            let value = unsafe { (self.runtime.add(offset + 4 * i) as *const u32).read() };
+            word.copy_from_slice(&value.to_be_bytes());
         }
         line
     }
@@ -151,29 +153,25 @@ impl State {
         }
         let mut lines = 0;
         // Eight lines per bitmap word; most words are clean.
-        let marked: Vec<usize> = dirty[..GAME_BYTES / LINE]
-            .chunks_exact_mut(8)
-            .enumerate()
-            .filter(|(_, word)| u64::from_ne_bytes((**word).try_into().unwrap()) != 0)
-            .flat_map(|(chunk, word)| {
-                let set: Vec<usize> = (0..8)
-                    .filter(|&i| word[i] != 0)
-                    .map(|i| chunk * 8 + i)
-                    .collect();
-                word.fill(0);
-                set
-            })
-            .collect();
-        for index in marked {
-            let offset = index * LINE;
-            let line = self.runtime_line(offset);
-            if line[..] != self.shadow[offset..offset + LINE] {
-                if let Some(task) = self.task.as_mut() {
-                    task.runtime_lines[index] = true;
+        for chunk in 0..GAME_BYTES / LINE / 8 {
+            let word = &mut dirty[chunk * 8..chunk * 8 + 8];
+            if u64::from_ne_bytes((*word).try_into().unwrap()) == 0 {
+                continue;
+            }
+            let set = *<&[u8; 8]>::try_from(&*word).unwrap();
+            word.fill(0);
+            for i in (0..8).filter(|&i| set[i] != 0) {
+                let index = chunk * 8 + i;
+                let offset = index * LINE;
+                let line = self.runtime_line(offset);
+                if line[..] != self.shadow[offset..offset + LINE] {
+                    if let Some(task) = self.task.as_mut() {
+                        task.runtime_lines[index] = true;
+                    }
+                    self.shadow[offset..offset + LINE].copy_from_slice(&line);
+                    self.session.e20_machine_mut().e20_write_ram(offset, &line);
+                    lines += 1;
                 }
-                self.shadow[offset..offset + LINE].copy_from_slice(&line);
-                self.session.e20_machine_mut().e20_write_ram(offset, &line);
-                lines += 1;
             }
         }
         self.stats.to_machine_lines += lines;
@@ -188,11 +186,20 @@ impl State {
         for range in written {
             let range = range.start.min(GAME_BYTES)..range.end.min(GAME_BYTES);
             lines += (range.len() as u64).div_ceil(LINE as u64);
-            for i in range {
-                // SAFETY: inside the runtime's mapping of game memory.
-                unsafe { *self.runtime.add(i ^ 3) = ram[i] };
-                self.shadow[i] = ram[i];
+            let mut i = range.start;
+            while i < range.end {
+                if i % 4 == 0 && i + 4 <= range.end {
+                    let word = u32::from_be_bytes(ram[i..i + 4].try_into().unwrap());
+                    // SAFETY: aligned, inside the runtime's mapping.
+                    unsafe { (self.runtime.add(i) as *mut u32).write(word) };
+                    i += 4;
+                } else {
+                    // SAFETY: inside the runtime's mapping of game memory.
+                    unsafe { *self.runtime.add(i ^ 3) = ram[i] };
+                    i += 1;
+                }
             }
+            self.shadow[range.clone()].copy_from_slice(&ram[range]);
         }
         self.stats.from_machine_lines += lines;
         if self.check_sync {
