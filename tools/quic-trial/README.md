@@ -158,25 +158,33 @@ A peer accepts links from some peers and connects to others:
   and a guest only those a host sends; another message closes the link
   with code 1.
 - **Rejoin** (host-routed rooms). Every peer of a room is given the same
-  `--rejoin-ms W`. When a guest's link ends without a completed session,
-  a leave or a failure (close codes 2, 3 and 1), the host keeps its seat
-  for W instead of stopping the room. That covers a guest that drops its
-  link (close code 4), one whose link closed without a code, and one lost
-  by the idle timeout. Meanwhile no peer can run past the guest's missing
+  `--rejoin-ms W`; only a relaying host or a guest with one link accepts
+  it. When a guest drops its link (close code 4), its link closes without
+  a code (as Quinn does for a dropped connection), its path is lost by the
+  idle timeout or the link is reset, the host keeps its seat for W instead
+  of stopping the room. A completed session, a leave, a failure (close
+  codes 2, 3 and 1), this peer's own close, such as for a message the
+  other peer may not send, and a protocol error still end the link for
+  good. Meanwhile no peer can run past the guest's missing
   entries, and each waits up to W longer for an entry. A guest whose link
   ends that way links to the host again as at setup, retrying every
   100 ms until W has passed. The host takes links during the session
   only for this. It checks the hello as at setup, and the key must hold
-  the seat that is waiting, with no stop or pause agreed. It answers with
-  a new epoch and replaces the old link, and events from the old
-  connection are then ignored. Each side resends from what the other
+  the seat that is waiting, within W of the link's end, with no stop or
+  pause agreed. It answers with a new epoch and replaces the old link.
+  Each link counts its connections, so events from the old connection
+  are then ignored. Each side resends from what the other
   holds, and the session goes on. After W the host gives the seat up as
   a departure, for the cause it recorded, and refuses the guest. No pause
   is agreed while a seat waits. A guest given `--drop-at N` closes its
   link with code 4 before request N, waits `--drop-ms` and links again.
   The host reports each rejoin (`rejoined`: ports, held entries, time
   away, cause), and a guest reports how many times it linked again
-  (`rejoins`).
+  (`rejoins`). A lost path is found only after the idle timeout, and the
+  guest's handshake may wait for the path to come back, so W must cover
+  the outage past the idle timeout. The host's accept loop answers any
+  number of handshakes, each for up to three times `--timeout-ms`; a
+  product would bound it.
 
 The expectation does not come from the transport. `room` runs one plain
 session that applies the script with the same delay, records the SHA-256 of
@@ -256,7 +264,8 @@ With `--case guest-drops` (host-routed only) every peer gets `--rejoin-ms`
 third of the window). `matched` is then true only when every peer matches
 the plain session to the end, nobody stops or departs, the host reports
 exactly that seat rejoining after a drop, holding no more of its entries
-than the drop request, and that peer reports one rejoin. With
+than the drop request, that peer reports one rejoin, and no other peer
+rejoins. With
 `guest-drops-late` the default `--drop-ms` is the window plus 100 ms. The
 dropped peer must fail to link again, refused or finding the room already
 ended, and the rest must match as for `guest-vanishes`, with cause
@@ -476,9 +485,9 @@ faults and with 30% loss and reordering, twice: 24 of 24 rooms matched.
 
 - `guest-drops`: the guest linked again after its 333 ms away, and every
   peer matched the plain session at all 240 fields. The host held 119 or
-  120 of its entries when the link ended and kept the seat for about
-  336 ms. The other peers waited about 300 to 365 ms for its entries.
-  Pacing does not catch up on the gap, so 34 to 93 requests per peer
+  120 of its entries when the link ended and kept the seat for 336 to
+  340 ms. The other peers waited about 270 to 355 ms for its entries.
+  Pacing does not catch up on the gap, so 40 to 238 requests per peer
   started late.
 - `guest-drops-late`: after the window the host stopped the room at 122,
   and the remaining peers matched up to there. The dropped guest tried
@@ -488,9 +497,19 @@ faults and with 30% loss and reordering, twice: 24 of 24 rooms matched.
   answered that the seat was not waiting, in rooms of two and four peers.
 
 Drops near the edges also matched, three peers with 30% loss and
-reordering: at requests 1, 3, 238 and 239, in both cases. The late cases
-stopped at 3, 5 and 240. Four-peer rooms at delay 1, unpaced and lossy,
-matched in both cases.
+reordering: at requests 1 and 239 in both cases, and at 3 and 238 on the
+first version of this change. The late cases stopped at 3 (5 for a drop
+at 3) and 240. Four-peer rooms at delay 1, unpaced and lossy, matched in
+both cases, and a guest that dropped with `--drop-ms 0` was back after
+3 ms.
+
+Review found that the first version kept the seat of a guest that the
+host had closed for a message only the host may send, so it could have
+come back, and that it let a rejoin in after the window. A build whose
+guest sends such a message now fails at once with the host's reason.
+In review, a guest whose UDP path was blackholed for 2.2 s with
+`--timeout-ms 2000` rejoined with `--rejoin-ms 3000` (cause `lost`) and
+every peer matched, but not with 1000.
 
 On the same code normal rooms of every size in both topologies, departures
 and pauses matched, and the refusal cases were refused. The driver refuses
@@ -578,9 +597,10 @@ is why an IPv6 link now binds `[::]`.
 - Rendering, native engines, macOS and Android.
 - A guest that restarts and has lost its state: a rejoining guest
   continues with the machine it kept, and nothing transfers state. A
-  guest that went silent and was lost by the idle timeout, a link that
-  closed without a code, a direct room, and a rejoin combined with a pause
-  or a second departure were not run. A rejoin from another address is
+  silent loss, two seats down at once, and a rejoin combined with a pause
+  or a departure were run only in review, with separate builds. A link
+  that closed without a code and a direct room were not run. The window
+  is configured on every peer, not agreed in the hello. A rejoin from another address is
   only a new connection from the same socket here. The host is not
   covered either: if its link to a guest ends, that guest still drops and
   retries, but nothing replaces a lost host.

@@ -476,6 +476,15 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
                 .into(),
         );
     }
+    // Only a host-routed room keeps seats: its host, or a guest with one
+    // link and none it accepts.
+    let guest = options.connect.len() == 1 && options.accept == 0;
+    if !options.rejoin.is_zero() && !options.relay && !guest {
+        return Err(
+            "peer: --rejoin-ms on a relaying host or a peer with one --connect and no --accept"
+                .into(),
+        );
+    }
     // Only a guest of a host-routed room drops and links again.
     if options
         .drop_at
@@ -724,6 +733,8 @@ struct Link {
     /// Until the guest reports that it knows of a pause, entries from
     /// this one on are not sent, so it cannot pass the pause before then.
     cap: u32,
+    /// How many connections this link had before this one.
+    generation: u32,
 }
 
 impl Link {
@@ -741,6 +752,7 @@ impl Link {
             last: Instant::now(),
             stop_acked: Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX)),
             cap: u32::MAX,
+            generation: 0,
         }
     }
 }
@@ -1142,14 +1154,17 @@ const LEAVE: u32 = 3;
 /// The close code of a guest that drops its link and means to link again.
 const DROP: u32 = 4;
 
-/// Whether a guest may link again after its link ended this way: not
-/// after a completed session, a departure or a failure.
+/// Whether a guest may link again after its link ended this way: a drop,
+/// a close without a code (what Quinn sends for a dropped connection), a
+/// lost path or a reset. Not a completed session, a departure, a failure,
+/// this peer's own close or a protocol error.
 fn rejoinable(error: &quinn::ConnectionError) -> bool {
     match error {
-        quinn::ConnectionError::ApplicationClosed(close) => ![1, DONE, LEAVE]
-            .map(quinn::VarInt::from_u32)
-            .contains(&close.error_code),
-        _ => true,
+        quinn::ConnectionError::ApplicationClosed(close) => {
+            close.error_code == DROP.into() || close.error_code == 0u32.into()
+        }
+        quinn::ConnectionError::TimedOut | quinn::ConnectionError::Reset => true,
+        _ => false,
     }
 }
 
@@ -1173,11 +1188,20 @@ struct Departure {
 }
 
 enum Event {
-    /// A link's datagram, or its end, with the link's connection id: a
-    /// link replaced by a rejoin ignores what its old connection sent.
-    Datagram(usize, usize, Result<Vec<u8>, quinn::ConnectionError>),
+    /// A link's datagram, or its end. `generation` counts the link's
+    /// connections, so a link that a rejoin replaced ignores what its old
+    /// connection sent.
+    Datagram {
+        link: usize,
+        generation: u32,
+        read: Result<Vec<u8>, quinn::ConnectionError>,
+    },
     /// A control message from the peer at the other end of a link.
-    Control(usize, usize, Control),
+    Control {
+        link: usize,
+        generation: u32,
+        message: Control,
+    },
     /// A guest linking again during the session, with its hello.
     Join(quinn::Connection, quinn::SendStream, Vec<u8>),
 }
@@ -1202,12 +1226,12 @@ struct Rejoined {
 /// messages, into the session's events.
 fn spawn_readers(
     index: usize,
-    connection: &quinn::Connection,
+    link: &Link,
     events: &tokio::sync::mpsc::UnboundedSender<Event>,
     relay: bool,
 ) {
-    let id = connection.stable_id();
-    let connection = connection.clone();
+    let generation = link.generation;
+    let connection = link.connection.clone();
     let datagrams = events.clone();
     let reader = connection.clone();
     tokio::spawn(async move {
@@ -1215,11 +1239,11 @@ fn spawn_readers(
             let read = reader.read_datagram().await;
             let end = read.is_err();
             if datagrams
-                .send(Event::Datagram(
-                    index,
-                    id,
-                    read.map(|datagram| datagram.to_vec()),
-                ))
+                .send(Event::Datagram {
+                    link: index,
+                    generation,
+                    read: read.map(|datagram| datagram.to_vec()),
+                })
                 .is_err()
                 || end
             {
@@ -1241,7 +1265,14 @@ fn spawn_readers(
                 connection.close(1u32.into(), b"control");
                 break;
             };
-            if control.send(Event::Control(index, id, message)).is_err() {
+            if control
+                .send(Event::Control {
+                    link: index,
+                    generation,
+                    message,
+                })
+                .is_err()
+            {
                 break;
             }
         }
@@ -1544,7 +1575,8 @@ impl Peer<'_> {
                 Ok(mut links) => {
                     let mut link = links.pop().expect("a guest links to its host");
                     link.seed = self.links[0].seed;
-                    spawn_readers(0, &link.connection, &self.tell, false);
+                    link.generation = self.links[0].generation + 1;
+                    spawn_readers(0, &link, &self.tell, false);
                     self.closing.0.push(link.connection.clone());
                     self.links[0] = link;
                     self.lost = None;
@@ -1583,7 +1615,10 @@ impl Peer<'_> {
                 .iter()
                 .position(|link| link.recv == theirs)
                 .ok_or("the room has no such seat")?;
-            if self.down[index].is_none() || self.stop.is_some() || self.pause.is_some() {
+            let waiting = self.down[index]
+                .as_ref()
+                .is_some_and(|down| down.since.elapsed() <= options.rejoin);
+            if !waiting || self.stop.is_some() || self.pause.is_some() {
                 return Err("the seat is not waiting for its guest".to_owned());
             }
             Ok((index, theirs))
@@ -1599,6 +1634,7 @@ impl Peer<'_> {
                     theirs,
                 );
                 link.seed = self.links[index].seed;
+                link.generation = self.links[index].generation + 1;
                 let text = format!(
                     "welcome ports {} own {} epoch {epoch}\n",
                     port_list(&link.send),
@@ -1610,7 +1646,7 @@ impl Peer<'_> {
                     down_ms: down.since.elapsed().as_secs_f64() * 1e3,
                     cause: down.cause,
                 });
-                spawn_readers(index, &connection, &self.tell, true);
+                spawn_readers(index, &link, &self.tell, true);
                 self.closing.0.push(connection.clone());
                 self.links[index] = link;
                 text
@@ -1631,17 +1667,21 @@ impl Peer<'_> {
     /// Handle an event; a relaying peer passes new entries on at once.
     fn take(&mut self, event: Event) -> Result<(), String> {
         let from = match event {
-            Event::Control(from, id, message) => {
-                if self.links[from].connection.stable_id() != id {
+            Event::Control {
+                link,
+                generation,
+                message,
+            } => {
+                if self.links[link].generation != generation {
                     return Ok(());
                 }
-                return self.control(from, message);
+                return self.control(link, message);
             }
             Event::Join(connection, send, hello) => {
                 self.join(connection, send, &hello);
                 return Ok(());
             }
-            Event::Datagram(from, _, _) => from,
+            Event::Datagram { link, .. } => link,
         };
         if self.handle(event)? && self.options.relay {
             for index in (0..self.links.len()).filter(|&index| index != from) {
@@ -1816,10 +1856,15 @@ impl Peer<'_> {
     /// that fail the format's checks are counted and dropped; an entry
     /// that contradicts one already held ends the session.
     fn handle(&mut self, event: Event) -> Result<bool, String> {
-        let Event::Datagram(index, id, read) = event else {
+        let Event::Datagram {
+            link: index,
+            generation,
+            read,
+        } = event
+        else {
             return Ok(false);
         };
-        if self.links[index].connection.stable_id() != id {
+        if self.links[index].generation != generation {
             // From a connection that a rejoin replaced.
             return Ok(false);
         }
@@ -2026,12 +2071,13 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     let closing = Closing(links.iter().map(|link| link.connection.clone()).collect());
     let (tell, events) = tokio::sync::mpsc::unbounded_channel();
     for (index, link) in links.iter().enumerate() {
-        spawn_readers(index, &link.connection, &tell, options.relay);
+        spawn_readers(index, link, &tell, options.relay);
     }
     if options.relay && !options.rejoin.is_zero() {
         spawn_rejoins(&endpoint, &tell, options.timeout);
     }
     let fields = options.fields;
+    let down = links.iter().map(|_| None).collect();
     let mut peer = Peer {
         options: &options,
         links,
@@ -2055,13 +2101,12 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         contract: &contract,
         ports_connected: connected,
         tell,
-        down: Vec::new(),
+        down,
         rejoined: Vec::new(),
         lost: None,
         rejoins: 0,
         closing,
     };
-    peer.down = peer.links.iter().map(|_| None).collect();
     // The machine runs on its own thread, so that this one keeps serving
     // the links during a field.
     let (to_machine, requests) = std::sync::mpsc::channel::<[Option<ControllerState>; 4]>();
@@ -2846,6 +2891,10 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             && rejoin["cause"] == "dropped"
             && rejoin["held"].as_u64().is_some_and(|held| held <= u64::from(leave_at)))
             && reports[faulty]["rejoins"] == 1
+            && reports.iter().enumerate().all(|(index, report)| {
+                (index == 0 || rejoined(report).is_empty())
+                    && (index == faulty || report["rejoins"] == 0)
+            })
             && reports
                 .iter()
                 .all(|report| report["departed"].as_array().is_some_and(Vec::is_empty))
@@ -3022,6 +3071,9 @@ timeline delay 2
         };
         assert!(rejoinable(&closed(DROP)) && rejoinable(&closed(0)));
         assert!(rejoinable(&quinn::ConnectionError::TimedOut));
+        assert!(rejoinable(&quinn::ConnectionError::Reset));
+        assert!(!rejoinable(&quinn::ConnectionError::LocallyClosed));
+        assert!(!rejoinable(&quinn::ConnectionError::VersionMismatch));
         assert!(
             ![1, DONE, LEAVE]
                 .iter()
