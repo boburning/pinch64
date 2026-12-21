@@ -5,6 +5,7 @@
 
 use std::os::{fd::AsFd, unix::ffi::OsStrExt};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use x11rb::{
     connection::Connection,
@@ -93,19 +94,28 @@ async fn receive(window: Window, target: Target) -> Result<()> {
         )?
         .check()?;
     }
-    let site = Proxy {
+    let site = Rc::new(Proxy {
         conn,
         atoms,
         window,
         proxy,
         target,
-    };
-    let mut drag = None;
+    });
+    let mut drag: Option<Drag> = None;
     loop {
         // Wait for socket readiness without polling on a gameplay timer.
         while let Some(event) = site.conn.poll_for_event()? {
             match event {
-                Event::DestroyNotify(_) => return Ok(()),
+                Event::DestroyNotify(e) if e.window == proxy => return Ok(()),
+                Event::DestroyNotify(e) => {
+                    if let Some(retired) = drag.take_if(|d| d.source == e.window)
+                        && let Some(mut completion) =
+                            retired.offer.as_ref().and_then(Offer::completion)
+                    {
+                        // A later window can reuse the same XID.
+                        completion.source = None;
+                    }
+                }
                 Event::ClientMessage(msg) if msg.window == window && msg.format == 32 => {
                     site.command(msg, &mut drag)?;
                 }
@@ -125,7 +135,47 @@ struct Drag<'a> {
     dropped: Option<(Timestamp, WindowWrapper<&'a RustConnection>)>,
 }
 
+// The source is owed a single Finished from Drop until selection completes.
+// Either side can retire the transfer first. Home can also disappear after
+// the event loop has stopped, when aborting the listener won't poll it again.
+pub(super) struct Completion {
+    site: Rc<Proxy>,
+    source: Option<Window>,
+    accepted: bool,
+}
+
+impl Drop for Completion {
+    fn drop(&mut self) {
+        let Some(source) = self.source else { return };
+        let _ = self.site.watch_source(source, EventMask::NO_EVENT);
+        let _ = self
+            .site
+            .reply(source, self.site.atoms.XdndFinished, self.accepted);
+        let _ = self.site.conn.flush();
+    }
+}
+
+impl Offer {
+    fn completion(&self) -> Option<Completion> {
+        self.key.upgrade()?.pending.take()
+    }
+}
+
+impl Drop for Offer {
+    fn drop(&mut self) {
+        self.completion();
+    }
+}
+
 impl Proxy {
+    // This dedicated connection watches only the proxy and a pending source.
+    fn watch_source(&self, source: Window, mask: EventMask) -> Result<()> {
+        self.conn
+            .change_window_attributes(source, &ChangeWindowAttributesAux::new().event_mask(mask))?
+            .check()?;
+        Ok(())
+    }
+
     // A source can disappear during a drag. An invalid offer should not
     // disable the target for subsequent file managers.
     fn offers(&self, source: Window, property: Atom, atom: Atom) -> bool {
@@ -157,7 +207,7 @@ impl Proxy {
     }
 
     fn command<'a>(
-        &'a self,
+        self: &'a Rc<Self>,
         msg: ClientMessageEvent,
         current: &mut Option<Drag<'a>>,
     ) -> Result<()> {
@@ -189,7 +239,22 @@ impl Proxy {
                     || self.offers(source, a.XdndActionList, a.XdndActionCopy));
             self.reply(source, a.XdndStatus, drag.copy)?;
         } else if msg.type_ == a.XdndDrop && drag.dropped.is_none() {
-            if drag.copy && drag.offer.as_ref().is_some_and(Offer::current) {
+            if drag.copy
+                && let Some(key) = drag.offer.as_ref().and_then(|o| o.key.upgrade())
+            {
+                if source == self.proxy
+                    || self
+                        .watch_source(source, EventMask::STRUCTURE_NOTIFY)
+                        .is_err()
+                {
+                    *current = None;
+                    return Ok(());
+                }
+                key.pending.set(Some(Completion {
+                    site: self.clone(),
+                    source: Some(source),
+                    accepted: false,
+                }));
                 // A source can supply CurrentTime for more than one drop.
                 // Give each transfer its own destination for late replies.
                 let receiver = WindowWrapper::create_window(
@@ -236,13 +301,19 @@ impl Proxy {
             return Ok(());
         }
         let drag = current.take().unwrap();
-        let accepted = if reply.property == a.XdndSelection
-            && let Some(offer) = drag.offer.filter(Offer::current)
-        {
+        let Some(offer) = drag.offer else {
+            return Ok(());
+        };
+        let Some(mut completion) = offer.completion() else {
+            return Ok(()); // Home already retired this transfer.
+        };
+        if reply.property == a.XdndSelection {
             let data = self
                 .conn
                 .get_property(
-                    true,
+                    // Deleting an INCR marker requests the first chunk. Just
+                    // retire the whole transfer window after inspecting it.
+                    false,
                     reply.requestor,
                     reply.property,
                     AtomEnum::ANY,
@@ -252,14 +323,12 @@ impl Proxy {
                 .reply()?;
             // A single local path fits here. Never open a prefix of a long
             // list, an INCR transfer, or an invalid multi-file offer.
-            data.type_ == a.UriList
+            completion.accepted = data.type_ == a.UriList
                 && data.format == 8
                 && data.bytes_after == 0
-                && single_file(&data.value).is_some_and(|path| offer.open(path))
-        } else {
-            false
-        };
-        self.reply(drag.source, a.XdndFinished, accepted)
+                && single_file(&data.value).is_some_and(|path| offer.open(path));
+        }
+        Ok(())
     }
 }
 
@@ -283,6 +352,84 @@ fn single_file(bytes: &[u8]) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Use a private X server because the source owns XdndSelection.
+    #[test]
+    #[ignore = "run under xvfb-run -a"]
+    fn replacing_a_submitted_drop_finishes_only_its_source() -> Result<()> {
+        let (conn, screen) = x11rb::connect(None)?;
+        let window = conn.setup().roots[screen].root;
+        let atoms = Atoms::new(&conn)?.reply()?;
+        let site = Rc::new(Proxy {
+            conn,
+            atoms,
+            window,
+            proxy: window,
+            target: Target {
+                state: Default::default(),
+                window: Default::default(),
+            },
+        });
+        let a = &site.atoms;
+        let source = || {
+            WindowWrapper::create_window(
+                &site.conn,
+                0,
+                window,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                0,
+                &CreateWindowAux::default(),
+            )
+        };
+        let first = source()?;
+        let next = source()?;
+        let id = first.window();
+        assert_eq!(
+            site.conn
+                .get_selection_owner(a.XdndSelection)?
+                .reply()?
+                .owner,
+            0
+        );
+        site.conn
+            .set_selection_owner(id, a.XdndSelection, 0u32)?
+            .check()?;
+        // Start at an accepted Position. Hold the request across the next Enter.
+        let key = Rc::default();
+        let mut drag = Some(Drag {
+            source: id,
+            offer: Some(Offer {
+                target: site.target.clone(),
+                key: Rc::downgrade(&key),
+            }),
+            copy: true,
+            dropped: None,
+        });
+        let send = |source, kind| ClientMessageEvent::new(32, window, kind, [source, 0, 0, 0, 0]);
+        site.command(send(id, a.XdndDrop), &mut drag)?;
+        site.conn.get_input_focus()?.reply()?;
+        let Some(Event::SelectionRequest(request)) = site.conn.poll_for_event()? else {
+            panic!("drop did not request data");
+        };
+        assert_eq!(request.owner, id);
+        site.command(send(next.window(), a.XdndEnter), &mut drag)?;
+        site.conn.get_input_focus()?.reply()?;
+        let Some(Event::ClientMessage(reply)) = site.conn.poll_for_event()? else {
+            panic!("displaced source received no completion");
+        };
+        assert_eq!((reply.window, reply.type_), (id, a.XdndFinished));
+        assert_eq!(reply.data.as_data32(), [window, 0, 0, 0, 0]);
+        site.command(send(next.window(), a.XdndLeave), &mut drag)?;
+        drop(key);
+        site.conn.get_input_focus()?.reply()?;
+        assert!(site.conn.poll_for_event()?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn require_one_local_uri_in_the_entire_offer() {

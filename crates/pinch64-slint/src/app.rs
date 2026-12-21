@@ -70,7 +70,7 @@ pub struct Desktop {
     view: Observation,
     profile: PathBuf,
     timer: Timer,
-    drop_offer: Option<Rc<()>>,
+    drop_offer: Option<Rc<drop_site::Generation>>,
     keys: Keys,
     menu: menu::Menu,
     modifiers: ModifiersState,
