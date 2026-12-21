@@ -2,9 +2,10 @@
 //
 // An indirect call whose target has no prepared function runs here, over
 // `recomp_context`, reading code from guest memory as the game loaded it.
-// Calls into other unprepared code stay in this interpreter (depth counted);
-// calls to prepared code are ordinary C calls, so prepared code may block or
-// call back. Only `jr $ra` at depth zero returns to the prepared caller.
+// Calls into other unprepared code stay in this interpreter with their own
+// $ra; calls and tail jumps to prepared code are ordinary C calls, so
+// prepared code may block or call back. Generated callers do not set $ra, so
+// entry sets it to a sentinel, and a jump to the sentinel returns.
 // Stores mark the dirty bitmap like generated stores.
 #include <cfenv>
 #include <cmath>
@@ -26,6 +27,10 @@ thread_local uint32_t pending_target;
 // Prepared targets the interpreter called, with counts (for the report).
 std::mutex called_mutex;
 std::map<uint32_t, uint64_t> called;
+// Executed instructions by primary opcode, SPECIAL function and COP1 format.
+uint64_t opcodes[64], specials[64], cop1[32];
+constexpr uint32_t SENTINEL = 0xE20E20E0;  // kseg2, never game code here
+constexpr uint64_t WATCHDOG = 1ull << 28;
 
 [[noreturn]] void fail(const char* what, uint32_t pc, uint32_t word) {
     fprintf(stderr, "e20 interp: %s at %08X (word %08X)\n", what, pc, word);
@@ -112,11 +117,14 @@ bool compare(T a, T b, uint32_t cond) {
 __attribute__((noipa, optimize("rounding-math")))
 void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
     Cpu c{rdram, ctx};
+    if (ctx->mips3_float_mode) fail("FR=1 float mode", entry, 0);
     uint32_t pc = entry, npc = entry + 4;
-    uint32_t depth = 0;
+    uint64_t steps = 0;
+    c.w32(31, SENTINEL);
     bool c1 = false;
-    // A call or return waits for its delay slot: armed at 2, acts at 0.
-    enum { NONE, CALL, RETURN } armed = NONE;
+    // A call or jump leaving this code waits for its delay slot: armed at 2,
+    // acts at 0.
+    enum { NONE, CALL, JUMP } armed = NONE;
     int countdown = 0;
     uint32_t armed_target = 0, armed_ret = 0;
     e20_interp_counts[0]++;
@@ -126,8 +134,12 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
         pc = npc;
         npc += 4;
         e20_interp_counts[1]++;
+        if (++steps > WATCHDOG) fail("watchdog: 2^28 instructions in one entry", cur, word);
         uint32_t op = word >> 26, rs = (word >> 21) & 31, rt = (word >> 16) & 31;
         uint32_t rd = (word >> 11) & 31, sa = (word >> 6) & 31, fn = word & 63;
+        opcodes[op]++;
+        if (op == 0) specials[fn]++;
+        if (op == 0x11) cop1[rs]++;
         int32_t simm = (int16_t)(word & 0xFFFF);
         uint32_t uimm = word & 0xFFFF;
         uint32_t addr = (uint32_t)(c.r(rs) + simm);
@@ -158,17 +170,11 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
                     case 0x04: c.w32(rd, (uint32_t)c.r(rt) << (c.r(rs) & 31)); break;
                     case 0x06: c.w32(rd, (uint32_t)c.r(rt) >> (c.r(rs) & 31)); break;
                     case 0x07: c.w32(rd, (uint32_t)((int32_t)c.r(rt) >> (c.r(rs) & 31))); break;
-                    case 0x08: {  // jr
-                        uint32_t target = (uint32_t)c.r(rs);
-                        if (rs == 31 && depth == 0) {
-                            armed = RETURN;
-                            countdown = 2;
-                            break;
-                        }
-                        if (rs == 31) depth--;
-                        npc = target;
+                    case 0x08:  // jr: return, switch table or tail jump
+                        armed = JUMP;
+                        armed_target = (uint32_t)c.r(rs);
+                        countdown = 2;
                         break;
-                    }
                     case 0x09: call((uint32_t)c.r(rs), rd); break;  // jalr
                     case 0x0D: fail("break", cur, word);
                     case 0x0F: break;  // sync
@@ -235,7 +241,11 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
                     default: fail("regimm", cur, word);
                 }
                 break;
-            case 0x02: npc = (cur & 0xF0000000) | ((word & 0x3FFFFFF) << 2); break;
+            case 0x02:  // j: within this code, or a tail jump to prepared code
+                armed = JUMP;
+                armed_target = (cur & 0xF0000000) | ((word & 0x3FFFFFF) << 2);
+                countdown = 2;
+                break;
             case 0x03: call((cur & 0xF0000000) | ((word & 0x3FFFFFF) << 2), 31); break;
             case 0x04: take(c.r(rs) == c.r(rt), false); break;
             case 0x05: take(c.r(rs) != c.r(rt), false); break;
@@ -356,23 +366,28 @@ void run(uint8_t* rdram, recomp_context* ctx, uint32_t entry) {
             default: fail("opcode", cur, word);
         }
         if (countdown > 0 && --countdown == 0) {
-            if (armed == RETURN) {
-                return;
-            }
+            // After a call, continue at its return address; after a tail
+            // jump, at the $ra the jump left for the callee.
+            uint32_t target = armed_target;
+            uint32_t next = armed == CALL ? armed_ret : 0;
             armed = NONE;
-            if (e20_prepared_function((int32_t)armed_target) == nullptr) {
-                depth++;
-                pc = armed_target;
-                npc = armed_target + 4;
-            } else {
+            for (;;) {
+                if (target == SENTINEL) return;
+                recomp_func_t* prepared = e20_prepared_function((int32_t)target);
+                if (prepared == nullptr) {
+                    pc = target;
+                    npc = target + 4;
+                    break;
+                }
+                uint32_t after = next ? next : (uint32_t)c.r(31);
                 e20_interp_counts[2]++;
                 {
                     std::lock_guard lock{called_mutex};
-                    called[armed_target]++;
+                    called[target]++;
                 }
-                e20_prepared_function((int32_t)armed_target)(rdram, ctx);
-                pc = armed_ret;
-                npc = armed_ret + 4;
+                prepared(rdram, ctx);
+                target = after;
+                next = 0;
             }
         }
     }
@@ -396,5 +411,11 @@ extern "C" void e20_interp_write_calls(const char* path) {
     FILE* f = fopen(path, "w");
     if (!f) return;
     for (auto& [vram, n] : called) fprintf(f, "%08X %llu\n", vram, (unsigned long long)n);
+    for (int i = 0; i < 64; i++)
+        if (opcodes[i]) fprintf(f, "op %02X %llu\n", i, (unsigned long long)opcodes[i]);
+    for (int i = 0; i < 64; i++)
+        if (specials[i]) fprintf(f, "special %02X %llu\n", i, (unsigned long long)specials[i]);
+    for (int i = 0; i < 32; i++)
+        if (cop1[i]) fprintf(f, "cop1 %02X %llu\n", i, (unsigned long long)cop1[i]);
     fclose(f);
 }
