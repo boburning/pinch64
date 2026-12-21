@@ -106,6 +106,7 @@ pub struct Desktop {
     setup: setup::Editor,
     diagnostics: diagnostics::Diagnostics,
     exit_after: exit_after::ExitAfter,
+    start_fullscreen: launch::StartFullscreen,
 }
 
 pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString {
@@ -194,6 +195,7 @@ impl Desktop {
             setup: setup::Editor::new(settings.hardware),
             diagnostics: diagnostics::Diagnostics::default(),
             exit_after: exit_after::ExitAfter::new(launch.exit_after_game),
+            start_fullscreen: launch::StartFullscreen::Off,
         }));
 
         if !(settings.keyboard
@@ -356,10 +358,16 @@ impl Desktop {
         desktop.borrow_mut().project(ui);
         if let Some(game) = launch.game {
             let (state, window) = weak();
+            let fullscreen = launch.fullscreen;
             Timer::single_shot(Duration::ZERO, move || {
                 if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                     let mut desktop = state.borrow_mut();
+                    // Ask before the open, which observes its own start.
+                    if fullscreen {
+                        desktop.start_fullscreen = launch::StartFullscreen::Asked;
+                    }
                     if !desktop.open(&ui, game, GameOpen::CommandLine) {
+                        desktop.start_fullscreen = launch::StartFullscreen::Off;
                         desktop.exit_after.refused();
                     }
                 }
@@ -830,6 +838,13 @@ impl Desktop {
         }) {
             // Leave as a window close would, from Home.
             self.closing = true;
+        }
+        if self
+            .start_fullscreen
+            .observe(self.view.phase, self.view.pending)
+            && !self.closing
+        {
+            ui.window().set_fullscreen(true);
         }
         self.advance_quick(ui);
         self.finish_screenshot(ui);

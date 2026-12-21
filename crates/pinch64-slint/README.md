@@ -106,11 +106,16 @@ or a ZIP choice is cancelled, or you copy its saves elsewhere because they
 could not be written, Pinch64 stays on Home with the message and exits
 with status 3 when you close the window, even if you play another game
 first. If the player's worker fails, Pinch64 also stays on Home with
-the message and exits with status 3 when you close the window. Status 2 means a wrong command line, and 1 that Pinch64 itself
-could not run, for example without a display. A launcher on Windows must
+the message and exits with status 3 when you close the window. Status 2
+means a wrong command line, and 1 that Pinch64 itself could not run, for
+example without a display. A launcher on Windows must
 wait for the process to exit. Without `--exit-after-game`, ending a game
-returns to Home as usual. F11, Alt+Enter or **Fullscreen** in the pause menu
-switches to fullscreen; a fullscreen start option is not available yet.
+returns to Home as usual.
+
+Add `--fullscreen` to play the game in fullscreen from the start. F11,
+Alt+Enter or **Exit fullscreen** in the pause menu return to a window, and
+ending the game leaves fullscreen as usual. A game that does not start, or
+stops at once, stays in a window.
 
 ## Controls
 

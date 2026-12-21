@@ -22,6 +22,11 @@ pub struct Options {
     #[arg(long, requires = "game")]
     exit_after_game: bool,
 
+    /// Play GAME in fullscreen. Leaving fullscreen or returning Home works
+    /// as usual.
+    #[arg(long, requires = "game")]
+    fullscreen: bool,
+
     /// Open a cartridge image or ZIP.
     #[arg(value_name = "GAME")]
     game: Option<PathBuf>,
@@ -32,6 +37,7 @@ pub struct Startup {
     pub brand: Option<PathBuf>,
     pub game: Option<PathBuf>,
     pub exit_after_game: bool,
+    pub fullscreen: bool,
 }
 
 fn absolute(path: &Path) -> io::Result<PathBuf> {
@@ -61,6 +67,7 @@ impl Options {
             brand: self.brand_dir.as_deref().map(absolute).transpose()?,
             game: self.game.as_deref().map(absolute).transpose()?,
             exit_after_game: self.exit_after_game,
+            fullscreen: self.fullscreen,
         })
     }
 }
@@ -76,7 +83,13 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(help.kind(), ErrorKind::DisplayHelp);
-        for token in ["--profile", "--brand-dir", "--exit-after-game", "[GAME]"] {
+        for token in [
+            "--profile",
+            "--brand-dir",
+            "--exit-after-game",
+            "--fullscreen",
+            "[GAME]",
+        ] {
             assert!(help.to_string().contains(token));
         }
         for args in [
@@ -85,6 +98,7 @@ mod tests {
             ["pinch64", "--unknown", "option"],
             // A launcher names the game it waits for.
             ["pinch64", "--exit-after-game", "--brand-dir=b"],
+            ["pinch64", "--fullscreen", "--profile=p"],
         ] {
             assert!(Options::try_parse_from(args).is_err());
         }
