@@ -2084,28 +2084,32 @@ choose the exact first-game route and a materially different second workload,
 then declare numerical route-level success and stop criteria, a finite work budget,
 and admitted behavior. Existing native CPU measurements are secondary comparisons;
 paraLLEl-RDP is a renderer, not the CPU baseline. Reuse existing tools where their
-observations match the contract. Exact state/report comparisons remain required
-for equivalence claims; different-runtime claims require independently specified
-game outcomes, timing, input, progress, audio and targeted semantic cases.
+observations match the contract. Preserve the existing exact-machine state/report
+comparators and their failure conditions. A separate declared-route evidence
+adapter must specify game outcomes, timing, input, progress, audio and targeted
+semantic cases independently. Different live layouts do not relax an equivalence
+claim or justify turning off mismatches in the ordinary comparator.
 
 | Question | Evidence required for the prepared-runtime proof |
 | --- | --- |
 | Useful native gameplay | Complete a bounded interactive objective with intended game progression and the route's required video/audio. Identify generated CPU work, native service work and interpretation separately; report RSP execution independently. Boot, displayed frames and high native coverage alone do not close the proof. |
-| Incomplete coverage | Exercise translated code entering an unprepared path and returning inside the declared runtime without lost or repeated effects. Cover relevant indirect targets, loaded code and visibility/lifetime assumptions. A narrower supported route is a narrower result; it cannot stand in for hybrid fallback. |
+| Incomplete coverage | Exercise translated code entering an unprepared path and returning inside the declared runtime without lost or repeated effects. Cover relevant indirect targets, loaded code, service/device operations, callbacks and visibility/lifetime assumptions. CPU interpretation alone does not supply missing service semantics. A narrower supported route is a narrower result; it cannot stand in for hybrid fallback. |
 | Lifecycle and progress | Demonstrate input, stop, relaunch and actual ordinary save/reload, preserving originals. Record pause/reset/failure behavior, pending operations and callbacks. Ordinary save compatibility does not establish checkpoint or mid-session cross-runtime transfer. |
-| Preparation and cost | Record original-ROM analysis, imported/shipped exact-revision facts, execution-learned facts, manual descriptions and behavioral patches. Measure preparation, time to first playable state, first session, repeat launch, invalidation/rebuild, peak/steady memory and artifact size. Identify exactly what is reused; in-memory preparation does not prove cross-launch persistence. |
+| Preparation and cost | Record original-ROM analysis, imported/shipped exact-revision facts, execution-learned facts, manual descriptions and behavioral patches. Measure preparation, time to first playable state, first session, repeat launch, invalidation/rebuild, peak/steady memory and artifact size. Exercise cancellation and rejected/failed publication without damaging content, saves or prior usable preparation. Identify exactly what is reused; in-memory preparation does not prove cross-launch persistence, and the player path must not require an installed compiler or per-game build project. |
 | Practical benefit | Use repeated paired routes sufficient to resolve the declared gain. Include sustained progression, CPU headroom, frame-time tails, audio continuity and fallback cost, with paced/unpaced mode explicit. At a 1× cap, lower CPU use or fewer stalls can be the benefit. Longer preparation must repay its cost through an identified outcome; retain failed controls and remaining limits. |
 
 An existing prepared title is a useful integration control. Its imported facts
 do not establish automatic discovery. Freeze the runtime, translator modifications,
-integration bridge, generic recognizers and preparation implementation before the
-different-engine or service-pattern workload. Declare which per-game knowledge
-inputs may change through the existing interface. Record common code reused
-unchanged, automatically discovered and learned facts, imported/shipped facts,
-manual data/adapters and behavioral patches separately, including acquisition,
-validation and maintenance effort. A runtime fork or title-specific behavior
-cannot silently count as generic transfer. A shared-code change fails the original
-frozen trial; retain the result and use a fresh holdout after any justified repair.
+integration bridge, generic recognizers, preparation implementation and reusable
+continuation machinery before the different-engine or service-pattern workload.
+Declare which per-game knowledge inputs may change through the existing interface.
+Record common code reused unchanged, automatically discovered and learned facts,
+imported/shipped facts, manual data/adapters and behavioral patches separately,
+including acquisition, validation and maintenance effort. Reconstruction adapters
+or call-site descriptions count even when encoded as data. A runtime fork or
+title-specific behavior cannot silently count as generic transfer. A shared-code
+change fails the original frozen trial; retain the result and use a fresh holdout
+after any justified repair.
 
 Exercise missing or wrong-revision knowledge, changed bytes and loaded-instance
 validity where relevant. Runtime reuse and automatic preparation have separate
@@ -2114,6 +2118,42 @@ second successful workload supports continuation, not library-wide compatibility
 Snapshots, replay, rewind, netplay, achievements, Android and libretro require
 their own qualification when claimed. Define their state/resumption implications
 early without requiring all feature implementations for the initial proof.
+
+#### Native continuation before adoption
+
+After first useful gameplay and before the frozen transfer trial, add one bounded
+capture, destroy/recreate and resume demonstration. This establishes architectural
+feasibility before substantial production commitment; it is not a full snapshot,
+rewind or netplay product gate or a prerequisite for the first gameplay route.
+Declare a reachable capture boundary, admitted runtime state and unsupported cases.
+Use the same build and a runtime-specific payload if appropriate; ordinary-machine
+conversion, cross-build compatibility and every-instruction capture are separate
+claims.
+
+The demonstration must include pending work or a callback and the existing
+native/unprepared/native transition. Destroy and recreate the execution objects
+whose hidden state is under test, including native call chains or guest host
+threads where present; keeping those objects alive does not test reconstruction.
+Continue to independently specified input, service/event, progress and output
+observations. Retire or isolate old-generation workers, callbacks and submitted
+device work so none can mutate restored memory. Show that committed save effects,
+audio delivery and renderer effects are neither repeated nor lost at the declared
+boundary, and identify any unrepresented host output or unavailable capture windows.
+Pausing live threads or choosing an empty scene alone does not establish this claim.
+
+Measure the ongoing instrumentation cost, time to reach the boundary, capture,
+reconstruction and resume cost, payload/resources and visible interruption. Include
+a busy admitted case so a safe point that exists in principle is not presented as
+available at a useful latency. A short replay/event-sequence probe with varied host
+pacing can test a claimed deterministic continuation: record the supplied events,
+comparison scope and first divergence. It establishes only that bounded contract,
+not whole-runtime determinism, rollback latency or cross-host reproducibility.
+
+Carry the reusable continuation machinery into the frozen holdout when it supports
+the adoption/transfer claim; record game-specific adaptations and limitations under
+the same accounting above. The adoption decision includes remaining state and
+feature gaps, upkeep of runtime/compiler forks and the paths to retain, converge
+or retire. Advanced features still need their own complete qualification.
 
 ### Bounded generated native comparison
 
