@@ -75,6 +75,7 @@ fn boot(profile: &Path, name: &str, bytes: Vec<u8>) -> Active {
         state: None,
         pacer: Pacer::new(60.0),
         fast: None,
+        slow: false,
         save_blocked: false,
         conflicts: 0,
         writes: WriteStatus::default(),
@@ -983,4 +984,50 @@ fn fast_forward_pictures_keep_a_60_hz_host_schedule_and_speed_needs_a_whole_wind
         ),
         None
     );
+}
+
+#[test]
+fn slow_motion_runs_at_half_speed_outside_paced_health_and_yields_to_fast_forward() {
+    let (_scratch, mut player) = advancing_player("slow-motion", true);
+    let paced = wait_for(&mut player, &|view| view.revision.field >= 2);
+    assert!(!paced.slow_motion);
+
+    player.set_slow_motion(true);
+    let slow = wait_for(&mut player, &|view| {
+        view.slow_motion && view.pacing_health.slow_requests > 0
+    });
+    let since = Instant::now();
+    thread::sleep(Duration::from_millis(600));
+    let later = player.observe(false);
+    let fields = later.revision.field - slow.revision.field;
+    let bound = since.elapsed().as_secs_f64() * 30.0 + 4.0;
+    assert!(
+        fields >= 1 && fields as f64 <= bound,
+        "{fields} fields, bound {bound}"
+    );
+    assert_eq!(later.pacing_health.requests, slow.pacing_health.requests);
+    assert!(later.pacing_health.slow_requests > slow.pacing_health.slow_requests);
+    assert_eq!(later.worker_run.requests, 0);
+
+    // Fast-forward takes precedence while both are on.
+    player.set_fast_forward(true);
+    wait_for(&mut player, &|view| {
+        view.fast_forward.is_some() && !view.slow_motion
+    });
+    player.set_fast_forward(false);
+    wait_for(&mut player, &|view| {
+        view.fast_forward.is_none() && view.slow_motion
+    });
+
+    // A pause ends it; resuming with it off returns to 1x.
+    assert!(player.request(Action::Pause));
+    let paused = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert!(!paused.slow_motion);
+    player.set_slow_motion(false);
+    assert!(player.request(Action::Resume));
+    let resumed = wait_for(&mut player, &|view| {
+        view.pending == Pending::None && view.pacing_health.requests > paced.pacing_health.requests
+    });
+    assert!(!resumed.slow_motion);
+    player.finish().unwrap();
 }

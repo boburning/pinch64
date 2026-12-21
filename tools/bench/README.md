@@ -1527,7 +1527,8 @@ It needs the resumed `worker_run` and the advance in session counters.
 Slint reports with `worker_pacing.timeline` must agree on that counter.
 Restart or loading a temporary state between reports invalidates the pair,
 even if the final guest clock is ahead. Fast-forward between them does too:
-`worker_pacing.uncapped_requests` must agree. Older reports can omit these
+`worker_pacing.uncapped_requests` and slow motion's `slow_requests` must
+agree. Older reports can omit these
 counters on both sides. Check the session and uninterrupted play yourself
 in every case. These counters can repeat in another session and cannot
 detect a hold.

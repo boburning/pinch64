@@ -90,6 +90,8 @@ Release the button before using it in the game.
 | Pause | Escape |
 | Frame advance | F9 |
 | Fast forward while held | \` (Backquote) |
+| Fast forward on or off | Shift+\` or gamepad right stick click |
+| Slow motion (half speed) on or off | F8 |
 | Move between menu controls | Tab or Shift+Tab |
 
 Press F9 during play to hold the game for frame advance. The picture
@@ -107,17 +109,22 @@ no gamepad button and can't be assigned to a game control. While the game
 runs on toward a Pak change, F9 is unavailable.
 
 Hold the Backquote key (\`, left of 1 on US layouts) during play to run
-the game as fast as this computer allows. Releasing it returns to normal speed at
-once. Sound is muted while it is held and comes back on release. A notice
-in the top-left corner of the picture shows the measured speed, such as
-"Fast forward 3.2×". The picture updates about 60 times a second, or every
-field when the computer is slower than that. The game
-itself runs every field, so saves, timers and controls behave as in normal
-play, only sooner. Pausing, frame advance or switching to another window
-ends fast-forward; hold the key again to continue. The picture left on
-screen when it ends can be a fraction of a second behind the game until
-the next field. It has no gamepad button
-and can't be assigned to a game control.
+the game as fast as this computer allows. Releasing it returns to normal
+speed at once. Shift+\` turns fast-forward on until you press it again,
+and so does clicking the right stick of the first gamepad. Sound is muted
+during fast-forward. A notice in the top-left corner of the picture shows
+the measured speed, such as "Fast forward 3.2×". The picture updates about
+60 times a second, or every field when the computer is slower than that.
+The game itself runs every field, so saves, timers and controls behave as
+in normal play, only sooner.
+
+Press F8 to play at half speed, also muted, and press it again to return
+to normal speed. Fast-forward wins while both are on. Pausing, frame
+advance or switching to another window turns both off; press the key
+again to continue. The picture left on screen when fast-forward ends can
+be a fraction of a second behind the game until the next field. None of
+these keys can be assigned to a game control. A firm right stick click can
+also press a C button.
 
 Open **Keyboard…** while paused to see all current bindings. Choose a
 control and press an unmodified key. Using an assigned key swaps the two

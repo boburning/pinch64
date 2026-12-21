@@ -72,6 +72,8 @@ export struct Screen {
     // guest time over host time, empty until the first measurement.
     fast-forward: bool,
     speed: string,
+    // Half-speed play while slow motion is toggled on.
+    slow-motion: bool,
     status: string,
     copied-folder: string,
 }

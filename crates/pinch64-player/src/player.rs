@@ -399,6 +399,8 @@ pub struct Observation {
     pub hold: Option<Hold>,
     /// Fast-forward while playing. See [`FastForward`].
     pub fast_forward: Option<FastForward>,
+    /// Slow motion while playing. See [`Player::set_slow_motion`].
+    pub slow_motion: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -666,6 +668,8 @@ pub struct PacingHealth {
     pub requests: u64,
     /// Fast-forward steps. They advance guest time outside `requests`.
     pub uncapped_requests: u64,
+    /// Slow-motion steps, also outside `requests`.
+    pub slow_requests: u64,
     pub late_requests: u64,
     pub rebases: u64,
     pub max_late_ns: u64,
@@ -813,6 +817,8 @@ struct Output {
     hold: Option<Hold>,
     /// Fast-forward, only meaningful while [`Phase::Playing`].
     fast_forward: Option<FastForward>,
+    /// Slow motion, only meaningful while [`Phase::Playing`].
+    slow_motion: bool,
     /// Play resumed only to reach a Pak change, which ends in its own pause.
     /// Read only while [`Phase::Playing`]. A halt can leave it set until the
     /// next resume.
@@ -951,8 +957,10 @@ struct Exchange {
     input: Mutex<InputSample>,
     audio: Arc<AudioBuffer>,
     cancel_open: AtomicBool,
-    /// Requested by the event thread. Timed steps read it as they start.
+    /// Requested by the event thread. Timed steps read both as they start.
+    /// Fast-forward takes precedence.
     fast_forward: AtomicBool,
+    slow_motion: AtomicBool,
 }
 
 impl Output {
@@ -1156,6 +1164,11 @@ pub struct Player {
     requested_paks: [PakPreference; gamepad::PORTS],
     game_boys: [Option<PathBuf>; gamepad::PORTS],
     input_active: bool,
+    keyboard_fast: bool,
+    /// Toggled by the primary gamepad's right stick click during play.
+    pad_fast: bool,
+    /// Whether that click was down at the latest service poll.
+    pad_fast_held: bool,
     window_focused: bool,
     sampled_menu: Option<ControllerMenu>,
     reserve_menu_buttons: bool,
@@ -1207,6 +1220,9 @@ impl Player {
             requested_paks: [PakPreference::Manual(PakChoice::NoPak); gamepad::PORTS],
             game_boys: Default::default(),
             input_active: false,
+            keyboard_fast: false,
+            pad_fast: false,
+            pad_fast_held: true,
             window_focused: false,
             sampled_menu: None,
             reserve_menu_buttons: false,
@@ -1835,6 +1851,10 @@ impl Player {
         }
         self.input_active = active;
         self.window_focused = window_focused;
+        if !active {
+            self.pad_fast = false;
+            self.publish_speed();
+        }
         if !window_focused {
             self.sampled_menu = None;
             self.moving_gamepad_sticks = 0;
@@ -1887,10 +1907,27 @@ impl Player {
         (settled.filter(|_| ready), reserve_buttons)
     }
 
-    /// Run timed play uncapped while `on`. The event thread turns this off
-    /// whenever the game loses its keys, so a release is never missed.
+    /// Run timed play uncapped while `on` from the keyboard. The event
+    /// thread turns this off whenever the game loses its keys, so a release
+    /// is never missed. The primary gamepad's right stick click also
+    /// toggles it while the game has the controls.
     pub fn set_fast_forward(&mut self, on: bool) {
-        self.exchange.fast_forward.store(on, Ordering::Relaxed);
+        self.keyboard_fast = on;
+        self.publish_speed();
+    }
+
+    /// Run timed play at half speed while `on`, with audio muted. Like
+    /// fast-forward, the event thread turns it off whenever the game
+    /// loses its keys. Fast-forward takes precedence while both are on.
+    pub fn set_slow_motion(&mut self, on: bool) {
+        self.exchange.slow_motion.store(on, Ordering::Relaxed);
+    }
+
+    fn publish_speed(&self) {
+        let pad = self.pad_fast && self.input_active;
+        self.exchange
+            .fast_forward
+            .store(self.keyboard_fast || pad, Ordering::Relaxed);
     }
 
     pub fn audio_queue(&self) -> QueueHealth {
@@ -2058,6 +2095,7 @@ impl Player {
                     fast_forward: output
                         .fast_forward
                         .filter(|_| output.phase == Phase::Playing),
+                    slow_motion: output.slow_motion && output.phase == Phase::Playing,
                 },
                 output.rumble_motors,
             )
@@ -2104,6 +2142,20 @@ impl Player {
             } else {
                 0
             };
+            // The primary gamepad's right stick click toggles fast-forward.
+            // A click must start while the game has the controls.
+            let click = self
+                .sdl
+                .as_ref()
+                .and_then(|io| io.gamepads.as_ref()?.pad(0))
+                .is_some_and(|pad| pad.button(Button::RightStick));
+            if !active {
+                self.pad_fast = false;
+            } else if click && !self.pad_fast_held {
+                self.pad_fast = !self.pad_fast;
+            }
+            self.pad_fast_held = click;
+            self.publish_speed();
             self.controller_pause_available = can_pause;
             view.controller_pause_available = can_pause;
             view.quit_requested = self
@@ -2559,6 +2611,7 @@ struct Active {
     )>,
     pacer: Pacer,
     fast: Option<FastRun>,
+    slow: bool,
     save_blocked: bool,
     conflicts: u32,
     writes: WriteStatus,
@@ -2698,6 +2751,7 @@ impl Active {
                 state: None,
                 pacer: Pacer::new(60.0),
                 fast: None,
+                slow: false,
                 save_blocked: false,
                 conflicts: 0,
                 writes: WriteStatus::default(),
@@ -2723,6 +2777,31 @@ impl Active {
         } else {
             self.end_fast(&mut output);
         }
+    }
+
+    /// Enter or leave slow motion before a step. Either way the schedule
+    /// restarts from now, audio restarts from an empty queue and paced
+    /// health restarts.
+    fn set_slow(&mut self, slow: bool, exchange: &Exchange) {
+        if slow == self.slow {
+            return;
+        }
+        self.mixer.clear(&exchange.audio);
+        let mut output = exchange.output.lock().unwrap();
+        output.reset_worker_run();
+        if slow {
+            self.slow = true;
+            self.pacer = Pacer::new(60.0);
+            output.slow_motion = true;
+        } else {
+            self.end_slow(&mut output);
+        }
+    }
+
+    fn end_slow(&mut self, output: &mut Output) {
+        self.slow = false;
+        self.pacer = Pacer::new(60.0);
+        output.slow_motion = false;
     }
 
     fn end_fast(&mut self, output: &mut Output) {
@@ -2850,10 +2929,12 @@ impl Active {
         let start = Instant::now();
         let before = self.session.machine().observe_cpu().time.ticks();
         let fast = timed && exchange.fast_forward.load(Ordering::Relaxed);
+        let slow = timed && !fast && exchange.slow_motion.load(Ordering::Relaxed);
         self.set_fast(fast, exchange, start, before);
+        self.set_slow(slow, exchange);
         let picture = self.fast.as_ref().is_none_or(|run| run.picture_due(start));
         self.session.set_pictures(picture);
-        let paced = timed && !fast;
+        let paced = timed && !fast && !slow;
         if paced {
             self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
         }
@@ -2957,6 +3038,20 @@ impl Active {
                 wake();
             }
             return end;
+        }
+        if self.slow {
+            // Twice the guest period of host time. Paced health describes
+            // 1x play only.
+            let decision = self.pacer.advance_at(pace_for(ticks - before) * 2, end);
+            output.pacing_health.slow_requests += 1;
+            if halted {
+                self.end_slow(&mut output);
+            }
+            drop(output);
+            if delivered_field || halted {
+                wake();
+            }
+            return end + decision.delay;
         }
         let period = pace_for(ticks - before);
         let decision = self.pacer.advance_at(period, end);
@@ -3362,6 +3457,7 @@ fn run(
                 if let Some(active) = &mut active {
                     let ticks = active.session.machine().observe_cpu().time.ticks();
                     active.set_fast(false, exchange, Instant::now(), ticks);
+                    active.set_slow(false, exchange);
                     active.session.set_pictures(true);
                     active.mixer.clear(&exchange.audio);
                 }
@@ -3389,9 +3485,10 @@ fn run(
                     output.hold = Some(Hold::default());
                     output.rumble_motors.fill(false);
                     // Publish the hold and the end of fast-forward together.
-                    if game.fast.is_some() {
+                    if game.fast.is_some() || game.slow {
                         output.reset_worker_run();
                         game.end_fast(&mut output);
+                        game.end_slow(&mut output);
                     }
                     drop(output);
                     game.mixer.clear(&exchange.audio);
@@ -3564,9 +3661,10 @@ fn run(
                     }
                     output.hold = None;
                     let game = active.as_mut().unwrap();
-                    if game.fast.is_some() {
+                    if game.fast.is_some() || game.slow {
                         output.reset_worker_run();
                         game.end_fast(&mut output);
+                        game.end_slow(&mut output);
                     }
                     game.session.set_pictures(true);
                     output.inspect_progress(&game.session, None);

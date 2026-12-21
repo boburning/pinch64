@@ -354,8 +354,10 @@ impl Desktop {
             context == Context::Game,
             context != Context::Blocked,
         );
+        let game = context == Context::Game;
         self.player
-            .set_fast_forward(context == Context::Game && self.keys.fast_forward());
+            .set_fast_forward(game && self.keys.fast_forward());
+        self.player.set_slow_motion(game && self.keys.slow_motion());
     }
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
@@ -784,6 +786,7 @@ impl Desktop {
                 .map_or(0, |hold| hold.fields.min(i32::MAX as u64) as i32),
             held_blank: view.hold.is_some_and(|hold| hold.blank),
             fast_forward: view.fast_forward.is_some(),
+            slow_motion: view.slow_motion && view.fast_forward.is_none(),
             speed: view
                 .fast_forward
                 .and_then(|fast| fast.speed)

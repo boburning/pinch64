@@ -190,6 +190,7 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
     view.pacing_health = PacingHealth {
         requests: 190,
         uncapped_requests: 41,
+        slow_requests: 43,
         late_requests: 11,
         rebases: 2,
         max_late_ns: 29,
@@ -250,7 +251,7 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         session["worker_pacing"],
         json!({
             "timeline":3,
-            "guest_ticks":36028797018963975_u64, "requests":190, "uncapped_requests":41, "late_requests":11, "rebases":2,
+            "guest_ticks":36028797018963975_u64, "requests":190, "uncapped_requests":41, "slow_requests":43, "late_requests":11, "rebases":2,
             "max_late_ns":29, "work_ns":912000000, "requested_wait_ns":321, "elapsed_wait_ns":317,
         })
     );
