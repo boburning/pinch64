@@ -219,6 +219,8 @@ enum ControllerMenu {
     Pause,
     Archive,
     Recovery,
+    /// Home while a launch failure waits to be read.
+    Home,
 }
 
 fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
@@ -235,7 +237,10 @@ fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
         (ControllerMenu::Pause | ControllerMenu::Recovery, Button::DPadRight)
         | (ControllerMenu::Archive, Button::DPadDown | Button::DPadRight) => MenuCommand::Next,
         (
-            ControllerMenu::Pause | ControllerMenu::Archive | ControllerMenu::Recovery,
+            ControllerMenu::Pause
+            | ControllerMenu::Archive
+            | ControllerMenu::Recovery
+            | ControllerMenu::Home,
             Button::South,
         ) => MenuCommand::Activate,
         _ => MenuCommand::None,
@@ -1195,6 +1200,7 @@ pub struct Player {
     window_focused: bool,
     sampled_menu: Option<ControllerMenu>,
     reserve_menu_buttons: bool,
+    home_activate: bool,
 }
 
 impl Player {
@@ -1250,6 +1256,7 @@ impl Player {
             window_focused: false,
             sampled_menu: None,
             reserve_menu_buttons: false,
+            home_activate: false,
         })
     }
 
@@ -1907,6 +1914,7 @@ impl Player {
             (Phase::Paused | Phase::Interrupted, Pending::None) => Some(ControllerMenu::Pause),
             (Phase::Home, Pending::Choosing) => Some(ControllerMenu::Archive),
             (Phase::Home, Pending::ConfirmingRecovery) => Some(ControllerMenu::Recovery),
+            (Phase::Home, Pending::None) if self.home_activate => Some(ControllerMenu::Home),
             _ => None,
         };
         // Edges belong to the same focused menu as the previous service poll.
@@ -1922,6 +1930,12 @@ impl Player {
             self.reserve_menu_buttons = away;
         }
         (settled.filter(|_| ready), reserve_buttons)
+    }
+
+    /// Let the bottom face button activate Home, while the frontend shows
+    /// something there that a gamepad must be able to leave.
+    pub fn set_home_activate(&mut self, on: bool) {
+        self.home_activate = on;
     }
 
     /// Fast-forward while `on` from the keyboard, uncapped unless the
@@ -2708,6 +2722,17 @@ impl DesktopIo {
                             menu_acted = true;
                             commands.push(MenuCommand::TogglePause);
                         }
+                    }
+                    // Any player's gamepad can leave a launch failure.
+                    Event::GamepadButtonDown {
+                        which,
+                        button: Button::South,
+                        ..
+                    } if menu == Some(ControllerMenu::Home)
+                        && gamepads.port_of(which).is_some() =>
+                    {
+                        menu_acted = true;
+                        commands.push(MenuCommand::Activate);
                     }
                     Event::GamepadButtonDown { which, button, .. }
                         if !recovered_primary && gamepads.port_of(which) == Some(0) =>
@@ -5153,6 +5178,51 @@ mod tests {
         io.pump(None, false, None, false);
     }
 
+    fn check_home_activate(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let attach = |name| {
+            let connection = joysticks
+                .attach_virtual_joystick(
+                    // SDL keys virtual pad mappings on the first bytes of
+                    // the name, so the two names differ at once.
+                    VirtualJoystickDescription::new()
+                        .name(name)
+                        .joystick_type(JoystickType::Gamepad)
+                        .with_buttons([Button::South]),
+                )
+                .unwrap();
+            let pad = joysticks.open(connection.id()).unwrap();
+            (connection, pad)
+        };
+        const SOUTH: u32 = 0;
+        let press = |io: &mut DesktopIo, pad: &sdl3::joystick::Joystick, menu| {
+            pad.set_virtual_button(SOUTH, true).unwrap();
+            let commands = io.pump(menu, false, None, false).1;
+            pad.set_virtual_button(SOUTH, false).unwrap();
+            io.pump(menu, false, None, false);
+            commands
+        };
+        let (first_connection, first) = attach("Home leave first");
+        io.pump(None, false, None, false);
+        let (second_connection, second) = attach("Second home leave");
+        io.pump(None, false, None, false);
+        // Home without a failure to leave ignores the button.
+        assert_eq!(press(io, &first, None), vec![]);
+        let home = Some(ControllerMenu::Home);
+        io.pump(home, false, None, false);
+        assert_eq!(press(io, &first, home), vec![MenuCommand::Activate]);
+        // The gamepad left on controller 2 can leave too.
+        drop(first);
+        drop(first_connection);
+        io.pump(home, false, None, false);
+        assert_eq!(press(io, &second, home), vec![MenuCommand::Activate]);
+        drop(second);
+        drop(second_connection);
+        io.pump(None, false, None, false);
+    }
+
     fn check_speed_hotkeys(io: &mut DesktopIo) {
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
@@ -5648,6 +5718,35 @@ mod tests {
     }
 
     #[test]
+    fn home_activates_only_when_the_frontend_asks() {
+        let mut player = Player::new(|| {}).unwrap();
+        player.set_keys(0, false, true);
+        for _ in 0..2 {
+            assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
+        }
+        player.set_home_activate(true);
+        // The first sample settles the new menu.
+        assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
+        let menu = player.sample_menu(Phase::Home, Pending::None).0.unwrap();
+        assert_eq!(menu_command(menu, Button::South), MenuCommand::Activate);
+        assert_eq!(menu_command(menu, Button::DPadDown), MenuCommand::None);
+        // Only an idle, focused Home.
+        assert!(
+            player
+                .sample_menu(Phase::Home, Pending::Opening)
+                .0
+                .is_none()
+        );
+        player.set_keys(0, false, false);
+        assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
+        player.set_keys(0, false, true);
+        player.set_home_activate(false);
+        for _ in 0..2 {
+            assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
+        }
+    }
+
+    #[test]
     fn archive_controls_arm_only_in_the_focused_chooser() {
         let mut player = Player::new(|| {}).unwrap();
         player.set_keys(0, false, true);
@@ -5814,6 +5913,7 @@ mod tests {
         let mut io = check_disconnect_pause(io);
         check_gameplay_stick_range(&mut io);
         check_speed_hotkeys(&mut io);
+        check_home_activate(&mut io);
         check_state_hotkeys(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);
