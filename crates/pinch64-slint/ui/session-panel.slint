@@ -29,9 +29,11 @@ export component SessionPanel inherits FocusScope {
     in property <bool> return-to-report;
     in property <bool> return-to-gamepads;
     in property <bool> return-to-keyboard;
+    in property <bool> return-to-controls;
     in property <bool> return-to-setup;
     in property <bool> return-to-paks;
-    private property <bool> returning: root.return-to-paks || root.return-to-setup || root.return-to-gamepads || root.return-to-keyboard || root.return-to-report;
+    private property <bool> returning: root.return-to-paks || root.return-to-setup || root.return-to-gamepads
+        || root.return-to-keyboard || root.return-to-controls || root.return-to-report;
     callback diagnostics();
     callback request(Intent);
     callback confirm(string);
@@ -290,6 +292,14 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.paks); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: @tr("Controls…");
+                    enabled: root.idle;
+                    preferred: root.return-to-controls;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.controls); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: @tr("Keyboard…");

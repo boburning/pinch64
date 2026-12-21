@@ -13,7 +13,7 @@ export { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, S
 import { SessionPanel } from "session-panel.slint";
 import { SaveDetails, SaveMessages } from "save-details.slint";
 export { SaveMessages }
-import { KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
+import { ControlsPanel, KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
 export { KeyboardAction, KeyboardStatus, KeyboardView }
 import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView } from "gamepad-panel.slint";
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
@@ -106,6 +106,7 @@ export component AppWindow inherits Window {
     private property <bool> live-paks: root.setup.page == SetupPage.paks || root.setup.page == SetupPage.slot;
     callback setup-action(SetupAction, int, SetupChoice, string);
     in property <KeyboardView> keyboard;
+    out property <bool> showing-controls: root.keyboard.showing && root.keyboard.controls;
     callback keyboard-action(KeyboardAction, int, string);
     in property <GamepadView> gamepads;
     private property <string> reconnect-hint: root.screen.primary-missing
@@ -232,7 +233,7 @@ export component AppWindow inherits Window {
         VerticalLayout {
             // Reports, Home setup and archive imports can use this space.
             // None of them has interactive header controls.
-            if !root.reporting && (!root.screen.full || !root.screen.playing)
+            if !root.reporting && !root.showing-controls && (!root.screen.full || !root.screen.playing)
                 && !(root.screen.home && (root.configuring || (root.screen.choosing && root.recovery.importing))) : Rectangle {
                 background: Theme.header;
                 height: controls.preferred-height + (status.below ? status.height + 12px : 0px);
@@ -467,7 +468,15 @@ export component AppWindow inherits Window {
                     setup: root.setup;
                     action(kind, index, value, key) => { root.setup-action(kind, index, value, key); }
                 }
-                if root.keyboard.showing : KeyboardPanel {
+                if root.showing-controls : ControlsPanel {
+                    width: min(stage.width - 32px, 580px);
+                    height: min(stage.height - 24px, 620px);
+                    keyboard: root.keyboard;
+                    home: root.screen.home;
+                    enabled: !root.busy;
+                    back(key) => { root.keyboard-action(KeyboardAction.back, 0, key); }
+                }
+                if root.keyboard.showing && !root.keyboard.controls : KeyboardPanel {
                     width: min(stage.width - 32px, 500px);
                     height: min(stage.height - 24px, 580px);
                     keyboard: root.keyboard;
@@ -502,7 +511,8 @@ export component AppWindow inherits Window {
                         progress: root.progress;
                         return-to-report: root.report.return-focus;
                         return-to-gamepads: root.gamepads.return-focus;
-                        return-to-keyboard: root.keyboard.return-focus;
+                        return-to-keyboard: root.keyboard.return-focus && !root.keyboard.controls;
+                        return-to-controls: root.keyboard.return-focus && root.keyboard.controls;
                         return-to-setup: root.setup.return-focus && !root.setup.live;
                         return-to-paks: root.setup.return-focus && root.setup.live;
                         reconnect-hint: root.reconnect-hint;
@@ -513,7 +523,8 @@ export component AppWindow inherits Window {
                         copy-saves(intent, key) => { root.copy-saves(intent, key); }
                     }
                 }
-                if root.screen.home && root.recovery.key == "" && !root.screen.choosing && !root.configuring && !root.reporting && !root.gamepads.showing : Rectangle {
+                if root.screen.home && root.recovery.key == "" && !root.screen.choosing && !root.configuring
+                    && !root.reporting && !root.gamepads.showing && !root.keyboard.showing : Rectangle {
                     background: transparent;
                     panel := Rectangle {
                         x: (parent.width - self.width) / 2;
@@ -586,8 +597,10 @@ export component AppWindow inherits Window {
                                         // retires this button. Its enabled handler must only take
                                         // focus when the player actually returns to Home.
                                         enabled: root.screen.home && !root.screen.failed && !root.busy;
-                                        init => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus && !root.setup.return-focus) { self.focus(); } }
-                                        changed enabled => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus && !root.setup.return-focus) { self.focus(); } }
+                                        private property <bool> preferred: !root.report.return-focus && !root.gamepads.return-focus
+                                            && !root.setup.return-focus && !root.keyboard.return-focus;
+                                        init => { if (self.enabled && self.preferred) { self.focus(); } }
+                                        changed enabled => { if (self.enabled && self.preferred) { self.focus(); } }
                                         clicked => { root.request(Intent.open-game); }
                                     }
                                     WrappedButton {
@@ -607,6 +620,14 @@ export component AppWindow inherits Window {
                                     enabled: !root.busy;
                                     init => { if (root.gamepads.return-focus) { self.focus(); } }
                                     clicked => { root.request(Intent.gamepads); }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
+                                    caption: @tr("Controls…");
+                                    enabled: !root.busy;
+                                    init => { if (root.keyboard.return-focus) { self.focus(); } }
+                                    clicked => { root.request(Intent.controls); }
                                 }
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
                                     viewport: home.bounds;
