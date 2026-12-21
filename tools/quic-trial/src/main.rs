@@ -689,6 +689,9 @@ struct Link {
     /// The lowest stop the other peer acknowledged receiving, or
     /// `u32::MAX`; set by the task that sent it.
     stop_acked: Arc<std::sync::atomic::AtomicU32>,
+    /// Until the guest reports that it knows of a pause, entries from
+    /// this one on are not sent, so it cannot pass the pause before then.
+    cap: u32,
 }
 
 impl Link {
@@ -705,6 +708,7 @@ impl Link {
             held: None,
             last: Instant::now(),
             stop_acked: Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX)),
+            cap: u32::MAX,
         }
     }
 }
@@ -1116,7 +1120,7 @@ enum Event {
 }
 
 /// A control message, on a QUIC stream of its own per message. The host
-/// sends the first three to its guests, and a guest the last two to its
+/// sends the first three to its guests, and a guest the others to its
 /// host.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Control {
@@ -1125,6 +1129,8 @@ enum Control {
     /// Run every request before this one, then wait for `Resume`.
     Pause(u32),
     Resume,
+    /// This guest knows of the pause before this request.
+    Heard(u32),
     /// This guest ran every request before the pause and waits.
     Paused(u32),
     /// This guest asks the host to pause the room for this many ms.
@@ -1137,6 +1143,7 @@ impl Control {
             Self::Stop(at) => format!("stop {at}\n"),
             Self::Pause(at) => format!("pause {at}\n"),
             Self::Resume => "resume\n".to_owned(),
+            Self::Heard(at) => format!("heard {at}\n"),
             Self::Paused(at) => format!("paused {at}\n"),
             Self::AskPause(ms) => format!("ask-pause {ms}\n"),
         }
@@ -1153,6 +1160,7 @@ impl Control {
         match word {
             "stop" => Some(Self::Stop(number)),
             "pause" => Some(Self::Pause(number)),
+            "heard" => Some(Self::Heard(number)),
             "paused" => Some(Self::Paused(number)),
             "ask-pause" => Some(Self::AskPause(number)),
             _ => None,
@@ -1167,12 +1175,30 @@ impl Control {
 
 /// Send a control message on a new stream, without waiting.
 fn send_control(connection: &quinn::Connection, message: Control) {
+    send_acked(connection, message, |_| {});
+}
+
+/// Send a control message on a new stream, and call `acked` with whether
+/// the other peer acknowledged all of it.
+fn send_acked(
+    connection: &quinn::Connection,
+    message: Control,
+    acked: impl FnOnce(bool) + Send + 'static,
+) {
     let connection = connection.clone();
     tokio::spawn(async move {
-        if let Ok(mut stream) = connection.open_uni().await {
-            let _ = stream.write_all(&message.encode()).await;
-            let _ = stream.finish();
+        let sent = match connection.open_uni().await {
+            Ok(mut stream) => {
+                stream.write_all(&message.encode()).await.is_ok()
+                    && stream.finish().is_ok()
+                    && matches!(stream.stopped().await, Ok(None))
+            }
+            Err(_) => false,
+        };
+        if !sent && connection.close_reason().is_none() {
+            eprintln!("control message {message:?} was not acknowledged");
         }
+        acked(sent);
     });
 }
 
@@ -1208,9 +1234,14 @@ struct Peer<'a> {
     waiting: Vec<bool>,
     /// On a guest, the host ended the pause.
     resumed: bool,
-    /// Where the room paused, and for how long this peer waited.
+    /// Where the room paused and resumed, and for how long this peer
+    /// waited.
     paused_at: Option<u32>,
     paused_ns: u128,
+    /// On a host, when it resumed the room, on the host's clock.
+    resumed_us: u64,
+    /// The requests this peer has passed the pause check for.
+    checked: u32,
 }
 
 impl Peer<'_> {
@@ -1225,12 +1256,13 @@ impl Peer<'_> {
             return;
         }
         link.last = Instant::now();
+        let cap = link.cap;
         let sections: Vec<Section> = link
             .send
             .iter()
             .zip(&link.acked)
             .map(|(&port, &first)| {
-                let known = self.store.contiguous(&[port]);
+                let known = self.store.contiguous(&[port]).min(cap);
                 let last = known.max(first).min(first.saturating_add(wire::WINDOW));
                 Section {
                     first,
@@ -1303,10 +1335,7 @@ impl Peer<'_> {
     /// Handle an event; a relaying peer passes new entries on at once.
     fn take(&mut self, event: Event) -> Result<(), String> {
         let from = match event {
-            Event::Control(from, message) => {
-                self.control(from, message);
-                return Ok(());
-            }
+            Event::Control(from, message) => return self.control(from, message),
             Event::Datagram(from, _) => from,
         };
         if self.handle(event)? && self.options.relay {
@@ -1317,24 +1346,51 @@ impl Peer<'_> {
         Ok(())
     }
 
-    fn control(&mut self, from: usize, message: Control) {
+    fn control(&mut self, from: usize, message: Control) -> Result<(), String> {
         match message {
             Control::Stop(stop) => {
                 self.stop = Some(self.stop.map_or(stop, |earlier| earlier.min(stop)));
             }
-            Control::Pause(at) if self.paused_at.is_none() => self.pause = Some(at),
+            // The host withholds what would let this peer pass the pause
+            // until the pause has arrived, so a late one is a fault.
+            Control::Pause(at) if at < self.checked => {
+                return Err(format!(
+                    "the pause at {at} arrived after this peer passed it"
+                ));
+            }
+            Control::Pause(at) if self.pause.is_none() && self.paused_at.is_none() => {
+                self.pause = Some(at);
+                send_control(&self.links[0].connection, Control::Heard(at));
+            }
             Control::Resume => self.resumed = true,
-            Control::Paused(at) if self.pause == Some(at) => self.waiting[from] = true,
+            Control::Heard(at) if self.pause == Some(at) => {
+                if let Some(link) = self.links.get_mut(from) {
+                    link.cap = u32::MAX;
+                }
+            }
+            Control::Paused(at) if self.pause == Some(at) => {
+                if let Some(waiting) = self.waiting.get_mut(from) {
+                    *waiting = true;
+                }
+            }
             Control::AskPause(ms) => self.agree_pause(ms),
             _ => {}
         }
+        Ok(())
     }
 
-    /// On a host, agree one pause for the room: before the first request
-    /// that no peer can have started yet. A peer can start request `r`
-    /// only with entry `r - DELAY` of every port but its own, and its
-    /// other ports' entries reach it only through this host. Every peer
-    /// can reach it, since each keeps making its own entries until then.
+    /// On a host, agree one pause for the room: before a request P that
+    /// no peer has passed the pause check for. A peer passes that check
+    /// for request `r` once it has run request `r - 1`, which needs entry
+    /// `r - 1 - DELAY` of every port outside its seat, and those reach a
+    /// guest only through this host. If the host holds entries `0..c` of
+    /// some such port, the peer can be at most inside request `c + DELAY`,
+    /// so P is one past that for every seat, and no earlier than this
+    /// host's own next check. Until a guest reports that it knows of the
+    /// pause, the host sends it no entry from `P - 1 - DELAY` on, so it
+    /// cannot finish request `P - 1` and pass the check for P. Every
+    /// peer can reach P, since each keeps making its own entries until
+    /// then.
     fn agree_pause(&mut self, ms: u32) {
         let options = self.options;
         if self.pause.is_some() || self.paused_at.is_some() || self.stop.is_some() {
@@ -1353,27 +1409,36 @@ impl Peer<'_> {
             })
             .max()
             .unwrap_or(0)
-            .saturating_add(options.delay);
+            .saturating_add(options.delay + 1)
+            .max(self.checked);
         if at >= options.fields {
             return;
         }
         self.pause = Some(at);
         self.pause_ms = ms;
         self.waiting = vec![false; self.links.len()];
-        for link in self.links.iter().filter(|link| link.closed.is_none()) {
+        let cap = at.saturating_sub(options.delay + 1);
+        for link in self.links.iter_mut().filter(|link| link.closed.is_none()) {
+            link.cap = cap;
             send_control(&link.connection, Control::Pause(at));
         }
     }
 
     /// Wait at the agreed pause until the host resumes the room. The host
     /// waits for every remaining guest to report, then for the pause's
-    /// length, then resumes them all.
+    /// length, then resumes them all. A stop at or before the pause ends
+    /// the wait with no resume.
     async fn hold(&mut self, at: u32) -> Result<(), String> {
         let started = Instant::now();
+        let stopped = |peer: &Self| peer.stop.is_some_and(|stop| stop <= at);
         if self.options.relay {
             while !(0..self.links.len())
                 .all(|index| self.waiting[index] || self.links[index].closed.is_some())
             {
+                if stopped(self) {
+                    self.pause = None;
+                    return Ok(());
+                }
                 if started.elapsed() > self.options.timeout * 2 {
                     return Err(format!("a guest did not reach the pause at {at} in time"));
                 }
@@ -1382,15 +1447,24 @@ impl Peer<'_> {
             }
             let resume = Instant::now() + Duration::from_millis(u64::from(self.pause_ms));
             while let Some(left) = resume.checked_duration_since(Instant::now()) {
+                if stopped(self) {
+                    self.pause = None;
+                    return Ok(());
+                }
                 self.pump(left.min(Duration::from_millis(5))).await?;
                 self.resend();
             }
+            self.resumed_us = now_us();
             for link in self.links.iter().filter(|link| link.closed.is_none()) {
                 send_control(&link.connection, Control::Resume);
             }
         } else {
             send_control(&self.links[0].connection, Control::Paused(at));
-            while !self.resumed && self.stop.is_none_or(|stop| stop > at) {
+            while !self.resumed {
+                if stopped(self) {
+                    self.pause = None;
+                    return Ok(());
+                }
                 self.pump(Duration::from_millis(5)).await?;
                 self.resend();
             }
@@ -1473,19 +1547,9 @@ impl Peer<'_> {
                 // Each remaining guest acknowledges the stop's stream; its
                 // link stays open until then.
                 for other in self.links.iter().filter(|other| other.closed.is_none()) {
-                    let connection = other.connection.clone();
                     let acked = other.stop_acked.clone();
-                    tokio::spawn(async move {
-                        let Ok(mut stream) = connection.open_uni().await else {
-                            return;
-                        };
-                        if stream
-                            .write_all(&Control::Stop(stop).encode())
-                            .await
-                            .is_ok()
-                            && stream.finish().is_ok()
-                            && matches!(stream.stopped().await, Ok(None))
-                        {
+                    send_acked(&other.connection, Control::Stop(stop), move |sent| {
+                        if sent {
                             acked.fetch_min(stop, std::sync::atomic::Ordering::Relaxed);
                         }
                     });
@@ -1663,6 +1727,8 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         resumed: false,
         paused_at: None,
         paused_ns: 0,
+        resumed_us: 0,
+        checked: 0,
     };
     // The machine runs on its own thread, so that this one keeps serving
     // the links during a field.
@@ -1683,7 +1749,8 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     let all: Vec<usize> = (0..4).filter(|&port| connected[port]).collect();
     let mut produced = Vec::with_capacity(fields as usize);
     let mut digests = Vec::with_capacity(fields as usize);
-    let mut clock = Instant::now();
+    // Pacing: request `anchor.1` is due at `anchor.0`.
+    let mut anchor = (Instant::now(), 0u32);
     let mut left = None;
     let mut left_acked = false;
     'requests: for request in 0..fields {
@@ -1702,14 +1769,13 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         }
         if peer.pause == Some(request) {
             peer.hold(request).await?;
-            // Pacing starts again from the resume: this request is due now.
-            if options.pace > 0 {
-                clock = Instant::now()
-                    - Duration::from_nanos(
-                        u64::from(request) * 1_000_000_000 / u64::from(options.pace),
-                    );
+            if peer.stop.is_some_and(|stop| request >= stop) {
+                break;
             }
+            // Pacing starts again from the resume: this request is due now.
+            anchor = (Instant::now(), request);
         }
+        peer.checked = request + 1;
         if options.vanish_at == Some(request) {
             // Go silent without closing, as a crashed or disconnected
             // peer would: the host finds it by the idle timeout.
@@ -1731,9 +1797,9 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
             break;
         }
         if options.pace > 0 {
-            let due = clock
+            let due = anchor.0
                 + Duration::from_nanos(
-                    u64::from(request) * 1_000_000_000 / u64::from(options.pace),
+                    u64::from(request - anchor.1) * 1_000_000_000 / u64::from(options.pace),
                 );
             if Instant::now() > due + Duration::from_millis(1) {
                 peer.stats.late += 1;
@@ -1881,6 +1947,7 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         "stopped_at": peer.stop,
         "paused_at": peer.paused_at,
         "paused_ms": peer.paused_ns as f64 / 1e6,
+        "resumed_us": peer.resumed_us,
         "left_at": left,
         "departed": peer.departed.iter().map(|departure| serde_json::json!({
             "ports": departure.ports.iter().map(|port| port + 1).collect::<Vec<_>>(),
@@ -2333,16 +2400,24 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             .then_some(u64::from(fields))
     };
     // A pause: every peer waited at the same request, no earlier than the
-    // one where it was asked for, and the host held it for its length.
+    // one where it was asked for, for at least its length, and made that
+    // request's entries only after the host resumed the room.
     let pauses: Vec<Option<u64>> = reports
         .iter()
         .map(|report| report["paused_at"].as_u64())
         .collect();
+    let resumed = reports[0]["resumed_us"].as_u64().unwrap_or(0);
     let paused = if pausing {
         pauses[0].filter(|&at| {
             pauses.iter().all(|other| *other == Some(at))
                 && at >= u64::from(fields / 2)
-                && reports[0]["paused_ms"].as_f64().unwrap_or(0.0) >= f64::from(pause_ms)
+                && resumed > 0
+                && reports.iter().all(|report| {
+                    report["paused_ms"].as_f64().unwrap_or(0.0) >= f64::from(pause_ms)
+                        && report["produced_us"][at as usize]
+                            .as_u64()
+                            .is_some_and(|made| made >= resumed)
+                })
         })
     } else {
         None
@@ -2479,6 +2554,7 @@ timeline delay 2
             Control::Resume,
             Control::Paused(7),
             Control::AskPause(300),
+            Control::Heard(9),
         ] {
             assert_eq!(Control::parse(&message.encode()), Some(message));
         }
