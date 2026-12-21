@@ -324,6 +324,9 @@ struct PeerOptions {
     leave_at: Option<u32>,
     /// Stop answering before this request, as a lost peer would.
     vanish_at: Option<u32>,
+    /// Ask for the room to pause before this request, for `pause_ms`.
+    pause_at: Option<u32>,
+    pause_ms: u32,
     image: PathBuf,
     script: PathBuf,
 }
@@ -359,6 +362,8 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
         timeout: Duration::from_secs(10),
         leave_at: None,
         vanish_at: None,
+        pause_at: None,
+        pause_ms: 300,
         image: PathBuf::new(),
         script: PathBuf::new(),
     };
@@ -394,6 +399,8 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             "--seed" => options.seed = number(value(&mut args, name)?, name)?,
             "--leave-at" => options.leave_at = Some(number(value(&mut args, name)?, name)?),
             "--vanish-at" => options.vanish_at = Some(number(value(&mut args, name)?, name)?),
+            "--pause-at" => options.pause_at = Some(number(value(&mut args, name)?, name)?),
+            "--pause-ms" => options.pause_ms = number(value(&mut args, name)?, name)?,
             "--timeout-ms" => {
                 options.timeout = Duration::from_millis(number(value(&mut args, name)?, name)?)
             }
@@ -438,6 +445,16 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
     {
         return Err(
             "peer: one of --leave-at or --vanish-at, 1 to --fields - 1, on a peer with one --connect and no --accept"
+                .into(),
+        );
+    }
+    // Only a host-routed room agrees a pause: its host or a guest of it.
+    if options.pause_at.is_some_and(|at| at >= options.fields)
+        || (options.pause_at.is_some() && !options.relay && options.connect.len() != 1)
+        || options.pause_ms > 60_000
+    {
+        return Err(
+            "peer: --pause-at before --fields, on a relaying host or a peer with one link; --pause-ms up to 60000"
                 .into(),
         );
     }
@@ -1094,22 +1111,69 @@ struct Departure {
 enum Event {
     /// A link's datagram, or its end.
     Datagram(usize, Result<Vec<u8>, quinn::ConnectionError>),
-    /// The host's agreed stop: run every request before this one, then end.
+    /// A control message from the peer at the other end of a link.
+    Control(usize, Control),
+}
+
+/// A control message, on a QUIC stream of its own per message. The host
+/// sends the first three to its guests, and a guest the last two to its
+/// host.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Control {
+    /// Run every request before this one, then end.
     Stop(u32),
+    /// Run every request before this one, then wait for `Resume`.
+    Pause(u32),
+    Resume,
+    /// This guest ran every request before the pause and waits.
+    Paused(u32),
+    /// This guest asks the host to pause the room for this many ms.
+    AskPause(u32),
 }
 
-/// The host's control message, on a stream of its own per message.
-fn stop_message(stop: u32) -> Vec<u8> {
-    format!("stop {stop}\n").into_bytes()
+impl Control {
+    fn encode(self) -> Vec<u8> {
+        match self {
+            Self::Stop(at) => format!("stop {at}\n"),
+            Self::Pause(at) => format!("pause {at}\n"),
+            Self::Resume => "resume\n".to_owned(),
+            Self::Paused(at) => format!("paused {at}\n"),
+            Self::AskPause(ms) => format!("ask-pause {ms}\n"),
+        }
+        .into_bytes()
+    }
+
+    fn parse(message: &[u8]) -> Option<Self> {
+        let line = std::str::from_utf8(message).ok()?.strip_suffix('\n')?;
+        if line == "resume" {
+            return Some(Self::Resume);
+        }
+        let (word, number) = line.split_once(' ')?;
+        let number: u32 = number.parse().ok()?;
+        match word {
+            "stop" => Some(Self::Stop(number)),
+            "pause" => Some(Self::Pause(number)),
+            "paused" => Some(Self::Paused(number)),
+            "ask-pause" => Some(Self::AskPause(number)),
+            _ => None,
+        }
+    }
+
+    /// Whether a host sends this message, rather than a guest.
+    fn sent_by_host(self) -> bool {
+        matches!(self, Self::Stop(_) | Self::Pause(_) | Self::Resume)
+    }
 }
 
-fn parse_stop(message: &[u8]) -> Option<u32> {
-    std::str::from_utf8(message)
-        .ok()?
-        .strip_prefix("stop ")?
-        .strip_suffix('\n')?
-        .parse()
-        .ok()
+/// Send a control message on a new stream, without waiting.
+fn send_control(connection: &quinn::Connection, message: Control) {
+    let connection = connection.clone();
+    tokio::spawn(async move {
+        if let Ok(mut stream) = connection.open_uni().await {
+            let _ = stream.write_all(&message.encode()).await;
+            let _ = stream.finish();
+        }
+    });
 }
 
 /// The last request count every peer can reach once a peer is gone: no
@@ -1134,6 +1198,19 @@ struct Peer<'a> {
     /// Each departed guest's ports, how many of their entries this peer
     /// held, and how the link ended.
     departed: Vec<Departure>,
+    /// The session's connected ports.
+    connected: Vec<usize>,
+    /// The agreed pause: run every request before this one, then wait.
+    pause: Option<u32>,
+    /// On a host, how long the pause lasts once every guest waits.
+    pause_ms: u32,
+    /// On a host, per link, the guest reported waiting at the pause.
+    waiting: Vec<bool>,
+    /// On a guest, the host ended the pause.
+    resumed: bool,
+    /// Where the room paused, and for how long this peer waited.
+    paused_at: Option<u32>,
+    paused_ns: u128,
 }
 
 impl Peer<'_> {
@@ -1226,8 +1303,8 @@ impl Peer<'_> {
     /// Handle an event; a relaying peer passes new entries on at once.
     fn take(&mut self, event: Event) -> Result<(), String> {
         let from = match event {
-            Event::Stop(stop) => {
-                self.stop = Some(self.stop.map_or(stop, |earlier| earlier.min(stop)));
+            Event::Control(from, message) => {
+                self.control(from, message);
                 return Ok(());
             }
             Event::Datagram(from, _) => from,
@@ -1237,6 +1314,90 @@ impl Peer<'_> {
                 self.send(index, false);
             }
         }
+        Ok(())
+    }
+
+    fn control(&mut self, from: usize, message: Control) {
+        match message {
+            Control::Stop(stop) => {
+                self.stop = Some(self.stop.map_or(stop, |earlier| earlier.min(stop)));
+            }
+            Control::Pause(at) if self.paused_at.is_none() => self.pause = Some(at),
+            Control::Resume => self.resumed = true,
+            Control::Paused(at) if self.pause == Some(at) => self.waiting[from] = true,
+            Control::AskPause(ms) => self.agree_pause(ms),
+            _ => {}
+        }
+    }
+
+    /// On a host, agree one pause for the room: before the first request
+    /// that no peer can have started yet. A peer can start request `r`
+    /// only with entry `r - DELAY` of every port but its own, and its
+    /// other ports' entries reach it only through this host. Every peer
+    /// can reach it, since each keeps making its own entries until then.
+    fn agree_pause(&mut self, ms: u32) {
+        let options = self.options;
+        if self.pause.is_some() || self.paused_at.is_some() || self.stop.is_some() {
+            return;
+        }
+        let connected = &self.connected;
+        let seats = std::iter::once(&options.ports).chain(self.links.iter().map(|link| &link.recv));
+        let at = seats
+            .map(|seat| {
+                connected
+                    .iter()
+                    .filter(|port| !seat.contains(port))
+                    .map(|&port| self.store.contiguous(&[port]))
+                    .min()
+                    .unwrap_or(0)
+            })
+            .max()
+            .unwrap_or(0)
+            .saturating_add(options.delay);
+        if at >= options.fields {
+            return;
+        }
+        self.pause = Some(at);
+        self.pause_ms = ms;
+        self.waiting = vec![false; self.links.len()];
+        for link in self.links.iter().filter(|link| link.closed.is_none()) {
+            send_control(&link.connection, Control::Pause(at));
+        }
+    }
+
+    /// Wait at the agreed pause until the host resumes the room. The host
+    /// waits for every remaining guest to report, then for the pause's
+    /// length, then resumes them all.
+    async fn hold(&mut self, at: u32) -> Result<(), String> {
+        let started = Instant::now();
+        if self.options.relay {
+            while !(0..self.links.len())
+                .all(|index| self.waiting[index] || self.links[index].closed.is_some())
+            {
+                if started.elapsed() > self.options.timeout * 2 {
+                    return Err(format!("a guest did not reach the pause at {at} in time"));
+                }
+                self.pump(Duration::from_millis(5)).await?;
+                self.resend();
+            }
+            let resume = Instant::now() + Duration::from_millis(u64::from(self.pause_ms));
+            while let Some(left) = resume.checked_duration_since(Instant::now()) {
+                self.pump(left.min(Duration::from_millis(5))).await?;
+                self.resend();
+            }
+            for link in self.links.iter().filter(|link| link.closed.is_none()) {
+                send_control(&link.connection, Control::Resume);
+            }
+        } else {
+            send_control(&self.links[0].connection, Control::Paused(at));
+            while !self.resumed && self.stop.is_none_or(|stop| stop > at) {
+                self.pump(Duration::from_millis(5)).await?;
+                self.resend();
+            }
+        }
+        self.pause = None;
+        self.paused_at = Some(at);
+        self.paused_ns = started.elapsed().as_nanos();
         Ok(())
     }
 
@@ -1318,7 +1479,10 @@ impl Peer<'_> {
                         let Ok(mut stream) = connection.open_uni().await else {
                             return;
                         };
-                        if stream.write_all(&stop_message(stop)).await.is_ok()
+                        if stream
+                            .write_all(&Control::Stop(stop).encode())
+                            .await
+                            .is_ok()
                             && stream.finish().is_ok()
                             && matches!(stream.stopped().await, Ok(None))
                         {
@@ -1460,10 +1624,9 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
                 }
             }
         });
-        // Only a guest's link to its host carries control messages.
-        if options.relay {
-            continue;
-        }
+        // A host-routed room's links carry control messages: the host's
+        // to a guest, and a guest's to the host.
+        let relay = options.relay;
         let connection = link.connection.clone();
         let control = tell.clone();
         tokio::spawn(async move {
@@ -1471,12 +1634,13 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
                 let Ok(message) = stream.read_to_end(64).await else {
                     break;
                 };
-                let Some(stop) = parse_stop(&message) else {
-                    // Not a message this trial sends: end the link.
+                let Some(message) = Control::parse(&message).filter(|m| m.sent_by_host() != relay)
+                else {
+                    // Not a message this peer's partner sends: end the link.
                     connection.close(1u32.into(), b"control");
                     break;
                 };
-                if control.send(Event::Stop(stop)).is_err() {
+                if control.send(Event::Control(index, message)).is_err() {
                     break;
                 }
             }
@@ -1492,6 +1656,13 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         events,
         stop: None,
         departed: Vec::new(),
+        connected: (0..4).filter(|&port| connected[port]).collect(),
+        pause: None,
+        pause_ms: 0,
+        waiting: Vec::new(),
+        resumed: false,
+        paused_at: None,
+        paused_ns: 0,
     };
     // The machine runs on its own thread, so that this one keeps serving
     // the links during a field.
@@ -1512,12 +1683,32 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     let all: Vec<usize> = (0..4).filter(|&port| connected[port]).collect();
     let mut produced = Vec::with_capacity(fields as usize);
     let mut digests = Vec::with_capacity(fields as usize);
-    let clock = Instant::now();
+    let mut clock = Instant::now();
     let mut left = None;
     let mut left_acked = false;
     'requests: for request in 0..fields {
         if peer.stop.is_some_and(|stop| request >= stop) {
             break;
+        }
+        if options.pause_at == Some(request) {
+            if options.relay {
+                peer.agree_pause(options.pause_ms);
+            } else {
+                send_control(
+                    &peer.links[0].connection,
+                    Control::AskPause(options.pause_ms),
+                );
+            }
+        }
+        if peer.pause == Some(request) {
+            peer.hold(request).await?;
+            // Pacing starts again from the resume: this request is due now.
+            if options.pace > 0 {
+                clock = Instant::now()
+                    - Duration::from_nanos(
+                        u64::from(request) * 1_000_000_000 / u64::from(options.pace),
+                    );
+            }
         }
         if options.vanish_at == Some(request) {
             // Go silent without closing, as a crashed or disconnected
@@ -1688,6 +1879,8 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         "run_ms": stats.run_ns as f64 / 1e6,
         "complete": complete,
         "stopped_at": peer.stop,
+        "paused_at": peer.paused_at,
+        "paused_ms": peer.paused_ns as f64 / 1e6,
         "left_at": left,
         "departed": peer.departed.iter().map(|departure| serde_json::json!({
             "ports": departure.ports.iter().map(|port| port + 1).collect::<Vec<_>>(),
@@ -1765,6 +1958,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut fields = 0u32;
     let mut delay = 2u32;
     let mut depart_at: Option<u32> = None;
+    let mut pause_ms = 300u32;
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         let name = arg.as_str();
@@ -1776,6 +1970,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "--fields" => fields = number(value(&mut args, name)?, name)?,
             "--delay" => delay = number(value(&mut args, name)?, name)?,
             "--depart-at" => depart_at = Some(number(value(&mut args, name)?, name)?),
+            "--pause-ms" => pause_ms = number(value(&mut args, name)?, name)?,
             "--drop" | "--timeout-ms" | "--pace-hz" => {
                 extra.push(arg.clone());
                 extra.push(value(&mut args, name)?.into());
@@ -1812,6 +2007,8 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         "seat-swap",
         "guest-leaves",
         "guest-vanishes",
+        "guest-pauses",
+        "host-pauses",
     ];
     if !cases.contains(&case.as_str()) {
         return Err(format!("room: --case is one of {cases:?}"));
@@ -1823,7 +2020,8 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     }
     // Only a host-routed host agrees a stop for the room.
     let departing = matches!(case.as_str(), "guest-leaves" | "guest-vanishes");
-    if departing && !routed {
+    let pausing = matches!(case.as_str(), "guest-pauses" | "host-pauses");
+    if (departing || pausing) && !routed {
         return Err(format!("room: {case} needs --topology routed"));
     }
     if depart_at.is_some() && !departing {
@@ -1933,6 +2131,15 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         if noise && index == peers - 1 {
             command.arg("--noise");
         }
+        let pauser = if case == "host-pauses" { 0 } else { faulty };
+        if pausing && index == pauser {
+            command.args([
+                "--pause-at",
+                &(fields / 2).to_string(),
+                "--pause-ms",
+                &pause_ms.to_string(),
+            ]);
+        }
         if is_faulty && departing {
             let option = if case == "guest-leaves" {
                 "--leave-at"
@@ -1981,7 +2188,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         let (out, error) = child.output.join().map_err(|_| "a reader thread failed")?;
         outputs.push((status.code(), out, error.trim().to_owned()));
     }
-    if case != "ok" && !departing {
+    if case != "ok" && !departing && !pausing {
         // Every peer must stop before the session: none reports one.
         let refused = outputs.iter().all(|(code, out, _)| {
             *code == Some(1) && out.lines().all(|line| line.starts_with("listening "))
@@ -2125,7 +2332,27 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             .all(Option::is_none)
             .then_some(u64::from(fields))
     };
-    let mut matched = agreed.is_some();
+    // A pause: every peer waited at the same request, no earlier than the
+    // one where it was asked for, and the host held it for its length.
+    let pauses: Vec<Option<u64>> = reports
+        .iter()
+        .map(|report| report["paused_at"].as_u64())
+        .collect();
+    let paused = if pausing {
+        pauses[0].filter(|&at| {
+            pauses.iter().all(|other| *other == Some(at))
+                && at >= u64::from(fields / 2)
+                && reports[0]["paused_ms"].as_f64().unwrap_or(0.0) >= f64::from(pause_ms)
+        })
+    } else {
+        None
+    };
+    let pause_ok = if pausing {
+        paused.is_some()
+    } else {
+        pauses.iter().all(Option::is_none)
+    };
+    let mut matched = agreed.is_some() && pause_ok;
     let mut peers_out = Vec::new();
     for mut report in reports {
         let digests: Vec<String> =
@@ -2157,6 +2384,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "topology": topology,
             "matched": matched,
             "stop": agreed,
+            "pause": paused,
             "latency_one_link": summary(one_link),
             "latency_two_links": summary(two_links),
             "peers": peers_out,
@@ -2245,10 +2473,25 @@ timeline delay 2
         assert_eq!(agreed_stop(120, 2, 240), 122);
         assert_eq!(agreed_stop(0, 2, 240), 2);
         assert_eq!(agreed_stop(239, 2, 240), 240);
-        assert_eq!(parse_stop(&stop_message(122)), Some(122));
-        for message in [&b"stop 12"[..], b"stop x\n", b"go 1\n", b"\xff"] {
-            assert_eq!(parse_stop(message), None);
+        for message in [
+            Control::Stop(122),
+            Control::Pause(7),
+            Control::Resume,
+            Control::Paused(7),
+            Control::AskPause(300),
+        ] {
+            assert_eq!(Control::parse(&message.encode()), Some(message));
         }
+        for message in [
+            &b"stop 12"[..],
+            b"stop x\n",
+            b"go 1\n",
+            b"resume 1\n",
+            b"\xff",
+        ] {
+            assert_eq!(Control::parse(message), None);
+        }
+        assert!(Control::Resume.sent_by_host() && !Control::Paused(1).sent_by_host());
     }
 
     #[test]

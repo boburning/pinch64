@@ -483,7 +483,10 @@ guest leaves or goes silent, the host stops the room before the first
 request no peer can run, the guest's held entries plus the delay, and
 tells the other guests on a stream it waits to see acknowledged. Every
 remaining peer stopped at the same request with matching state. The host's own departure
-still ends the room without an agreed stop.
+still ends the room without an agreed stop. A guest or the host can ask
+for a pause: the host picks the first request no peer can have started,
+every peer stops there, and the host resumes them together once all wait.
+Every peer then matched a plain run at every field.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and
