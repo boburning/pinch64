@@ -7,6 +7,8 @@ import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
 import { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, RecentGame, Screen } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
+import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView } from "library-panel.slint";
+export { LibraryAction, LibraryStatus, LibraryView }
 import { PakPanel } from "pak-panel.slint";
 import { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
 export { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
@@ -80,6 +82,9 @@ export global PlayerMessages {
     out property <string> mupen-title: @tr("Export saves for Mupen64Plus");
     out property <string> project-title: @tr("Export saves for Project64");
     out property <string> retroarch-title: @tr("Export saves for RetroArch");
+    out property <string> library-title: @tr("Choose your games folder");
+    pure public function missing-game(name: string) -> string { return @tr("{} (not found)", name); }
+    pure public function several-games(name: string) -> string { return @tr("{} (several games)", name); }
     out property <string> recent-not-saved: @tr("Couldn’t update recent games. Check the profile folder.");
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
     out property <string> speed-unsynced: @tr("Speed updated. Storage could not confirm the save. Check your settings next time.");
@@ -154,6 +159,10 @@ export component AppWindow inherits Window {
     in property <image> light-wordmark;
     in property <image> dark-wordmark;
     in property <[StandardListViewItem]> members;
+    in property <LibraryView> library;
+    in property <[StandardListViewItem]> library-games;
+    callback library-action(LibraryAction, int, string);
+    callback library-selected(int, string);
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
     // After Forget, the row to focus, or -2 for Open game, which also takes
@@ -234,6 +243,13 @@ export component AppWindow inherits Window {
                 return reject;
             }
             if (root.gamepads.showing) { return reject; }
+            if (root.library.showing) {
+                if (event.text == Key.Escape) {
+                    root.library-action(LibraryAction.back, 0, root.library.key);
+                    return accept;
+                }
+                return reject;
+            }
             if (root.reporting) {
                 if (event.text == Key.Escape) {
                     root.report-action(ReportAction.back, "");
@@ -548,6 +564,15 @@ export component AppWindow inherits Window {
                     gamepads: root.gamepads;
                     command(cmd) => { root.gamepad-command(cmd); }
                 }
+                if root.library.showing : LibraryPanel {
+                    width: min(stage.width - 32px, 660px);
+                    height: min(stage.height - 24px, 620px);
+                    library: root.library;
+                    rows: root.library-games;
+                    enabled: !root.busy;
+                    action(kind, row, key) => { root.library-action(kind, row, key); }
+                    selected(row, key) => { root.library-selected(row, key); }
+                }
                 if root.reporting : ReportPanel {
                     width: min(stage.width - 16px, 720px);
                     height: min(stage.height - 8px, 620px);
@@ -584,7 +609,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.screen.home && root.recovery.key == "" && !root.screen.choosing && !root.configuring
-                    && !root.reporting && !root.gamepads.showing && !root.keyboard.showing : Rectangle {
+                    && !root.library.showing && !root.reporting && !root.gamepads.showing && !root.keyboard.showing : Rectangle {
                     background: transparent;
                     panel := Rectangle {
                         x: (parent.width - self.width) / 2;
@@ -669,7 +694,7 @@ export component AppWindow inherits Window {
                                         // focus when the player actually returns to Home.
                                         enabled: root.screen.home && !root.screen.failed && !root.busy;
                                         private property <bool> preferred: !root.report.return-focus && !root.gamepads.return-focus
-                                            && !root.setup.return-focus && !root.keyboard.return-focus;
+                                            && !root.setup.return-focus && !root.keyboard.return-focus && !root.library.return-focus;
                                         init => {
                                             if (self.enabled && self.preferred) { self.focus(); }
                                             if (root.recent-focus == -2) { root.recent-focus = -1; }
@@ -693,6 +718,14 @@ export component AppWindow inherits Window {
                                         init => { if (root.setup.return-focus) { self.focus(); } }
                                         clicked => { root.request(Intent.setup); }
                                     }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
+                                    caption: @tr("Games folder…");
+                                    enabled: !root.busy;
+                                    init => { if (root.library.return-focus) { self.focus(); } }
+                                    clicked => { root.library-action(LibraryAction.show, 0, ""); }
                                 }
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed && root.recent-games.length > 0 : Text {
                                     horizontal-alignment: Theme.reading;

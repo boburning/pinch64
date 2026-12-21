@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { GameList } from "archive-picker.slint";
+import { ActionList, ReleaseScope, WrappedButton } from "button.slint";
+import { Theme } from "theme.slint";
+
+export enum LibraryAction { show, back, choose-folder, check, open }
+export enum LibraryStatus { checking, ready, partial, unreachable, empty-drive, not-saved, no-picker }
+export struct LibraryView {
+    showing: bool,
+    return-focus: bool,
+    folder: string,
+    status: LibraryStatus,
+    // Files done and in all, while checking. Zero until they are counted.
+    done: int,
+    total: int,
+    // Names this set of rows. An action from an earlier set is refused.
+    key: string,
+    // The row to select in this set, or -1.
+    selected: int,
+}
+
+export component LibraryPanel inherits Rectangle {
+    in property <LibraryView> library;
+    in property <[StandardListViewItem]> rows;
+    in property <bool> enabled;
+    callback action(LibraryAction, int, string);
+    callback selected(int, string);
+
+    private property <string> key: root.library.key;
+    private property <bool> chosen: root.library.folder != "";
+    private property <string> status:
+        root.library.status == LibraryStatus.not-saved ? @tr("Couldn’t save this choice. Check the profile folder.")
+        : root.library.status == LibraryStatus.no-picker ? @tr("Couldn’t open the folder chooser.")
+        : !root.chosen ? @tr("Choose the folder that holds your games. Pinch64 lists them here and leaves the files as they are.")
+        : root.library.status == LibraryStatus.checking ? (root.library.total == 0 ? @tr("Looking for games…")
+            : @tr("Checking file {} of {}…", root.library.done, root.library.total))
+        : root.library.status == LibraryStatus.unreachable ? @tr("Can’t reach this folder. Reconnect its drive, then check again.")
+        : root.library.status == LibraryStatus.empty-drive ? @tr("None of these games is in the folder now. Reconnect its drive, then check again.")
+        : root.library.status == LibraryStatus.partial ? @tr("Some files or folders could not be checked.")
+        : root.rows.length == 0 ? @tr("No games found in this folder.")
+        : @tr("{n} game" | "{n} games" % root.rows.length);
+
+    // Rows change while files are checked. Their selection follows the game.
+    changed key => { list.select-row(root.library.selected); }
+
+    background: Theme.surface;
+    border-color: Theme.divider;
+    border-width: 1px;
+    border-radius: 12px;
+    init => {
+        if (root.chosen) { list.focus(); } else { choose.focus(); }
+    }
+
+    scope := ReleaseScope {
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        active: list.has-focus;
+        enter-only: true;
+        key-pressed(event) => {
+            if (list.has-focus && (event.text == Key.UpArrow || event.text == Key.DownArrow)) {
+                // Focus can precede the first layout, or the mouse can scroll.
+                scroll.reveal(list.absolute-position.y, list.height);
+                list.navigate(event.text == Key.DownArrow);
+                return accept;
+            }
+            return reject;
+        }
+        revision: "\{root.key}/\{list.current-item}/\{list.can-open ? 1 : 0}";
+        activate => {
+            if (list.can-open && root.enabled) {
+                root.action(LibraryAction.open, list.current-item, root.key);
+            }
+        }
+
+        // Everything scrolls when a small window or large text needs it.
+        // Otherwise the list takes the room that is left.
+        scroll := ActionList {
+            width: 100%;
+            height: 100%;
+            content-height: max(self.visible-height, content.preferred-height);
+            content := VerticalLayout {
+                width: scroll.visible-width;
+                height: scroll.content-height;
+                padding: 14px;
+                spacing: 10px;
+                Text {
+                    horizontal-alignment: Theme.reading;
+                    text: @tr("Games folder");
+                    color: Theme.text;
+                    font-size: 21px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                if root.chosen : Text {
+                    horizontal-alignment: Theme.reading;
+                    text: root.library.folder;
+                    color: Theme.secondary;
+                    overflow: elide;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+                Text {
+                    horizontal-alignment: Theme.reading;
+                    text: root.status;
+                    color: root.library.status == LibraryStatus.checking || root.library.status == LibraryStatus.ready
+                        ? Theme.text : Theme.error;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-color: list.has-focus ? Theme.focus-ring
+                        : Theme.high-contrast ? Theme.surface : Theme.control-line;
+                    border-width: list.has-focus ? 2px : 1px;
+                    border-radius: 8px;
+                    VerticalLayout {
+                        padding: Theme.high-contrast ? 2px : 3px;
+                        list := GameList {
+                            accessible-label: @tr("Games in this folder");
+                            accessible-description: root.status;
+                            model: root.rows;
+                            request-key: root.key;
+                            min-height: max(100px, 4rem);
+                            preferred-height: self.min-height;
+                            changed has-focus => {
+                                if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); }
+                            }
+                            min-width: 0px;
+                            changed current-item => {
+                                if (self.current-item >= 0) { root.selected(self.current-item, root.key); }
+                            }
+                            open(index) => {
+                                if (root.enabled) { root.action(LibraryAction.open, index, root.key); }
+                            }
+                        }
+                    }
+                }
+                // One row, or one column where the row does not fit. A flex
+                // layout measures wrapped labels before it knows their width.
+                actions := Rectangle {
+                    private property <length> gap: 8px;
+                    // Room that the row has left, shared by its buttons.
+                    private property <length> spare: (self.width - 3 * self.gap - done.unwrapped-width - choose.unwrapped-width
+                        - again.unwrapped-width - open.unwrapped-width) / 4;
+                    private property <bool> stacked: self.spare < 0px;
+                    height: self.stacked ? open.y + open.height : done.height;
+
+                    pure function row-x(start: length, size: length) -> length {
+                        return self.stacked ? 0px : Theme.rtl ? self.width - start - size : start;
+                    }
+
+                    done := WrappedButton {
+                        viewport: scroll.bounds;
+                        reveal(position, size) => { scroll.reveal(position, size); }
+                        width: parent.stacked ? parent.width : self.unwrapped-width + parent.spare;
+                        x: parent.row-x(0px, self.width);
+                        y: 0px;
+                        caption: @tr("Done");
+                        enabled: root.enabled;
+                        clicked => { root.action(LibraryAction.back, 0, root.key); }
+                    }
+                    choose := WrappedButton {
+                        viewport: scroll.bounds;
+                        reveal(position, size) => { scroll.reveal(position, size); }
+                        width: parent.stacked ? parent.width : self.unwrapped-width + parent.spare;
+                        x: parent.row-x(done.width + parent.gap, self.width);
+                        y: parent.stacked ? done.y + done.height + parent.gap : 0px;
+                        caption: @tr("Choose folder…");
+                        description: root.chosen ? root.library.folder : root.status;
+                        enabled: root.enabled;
+                        clicked => { root.action(LibraryAction.choose-folder, 0, root.key); }
+                    }
+                    again := WrappedButton {
+                        viewport: scroll.bounds;
+                        reveal(position, size) => { scroll.reveal(position, size); }
+                        width: parent.stacked ? parent.width : self.unwrapped-width + parent.spare;
+                        x: parent.row-x(done.width + parent.gap + choose.width + parent.gap, self.width);
+                        y: parent.stacked ? choose.y + choose.height + parent.gap : 0px;
+                        caption: @tr("Check again");
+                        enabled: root.enabled && root.chosen && root.library.status != LibraryStatus.checking;
+                        clicked => { root.action(LibraryAction.check, 0, root.key); }
+                    }
+                    open := WrappedButton {
+                        viewport: scroll.bounds;
+                        reveal(position, size) => { scroll.reveal(position, size); }
+                        width: parent.stacked ? parent.width : self.unwrapped-width + parent.spare;
+                        x: parent.row-x(done.width + parent.gap + choose.width + parent.gap + again.width + parent.gap, self.width);
+                        y: parent.stacked ? again.y + again.height + parent.gap : 0px;
+                        caption: @tr("Open selected game");
+                        enabled: root.enabled && list.can-open;
+                        revision: scope.revision;
+                        primary: true;
+                        clicked => {
+                            if (list.can-open) { root.action(LibraryAction.open, list.current-item, root.key); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

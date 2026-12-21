@@ -754,6 +754,7 @@ fn compact_home_reveals_each_action_including_the_return_from_reports() {
         "Diagnostics…",
         "Open game",
         "Game setup…",
+        "Games folder…",
         "Gamepads…",
         "Controls…",
         "Diagnostics…",
@@ -1130,4 +1131,52 @@ fn a_hotkey_result_is_announced_once_and_the_menu_keeps_focus() {
         })
         .find_all();
     assert_eq!(live.len(), 1);
+}
+
+#[test]
+fn compact_games_folder_reveals_each_action() {
+    testing_backend();
+    for size in [22., 35., 56.] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_text_size(size);
+        ui.set_screen(Screen {
+            home: true,
+            ..Default::default()
+        });
+        ui.set_library_games(ModelRc::new(VecModel::from(vec![
+            StandardListViewItem::from("Alpha.z64"),
+            StandardListViewItem::from("Beta.z64"),
+        ])));
+        ui.set_library(crate::LibraryView {
+            showing: true,
+            folder: "/media/drive/Games".into(),
+            key: "1".into(),
+            status: crate::LibraryStatus::Unreachable,
+            ..Default::default()
+        });
+        ui.show().unwrap();
+        draw(&ui);
+        draw(&ui);
+        // The list can open a game only when its row is in view.
+        keystroke(&ui, Key::DownArrow);
+        draw(&ui);
+        let row = ElementHandle::find_by_accessible_label(&ui, "1 of 2. Alpha.z64")
+            .next()
+            .unwrap();
+        assert_eq!(row.accessible_item_selected(), Some(true));
+        keystroke(&ui, Key::Tab);
+        for name in [
+            "Done",
+            "Choose folder…",
+            "Check again",
+            "Open selected game",
+        ] {
+            draw(&ui);
+            within_scroll(&ui, "LibraryPanel", name);
+            assert_eq!(button(&ui, name).accessible_enabled(), Some(true), "{name}");
+            keystroke(&ui, Key::Tab);
+        }
+        ui.hide().unwrap();
+    }
 }

@@ -31,6 +31,7 @@ mod feedback;
 mod gamepad;
 mod keyboard;
 mod launch;
+mod library;
 pub(crate) mod menu;
 mod progress;
 mod quick;
@@ -114,9 +115,10 @@ pub struct Desktop {
     diagnostics: diagnostics::Diagnostics,
     exit_after: exit_after::ExitAfter,
     start_fullscreen: launch::StartFullscreen,
+    library: library::Library,
     recents: recent::Recents,
-    /// A recent game is being opened. If it fails, focus leaves its row.
-    recent_open: bool,
+    /// A listed game is being opened. If it fails, focus goes to Open game.
+    listed_open: bool,
 }
 
 pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString {
@@ -176,6 +178,7 @@ impl Desktop {
         let view = player.observe(false);
         let window = window::Placement::load(&launch.profile);
         let window_readable = window.readable();
+        let library = library::Library::load(&launch.profile, wakeup(ui.as_weak()));
         let recents = recent::Recents::load(&launch.profile, wakeup(ui.as_weak()));
         let desktop = Rc::new(RefCell::new(Self {
             player,
@@ -210,8 +213,9 @@ impl Desktop {
             diagnostics: diagnostics::Diagnostics::default(),
             exit_after: exit_after::ExitAfter::new(launch.exit_after_game),
             start_fullscreen: launch::StartFullscreen::Off,
+            library,
             recents,
-            recent_open: false,
+            listed_open: false,
         }));
 
         if !(settings.keyboard
@@ -221,7 +225,8 @@ impl Desktop {
             && settings.speed
             && window_readable
             && settings.hardware
-            && desktop.borrow().recents.readable())
+            && desktop.borrow().recents.readable()
+            && desktop.borrow().library.readable())
         {
             ui.set_settings_warning(ui.global::<crate::PlayerMessages>().get_read_settings());
         }
@@ -255,6 +260,20 @@ impl Desktop {
                 } else {
                     state.borrow_mut().request(&ui, intent);
                 }
+            }
+        });
+        let (state, window) = weak();
+        ui.on_library_action(move |action, row, key| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                Self::library_action(&state, &ui, action, row, &key);
+            }
+        });
+        let state = Rc::downgrade(&desktop);
+        ui.on_library_selected(move |row, key| {
+            if let Some(state) = state.upgrade()
+                && let Ok(mut desktop) = state.try_borrow_mut()
+            {
+                desktop.library_selected(row, &key);
             }
         });
         let (state, window) = weak();
@@ -427,8 +446,8 @@ impl Desktop {
         };
         // A missing game may be back. The worker finds out, as it does for a
         // picked file, and a failure looks for the file again.
-        self.recent_open = true;
-        self.open(ui, game, GameOpen::Recent);
+        self.listed_open = true;
+        self.open(ui, game, GameOpen::Listed);
     }
 
     fn forget_recent(&mut self, ui: &AppWindow, row: usize) {
@@ -461,6 +480,7 @@ impl Desktop {
             && !self.gamepads.showing()
             && !self.keyboard.showing()
             && !self.setup.showing()
+            && !self.library.showing()
     }
 
     fn can_resume(&self) -> bool {
@@ -625,9 +645,11 @@ impl Desktop {
             || self.gamepads.showing()
             || self.keyboard.showing()
             || self.setup.showing()
+            || self.library.showing()
         {
             return;
         }
+        self.library.clear_focus();
         self.diagnostics.clear_focus();
         self.keyboard.clear_focus();
         self.setup.clear_focus();
@@ -873,6 +895,7 @@ impl Desktop {
         if next.phase != self.view.phase || next.pending != Pending::None {
             self.gamepads.clear_focus();
             self.setup.clear_focus();
+            self.library.clear_focus();
         }
         if let Some(pads) = self.gamepads.observe(&mut self.player, &next, devices) {
             if pads.key != ui.get_gamepads().key {
@@ -919,10 +942,10 @@ impl Desktop {
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         self.view = next;
-        if self.recent_open
+        if self.listed_open
             && (self.view.phase != Phase::Home || self.view.pending == Pending::None)
         {
-            self.recent_open = false;
+            self.listed_open = false;
             // A fast failure can end before Home ever showed it opening.
             // Open game carries the reason for screen readers.
             if self.view.phase == Phase::Home {
@@ -961,6 +984,7 @@ impl Desktop {
             || self.gamepads.showing()
             || self.keyboard.showing()
             || self.setup.showing()
+            || self.library.showing()
             || self.diagnostics.showing()
             || ui.get_showing_controls()
             || ui.get_report().step != crate::ReportStep::Closed;
@@ -1098,6 +1122,9 @@ impl Desktop {
             ui.set_hotkeys(keyboard::hotkey_keys(hotkeys));
             let advance = hotkeys[pinch64_player::speed::Hotkey::FrameAdvance as usize];
             ui.set_advance_key(crate::input::speed_label(advance).into());
+        }
+        if self.library.project(ui) {
+            self.menu.invalidate();
         }
         if self.keyboard.project(ui) {
             self.menu.invalidate();

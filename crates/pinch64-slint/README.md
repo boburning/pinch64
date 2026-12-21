@@ -87,6 +87,26 @@ in the profile. It holds file paths only. Deleting it removes only the
 list, never saves or settings. A list written on another operating
 system is ignored and replaced by the next game.
 
+**Games folder…** on Home lists the games in one folder that you choose,
+and in the folders below it. It reads `.z64`, `.n64`, `.v64` and `.zip`
+files, by content, and never changes them. Copies of the same game are one
+entry, whatever their byte order or ZIP. Highlight a game with Up or Down
+and press Enter to open it, as if you had picked its file. A ZIP with
+several games is one entry and asks which one to play.
+
+Pinch64 checks the folder in the background each time you open this
+panel, and stops when you leave it. Files with the same size and time are
+not read again, so a later check is quick. A drive that does not answer
+holds up only the check. While the folder can't be reached, or holds none
+of the listed games, the games stay listed as not found. A file that you
+remove from a folder that can be read leaves the list. A check covers up
+to 20,000 files and eight levels of folders, and does not follow links to
+folders. It says so when it had to leave something out.
+
+The choice is `library-folder.bin` in the profile, and the list is
+`library.bin`. Deleting the list only makes the next check read every file
+again.
+
 When you pass a game on the command line, Pinch64 prepares it while
 the window opens. Play normally starts once the window requests its
 first redraw, so you can see more of the opening sequence. If the window

@@ -68,7 +68,8 @@ impl StartFullscreen {
 pub(super) enum GameOpen {
     CommandLine,
     Drop,
-    Recent,
+    /// Chosen from the recent games or the games folder.
+    Listed,
     Picker(Launch),
 }
 
@@ -76,7 +77,7 @@ impl GameOpen {
     fn plan(self, awaiting_window: bool) -> (Launch, bool) {
         match self {
             Self::CommandLine => (Launch::Play, awaiting_window),
-            Self::Drop | Self::Recent => (Launch::Play, false),
+            Self::Drop | Self::Listed => (Launch::Play, false),
             Self::Picker(mode) => (mode, false),
         }
     }

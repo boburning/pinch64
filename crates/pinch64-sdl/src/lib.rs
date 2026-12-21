@@ -9,6 +9,7 @@ pub mod game_ports;
 pub mod gamepad;
 pub mod input;
 pub mod keyboard;
+pub mod library;
 pub mod pad_bindings;
 pub mod recent;
 pub mod setup;
