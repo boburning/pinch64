@@ -508,6 +508,12 @@ expiry and a secret. The guest pins the host from it and shows the secret
 only inside that TLS session, and the host binds the guest's key to the
 seat on first use. Expired, wrong, reused and forged invitations stopped
 the room before it booted, and no peer printed a secret.
+With latency injected under QUIC, the host can choose the delay at setup
+from its links' round-trip estimates: the longest round trip in requests,
+plus one. With 10 to 50 ms each way that kept every clean room on pace,
+where a fixed delay of 2 left 25 and 50 ms rooms late for every request,
+but loss and jitter of half the latency sometimes left a room behind for
+good. A delay that changes during the session is the next step.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and
