@@ -118,6 +118,49 @@ return to a window, and ending the game leaves fullscreen as usual. If the
 game cannot be opened or a ZIP choice is cancelled, the window stays as it
 is, also for the next game.
 
+### ES-DE
+
+ES-DE 3.5 on Linux can start Pinch64 with these two files in its
+`custom_systems` folder, usually `~/ES-DE/custom_systems`. In
+`es_find_rules.xml`, name the Pinch64 program:
+
+```xml
+<?xml version="1.0"?>
+<ruleList>
+    <emulator name="PINCH64">
+        <rule type="systempath">
+            <entry>pinch64</entry>
+        </rule>
+        <rule type="staticpath">
+            <entry>/path/to/pinch64</entry>
+        </rule>
+    </emulator>
+</ruleList>
+```
+
+In `es_systems.xml`, give the Nintendo 64 system a Pinch64 command:
+
+```xml
+<?xml version="1.0"?>
+<systemList>
+    <system>
+        <name>n64</name>
+        <fullname>Nintendo 64</fullname>
+        <path>%ROMPATH%/n64</path>
+        <extension>.n64 .N64 .v64 .V64 .z64 .Z64 .zip .ZIP</extension>
+        <command label="Pinch64 (Standalone)">%EMULATOR_PINCH64% --exit-after-game --fullscreen %ROM%</command>
+        <platform>n64</platform>
+        <theme>n64</theme>
+    </system>
+</systemList>
+```
+
+This entry replaces ES-DE's own `n64` entry. To keep its other emulators,
+copy that entry from ES-DE's `resources/systems/linux/es_systems.xml` and
+add the Pinch64 `<command>` line to it. ES-DE does not show the exit
+status: when a game cannot be opened, Pinch64 shows why, and you close
+its window to return to ES-DE.
+
 ## Controls
 
 Choose **Controls…** on Home or in the pause menu to check your current
