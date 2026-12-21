@@ -2031,10 +2031,23 @@ fn quick_state_keys_and_notice() {
     assert!(ui.get_showing_controls());
     assert!(shown(
         &ui,
-        "F2 quick saves the temporary state and F1 quick loads it, during play or on the pause menu. A quick save replaces the earlier state without asking."
+        "F2 quick saves the temporary state and F1 quick loads it, during play or on the pause menu’s first page. A quick save replaces the earlier state without asking."
     ));
     assert_eq!(tap(Key::F2), []);
     assert_eq!(tap(Key::F1), []);
+    app::menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::QuickSave],
+    );
+    assert_eq!(seen.take(), []);
+    // Back from the guide returns focus, and the keys work again.
+    guide.showing = false;
+    guide.return_focus = true;
+    ui.set_keyboard(guide);
+    settle();
+    assert_eq!(tap(Key::F2), [Intent::QuickSave]);
     ui.hide().unwrap();
 }
 

@@ -447,6 +447,7 @@ impl Desktop {
                 }
                 // Alt+Enter toggles fullscreen in a game, as in Dolphin and
                 // PCSX2. Handle it here, before menus treat it as Enter.
+                // `request` refuses it while a panel or guide is open.
                 if let PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) = event.physical_key
                     && event.state == ElementState::Pressed
                     && !event.repeat
