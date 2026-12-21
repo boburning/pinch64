@@ -425,7 +425,7 @@ impl Desktop {
         if self.recents.refresh() {
             self.show_recents();
         }
-        if game.is_file() {
+        if self.recents.found(row) {
             self.open(ui, game, GameOpen::Recent);
         } else {
             self.message = ui.global::<crate::PlayerMessages>().get_recent_missing();

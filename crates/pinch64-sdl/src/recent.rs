@@ -297,7 +297,7 @@ mod tests {
             .unwrap();
         lock.try_lock().unwrap();
         let writer = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(30));
+            std::thread::sleep(std::time::Duration::from_millis(10));
             drop(lock);
         });
         let added = Recent::add(profile, Path::new("/b.z64")).unwrap();

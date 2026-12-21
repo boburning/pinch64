@@ -50,6 +50,11 @@ impl Recents {
         self.recent.games()
     }
 
+    /// As of the last check.
+    pub(super) fn found(&self, row: usize) -> bool {
+        self.found.get(row) == Some(&true)
+    }
+
     /// Check again which games are there, such as after a drive returns.
     /// True when that changed. Each check can wait on a slow drive, so this
     /// runs only at startup, on returning Home and when a row is chosen.
@@ -82,7 +87,8 @@ impl Recents {
                         if let Some(previous) = previous {
                             let _ = previous.join();
                         }
-                        // History is best effort. The next start tries again.
+                        // History is best effort. Until the player exits, Home
+                        // can list a game that storage refused.
                         let _ = Recent::add(&profile, &game);
                     })
                     .ok();
@@ -114,8 +120,10 @@ impl Recents {
             return false;
         };
         self.recent = recent;
-        self.readable = true;
         self.refresh();
+        // Rebuild every row, so the one that takes focus is created anew
+        // even if another player added a game in the meantime.
+        self.rows.set_vec(self.rows());
         true
     }
 
