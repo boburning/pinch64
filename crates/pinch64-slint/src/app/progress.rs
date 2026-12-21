@@ -249,6 +249,11 @@ impl Progress {
             // A hotkey from the menu keeps focus on its row, even beside a
             // save problem the player already passed. Only a stopped game,
             // which removes Resume, moves it.
+            Intent::QuickSave | Intent::QuickLoad
+                if view.phase == Phase::Interrupted && view.save_failures().next().is_some() =>
+            {
+                Intent::SaveDetails
+            }
             Intent::Resume | Intent::QuickSave | Intent::QuickLoad
                 if view.phase == Phase::Interrupted =>
             {
@@ -428,6 +433,8 @@ mod tests {
             view.conflicts = 1;
             assert_eq!(progress.project(&view).focus, intent);
             view.phase = Phase::Interrupted;
+            assert_eq!(progress.project(&view).focus, Intent::SaveDetails);
+            view.conflicts = 0;
             assert_eq!(progress.project(&view).focus, Intent::Progress);
         }
     }
