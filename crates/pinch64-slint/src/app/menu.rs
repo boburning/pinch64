@@ -53,6 +53,7 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
         let reading = || {
             let progress = ui.get_progress();
             !progress.details.is_empty()
+                || ui.get_showing_controls()
                 || ui.get_report().step != crate::ReportStep::Closed
                 || progress.question != crate::Question::None
                 || matches!(
