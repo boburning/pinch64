@@ -1144,7 +1144,6 @@ fn an_interrupted_session_resumes_from_its_confirmed_state() {
     }
 }
 
-#[cfg(feature = "native-rsp")]
 #[test]
 fn rsp_engines_must_match_when_peers_join() {
     let scratch = Scratch::new("rollback-rsp");
@@ -1173,28 +1172,37 @@ fn rsp_engines_must_match_when_peers_join() {
             ],
         )
     };
-    let default = if cfg!(target_arch = "x86_64") {
+    // A different workspace member can enable native RSP in the host.
+    // The headless command must still respect its own feature selection.
+    let requested = if cfg!(feature = "native-rsp") {
         "native"
     } else {
         "reference"
     };
-    for (mode, peer) in [("0", "reference"), ("1", "native")] {
+    let default = if cfg!(target_arch = "x86_64") {
+        requested
+    } else {
+        "reference"
+    };
+    for (mode, peer) in [("0", "reference"), ("1", requested)] {
         let (output, original) = session(Some(mode), "--contract-out");
         assert!(output.status.success(), "{original}");
         assert_eq!(original["complete"], true);
+        let expected = traces(&original);
+        assert_eq!(expected.len(), 4);
         let text = std::fs::read_to_string(&contract).unwrap();
         assert_eq!(text.lines().nth(6).unwrap(), format!("rsp {peer}"));
 
         for (setting, local) in [
             (Some("0"), "reference"),
-            (Some("1"), "native"),
+            (Some("1"), requested),
             (None, default),
         ] {
             let (output, report) = session(setting, "--join");
             if local == peer {
                 assert!(output.status.success(), "{report}");
                 assert_eq!(report["complete"], true);
-                assert_eq!(traces(&report), traces(&original));
+                assert_eq!(traces(&report), expected);
             } else {
                 assert_eq!(output.status.code(), Some(1), "{report}");
                 assert_eq!(report["stage"], "contract");
