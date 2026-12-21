@@ -239,7 +239,7 @@ def check_inputs(commit, chosen):
         if manifest.get("license") != "GPL-3.0-only":
             raise Failure(f"{path.name} has an unexpected player license")
         training = manifest.get("profile_guided")
-        if not isinstance(training, dict) or not re.fullmatch(
+        if not isinstance(training, dict) or not training.get("inputs") or not re.fullmatch(
                 r"[0-9a-f]{64}", str(training.get("profile_text_sha256"))):
             raise Failure(f"{path.name} is not a profile-guided build")
         slint = version

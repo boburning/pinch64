@@ -47,10 +47,10 @@ jobs:
           persist-credentials: false
           submodules: true
           ref: ${{ inputs.commit }}
-      - name: Install the pinned Rust toolchain and its profile tools
-        run: |
-          rustup toolchain install --no-self-update
-          rustup component add llvm-tools-preview
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Install the profile tools
+        run: rustup component add llvm-tools-preview
       - name: Fetch locked crates for the source archive
         run: cargo fetch --locked
       - name: Test the controls and rebuild the profile-guided Windows player from offline source

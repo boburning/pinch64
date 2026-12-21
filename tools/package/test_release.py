@@ -581,6 +581,10 @@ class Assemble(unittest.TestCase):
             (self.players["windows"], {"missing_license_texts": ["slint"]}, "license texts"),
             (self.players["linux"], {"profile_guided": None}, "profile-guided"),
             (self.players["windows"], {"profile_guided": {"inputs": []}}, "profile-guided"),
+            (self.players["linux"], {"profile_guided": {"inputs": ["cpu.z64"],
+                                                     "profile_text_sha256": "A" * 64}}, "profile-guided"),
+            (self.players["windows"], {"profile_guided": {"profile_text_sha256": "a" * 64}},
+             "profile-guided"),
             (self.cores["linux"], {"parallel_rdp_export": "c" * 40}, "renderer commit"),
             (self.symbols["windows"], {"build_id": "another"}, "match its core"),
         ):
