@@ -76,6 +76,7 @@ fn boot(profile: &Path, name: &str, bytes: Vec<u8>) -> Active {
         pacer: Pacer::new(60.0),
         fast: None,
         slow: false,
+        slow_deadline: false,
         save_blocked: false,
         conflicts: 0,
         writes: WriteStatus::default(),
@@ -777,6 +778,9 @@ fn frame_advance_holds_play_and_runs_one_request_with_held_controls_per_step() {
     assert!(player.request(Action::Advance));
     let holding = wait_for(&mut player, &|view| view.hold.is_some());
     assert_eq!(holding.hold, Some(Hold::default()));
+    // The 1x run and its window end with the hold, before any step.
+    assert_eq!(holding.worker_run.requests, 0);
+    assert_eq!((holding.window_guest_ns, holding.window_work_ns), (0, 0));
 
     // Each later request runs one guest request with the controls held now:
     // keyboard X is A on controller 1 by default.
@@ -1007,6 +1011,14 @@ fn slow_motion_runs_at_half_speed_outside_paced_health_and_yields_to_fast_forwar
     );
     assert_eq!(later.pacing_health.requests, slow.pacing_health.requests);
     assert!(later.pacing_health.slow_requests > slow.pacing_health.slow_requests);
+    // Slow waits stay out of the 1x wait totals.
+    let waits = |view: &Observation| {
+        (
+            view.pacing_health.requested_wait_ns,
+            view.pacing_health.elapsed_wait_ns,
+        )
+    };
+    assert_eq!(waits(&later), waits(&slow));
     assert_eq!(later.worker_run.requests, 0);
 
     // Fast-forward takes precedence while both are on.
@@ -1029,5 +1041,10 @@ fn slow_motion_runs_at_half_speed_outside_paced_health_and_yields_to_fast_forwar
         view.pending == Pending::None && view.pacing_health.requests > paced.pacing_health.requests
     });
     assert!(!resumed.slow_motion);
+    // 1x waits count again.
+    let paced_again = wait_for(&mut player, &|view| {
+        view.pacing_health.requested_wait_ns > later.pacing_health.requested_wait_ns
+    });
+    assert!(paced_again.pacing_health.elapsed_wait_ns > later.pacing_health.elapsed_wait_ns);
     player.finish().unwrap();
 }

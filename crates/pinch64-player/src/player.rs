@@ -2757,6 +2757,9 @@ struct Active {
     pacer: Pacer,
     fast: Option<FastRun>,
     slow: bool,
+    /// The deadline from the latest timed step is a slow-motion one, so
+    /// its wait stays out of paced health.
+    slow_deadline: bool,
     save_blocked: bool,
     conflicts: u32,
     writes: WriteStatus,
@@ -2897,6 +2900,7 @@ impl Active {
                 pacer: Pacer::new(60.0),
                 fast: None,
                 slow: false,
+                slow_deadline: false,
                 save_blocked: false,
                 conflicts: 0,
                 writes: WriteStatus::default(),
@@ -3071,6 +3075,7 @@ impl Active {
     /// drops the request's audio, leaves rumble off and records no pacing,
     /// sampling or worker-run health, since its wait was the player's.
     fn step(&mut self, exchange: &Exchange, wake: &Wake, timed: bool) -> Instant {
+        self.slow_deadline = false;
         let start = Instant::now();
         let before = self.session.machine().observe_cpu().time.ticks();
         let fast = timed && exchange.fast_forward.load(Ordering::Relaxed);
@@ -3189,6 +3194,7 @@ impl Active {
             // 1x play only.
             let decision = self.pacer.advance_at(pace_for(ticks - before) * 2, end);
             output.pacing_health.slow_requests += 1;
+            self.slow_deadline = true;
             if halted {
                 self.end_slow(&mut output);
             }
@@ -3374,7 +3380,9 @@ fn run(
             let start = Instant::now();
             let wait = deadline.saturating_duration_since(start);
             let received = requests.recv_timeout(wait);
-            if !wait.is_zero() {
+            // Account the wait by the mode that set its deadline. Paced
+            // health describes 1x play only.
+            if !wait.is_zero() && !active.as_ref().is_some_and(|game| game.slow_deadline) {
                 let elapsed = start.elapsed();
                 exchange
                     .output
@@ -3629,9 +3637,11 @@ fn run(
                 if output.hold.is_none() {
                     output.hold = Some(Hold::default());
                     output.rumble_motors.fill(false);
+                    // A held game does no timed work, so the 1x run and its
+                    // window end here even if no step follows before Pause.
+                    output.reset_worker_run();
                     // Publish the hold and the end of fast-forward together.
                     if game.fast.is_some() || game.slow {
-                        output.reset_worker_run();
                         game.end_fast(&mut output);
                         game.end_slow(&mut output);
                     }
