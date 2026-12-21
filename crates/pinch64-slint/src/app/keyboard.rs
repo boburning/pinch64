@@ -33,8 +33,10 @@ fn speed_change(speed: SpeedSettings, row: usize, code: u8) -> Option<SpeedSetti
     speed.bind(row == SPEED_ROWS.start, code)
 }
 
-fn available(view: &Observation) -> bool {
-    view.phase == Phase::Paused && view.pending == Pending::None && view.problem != Problem::Worker
+fn available(view: &Observation, controls: bool) -> bool {
+    (view.phase == Phase::Paused || (controls && view.phase == Phase::Home))
+        && view.pending == Pending::None
+        && view.problem != Problem::Worker
 }
 
 fn labels(player: &Player) -> ModelRc<SharedString> {
@@ -75,11 +77,12 @@ impl Editor {
         self.view.return_focus = false;
     }
 
-    pub fn open(&mut self, player: &Player, view: &Observation) -> bool {
-        if !available(view) || self.showing() {
+    pub fn open(&mut self, player: &Player, view: &Observation, controls: bool) -> bool {
+        if !available(view, controls) || self.showing() {
             return false;
         }
         self.view.showing = true;
+        self.view.controls = controls;
         self.clear_focus();
         self.view.keys = labels(player);
         self.view.status = Status::Ready;
@@ -103,7 +106,7 @@ impl Editor {
         if self.view.status == Status::Saving && next.pending == Pending::SavingSettings {
             return;
         }
-        if closing || !available(next) {
+        if closing || !available(next, self.view.controls) {
             self.reset_speed = false;
             self.resetting_speed = false;
             self.view.capture = 0;
@@ -183,7 +186,9 @@ impl super::Desktop {
         if !self.keyboard.showing()
             || self.picking
             || self.closing
-            || !available(&self.view)
+            || !available(&self.view, self.keyboard.view.controls)
+            // Controls shares the editor's live labels but has no write actions.
+            || (self.keyboard.view.controls && action != KeyboardAction::Back)
             || key != self.keyboard.view.key
         {
             return;

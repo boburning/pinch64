@@ -239,12 +239,22 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         showing: true,
         readable: true,
         key: "2".into(),
-        keys: ModelRc::new(VecModel::from(vec!["A".into(); 18])),
+        keys: ModelRc::new(VecModel::from(vec!["A".into(); 20])),
         ..Default::default()
     });
     draw(ui);
     let reset = center(ui, &label("Reset all keys", "Réšét·· åll· kéýš··"));
     assert_eq!(center(ui, &label("Done", "Döñé··")) < reset, rtl);
+    ui.set_keyboard(KeyboardView {
+        controls: true,
+        ..ui.get_keyboard()
+    });
+    draw(ui);
+    inside(ui, &label("Back", "Båçk··"));
+    let list = ElementHandle::find_by_element_id(ui, "ControlsPanel::scroll")
+        .next()
+        .unwrap();
+    assert!(list.size().height >= ui.get_text_size());
     ui.set_keyboard(KeyboardView::default());
 
     let mut pads = GamepadView {

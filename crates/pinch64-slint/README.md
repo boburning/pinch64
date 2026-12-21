@@ -48,6 +48,11 @@ For an upgrade test, close the player, back up the whole profile and point
 `--profile` at a **separate working copy**. Keep saves, cards, history and
 settings together.
 
+Resize or maximize the window, then close normally to keep that choice
+in the profile. Closing while minimized or in fullscreen keeps the last
+windowed size and maximized state. Pinch64 fits the size to the current
+display and leaves positioning to the desktop.
+
 ## Start and finish a session
 
 1. Choose **Open game** or append the quoted game path to the launch
@@ -81,6 +86,13 @@ the D-pad, the bottom face button to open the selection and Back to cancel.
 Release the button before using it in the game.
 
 ## Controls
+
+Choose **Controls…** on Home or in the pause menu to check your current
+keys and shortcuts. Scroll with Up and Down. Press Escape to return. In
+the pause menu you can also use the first gamepad's D-pad, the bottom
+face button to choose and Back to return.
+
+These are the defaults.
 
 | Action | Keyboard on controller 1 |
 | --- | --- |

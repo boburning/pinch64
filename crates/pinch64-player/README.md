@@ -82,6 +82,7 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound and the two speed keys. |
+| `window.bin` | Normal desktop window size and maximized preference. |
 
 ### Resolving settings
 
@@ -120,6 +121,10 @@ saved accessory, and a game's port choices cannot select it.
   until disconnection, SDL remapping or game exit.
 - [Toggle settings](../pinch64-sdl/src/toggles.rs) use `P64TGL` version 1
   and a little-endian 16-bit button mask for each of the four ports.
+- [Window settings](../pinch64-sdl/src/window.rs) use `P64WIN` version 1,
+  nonzero little-endian 16-bit client width and height in logical pixels
+  and one maximized byte (0 or 1). The desktop fits the size to the
+  available display and writes a changed preference once on clean close.
 
 Keep damaged or unsupported records intact. Defaults may still be usable.
 When an unreadable game preference could select a different numbered

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { ActionList, Button } from "button.slint";
+import { ActionList, Button, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
 
 export enum KeyboardAction { choose, reset, back }
@@ -8,6 +8,8 @@ export enum KeyboardStatus { ready, saving, saved, reset, canceled, unsupported,
 export struct KeyboardView {
     key: string,
     showing: bool,
+    // Keep the chosen page for return focus after Back.
+    controls: bool,
     return-focus: bool,
     readable: bool,
     // One-based while capturing. Zero leaves the keyboard in menu mode.
@@ -16,26 +18,105 @@ export struct KeyboardView {
     status: KeyboardStatus,
 }
 
-export component KeyboardPanel inherits Rectangle {
-    in property <KeyboardView> keyboard;
-    callback action(KeyboardAction, int, string);
-    private property <bool> saving: keyboard.status == KeyboardStatus.saving;
-    private property <bool> capturing: keyboard.capture > 0 && !root.saving;
-    private property <[string]> names: [
+global Bindings {
+    out property <[string]> names: [
         @tr("Stick left"), @tr("Stick right"), @tr("Stick down"), @tr("Stick up"),
         @tr("D-pad up"), @tr("D-pad down"), @tr("D-pad left"), @tr("D-pad right"),
         @tr("A"), @tr("B"), @tr("L"), @tr("R"), @tr("Z"), @tr("C up"),
         @tr("C down"), @tr("C left"), @tr("C right"), @tr("Start"),
         @tr("Fast-forward"), @tr("Slow motion"),
     ];
-    // The last two rows are speed keys, which use other keys.
-    private property <bool> speed-row: root.keyboard.capture > 18;
-
     pure function key-name(key: string) -> string {
         return key == "<" ? @tr("Left") : key == ">" ? @tr("Right")
             : key == "v" ? @tr("Down") : key == "^" ? @tr("Up")
             : key == " " ? @tr("Space") : key == "\u{000d}" ? @tr("Enter") : key;
     }
+    pure public function row(name: string, key: string) -> string {
+        return @tr("{} · {}", name, self.key-name(key));
+    }
+}
+
+component GuideText inherits Text {
+    horizontal-alignment: Theme.reading;
+    min-width: 0px;
+    wrap: word-wrap;
+    color: Theme.text;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+export component ControlsPanel inherits FocusScope {
+    in property <KeyboardView> keyboard;
+    in property <bool> home;
+    callback back(string);
+
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if (event.text != Key.UpArrow && event.text != Key.DownArrow) { return reject; }
+        let step = max(1px, scroll.visible-height / 2);
+        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height,
+            scroll.content-y + (event.text == Key.DownArrow ? -step : step)));
+        return accept;
+    }
+    Rectangle {
+        background: Theme.surface;
+        border-color: Theme.divider;
+        border-width: 1px;
+        border-radius: 12px;
+    }
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        GuideText {
+            text: @tr("Controls");
+            font-size: 22px;
+            font-weight: 700;
+        }
+        scroll := ActionList {
+            content-height: guide.preferred-height;
+            guide := VerticalLayout {
+                width: max(1px, scroll.visible-width - 12px);
+                alignment: start;
+                spacing: 10px;
+                GuideText { text: @tr("Use Up and Down to scroll. Esc goes back."); color: Theme.secondary; }
+                GuideText { text: @tr("While playing"); font-weight: 700; }
+                GuideText { text: @tr("Esc pauses. F11 or Alt+Enter switches fullscreen during play or on the pause menu."); }
+                GuideText { text: @tr("F2 quick saves the temporary state and F1 quick loads it, during play or on the pause menu. A quick save replaces the earlier state without asking."); }
+                GuideText { text: @tr("Press F9 to hold the game, then F9 for each video field. Saves still apply. Pause and choose Resume to play normally."); }
+                GuideText { text: @tr("Hold {} to fast-forward or {} for slow motion. Press Shift with either key to toggle it.", root.keyboard.keys[18], root.keyboard.keys[19]); }
+                GuideText { text: @tr("Gamepad 1"); font-weight: 700; }
+                GuideText { text: @tr("Tap Back to pause. Hold Back, then press the right trigger to fast-forward or the left trigger for slow motion, the right bumper to quick save or the left bumper to quick load."); }
+                GuideText { text: @tr("In the pause menu, move with the D-pad and choose with the bottom face button. Back returns."); }
+                GuideText { text: @tr("Home and menus"); font-weight: 700; }
+                GuideText { text: @tr("On Home, Ctrl+O opens a game and Ctrl+Q quits. In a ZIP list, use Up and Down to select a game and Enter to open it."); }
+                GuideText { text: @tr("Tab and Shift+Tab move between menu controls. Press Enter to choose. Esc goes back or cancels. On the pause menu, Esc resumes when available."); }
+                GuideText { text: @tr("Keyboard · Controller 1"); font-weight: 700; }
+                GuideText { text: @tr("Game and speed keys use physical positions on a US keyboard. Focus the picture to play. Change bindings in Keyboard while paused."); }
+                for name[index] in Bindings.names : GuideText {
+                    text: Bindings.row(name, root.keyboard.keys[index]);
+                }
+            }
+        }
+        WrappedButton {
+            caption: @tr("Back");
+            description: root.home ? @tr("Back to Home") : @tr("Back to pause menu");
+            enabled: root.enabled;
+            revision: root.keyboard.key;
+            init => { self.focus(); }
+            clicked => { root.back(root.keyboard.key); }
+        }
+    }
+}
+
+export component KeyboardPanel inherits Rectangle {
+    in property <KeyboardView> keyboard;
+    callback action(KeyboardAction, int, string);
+    private property <bool> saving: keyboard.status == KeyboardStatus.saving;
+    private property <bool> capturing: keyboard.capture > 0 && !root.saving;
+    private property <[string]> names: Bindings.names;
+    // The last two rows are speed keys, which use other keys.
+    private property <bool> speed-row: root.keyboard.capture > 18;
 
     pure function feedback(status: KeyboardStatus) -> string {
         return !root.keyboard.readable ? @tr("Couldn’t read the keyboard settings. Using defaults. Check the profile folder before editing.")
@@ -92,7 +173,7 @@ export component KeyboardPanel inherits Rectangle {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     min-height: 36px;
                     horizontal-stretch: 1;
-                    text: @tr("{} · {}", name, root.key-name(root.keyboard.keys[index]));
+                    text: Bindings.row(name, root.keyboard.keys[index]);
                     enabled: root.keyboard.readable && !root.capturing && !root.saving;
                     description: feedback-text.text;
                     private property <bool> selected: root.keyboard.capture == index + 1;

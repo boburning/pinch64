@@ -35,6 +35,7 @@ mod progress;
 mod quick;
 mod recovery;
 mod setup;
+mod window;
 use launch::{GameOpen, Launch};
 use progress::Progress;
 use quick::QuickRun;
@@ -71,6 +72,7 @@ pub struct Desktop {
     player: Player,
     view: Observation,
     profile: PathBuf,
+    window: window::Placement,
     timer: Timer,
     drop_offer: Option<Rc<drop_site::Generation>>,
     keys: Keys,
@@ -138,16 +140,25 @@ impl Desktop {
         let desktop = Rc::into_inner(state)
             .ok_or_else(|| std::io::Error::other("Player still in use at shutdown."))?
             .into_inner();
-        desktop.player.finish()
+        desktop.player.finish()?;
+        // A window preference is best-effort. Save once after a real close,
+        // never in the resize path or while a guest write can still fail.
+        if desktop.closing {
+            desktop.window.save(&desktop.profile);
+        }
+        Ok(())
     }
 
     pub fn connect(ui: &AppWindow, launch: Startup) -> std::io::Result<Rc<RefCell<Self>>> {
         let (mut player, settings) = Player::connect(&launch.profile, wakeup(ui.as_weak()))?;
         let view = player.observe(false);
+        let window = window::Placement::load(&launch.profile);
+        let window_readable = window.readable();
         let desktop = Rc::new(RefCell::new(Self {
             player,
             view,
             profile: launch.profile,
+            window,
             timer: Timer::default(),
             drop_offer: None,
             keys: Keys::default(),
@@ -177,6 +188,7 @@ impl Desktop {
             && settings.sticks
             && settings.toggles
             && settings.speed
+            && window_readable
             && settings.hardware)
         {
             ui.set_settings_warning(ui.global::<crate::PlayerMessages>().get_read_settings());
@@ -317,7 +329,13 @@ impl Desktop {
         ui.window().on_winit_window_event(move |native, event| {
             drop_site.attach(native, event);
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
-                return state.borrow_mut().event(&ui, event);
+                let mut desktop = state.borrow_mut();
+                // Returning Home during close also leaves fullscreen.
+                // Ignore those native transitions once close has begun.
+                if !desktop.closing {
+                    desktop.window.event(native, event);
+                }
+                return desktop.event(&ui, event);
             }
             EventResult::Propagate
         });
@@ -524,7 +542,9 @@ impl Desktop {
         }
         let stopped = matches!(self.view.phase, Phase::Paused | Phase::Interrupted)
             && self.view.pending == Pending::None;
-        self.message = SharedString::default();
+        if intent != Intent::Controls {
+            self.message = SharedString::default();
+        }
         let accepted = match intent {
             Intent::OpenGame => return,
             Intent::Quit if self.idle() || self.view.problem == Problem::Worker => {
@@ -533,7 +553,10 @@ impl Desktop {
             }
             Intent::Setup => self.setup.open(&self.view),
             Intent::Paks => self.setup.open_paks(&self.view),
-            Intent::Keyboard => self.keyboard.open(&self.player, &self.view),
+            Intent::Keyboard | Intent::Controls => {
+                self.keyboard
+                    .open(&self.player, &self.view, intent == Intent::Controls)
+            }
             Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio
                 if self.speed_readable && !self.speed_saving =>
             {

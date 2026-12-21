@@ -4427,6 +4427,65 @@ affected integration checks when their contracts or dependencies change, and
 release checks for the declared artifact scope. This plan adds no broad CI
 matrix, paid testing service, screenshot-golden suite or new per-PR report.
 
+### Inspect the Slint player
+
+Use the [player build prerequisites](../tools/package/README.md#build-the-desktop-player)
+and run from the repository root. These are separate development builds.
+Keep both features and their environment variables out of ordinary builds
+and packages. Use a fresh profile, authorized inputs and a private place
+for captures. The examples use a Linux shell.
+
+**Headless inspection.** Choose a free local port. Leave `SLINT_MCP_HOST`
+unset for loopback. Set `SLINT_EMIT_DEBUG_INFO` during compilation so Slint
+includes element metadata. The executable requires the `player` feature.
+
+```sh
+profile=$(mktemp -d) &&
+SLINT_EMIT_DEBUG_INFO=1 SLINT_MCP_PORT=46686 SLINT_BACKEND=headless-software \
+  cargo run --locked -p pinch64-slint --features player,slint/mcp \
+  --bin pinch64 -- --profile "$profile"
+```
+
+Connect an MCP client to `http://127.0.0.1:46686/mcp` using the chosen port.
+After initialization, inspect `tools/list` and check a real operation.
+
+1. Call `list_windows`, then `get_window_properties` with the current
+   `windowHandle`. Pass its `rootElementHandle` as `elementHandle` to
+   `get_element_tree`. Check for truncation. Call `take_screenshot` with
+   the window handle for a fresh PNG.
+2. Use `click_element` on the unique visible, enabled **Game setup…**
+   button. Query again for **Pause on disconnect · Off** and click it.
+   Wait for **On**, choose **Done**, then reopen setup and verify **On**
+   in the tree and a new screenshot. This exercises the session setting.
+   Resolve current handles and localized names after transitions.
+3. Return to Home. Use `dispatch_key_event` on the window to press
+   Control (`eventType` of `Press`, text `\u0011`), then send `q`
+   (`PressAndRelease`). Check for a clean process exit and a closed port.
+
+This uses the real player callbacks without a native window. Verify desktop
+input, pickers, presentation and devices on their respective native paths.
+
+**In-application live preview.** Use a desktop display and set
+`SLINT_LIVE_PREVIEW` at build time. Run without MCP.
+
+```sh
+profile=$(mktemp -d) &&
+SLINT_LIVE_PREVIEW=1 SLINT_BACKEND=winit-software \
+  cargo run --locked -p pinch64-slint --features player,slint/live-preview \
+  --bin pinch64 -- --profile "$profile"
+```
+
+Open **Game setup…**, change **Pause on disconnect**, then temporarily
+edit the **Done** caption in
+[setup-panel.slint](../crates/pinch64-slint/ui/setup-panel.slint). Check
+that the new caption appears in the same process. The Rust setting and
+model survived this edit on X11. Toggle again and reopen the panel to
+check the callback. Restore the source and close the player. Rebuild and
+restart for Rust changes or changes to exposed properties, callbacks or
+model types. Recheck focus and scroll position after reload. With Slint
+1.19.1, combining preview and MCP left the old caption in the element
+tree even after the pixels changed.
+
 ### Authored player probe
 
 The [player probe](../crates/pinch64-desktop/examples/player-probe.rs)
