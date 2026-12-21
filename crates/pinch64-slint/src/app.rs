@@ -103,6 +103,8 @@ pub struct Desktop {
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
     /// A screenshot being written.
     screenshot: Option<shot::Pending>,
+    /// The hotkeys last given to the window.
+    hotkeys: Option<[u8; pinch64_player::speed::HOTKEYS]>,
     setup: setup::Editor,
     diagnostics: diagnostics::Diagnostics,
     exit_after: exit_after::ExitAfter,
@@ -191,6 +193,7 @@ impl Desktop {
             notice: None,
             picture: None,
             screenshot: None,
+            hotkeys: None,
             setup: setup::Editor::new(settings.hardware),
             diagnostics: diagnostics::Diagnostics::default(),
             exit_after: exit_after::ExitAfter::new(launch.exit_after_game),
@@ -944,6 +947,13 @@ impl Desktop {
         if ui.get_recovery() != recovery {
             self.menu.invalidate();
             ui.set_recovery(recovery);
+        }
+        let hotkeys = self.player.speed().hotkeys;
+        if self.hotkeys != Some(hotkeys) {
+            self.hotkeys = Some(hotkeys);
+            ui.set_hotkeys(keyboard::hotkey_keys(hotkeys));
+            let advance = hotkeys[pinch64_player::speed::Hotkey::FrameAdvance as usize];
+            ui.set_advance_key(crate::input::speed_label(advance).into());
         }
         if self.keyboard.project(ui) {
             self.menu.invalidate();

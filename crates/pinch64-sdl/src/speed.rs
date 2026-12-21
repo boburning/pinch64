@@ -8,35 +8,83 @@ use std::path::Path;
 const SETTINGS: SettingsFile = SettingsFile {
     name: "speed.bin",
     kind: "speed",
-    header: *b"P64SPD\x02",
+    header: *b"P64SPD\x03",
 };
 /// Version 1 held only the limit and slow-motion speed. It still loads.
 const VERSION_1: [u8; 7] = *b"P64SPD\x01";
-const LENGTH: usize = 6;
+/// Version 2 added fast-forward sound and the two speed keys. It still loads.
+const VERSION_2: [u8; 7] = *b"P64SPD\x02";
+const LENGTH: usize = 6 + HOTKEYS;
 
-/// Keys a speed control can use. None of them can drive a game control,
-/// so the two key sets never collide. Escape pauses, F1 and F2 load and save
-/// the temporary state, F9 steps frames, F10 is reserved for screenshots and
-/// F11 toggles fullscreen.
+/// Keys the player's own controls can use. None of them can drive a game
+/// control, so they never collide with game keys. Escape always pauses and
+/// Alt+Enter always switches fullscreen.
 pub mod key {
     pub const TAB: u8 = b'\t';
     pub const BACKQUOTE: u8 = b'`';
     /// F1 to F12 are 0xF1 to 0xFC.
     pub const F1: u8 = 0xF1;
-    pub const F8: u8 = 0xF8;
     pub const F2: u8 = 0xF2;
+    pub const F8: u8 = 0xF8;
     pub const F9: u8 = 0xF9;
     pub const F10: u8 = 0xFA;
     pub const F11: u8 = 0xFB;
-    /// Keys the player reserves for its other hotkeys.
-    pub const RESERVED: [u8; 5] = [F1, F2, F9, F10, F11];
     pub const F12: u8 = 0xFC;
     pub const PUNCTUATION: &[u8] = b"-=[]\\;',./";
 
+    /// A key fast-forward or slow motion can use.
     pub fn supported(key: u8) -> bool {
-        matches!(key, TAB | BACKQUOTE)
-            || (F1..=F12).contains(&key) && !RESERVED.contains(&key)
-            || PUNCTUATION.contains(&key)
+        matches!(key, TAB | BACKQUOTE) || function(key) || PUNCTUATION.contains(&key)
+    }
+
+    /// A function key, the only keys a hotkey can use. Tab and punctuation
+    /// would take menu navigation or typing away on the pause menu.
+    pub fn function(key: u8) -> bool {
+        (F1..=F12).contains(&key)
+    }
+}
+
+/// Player hotkeys besides the speed keys, in stored order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Hotkey {
+    QuickSave,
+    QuickLoad,
+    FrameAdvance,
+    Screenshot,
+    Fullscreen,
+}
+
+/// Number of [`Hotkey`]s.
+pub const HOTKEYS: usize = 5;
+
+impl Hotkey {
+    pub const ALL: [Self; HOTKEYS] = [
+        Self::QuickSave,
+        Self::QuickLoad,
+        Self::FrameAdvance,
+        Self::Screenshot,
+        Self::Fullscreen,
+    ];
+    /// F2 and F1 as in DuckStation, F9 frame advance, F10 screenshot and
+    /// F11 fullscreen.
+    pub const DEFAULTS: [u8; HOTKEYS] = [key::F2, key::F1, key::F9, key::F10, key::F11];
+}
+
+/// A player control with a rebindable key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Control {
+    FastForward,
+    SlowMotion,
+    Hotkey(Hotkey),
+}
+
+impl Control {
+    /// Whether this control can use a key.
+    pub fn accepts(self, key: u8) -> bool {
+        match self {
+            Self::FastForward | Self::SlowMotion => key::supported(key),
+            Self::Hotkey(_) => key::function(key),
+        }
     }
 }
 
@@ -46,7 +94,7 @@ pub const FAST_LIMITS: [u16; 6] = [0, 150, 200, 300, 400, 500];
 /// Slow-motion speeds the player can choose, in percent of normal speed.
 pub const SLOW_SPEEDS: [u8; 3] = [25, 50, 75];
 
-/// Speed controls shared by every game in a profile.
+/// Speed controls and player hotkeys shared by every game in a profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Settings {
     /// Fast-forward limit in percent of normal speed. Zero is unlimited.
@@ -59,6 +107,8 @@ pub struct Settings {
     /// toggle. See [`key`].
     pub fast_key: u8,
     pub slow_key: u8,
+    /// Hotkeys in [`Hotkey::ALL`] order.
+    pub hotkeys: [u8; HOTKEYS],
 }
 
 impl Default for Settings {
@@ -69,6 +119,7 @@ impl Default for Settings {
             fast_audio: false,
             fast_key: key::TAB,
             slow_key: key::F8,
+            hotkeys: Hotkey::DEFAULTS,
         }
     }
 }
@@ -86,11 +137,12 @@ impl Settings {
             .split_at_checked(SETTINGS.header.len())
             .ok_or_else(|| SETTINGS.invalid())?;
         let mut record = Self::default().bytes();
+        let version_2 = header == VERSION_2 && payload.len() == 6;
         if header == SETTINGS.header && payload.len() == LENGTH {
             record.copy_from_slice(payload);
-        } else if header == VERSION_1 && payload.len() == 3 {
-            // Keep the default sound and keys after an older record.
-            record[..3].copy_from_slice(payload);
+        } else if version_2 || header == VERSION_1 && payload.len() == 3 {
+            // Keep the default sound, keys and hotkeys after an older record.
+            record[..payload.len()].copy_from_slice(payload);
         } else {
             return Err(SETTINGS.invalid());
         }
@@ -104,17 +156,23 @@ impl Settings {
             },
             fast_key: record[4],
             slow_key: record[5],
+            hotkeys: record[6..].try_into().unwrap(),
         };
-        let settings = settings.release_hotkeys();
+        let settings = if version_2 {
+            settings.release_hotkeys()
+        } else {
+            settings
+        };
         settings
             .valid()
             .then_some(settings)
             .ok_or_else(|| SETTINGS.invalid())
     }
 
-    /// F1, F2 and F10 became player hotkeys after version 2 shipped. A
-    /// record that binds one keeps its other settings, and that control
-    /// takes its default key, or the other default if that one is taken.
+    /// Version 2 allowed F1, F2 and F10 as speed keys before they became
+    /// default hotkeys. A record that binds one keeps its other settings,
+    /// and that control takes its default key, or the other default if
+    /// that one is taken.
     fn release_hotkeys(mut self) -> Self {
         const TAKEN: [u8; 3] = [key::F1, key::F2, key::F10];
         let defaults = Self::default();
@@ -170,21 +228,47 @@ impl Settings {
         }
     }
 
-    /// Assign a key to fast-forward (`fast`) or slow motion. Choosing the
-    /// other control's key swaps them. None for an unsupported key.
-    pub fn bind(mut self, fast: bool, key: u8) -> Option<Self> {
-        if !key::supported(key) {
+    /// The key of a control.
+    pub fn key(self, control: Control) -> u8 {
+        match control {
+            Control::FastForward => self.fast_key,
+            Control::SlowMotion => self.slow_key,
+            Control::Hotkey(hotkey) => self.hotkeys[hotkey as usize],
+        }
+    }
+
+    fn key_mut(&mut self, control: Control) -> &mut u8 {
+        match control {
+            Control::FastForward => &mut self.fast_key,
+            Control::SlowMotion => &mut self.slow_key,
+            Control::Hotkey(hotkey) => &mut self.hotkeys[hotkey as usize],
+        }
+    }
+
+    /// Every control, speed keys first.
+    pub fn controls() -> impl Iterator<Item = Control> {
+        [Control::FastForward, Control::SlowMotion]
+            .into_iter()
+            .chain(Hotkey::ALL.map(Control::Hotkey))
+    }
+
+    /// Assign a key to a control. Choosing another control's key swaps
+    /// them. None if the control can't use the key, or the control that
+    /// has it can't take this control's key, such as a hotkey offered Tab.
+    pub fn bind(mut self, control: Control, key: u8) -> Option<Self> {
+        if !control.accepts(key) {
             return None;
         }
-        let (target, other) = if fast {
-            (&mut self.fast_key, &mut self.slow_key)
-        } else {
-            (&mut self.slow_key, &mut self.fast_key)
-        };
-        if *other == key {
-            *other = *target;
+        let previous = self.key(control);
+        if let Some(other) =
+            Self::controls().find(|&other| other != control && self.key(other) == key)
+        {
+            if !other.accepts(previous) {
+                return None;
+            }
+            *self.key_mut(other) = previous;
         }
-        *target = key;
+        *self.key_mut(control) = key;
         Some(self)
     }
 
@@ -194,6 +278,7 @@ impl Settings {
         Self {
             fast_key: defaults.fast_key,
             slow_key: defaults.slow_key,
+            hotkeys: defaults.hotkeys,
             ..self
         }
     }
@@ -207,15 +292,23 @@ impl Settings {
             u8::from(self.fast_audio),
             self.fast_key,
             self.slow_key,
+            self.hotkeys[0],
+            self.hotkeys[1],
+            self.hotkeys[2],
+            self.hotkeys[3],
+            self.hotkeys[4],
         ]
     }
 
     fn valid(self) -> bool {
         FAST_LIMITS.contains(&self.fast_limit)
             && SLOW_SPEEDS.contains(&self.slow_speed)
-            && key::supported(self.fast_key)
-            && key::supported(self.slow_key)
-            && self.fast_key != self.slow_key
+            && Self::controls().all(|control| control.accepts(self.key(control)))
+            && Self::controls().enumerate().all(|(index, control)| {
+                Self::controls()
+                    .skip(index + 1)
+                    .all(|other| self.key(other) != self.key(control))
+            })
     }
 }
 
@@ -255,7 +348,7 @@ mod tests {
         changed.save(profile, defaults).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64SPD\x02\xc8\x00\x4b\x00\x09\xf8".to_vec()
+            b"P64SPD\x03\xc8\x00\x4b\x00\x09\xf8\xf2\xf1\xf9\xfa\xfb".to_vec()
         );
         assert_eq!(Settings::load(profile).unwrap(), changed);
 
@@ -284,12 +377,16 @@ mod tests {
         audio[10] = 2;
         let mut game_key = bytes.clone();
         game_key[11] = b'A';
-        let mut frame_advance = bytes.clone();
-        frame_advance[12] = key::F9;
+        let mut shared = bytes.clone();
+        shared[12] = key::F9;
         let mut same = bytes.clone();
         same[12] = same[11];
+        let mut hotkey_tab = bytes.clone();
+        hotkey_tab[13] = key::TAB;
+        let mut hotkeys_same = bytes.clone();
+        hotkeys_same[17] = hotkeys_same[13];
         let mut version = bytes.clone();
-        version[6] = 3;
+        version[6] = 4;
         let mut trailing = bytes.clone();
         trailing.push(0);
         for invalid in [
@@ -297,8 +394,10 @@ mod tests {
             slow,
             audio,
             game_key,
-            frame_advance,
+            shared,
             same,
+            hotkey_tab,
+            hotkeys_same,
             b"P64SPD\x01\x96\x00\x32\x00".to_vec(),
             version,
             trailing,
@@ -326,13 +425,21 @@ mod tests {
                 ..Settings::default()
             }
         );
-        // The next save writes version 2.
+        // The next save writes version 3.
         let next = loaded.toggle_fast_audio();
         next.save(profile, loaded).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64SPD\x02\x96\x00\x19\x01\x09\xf8".to_vec()
+            b"P64SPD\x03\x96\x00\x19\x01\x09\xf8\xf2\xf1\xf9\xfa\xfb".to_vec()
         );
+        // Version 2 records load with the default hotkeys.
+        fs::write(&path, b"P64SPD\x02\x96\x00\x19\x01\x60\xf3").unwrap();
+        let loaded = Settings::load(profile).unwrap();
+        assert_eq!((loaded.fast_key, loaded.slow_key), (b'`', 0xF3));
+        assert_eq!(loaded.hotkeys, Hotkey::DEFAULTS);
+        // A version 2 record that bound F9 or F11 was invalid then and stays so.
+        fs::write(&path, b"P64SPD\x02\x96\x00\x19\x01\xf9\xf3").unwrap();
+        assert!(Settings::load(profile).is_err());
     }
 
     #[test]
@@ -367,34 +474,61 @@ mod tests {
             );
             // The next save writes the replacement keys.
             loaded.save(profile, loaded).unwrap();
-            assert_eq!(fs::read(&path).unwrap()[11..], [expected.0, expected.1]);
+            assert_eq!(fs::read(&path).unwrap()[11..13], [expected.0, expected.1]);
         }
+        // Version 3 records keep speed keys on F1, F2 or F10, because the
+        // hotkeys moved out of their way.
+        let mut moved = Settings::default();
+        for (control, key) in [
+            (Control::Hotkey(Hotkey::QuickSave), 0xF3),
+            (Control::Hotkey(Hotkey::QuickLoad), 0xF4),
+            (Control::Hotkey(Hotkey::Screenshot), 0xF5),
+            (Control::FastForward, key::F1),
+            (Control::SlowMotion, key::F10),
+        ] {
+            moved = moved.bind(control, key).unwrap();
+        }
+        assert_eq!((moved.fast_key, moved.slow_key), (key::F1, key::F10));
+        moved
+            .save(profile, Settings::load(profile).unwrap())
+            .unwrap();
+        let written = fs::read(&path).unwrap();
+        assert_eq!(Settings::load(profile).unwrap(), moved);
+        assert_eq!(fs::read(&path).unwrap(), written);
     }
 
     #[test]
-    fn speed_keys_swap_and_refuse_game_and_reserved_keys() {
+    fn keys_swap_between_controls_that_can_use_them() {
+        use Control::{FastForward, Hotkey as H, SlowMotion};
         let defaults = Settings::default();
-        let swapped = defaults.bind(true, key::F8).unwrap();
+        let swapped = defaults.bind(FastForward, key::F8).unwrap();
         assert_eq!((swapped.fast_key, swapped.slow_key), (key::F8, key::TAB));
-        let moved = defaults.bind(false, b'`').unwrap();
+        let moved = defaults.bind(SlowMotion, b'`').unwrap();
         assert_eq!((moved.fast_key, moved.slow_key), (key::TAB, b'`'));
-        for refused in [
-            b'A',
-            b'5',
-            b' ',
-            b'\r',
-            b'<',
-            key::F1,
-            key::F2,
-            key::F9,
-            key::F10,
-            key::F11,
-            0x1b,
-            0xFD,
-        ] {
-            assert_eq!(defaults.bind(true, refused), None, "{refused:#x}");
+        // Hotkeys swap with each other and with a speed key on an F key.
+        let save = H(Hotkey::QuickSave);
+        let hotkeys = defaults.bind(save, key::F1).unwrap();
+        assert_eq!(hotkeys.hotkeys[..2], [key::F1, key::F2]);
+        let taken = defaults.bind(save, key::F8).unwrap();
+        assert_eq!((taken.key(save), taken.slow_key), (key::F8, key::F2));
+        let speed = defaults.bind(SlowMotion, key::F11).unwrap();
+        assert_eq!(
+            (speed.slow_key, speed.key(H(Hotkey::Fullscreen))),
+            (key::F11, key::F8)
+        );
+        // A hotkey can't take Tab, so neither can Tab move to one.
+        assert_eq!(defaults.bind(save, key::TAB), None);
+        assert_eq!(defaults.bind(FastForward, key::F2), None);
+        for control in Settings::controls() {
+            for refused in [b'A', b'5', b' ', b'\r', b'<', 0x1b, 0xFD, 0xF0] {
+                assert_eq!(defaults.bind(control, refused), None, "{refused:#x}");
+            }
         }
-        assert!(moved.toggle_fast_audio().default_keys().fast_audio);
-        assert_eq!(moved.default_keys(), defaults);
+        for punctuation in key::PUNCTUATION {
+            assert_eq!(defaults.bind(save, *punctuation), None);
+        }
+        let changed = hotkeys.bind(FastForward, b'`').unwrap();
+        assert!(changed.toggle_fast_audio().default_keys().fast_audio);
+        assert_eq!(changed.default_keys(), defaults);
     }
 }
