@@ -215,7 +215,7 @@ Traffic over 240 fields without faults:
 
 - Every room matched the plain run at every field, 60 of 60 runs.
 - Without faults, a relayed entry took 0.2 to 2.6 ms at the median, against
-  0.1 to 0.2 ms over one link. With 30% loss its median was 5 to 6 ms,
+  0.1 to 0.2 ms over one link. With 30% loss its median was about 5 to 6 ms,
   because it can be lost on either link, against 0.2 to 0.9 ms over one
   link.
 - A host sends each guest every other port, so its upload grows with the
