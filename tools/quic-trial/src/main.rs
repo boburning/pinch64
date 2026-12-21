@@ -75,6 +75,38 @@ fn pin_of(certificate: &[u8]) -> [u8; 32] {
     Sha256::digest(certificate).into()
 }
 
+/// The pin of the certificate the other side of a link presented.
+fn identity(connection: &quinn::Connection) -> Option<[u8; 32]> {
+    let certificates = connection
+        .peer_identity()?
+        .downcast::<Vec<CertificateDer<'static>>>()
+        .ok()?;
+    certificates.first().map(|certificate| pin_of(certificate))
+}
+
+/// Why a linked peer's ports do not match the seat its key holds.
+fn seat_problem(
+    pins: &[([u8; 32], Vec<usize>)],
+    pin: Option<[u8; 32]>,
+    ports: &[usize],
+    exact: bool,
+) -> Option<String> {
+    let seat = pin.and_then(|pin| pins.iter().find(|(held, _)| *held == pin));
+    match seat {
+        None => Some("the peer's key holds no seat".into()),
+        Some((_, seat)) if exact && seat != ports => Some(format!(
+            "the peer's key holds ports {}, not {}",
+            port_list(seat),
+            port_list(ports)
+        )),
+        Some((_, seat)) if !seat.iter().all(|port| ports.contains(port)) => Some(format!(
+            "the peer's key holds ports {}, which it does not send",
+            port_list(seat)
+        )),
+        Some(_) => None,
+    }
+}
+
 fn parse_pin(text: &str) -> Result<[u8; 32], String> {
     if text.len() != 64 {
         return Err("--peer-pin: not 64 hexadecimal digits".into());
@@ -246,8 +278,9 @@ struct PeerOptions {
     /// peer's own: the host of a host-routed room.
     relay: bool,
     keys: PathBuf,
-    /// The certificates of the room's other peers.
-    pins: Vec<[u8; 32]>,
+    /// The certificates of the room's other peers, each bound to its
+    /// seat: the ports that peer owns.
+    pins: Vec<([u8; 32], Vec<usize>)>,
     contract: PathBuf,
     /// This peer's ports, counted from 0.
     ports: Vec<usize>,
@@ -313,7 +346,14 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             "--connect" => options.connect.push(number(value(&mut args, name)?, name)?),
             "--relay" => options.relay = true,
             "--keys" => options.keys = value(&mut args, name)?.into(),
-            "--peer-pin" => options.pins.push(parse_pin(value(&mut args, name)?)?),
+            "--peer-pin" => {
+                let text = value(&mut args, name)?;
+                let (pin, seat) = text
+                    .split_once('@')
+                    .ok_or("--peer-pin: PIN@PORTS, the pin and that peer's seat")?;
+                let seat = parse_ports(seat).ok_or("--peer-pin: a seat of ports 1 to 4")?;
+                options.pins.push((parse_pin(pin)?, seat));
+            }
             "--contract" => options.contract = value(&mut args, name)?.into(),
             "--ports" => {
                 options.ports =
@@ -639,7 +679,7 @@ async fn setup(
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let pinned = Arc::new(Pinned {
-        pins: options.pins.clone(),
+        pins: options.pins.iter().map(|(pin, _)| *pin).collect(),
         provider: provider.clone(),
     });
     let mut client_tls = rustls::ClientConfig::builder_with_provider(provider.clone())
@@ -766,6 +806,11 @@ async fn admit(
         let Some((remote, epoch)) = welcome else {
             return refuse(&all, "the answer is malformed".into());
         };
+        // The accepting peer sends its own seat on the link, and a relay
+        // the other ports as well.
+        if let Some(problem) = seat_problem(&options.pins, identity(&connection), &remote, false) {
+            return refuse(&all, format!("the peer at {target}: {problem}"));
+        }
         // What a peer sends on a link it must not own here or hear on
         // another link.
         if overlap(&options.ports, &remote) || links.iter().any(|link| overlap(&link.recv, &remote))
@@ -825,7 +870,21 @@ async fn admit(
                     );
                 }
             };
-        let verdict = check_hello(&message, contract, options.delay, options.fields);
+        let pin = identity(&connection);
+        let verdict =
+            check_hello(&message, contract, options.delay, options.fields).and_then(|theirs| {
+                // A key links once, and only for its own seat.
+                let twice = links
+                    .iter()
+                    .map(|link| identity(&link.connection))
+                    .chain(hellos.iter().map(|(connection, _, _)| identity(connection)))
+                    .any(|other| other.is_some() && other == pin);
+                match seat_problem(&options.pins, pin, &theirs, true) {
+                    _ if twice => Err(vec!["the peer's key is already linked".into()]),
+                    Some(problem) => Err(vec![problem]),
+                    None => Ok(theirs),
+                }
+            });
         hellos.push((connection, send, verdict));
     }
     let mut owners: Vec<&[usize]> = vec![&options.ports];
@@ -1469,6 +1528,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         "other-contract",
         "other-delay",
         "port-overlap",
+        "seat-swap",
     ];
     if !cases.contains(&case.as_str()) {
         return Err(format!("room: --case is one of {cases:?}"));
@@ -1505,8 +1565,15 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         _ => text,
     };
     std::fs::write(&faulty_contract, faulty_text).map_err(|error| error.to_string())?;
+    // Each key is bound to the seat the room gave it.
+    let bound = seats.clone();
     if case == "port-overlap" {
         seats[faulty] = seats[0].clone();
+    }
+    // The faulty peer and the one before it each claim the other's seat:
+    // together they still own every port once.
+    if case == "seat-swap" {
+        seats.swap(faulty, faulty - 1);
     }
     let mut children: Vec<Child> = Vec::new();
     let mut addresses: Vec<String> = Vec::new();
@@ -1527,7 +1594,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             } else {
                 &pins[other]
             };
-            command.args(["--peer-pin", pin]);
+            command.args(["--peer-pin", &format!("{pin}@{}", bound[other])]);
         }
         command.arg("--contract");
         if is_faulty {
@@ -1754,6 +1821,24 @@ timeline delay 2
                 .unwrap()
                 .contains("ports 1,2,3, each once")
         );
+    }
+
+    #[test]
+    fn a_key_holds_one_seat() {
+        let pins = [([1; 32], vec![1]), ([2; 32], vec![2, 3])];
+        // An accepting peer needs the seat exactly.
+        assert_eq!(seat_problem(&pins, Some([1; 32]), &[1], true), None);
+        assert!(
+            seat_problem(&pins, Some([1; 32]), &[2, 3], true)
+                .unwrap()
+                .contains("holds ports 2, not 3,4")
+        );
+        assert!(seat_problem(&pins, Some([3; 32]), &[1], true).is_some());
+        assert!(seat_problem(&pins, None, &[1], true).is_some());
+        // A connecting peer needs the seat among the ports the other sends,
+        // as from a relaying host.
+        assert_eq!(seat_problem(&pins, Some([1; 32]), &[0, 1, 3], false), None);
+        assert!(seat_problem(&pins, Some([2; 32]), &[2], false).is_some());
     }
 
     #[test]

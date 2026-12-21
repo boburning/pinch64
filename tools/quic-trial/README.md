@@ -35,8 +35,14 @@ A peer accepts links from some peers and connects to others:
   side of a link accepts only the certificates of the room's other peers,
   pinned by SHA-256, the way an invitation would carry them. TLS 1.3 checks
   the signatures, so a peer must also hold a pinned certificate's key. An
-  accepting peer requires a client certificate. Any pinned peer may take
-  any link: the trial does not bind a pin to a seat.
+  accepting peer requires a client certificate.
+- **Seats.** Each pin is bound to the seat the room gave that peer
+  (`--peer-pin PIN@PORTS`), as an invitation for one seat would carry it.
+  An accepting peer refuses a hello whose ports are not exactly the seat of
+  the key that sent it, and a key that is already linked. A connecting peer
+  refuses a welcome that does not send the accepting key's own seat. So a
+  peer cannot take another peer's ports, even when the room would still
+  own every port once.
 - **Local checks.** Before connecting, each peer checks that its own
   contract file describes the session it runs: the `program` line must
   match the image, the `ports` line the script's connected ports, and the
@@ -135,9 +141,10 @@ datagrams and bytes sent, datagrams dropped, received and rejected, stale
 entries, stalls (requests that waited for an entry) and their time,
 requests that started late for their pace, each link's ports and QUIC
 round-trip estimate, setup time and emulation time. With
-`--case guest-key`, `host-key`, `other-contract`, `other-delay` or
-`port-overlap` the last peer is wrong in that way (in `host-key` it pins
-a stranger in place of the first peer). `refused` is then true only when
+`--case guest-key`, `host-key`, `other-contract`, `other-delay`,
+`port-overlap` or `seat-swap` the last peer is wrong in that way (in
+`host-key` it pins a stranger in place of the first peer; in `seat-swap`
+it and the peer before it each claim the other's seat). `refused` is then true only when
 every peer exits 1 before any field and reports no session. In
 `other-delay` the faulty peer's contract also carries its own delay, so it
 passes its local checks and another peer refuses it.
@@ -259,14 +266,22 @@ room has no links between guests, so its host decides the whole room.
 | other-contract | "another CPU engine: here `cpu reference`, the peer `cpu native`" |
 | other-delay | "another input timeline (prediction, or the input delay): here `timeline delay 2`, the peer `timeline delay 3`" and "another input delay: here 2, the peer 3" |
 | port-overlap | "the peers must own the connected ports 1,2,3,4, each once" |
+| seat-swap | "the peer's key holds ports 4, not 3" (four peers; the other peer of the swap gets the matching reason) |
+
+With seats bound to pins, every case above (and `seat-swap`) refused with
+two, three and four peers, host-routed and direct: 30 of 30 rooms, every
+peer exiting 1 before any peer booted. Without the binding a seat swap
+would run, since the room still owns every port once. On the same code,
+24 sessions (two, three and four peers, both topologies, no faults and 30%
+loss with reordering, two runs each, paced at 60 Hz) matched.
 
 Each local check also refused its case before connecting, with exit 2: a
 contract whose `timeline`, `program` or `ports` line disagrees with
 `--delay`, the image or the script, and a script that unplugs a port in the
 middle of the session.
 
-The trial's own checks: `cargo test --release` (7 tests: the datagram
-format, the entry store, the drop choice, ports, a room's coverage and the
+The trial's own checks: `cargo test --release` (8 tests: the datagram
+format, the entry store, the drop choice, ports, seats, a room's coverage and the
 hello check),
 `cargo clippy --release --all-targets` and `cargo fmt --check`.
 
@@ -287,9 +302,9 @@ on every target before it is adopted.
 - Real networks, firewalls, address changes and latency under a real
   network profile. On loopback a relay adds little; on a real network a
   relayed entry also crosses the host's path.
-- A pin bound to a seat: any pinned peer may take any link. The trial
-  also trusts its peers' acknowledgements: one that claims more than was
-  sent would make the sender skip entries.
+- Changing seats during a session. The trial also trusts its peers'
+  acknowledgements: one that claims more than was sent would make the
+  sender skip entries.
 - More than one room per process, and late joiners.
 - Rollback over the transport. The trial runs delay sessions only.
 - Rendering, native engines, Windows, macOS and Android.
