@@ -327,6 +327,14 @@ struct PeerOptions {
     /// Ask for the room to pause before this request, for `pause_ms`.
     pause_at: Option<u32>,
     pause_ms: u32,
+    /// How long a host keeps a dropped guest's seat for it to rejoin, and
+    /// how long that guest tries; 0 for none. Every peer of a room gets
+    /// the same value, since an entry may wait that much longer.
+    rejoin: Duration,
+    /// Drop the link before this request, as a lost network path would,
+    /// and link again after `drop_ms`.
+    drop_at: Option<u32>,
+    drop_ms: u32,
     image: PathBuf,
     script: PathBuf,
 }
@@ -364,6 +372,9 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
         vanish_at: None,
         pause_at: None,
         pause_ms: 300,
+        rejoin: Duration::ZERO,
+        drop_at: None,
+        drop_ms: 300,
         image: PathBuf::new(),
         script: PathBuf::new(),
     };
@@ -401,6 +412,11 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             "--vanish-at" => options.vanish_at = Some(number(value(&mut args, name)?, name)?),
             "--pause-at" => options.pause_at = Some(number(value(&mut args, name)?, name)?),
             "--pause-ms" => options.pause_ms = number(value(&mut args, name)?, name)?,
+            "--rejoin-ms" => {
+                options.rejoin = Duration::from_millis(number(value(&mut args, name)?, name)?)
+            }
+            "--drop-at" => options.drop_at = Some(number(value(&mut args, name)?, name)?),
+            "--drop-ms" => options.drop_ms = number(value(&mut args, name)?, name)?,
             "--timeout-ms" => {
                 options.timeout = Duration::from_millis(number(value(&mut args, name)?, name)?)
             }
@@ -457,6 +473,20 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
     {
         return Err(
             "peer: --pause-at before --fields, on a relaying host or a peer with one --connect and no --accept; --pause-ms up to 60000"
+                .into(),
+        );
+    }
+    // Only a guest of a host-routed room drops and links again.
+    if options
+        .drop_at
+        .is_some_and(|at| at == 0 || at >= options.fields)
+        || (options.drop_at.is_some()
+            && (options.accept > 0 || options.connect.len() != 1 || options.rejoin.is_zero()))
+        || options.rejoin > Duration::from_secs(60)
+        || options.drop_ms > 60_000
+    {
+        return Err(
+            "peer: --drop-at 1 to --fields - 1, with --rejoin-ms, on a peer with one --connect and no --accept; --rejoin-ms and --drop-ms up to 60000"
                 .into(),
         );
     }
@@ -1109,6 +1139,19 @@ async fn admit(
 const DONE: u32 = 2;
 /// The close code of a peer that leaves the room before its end.
 const LEAVE: u32 = 3;
+/// The close code of a guest that drops its link and means to link again.
+const DROP: u32 = 4;
+
+/// Whether a guest may link again after its link ended this way: not
+/// after a completed session, a departure or a failure.
+fn rejoinable(error: &quinn::ConnectionError) -> bool {
+    match error {
+        quinn::ConnectionError::ApplicationClosed(close) => ![1, DONE, LEAVE]
+            .map(quinn::VarInt::from_u32)
+            .contains(&close.error_code),
+        _ => true,
+    }
+}
 
 /// Closes every link with code 1 unless they were taken.
 struct Closing(Vec<quinn::Connection>);
@@ -1130,10 +1173,111 @@ struct Departure {
 }
 
 enum Event {
-    /// A link's datagram, or its end.
-    Datagram(usize, Result<Vec<u8>, quinn::ConnectionError>),
+    /// A link's datagram, or its end, with the link's connection id: a
+    /// link replaced by a rejoin ignores what its old connection sent.
+    Datagram(usize, usize, Result<Vec<u8>, quinn::ConnectionError>),
     /// A control message from the peer at the other end of a link.
-    Control(usize, Control),
+    Control(usize, usize, Control),
+    /// A guest linking again during the session, with its hello.
+    Join(quinn::Connection, quinn::SendStream, Vec<u8>),
+}
+
+/// A guest whose link ended, kept in the room for a while to rejoin.
+struct Down {
+    since: Instant,
+    held: u32,
+    cause: String,
+}
+
+/// A guest that linked again: its ports, the entries of them the host held
+/// when the link ended, how long it was gone and why.
+struct Rejoined {
+    ports: Vec<usize>,
+    held: u32,
+    down_ms: f64,
+    cause: String,
+}
+
+/// Read a link's datagrams and, in a host-routed room, its control
+/// messages, into the session's events.
+fn spawn_readers(
+    index: usize,
+    connection: &quinn::Connection,
+    events: &tokio::sync::mpsc::UnboundedSender<Event>,
+    relay: bool,
+) {
+    let id = connection.stable_id();
+    let connection = connection.clone();
+    let datagrams = events.clone();
+    let reader = connection.clone();
+    tokio::spawn(async move {
+        loop {
+            let read = reader.read_datagram().await;
+            let end = read.is_err();
+            if datagrams
+                .send(Event::Datagram(
+                    index,
+                    id,
+                    read.map(|datagram| datagram.to_vec()),
+                ))
+                .is_err()
+                || end
+            {
+                break;
+            }
+        }
+    });
+    // A host-routed room's links carry control messages: the host's to a
+    // guest, and a guest's to the host.
+    let control = events.clone();
+    tokio::spawn(async move {
+        while let Ok(mut stream) = connection.accept_uni().await {
+            let Ok(message) = stream.read_to_end(64).await else {
+                break;
+            };
+            let Some(message) = Control::parse(&message).filter(|m| m.sent_by_host() != relay)
+            else {
+                // Not a message this peer's partner sends: end the link.
+                connection.close(1u32.into(), b"control");
+                break;
+            };
+            if control.send(Event::Control(index, id, message)).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// On a host that keeps seats for rejoining guests, take each link a guest
+/// opens during the session and pass on its hello.
+fn spawn_rejoins(
+    endpoint: &quinn::Endpoint,
+    events: &tokio::sync::mpsc::UnboundedSender<Event>,
+    timeout: Duration,
+) {
+    let endpoint = endpoint.clone();
+    let events = events.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            let events = events.clone();
+            tokio::spawn(async move {
+                let Ok(Ok(connection)) = tokio::time::timeout(timeout, incoming).await else {
+                    return;
+                };
+                let streams = tokio::time::timeout(timeout, connection.accept_bi()).await;
+                let Ok(Ok((send, mut recv))) = streams else {
+                    connection.close(1u32.into(), b"refused");
+                    return;
+                };
+                match tokio::time::timeout(timeout, recv.read_to_end(SETUP_LIMIT)).await {
+                    Ok(Ok(hello)) => {
+                        let _ = events.send(Event::Join(connection, send, hello));
+                    }
+                    _ => connection.close(1u32.into(), b"refused"),
+                }
+            });
+        }
+    });
 }
 
 /// A control message, on a QUIC stream of its own per message. The host
@@ -1259,6 +1403,20 @@ struct Peer<'a> {
     resumed_us: u64,
     /// The requests this peer has passed the pause check for.
     checked: u32,
+    /// What a guest needs to link again, and where links send events.
+    endpoint: quinn::Endpoint,
+    contract_text: &'a str,
+    contract: &'a Contract,
+    ports_connected: [bool; 4],
+    tell: tokio::sync::mpsc::UnboundedSender<Event>,
+    /// On a host, per link, a guest that may still rejoin.
+    down: Vec<Option<Down>>,
+    rejoined: Vec<Rejoined>,
+    /// On a guest, when its link to the host ended, until it links again.
+    lost: Option<Instant>,
+    rejoins: u32,
+    /// Closes every link with code 1 on an early return.
+    closing: Closing,
 }
 
 impl Peer<'_> {
@@ -1346,14 +1504,144 @@ impl Peer<'_> {
             self.take(event)?;
             next = self.events.try_recv().ok();
         }
+        self.recover().await
+    }
+
+    /// On a host, give up the seats of guests gone past the rejoin window;
+    /// on a guest whose link ended, link again.
+    async fn recover(&mut self) -> Result<(), String> {
+        for index in 0..self.links.len() {
+            if self.down[index]
+                .as_ref()
+                .is_some_and(|down| down.since.elapsed() > self.options.rejoin)
+            {
+                let down = self.down[index].take().expect("down");
+                self.depart(index, down.held, down.cause);
+            }
+        }
+        if self.lost.is_some() {
+            self.rejoin().await?;
+        }
         Ok(())
+    }
+
+    /// Link to the host again, as at setup, until the rejoin window ends;
+    /// at least once.
+    async fn rejoin(&mut self) -> Result<(), String> {
+        let Some(since) = self.lost else {
+            return Ok(());
+        };
+        loop {
+            match admit(
+                &self.endpoint,
+                self.options,
+                self.contract_text,
+                self.contract,
+                self.ports_connected,
+            )
+            .await?
+            {
+                Ok(mut links) => {
+                    let mut link = links.pop().expect("a guest links to its host");
+                    link.seed = self.links[0].seed;
+                    spawn_readers(0, &link.connection, &self.tell, false);
+                    self.closing.0.push(link.connection.clone());
+                    self.links[0] = link;
+                    self.lost = None;
+                    self.rejoins += 1;
+                    return Ok(());
+                }
+                Err(refusal) if since.elapsed() >= self.options.rejoin => {
+                    return Err(format!("could not link to the host again: {refusal}"));
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    }
+
+    /// On a host, answer a guest that links again during the session: the
+    /// hello must hold as at setup, for the seat of a guest whose link
+    /// ended within the rejoin window, before any stop or pause.
+    fn join(&mut self, connection: quinn::Connection, mut send: quinn::SendStream, hello: &[u8]) {
+        let options = self.options;
+        let pin = identity(&connection);
+        let verdict = check_hello(
+            hello,
+            self.contract,
+            &options.ports,
+            options.delay,
+            options.fields,
+        )
+        .map_err(|reasons| reasons.join("\n"))
+        .and_then(|theirs| match seat_problem(&options.pins, pin, &theirs) {
+            Some(problem) => Err(problem),
+            None => Ok(theirs),
+        })
+        .and_then(|theirs| {
+            let index = self
+                .links
+                .iter()
+                .position(|link| link.recv == theirs)
+                .ok_or("the room has no such seat")?;
+            if self.down[index].is_none() || self.stop.is_some() || self.pause.is_some() {
+                return Err("the seat is not waiting for its guest".to_owned());
+            }
+            Ok((index, theirs))
+        });
+        let text = match verdict {
+            Ok((index, theirs)) => {
+                let down = self.down[index].take().expect("down");
+                let epoch = new_epoch(&format!("{:?}", connection.remote_address()));
+                let mut link = Link::new(
+                    connection.clone(),
+                    epoch,
+                    self.links[index].send.clone(),
+                    theirs,
+                );
+                link.seed = self.links[index].seed;
+                let text = format!(
+                    "welcome ports {} own {} epoch {epoch}\n",
+                    port_list(&link.send),
+                    port_list(&options.ports)
+                );
+                self.rejoined.push(Rejoined {
+                    ports: link.recv.clone(),
+                    held: down.held,
+                    down_ms: down.since.elapsed().as_secs_f64() * 1e3,
+                    cause: down.cause,
+                });
+                spawn_readers(index, &connection, &self.tell, true);
+                self.closing.0.push(connection.clone());
+                self.links[index] = link;
+                text
+            }
+            Err(reason) => format!("refused\n{reason}\n"),
+        };
+        tokio::spawn(async move {
+            if send.write_all(text.as_bytes()).await.is_ok() {
+                let _ = send.finish();
+            }
+            if text.starts_with("refused") {
+                let _ = tokio::time::timeout(Duration::from_secs(2), send.stopped()).await;
+                connection.close(1u32.into(), b"refused");
+            }
+        });
     }
 
     /// Handle an event; a relaying peer passes new entries on at once.
     fn take(&mut self, event: Event) -> Result<(), String> {
         let from = match event {
-            Event::Control(from, message) => return self.control(from, message),
-            Event::Datagram(from, _) => from,
+            Event::Control(from, id, message) => {
+                if self.links[from].connection.stable_id() != id {
+                    return Ok(());
+                }
+                return self.control(from, message);
+            }
+            Event::Join(connection, send, hello) => {
+                self.join(connection, send, &hello);
+                return Ok(());
+            }
+            Event::Datagram(from, _, _) => from,
         };
         if self.handle(event)? && self.options.relay {
             for index in (0..self.links.len()).filter(|&index| index != from) {
@@ -1412,7 +1700,11 @@ impl Peer<'_> {
     /// then.
     fn agree_pause(&mut self, ms: u32) {
         let options = self.options;
-        if self.pause.is_some() || self.paused_at.is_some() || self.stop.is_some() {
+        if self.pause.is_some()
+            || self.paused_at.is_some()
+            || self.stop.is_some()
+            || self.down.iter().any(Option::is_some)
+        {
             return;
         }
         let connected = &self.connected;
@@ -1512,6 +1804,7 @@ impl Peer<'_> {
                     if let Some(event) = event {
                         self.take(event)?;
                     }
+                    self.recover().await?;
                     self.resend();
                 }
                 () = tokio::time::sleep(Duration::from_millis(5)) => self.resend(),
@@ -1523,23 +1816,34 @@ impl Peer<'_> {
     /// that fail the format's checks are counted and dropped; an entry
     /// that contradicts one already held ends the session.
     fn handle(&mut self, event: Event) -> Result<bool, String> {
-        let Event::Datagram(index, read) = event else {
+        let Event::Datagram(index, id, read) = event else {
             return Ok(false);
         };
+        if self.links[index].connection.stable_id() != id {
+            // From a connection that a rejoin replaced.
+            return Ok(false);
+        }
         let fields = self.options.fields;
         let relay = self.options.relay;
-        let link = &mut self.links[index];
+        let rejoin = !self.options.rejoin.is_zero();
         let datagram = match read {
             Ok(datagram) => datagram,
             Err(quinn::ConnectionError::ApplicationClosed(close))
                 if close.error_code == DONE.into() =>
             {
                 // The other peer held every entry of this link.
+                let link = &mut self.links[index];
                 link.acked.fill(fields);
                 link.closed = Some(true);
                 return Ok(false);
             }
             Err(error) if !relay => {
+                if rejoin && rejoinable(&error) {
+                    // Link again from the session's next wait.
+                    self.lost.get_or_insert_with(Instant::now);
+                    return Ok(false);
+                }
+                let link = &mut self.links[index];
                 link.closed = Some(false);
                 return Err(format!(
                     "the link to ports {} ended: {error}",
@@ -1547,9 +1851,7 @@ impl Peer<'_> {
                 ));
             }
             Err(error) => {
-                // A guest left or was lost. Every other peer can run each
-                // request whose entries of its ports this host holds, and
-                // none can run further: stop the room there.
+                let link = &mut self.links[index];
                 link.closed = Some(false);
                 let held = self.store.contiguous(&link.recv);
                 let cause = match &error {
@@ -1558,30 +1860,30 @@ impl Peer<'_> {
                     {
                         "left".to_owned()
                     }
+                    quinn::ConnectionError::ApplicationClosed(close)
+                        if close.error_code == DROP.into() =>
+                    {
+                        "dropped".to_owned()
+                    }
                     quinn::ConnectionError::TimedOut => "lost".to_owned(),
                     other => other.to_string(),
                 };
-                self.departed.push(Departure {
-                    ports: link.recv.clone(),
-                    held,
-                    cause,
-                });
-                let stop = agreed_stop(held, self.options.delay, fields);
-                let stop = self.stop.map_or(stop, |earlier| earlier.min(stop));
-                self.stop = Some(stop);
-                // Each remaining guest acknowledges the stop's stream; its
-                // link stays open until then.
-                for other in self.links.iter().filter(|other| other.closed.is_none()) {
-                    let acked = other.stop_acked.clone();
-                    send_acked(&other.connection, Control::Stop(stop), move |sent| {
-                        if sent {
-                            acked.fetch_min(stop, std::sync::atomic::Ordering::Relaxed);
-                        }
+                // A guest that may come back keeps its seat for the rejoin
+                // window: no peer can run past its missing entries
+                // meanwhile, and each waits that much longer for them.
+                if rejoin && rejoinable(&error) && self.stop.is_none() && self.pause.is_none() {
+                    self.down[index] = Some(Down {
+                        since: Instant::now(),
+                        held,
+                        cause,
                     });
+                } else {
+                    self.depart(index, held, cause);
                 }
                 return Ok(false);
             }
         };
+        let link = &mut self.links[index];
         let mut arrived = false;
         let decoded = wire::decode(
             &datagram,
@@ -1615,9 +1917,38 @@ impl Peer<'_> {
         Ok(arrived)
     }
 
+    /// A guest left or was lost for good. Every other peer can run each
+    /// request whose entries of its ports this host holds, and none can
+    /// run further: stop the room there.
+    fn depart(&mut self, index: usize, held: u32, cause: String) {
+        let fields = self.options.fields;
+        self.departed.push(Departure {
+            ports: self.links[index].recv.clone(),
+            held,
+            cause,
+        });
+        let stop = agreed_stop(held, self.options.delay, fields);
+        let stop = self.stop.map_or(stop, |earlier| earlier.min(stop));
+        self.stop = Some(stop);
+        // Each remaining guest acknowledges the stop's stream; its link
+        // stays open until then.
+        for (other, down) in self.links.iter().zip(&self.down) {
+            if other.closed.is_some() || down.is_some() {
+                continue;
+            }
+            let acked = other.stop_acked.clone();
+            send_acked(&other.connection, Control::Stop(stop), move |sent| {
+                if sent {
+                    acked.fetch_min(stop, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    }
+
     /// Both peers of the link hold every entry it carries that the
     /// session uses: all of them, or after a stop those the stop's last
-    /// request needs. A departed peer's link counts as complete.
+    /// request needs. A departed peer's link counts as complete, but not
+    /// one that may still rejoin.
     fn complete(&self, index: usize) -> bool {
         let link = &self.links[index];
         let needed = match self.stop {
@@ -1629,7 +1960,7 @@ impl Peer<'_> {
             !self.options.relay
                 || link.stop_acked.load(std::sync::atomic::Ordering::Relaxed) == stop
         });
-        link.closed == Some(false)
+        (link.closed == Some(false) && self.down[index].is_none())
             || (told
                 && link.acked.iter().all(|&acked| acked >= needed)
                 && self.store.contiguous(&link.recv) >= needed)
@@ -1692,48 +2023,13 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     println!("booted");
     // Any early return from here on closes every link with code 1, so
     // that no peer mistakes it for a completed session.
-    let mut closing = Closing(links.iter().map(|link| link.connection.clone()).collect());
+    let closing = Closing(links.iter().map(|link| link.connection.clone()).collect());
     let (tell, events) = tokio::sync::mpsc::unbounded_channel();
     for (index, link) in links.iter().enumerate() {
-        let connection = link.connection.clone();
-        let datagrams = tell.clone();
-        tokio::spawn(async move {
-            loop {
-                let read = connection.read_datagram().await;
-                let end = read.is_err();
-                if datagrams
-                    .send(Event::Datagram(
-                        index,
-                        read.map(|datagram| datagram.to_vec()),
-                    ))
-                    .is_err()
-                    || end
-                {
-                    break;
-                }
-            }
-        });
-        // A host-routed room's links carry control messages: the host's
-        // to a guest, and a guest's to the host.
-        let relay = options.relay;
-        let connection = link.connection.clone();
-        let control = tell.clone();
-        tokio::spawn(async move {
-            while let Ok(mut stream) = connection.accept_uni().await {
-                let Ok(message) = stream.read_to_end(64).await else {
-                    break;
-                };
-                let Some(message) = Control::parse(&message).filter(|m| m.sent_by_host() != relay)
-                else {
-                    // Not a message this peer's partner sends: end the link.
-                    connection.close(1u32.into(), b"control");
-                    break;
-                };
-                if control.send(Event::Control(index, message)).is_err() {
-                    break;
-                }
-            }
-        });
+        spawn_readers(index, &link.connection, &tell, options.relay);
+    }
+    if options.relay && !options.rejoin.is_zero() {
+        spawn_rejoins(&endpoint, &tell, options.timeout);
     }
     let fields = options.fields;
     let mut peer = Peer {
@@ -1754,7 +2050,18 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         paused_ns: 0,
         resumed_us: 0,
         checked: 0,
+        endpoint: endpoint.clone(),
+        contract_text: &contract_text,
+        contract: &contract,
+        ports_connected: connected,
+        tell,
+        down: Vec::new(),
+        rejoined: Vec::new(),
+        lost: None,
+        rejoins: 0,
+        closing,
     };
+    peer.down = peer.links.iter().map(|_| None).collect();
     // The machine runs on its own thread, so that this one keeps serving
     // the links during a field.
     let (to_machine, requests) = std::sync::mpsc::channel::<[Option<ControllerState>; 4]>();
@@ -1806,6 +2113,14 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
             // peer would: the host finds it by the idle timeout.
             println!("vanished {request}");
             std::process::exit(0);
+        }
+        if options.drop_at == Some(request) {
+            // Lose the link, as a failing network path would, and link
+            // again after a while; the session goes on from here.
+            peer.links[0].connection.close(DROP.into(), b"drop");
+            peer.lost = Some(Instant::now());
+            tokio::time::sleep(Duration::from_millis(options.drop_ms.into())).await;
+            peer.rejoin().await?;
         }
         if options.leave_at == Some(request) {
             // Leave once the host holds every entry this peer made, so
@@ -1862,7 +2177,7 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
                         peer.stats.longest_stall_ns = peer.stats.longest_stall_ns.max(ns);
                         continue 'requests;
                     }
-                    if waited.elapsed() > options.timeout * 2 {
+                    if waited.elapsed() > options.timeout * 2 + options.rejoin {
                         eprintln!("no entry {entry} of every port arrived in time");
                         return Ok(ExitCode::from(1));
                     }
@@ -1901,7 +2216,7 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
     let finished = |peer: &Peer| left.is_some() || (0..links).all(|index| peer.complete(index));
     // A departure near the end is found only by the idle timeout, so wait
     // as long as an entry may.
-    while !finished(&peer) && finishing.elapsed() < options.timeout * 2 {
+    while !finished(&peer) && finishing.elapsed() < options.timeout * 2 + options.rejoin {
         peer.resend();
         if peer.pump(Duration::from_millis(5)).await.is_err() {
             break;
@@ -1932,7 +2247,7 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
             })
         })
         .collect();
-    closing.0.clear();
+    peer.closing.0.clear();
     for link in &peer.links {
         if link.closed.is_none() {
             let code = match left {
@@ -1974,6 +2289,13 @@ async fn peer_session(options: PeerOptions) -> Result<ExitCode, String> {
         "paused_ms": peer.paused_ns as f64 / 1e6,
         "resumed_us": peer.resumed_us,
         "left_at": left,
+        "rejoins": peer.rejoins,
+        "rejoined": peer.rejoined.iter().map(|rejoin| serde_json::json!({
+            "ports": rejoin.ports.iter().map(|port| port + 1).collect::<Vec<_>>(),
+            "held": rejoin.held,
+            "down_ms": rejoin.down_ms,
+            "cause": rejoin.cause,
+        })).collect::<Vec<_>>(),
         "departed": peer.departed.iter().map(|departure| serde_json::json!({
             "ports": departure.ports.iter().map(|port| port + 1).collect::<Vec<_>>(),
             "held": departure.held,
@@ -2053,6 +2375,8 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut delay = 2u32;
     let mut depart_at: Option<u32> = None;
     let mut pause_ms = 300u32;
+    let mut rejoin_ms = 1000u32;
+    let mut drop_ms: Option<u32> = None;
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         let name = arg.as_str();
@@ -2065,6 +2389,8 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "--delay" => delay = number(value(&mut args, name)?, name)?,
             "--depart-at" => depart_at = Some(number(value(&mut args, name)?, name)?),
             "--pause-ms" => pause_ms = number(value(&mut args, name)?, name)?,
+            "--rejoin-ms" => rejoin_ms = number(value(&mut args, name)?, name)?,
+            "--drop-ms" => drop_ms = Some(number(value(&mut args, name)?, name)?),
             "--drop" | "--timeout-ms" | "--pace-hz" => {
                 extra.push(arg.clone());
                 extra.push(value(&mut args, name)?.into());
@@ -2104,6 +2430,8 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         "guest-vanishes",
         "guest-pauses",
         "host-pauses",
+        "guest-drops",
+        "guest-drops-late",
     ];
     if !cases.contains(&case.as_str()) {
         return Err(format!("room: --case is one of {cases:?}"));
@@ -2113,18 +2441,39 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     if case == "seat-swap" && peers < 3 {
         return Err("room: seat-swap needs three or more peers".into());
     }
-    // Only a host-routed host agrees a stop for the room.
-    let departing = matches!(case.as_str(), "guest-leaves" | "guest-vanishes");
+    // Only a host-routed host agrees a stop for the room, or keeps a seat
+    // for a guest to rejoin. A guest that drops past the rejoin window
+    // departs.
+    let departing = matches!(
+        case.as_str(),
+        "guest-leaves" | "guest-vanishes" | "guest-drops-late"
+    );
     let pausing = matches!(case.as_str(), "guest-pauses" | "host-pauses");
-    if (departing || pausing) && !routed {
+    let dropping = matches!(case.as_str(), "guest-drops" | "guest-drops-late");
+    if (departing || pausing || dropping) && !routed {
         return Err(format!("room: {case} needs --topology routed"));
     }
-    if depart_at.is_some() && !departing {
-        return Err("room: --depart-at needs --case guest-leaves or guest-vanishes".into());
+    if depart_at.is_some() && !departing && !dropping {
+        return Err(
+            "room: --depart-at needs a case where a guest leaves, vanishes or drops".into(),
+        );
     }
     let leave_at = depart_at.unwrap_or(fields / 2);
-    if departing && (leave_at == 0 || leave_at >= fields) {
+    if (departing || dropping) && (leave_at == 0 || leave_at >= fields) {
         return Err("room: --depart-at is 1 to --fields - 1".into());
+    }
+    // A late guest tries to link again just after its seat is given up;
+    // another stays away for less than the window.
+    let drop_ms = drop_ms.unwrap_or(if case == "guest-drops-late" {
+        rejoin_ms + 100
+    } else {
+        rejoin_ms / 3
+    });
+    if dropping && (case == "guest-drops-late") != (drop_ms > rejoin_ms) {
+        return Err(
+            "room: --drop-ms is within --rejoin-ms for guest-drops, past it for guest-drops-late"
+                .into(),
+        );
     }
     let me = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut pins = Vec::new();
@@ -2235,7 +2584,17 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
                 &pause_ms.to_string(),
             ]);
         }
-        if is_faulty && departing {
+        if dropping {
+            command.args(["--rejoin-ms", &rejoin_ms.to_string()]);
+            if is_faulty {
+                command.args([
+                    "--drop-at",
+                    &leave_at.to_string(),
+                    "--drop-ms",
+                    &drop_ms.to_string(),
+                ]);
+            }
+        } else if is_faulty && departing {
             let option = if case == "guest-leaves" {
                 "--leave-at"
             } else {
@@ -2283,7 +2642,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         let (out, error) = child.output.join().map_err(|_| "a reader thread failed")?;
         outputs.push((status.code(), out, error.trim().to_owned()));
     }
-    if case != "ok" && !departing && !pausing {
+    if case != "ok" && !departing && !pausing && !dropping {
         // Every peer must stop before the session: none reports one.
         let refused = outputs.iter().all(|(code, out, _)| {
             *code == Some(1) && out.lines().all(|line| line.starts_with("listening "))
@@ -2302,12 +2661,26 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             ExitCode::FAILURE
         });
     }
+    // A guest that comes back too late is refused and fails.
+    let refused_late = |index: usize| case == "guest-drops-late" && index == faulty;
     if let Some((index, (code, _, error))) = outputs
         .iter()
         .enumerate()
-        .find(|(_, (code, _, _))| *code != Some(0))
+        .find(|&(index, (code, _, _))| *code != Some(0) && !refused_late(index))
     {
         return Err(format!("peer {index} failed with {code:?}: {error}"));
+    }
+    // The host refuses it, or has already ended the room.
+    if case == "guest-drops-late"
+        && !(outputs[faulty].0 != Some(0)
+            && outputs[faulty]
+                .2
+                .contains("could not link to the host again"))
+    {
+        return Err(format!(
+            "the late guest was not refused: {:?}",
+            outputs[faulty]
+        ));
     }
     let bytes = std::fs::read(&image).map_err(|error| error.to_string())?;
     let script_text = std::fs::read_to_string(&script_path).map_err(|e| e.to_string())?;
@@ -2326,6 +2699,9 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             {
                 return Err("the vanishing peer did not reach its request".into());
             }
+            continue;
+        }
+        if refused_late(index) {
             continue;
         }
         let line = out
@@ -2399,10 +2775,10 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             .iter()
             .map(|port| (port + 1).into())
             .collect();
-        let cause = if case == "guest-leaves" {
-            "left"
-        } else {
-            "lost"
+        let cause = match case.as_str() {
+            "guest-leaves" => "left",
+            "guest-drops-late" => "dropped",
+            _ => "lost",
         };
         let host_saw = match departed.as_slice() {
             [departure] => {
@@ -2455,7 +2831,30 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     } else {
         pauses.iter().all(Option::is_none)
     };
-    let mut matched = agreed.is_some() && pause_ok;
+    // A guest that dropped within the window linked again once, and the
+    // host saw exactly that seat come back; otherwise nobody rejoined.
+    let rejoined =
+        |report: &serde_json::Value| report["rejoined"].as_array().cloned().unwrap_or_default();
+    let rejoin_ok = if case == "guest-drops" {
+        let seat: Vec<serde_json::Value> = parse_ports(&seats[faulty])
+            .unwrap_or_default()
+            .iter()
+            .map(|port| (port + 1).into())
+            .collect();
+        let back = rejoined(&reports[0]);
+        matches!(back.as_slice(), [rejoin] if rejoin["ports"].as_array() == Some(&seat)
+            && rejoin["cause"] == "dropped"
+            && rejoin["held"].as_u64().is_some_and(|held| held <= u64::from(leave_at)))
+            && reports[faulty]["rejoins"] == 1
+            && reports
+                .iter()
+                .all(|report| report["departed"].as_array().is_some_and(Vec::is_empty))
+    } else {
+        reports
+            .iter()
+            .all(|report| rejoined(report).is_empty() && report["rejoins"] == 0)
+    };
+    let mut matched = agreed.is_some() && pause_ok && rejoin_ok;
     let mut peers_out = Vec::new();
     for mut report in reports {
         let digests: Vec<String> =
@@ -2488,6 +2887,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             "matched": matched,
             "stop": agreed,
             "pause": paused,
+            "late_guest": (case == "guest-drops-late").then(|| outputs[faulty].2.clone()),
             "latency_one_link": summary(one_link),
             "latency_two_links": summary(two_links),
             "peers": peers_out,
@@ -2612,6 +3012,21 @@ timeline delay 2
             assert_eq!(Control::parse(message), None);
         }
         assert!(Control::Resume.sent_by_host() && !Control::Paused(1).sent_by_host());
+        // A guest may link again after a drop or a lost path, not after a
+        // completed session, a departure or a failure.
+        let closed = |code: u32| {
+            quinn::ConnectionError::ApplicationClosed(quinn::ApplicationClose {
+                error_code: code.into(),
+                reason: Default::default(),
+            })
+        };
+        assert!(rejoinable(&closed(DROP)) && rejoinable(&closed(0)));
+        assert!(rejoinable(&quinn::ConnectionError::TimedOut));
+        assert!(
+            ![1, DONE, LEAVE]
+                .iter()
+                .any(|&code| rejoinable(&closed(code)))
+        );
     }
 
     #[test]

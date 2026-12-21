@@ -157,6 +157,26 @@ A peer accepts links from some peers and connects to others:
   `resumed_us`. The host accepts only the control messages a guest sends,
   and a guest only those a host sends; another message closes the link
   with code 1.
+- **Rejoin** (host-routed rooms). Every peer of a room is given the same
+  `--rejoin-ms W`. When a guest's link ends without a completed session,
+  a leave or a failure (close codes 2, 3 and 1), the host keeps its seat
+  for W instead of stopping the room. That covers a guest that drops its
+  link (close code 4), one whose link closed without a code, and one lost
+  by the idle timeout. Meanwhile no peer can run past the guest's missing
+  entries, and each waits up to W longer for an entry. A guest whose link
+  ends that way links to the host again as at setup, retrying every
+  100 ms until W has passed. The host takes links during the session
+  only for this. It checks the hello as at setup, and the key must hold
+  the seat that is waiting, with no stop or pause agreed. It answers with
+  a new epoch and replaces the old link, and events from the old
+  connection are then ignored. Each side resends from what the other
+  holds, and the session goes on. After W the host gives the seat up as
+  a departure, for the cause it recorded, and refuses the guest. No pause
+  is agreed while a seat waits. A guest given `--drop-at N` closes its
+  link with code 4 before request N, waits `--drop-ms` and links again.
+  The host reports each rejoin (`rejoined`: ports, held entries, time
+  away, cause), and a guest reports how many times it linked again
+  (`rejoins`).
 
 The expectation does not come from the transport. `room` runs one plain
 session that applies the script with the same delay, records the SHA-256 of
@@ -230,6 +250,17 @@ matches the plain session to the end and reports the same `paused_at`, no
 earlier than that request, every peer waited at least `--pause-ms`, and
 every peer made its entries for `paused_at` after the host's
 `resumed_us`. In every other case each peer must report no pause.
+With `--case guest-drops` (host-routed only) every peer gets `--rejoin-ms`
+(default 1000), and the last peer drops its link at request `--depart-at`
+(default `--fields` / 2) and links again after `--drop-ms` (default a
+third of the window). `matched` is then true only when every peer matches
+the plain session to the end, nobody stops or departs, the host reports
+exactly that seat rejoining after a drop, holding no more of its entries
+than the drop request, and that peer reports one rejoin. With
+`guest-drops-late` the default `--drop-ms` is the window plus 100 ms. The
+dropped peer must fail to link again, refused or finding the room already
+ended, and the rest must match as for `guest-vanishes`, with cause
+`dropped`. In every other case nobody may rejoin.
 
 ## Results
 
@@ -436,9 +467,39 @@ On the same code normal rooms of every size in both topologies matched,
 the refusal cases were refused, and a lossy departure of each kind
 matched. The driver refuses a pausing case in a direct room.
 
-The trial's own checks: `cargo test --release` (9 tests: the datagram
-format, the entry store, the drop choice, ports, seats, a room's coverage,
-the agreed stop with the control messages, and the hello check), `cargo clippy --release --all-targets` and `cargo fmt --check`.
+### Rejoin
+
+Host-routed rooms of two, three and four peers (seats as above), 240
+requests at 60 Hz with delay 2, `--timeout-ms 2000` and `--rejoin-ms 1000`.
+The last guest dropped its link at request 120. Each case ran with no
+faults and with 30% loss and reordering, twice: 24 of 24 rooms matched.
+
+- `guest-drops`: the guest linked again after its 333 ms away, and every
+  peer matched the plain session at all 240 fields. The host held 119 or
+  120 of its entries when the link ended and kept the seat for about
+  336 ms. The other peers waited about 300 to 365 ms for its entries.
+  Pacing does not catch up on the gap, so 34 to 93 requests per peer
+  started late.
+- `guest-drops-late`: after the window the host stopped the room at 122,
+  and the remaining peers matched up to there. The dropped guest tried
+  100 ms after the window. In these runs the room had already ended, so
+  its handshake timed out or got no answer. A build in which the host
+  served its links for 2 s more showed the refusal path: the host
+  answered that the seat was not waiting, in rooms of two and four peers.
+
+Drops near the edges also matched, three peers with 30% loss and
+reordering: at requests 1, 3, 238 and 239, in both cases. The late cases
+stopped at 3, 5 and 240. Four-peer rooms at delay 1, unpaced and lossy,
+matched in both cases.
+
+On the same code normal rooms of every size in both topologies, departures
+and pauses matched, and the refusal cases were refused. The driver refuses
+a dropping case in a direct room.
+
+The trial's own checks: `cargo test --release` (10 tests: the datagram
+format and its rejections, the entry store, the drop choice, ports,
+seats, a room's coverage, the agreed stop with the control messages and
+which link ends allow a rejoin, and the hello check), `cargo clippy --release --all-targets` and `cargo fmt --check`.
 
 `cargo deny --config ../../deny.toml check` (cargo-deny 0.22.3) found no
 advisories. It reports four license errors, because these licenses are not
@@ -515,8 +576,14 @@ is why an IPv6 link now binds `[::]`.
 - More than one room per process, and late joiners.
 - Rollback over the transport. The trial runs delay sessions only.
 - Rendering, native engines, macOS and Android.
-- Reconnection and session recovery (M6-05, #413). After a departure the
-  room stops; nobody rejoins.
+- A guest that restarts and has lost its state: a rejoining guest
+  continues with the machine it kept, and nothing transfers state. A
+  guest that went silent and was lost by the idle timeout, a link that
+  closed without a code, a direct room, and a rejoin combined with a pause
+  or a second departure were not run. A rejoin from another address is
+  only a new connection from the same socket here. The host is not
+  covered either: if its link to a guest ends, that guest still drops and
+  retries, but nothing replaces a lost host.
 - A departure in a direct room, and the host's own departure, which ends
   the room without an agreed stop (host migration is M6-05).
 - Saving the stopped session's progress.
