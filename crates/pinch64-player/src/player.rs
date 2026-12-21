@@ -2279,6 +2279,12 @@ struct DesktopIo {
     rumble_tick: Option<u64>,
     /// The primary gamepad's Back button doubles as the speed hotkey.
     back: BackPress,
+    /// The primary gamepad's triggers in event order. SDL's live state can
+    /// run ahead of the events still queued in one drain.
+    primary_triggers: PadSpeed,
+    /// Triggers that started a speed. They stay hidden from the game until
+    /// released, even after Back.
+    speed_triggers: PadSpeed,
     sdl: Sdl,
 }
 
@@ -2292,7 +2298,7 @@ struct BackPress {
     /// hidden from the game. A trigger already held, such as Z, stays a
     /// game control until released.
     speed: PadSpeed,
-    /// Triggers released at some point since Back went down.
+    /// Triggers not held, or released, since Back went down.
     ready: PadSpeed,
 }
 
@@ -2304,13 +2310,24 @@ struct PadSpeed {
     slow: bool,
 }
 
+impl PadSpeed {
+    /// The right trigger's flag, which is fast-forward, or the left's.
+    fn trigger(&mut self, right: bool) -> &mut bool {
+        if right {
+            &mut self.fast
+        } else {
+            &mut self.slow
+        }
+    }
+}
+
 /// Trigger travel past which a trigger counts as pressed, as for Z.
 const TRIGGER_PRESSED: i16 = 0x4000;
 
-fn released_triggers(pad: &Gamepad) -> PadSpeed {
+fn held_triggers(pad: &Gamepad) -> PadSpeed {
     PadSpeed {
-        fast: pad.axis(Axis::TriggerRight) <= TRIGGER_PRESSED,
-        slow: pad.axis(Axis::TriggerLeft) <= TRIGGER_PRESSED,
+        fast: pad.axis(Axis::TriggerRight) > TRIGGER_PRESSED,
+        slow: pad.axis(Axis::TriggerLeft) > TRIGGER_PRESSED,
     }
 }
 
@@ -2349,6 +2366,8 @@ impl DesktopIo {
             reconnect_port: None,
             rumble_tick: None,
             back: BackPress::default(),
+            primary_triggers: PadSpeed::default(),
+            speed_triggers: PadSpeed::default(),
             sdl,
         })
     }
@@ -2469,6 +2488,7 @@ impl DesktopIo {
                             recovered_primary = port == 0;
                             if recovered_primary {
                                 self.back = BackPress::default();
+                                self.speed_triggers = PadSpeed::default();
                                 for candidate in &mut self.unassigned {
                                     candidate.primary_armed = false;
                                 }
@@ -2492,7 +2512,10 @@ impl DesktopIo {
                     {
                         self.back = BackPress {
                             armed: true,
-                            ready: gamepads.pad(0).map(released_triggers).unwrap_or_default(),
+                            ready: PadSpeed {
+                                fast: !self.primary_triggers.fast,
+                                slow: !self.primary_triggers.slow,
+                            },
                             ..BackPress::default()
                         };
                     }
@@ -2501,19 +2524,18 @@ impl DesktopIo {
                         axis: axis @ (Axis::TriggerLeft | Axis::TriggerRight),
                         value,
                         ..
-                    } if self.back.armed && gamepads.port_of(which) == Some(0) => {
-                        let back = &mut self.back;
-                        let (ready, speed) = if axis == Axis::TriggerRight {
-                            (&mut back.ready.fast, &mut back.speed.fast)
-                        } else {
-                            (&mut back.ready.slow, &mut back.speed.slow)
-                        };
-                        if value <= TRIGGER_PRESSED {
-                            *ready = true;
-                            *speed = false;
-                        } else if *ready {
-                            *speed = true;
-                            back.used = true;
+                    } if gamepads.port_of(which) == Some(0) => {
+                        let right = axis == Axis::TriggerRight;
+                        let pressed = value > TRIGGER_PRESSED;
+                        *self.primary_triggers.trigger(right) = pressed;
+                        if !pressed {
+                            *self.speed_triggers.trigger(right) = false;
+                            *self.back.ready.trigger(right) = true;
+                            *self.back.speed.trigger(right) = false;
+                        } else if self.back.armed && *self.back.ready.trigger(right) {
+                            *self.back.speed.trigger(right) = true;
+                            *self.speed_triggers.trigger(right) = true;
+                            self.back.used = true;
                         }
                     }
                     Event::GamepadButtonUp {
@@ -2572,6 +2594,8 @@ impl DesktopIo {
                             if port == 0 {
                                 commands.clear();
                                 self.back = BackPress::default();
+                                self.primary_triggers = PadSpeed::default();
+                                self.speed_triggers = PadSpeed::default();
                             }
                         }
                     }
@@ -2582,6 +2606,17 @@ impl DesktopIo {
                 }
             }
         }
+        // The queue is drained, so the live state matches the last event.
+        // This also follows a pad that was attached or swapped.
+        let held = self
+            .gamepads
+            .as_ref()
+            .and_then(|pads| pads.pad(0))
+            .map(held_triggers)
+            .unwrap_or_default();
+        self.primary_triggers = held;
+        self.speed_triggers.fast &= held.fast;
+        self.speed_triggers.slow &= held.slow;
         if self.missing == 0 && !self.unassigned.is_empty() {
             self.assign_unclaimed();
         }
@@ -2626,7 +2661,7 @@ impl DesktopIo {
             self.calibration.correct(pad, state);
             // Triggers that change speed never reach the game.
             let speed = if port == 0 {
-                self.back.speed
+                self.speed_triggers
             } else {
                 PadSpeed::default()
             };
@@ -4698,6 +4733,23 @@ mod tests {
         pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
         pad.set_virtual_button(BACK, false).unwrap();
         assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+
+        // A trigger pressed just after Back, with both events in one drain,
+        // still counts. SDL's live state is ahead of the queued Back press.
+        pad.set_virtual_button(BACK, true).unwrap();
+        io.events.pump_events();
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0, vec![], fast));
+        // A speed trigger stays out of the game until it is released, even
+        // after Back.
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        play(io);
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io), (1, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        play(io);
 
         // A trigger already held when Back goes down, such as Z, stays a
         // game control, and releasing Back still pauses.

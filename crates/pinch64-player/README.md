@@ -299,8 +299,8 @@ drops the in-memory code cache.
 `Player::set_fast_forward` asks for uncapped timed play from the keyboard.
 Holding Back with the right trigger on the primary gamepad asks for it as
 well, only while the game has the controls. Only a trigger pressed after
-Back goes down changes speed, and it does not reach the game until Back or
-the trigger is released. A trigger already held, such as Z, stays a game
+Back goes down changes speed, and it does not reach the game until it is
+released, even after Back. A trigger already held, such as Z, stays a game
 control. During play Back pauses when released unless a trigger changed
 speed while it was held. Removing the pad forgets the chord. The
 event thread must turn the keyboard request off whenever the game loses
