@@ -5488,13 +5488,19 @@ fn code_replay_needs_a_store_even_when_the_word_is_zero() {
 
 #[test]
 fn code_replay_export_requires_all_eight_words_before_the_fill() {
+    check_sc_export(false);
+    check_sc_export(true);
+}
+
+fn check_sc_export(earlier_store: bool) {
     let scratch = Scratch::new("replay-before-fill");
     let mut code = vec![0x3c08_a000, 0x3508_0000 | BUILT]; // t0 = uncached BUILT
     let ll = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
-    code.extend([
-        0xc109_0000, // ll t1, 0(t0)
-        0xe109_0000, // sc t1, 0(t0)
-    ]);
+    code.push(0xc109_0000); // ll t1, 0(t0)
+    if earlier_store {
+        code.push(0xad09_0000); // sw t1, 0(t0) writes the same bytes as SC
+    }
+    code.push(0xe109_0000); // sc t1, 0(t0)
     code.extend((4u32..32).step_by(4).map(|offset| 0xad00_0000 | offset));
     code.extend([
         0xbd14_0000, // cache Fill I, 0(t0)
@@ -5547,13 +5553,13 @@ fn code_replay_export_requires_all_eight_words_before_the_fill() {
         }
         assert_eq!(replay["words_checked"], 8);
         assert_eq!(replay["words_matched"], matched);
-        assert_eq!(
-            json["code_replay_out"].take()["replay_versions"],
-            u32::from(listed.is_some())
-        );
+        let counts = json["code_replay_out"].take();
+        assert_eq!(counts["replay_versions"], u32::from(listed.is_some()));
+        assert_eq!(counts["partial_versions"], u32::from(matched != 8));
         (json, std::fs::read(record).unwrap())
     };
-    // Without LL, replay's SC fails. The guest and its record stay identical.
+    // Without LL, replay's SC fails. Neither a matching SW before it nor
+    // the one after the fill can verify that word. The guest stays the same.
     assert_eq!(capture(ll, 8), capture(ll + 4, 7));
 }
 
