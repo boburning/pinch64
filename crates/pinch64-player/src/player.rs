@@ -3385,9 +3385,12 @@ fn run(
                 if output.hold.is_none() {
                     output.hold = Some(Hold::default());
                     output.rumble_motors.fill(false);
+                    // Publish the hold and the end of fast-forward together.
+                    if game.fast.is_some() {
+                        output.reset_worker_run();
+                        game.end_fast(&mut output);
+                    }
                     drop(output);
-                    let ticks = game.session.machine().observe_cpu().time.ticks();
-                    game.set_fast(false, exchange, Instant::now(), ticks);
                     game.mixer.clear(&exchange.audio);
                     continue;
                 }
@@ -3557,7 +3560,12 @@ fn run(
                         output.phase = Phase::Paused;
                     }
                     output.hold = None;
-                    let game = active.as_ref().unwrap();
+                    let game = active.as_mut().unwrap();
+                    if game.fast.is_some() {
+                        output.reset_worker_run();
+                        game.end_fast(&mut output);
+                    }
+                    game.session.set_pictures(true);
                     output.inspect_progress(&game.session, None);
                     output.audio_health = game.mixer.health;
                     if game.save_blocked {

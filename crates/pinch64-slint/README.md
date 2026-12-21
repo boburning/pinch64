@@ -110,8 +110,8 @@ Hold the Backquote key (\`, left of 1 on US layouts) during play to run
 the game as fast as this computer allows. Releasing it returns to normal speed at
 once. Sound is muted while it is held and comes back on release. A notice
 in the top-left corner of the picture shows the measured speed, such as
-"Fast forward 3.2×". The picture updates about 60 times a second, or at
-the game's own rate when the computer is slower than that. The game
+"Fast forward 3.2×". The picture updates about 60 times a second, or every
+field when the computer is slower than that. The game
 itself runs every field, so saves, timers and controls behave as in normal
 play, only sooner. Pausing, frame advance or switching to another window
 ends fast-forward; hold the key again to continue. The picture left on

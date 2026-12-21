@@ -303,15 +303,17 @@ inputs and guest clocks. Only host behavior changes:
 
 - Steps start without waiting. Audio is muted: each step drops its guest
   audio and clears the output queue.
-- Pictures follow a 60 Hz host schedule: a field produces one only when its
-  step starts nearest the next due time. Slower hosts picture every field. Other fields use
-  `CartridgeSession::set_pictures(false)`, so they skip the scanout wait and
-  readback, and the previous picture stays on screen.
+- Pictures follow a 60 Hz host schedule: a field produces one only when
+  its step starts nearest the next due time, and slower hosts picture every
+  field. Other fields use `CartridgeSession::set_pictures(false)`, so they
+  skip the scanout wait and readback, and the previous picture stays on
+  screen.
 - `Observation::fast_forward` reports it while playing, with the guest time
   over host time of the latest 250 ms window.
-- Leaving it, by release, pause or a frame-advance step, re-anchors the 1x
-  schedule at the current host time, so no catch-up burst follows, and
-  restarts audio from an empty queue.
+- Leaving it, by release, pause, frame advance, a return that leaves the
+  game paused or a halt, re-anchors the 1x schedule at the current host
+  time, so no catch-up burst follows, and restarts audio from an empty
+  queue.
 
 The top speed depends on the host and the game. It is bounded by the cost
 of emulation and of the RDP commands the guest submits, which are never
