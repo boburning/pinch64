@@ -196,7 +196,7 @@ fn keyboard_controls(ui: &AppWindow) {
     ui.set_keyboard(editor.clone());
     inside(ui, "Cancel");
     let prompt = button(ui, "Cancel").accessible_description().unwrap();
-    assert!(prompt.contains("other than F9") && prompt.contains("for Fast-forward."));
+    assert!(prompt.contains("F3 to F8") && prompt.contains("for Fast-forward."));
     editor.capture = 0;
     editor.readable = false;
     ui.set_keyboard(editor);
@@ -1871,6 +1871,88 @@ fn frame_advance_key_and_status() {
     ui.hide().unwrap();
 }
 
+// F2 and F1 quick-save and quick-load from play or the pause menu, and so
+// does Back with a bumper. The pause a load needs stays hidden.
+fn quick_state_keys_and_notice() {
+    use pinch64_player::{MenuCommand, Pending, Phase};
+    use slint::platform::{Key, WindowEvent};
+
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let ui = AppWindow::new().unwrap();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let request = seen.clone();
+    ui.on_request(move |intent| request.borrow_mut().push(intent));
+    let tap = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        seen.take()
+    };
+    let shown = |ui: &AppWindow, text: &str| {
+        ElementHandle::find_by_accessible_label(ui, text)
+            .next()
+            .is_some()
+    };
+    ui.window().set_size(LogicalSize::new(1040., 780.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    settle();
+    assert_eq!(tap(Key::F2), []);
+    assert_eq!(tap(Key::F1), []);
+    let playing = Screen {
+        playing: true,
+        ..Default::default()
+    };
+    ui.set_screen(Screen {
+        waiting: true,
+        ..playing.clone()
+    });
+    settle();
+    assert_eq!(tap(Key::F2), [], "a busy game takes no quick keys");
+    ui.set_screen(playing.clone());
+    ui.invoke_focus_game();
+    settle();
+    assert_eq!(tap(Key::F2), [Intent::QuickSave]);
+    assert_eq!(tap(Key::F1), [Intent::QuickLoad]);
+    for (command, intent) in [
+        (MenuCommand::QuickSave, Intent::QuickSave),
+        (MenuCommand::QuickLoad, Intent::QuickLoad),
+    ] {
+        app::menu::navigate(&ui, Phase::Playing, Pending::None, vec![command]);
+        assert_eq!(seen.take(), [intent]);
+    }
+    // A notice reads over the game.
+    ui.set_screen(Screen {
+        notice: "State saved".into(),
+        ..playing.clone()
+    });
+    settle();
+    assert!(shown(&ui, "State saved"));
+    let paused = Screen {
+        paused: true,
+        ..Default::default()
+    };
+    ui.set_screen(paused.clone());
+    settle();
+    assert!(shown(&ui, "Resume"));
+    assert_eq!(tap(Key::F2), [Intent::QuickSave]);
+    // The pause before a quick load shows no menu.
+    ui.set_screen(Screen {
+        quick: true,
+        waiting: true,
+        ..paused
+    });
+    settle();
+    assert!(!shown(&ui, "Resume"));
+    assert_eq!(tap(Key::F1), []);
+    ui.hide().unwrap();
+}
+
 // Slint allows one testing platform per thread. Keep the successive
 // surfaces in one test, and reacquire every control after a transition.
 #[test]
@@ -1880,6 +1962,7 @@ fn desktop_controls_on_the_semantic_backend() {
     home_button_releases();
     opening_transfers_focus_to_the_game();
     frame_advance_key_and_status();
+    quick_state_keys_and_notice();
     recovery_actions();
     card_confirmation();
     mounted_card_controls();

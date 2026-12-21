@@ -48,6 +48,17 @@ mounted Pak configuration can be refused. Keep both the live game and
 the state available after a refusal. Restart and a successful load start
 a new execution timeline inside the open session.
 
+`Action::CaptureState` is also accepted during play without a frame
+advance hold, for a quick save. The worker captures between steps and
+keeps playing on a fresh 1x schedule, so the capture time is neither a
+catch-up burst nor part of the paced run. Loads still need a pause.
+On the primary gamepad during play, a bumper pressed while Back is held
+reports `MenuCommand::QuickSave` (right) or `MenuCommand::QuickLoad`
+(left) instead of reaching the game, under the same rules as the speed
+triggers: a bumper already held stays a game control, a chord bumper
+stays out of the game until released, and Back's release no longer
+pauses.
+
 ## Local profile
 
 Use the SHA-256 of the normalized cartridge image as the game key.
@@ -338,7 +349,7 @@ skipped.
 limit (unlimited, or 150 to 500 percent), a slow-motion speed (25, 50 or
 75 percent), whether fast-forward plays sound (off by default) and the
 fast-forward and slow-motion keys (Tab and F8 by default). A speed key is
-Tab, Backquote, F1 to F12 except F9 and F11, or a punctuation key, none of which can
+Tab, Backquote, F3 to F8, F12, or a punctuation key, none of which can
 be a game control, and the two keys differ. Version 1 files, without sound
 or keys, still load with those defaults. A version 2 file is unreadable to
 older builds, which then use their defaults and leave it in place. With a limit, each fast-forward step waits its guest period

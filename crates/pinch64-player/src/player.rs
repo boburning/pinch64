@@ -203,6 +203,10 @@ pub enum MenuCommand {
     Activate,
     ScrollUp,
     ScrollDown,
+    /// Back with the right bumper during play.
+    QuickSave,
+    /// Back with the left bumper during play.
+    QuickLoad,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1765,6 +1769,10 @@ impl Player {
                 Pending::Restarting
             }
             (Action::CaptureState, Phase::Paused, Pending::None) => Pending::CapturingState,
+            // A quick save keeps playing. Frame advance holds stay paused-only.
+            (Action::CaptureState, Phase::Playing, Pending::None) if output.hold.is_none() => {
+                Pending::CapturingState
+            }
             (Action::LoadState, Phase::Paused, Pending::None) if output.has_state => {
                 Pending::LoadingState
             }
@@ -2551,6 +2559,27 @@ impl DesktopIo {
                             *self.speed_triggers.trigger(right) = true;
                             self.back.used = true;
                         }
+                    }
+                    // A bumper pressed while Back is held saves or loads the
+                    // temporary state. It stays out of the game until released.
+                    Event::GamepadButtonDown {
+                        which,
+                        button: button @ (Button::LeftShoulder | Button::RightShoulder),
+                        ..
+                    } if self.back.armed
+                        && !recovered_primary
+                        && gamepads.port_of(which) == Some(0) =>
+                    {
+                        self.back.used = true;
+                        if let Some(bit) = guest_button(button) {
+                            self.menu_buttons_held[0] |= bit;
+                        }
+                        menu_acted = true;
+                        commands.push(if button == Button::RightShoulder {
+                            MenuCommand::QuickSave
+                        } else {
+                            MenuCommand::QuickLoad
+                        });
                     }
                     Event::GamepadButtonUp {
                         which,
@@ -3839,6 +3868,13 @@ fn run(
                         active.mixer.clear(&exchange.audio);
                     }
                     let mut output = exchange.output.lock().unwrap();
+                    // A capture during play continues on a fresh 1x
+                    // schedule, so the capture time is no catch-up burst.
+                    if output.phase == Phase::Playing {
+                        output.reset_worker_run();
+                        active.pacer = Pacer::new(60.0);
+                        deadline = Instant::now();
+                    }
                     output.vulkan = VulkanDevice::attached(&active.session);
                     output.has_state = active.state.is_some();
                     output.finish_state_action(result, active.session.halted().is_some());
@@ -4737,6 +4773,79 @@ mod tests {
         assert_eq!(io.pump(None, false, None, false).0, [None; gamepad::PORTS]);
     }
 
+    fn check_state_hotkeys(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let connection = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Quick state test")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([Button::Back, Button::LeftShoulder, Button::RightShoulder]),
+            )
+            .unwrap();
+        let pad = joysticks.open(connection.id()).unwrap();
+        const BACK: u32 = 0;
+        const LB: u32 = 1;
+        const RB: u32 = 2;
+        let l = guest_button(Button::LeftShoulder).unwrap();
+        let r = guest_button(Button::RightShoulder).unwrap();
+        let game = Some(ControllerMenu::Game);
+        let bindings = PadBindings::default();
+        let play = |io: &mut DesktopIo| {
+            let (mut ports, commands, _) = io.pump(game, false, None, true);
+            io.map_gamepad(&mut ports, &bindings);
+            (ports[0].unwrap().buttons, commands)
+        };
+        play(io);
+
+        // Bumpers alone stay game controls.
+        pad.set_virtual_button(RB, true).unwrap();
+        assert_eq!(play(io), (r, vec![]));
+        pad.set_virtual_button(RB, false).unwrap();
+        play(io);
+
+        // Back with the right bumper saves, and the bumper stays out of the
+        // game until released, even after Back. Back's release then does
+        // not pause.
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_button(RB, true).unwrap();
+        assert_eq!(play(io), (0, vec![MenuCommand::QuickSave]));
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
+        pad.set_virtual_button(RB, false).unwrap();
+        play(io);
+        pad.set_virtual_button(RB, true).unwrap();
+        assert_eq!(play(io), (r, vec![]));
+        pad.set_virtual_button(RB, false).unwrap();
+        play(io);
+
+        // Back with the left bumper loads.
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_button(LB, true).unwrap();
+        assert_eq!(play(io), (0, vec![MenuCommand::QuickLoad]));
+        pad.set_virtual_button(LB, false).unwrap();
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
+
+        // A bumper already held when Back goes down stays in the game, and
+        // Back still pauses on release.
+        pad.set_virtual_button(LB, true).unwrap();
+        play(io);
+        pad.set_virtual_button(BACK, true).unwrap();
+        assert_eq!(play(io), (l, vec![]));
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (l, vec![MenuCommand::TogglePause]));
+        pad.set_virtual_button(LB, false).unwrap();
+        play(io);
+        drop(pad);
+        drop(connection);
+        io.pump(None, false, None, false);
+    }
+
     fn check_speed_hotkeys(io: &mut DesktopIo) {
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
@@ -5326,6 +5435,7 @@ mod tests {
         let mut io = check_disconnect_pause(io);
         check_gameplay_stick_range(&mut io);
         check_speed_hotkeys(&mut io);
+        check_state_hotkeys(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);
         let io = rumble_tests::check_launch_presence(io);

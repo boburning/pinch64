@@ -772,7 +772,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     drop(reopened);
 
     // So does a current file with sound and rebound keys.
-    fs::write(&path, b"P64SPD\x02\x00\x00\x4B\x01\xF2\x60").unwrap();
+    fs::write(&path, b"P64SPD\x02\x00\x00\x4B\x01\xF3\x60").unwrap();
     let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
     assert!(status.speed);
     assert_eq!(
@@ -781,7 +781,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
             fast_limit: 0,
             slow_speed: 75,
             fast_audio: true,
-            fast_key: 0xF2,
+            fast_key: 0xF3,
             slow_key: crate::speed::key::BACKQUOTE,
         }
     );
@@ -1207,4 +1207,22 @@ fn fast_forward_sound_is_optional_and_stays_outside_audio_health() {
     assert_eq!(StepAudio::new(false, false, false, true), Mute);
     assert_eq!(StepAudio::new(true, true, false, false), Mute);
     assert_eq!(StepAudio::new(true, false, true, true), Mute);
+}
+
+#[test]
+fn a_quick_save_during_play_keeps_playing_on_a_fresh_schedule() {
+    let (_scratch, mut player) = advancing_player("quick-save", true);
+    wait_for(&mut player, &|view| view.revision.field >= 2);
+    assert!(player.request(Action::CaptureState));
+    let saved = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!(saved.phase, Phase::Playing);
+    assert_eq!(saved.state_result, StateResult::Captured);
+    assert!(saved.has_state);
+    // Play goes on after the capture.
+    let field = saved.revision.field;
+    wait_for(&mut player, &|view| view.revision.field >= field + 2);
+    // A frame advance hold only captures from the pause menu.
+    advance(&mut player, 0);
+    assert!(!player.request(Action::CaptureState));
+    player.finish().unwrap();
 }

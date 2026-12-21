@@ -97,6 +97,9 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                 Phase::Paused | Phase::Interrupted,
                 MenuCommand::Next | MenuCommand::ScrollDown,
             ) => Key::Tab,
+            // Back with a bumper: the quick save and load keys.
+            (Pending::None, Phase::Playing | Phase::Paused, MenuCommand::QuickSave) => Key::F2,
+            (Pending::None, Phase::Playing | Phase::Paused, MenuCommand::QuickLoad) => Key::F1,
             (Pending::Choosing, _, MenuCommand::Previous) => Key::UpArrow,
             (Pending::Choosing, _, MenuCommand::Next) => Key::DownArrow,
             (Pending::Choosing | Pending::ConfirmingRecovery, _, MenuCommand::Activate)

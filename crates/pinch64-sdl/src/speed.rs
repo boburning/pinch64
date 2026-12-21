@@ -15,22 +15,27 @@ const VERSION_1: [u8; 7] = *b"P64SPD\x01";
 const LENGTH: usize = 6;
 
 /// Keys a speed control can use. None of them can drive a game control,
-/// so the two key sets never collide. Escape pauses, F9 steps frames and
-/// F11 toggles fullscreen.
+/// so the two key sets never collide. Escape pauses, F1 and F2 load and save
+/// the temporary state, F9 steps frames, F10 takes a screenshot and F11
+/// toggles fullscreen.
 pub mod key {
     pub const TAB: u8 = b'\t';
     pub const BACKQUOTE: u8 = b'`';
     /// F1 to F12 are 0xF1 to 0xFC.
     pub const F1: u8 = 0xF1;
     pub const F8: u8 = 0xF8;
+    pub const F2: u8 = 0xF2;
     pub const F9: u8 = 0xF9;
+    pub const F10: u8 = 0xFA;
     pub const F11: u8 = 0xFB;
+    /// Keys the player reserves for its other hotkeys.
+    pub const RESERVED: [u8; 5] = [F1, F2, F9, F10, F11];
     pub const F12: u8 = 0xFC;
     pub const PUNCTUATION: &[u8] = b"-=[]\\;',./";
 
     pub fn supported(key: u8) -> bool {
         matches!(key, TAB | BACKQUOTE)
-            || (F1..=F12).contains(&key) && key != F9 && key != F11
+            || (F1..=F12).contains(&key) && !RESERVED.contains(&key)
             || PUNCTUATION.contains(&key)
     }
 }
@@ -313,7 +318,20 @@ mod tests {
         assert_eq!((swapped.fast_key, swapped.slow_key), (key::F8, key::TAB));
         let moved = defaults.bind(false, b'`').unwrap();
         assert_eq!((moved.fast_key, moved.slow_key), (key::TAB, b'`'));
-        for refused in [b'A', b'5', b' ', b'\r', b'<', key::F9, key::F11, 0x1b, 0xFD] {
+        for refused in [
+            b'A',
+            b'5',
+            b' ',
+            b'\r',
+            b'<',
+            key::F1,
+            key::F2,
+            key::F9,
+            key::F10,
+            key::F11,
+            0x1b,
+            0xFD,
+        ] {
             assert_eq!(defaults.bind(true, refused), None, "{refused:#x}");
         }
         assert!(moved.toggle_fast_audio().default_keys().fast_audio);
