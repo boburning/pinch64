@@ -200,7 +200,7 @@ int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size);
 // Scratch diagnostics from completed work. Does not drain queued commands.
 int p64_rdp_host_block_stats(const p64_rdp *rdp, unsigned *capable, uint64_t *copied);
 int p64_rdp_host_tile_stats(const p64_rdp *rdp, unsigned *capable, uint64_t *copied);
-// How many scratch buffers the current processor took over from a retired one.
+// How many renderer buffers the current processor took over from a retired one.
 int p64_rdp_reused_scratch_buffers(const p64_rdp *rdp, unsigned *reused);
 
 // Scalar continuation for the current scanout options. No Vulkan resources.

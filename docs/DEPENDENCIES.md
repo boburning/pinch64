@@ -870,6 +870,21 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   RDRAM and in the scanout, which at 2x includes the upscaled pass.
   Recheck these shader rules on each renderer pin update. Remove the patch
   when upstream reuses or stops zero-filling these buffers.
+- **Rebuild primitive buffer reuse.** The renderer also creates ten
+  primitive buffers (triangle, attribute and state setup and span jobs) for
+  each of its 32 sync states, with host staging copies when device memory is
+  not host-visible, and a constant blender divider table. On an RX 9070 XT
+  creating them took about 46 ms of each restore, and freeing the retired
+  ones took most of the 65 ms that Granite's idle wait spent destroying
+  objects. The [instance patch](../crates/pinch64-rdp/native/instance-reuse.patch)
+  hands them to the rebuilt renderer with the scratch buffers when size,
+  domain and usage match. There it cut the median rollback
+  restore from about 160 ms to 89 ms ([#411](https://github.com/boburning/pinch64/issues/411)). Upstream never clears the primitive
+  buffers: each pass uploads the ranges it reads, and a running renderer
+  already cycles through the same 32 sets with older contents. Nothing
+  writes the divider table after its creation. The rebuild fixture also
+  checks that these buffers are reused. Remove the patch with the scratch
+  patch, or when upstream keeps them across a processor replacement.
 - **Empty render-pass attachments.** The build stages Granite's Vulkan sources
   and applies the
   [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).

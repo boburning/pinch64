@@ -1,0 +1,254 @@
+--- a/rdp_renderer.hpp
++++ b/rdp_renderer.hpp
+@@ -28,6 +28,7 @@
+ #include "worker_thread.hpp"
+ #include <unordered_set>
+ #include <atomic>
++#include <vector>
+ 
+ namespace RDP
+ {
+@@ -129,6 +130,12 @@
+ 		Vulkan::BufferHandle per_tile_shaded_depth;
+ 		Vulkan::BufferHandle per_tile_shaded_coverage;
+ 		Vulkan::BufferHandle per_tile_shaded_shaded_alpha;
++		// Constant contents.
++		Vulkan::BufferHandle blender_divider_lut;
++		// Each sync state's primitive buffers, device copies then host
++		// copies in RenderBuffers order. Uploads cover every range a pass
++		// reads, and new ones start undefined too.
++		std::vector<Vulkan::BufferHandle> instance_buffers;
+ 	};
+ 	// Before init_renderer.
+ 	void retain_scratch_buffers(ScratchBuffers buffers);
+@@ -319,8 +326,25 @@
+ 
+ 	struct RenderBuffers
+ 	{
+-		void init(Vulkan::Device &device, Vulkan::BufferDomain domain, RenderBuffers *borrow);
+-		static MappedBuffer create_buffer(Vulkan::Device &device, Vulkan::BufferDomain domain, VkDeviceSize size, MappedBuffer *borrow);
++		void init(Vulkan::Device &device, Vulkan::BufferDomain domain, RenderBuffers *borrow,
++		          RenderBuffers *retained, unsigned &reused);
++		static MappedBuffer create_buffer(Vulkan::Device &device, Vulkan::BufferDomain domain, VkDeviceSize size,
++		                                  MappedBuffer *borrow, MappedBuffer *retained, unsigned &reused);
++
++		template <typename Func>
++		void for_each_buffer(Func &&func)
++		{
++			func(triangle_setup);
++			func(attribute_setup);
++			func(derived_setup);
++			func(scissor_setup);
++			func(static_raster_state);
++			func(depth_blend_state);
++			func(tile_info_state);
++			func(state_indices);
++			func(span_info_offsets);
++			func(span_info_jobs);
++		}
+ 
+ 		MappedBuffer triangle_setup;
+ 		MappedBuffer attribute_setup;
+@@ -340,7 +364,7 @@
+ 
+ 	struct RenderBuffersUpdater
+ 	{
+-		void init(Vulkan::Device &device);
++		void init(Vulkan::Device &device, RenderBuffersUpdater *retained, unsigned &reused);
+ 		void upload(Vulkan::Device &device, const StreamCaches &caches, Vulkan::CommandBuffer &cmd);
+ 
+ 		template <typename Cache>
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -85,8 +85,25 @@
+ 	device->get_shader_manager().add_include_directory("builtin://shaders/inc");
+ #endif
+ 
+-	for (auto &buffer : buffer_instances)
+-		buffer.init(*device);
++	{
++		// Pinch64: a rebuilt renderer takes over the retired one's
++		// primitive buffers.
++		auto &retained = retained_scratch.instance_buffers;
++		// take_scratch_buffers gives back every one, in this order.
++		const bool reuse = !retained.empty();
++		auto next = retained.begin();
++		for (auto &buffer : buffer_instances)
++		{
++			RenderBuffersUpdater previous;
++			if (reuse)
++			{
++				auto take = [&](MappedBuffer &mapped) { mapped.buffer = std::move(*next++); };
++				previous.gpu.for_each_buffer(take);
++				previous.cpu.for_each_buffer(take);
++			}
++			buffer.init(*device, reuse ? &previous : nullptr, reused_scratch);
++		}
++	}
+ 
+ 	if (const char *env = getenv("RDP_DEBUG"))
+ 		debug_channel = strtoul(env, nullptr, 0) != 0;
+@@ -314,6 +331,12 @@
+ Renderer::ScratchBuffers Renderer::take_scratch_buffers()
+ {
+ 	ScratchBuffers buffers;
++	size_t count = 0;
++	auto count_buffer = [&](MappedBuffer &) { count++; };
++	buffer_instances[0].gpu.for_each_buffer(count_buffer);
++	buffer_instances[0].cpu.for_each_buffer(count_buffer);
++	// Reserve first so a failed allocation moves nothing.
++	buffers.instance_buffers.reserve(count * Limits::NumSyncStates);
+ 	buffers.tmem_instances = std::move(tmem_instances);
+ 	buffers.span_setups = std::move(span_setups);
+ 	buffers.tile_binning_buffer = std::move(tile_binning_buffer);
+@@ -324,6 +347,13 @@
+ 	buffers.per_tile_shaded_depth = std::move(per_tile_shaded_depth);
+ 	buffers.per_tile_shaded_coverage = std::move(per_tile_shaded_coverage);
+ 	buffers.per_tile_shaded_shaded_alpha = std::move(per_tile_shaded_shaded_alpha);
++	buffers.blender_divider_lut = std::move(blender_divider_lut_buffer);
++	auto give = [&](MappedBuffer &mapped) { buffers.instance_buffers.push_back(std::move(mapped.buffer)); };
++	for (auto &instance : buffer_instances)
++	{
++		instance.gpu.for_each_buffer(give);
++		instance.cpu.for_each_buffer(give);
++	}
+ 	return buffers;
+ }
+ 
+@@ -416,7 +446,17 @@
+ 	info.domain = Vulkan::BufferDomain::Device;
+ 	info.usage = VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
+ 
+-	blender_divider_lut_buffer = device->create_buffer(info, blender_lut);
++	auto &previous = retained_scratch.blender_divider_lut;
++	if (previous && previous->get_create_info().size == info.size &&
++	    (previous->get_create_info().usage & info.usage) == info.usage &&
++	    previous->get_create_info().domain == info.domain)
++	{
++		// Pinch64: constant contents, so the retired table needs no upload.
++		blender_divider_lut_buffer = std::move(previous);
++		reused_scratch++;
++	}
++	else
++		blender_divider_lut_buffer = device->create_buffer(info, blender_lut);
+ 	device->set_name(*blender_divider_lut_buffer, "blender-divider-lut-buffer");
+ 
+ 	Vulkan::BufferViewCreateInfo view = {};
+@@ -525,56 +565,66 @@
+ }
+ 
+ void Renderer::RenderBuffers::init(Vulkan::Device &device, Vulkan::BufferDomain domain,
+-                                   RenderBuffers *borrow)
++                                   RenderBuffers *borrow, RenderBuffers *retained, unsigned &reused)
+ {
+ 	triangle_setup = create_buffer(device, domain,
+ 	                               sizeof(TriangleSetup) * Limits::MaxPrimitives,
+-	                               borrow ? &borrow->triangle_setup : nullptr);
++	                               borrow ? &borrow->triangle_setup : nullptr,
++	                               retained ? &retained->triangle_setup : nullptr, reused);
+ 	device.set_name(*triangle_setup.buffer, "triangle-setup");
+ 
+ 	attribute_setup = create_buffer(device, domain,
+ 	                                sizeof(AttributeSetup) * Limits::MaxPrimitives,
+-	                                borrow ? &borrow->attribute_setup: nullptr);
++	                                borrow ? &borrow->attribute_setup: nullptr,
++	                                retained ? &retained->attribute_setup : nullptr, reused);
+ 	device.set_name(*attribute_setup.buffer, "attribute-setup");
+ 
+ 	derived_setup = create_buffer(device, domain,
+ 	                              sizeof(DerivedSetup) * Limits::MaxPrimitives,
+-	                              borrow ? &borrow->derived_setup : nullptr);
++	                              borrow ? &borrow->derived_setup : nullptr,
++	                              retained ? &retained->derived_setup : nullptr, reused);
+ 	device.set_name(*derived_setup.buffer, "derived-setup");
+ 
+ 	scissor_setup = create_buffer(device, domain,
+ 	                              sizeof(ScissorState) * Limits::MaxPrimitives,
+-	                              borrow ? &borrow->scissor_setup : nullptr);
++	                              borrow ? &borrow->scissor_setup : nullptr,
++	                              retained ? &retained->scissor_setup : nullptr, reused);
+ 	device.set_name(*scissor_setup.buffer, "scissor-state");
+ 
+ 	static_raster_state = create_buffer(device, domain,
+ 	                                    sizeof(StaticRasterizationState) * Limits::MaxStaticRasterizationStates,
+-	                                    borrow ? &borrow->static_raster_state : nullptr);
++	                                    borrow ? &borrow->static_raster_state : nullptr,
++	                                    retained ? &retained->static_raster_state : nullptr, reused);
+ 	device.set_name(*static_raster_state.buffer, "static-raster-state");
+ 
+ 	depth_blend_state = create_buffer(device, domain,
+ 	                                  sizeof(DepthBlendState) * Limits::MaxDepthBlendStates,
+-	                                  borrow ? &borrow->depth_blend_state : nullptr);
++	                                  borrow ? &borrow->depth_blend_state : nullptr,
++	                                  retained ? &retained->depth_blend_state : nullptr, reused);
+ 	device.set_name(*depth_blend_state.buffer, "depth-blend-state");
+ 
+ 	tile_info_state = create_buffer(device, domain,
+ 	                                sizeof(TileInfo) * Limits::MaxTileInfoStates,
+-	                                borrow ? &borrow->tile_info_state : nullptr);
++	                                borrow ? &borrow->tile_info_state : nullptr,
++	                                retained ? &retained->tile_info_state : nullptr, reused);
+ 	device.set_name(*tile_info_state.buffer, "tile-info-state");
+ 
+ 	state_indices = create_buffer(device, domain,
+ 	                              sizeof(InstanceIndices) * Limits::MaxPrimitives,
+-	                              borrow ? &borrow->state_indices : nullptr);
++	                              borrow ? &borrow->state_indices : nullptr,
++	                              retained ? &retained->state_indices : nullptr, reused);
+ 	device.set_name(*state_indices.buffer, "state-indices");
+ 
+ 	span_info_offsets = create_buffer(device, domain,
+ 	                                  sizeof(SpanInfoOffsets) * Limits::MaxPrimitives,
+-	                                  borrow ? &borrow->span_info_offsets : nullptr);
++	                                  borrow ? &borrow->span_info_offsets : nullptr,
++	                                  retained ? &retained->span_info_offsets : nullptr, reused);
+ 	device.set_name(*span_info_offsets.buffer, "span-info-offsets");
+ 
+ 	span_info_jobs = create_buffer(device, domain,
+ 	                               sizeof(SpanInterpolationJob) * Limits::MaxSpanSetups,
+-	                               borrow ? &borrow->span_info_jobs : nullptr);
++	                               borrow ? &borrow->span_info_jobs : nullptr,
++	                               retained ? &retained->span_info_jobs : nullptr, reused);
+ 	device.set_name(*span_info_jobs.buffer, "span-info-jobs");
+ 
+ 	if (!borrow)
+@@ -589,7 +639,7 @@
+ 
+ Renderer::MappedBuffer Renderer::RenderBuffers::create_buffer(
+ 		Vulkan::Device &device, Vulkan::BufferDomain domain, VkDeviceSize size,
+-		Renderer::MappedBuffer *borrow)
++		Renderer::MappedBuffer *borrow, Renderer::MappedBuffer *retained, unsigned &reused)
+ {
+ 	Vulkan::BufferCreateInfo info = {};
+ 	info.domain = domain;
+@@ -612,15 +662,26 @@
+ 
+ 	info.size = size;
+ 	Renderer::MappedBuffer buffer;
+-	buffer.buffer = device.create_buffer(info);
++	// Granite adds transfer usage to every buffer it creates.
++	const Vulkan::BufferCreateInfo *previous = retained && retained->buffer ? &retained->buffer->get_create_info() : nullptr;
++	if (previous && previous->size == info.size && (previous->usage & info.usage) == info.usage &&
++	    previous->domain == info.domain)
++	{
++		buffer.buffer = std::move(retained->buffer);
++		reused++;
++	}
++	else
++		buffer.buffer = device.create_buffer(info);
+ 	buffer.is_host = device.map_host_buffer(*buffer.buffer, 0) != nullptr;
+ 	return buffer;
+ }
+ 
+-void Renderer::RenderBuffersUpdater::init(Vulkan::Device &device)
++void Renderer::RenderBuffersUpdater::init(Vulkan::Device &device, RenderBuffersUpdater *retained, unsigned &reused)
+ {
+-	gpu.init(device, Vulkan::BufferDomain::LinkedDeviceHostPreferDevice, nullptr);
+-	cpu.init(device, Vulkan::BufferDomain::Host, &gpu);
++	gpu.init(device, Vulkan::BufferDomain::LinkedDeviceHostPreferDevice, nullptr,
++	         retained ? &retained->gpu : nullptr, reused);
++	cpu.init(device, Vulkan::BufferDomain::Host, &gpu,
++	         retained ? &retained->cpu : nullptr, reused);
+ }
+ 
+ bool Renderer::init_internal_upscaling_factor(const RendererOptions &options)
