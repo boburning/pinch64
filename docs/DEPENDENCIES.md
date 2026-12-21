@@ -885,6 +885,21 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   writes the divider table after its creation. The rebuild fixture also
   checks that these buffers are reused. Remove the patch with the scratch
   patch, or when upstream keeps them across a processor replacement.
+- **Rebuild device drain.** Granite's `Device::wait_idle` also frees its
+  buffer and descriptor pools and returns unused device memory to the
+  driver. After a rebuild the new processor allocated all of it again. On
+  the RX 9070 XT the free took about 45 ms of each restore. The first
+  uniform allocation of the rebuilt renderer took about 45 ms more, and
+  the processor's construction 13 ms. The [drain patch](../crates/pinch64-rdp/native/drain-idle.patch)
+  adds `Device::drain_idle`. It ends the frame, waits for the device and
+  begins every frame context, which destroys the deferred objects
+  (the RDRAM import included), but keeps those pools and that memory. A
+  frame context rotation does the same in normal execution. The shim
+  uses it when it retires a processor for a rebuild, and keeps
+  `wait_idle` for destruction. In a same-batch A/B on that GPU the median
+  rollback restore went from 31 to 51 ms to 4.2 ms
+  ([#411](https://github.com/boburning/pinch64/issues/411)). Remove the patch
+  when upstream offers an equivalent drain.
 - **Empty render-pass attachments.** The build stages Granite's Vulkan sources
   and applies the
   [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).
@@ -1121,7 +1136,8 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   not start per pass. That is not yet measured on real games.
   In normal execution, rotation lets Granite recycle command pools and staging
   memory and destroy released objects. The shim calls `Device::wait_idle` during
-  destruction to retire the remaining resources.
+  destruction to retire the remaining resources, and the drain above before
+  a rebuild.
   Renderer creation is serialized while Volk fills the instance and device
   tables. Runtime dispatch and teardown use the tables owned by each context.
 

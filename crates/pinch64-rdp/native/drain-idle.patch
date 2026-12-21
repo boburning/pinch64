@@ -1,0 +1,46 @@
+--- a/vulkan/device.hpp
++++ b/vulkan/device.hpp
+@@ -255,6 +255,10 @@
+ 	void set_enable_async_thread_frame_context(bool enable);
+ 
+ 	void wait_idle();
++	// Pinch64: wait for the device and destroy deferred objects like
++	// wait_idle, but keep buffer pools, descriptor pools and device memory
++	// for the next user of the device, as a frame context rotation does.
++	void drain_idle();
+ 	void end_frame_context();
+ 
+ 	// RenderDoc integration API for app-guided captures.
+--- a/vulkan/device.cpp
++++ b/vulkan/device.cpp
+@@ -2372,6 +2372,30 @@
+ 	wait_idle_nolock();
+ }
+ 
++void Device::drain_idle()
++{
++	DRAIN_FRAME_LOCK();
++	if (!per_frame.empty())
++		end_frame_nolock();
++
++	if (device != VK_NULL_HANDLE)
++	{
++		if (queue_lock_callback)
++			queue_lock_callback();
++		auto result = table->vkDeviceWaitIdle(device);
++		if (result != VK_SUCCESS)
++			LOGE("vkDeviceWaitIdle failed with code: %d\n", result);
++		if (queue_unlock_callback)
++			queue_unlock_callback();
++	}
++
++	clear_wait_semaphores();
++
++	// Each frame context's pools and deferred objects are now idle.
++	for (auto &frame : per_frame)
++		frame->begin();
++}
++
+ void Device::wait_idle_nolock()
+ {
+ 	if (!per_frame.empty())

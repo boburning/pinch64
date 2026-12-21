@@ -302,6 +302,8 @@ int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, 
 // Images a frontend may still draw belong to the device, not the processor:
 // a rebuild on a frontend device keeps them until the next delivery.
 // `scratch` receives the renderer's scratch buffers for a rebuild to reuse.
+// A rebuild also keeps Granite's buffer pools, descriptor pools and device
+// memory, which the next processor allocates from again.
 bool retire_processor(p64_rdp *rdp, bool keep_delivered = false,
                       RDP::Renderer::ScratchBuffers *scratch = nullptr)
 {
@@ -332,7 +334,10 @@ bool retire_processor(p64_rdp *rdp, bool keep_delivered = false,
 	// The processor's members join the command, coherency and compiler workers.
 	rdp->processor.reset();
 	// Drain Granite's deferred resource destruction, including the RDRAM import.
-	rdp->device.wait_idle();
+	if (scratch)
+		rdp->device.drain_idle();
+	else
+		rdp->device.wait_idle();
 	return ok;
 }
 }

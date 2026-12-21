@@ -70,6 +70,7 @@ fn main() {
         "native/imported-address.patch",
         "native/queued-compute-pipeline.patch",
         "native/legacy-host-query-reset.patch",
+        "native/drain-idle.patch",
     ];
 
     let staging = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this"));
