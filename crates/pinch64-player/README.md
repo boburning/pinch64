@@ -66,7 +66,7 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
-| `speed.bin` | Fast-forward limit and slow-motion speed. |
+| `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound and the two speed keys. |
 
 ### Resolving settings
 
@@ -310,8 +310,11 @@ its keys. Each timed step reads it
 as the step starts. The guest runs exactly as at 1x: the same requests,
 inputs and guest clocks. Only host behavior changes:
 
-- Steps start without waiting unless a limit is set. Audio is muted: each step drops its guest
-  audio and clears the output queue.
+- Steps start without waiting unless a limit is set. Audio is muted unless
+  the profile turns fast-forward sound on: each step drops its guest audio
+  and clears the output queue. With sound on, each step delivers its audio
+  and the queue keeps only the newest, so it plays in pieces. Neither the
+  producer's `AudioHealth` nor the device's `PullHealth` counts it.
 - Pictures follow a 60 Hz host schedule: a field produces one only when
   its step starts nearest the next due time (with a limit, the first step
   at or after it), and slower hosts picture every
@@ -330,8 +333,12 @@ of emulation and of the RDP commands the guest submits, which are never
 skipped.
 
 `Player::change_speed` saves the profile's `speed.bin`: a fast-forward
-limit (unlimited, or 150 to 500 percent) and a slow-motion speed (25, 50 or
-75 percent). With a limit, each fast-forward step waits its guest period
+limit (unlimited, or 150 to 500 percent), a slow-motion speed (25, 50 or
+75 percent), whether fast-forward plays sound (off by default) and the
+fast-forward and slow-motion keys (Tab and F8 by default). A speed key is
+Tab, Backquote, F1 to F12 except F9, or a punctuation key, none of which can
+be a game control, and the two keys differ. Version 1 files, without sound
+or keys, still load with those defaults. With a limit, each fast-forward step waits its guest period
 divided by the limit on a schedule that restarts on entry; those waits,
 like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.
 

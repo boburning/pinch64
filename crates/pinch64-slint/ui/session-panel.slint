@@ -315,6 +315,14 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.request(Intent.slow-speed); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: root.screen.fast-audio ? @tr("Fast-forward sound · On")
+                        : @tr("Fast-forward sound · Muted");
+                    enabled: root.idle && root.screen.speed-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.fast-audio); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: @tr("Gamepads…");
                     enabled: root.idle;
                     preferred: root.return-to-gamepads;

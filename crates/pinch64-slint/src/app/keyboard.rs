@@ -4,22 +4,32 @@ use pinch64_player::{EditResult, Observation, Pending, Phase, Player, Problem};
 use slint::winit_030::winit::keyboard::{KeyCode, PhysicalKey};
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::input::portable;
+use crate::input::{portable, speed_code, speed_label};
 use crate::{AppWindow, KeyboardAction, KeyboardStatus as Status, KeyboardView};
 
 pub(super) struct Editor {
     view: KeyboardView,
     serial: u64,
+    /// Reset all keys restores the game keys, then the speed keys.
+    reset_speed: bool,
 }
+
+/// Rows 18 and 19 are the fast-forward and slow-motion keys.
+const SPEED_ROWS: std::ops::Range<usize> = 18..20;
 
 fn available(view: &Observation) -> bool {
     view.phase == Phase::Paused && view.pending == Pending::None && view.problem != Problem::Worker
 }
 
-fn labels(keys: &[u8; 18]) -> ModelRc<SharedString> {
+fn labels(player: &Player) -> ModelRc<SharedString> {
+    let speed = player.speed();
     ModelRc::new(VecModel::from(
-        keys.iter()
-            .map(|k| SharedString::from(char::from(*k).to_string()))
+        player
+            .keys()
+            .iter()
+            .map(|k| char::from(*k).to_string())
+            .chain([speed_label(speed.fast_key), speed_label(speed.slow_key)])
+            .map(SharedString::from)
             .collect::<Vec<_>>(),
     ))
 }
@@ -28,6 +38,7 @@ impl Editor {
     pub fn new(readable: bool) -> Self {
         Self {
             serial: 0,
+            reset_speed: false,
             view: KeyboardView {
                 readable,
                 ..KeyboardView::default()
@@ -53,7 +64,7 @@ impl Editor {
         }
         self.view.showing = true;
         self.clear_focus();
-        self.view.keys = labels(player.keys());
+        self.view.keys = labels(player);
         self.view.status = Status::Ready;
         true
     }
@@ -65,11 +76,18 @@ impl Editor {
         }
     }
 
-    pub fn reconcile(&mut self, player: &Player, next: &Observation, closing: bool) {
+    pub fn reconcile(
+        &mut self,
+        player: &mut Player,
+        profile: &std::path::Path,
+        next: &Observation,
+        closing: bool,
+    ) {
         if self.view.status == Status::Saving && next.pending == Pending::SavingSettings {
             return;
         }
         if closing || !available(next) {
+            self.reset_speed = false;
             self.view.capture = 0;
             self.view.showing = false;
             self.view.status = Status::Ready;
@@ -79,7 +97,14 @@ impl Editor {
             self.view.capture = 0;
             let result = next.edit_result.unwrap_or(EditResult::Invalid);
             if matches!(result, EditResult::Saved | EditResult::Unsynced) {
-                self.view.keys = labels(player.keys());
+                self.view.keys = labels(player);
+            }
+            // The game keys are reset. Now the speed keys, in their own file.
+            if std::mem::take(&mut self.reset_speed)
+                && result == EditResult::Saved
+                && player.change_speed(profile, player.speed().default_keys())
+            {
+                return;
             }
             self.view.status = match result {
                 EditResult::Saved if reset => Status::Reset,
@@ -107,7 +132,18 @@ impl super::Desktop {
         let editor = &mut self.keyboard.view;
         // Retain the selected row until completion so the user returns
         // to it even if the save took several event-loop turns.
-        if self.player.change_key(&self.profile, binding) {
+        let queued = match binding {
+            Some((row, code)) if SPEED_ROWS.contains(&row) => {
+                self.speed_readable
+                    && self
+                        .player
+                        .speed()
+                        .bind(row == SPEED_ROWS.start, code)
+                        .is_some_and(|next| self.player.change_speed(&self.profile, next))
+            }
+            _ => self.player.change_key(&self.profile, binding),
+        };
+        if queued {
             editor.status = Status::Saving;
         } else {
             editor.capture = 0;
@@ -139,10 +175,16 @@ impl super::Desktop {
                 self.keyboard.view.return_focus = true;
             }
             _ if self.keyboard.capturing() || !self.keyboard.view.readable => {}
-            KeyboardAction::Choose if (0..18).contains(&row) => {
+            KeyboardAction::Choose if (0..SPEED_ROWS.end as i32).contains(&row) => {
                 self.keyboard.view.capture = row + 1;
             }
-            KeyboardAction::Reset => self.set_key(None),
+            KeyboardAction::Reset => {
+                self.set_key(None);
+                // Unreadable speed settings stay untouched, as with the menu.
+                self.keyboard.reset_speed = self.keyboard.view.status == Status::Saving
+                    && self.speed_readable
+                    && self.player.speed() != self.player.speed().default_keys();
+            }
             _ => {}
         }
         self.observe(ui, false);
@@ -167,7 +209,12 @@ impl super::Desktop {
                     self.observe(ui, false);
                     return;
                 }
-                portable(k)
+                let row = (self.keyboard.view.capture - 1) as usize;
+                if SPEED_ROWS.contains(&row) {
+                    speed_code(k)
+                } else {
+                    portable(k)
+                }
             }
             _ if repeat || synthetic => return,
             _ => None,

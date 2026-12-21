@@ -23,6 +23,8 @@ pub struct Keys {
     fast_latch: bool,
     /// Slow motion latched on by a modified slow-motion press.
     slow_latch: bool,
+    /// Chosen speed keys, when they differ from the defaults.
+    speed_keys: Option<[KeyCode; 2]>,
 }
 
 /// Modifiers held with a press. Only Shift alone toggles a speed.
@@ -45,11 +47,11 @@ enum Held {
     Suppress,
 }
 
-/// Held for fast-forward, or with Shift toggles it, as in other
+/// Held for fast-forward by default, or with Shift toggles it, as in other
 /// emulators. Escape, not Tab, leaves the game for the pause menu. No game
 /// control can be assigned to it.
 pub const FAST_FORWARD: KeyCode = KeyCode::Tab;
-/// Held for slow motion, or with Shift toggles it.
+/// Held for slow motion by default, or with Shift toggles it.
 pub const SLOW_MOTION: KeyCode = KeyCode::F8;
 
 fn activation(key: KeyCode) -> bool {
@@ -57,6 +59,15 @@ fn activation(key: KeyCode) -> bool {
 }
 
 impl Keys {
+    /// Use the profile's speed keys from the next press.
+    pub fn set_speed_keys(&mut self, fast: KeyCode, slow: KeyCode) {
+        self.speed_keys = Some([fast, slow]).filter(|keys| *keys != [FAST_FORWARD, SLOW_MOTION]);
+    }
+
+    fn speed_keys(&self) -> [KeyCode; 2] {
+        self.speed_keys.unwrap_or([FAST_FORWARD, SLOW_MOTION])
+    }
+
     pub fn context(&mut self, next: Context) -> bool {
         if self.context == next {
             return false;
@@ -110,6 +121,7 @@ impl Keys {
         use std::collections::hash_map::Entry;
 
         let modified = mods != Mods::None;
+        let [fast_key, slow_key] = self.speed_keys();
         let other = self.other_menu_enter(key);
         let slot = match self.down.entry(key) {
             Entry::Occupied(entry) => return !matches!(entry.get(), Held::Ui) || activation(key),
@@ -132,10 +144,12 @@ impl Keys {
             return true;
         }
         if self.context == Context::Game
-            && let Some((latch, held)) = match key {
-                FAST_FORWARD => Some((&mut self.fast_latch, Held::FastForward)),
-                SLOW_MOTION => Some((&mut self.slow_latch, Held::SlowMotion)),
-                _ => None,
+            && let Some((latch, held)) = if key == fast_key {
+                Some((&mut self.fast_latch, Held::FastForward))
+            } else if key == slow_key {
+                Some((&mut self.slow_latch, Held::SlowMotion))
+            } else {
+                None
             }
         {
             match mods {
@@ -216,6 +230,81 @@ impl Keys {
             Held::Game(value) => mask | value,
             _ => mask,
         })
+    }
+}
+
+/// The stored code of a key a speed control can use. See
+/// `pinch64_player::speed::key`.
+pub fn speed_code(key: KeyCode) -> Option<u8> {
+    use KeyCode::*;
+    let code = match key {
+        Tab => b'\t',
+        Backquote => b'`',
+        F1 => 0xF1,
+        F2 => 0xF2,
+        F3 => 0xF3,
+        F4 => 0xF4,
+        F5 => 0xF5,
+        F6 => 0xF6,
+        F7 => 0xF7,
+        F8 => 0xF8,
+        F10 => 0xFA,
+        F11 => 0xFB,
+        F12 => 0xFC,
+        Minus => b'-',
+        Equal => b'=',
+        BracketLeft => b'[',
+        BracketRight => b']',
+        Backslash => b'\\',
+        Semicolon => b';',
+        Quote => b'\'',
+        Comma => b',',
+        Period => b'.',
+        Slash => b'/',
+        _ => return None,
+    };
+    debug_assert!(pinch64_player::speed::key::supported(code));
+    Some(code)
+}
+
+/// The key for a stored speed code.
+pub fn speed_key(code: u8) -> Option<KeyCode> {
+    use KeyCode::*;
+    [
+        Tab,
+        Backquote,
+        F1,
+        F2,
+        F3,
+        F4,
+        F5,
+        F6,
+        F7,
+        F8,
+        F10,
+        F11,
+        F12,
+        Minus,
+        Equal,
+        BracketLeft,
+        BracketRight,
+        Backslash,
+        Semicolon,
+        Quote,
+        Comma,
+        Period,
+        Slash,
+    ]
+    .into_iter()
+    .find(|&key| speed_code(key) == Some(code))
+}
+
+/// How a speed key reads in the keyboard editor.
+pub fn speed_label(code: u8) -> String {
+    match code {
+        b'\t' => "Tab".into(),
+        0xF1..=0xFC => format!("F{}", code - 0xF0),
+        _ => char::from(code).to_string(),
     }
 }
 
@@ -485,6 +574,47 @@ mod tests {
             assert!(keys.release(key));
             assert!(!on(&keys));
         }
+    }
+
+    #[test]
+    fn rebound_speed_keys_replace_the_defaults_and_never_reach_the_game() {
+        let mut keys = Keys::default();
+        keys.set_speed_keys(F2, Backquote);
+        keys.context(Context::Game);
+        // The old keys do nothing now.
+        for key in [FAST_FORWARD, SLOW_MOTION] {
+            keys.press(key, Mods::None, false, false, DEFAULT);
+            assert!(!keys.fast_forward() && !keys.slow_motion());
+            keys.release(key);
+        }
+        assert!(keys.press(F2, Mods::None, false, false, DEFAULT));
+        assert!(keys.fast_forward());
+        assert_eq!(keys.mask(), 0);
+        assert!(keys.release(F2));
+        assert!(keys.press(Backquote, Mods::Shift, false, false, DEFAULT));
+        assert!(keys.release(Backquote));
+        assert!(keys.slow_motion(), "Shift toggles a rebound key too");
+        keys.set_speed_keys(FAST_FORWARD, SLOW_MOTION);
+        keys.context(Context::Menu);
+        keys.context(Context::Game);
+        assert!(keys.press(FAST_FORWARD, Mods::None, false, false, DEFAULT));
+        assert!(keys.fast_forward(), "the defaults return");
+    }
+
+    #[test]
+    fn every_saved_speed_key_has_one_key_and_label() {
+        for code in 0..=u8::MAX {
+            let supported = pinch64_player::speed::key::supported(code);
+            assert_eq!(speed_key(code).is_some(), supported, "{code:#x}");
+            if let Some(key) = speed_key(code) {
+                assert_eq!(speed_code(key), Some(code));
+                assert_eq!(portable(key), None, "{key:?} is not a game key");
+            }
+        }
+        assert_eq!(speed_code(F9), None, "F9 steps frame advance");
+        assert_eq!(speed_label(b'\t'), "Tab");
+        assert_eq!(speed_label(0xFC), "F12");
+        assert_eq!(speed_label(b';'), ";");
     }
 
     #[test]

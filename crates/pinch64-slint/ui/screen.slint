@@ -2,7 +2,7 @@
 
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
     progress, save-details, back, capture, load, restart, gamepads, keyboard, setup, paks,
-    copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed }
+    copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio }
 export enum Question { none, restart, replace, end, copy-end, card }
 export enum PointStatus {
     idle, capturing, loading, restarting, captured, loaded, unavailable, save-pending,
@@ -79,6 +79,8 @@ export struct Screen {
     // unlimited, and the slow-motion speed in percent.
     fast-limit: int,
     slow-speed: int,
+    // Whether fast-forward plays sound; muted by default.
+    fast-audio: bool,
     speed-editable: bool,
     status: string,
     copied-folder: string,

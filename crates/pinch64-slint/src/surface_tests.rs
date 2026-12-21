@@ -127,7 +127,9 @@ fn keyboard_controls(ui: &AppWindow) {
         keys: ModelRc::new(VecModel::from(
             "<>v^TGFHXCASZIKJL\r"
                 .chars()
-                .map(|k| slint::SharedString::from(k.to_string()))
+                .map(|k| k.to_string())
+                .chain(["Tab".into(), "F8".into()])
+                .map(slint::SharedString::from)
                 .collect::<Vec<_>>(),
         )),
         ..Default::default()
@@ -183,6 +185,19 @@ fn keyboard_controls(ui: &AppWindow) {
     within_scroll(ui, "KeyboardPanel", "Start · Enter");
     route(vec![Activate]);
     assert_eq!(last.take(), Some((KeyboardAction::Choose, 17)));
+    // The speed keys follow the game controls and take other keys.
+    route(vec![Next]);
+    settle();
+    within_scroll(ui, "KeyboardPanel", "Fast-forward · Tab");
+    inside(ui, "Slow motion · F8");
+    route(vec![Activate]);
+    assert_eq!(last.take(), Some((KeyboardAction::Choose, 18)));
+    editor.capture = 19;
+    ui.set_keyboard(editor.clone());
+    inside(ui, "Cancel");
+    let prompt = button(ui, "Cancel").accessible_description().unwrap();
+    assert!(prompt.contains("other than F9") && prompt.contains("for Fast-forward."));
+    editor.capture = 0;
     editor.readable = false;
     ui.set_keyboard(editor);
     inside(ui, "Done");
@@ -211,6 +226,10 @@ fn keyboard_controls(ui: &AppWindow) {
 
 fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     let original = ui.get_screen();
+    // Show the whole pause menu: rows scrolled out of view are not found.
+    let size = ui.window().size();
+    ui.window().set_size(LogicalSize::new(1040., 1400.));
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(80));
     ui.set_screen(Screen {
         fast_limit: 0,
         slow_speed: 50,
@@ -221,16 +240,25 @@ fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     assert_eq!(requested.get(), Intent::FastLimit);
     button(ui, "Slow-motion speed · 50%").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::SlowSpeed);
+    button(ui, "Fast-forward sound · Muted").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::FastAudio);
     ui.set_screen(Screen {
         fast_limit: 300,
         slow_speed: 25,
+        fast_audio: true,
         speed_editable: false,
         ..original.clone()
     });
-    for label in ["Fast-forward limit · 300%", "Slow-motion speed · 25%"] {
+    for label in [
+        "Fast-forward limit · 300%",
+        "Slow-motion speed · 25%",
+        "Fast-forward sound · On",
+    ] {
         assert_eq!(button(ui, label).accessible_enabled(), Some(false));
     }
     ui.set_screen(original);
+    ui.window().set_size(size);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(80));
 }
 
 fn gamepad_controls(ui: &AppWindow) {
