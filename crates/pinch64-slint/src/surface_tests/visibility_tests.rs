@@ -387,9 +387,9 @@ fn rapid_menu_navigation_keeps_diagnostics_in_view_after_a_full_lap() {
     use MenuCommand::{Next, Previous};
 
     testing_backend();
-    // The ninth step wraps to Resume. Give the two groups the same time
+    // The tenth step wraps to Resume. Give the two groups the same time
     // regardless of how many strokes arrive between updates.
-    for (command, first, second) in [(Next, 8, 9), (Next, 9, 8), (Previous, 1, 9)] {
+    for (command, first, second) in [(Next, 9, 10), (Next, 10, 9), (Previous, 1, 10)] {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(LogicalSize::new(1060., 690.));
         ui.set_screen(Screen {
@@ -612,6 +612,107 @@ fn keystroke(ui: &AppWindow, key: Key) {
 }
 
 #[test]
+fn a_controller_can_read_current_bindings_and_return_to_controls() {
+    use MenuCommand::{Activate, Next, ScrollDown, ScrollUp, TogglePause};
+
+    let ui = compact();
+    ui.global::<Theme>().set_high_contrast(true);
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        focus: Intent::Progress,
+        ..Default::default()
+    });
+    let weak = ui.as_weak();
+    ui.on_request(move |intent| {
+        assert_eq!(intent, Intent::Controls);
+        let keys = "<>v^TGFHCXASZIKJL\r"
+            .chars()
+            .map(|c| c.to_string())
+            .chain(["F4", "F12", "F2", "F1", "F9", "F6", "F7"].map(String::from))
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>();
+        weak.unwrap().set_keyboard(KeyboardView {
+            showing: true,
+            controls: true,
+            key: "4".into(),
+            keys: ModelRc::new(VecModel::from(keys)),
+            ..Default::default()
+        });
+    });
+    let weak = ui.as_weak();
+    ui.on_keyboard_action(move |action, _, key| {
+        assert_eq!(action, KeyboardAction::Back);
+        assert_eq!(key, "4");
+        weak.unwrap().set_keyboard(KeyboardView {
+            return_focus: true,
+            controls: true,
+            ..Default::default()
+        });
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    let route = |commands| {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, commands);
+        draw(&ui);
+    };
+    // From Game progress, pass Game setup and Paks to reach Controls.
+    route(vec![Next; 3]);
+    within_scroll(&ui, "SessionPanel", "Controls…");
+    route(vec![Activate, Activate]);
+    inside(&ui, "Back");
+    let guide = ElementHandle::find_by_element_id(&ui, "ControlsPanel::guide")
+        .next()
+        .unwrap();
+    let top = guide.absolute_position().y;
+    route(vec![ScrollDown]);
+    assert!(guide.absolute_position().y < top);
+    route(vec![ScrollUp]);
+    assert!((guide.absolute_position().y - top).abs() < 1.);
+    // The current shortcut must be readable in the instructions too.
+    let hint = "F6 saves the game picture in your profile’s screenshots folder.";
+    let list = ElementHandle::find_by_element_id(&ui, "ControlsPanel::scroll")
+        .next()
+        .unwrap();
+    let mut seen_start = false;
+    let mut seen_end = false;
+    for _ in 0..128 {
+        if let Some(line) = ElementHandle::find_by_accessible_label(&ui, hint).next() {
+            let y = line.absolute_position().y - list.absolute_position().y;
+            let bottom = y + line.size().height;
+            seen_start |= y >= -1. && y < list.size().height;
+            seen_end |= bottom > 0. && bottom <= list.size().height + 1.;
+            if seen_end {
+                break;
+            }
+        }
+        route(vec![ScrollDown]);
+    }
+    assert!(seen_start && seen_end, "{hint}");
+    route(vec![ScrollDown; 128]);
+    let last = ElementHandle::find_by_accessible_label(&ui, "Fullscreen · F7")
+        .next()
+        .unwrap();
+    assert!(last.absolute_position().y > 0.);
+    assert!(
+        last.absolute_position().y + last.size().height
+            <= button(&ui, "Back").absolute_position().y
+    );
+    route(vec![TogglePause, Activate]);
+    draw(&ui);
+    within_scroll(&ui, "SessionPanel", "Controls…");
+    route(vec![Activate]);
+    inside(&ui, "Back");
+    route(vec![Activate]);
+    draw(&ui);
+    within_scroll(&ui, "SessionPanel", "Controls…");
+    ui.hide().unwrap();
+}
+
+#[test]
 fn compact_home_reveals_each_action_including_the_return_from_reports() {
     let ui = compact();
     ui.set_text_size(56.);
@@ -654,6 +755,7 @@ fn compact_home_reveals_each_action_including_the_return_from_reports() {
         "Open game",
         "Game setup…",
         "Gamepads…",
+        "Controls…",
         "Diagnostics…",
     ] {
         draw(&ui);
@@ -718,7 +820,10 @@ fn a_hidden_key_mapping_cannot_begin_capture() {
     let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
         .next()
         .unwrap();
-    keystroke(&ui, Key::Tab);
+    // Past the two one-handed layouts to the first key.
+    for _ in 0..3 {
+        keystroke(&ui, Key::Tab);
+    }
     let label = "Stick left · F";
     within_scroll(&ui, "KeyboardPanel", label);
     let row = button(&ui, label);
@@ -729,6 +834,80 @@ fn a_hidden_key_mapping_cannot_begin_capture() {
     within_scroll(&ui, "KeyboardPanel", label);
     keystroke(&ui, Key::Space);
     assert_eq!(requests.take(), [(KeyboardAction::Choose, 0)]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_saved_layout_keeps_focus_on_its_button() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let mut view = KeyboardView {
+        showing: true,
+        readable: true,
+        key: "keyboard".into(),
+        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from("F"); 18])),
+        ..Default::default()
+    };
+    ui.set_keyboard(view.clone());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_keyboard_action(move |action, row, _| seen.borrow_mut().push((action, row)));
+    ui.show().unwrap();
+    draw(&ui);
+    for (tabs, action, layout, status) in [
+        (1, KeyboardAction::LeftHand, 1, KeyboardStatus::LeftHand),
+        (2, KeyboardAction::RightHand, 2, KeyboardStatus::RightHand),
+    ] {
+        for _ in 0..tabs {
+            keystroke(&ui, Key::Tab);
+        }
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [(action, 0)]);
+        view.status = KeyboardStatus::Saving;
+        view.layout = layout;
+        ui.set_keyboard(view.clone());
+        draw(&ui);
+        view.status = status;
+        view.layout = 0;
+        ui.set_keyboard(view.clone());
+        draw(&ui);
+        // A second press repeats the layout, never Reset all keys.
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [(action, 0)]);
+        // A screen reader hears the result on the focused button.
+        let hand = if layout == 1 {
+            "Left-hand keys"
+        } else {
+            "Right-hand keys"
+        };
+        assert!(
+            button(&ui, hand)
+                .accessible_description()
+                .unwrap()
+                .contains("keys set")
+        );
+        // A failed save is announced on the same focused row.
+        view.status = KeyboardStatus::Failed;
+        ui.set_keyboard(view.clone());
+        draw(&ui);
+        assert!(
+            button(&ui, hand)
+                .accessible_description()
+                .unwrap()
+                .contains("Couldn’t save")
+        );
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [(action, 0)]);
+        // Leave focus at the top of the panel for the next hand.
+        view.status = KeyboardStatus::Ready;
+        ui.set_keyboard(KeyboardView::default());
+        draw(&ui);
+        ui.set_keyboard(view.clone());
+        draw(&ui);
+    }
     ui.hide().unwrap();
 }
 
@@ -853,4 +1032,102 @@ fn check_gamepad(paging: bool) {
     activate();
     assert_eq!(requests.take(), [(GamepadAction::Edit, 0)]);
     ui.hide().unwrap();
+}
+
+#[test]
+fn a_hotkey_result_is_announced_once_and_the_menu_keeps_focus() {
+    use i_slint_backend_testing::{AccessibleLiveness, ElementRoot};
+
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let paused = Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    };
+    ui.set_screen(paused.clone());
+    let menu = ProgressView {
+        focus: Intent::Resume,
+        ready: true,
+        ..Default::default()
+    };
+    ui.set_progress(menu.clone());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    let announcers = |ui: &AppWindow, text: &str| {
+        ElementHandle::find_by_accessible_label(ui, text)
+            .filter(|e| e.accessible_live_region() == Some(AccessibleLiveness::Polite))
+            .collect::<Vec<_>>()
+    };
+    keystroke(&ui, Key::Tab);
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [Intent::Fullscreen]);
+    assert!(announcers(&ui, "State saved").is_empty());
+
+    // A quick save from the menu: the rows wait, then the result arrives.
+    let result = |odd| Screen {
+        told: "State saved".into(),
+        told_odd: odd,
+        ..paused.clone()
+    };
+    for (focus, kept) in [
+        (Intent::QuickSave, Intent::Fullscreen),
+        (Intent::Resume, Intent::Resume),
+    ] {
+        ui.set_progress(ProgressView {
+            focus,
+            ..menu.clone()
+        });
+        ui.set_screen(Screen {
+            waiting: true,
+            ..result(false)
+        });
+        draw(&ui);
+        ui.set_screen(result(false));
+        draw(&ui);
+        keystroke(&ui, Key::Space);
+        // Only the Resume preference moves focus back to Resume.
+        assert_eq!(requests.take(), [kept]);
+        if kept == Intent::Resume {
+            keystroke(&ui, Key::Tab);
+        }
+    }
+
+    // One announcer speaks the result. Repeating it replaces the announcer,
+    // so a screen reader hears it again; an unchanged screen says nothing.
+    let first = announcers(&ui, "State saved");
+    assert_eq!(first.len(), 1);
+    ui.set_screen(result(false));
+    draw(&ui);
+    assert!(first[0].is_valid());
+    ui.set_screen(result(true));
+    draw(&ui);
+    let second = announcers(&ui, "State saved");
+    assert_eq!(second.len(), 1);
+    assert!(!first[0].is_valid());
+    // The result over the game is the same announcer, not a second voice.
+    ui.set_screen(Screen {
+        playing: true,
+        notice: "State saved".into(),
+        told: "State saved".into(),
+        told_odd: true,
+        ..Default::default()
+    });
+    draw(&ui);
+    assert!(second[0].is_valid());
+    assert_eq!(announcers(&ui, "State saved").len(), 1);
+    // The notice over the game is drawn text, never a second live region.
+    let live = ui
+        .root_element()
+        .query_descendants()
+        .match_predicate(|e| {
+            e.accessible_live_region()
+                .is_some_and(|live| live != AccessibleLiveness::Off)
+        })
+        .find_all();
+    assert_eq!(live.len(), 1);
 }

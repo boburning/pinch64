@@ -953,6 +953,9 @@ pub struct CartridgeSession {
     retired_renderer: Option<Renderer>,
     /// Host policy: whether local RSP windows run compiled blocks.
     native_rsp: bool,
+    /// Host policy: whether field starts produce pictures.
+    #[cfg(feature = "rdp")]
+    pictures: bool,
     /// The player's active cheats, never empty.
     cheats: Option<Cheats>,
     /// Whether codes have started in this boot: whether a request boundary
@@ -1086,6 +1089,8 @@ impl CartridgeSession {
             #[cfg(feature = "rdp")]
             retired_renderer: None,
             native_rsp: native_rsp_default(),
+            #[cfg(feature = "rdp")]
+            pictures: true,
             cheats: None,
             cheats_started: false,
             gameshark_button: false,
@@ -1099,6 +1104,22 @@ impl CartridgeSession {
     /// rely on the differential and session tests.
     pub fn native_rsp(&self) -> bool {
         self.native_rsp
+    }
+
+    /// Whether later field starts produce a picture, as they do unless
+    /// turned off. Turn pictures off for fields nobody sees, such as those a
+    /// rollback replays. The renderer then still publishes every RDP result
+    /// the guest can observe and submits each field's scanout, so pictures
+    /// after them continue exactly, but nothing waits for the scanout, and
+    /// [`Self::frame`] and the frontend's image stay empty until the next
+    /// picture. Builds without `rdp` have no pictures and ignore this.
+    pub fn set_pictures(&mut self, on: bool) {
+        #[cfg(feature = "rdp")]
+        {
+            self.pictures = on;
+        }
+        #[cfg(not(feature = "rdp"))]
+        let _ = on;
     }
 
     /// Choose interpreted (`false`) or compiled RSP blocks for later fields.
@@ -1821,7 +1842,7 @@ impl CartridgeSession {
         }
         #[cfg(feature = "rdp")]
         if let Some(renderer) = self.renderer.as_mut()
-            && let Err(error) = renderer.scan_out(&mut self.machine)
+            && let Err(error) = renderer.scan_out(&mut self.machine, self.pictures)
         {
             return self.halt(Halt::Render(error));
         }

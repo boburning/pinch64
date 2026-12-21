@@ -12,7 +12,8 @@
 //! known. After the last request every entry is known, and the session
 //! repairs the remaining predictions the same way. Each request's reported
 //! result is that of its last execution, so a correct session reports the
-//! trace of a plain run of the same script.
+//! trace of a plain run of the same script. A rendered session waits for
+//! no replayed field's picture unless asked to, so those lines lack it.
 //!
 //! With `--delay`, the session runs as a delay-based one instead: every
 //! port's entry for request `j` is applied at request `j + D`, where `D`
@@ -92,6 +93,9 @@ pub struct RollbackOptions<'a> {
     /// Continue the session that wrote this --recovery-out file.
     pub resume: Option<&'a Path>,
     pub render: bool,
+    /// Scan out replayed fields as shown ones, so their trace lines carry
+    /// pictures too.
+    pub replay_pictures: bool,
     pub format: Format,
 }
 
@@ -118,6 +122,8 @@ struct Record {
     outcome: &'static str,
     ticks: u64,
     trace: String,
+    /// Whether this execution was a replay.
+    replayed: bool,
     /// Effects not yet published.
     held: Option<Effects>,
 }
@@ -258,6 +264,8 @@ struct Rollback<'a> {
     checkpoint_every: u32,
     /// Input delay of every port in a delay-based session; 0 for rollback.
     delay: u32,
+    /// Whether replayed fields are scanned out as shown ones.
+    replay_pictures: bool,
     #[cfg(feature = "native-cpu")]
     native: Option<Native>,
 }
@@ -323,6 +331,8 @@ impl Rollback<'_> {
     }
 
     /// Run one request with these port states on the session's engine.
+    /// A replayed field has no picture unless `replay_pictures`: nobody
+    /// sees it.
     fn field(&mut self, ports: [Option<ControllerState>; 4], replay: bool) -> CartridgeField {
         let times = if replay {
             &mut self.replay
@@ -330,6 +340,7 @@ impl Rollback<'_> {
             &mut self.request
         };
         let session = &mut self.session;
+        session.set_pictures(!replay || self.replay_pictures);
         #[cfg(feature = "native-cpu")]
         if let Some(native) = &mut self.native {
             return times.time(|| session.run_native_field_with_ports(ports, &mut native.cpu));
@@ -405,6 +416,7 @@ impl Rollback<'_> {
             outcome,
             ticks,
             trace: super::replay_trace(request, &self.session, image.as_ref(), &batches),
+            replayed: replay,
             held,
         };
         self.ran.truncate(index);
@@ -969,6 +981,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         restore: Times::default(),
         request: Times::default(),
         replay: Times::default(),
+        replay_pictures: options.replay_pictures,
         published: Published {
             requests: first as usize,
             pcm: Sha256::new(),
@@ -1117,6 +1130,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             "outcome": record.outcome,
             "ticks": record.ticks,
             "replay_trace": record.trace,
+            "replayed": record.replayed,
             "confirmed": rollback.confirmed(request, rollback.known),
         })).collect::<Vec<_>>(),
         "published": {

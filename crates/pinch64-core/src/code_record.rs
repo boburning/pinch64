@@ -183,39 +183,29 @@ pub(crate) struct CodeObserver {
 
 enum Stores {
     Record(StoreShadow),
-    /// Last CPU store value per RAM byte on the bare replay machine.
-    /// A dirty data cache can hold a different value from replay RAM.
-    Replay(Vec<Option<u8>>),
+    /// Indexed by backing RAM word on the bare replay machine.
+    Replay(WordStores),
 }
 
-/// The last CPU store to each word, indexed by CPU physical word address,
-/// and the cartridge origin of each RDRAM byte, indexed by RAM index.
-struct StoreShadow {
+/// Last PC touching any byte of each word, and the last CPU store value
+/// of each written byte. A dirty data cache can differ from RAM.
+struct WordStores {
     pcs: Vec<u32>,
     values: Vec<u32>,
     lanes: Vec<u8>,
-    /// Cartridge address of the ROM byte last copied here, or 0 (not ROM).
-    origins: Vec<u32>,
 }
 
-impl StoreShadow {
-    fn new(bytes: usize) -> Self {
-        let words = bytes / 4;
+impl WordStores {
+    fn new(words: usize) -> Self {
         Self {
             pcs: vec![0; words],
             values: vec![0; words],
             lanes: vec![0; words],
-            origins: vec![0; bytes],
         }
     }
 
-    fn origins(&mut self, ram: Range<usize>) -> &mut [u32] {
-        let end = ram.end.min(self.origins.len());
-        &mut self.origins[ram.start.min(end)..end]
-    }
-
-    fn stored(&mut self, pc: u32, physical: PhysicalAddress, bytes: &[u8]) {
-        for (address, &byte) in (physical.0 as usize..).zip(bytes) {
+    fn stored(&mut self, pc: u32, start: usize, bytes: &[u8]) {
+        for (address, &byte) in (start..).zip(bytes) {
             let word = address / 4;
             let Some(value) = self.values.get_mut(word) else {
                 return;
@@ -225,6 +215,33 @@ impl StoreShadow {
             self.lanes[word] |= 1 << (address % 4);
             self.pcs[word] = pc;
         }
+    }
+
+    fn writer(&self, word: usize, fetched: [u8; 4]) -> Option<u32> {
+        (self.lanes.get(word) == Some(&0xf) && self.values[word] == u32::from_be_bytes(fetched))
+            .then(|| self.pcs[word])
+    }
+}
+
+struct StoreShadow {
+    /// Indexed by CPU physical word address.
+    cpu: WordStores,
+    /// Cartridge address of the ROM byte last copied here, or 0 (not ROM).
+    /// Indexed by backing RAM byte.
+    origins: Vec<u32>,
+}
+
+impl StoreShadow {
+    fn new(bytes: usize) -> Self {
+        Self {
+            cpu: WordStores::new(bytes / 4),
+            origins: vec![0; bytes],
+        }
+    }
+
+    fn origins(&mut self, ram: Range<usize>) -> &mut [u32] {
+        let end = ram.end.min(self.origins.len());
+        &mut self.origins[ram.start.min(end)..end]
     }
 
     /// The cartridge address of each word of a line filled from `ram` with
@@ -254,10 +271,8 @@ impl StoreShadow {
     fn writers(&self, line: PhysicalAddress, bytes: &[u8; LINE_BYTES]) -> [Option<u32>; WORDS] {
         let first = line.0 as usize / 4;
         std::array::from_fn(|index| {
-            let word = first + index;
-            let fetched = u32::from_be_bytes(bytes[4 * index..][..4].try_into().unwrap());
-            (self.lanes.get(word) == Some(&0xf) && self.values[word] == fetched)
-                .then(|| self.pcs[word])
+            self.cpu
+                .writer(first + index, bytes.as_chunks::<4>().0[index])
         })
     }
 }
@@ -277,7 +292,7 @@ impl CodeObserver {
 
     pub(crate) fn for_replay(ram: usize) -> Self {
         Self {
-            stores: Some(Stores::Replay(vec![None; ram])),
+            stores: Some(Stores::Replay(WordStores::new(ram.div_ceil(4)))),
             ..Self::default()
         }
     }
@@ -286,15 +301,18 @@ impl CodeObserver {
     /// store to it, even if it has the same value.
     pub(crate) fn supplied(&mut self, ram: Range<usize>) {
         if let Some(Stores::Replay(written)) = &mut self.stores {
-            written[ram].fill(None);
+            for address in ram {
+                written.lanes[address / 4] &= !(1 << (address % 4));
+            }
         }
     }
 
-    pub(crate) fn replay_wrote(&self, address: usize, word: [u8; 4]) -> bool {
+    pub(crate) fn replay_writer(&self, address: usize, word: [u8; 4]) -> Option<u32> {
         let Some(Stores::Replay(written)) = &self.stores else {
-            return false;
+            return None;
         };
-        written.get(address..address + 4) == Some(&word.map(Some))
+        debug_assert!(address.is_multiple_of(4));
+        written.writer(address / 4, word)
     }
 
     /// Stores from a discarded continuation cannot explain a new fill.
@@ -303,8 +321,8 @@ impl CodeObserver {
         // The restored cache was not filled on this path.
         self.filled.clear();
         if let Some(Stores::Record(shadow)) = &mut self.stores {
-            if shadow.lanes.len() == bytes / 4 && shadow.origins.len() == bytes {
-                shadow.lanes.fill(0);
+            if shadow.cpu.lanes.len() == bytes / 4 && shadow.origins.len() == bytes {
+                shadow.cpu.lanes.fill(0);
                 shadow.origins.fill(0);
             } else {
                 *shadow = StoreShadow::new(bytes);
@@ -367,6 +385,9 @@ impl CodeObserver {
             stores,
             rom,
         });
+        if let Some(capture) = &mut self.capture {
+            capture.filled(at);
+        }
     }
 
     pub(crate) fn tracks_stores(&self) -> bool {
@@ -384,7 +405,7 @@ impl CodeObserver {
     ) {
         match &mut self.stores {
             Some(Stores::Record(shadow)) => {
-                shadow.stored(pc as u32, physical, bytes);
+                shadow.cpu.stored(pc as u32, physical.0 as usize, bytes);
                 if let Some(ram) = ram {
                     shadow.origins(ram.clone()).fill(0);
                     if let Some(capture) = &mut self.capture {
@@ -394,9 +415,8 @@ impl CodeObserver {
             }
             Some(Stores::Replay(written)) => {
                 if let Some(ram) = ram {
-                    for (value, &byte) in written[ram].iter_mut().zip(bytes) {
-                        *value = Some(byte);
-                    }
+                    debug_assert_eq!(ram.len(), bytes.len());
+                    written.stored(pc as u32, ram.start, bytes);
                 }
             }
             None => {}
@@ -590,6 +610,27 @@ mod tests {
             .into_iter()
             .map(|((pc, start), (end, first))| (pc, start, end - start, first.ticks()))
             .collect()
+    }
+
+    #[test]
+    fn replay_must_rewrite_only_the_bytes_replaced_by_an_input() {
+        let mut replay = CodeObserver::for_replay(8);
+        let pc = 0xffff_ffff_8000_1000;
+        replay.stored(pc, PhysicalAddress(0), Some(0..8), b"abcdefgh");
+        assert_eq!(replay.replay_writer(0, *b"abcd"), Some(0x8000_1000));
+        assert_eq!(replay.replay_writer(4, *b"efgh"), Some(0x8000_1000));
+
+        // An input replaces the last byte of one word and the first of
+        // the next. Even identical replacement values revoke both writers.
+        replay.supplied(3..5);
+        assert_eq!(replay.replay_writer(0, *b"abcd"), None);
+        assert_eq!(replay.replay_writer(4, *b"efgh"), None);
+        replay.stored(pc + 4, PhysicalAddress(3), Some(3..4), b"d");
+        assert_eq!(replay.replay_writer(0, *b"abcd"), Some(0x8000_1004));
+        assert_eq!(replay.replay_writer(4, *b"efgh"), None);
+        replay.stored(pc + 8, PhysicalAddress(4), Some(4..5), b"e");
+        assert_eq!(replay.replay_writer(4, *b"efgh"), Some(0x8000_1008));
+        assert_eq!(replay.replay_writer(0, *b"abcd"), Some(0x8000_1004));
     }
 
     #[test]

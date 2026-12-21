@@ -8,17 +8,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use pinch64_player::{
-    Action, CardRisk, FrameUpdate, Observation, Pending, Phase, Picture, Player, Problem,
-    StateResult,
+    Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
+    Problem, StateResult,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
-use slint::winit_030::winit::keyboard::{ModifiersState, PhysicalKey};
+use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
-use crate::input::{Context, Keys};
+use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
@@ -26,21 +26,27 @@ mod cards;
 mod copies;
 mod diagnostics;
 mod drop_site;
+mod exit_after;
 mod feedback;
 mod gamepad;
 mod keyboard;
 mod launch;
 pub(crate) mod menu;
 mod progress;
+mod quick;
+mod recent;
 mod recovery;
 mod setup;
+mod shot;
+mod window;
 use launch::{GameOpen, Launch};
 use progress::Progress;
+use quick::QuickRun;
 
-/// The callback runs on the session worker. Only one wakeup may be waiting
+/// The callback runs on the session worker or a file check. Only one wakeup may be waiting
 /// on the event loop. Rearm before the UI pulls, so a racing publish cannot
 /// be stranded even if the UI is stalled.
-fn wakeup(ui: slint::Weak<AppWindow>) -> impl Fn() + Send + 'static {
+fn wakeup(ui: slint::Weak<AppWindow>) -> impl Fn() + Send + Sync + 'static {
     let posted = Arc::new(AtomicBool::new(false));
     move || {
         if posted.swap(true, Ordering::AcqRel) {
@@ -49,7 +55,8 @@ fn wakeup(ui: slint::Weak<AppWindow>) -> impl Fn() + Send + 'static {
         let pending = Arc::clone(&posted);
         if ui
             .upgrade_in_event_loop(move |ui| {
-                pending.store(false, Ordering::Release);
+                // See everything published before a skipped post.
+                pending.swap(false, Ordering::AcqRel);
                 ui.invoke_observe(false);
             })
             .is_err()
@@ -69,6 +76,7 @@ pub struct Desktop {
     player: Player,
     view: Observation,
     profile: PathBuf,
+    window: window::Placement,
     timer: Timer,
     drop_offer: Option<Rc<drop_site::Generation>>,
     keys: Keys,
@@ -85,8 +93,30 @@ pub struct Desktop {
     recovery: Option<recovery::Import>,
     gamepads: gamepad::Editor,
     keyboard: keyboard::Editor,
+    /// Speed settings could be read, so they can be edited.
+    speed_readable: bool,
+    /// A speed setting is being saved.
+    speed_saving: bool,
+    /// A quick save or load in progress.
+    quick: Option<QuickRun>,
+    /// A short notice over the game and when it ends.
+    notice: Option<(SharedString, Instant)>,
+    /// The latest hotkey result for screen readers, and which of two
+    /// announcers speaks it.
+    told: (SharedString, bool),
+    /// The latest game picture, for a screenshot.
+    picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    /// A screenshot being written.
+    screenshot: Option<shot::Pending>,
+    /// The hotkeys last given to the window.
+    hotkeys: Option<[u8; pinch64_player::speed::HOTKEYS]>,
     setup: setup::Editor,
     diagnostics: diagnostics::Diagnostics,
+    exit_after: exit_after::ExitAfter,
+    start_fullscreen: launch::StartFullscreen,
+    recents: recent::Recents,
+    /// A recent game is being opened. If it fails, focus leaves its row.
+    recent_open: bool,
 }
 
 pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString {
@@ -124,20 +154,34 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
 }
 
 impl Desktop {
-    pub fn finish(state: Rc<RefCell<Self>>) -> std::io::Result<()> {
-        let desktop = Rc::into_inner(state)
+    /// Join the worker. True when a game launched with
+    /// `--exit-after-game` did not run cleanly.
+    pub fn finish(state: Rc<RefCell<Self>>) -> std::io::Result<bool> {
+        let mut desktop = Rc::into_inner(state)
             .ok_or_else(|| std::io::Error::other("Player still in use at shutdown."))?
             .into_inner();
-        desktop.player.finish()
+        desktop.recents.finish();
+        let failed = desktop.exit_after.failed();
+        desktop.player.finish()?;
+        // A window preference is best-effort. Save once after a real close,
+        // never in the resize path or while a guest write can still fail.
+        if desktop.closing {
+            desktop.window.save(&desktop.profile);
+        }
+        Ok(failed)
     }
 
     pub fn connect(ui: &AppWindow, launch: Startup) -> std::io::Result<Rc<RefCell<Self>>> {
         let (mut player, settings) = Player::connect(&launch.profile, wakeup(ui.as_weak()))?;
         let view = player.observe(false);
+        let window = window::Placement::load(&launch.profile);
+        let window_readable = window.readable();
+        let recents = recent::Recents::load(&launch.profile, wakeup(ui.as_weak()));
         let desktop = Rc::new(RefCell::new(Self {
             player,
             view,
             profile: launch.profile,
+            window,
             timer: Timer::default(),
             drop_offer: None,
             keys: Keys::default(),
@@ -154,15 +198,30 @@ impl Desktop {
             recovery: None,
             gamepads: gamepad::Editor::new(&settings),
             keyboard: keyboard::Editor::new(settings.keyboard),
+            speed_readable: settings.speed,
+            speed_saving: false,
+            quick: None,
+            notice: None,
+            told: (SharedString::default(), false),
+            picture: None,
+            screenshot: None,
+            hotkeys: None,
             setup: setup::Editor::new(settings.hardware),
             diagnostics: diagnostics::Diagnostics::default(),
+            exit_after: exit_after::ExitAfter::new(launch.exit_after_game),
+            start_fullscreen: launch::StartFullscreen::Off,
+            recents,
+            recent_open: false,
         }));
 
         if !(settings.keyboard
             && settings.pads
             && settings.sticks
             && settings.toggles
-            && settings.hardware)
+            && settings.speed
+            && window_readable
+            && settings.hardware
+            && desktop.borrow().recents.readable())
         {
             ui.set_settings_warning(ui.global::<crate::PlayerMessages>().get_read_settings());
         }
@@ -196,6 +255,22 @@ impl Desktop {
                 } else {
                     state.borrow_mut().request(&ui, intent);
                 }
+            }
+        });
+        let (state, window) = weak();
+        ui.on_open_recent(move |row| {
+            if let (Some(state), Some(ui), Ok(row)) =
+                (state.upgrade(), window.upgrade(), usize::try_from(row))
+            {
+                state.borrow_mut().open_recent(&ui, row);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_forget_recent(move |row| {
+            if let (Some(state), Some(ui), Ok(row)) =
+                (state.upgrade(), window.upgrade(), usize::try_from(row))
+            {
+                state.borrow_mut().forget_recent(&ui, row);
             }
         });
         let (state, window) = weak();
@@ -302,21 +377,78 @@ impl Desktop {
         ui.window().on_winit_window_event(move |native, event| {
             drop_site.attach(native, event);
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
-                return state.borrow_mut().event(&ui, event);
+                let mut desktop = state.borrow_mut();
+                // Returning Home during close also leaves fullscreen.
+                // Ignore those native transitions once close has begun.
+                if !desktop.closing {
+                    desktop.window.event(native, event);
+                }
+                return desktop.event(&ui, event);
             }
             EventResult::Propagate
         });
 
+        desktop.borrow().recents.project();
+        ui.set_recent_games(desktop.borrow().recents.model());
         desktop.borrow_mut().project(ui);
         if let Some(game) = launch.game {
             let (state, window) = weak();
+            let fullscreen = launch.fullscreen;
             Timer::single_shot(Duration::ZERO, move || {
                 if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
-                    state.borrow_mut().open(&ui, game, GameOpen::CommandLine);
+                    let mut desktop = state.borrow_mut();
+                    // Ask before the open, which observes its own start.
+                    if fullscreen {
+                        desktop.start_fullscreen = launch::StartFullscreen::Asked;
+                    }
+                    if !desktop.open(&ui, game, GameOpen::CommandLine) {
+                        desktop.start_fullscreen = launch::StartFullscreen::Off;
+                        desktop.exit_after.refused();
+                        // Show the way back at once.
+                        desktop.observe(&ui, false);
+                    }
                 }
             });
         }
         Ok(desktop)
+    }
+
+    fn show_recents(&mut self) {
+        self.menu.invalidate();
+        self.recents.project();
+    }
+
+    fn open_recent(&mut self, ui: &AppWindow, row: usize) {
+        if !self.idle() {
+            return;
+        }
+        let Some(game) = self.recents.games().get(row).cloned() else {
+            return;
+        };
+        // A missing game may be back. The worker finds out, as it does for a
+        // picked file, and a failure looks for the file again.
+        self.recent_open = true;
+        self.open(ui, game, GameOpen::Recent);
+    }
+
+    fn forget_recent(&mut self, ui: &AppWindow, row: usize) {
+        if !self.idle() || row >= self.recents.games().len() {
+            return;
+        }
+        if self.recents.forget(&self.profile, row) {
+            // Keep keyboard focus in the list, on the row that takes this place.
+            let rows = self.recents.games().len();
+            ui.set_recent_focus(if rows == 0 {
+                -2
+            } else {
+                row.min(rows - 1) as i32
+            });
+            self.message = SharedString::default();
+            self.show_recents();
+        } else {
+            self.message = ui.global::<crate::PlayerMessages>().get_recent_not_saved();
+        }
+        self.observe(ui, false);
     }
 
     fn idle(&self) -> bool {
@@ -340,7 +472,10 @@ impl Desktop {
             return Context::Blocked;
         }
         match (self.view.phase, self.view.pending) {
-            (Phase::Playing, Pending::None) if self.game_focused => Context::Game,
+            // A quick save keeps the game and its held keys.
+            (Phase::Playing, Pending::None | Pending::CapturingState) if self.game_focused => {
+                Context::Game
+            }
             (_, Pending::None | Pending::Choosing | Pending::ConfirmingRecovery) => Context::Menu,
             _ => Context::Blocked,
         }
@@ -354,6 +489,10 @@ impl Desktop {
             context == Context::Game,
             context != Context::Blocked,
         );
+        let game = context == Context::Game;
+        self.player
+            .set_fast_forward(game && self.keys.fast_forward());
+        self.player.set_slow_motion(game && self.keys.slow_motion());
     }
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
@@ -389,7 +528,7 @@ impl Desktop {
                 if self.context() == Context::Menu {
                     self.menu.invalidate();
                     if self.keyboard.capturing() && event.state == ElementState::Pressed {
-                        self.capture_key(ui, event.physical_key, event.repeat, *is_synthetic);
+                        self.capture_key(ui, event, *is_synthetic);
                         return EventResult::PreventDefault;
                     }
                 }
@@ -405,11 +544,39 @@ impl Desktop {
                 {
                     return EventResult::Propagate;
                 }
+                // Alt+Enter toggles fullscreen in a game, as in Dolphin and
+                // PCSX2. Handle it here, before menus treat it as Enter.
+                // `request` refuses it while a panel or guide is open.
+                if let PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) = event.physical_key
+                    && event.state == ElementState::Pressed
+                    && !event.repeat
+                    && !*is_synthetic
+                    && self.modifiers == ModifiersState::ALT
+                    && self.focused
+                    && !self.picking
+                    && !self.closing
+                    && self.view.phase != Phase::Home
+                    && self.view.pending == Pending::None
+                    && self.quick.is_none()
+                {
+                    if self.view.phase == Phase::Playing {
+                        ui.invoke_focus_game();
+                    }
+                    self.request(ui, Intent::Fullscreen);
+                    return EventResult::PreventDefault;
+                }
                 if let PhysicalKey::Code(key) = event.physical_key {
                     let used = match event.state {
-                        ElementState::Pressed => self.keys.press(
-                            key,
-                            !self.modifiers.is_empty(),
+                        ElementState::Pressed => self.keys.press_mapped(
+                            (key, &event.logical_key),
+                            self.player.speed(),
+                            if self.modifiers.is_empty() {
+                                Mods::None
+                            } else if self.modifiers == ModifiersState::SHIFT {
+                                Mods::Shift
+                            } else {
+                                Mods::Other
+                            },
                             event.repeat,
                             *is_synthetic,
                             self.player.keys(),
@@ -420,6 +587,15 @@ impl Desktop {
                         self.publish_keys();
                         return EventResult::PreventDefault;
                     }
+                } else if (*is_synthetic
+                    || event.repeat
+                    || !self.modifiers.is_empty()
+                    || self.context() == Context::Blocked)
+                    && function_code(&event.logical_key).is_some()
+                {
+                    // Winit has no physical key we can track. Still keep
+                    // a modified or stale command out of Slint.
+                    return EventResult::PreventDefault;
                 }
             }
             // Only the native target sees the whole offer and its allowed
@@ -470,7 +646,9 @@ impl Desktop {
         }
         let stopped = matches!(self.view.phase, Phase::Paused | Phase::Interrupted)
             && self.view.pending == Pending::None;
-        self.message = SharedString::default();
+        if intent != Intent::Controls {
+            self.message = SharedString::default();
+        }
         let accepted = match intent {
             Intent::OpenGame => return,
             Intent::Quit if self.idle() || self.view.problem == Problem::Worker => {
@@ -479,7 +657,22 @@ impl Desktop {
             }
             Intent::Setup => self.setup.open(&self.view),
             Intent::Paks => self.setup.open_paks(&self.view),
-            Intent::Keyboard => self.keyboard.open(&self.player, &self.view),
+            Intent::Keyboard | Intent::Controls => {
+                self.keyboard
+                    .open(&self.player, &self.view, intent == Intent::Controls)
+            }
+            Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio
+                if self.speed_readable && !self.speed_saving =>
+            {
+                let speed = self.player.speed();
+                let next = match intent {
+                    Intent::FastLimit => speed.next_fast_limit(),
+                    Intent::SlowSpeed => speed.next_slow_speed(),
+                    _ => speed.toggle_fast_audio(),
+                };
+                self.speed_saving = self.player.change_speed(&self.profile, next);
+                self.speed_saving
+            }
             Intent::Gamepads if self.gamepads.open(&self.view) => {
                 self.ensure_timer(ui);
                 true
@@ -522,6 +715,8 @@ impl Desktop {
             Intent::Retry if self.view.state_result == StateResult::RecoverRenderer => {
                 self.player.request(Action::LoadState)
             }
+            Intent::QuickSave | Intent::QuickLoad => self.start_quick(ui, intent),
+            Intent::Screenshot => self.take_screenshot(ui),
             Intent::Fullscreen if self.view.phase != Phase::Home => {
                 ui.window().set_fullscreen(!ui.window().is_fullscreen());
                 true
@@ -636,14 +831,19 @@ impl Desktop {
         match delivery {
             FrameUpdate::Replace(frame) if next.phase != Phase::Home => {
                 if let Some(image) = video::convert(frame) {
+                    self.picture = Some(image.clone());
                     ui.set_game_image(Image::from_rgba8(image));
                 } else {
+                    self.picture = None;
                     ui.set_game_image(Image::default());
                     self.message = ui.global::<crate::PlayerMessages>().get_invalid_picture();
                 }
             }
             FrameUpdate::Unchanged if !retired || self.view.phase == Phase::Home => {}
-            _ => ui.set_game_image(Image::default()),
+            _ => {
+                self.picture = None;
+                ui.set_game_image(Image::default());
+            }
         }
         if next.phase == Phase::Home
             && self.view.phase != Phase::Home
@@ -688,12 +888,65 @@ impl Desktop {
         if self.setup.observe(ui, &next, self.closing) {
             self.menu.invalidate();
         }
-        self.keyboard.reconcile(&self.player, &next, self.closing);
+        self.keyboard
+            .reconcile(&mut self.player, &self.profile, &next, self.closing);
         self.progress.reconcile(&next, self.closing);
+        if self.speed_saving && next.pending != Pending::SavingSettings {
+            self.speed_saving = false;
+            let messages = ui.global::<crate::PlayerMessages>();
+            match next.edit_result {
+                Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
+                    self.message = messages.get_speed_not_saved();
+                }
+                Some(pinch64_player::EditResult::Unsynced) => {
+                    self.message = messages.get_speed_unsynced();
+                }
+                // A worker failure explains itself.
+                _ => {}
+            }
+        }
+        let recents = self
+            .recents
+            .observe(&self.profile, next.phase, next.pending);
+        // A drive may have returned during play.
+        if next.phase == Phase::Home && self.view.phase != Phase::Home {
+            self.recents.look();
+        }
+        if recents {
+            self.show_recents();
+        }
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         self.view = next;
+        if self.recent_open
+            && (self.view.phase != Phase::Home || self.view.pending == Pending::None)
+        {
+            self.recent_open = false;
+            // A fast failure can end before Home ever showed it opening.
+            // Open game carries the reason for screen readers.
+            if self.view.phase == Phase::Home {
+                ui.set_recent_focus(-2);
+            }
+        }
+        if self.exit_after.observe(exit_after::Seen {
+            phase: self.view.phase,
+            pending: self.view.pending,
+            problem: self.view.problem,
+            copied: self.view.save_copy.is_some(),
+        }) {
+            // Leave as a window close would, from Home.
+            self.closing = true;
+        }
+        if self
+            .start_fullscreen
+            .observe(self.view.phase, self.view.pending)
+            && !self.closing
+        {
+            ui.window().set_fullscreen(true);
+        }
+        self.advance_quick(ui);
+        self.finish_screenshot(ui);
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
             250
@@ -703,6 +956,22 @@ impl Desktop {
         if self.timer.running() && self.timer.interval() != interval {
             self.timer.set_interval(interval);
         }
+        // A panel opened over Home, such as Gamepads, keeps its own buttons.
+        let panel = self.picking
+            || self.gamepads.showing()
+            || self.keyboard.showing()
+            || self.setup.showing()
+            || self.diagnostics.showing()
+            || ui.get_showing_controls()
+            || ui.get_report().step != crate::ReportStep::Closed;
+        let leave = self
+            .exit_after
+            .gamepad_leaves(home, panel, self.view.problem);
+        self.player.set_home_activate(leave);
+        if leave {
+            // A refused open never started the device timer.
+            self.ensure_timer(ui);
+        }
         self.project(ui);
         self.menu.sample(
             devices,
@@ -710,6 +979,11 @@ impl Desktop {
             self.modifiers,
             &mut self.view.menu_commands,
         );
+        // A gamepad leaves a launch failure as a window close would.
+        if leave && self.view.menu_commands.contains(&MenuCommand::Activate) {
+            self.view.menu_commands.clear();
+            self.closing = true;
+        }
         if enter_game && !self.closing {
             ui.invoke_focus_game();
         }
@@ -728,6 +1002,11 @@ impl Desktop {
         if self.drop_offer.is_some() && !self.idle() {
             self.drop_offer = None;
         }
+        let notice = self.notice();
+        // A result belongs to its session: leave none for object navigation.
+        if !matches!(self.view.phase, Phase::Playing | Phase::Paused) {
+            self.told.0 = SharedString::default();
+        }
         let view = &self.view;
         let text = ui.global::<crate::PlayerMessages>();
         let changed = view.save_blocked && feedback::progress_changed(view);
@@ -745,6 +1024,7 @@ impl Desktop {
         } else {
             problem_message(ui, view.problem)
         };
+        let speed = self.player.speed();
         let screen = Screen {
             home: view.phase == Phase::Home,
             copied_folder: if view.phase == Phase::Home && view.problem == Problem::None {
@@ -760,7 +1040,8 @@ impl Desktop {
             playing: view.phase == Phase::Playing,
             paused: view.phase == Phase::Paused,
             interrupted: view.phase == Phase::Interrupted,
-            waiting: view.pending != Pending::None,
+            waiting: view.pending != Pending::None || self.quick.is_some(),
+            quick: self.quick.is_some_and(QuickRun::hides_menu),
             opening: view.pending == Pending::Opening,
             choosing: view.pending == Pending::Choosing,
             modal: self.picking || self.closing,
@@ -781,7 +1062,26 @@ impl Desktop {
                 .hold
                 .map_or(0, |hold| hold.fields.min(i32::MAX as u64) as i32),
             held_blank: view.hold.is_some_and(|hold| hold.blank),
+            fast_forward: view.fast_forward.is_some(),
+            slow_motion: view.slow_motion && view.fast_forward.is_none(),
+            fast_limit: i32::from(speed.fast_limit),
+            slow_speed: i32::from(speed.slow_speed),
+            fast_audio: speed.fast_audio,
+            notice,
+            told: self.told.0.clone(),
+            told_odd: self.told.1,
+            speed_editable: self.speed_readable && !self.speed_saving,
+            speed: view
+                .fast_forward
+                .and_then(|fast| fast.speed)
+                .map_or_else(SharedString::default, |speed| format!("{speed:.1}").into()),
             status,
+            launch_failed: self.exit_after.gamepad_leaves(
+                view.phase == Phase::Home && view.pending == Pending::None,
+                // The file picker leaves the Home card in view.
+                self.picking,
+                view.problem,
+            ),
         };
         let recovery = self
             .recovery
@@ -791,6 +1091,13 @@ impl Desktop {
         if ui.get_recovery() != recovery {
             self.menu.invalidate();
             ui.set_recovery(recovery);
+        }
+        let hotkeys = self.player.speed().hotkeys;
+        if self.hotkeys != Some(hotkeys) {
+            self.hotkeys = Some(hotkeys);
+            ui.set_hotkeys(keyboard::hotkey_keys(hotkeys));
+            let advance = hotkeys[pinch64_player::speed::Hotkey::FrameAdvance as usize];
+            ui.set_advance_key(crate::input::speed_label(advance).into());
         }
         if self.keyboard.project(ui) {
             self.menu.invalidate();

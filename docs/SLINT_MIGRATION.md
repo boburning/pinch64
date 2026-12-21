@@ -270,14 +270,10 @@ Use the three complementary levels below. All reuse the production callbacks/ser
 
 The default internal testing backend renders no pixels and uses fixed text metrics. Its exact-version APIs can support a small isolated semantic harness. Event-loop initialization is once per process; organize integration tests as independent processes/binaries or one orchestrated event-loop test rather than repeatedly initializing global state in parallel tests.
 
-Current 1.19.1 also supplies an **MCP-oriented headless backend with software-rendered screenshots**. Use it for agent-driven real-app inspection. The documented development invocation can be adapted to the actual new crate:
-
-```sh
-SLINT_EMIT_DEBUG_INFO=1 SLINT_MCP_PORT=8080 SLINT_BACKEND=headless-software \
-  cargo run --locked -p pinch64-slint --features slint/mcp -- --profile /absolute/path/to/disposable-profile
-```
-
-The profile path and free port are per-run inputs. Use the existing runner's equivalent environment setup on Windows. Keep the listener on its default loopback address, discover fresh window/element handles, use authored/authorized data, and stop the process/listener when done. `SLINT_EMIT_DEBUG_INFO` must be present during compilation. Confirm screenshot state is current by observing the completed application operation, not merely sending a click.
+For the shipped crate, W4's headless inspection needs
+`--features player,slint/mcp --bin pinch64`. See the
+[current development commands](TESTING.md#inspect-the-slint-player)
+for compile-time metadata, loopback access, live preview and limits.
 
 The headless route is an unstable automation feature. It still needs the application to show its Slint window and run the event loop; it does not provide a native OS window. Inject picker/device services where needed and tolerate absent native handles/Winit hooks, while routing controls through the actual application commands. Keep injected services confined to test/automation wiring.
 

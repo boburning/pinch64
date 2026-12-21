@@ -36,29 +36,38 @@ component Line inherits Text {
     accessible-label: self.text;
 }
 
+// A recovery result, also read beside Open game. Keep the strings in the
+// RecoveryFeedback context where they were first written: without it they
+// would be keyed under RecoveryText and lose their translations.
+export global RecoveryText {
+    pure public function feedback(data: RecoveryView) -> string {
+        let card = data.media == RecoveryMedia.card;
+        return data.status == RecoveryStatus.imported
+            ? (card ? @tr("RecoveryFeedback" => "{} restored. Reopen a game that uses this card.", Labels.card-name(data))
+                : @tr("RecoveryFeedback" => "Cartridge save imported. Open the game to continue. Controller Paks are separate."))
+            : data.status == RecoveryStatus.invalid
+            ? (card ? @tr("RecoveryFeedback" => "Select a verified .mpk with complete.sha256 or a .raw from this profile’s .mpk.previous folder. Game cards need their original binding.")
+                : data.media == RecoveryMedia.foreign ? @tr("RecoveryFeedback" => "This save doesn’t fit the game. Check the game and the save type.")
+                : @tr("RecoveryFeedback" => "Choose the matching game. Keep the .sav with complete.sha256 or complete, or use a .raw from the original .sav.previous folder."))
+            : data.status == RecoveryStatus.occupied
+            ? (card ? @tr("RecoveryFeedback" => "An item blocks this card. Back it up outside the profile before moving it and restoring the card.")
+                : @tr("RecoveryFeedback" => "If the cartridge save is incomplete, leave it in place. Choose a copy with complete.sha256 or a retained .raw from its .sav.previous folder. Back up any other blocking item before moving it."))
+            : data.status == RecoveryStatus.in-use
+            ? @tr("RecoveryFeedback" => "This progress is in use. End the other session and choose the copy again.")
+            : data.status == RecoveryStatus.changed
+            ? @tr("RecoveryFeedback" => "The files changed after selection. Choose the copy again to review the replacement.")
+            : data.status == RecoveryStatus.storage
+            ? @tr("RecoveryFeedback" => "Couldn’t store progress. Check profile space and permissions. Creating a new save needs hard link support.")
+            : data.status == RecoveryStatus.unconfirmed
+            ? @tr("RecoveryFeedback" => "Couldn’t confirm that the data was stored. Keep the copy and check the profile before playing.")
+            : "";
+    }
+}
+
 export component RecoveryFeedback inherits Line {
     in property <RecoveryView> data;
-    private property <bool> card: data.media == RecoveryMedia.card;
     color: data.status == RecoveryStatus.imported ? Theme.text : Theme.error;
-    text: data.status == RecoveryStatus.imported
-        ? (card ? @tr("{} restored. Reopen a game that uses this card.", Labels.card-name(data))
-            : @tr("Cartridge save imported. Open the game to continue. Controller Paks are separate."))
-        : data.status == RecoveryStatus.invalid
-        ? (card ? @tr("Select a verified .mpk with complete.sha256 or a .raw from this profile’s .mpk.previous folder. Game cards need their original binding.")
-            : data.media == RecoveryMedia.foreign ? @tr("This save doesn’t fit the game. Check the game and the save type.")
-            : @tr("Choose the matching game. Keep the .sav with complete.sha256 or complete, or use a .raw from the original .sav.previous folder."))
-        : data.status == RecoveryStatus.occupied
-        ? (card ? @tr("An item blocks this card. Back it up outside the profile before moving it and restoring the card.")
-            : @tr("If the cartridge save is incomplete, leave it in place. Choose a copy with complete.sha256 or a retained .raw from its .sav.previous folder. Back up any other blocking item before moving it."))
-        : data.status == RecoveryStatus.in-use
-        ? @tr("This progress is in use. End the other session and choose the copy again.")
-        : data.status == RecoveryStatus.changed
-        ? @tr("The files changed after selection. Choose the copy again to review the replacement.")
-        : data.status == RecoveryStatus.storage
-        ? @tr("Couldn’t store progress. Check profile space and permissions. Creating a new save needs hard link support.")
-        : data.status == RecoveryStatus.unconfirmed
-        ? @tr("Couldn’t confirm that the data was stored. Keep the copy and check the profile before playing.")
-        : "";
+    text: RecoveryText.feedback(data);
 }
 
 export component RecoveryPanel inherits Rectangle {

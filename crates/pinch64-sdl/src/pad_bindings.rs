@@ -7,6 +7,12 @@ use std::io;
 use std::path::Path;
 
 const ACTIONS: usize = 14;
+/// The controller button each action drives: A, B, Z, Start, the D-pad
+/// (up, down, left, right), L, R and the C buttons (up, down, left, right).
+pub const ACTION_BUTTONS: [u16; ACTIONS] = [
+    0x8000, 0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x0100, 0x0020, 0x0010, 0x0008, 0x0004,
+    0x0002, 0x0001,
+];
 const DEFAULT_ROW: [u8; ACTIONS] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 const SETTINGS: SettingsFile = SettingsFile {
     name: "gamepads.bin",

@@ -6,8 +6,7 @@
 preview of the workspace version, such as `v0.1.0-preview.4`, and names itself.
 A scheduled or manual run must be on `main` and takes the next preview number,
 such as `v0.1.0-preview.3` after `v0.1.0-preview.2`, for the commit the
-workflow chose. `latest=` names the latest preview's commit. A scheduled run is skipped
-when the latest preview of that version already points at the commit.
+workflow chose. `latest=` names the latest preview's commit. Ordinary runs reuse a complete publication covering the request.
 
 `assemble` checks the packages for one commit, writes the public assets,
 SHA256SUMS and notes in `OUT/release` and prints the asset paths relative
@@ -45,7 +44,8 @@ ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "https://github.com/boburning/pinch64"
 # Workflow commands and source handoff must agree with the chosen commit's tools.
 # Advance this identifier when those interfaces become incompatible.
-RELEASE_CONTRACT = "pinch64-release/v2"
+# v3: the player jobs pass --pgo and assembly requires a training record.
+RELEASE_CONTRACT = "pinch64-release/v3"
 PREVIEW = r"v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*"
 REVISION = r"[0-9a-f]{40}"
 
@@ -78,6 +78,13 @@ def remote_tags(ls_remote):
     return tags
 
 
+def published_tags():
+    return remote_tags(subprocess.run(
+        ["git", "ls-remote", "--tags", REPOSITORY, "v*"],
+        check=True, capture_output=True, text=True, timeout=30,
+    ).stdout)
+
+
 def previews(version, tags):
     """The preview numbers of `version` among `tags`, with their commits."""
     pattern = re.compile(rf"v{re.escape(version)}-preview\.([1-9]\d*)")
@@ -89,12 +96,11 @@ def previews(version, tags):
     return found
 
 
-def plan(event, ref, commit, version, tags):
+def plan(event, ref, commit, version, tags, releases=(), minimum="", rebuild=False):
     """Return `(tag, build)` for a workflow run.
 
     A tag push releases that tag, which must be a preview of `version`. Any
-    other run must be on main and takes the next preview number. A scheduled
-    run builds only when the latest preview is on another commit.
+    other run must be on main. Reserve every tag, reuse only complete releases.
     """
     if event == "push":
         tag = ref.removeprefix("refs/tags/")
@@ -103,12 +109,121 @@ def plan(event, ref, commit, version, tags):
         return tag, True
     if ref != "refs/heads/main":
         raise Failure(f"previews are released from main, not {ref}")
-    found = previews(version, tags)
-    latest = max(found, default=0)
-    tag = f"v{version}-preview.{latest + 1}"
-    if event == "schedule" and latest and found[latest] == commit:
-        return tag, False
-    return tag, True
+    if minimum:
+        validate_minimum(minimum)
+    if not rebuild:
+        for shipped in releases:
+            if covers(shipped["source"], minimum or commit):
+                return shipped["tag"], False
+    if minimum and not contains(commit, minimum):
+        raise Failure(f"no qualified candidate includes {minimum}; newest Required success is {commit}")
+    if any(not contains(commit, item["source"]) for item in releases):
+        raise Failure("selected commit would regress the published preview")
+    latest = max(previews(version, tags), default=0)
+    return f"v{version}-preview.{latest + 1}", True
+
+
+def covers(source, minimum):
+    return contains(source, minimum) and contains("main", source)
+
+
+def inventory_for(tag, source, body):
+    """Match only publisher records, never a change-list link or target_commitish."""
+    records = re.findall(
+        rf"^(Preview build of Pinch64 at |- Commit: |- Preview `{re.escape(tag)}` passed .* at commit |"
+        rf"- Built from )\[([0-9a-f]{{12}})\]\({re.escape(REPOSITORY)}/commit/({REVISION})\)(.*)$",
+        body, re.M,
+    )
+    if len(records) != 1:
+        return None
+    kind, short, full, suffix = records[0]
+    if full != source or short != source[:12]:
+        return None
+    if kind.startswith("Preview build"):
+        # The first Qt packages used commit names and carried their own Qt and ICU sources.
+        return [
+            f"pinch64-qt-{short}-x86_64-unknown-linux-gnu.tar.gz",
+            f"pinch64-qt-{short}-x86_64-pc-windows-msvc.zip",
+            f"pinch64_libretro-{short}-linux-x86_64.zip",
+            f"pinch64_libretro-{short}-windows-x86_64.zip",
+            f"pinch64-{short}-source.tar.gz",
+            f"pinch64_libretro-{short}-linux-x86_64-symbols.zip",
+            f"pinch64_libretro-{short}-windows-x86_64-symbols.zip",
+            "qtbase-everywhere-src-6.12.1.tar.xz", "qtdeclarative-everywhere-src-6.12.1.tar.xz",
+            "qtsvg-everywhere-src-6.12.1.tar.xz", "qttranslations-everywhere-src-6.12.1.tar.xz",
+            "icu4c-73_2-src.tgz",
+        ]
+    if not suffix.startswith("."):
+        return None
+    names = public_names(tag)
+    runtime = RUNTIME_SOURCE_NAME.format(v=tag[1:])
+    if kind == "- Commit: ":
+        if not suffix.startswith(f". Release tag: `{tag}`."):
+            return None
+        names.remove(IMAGE_NAME.format(v=tag[1:]))
+        names.remove(runtime)
+    elif kind.startswith("- Preview"):
+        index = names.index(runtime)
+        names[index:index + 1] = appimage.PUBLISHED
+    return names
+
+
+def published(pages, tags):
+    """Newest numbered complete application previews, including earlier inventories."""
+    releases = {}
+    for page in pages:
+        for item in page:
+            tag = item["tag_name"]
+            if (re.fullmatch(PREVIEW, tag) and tag in tags and item["draft"] is False
+                    and item["prerelease"] is True and item["published_at"]):
+                releases[tag] = item
+    for tag in sorted(releases, key=lambda t: tuple(map(int, re.findall(r"\d+", t))), reverse=True):
+        item = releases[tag]
+        source = tags[tag]
+        body = item["body"] or ""
+        expected = inventory_for(tag, source, body)
+        if not expected:
+            continue
+        assets = {a["name"]: a["digest"] for a in item["assets"]
+                  if a["state"] == "uploaded" and a["size"] > 0
+                  and re.fullmatch(r"sha256:[0-9a-f]{64}", a.get("digest") or "")}
+        if not set(expected + ["SHA256SUMS"]) <= assets.keys():
+            continue
+        # Reconstruct exactly the ordered file written by sha256sums. Checking
+        # its REST digest binds every package without downloading old archives.
+        sums = {name: assets[name] for name in expected}
+        data = "".join(f"{digest[7:]}  {name}\n" for name, digest in sums.items())
+        if assets["SHA256SUMS"] != "sha256:" + hashlib.sha256(data.encode()).hexdigest():
+            continue
+        receipt = re.search(rf"^Publisher: ({re.escape(REPOSITORY)}/actions/runs/\d+/attempts/\d+)\s*$",
+                            body, re.M)
+        yield {"tag": tag, "source": source, "url": item["html_url"], "assets": sums,
+               "publisher": receipt[1] if receipt else None}
+
+
+def contains(source, minimum):
+    if source == minimum:
+        return True
+    # A positive proof in either direction works even in a shallow clone.
+    if source != "main":
+        for older, newer in ((minimum, source), (source, minimum)):
+            if subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", older, newer],
+                              capture_output=True, timeout=10).returncode == 0:
+                return older == minimum
+    result = json.loads(subprocess.run(
+        ["gh", "api", f"repos/boburning/pinch64/compare/{minimum}...{source}?per_page=1"],
+        check=True, capture_output=True, timeout=25,
+    ).stdout)
+    if result["status"] in ("behind", "diverged"):
+        return False
+    if result["status"] not in ("ahead", "identical") or result["merge_base_commit"]["sha"] != minimum:
+        raise Failure("cannot establish preview ancestry")
+    return True
+
+
+def validate_minimum(minimum):
+    if not re.fullmatch(REVISION, minimum) or not contains("main", minimum):
+        raise Failure("minimum must be a full commit SHA on main")
 
 
 def compatible_tools(source):
@@ -238,6 +353,10 @@ def check_inputs(commit, chosen):
             raise Failure("the player packages use different Slint versions")
         if manifest.get("license") != "GPL-3.0-only":
             raise Failure(f"{path.name} has an unexpected player license")
+        training = manifest.get("profile_guided")
+        if not isinstance(training, dict) or not training.get("inputs") or not re.fullmatch(
+                r"[0-9a-f]{64}", str(training.get("profile_text_sha256"))):
+            raise Failure(f"{path.name} is not a profile-guided build")
         slint = version
     for built, _, target in SYMBOLS:
         path = chosen[built.format(c12=c12)]
@@ -292,10 +411,11 @@ def sha256sums(paths):
 
 def gh_pages(endpoint):
     """Read all pages with the release job's existing GitHub CLI credentials."""
-    return json.loads(subprocess.run(
-        ["gh", "api", "--paginate", "--slurp", f"repos/boburning/pinch64/{endpoint}"],
-        check=True, capture_output=True, text=True,
-    ).stdout)
+    output = subprocess.run(
+        ["gh", "api", "--paginate", "--jq", "@json", f"repos/boburning/pinch64/{endpoint}"],
+        check=True, capture_output=True, text=True, timeout=120,
+    ).stdout
+    return [json.loads(line) for line in output.split("\n") if line]
 
 
 def collect_changes(tag, commit):
@@ -305,25 +425,14 @@ def collect_changes(tag, commit):
     not prior previews. A newer preview can exist when an older tag is rebuilt.
     Read every comparison page; never silently summarize an incomplete interval.
     """
-    releases = [item for page in gh_pages("releases?per_page=100") for item in page]
-    candidates = []
-    for item in releases:
-        previous = item.get("tag_name", "")
-        if (not re.fullmatch(PREVIEW, previous) or previous == tag
-                or item.get("draft") is not False or item.get("prerelease") is not True
-                or not item.get("published_at")):
-            continue
-        names = {name.format(v=previous.removeprefix("v")) for _, name, *_ in PACKAGES}
-        names.add(IMAGE_NAME.format(v=previous.removeprefix("v")))
-        if any(asset.get("name") in names and asset.get("state") == "uploaded"
-               and asset.get("size", 0) > 0 for asset in item.get("assets", [])):
-            candidates.append(item)
-    candidates.sort(key=lambda item: item["published_at"], reverse=True)
+    candidates = published(gh_pages("releases?per_page=100"), published_tags())
     result = {"format": "pinch64-release-changes/v1", "tag": tag, "commit": commit,
               "previous": None, "previous_commit": None, "commits": []}
     for item in candidates:
-        previous = item["tag_name"]
-        pages = gh_pages(f"compare/{previous}...{commit}?per_page=100")
+        previous = item["tag"]
+        if previous == tag:
+            continue
+        pages = gh_pages(f"compare/{item['source']}...{commit}?per_page=100")
         if not pages:
             raise Failure("empty release comparison")
         first = pages[0]
@@ -332,6 +441,8 @@ def collect_changes(tag, commit):
         if first.get("status") not in ("ahead", "identical"):
             raise Failure("unexpected release comparison status")
         base = first.get("base_commit", {}).get("sha")
+        if base != item["source"]:
+            raise Failure("release comparison has the wrong source")
         rows = []
         for page in pages:
             if (page.get("status") != first["status"]
@@ -508,9 +619,12 @@ def main():
     planning.add_argument("--event", required=True)
     planning.add_argument("--ref", required=True)
     planning.add_argument("--commit", required=True)
-    planning.add_argument("--tags", help="`git ls-remote --tags` output; default: ask origin")
+    planning.add_argument("--tags", help="`git ls-remote --tags` output; default: ask GitHub")
     planning.add_argument("--cargo-toml", help="the released commit's Cargo.toml; default: this checkout's")
     planning.add_argument("--release-tools", help="the selected commit's release.py; default: this script")
+    planning.add_argument("--releases", help="paginated gh api --slurp releases JSON")
+    planning.add_argument("--minimum", default="")
+    planning.add_argument("--rebuild", action="store_true")
     assembling = commands.add_parser("assemble")
     assembling.add_argument("--commit", required=True)
     assembling.add_argument("--tag", required=True)
@@ -529,31 +643,33 @@ def main():
                 raise Failure(f"not a full commit id: {args.commit}")
             cargo_toml = Path(args.cargo_toml) if args.cargo_toml else ROOT / "Cargo.toml"
             version = workspace_version(cargo_toml.read_text(encoding="utf-8"))
-            if args.tags:
-                listing = Path(args.tags).read_text(encoding="utf-8")
-            else:
-                listing = subprocess.run(
-                    ["git", "ls-remote", "--tags", "origin", "v*"],
-                    cwd=ROOT,
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                ).stdout
-            tags = remote_tags(listing)
-            tag, build = plan(args.event, args.ref, args.commit, version, tags)
+            tags = remote_tags(Path(args.tags).read_text()) if args.tags else published_tags()
+            releases = []
+            if args.event != "push":
+                pages = (json.loads(Path(args.releases).read_text()) if args.releases
+                         else gh_pages("releases?per_page=100"))
+                releases = list(published(pages, tags))
+                for page in pages:
+                    for item in page:
+                        tags.setdefault(item["tag_name"], None)
+            tag, build = plan(args.event, args.ref, args.commit, version, tags,
+                              releases, args.minimum, args.rebuild)
+            latest = releases[0]["source"] if releases else ""
+            if not build:
+                latest = tags[tag]
             selected_tools = Path(args.release_tools) if args.release_tools else Path(__file__)
             compatible = compatible_tools(selected_tools.read_text(encoding="utf-8"))
-            if not compatible:
+            if build and not compatible:
                 if args.event != "schedule":
                     raise Failure(f"selected commit lacks release-tool contract {RELEASE_CONTRACT}; "
                                   "wait for Required on a compatible main commit")
                 build = False
-            found = previews(version, tags)
+
             print(f"tag={tag}")
             print(f"build={'true' if build else 'false'}")
-            print(f"latest={found[max(found)] if found else ''}")
-            if not compatible:
-                print("reason=release-tools")
+            print(f"latest={latest}")
+            if not build:
+                print("reason=reuse" if tag in tags else "reason=release-tools")
         elif args.command == "assemble":
             changes = json.loads(Path(args.changes).read_text(encoding="utf-8"))
             for path in assemble(args.commit, args.tag, args.out, args.inputs, changes):
@@ -568,8 +684,10 @@ def main():
                     raise Failure(f"not a full commit id: {args.commit}")
                 print(json.dumps(collect_changes(args.tag, args.commit), sort_keys=True))
     except (Failure, appimage.Failure, OSError, ValueError, EOFError, tarfile.TarError, zipfile.BadZipFile,
-            subprocess.CalledProcessError) as error:
+            subprocess.SubprocessError) as error:
         print(f"release: {error}", file=sys.stderr)
+        if args.command == "plan" and not isinstance(error, Failure):
+            return 3
         return 1
     return 0
 

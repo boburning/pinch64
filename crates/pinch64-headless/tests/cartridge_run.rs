@@ -5267,6 +5267,174 @@ fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
     );
 }
 
+/// Check the replay and metadata for the one line written at BUILT.
+/// Return the full report and record for comparing capture boundaries.
+fn replay_pi_fill(
+    rom: &Path,
+    record: &Path,
+    start: u32,
+    end: u32,
+    matched: u32,
+    proof: Option<&str>,
+) -> (Value, Vec<u8>) {
+    let out = record.with_extension("json");
+    let (output, json) = run_json(
+        rom,
+        &[
+            "--fields",
+            "1",
+            "--code-record",
+            record.to_str().unwrap(),
+            "--code-stores",
+            "--code-replay",
+            &format!("{start:x}:{end:x}"),
+            "--code-replay-out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let replay = &json["code_replay"];
+    assert_eq!(replay["replayed_steps"], replay["captured_steps"]);
+    for key in [
+        "register_mismatches",
+        "exit_mismatches",
+        "external_bytes",
+        "dropped",
+    ] {
+        assert_eq!(replay[key], 0);
+    }
+    assert_eq!(replay["words_checked"], 8);
+    assert_eq!(replay["words_matched"], matched, "{replay}");
+    let file: Value = serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+    let listed = file["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|line| hex_u32(&line["physical"]) == BUILT);
+    assert_eq!(
+        listed.map(|line| line["verified_by"].as_str().unwrap()),
+        proof
+    );
+    assert_eq!(
+        json["code_replay_out"]["replay_versions"],
+        u64::from(proof == Some("replay"))
+    );
+    (json, std::fs::read(record).unwrap())
+}
+
+#[test]
+fn code_replay_orders_a_live_pi_copy_against_stores_inside_the_producer() {
+    let scratch = Scratch::new("replay-active-pi");
+    let word = 0x2402_0042; // addiu v0, zero, 66
+    for cpu_first in [true, false] {
+        let mut code = vec![0x3c10_a000, 0x3c08_a460]; // s0 = KSEG1, t0 = PI
+        // Leave the transfer in flight while the producer starts.
+        code.extend(store(20, 255));
+        code.extend(store(24, 255));
+        code.extend(store(0, BUILT));
+        code.extend(store(4, 0x1000_1000 + RDP_LIST - SEGMENT));
+        code.extend(store(12, 7));
+        let start = (0x8000_0000 | SEGMENT) + 4 * code.len() as u32;
+        // Wait without reading PI registers. Only the order of the
+        // producer's stores and the incoming eight bytes differs.
+        let wait = [0x340a_1000, 0x254a_ffff, 0x1540_fffe, 0];
+        if !cpu_first {
+            code.extend(wait);
+        }
+        code.extend([0x3c09_2402, 0x3529_0042]); // t1 = word
+        code.extend((0..32).step_by(4).map(|off| 0xae09_0000 | (BUILT + off)));
+        if cpu_first {
+            code.extend(wait);
+        }
+        let fill = (0x8000_0000 | SEGMENT) + 4 * code.len() as u32;
+        code.push(0xbe14_0000 | BUILT); // cache Fill I, BUILT(s0)
+        code.extend(video());
+        code.extend(IDLE);
+        let rom = scratch.file(
+            &format!("cpu-first-{cpu_first}.z64"),
+            &image(&code, &[word; 8]),
+        );
+
+        let capture = |end: u32| {
+            let record = scratch.0.join(format!("{cpu_first}-{end}.jsonl"));
+            let (matched, proof) = if cpu_first {
+                (6, None)
+            } else {
+                (8, Some("replay"))
+            };
+            let (mut json, raw) = replay_pi_fill(&rom, &record, start, end, matched, proof);
+            let replay = json["code_replay"].take();
+            assert_eq!(replay["segments"], 1);
+            assert_eq!(
+                replay["captured_steps"],
+                1 + 4096 * 3 + 10 + (end - fill) / 4
+            );
+            // Independently confirm which operation last supplied the bytes.
+            let line = std::str::from_utf8(&raw)
+                .unwrap()
+                .lines()
+                .filter_map(|row| {
+                    serde_json::from_str::<Value>(row)
+                        .unwrap()
+                        .get("line")
+                        .cloned()
+                })
+                .find(|line| hex_u32(&line["physical"]) == BUILT)
+                .unwrap();
+            let origins = line["rom"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|word| !word.is_null())
+                .count();
+            assert_eq!(origins, if cpu_first { 2 } else { 0 });
+            (json, raw)
+        };
+        // Moving the end across the fill cannot change its evidence.
+        assert_eq!(capture(fill), capture(fill + 4));
+    }
+}
+
+#[test]
+fn code_replay_counts_a_rom_copy_before_the_fill_even_without_reentry() {
+    let scratch = Scratch::new("replay-pi-order");
+    let base = 0x8000_0000 | SEGMENT;
+    let word = 0x2402_0042; // addiu v0, zero, 66
+    for bytes in [8, 32] {
+        // The producer stores a line, then calls a routine outside the
+        // range. The routine replaces part or all of it with identical
+        // cartridge bytes. The line is first filled after the call.
+        let mut code = vec![0x3c10_a000, 0x3c09_2402, 0x3529_0042]; // s0 = KSEG1, t1 = word
+        code.extend((0..32).step_by(4).map(|off| 0xae09_0000 | (BUILT + off)));
+        let call = code.len();
+        code.extend([0, 0]);
+        let back = base + 4 * code.len() as u32;
+        code.extend([0, 0xbe14_0000 | BUILT]); // nop; cache Fill I, BUILT(s0)
+        code.extend(video());
+        code.extend(IDLE);
+        code[call] = jal(base + 4 * code.len() as u32);
+        code.push(0x3c08_a460); // t0 = PI
+        code.extend(store(0, BUILT));
+        code.extend(store(4, 0x1000_1000 + RDP_LIST - SEGMENT));
+        code.extend(store(12, bytes - 1));
+        code.extend(pi_wait());
+        code.extend([0x03e0_0008, 0]); // jr ra; nop
+        let rom = scratch.file(&format!("copy-{bytes}.z64"), &image(&code, &[word; 8]));
+
+        let capture = |end: u32| {
+            let record = scratch.0.join(format!("{bytes}-{end}.jsonl"));
+            let proof = (bytes == 32).then_some("image");
+            let (mut json, raw) = replay_pi_fill(&rom, &record, base, end, 8 - bytes / 4, proof);
+            let replay = json["code_replay"].take();
+            assert_eq!(replay["segments"], if end == back { 1 } else { 2 });
+            assert_eq!(replay["captured_steps"], (end - base) / 4);
+            (json, raw)
+        };
+        // Including the NOP on return cannot change the evidence.
+        assert_eq!(capture(back), capture(back + 4));
+    }
+}
+
 #[test]
 fn code_replay_needs_a_store_even_when_the_word_is_zero() {
     let scratch = Scratch::new("code-replay-sc");
@@ -5316,6 +5484,83 @@ fn code_replay_needs_a_store_even_when_the_word_is_zero() {
     // Starting replay at SC leaves LLBit clear. Both runs retire SC, but
     // only the replay including LL writes the slot. The guest is unchanged.
     assert_eq!(capture(ll, 1), capture(sc, 0));
+}
+
+#[test]
+fn code_replay_export_requires_all_eight_words_before_the_fill() {
+    check_sc_export(false);
+    check_sc_export(true);
+}
+
+fn check_sc_export(earlier_store: bool) {
+    let scratch = Scratch::new("replay-before-fill");
+    let mut code = vec![0x3c08_a000, 0x3508_0000 | BUILT]; // t0 = uncached BUILT
+    let ll = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
+    code.push(0xc109_0000); // ll t1, 0(t0)
+    if earlier_store {
+        code.push(0xad09_0000); // sw t1, 0(t0) writes the same bytes as SC
+    }
+    code.push(0xe109_0000); // sc t1, 0(t0)
+    code.extend((4u32..32).step_by(4).map(|offset| 0xad00_0000 | offset));
+    code.extend([
+        0xbd14_0000, // cache Fill I, 0(t0)
+        0xad00_0000, // sw zero, 0(t0) too late for the fill
+    ]);
+    let end = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
+    code.push(0xad09_0020); // store the guest SC result after the line
+    code.extend(video());
+    code.extend(IDLE);
+    let rom = scratch.file("line.z64", &image(&code, &[]));
+    let capture = |start, matched: u32| {
+        let record = scratch.0.join(format!("{start:x}.jsonl"));
+        let out = scratch.0.join(format!("{start:x}.json"));
+        let (output, mut json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "1",
+                "--memory",
+                &format!("0x{BUILT:x}:36"),
+                "--code-record",
+                record.to_str().unwrap(),
+                "--code-stores",
+                "--code-replay",
+                &format!("{start:x}:{end:x}"),
+                "--code-replay-out",
+                out.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+        let mut expected = [0; 36];
+        expected[35] = 1;
+        assert_eq!(json["memory"][0]["sha256"], sha256_hex(&expected));
+        let replay = json["code_replay"].take();
+        assert_eq!(replay["segments"], 1);
+        assert_eq!(replay["captured_steps"], (end - start) / 4);
+        assert_eq!(replay["replayed_steps"], replay["captured_steps"]);
+        for key in ["register_mismatches", "exit_mismatches", "dropped"] {
+            assert_eq!(replay[key], 0);
+        }
+        let exported: Value = serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+        let lines = exported["lines"].as_array().unwrap();
+        let listed = lines
+            .iter()
+            .find(|line| hex_u32(&line["physical"]) == BUILT);
+        assert_eq!(listed.is_some(), matched == 8, "{replay}");
+        if let Some(line) = listed {
+            assert_eq!(line["verified_by"], "replay");
+            assert_eq!(line["sha256"], sha256_hex(&expected[..32]));
+        }
+        assert_eq!(replay["words_checked"], 8);
+        assert_eq!(replay["words_matched"], matched);
+        let counts = json["code_replay_out"].take();
+        assert_eq!(counts["replay_versions"], u32::from(listed.is_some()));
+        assert_eq!(counts["partial_versions"], u32::from(matched != 8));
+        (json, std::fs::read(record).unwrap())
+    };
+    // Without LL, replay's SC fails. Neither a matching SW before it nor
+    // the one after the fill can verify that word. The guest stays the same.
+    assert_eq!(capture(ll, 8), capture(ll + 4, 7));
 }
 
 #[test]

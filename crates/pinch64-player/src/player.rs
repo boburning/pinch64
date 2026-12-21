@@ -22,11 +22,12 @@ use pinch64_host::{
 };
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
+use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
 use pinch64_sdl::stick_settings::Settings as StickSettings;
 use pinch64_sdl::toggles::Settings as Toggles;
 use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
 use sdl3::event::Event;
-use sdl3::gamepad::{Button, Gamepad};
+use sdl3::gamepad::{Axis, Button, Gamepad};
 use sdl3::joystick::JoystickId;
 use sdl3::keyboard::Scancode;
 use sdl3::{EventPump, Sdl};
@@ -74,6 +75,17 @@ pub struct Hold {
     pub fields: u64,
     /// Whether the latest step ended without a field start.
     pub blank: bool,
+}
+
+/// Fast-forward while [`Player::set_fast_forward`] or the primary gamepad's
+/// Back and right trigger chord holds it on. The guest runs exactly as at
+/// 1x. The host stops waiting unless the profile sets a limit, mutes audio
+/// and produces at most about one picture per 60 Hz host period.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FastForward {
+    /// Guest time over host time in the latest complete measurement window.
+    /// `None` until the first window completes.
+    pub speed: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -191,6 +203,14 @@ pub enum MenuCommand {
     Activate,
     ScrollUp,
     ScrollDown,
+    /// Back with the quick save shortcut, by default the right bumper,
+    /// during play.
+    QuickSave,
+    /// Back with the quick load shortcut, by default the left bumper.
+    QuickLoad,
+    /// Back with the screenshot shortcut, by default the top face button
+    /// (Y on Xbox-style pads).
+    Screenshot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,6 +219,8 @@ enum ControllerMenu {
     Pause,
     Archive,
     Recovery,
+    /// Home while a launch failure waits to be read.
+    Home,
 }
 
 fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
@@ -215,7 +237,10 @@ fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
         (ControllerMenu::Pause | ControllerMenu::Recovery, Button::DPadRight)
         | (ControllerMenu::Archive, Button::DPadDown | Button::DPadRight) => MenuCommand::Next,
         (
-            ControllerMenu::Pause | ControllerMenu::Archive | ControllerMenu::Recovery,
+            ControllerMenu::Pause
+            | ControllerMenu::Archive
+            | ControllerMenu::Recovery
+            | ControllerMenu::Home,
             Button::South,
         ) => MenuCommand::Activate,
         _ => MenuCommand::None,
@@ -387,6 +412,13 @@ pub struct Observation {
     pub frame: FrameUpdate,
     /// Frame advance while playing. See [`Hold`].
     pub hold: Option<Hold>,
+    /// Play that pauses itself at a Pak change. See
+    /// [`Action::ResumeForPaks`].
+    pub pak_run: bool,
+    /// Fast-forward while playing. See [`FastForward`].
+    pub fast_forward: Option<FastForward>,
+    /// Slow motion while playing. See [`Player::set_slow_motion`].
+    pub slow_motion: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -605,6 +637,13 @@ impl LaunchPorts {
 
 type Ports = [Option<ControllerState>; gamepad::PORTS];
 
+/// Whether the game's controls, speed chords and rumble follow the host
+/// devices. A quick save during play keeps them live. A disconnect
+/// pause seen during it waits for it to finish.
+fn controls_live(phase: Phase, pending: Pending) -> bool {
+    phase == Phase::Playing && matches!(pending, Pending::None | Pending::CapturingState)
+}
+
 fn release_controls(ports: &mut Ports) {
     // A focus change releases controls without unplugging their guest ports.
     for controller in ports.iter_mut().flatten() {
@@ -652,6 +691,10 @@ pub struct NativeActivity {
 #[derive(Default, Clone, Copy)]
 pub struct PacingHealth {
     pub requests: u64,
+    /// Fast-forward steps. They advance guest time outside `requests`.
+    pub uncapped_requests: u64,
+    /// Slow-motion steps, also outside `requests`.
+    pub slow_requests: u64,
     pub late_requests: u64,
     pub rebases: u64,
     pub max_late_ns: u64,
@@ -680,6 +723,8 @@ impl PacingHealth {
 #[derive(Default, Clone, Copy)]
 pub struct WorkerRun {
     pub requests: u64,
+    /// Guest clock advance in just these paced requests.
+    pub guest_ticks: u64,
     pub work_over_period: u64,
     pub work_over_two_periods: u64,
     pub work_over_four_periods: u64,
@@ -691,11 +736,23 @@ pub struct WorkerRun {
     pub longest_late_burst: u64,
     pub max_late_ns: u64,
     pub max_late_request: u64,
+    /// Total lag by which rebases moved the schedule forward.
+    pub rebased_late_ns: u64,
+    /// Lag left to repay after the last completion, zero after a rebase.
+    pub remaining_late_ns: u64,
 }
 
 impl WorkerRun {
-    fn observe(&mut self, request: u64, period: Duration, work: Duration, late: Duration) {
+    fn observe(
+        &mut self,
+        request: u64,
+        ticks: u64,
+        period: Duration,
+        work: Duration,
+        decision: PaceDecision,
+    ) {
         self.requests += 1;
+        self.guest_ticks += ticks;
         self.work_over_period += u64::from(work > period);
         self.work_over_two_periods += u64::from(work > period * 2);
         self.work_over_four_periods += u64::from(work > period * 4);
@@ -704,7 +761,14 @@ impl WorkerRun {
             self.max_work_ns = work_ns;
             self.max_work_request = request;
         }
-        if late.is_zero() {
+        let late_ns = decision.late.as_nanos() as u64;
+        self.remaining_late_ns = if decision.rebased {
+            self.rebased_late_ns += late_ns;
+            0
+        } else {
+            late_ns
+        };
+        if decision.late.is_zero() {
             self.consecutive_late = 0;
             return;
         }
@@ -714,7 +778,6 @@ impl WorkerRun {
         self.late_bursts += u64::from(self.consecutive_late == 0);
         self.consecutive_late += 1;
         self.longest_late_burst = self.longest_late_burst.max(self.consecutive_late);
-        let late_ns = late.as_nanos() as u64;
         if late_ns > self.max_late_ns {
             self.max_late_ns = late_ns;
             self.max_late_request = request;
@@ -797,6 +860,10 @@ struct Output {
     archive_labels: Arc<[String]>,
     /// Frame advance, only meaningful while [`Phase::Playing`].
     hold: Option<Hold>,
+    /// Fast-forward, only meaningful while [`Phase::Playing`].
+    fast_forward: Option<FastForward>,
+    /// Slow motion, only meaningful while [`Phase::Playing`].
+    slow_motion: bool,
     /// Play resumed only to reach a Pak change, which ends in its own pause.
     /// Read only while [`Phase::Playing`]. A halt can leave it set until the
     /// next resume.
@@ -935,6 +1002,12 @@ struct Exchange {
     input: Mutex<InputSample>,
     audio: Arc<AudioBuffer>,
     cancel_open: AtomicBool,
+    /// Requested by the event thread. Timed steps read both as they start.
+    /// Fast-forward takes precedence.
+    fast_forward: AtomicBool,
+    slow_motion: AtomicBool,
+    /// The profile's fast-forward limit and slow-motion speed.
+    speed: Mutex<SpeedSettings>,
 }
 
 impl Output {
@@ -1124,6 +1197,8 @@ pub struct Player {
     request: u64,
     saved_setup: Option<Setup>,
     pause_on_disconnect: bool,
+    /// The primary pad was lost during a quick save; pause once it ends.
+    disconnect_pause_due: bool,
     exchange: Arc<Exchange>,
     requests: Option<Sender<Action>>,
     startup: Option<Sender<()>>,
@@ -1138,9 +1213,14 @@ pub struct Player {
     requested_paks: [PakPreference; gamepad::PORTS],
     game_boys: [Option<PathBuf>; gamepad::PORTS],
     input_active: bool,
+    keyboard_fast: bool,
+    keyboard_slow: bool,
+    /// Speed held on the primary gamepad at the latest service poll.
+    pad_speed: PadSpeed,
     window_focused: bool,
     sampled_menu: Option<ControllerMenu>,
     reserve_menu_buttons: bool,
+    home_activate: bool,
 }
 
 impl Player {
@@ -1176,6 +1256,7 @@ impl Player {
             request: 0,
             saved_setup: None,
             pause_on_disconnect: false,
+            disconnect_pause_due: false,
             requests: Some(send),
             startup: None,
             worker: Some(worker),
@@ -1189,9 +1270,13 @@ impl Player {
             requested_paks: [PakPreference::Manual(PakChoice::NoPak); gamepad::PORTS],
             game_boys: Default::default(),
             input_active: false,
+            keyboard_fast: false,
+            keyboard_slow: false,
+            pad_speed: PadSpeed::default(),
             window_focused: false,
             sampled_menu: None,
             reserve_menu_buttons: false,
+            home_activate: false,
         })
     }
 
@@ -1286,6 +1371,15 @@ impl Player {
 
     pub(crate) fn set_sticks(&mut self, settings: StickSettings) {
         self.exchange.input.lock().unwrap().sticks = settings;
+    }
+
+    /// The profile's fast-forward limit and slow-motion speed.
+    pub fn speed(&self) -> SpeedSettings {
+        *self.exchange.speed.lock().unwrap()
+    }
+
+    pub(crate) fn set_speed(&mut self, speed: SpeedSettings) {
+        *self.exchange.speed.lock().unwrap() = speed;
     }
 
     pub(crate) fn toggles(&self) -> Toggles {
@@ -1546,7 +1640,7 @@ impl Player {
         {
             return false;
         }
-        let Some(pads) = io.gamepads.as_mut() else {
+        let Some(pads) = io.gamepads.as_ref() else {
             return false;
         };
         // Swapping two pads keeps the same seats occupied. Only offer
@@ -1554,33 +1648,7 @@ impl Player {
         if destination == Presence::Empty && pads.pad(second).is_none() {
             return false;
         }
-        if replace {
-            if first >= gamepad::PORTS || pads.pad(second).is_some() {
-                return false;
-            }
-            mask_menu_buttons(
-                &mut io.menu_buttons_held[first],
-                true,
-                &mut pads.states()[first],
-            );
-        } else if first == 0 || second == 0 {
-            // Reserve buttons against the old ownership before moving its
-            // mask. A press can arrive between the last poll and this swap.
-            mask_menu_buttons(&mut io.menu_buttons_held[0], true, &mut pads.states()[0]);
-        }
-        if !pads.move_or_swap(first, second) {
-            return false;
-        }
-        io.gamepad_revision = io.gamepad_revision.wrapping_add(1);
-        io.menu_buttons_held.swap(first, second);
-        if replace {
-            io.missing &= !(1 << second);
-            io.reconnect_port = None;
-            if io.missing == 0 {
-                io.assign_unclaimed();
-            }
-        }
-        true
+        io.move_pad(first, second, replace)
     }
 
     pub fn reconnect_gamepad(&mut self, port: Option<usize>, revision: u32) -> bool {
@@ -1719,6 +1787,13 @@ impl Player {
                 Pending::Restarting
             }
             (Action::CaptureState, Phase::Paused, Pending::None) => Pending::CapturingState,
+            // A quick save keeps playing. Frame advance holds and runs
+            // toward a Pak change, which pause themselves, take none.
+            (Action::CaptureState, Phase::Playing, Pending::None)
+                if output.hold.is_none() && !output.pak_run =>
+            {
+                Pending::CapturingState
+            }
             (Action::LoadState, Phase::Paused, Pending::None) if output.has_state => {
                 Pending::LoadingState
             }
@@ -1817,6 +1892,10 @@ impl Player {
         }
         self.input_active = active;
         self.window_focused = window_focused;
+        if !active {
+            self.pad_speed = PadSpeed::default();
+            self.publish_speed();
+        }
         if !window_focused {
             self.sampled_menu = None;
             self.moving_gamepad_sticks = 0;
@@ -1848,10 +1927,14 @@ impl Player {
 
     fn sample_menu(&mut self, phase: Phase, pending: Pending) -> (Option<ControllerMenu>, bool) {
         let context = match (phase, pending) {
-            (Phase::Playing, Pending::None) if self.input_active => Some(ControllerMenu::Game),
+            // A quick save keeps the game's controls, including a Back chord.
+            (Phase::Playing, Pending::None | Pending::CapturingState) if self.input_active => {
+                Some(ControllerMenu::Game)
+            }
             (Phase::Paused | Phase::Interrupted, Pending::None) => Some(ControllerMenu::Pause),
             (Phase::Home, Pending::Choosing) => Some(ControllerMenu::Archive),
             (Phase::Home, Pending::ConfirmingRecovery) => Some(ControllerMenu::Recovery),
+            (Phase::Home, Pending::None) if self.home_activate => Some(ControllerMenu::Home),
             _ => None,
         };
         // Edges belong to the same focused menu as the previous service poll.
@@ -1867,6 +1950,46 @@ impl Player {
             self.reserve_menu_buttons = away;
         }
         (settled.filter(|_| ready), reserve_buttons)
+    }
+
+    /// Let the bottom face button activate Home, while the frontend shows
+    /// something there that a gamepad must be able to leave.
+    pub fn set_home_activate(&mut self, on: bool) {
+        self.home_activate = on;
+    }
+
+    /// Fast-forward while `on` from the keyboard, uncapped unless the
+    /// profile sets a limit. The event
+    /// thread turns this off whenever the game loses its keys, so a release
+    /// is never missed. Holding Back and the right trigger on the primary
+    /// gamepad also fast-forwards while the game has the controls.
+    pub fn set_fast_forward(&mut self, on: bool) {
+        self.keyboard_fast = on;
+        self.publish_speed();
+    }
+
+    /// Run timed play at the profile's slow-motion speed while `on`, with
+    /// audio muted. Like
+    /// fast-forward, the event thread turns it off whenever the game
+    /// loses its keys, and Back with the left trigger also holds it.
+    /// Fast-forward takes precedence while both are on.
+    pub fn set_slow_motion(&mut self, on: bool) {
+        self.keyboard_slow = on;
+        self.publish_speed();
+    }
+
+    fn publish_speed(&self) {
+        let pad = if self.input_active {
+            self.pad_speed
+        } else {
+            PadSpeed::default()
+        };
+        self.exchange
+            .fast_forward
+            .store(self.keyboard_fast || pad.fast, Ordering::Relaxed);
+        self.exchange
+            .slow_motion
+            .store(self.keyboard_slow || pad.slow, Ordering::Relaxed);
     }
 
     pub fn audio_queue(&self) -> QueueHealth {
@@ -1912,6 +2035,7 @@ impl Player {
                         Change::Toggles { next, .. } => {
                             self.exchange.input.lock().unwrap().set_toggles(next)
                         }
+                        Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
                     }
                 }
                 result
@@ -2031,6 +2155,11 @@ impl Player {
                     picture: output.picture(),
                     frame,
                     hold: output.hold.filter(|_| output.phase == Phase::Playing),
+                    pak_run: output.pak_run && output.phase == Phase::Playing,
+                    fast_forward: output
+                        .fast_forward
+                        .filter(|_| output.phase == Phase::Playing),
+                    slow_motion: output.slow_motion && output.phase == Phase::Playing,
                 },
                 output.rumble_motors,
             )
@@ -2043,18 +2172,23 @@ impl Player {
             io.audio = None;
         }
         let playing = phase == Phase::Playing && pending == Pending::None;
+        let live = controls_live(phase, pending);
         let identifying = self.window_focused
             && pending == Pending::None
             && matches!(phase, Phase::Paused | Phase::Interrupted);
         if service_io {
-            let active = playing && self.input_active;
+            let active = live && self.input_active;
             let rumble_tick = active.then_some((view.guest_ticks, rumble_motors));
             let (menu, reserve_buttons) = self.sample_menu(phase, pending);
             let primary_missing = self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0);
+            let shortcuts = self.speed().shortcuts;
             let (mut ports, commands, can_pause) = self
                 .sdl
                 .as_mut()
-                .map(|io| io.pump(menu, reserve_buttons, rumble_tick, phase != Phase::Home))
+                .map(|io| {
+                    io.set_shortcuts(shortcuts);
+                    io.pump(menu, reserve_buttons, rumble_tick, phase != Phase::Home)
+                })
                 .unwrap_or_default();
             if let Some(io) = &mut self.sdl {
                 io.sample_travel(
@@ -2077,6 +2211,13 @@ impl Player {
             } else {
                 0
             };
+            // Back held with a speed shortcut on the primary gamepad changes
+            // speed.
+            self.pad_speed = match &self.sdl {
+                Some(io) if active => io.pad_speed(),
+                _ => PadSpeed::default(),
+            };
+            self.publish_speed();
             self.controller_pause_available = can_pause;
             view.controller_pause_available = can_pause;
             view.quit_requested = self
@@ -2098,14 +2239,20 @@ impl Player {
             // Only a new loss can pause. Resume with the keyboard must
             // work while the pad is still missing. A missing second pad
             // remains a reserved multiplayer seat until explicitly reassigned.
-            if playing
+            // A loss during a quick save pauses once the capture ends.
+            let still_missing = self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0);
+            self.disconnect_pause_due &= live && still_missing;
+            if live
                 && self.pause_on_disconnect
                 && !primary_missing
-                && self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0)
+                && still_missing
                 && presence[0] != Presence::Empty
                 && (1..gamepad::PORTS).all(|port| !presence[port].present(ports[port].is_some()))
-                && self.request(Action::Pause)
             {
+                self.disconnect_pause_due = true;
+            }
+            if self.disconnect_pause_due && playing && self.request(Action::Pause) {
+                self.disconnect_pause_due = false;
                 view.pending = Pending::Pausing;
                 view.revision.request = self.request;
                 view.menu_commands.clear();
@@ -2122,7 +2269,7 @@ impl Player {
         }
         // The device stays open and can recover while the game is paused.
         view.audio_unavailable =
-            (playing || phase == Phase::Paused) && !self.exchange.audio.available();
+            (live || phase == Phase::Paused) && !self.exchange.audio.available();
         view
     }
 }
@@ -2197,7 +2344,114 @@ struct DesktopIo {
     unassigned: Vec<UnassignedPad>,
     reconnect_port: Option<usize>,
     rumble_tick: Option<u64>,
+    /// The primary gamepad's shortcuts, started by Back.
+    chords: Chords,
+    /// The primary gamepad's triggers in event order. SDL's live state can
+    /// run ahead of the events still queued in one drain.
+    primary_triggers: PadSpeed,
     sdl: Sdl,
+}
+
+struct Chords {
+    back: BackPress,
+    /// Gamepad sources completing the shortcuts, in [`Shortcut::ALL`] order.
+    sources: [u8; SHORTCUTS],
+    /// Sources, by bit and port, that completed a shortcut on the primary
+    /// gamepad. They stay hidden from the game until released, even after
+    /// Back, and move with the gamepad when it changes ports.
+    hidden: [u32; gamepad::PORTS],
+}
+
+impl Chords {
+    /// Act on a shortcut source pressed while Back is held: a speed
+    /// shortcut holds its speed, the others give a command. None if no
+    /// shortcut uses the source.
+    fn press(&mut self, source: u8) -> Option<Option<MenuCommand>> {
+        let index = self.sources.iter().position(|&used| used == source)?;
+        self.back.used = true;
+        self.hidden[0] |= 1 << source;
+        Some(match Shortcut::ALL[index] {
+            Shortcut::FastForward => {
+                self.back.speed.fast = true;
+                None
+            }
+            Shortcut::SlowMotion => {
+                self.back.speed.slow = true;
+                None
+            }
+            Shortcut::QuickSave => Some(MenuCommand::QuickSave),
+            Shortcut::QuickLoad => Some(MenuCommand::QuickLoad),
+            Shortcut::Screenshot => Some(MenuCommand::Screenshot),
+        })
+    }
+
+    fn release(&mut self, source: u8) {
+        self.hidden[0] &= !(1 << source);
+        match self.sources.iter().position(|&used| used == source) {
+            Some(index) if Shortcut::ALL[index] == Shortcut::FastForward => {
+                self.back.speed.fast = false;
+            }
+            Some(index) if Shortcut::ALL[index] == Shortcut::SlowMotion => {
+                self.back.speed.slow = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A Back press on the primary gamepad during play. A shortcut source
+/// pressed while it is held acts. Released without one it pauses.
+#[derive(Clone, Copy, Default)]
+struct BackPress {
+    armed: bool,
+    used: bool,
+    /// Speed shortcuts pressed since Back went down. A source already held,
+    /// such as Z, stays a game control until released.
+    speed: PadSpeed,
+}
+
+/// Speed held on the primary gamepad: Back with the fast-forward shortcut,
+/// the right trigger by default, or the slow-motion one, the left trigger.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct PadSpeed {
+    fast: bool,
+    slow: bool,
+}
+
+/// Trigger travel past which a trigger counts as pressed, as for Z.
+const TRIGGER_PRESSED: i16 = 0x4000;
+
+/// Gamepad sources, as in [`PadBindings`], that are buttons. The triggers
+/// are sources 2 and 16; sources 10 to 13 are right-stick directions.
+const SOURCE_BUTTONS: [(u8, Button); 11] = [
+    (0, Button::South),
+    (1, Button::West),
+    (3, Button::Start),
+    (4, Button::DPadUp),
+    (5, Button::DPadDown),
+    (6, Button::DPadLeft),
+    (7, Button::DPadRight),
+    (8, Button::LeftShoulder),
+    (9, Button::RightShoulder),
+    (14, Button::East),
+    (15, Button::North),
+];
+
+fn button_source(button: Button) -> Option<u8> {
+    SOURCE_BUTTONS
+        .iter()
+        .find_map(|&(source, key)| (key == button).then_some(source))
+}
+
+/// Whether a gamepad source that can complete a shortcut is held now.
+fn source_held(pad: &Gamepad, source: u8) -> bool {
+    match source {
+        2 => pad.axis(Axis::TriggerLeft) > TRIGGER_PRESSED,
+        16 => pad.axis(Axis::TriggerRight) > TRIGGER_PRESSED,
+        _ => SOURCE_BUTTONS
+            .iter()
+            .any(|&(held, button)| held == source && pad.button(button)),
+    }
 }
 
 struct UnassignedPad {
@@ -2234,6 +2488,12 @@ impl DesktopIo {
             unassigned: Vec::new(),
             reconnect_port: None,
             rumble_tick: None,
+            chords: Chords {
+                back: BackPress::default(),
+                sources: Shortcut::DEFAULTS,
+                hidden: [0; gamepad::PORTS],
+            },
+            primary_triggers: PadSpeed::default(),
             sdl,
         })
     }
@@ -2261,6 +2521,7 @@ impl DesktopIo {
             for candidate in self.unassigned.drain(..) {
                 if let Some(port) = gamepads.attach_first_free(candidate.pad) {
                     self.menu_buttons_held[port] = guest_button(Button::South).unwrap();
+                    self.chords.hidden[port] = 0;
                     self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
                 }
             }
@@ -2274,6 +2535,42 @@ impl DesktopIo {
         self.reconnect_port = Some(port);
     }
 
+    /// Move or swap gamepads between ports, with the buttons they keep
+    /// out of the game until released.
+    fn move_pad(&mut self, first: usize, second: usize, replace: bool) -> bool {
+        let Some(pads) = self.gamepads.as_mut() else {
+            return false;
+        };
+        if replace {
+            if first >= gamepad::PORTS || pads.pad(second).is_some() {
+                return false;
+            }
+            mask_menu_buttons(
+                &mut self.menu_buttons_held[first],
+                true,
+                &mut pads.states()[first],
+            );
+        } else if first == 0 || second == 0 {
+            // Reserve buttons against the old ownership before moving its
+            // mask. A press can arrive between the last poll and this swap.
+            mask_menu_buttons(&mut self.menu_buttons_held[0], true, &mut pads.states()[0]);
+        }
+        if !pads.move_or_swap(first, second) {
+            return false;
+        }
+        self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
+        self.menu_buttons_held.swap(first, second);
+        self.chords.hidden.swap(first, second);
+        if replace {
+            self.missing &= !(1 << second);
+            self.reconnect_port = None;
+            if self.missing == 0 {
+                self.assign_unclaimed();
+            }
+        }
+        true
+    }
+
     fn pump_events(&mut self, menu: Option<ControllerMenu>, in_session: bool) -> Vec<MenuCommand> {
         if !in_session {
             self.end_controller_session();
@@ -2285,6 +2582,9 @@ impl DesktopIo {
             for candidate in &mut self.unassigned {
                 candidate.primary_armed = false;
             }
+        }
+        if menu != Some(ControllerMenu::Game) {
+            self.chords.back = BackPress::default();
         }
         let mut commands = Vec::new();
         let mut menu_acted = false;
@@ -2346,10 +2646,12 @@ impl DesktopIo {
                         };
                         let pad = self.unassigned.remove(index).pad;
                         if gamepads.attach(port, pad).is_ok() {
+                            self.chords.hidden[port] = 0;
                             // Ignore commands queued before the new primary
                             // had a chance to see its assignment.
                             recovered_primary = port == 0;
                             if recovered_primary {
+                                self.chords.back = BackPress::default();
                                 for candidate in &mut self.unassigned {
                                     candidate.primary_armed = false;
                                 }
@@ -2360,6 +2662,97 @@ impl DesktopIo {
                             self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
                             self.menu_buttons_held[port] = guest_button(Button::South).unwrap();
                         }
+                    }
+                    // During play Back pauses on release, unless a shortcut
+                    // source pressed while it was held acted.
+                    Event::GamepadButtonDown {
+                        which,
+                        button: Button::Back,
+                        ..
+                    } if !recovered_primary
+                        && menu == Some(ControllerMenu::Game)
+                        && gamepads.port_of(which) == Some(0) =>
+                    {
+                        self.chords.back = BackPress {
+                            armed: true,
+                            ..BackPress::default()
+                        };
+                    }
+                    // A trigger counts as pressed when it crosses the Z
+                    // threshold, so one already held when Back went down
+                    // stays a game control.
+                    Event::GamepadAxisMotion {
+                        which,
+                        axis: axis @ (Axis::TriggerLeft | Axis::TriggerRight),
+                        value,
+                        ..
+                    } if let Some(port) = gamepads.port_of(which)
+                        && port != 0 =>
+                    {
+                        // A trigger that moved here with its gamepad returns
+                        // to the game once released.
+                        if value <= TRIGGER_PRESSED {
+                            let source = if axis == Axis::TriggerRight { 16 } else { 2 };
+                            self.chords.hidden[port] &= !(1 << source);
+                        }
+                    }
+                    Event::GamepadAxisMotion {
+                        which,
+                        axis: axis @ (Axis::TriggerLeft | Axis::TriggerRight),
+                        value,
+                        ..
+                    } if gamepads.port_of(which) == Some(0) => {
+                        let (held, source) = if axis == Axis::TriggerRight {
+                            (&mut self.primary_triggers.fast, 16)
+                        } else {
+                            (&mut self.primary_triggers.slow, 2)
+                        };
+                        let pressed = value > TRIGGER_PRESSED;
+                        let was = std::mem::replace(held, pressed);
+                        if !pressed {
+                            self.chords.release(source);
+                        } else if !was
+                            && self.chords.back.armed
+                            && !recovered_primary
+                            && let Some(command) = self.chords.press(source)
+                        {
+                            menu_acted = true;
+                            commands.extend(command);
+                        }
+                    }
+                    // A shortcut source pressed while Back is held acts, and
+                    // it stays out of the game until released.
+                    Event::GamepadButtonDown { which, button, .. }
+                        if self.chords.back.armed
+                            && !recovered_primary
+                            && gamepads.port_of(which) == Some(0)
+                            && let Some(source) = button_source(button)
+                            && self.chords.sources.contains(&source) =>
+                    {
+                        menu_acted = true;
+                        commands.extend(self.chords.press(source).flatten());
+                    }
+                    Event::GamepadButtonUp {
+                        which,
+                        button: Button::Back,
+                        ..
+                    } if self.chords.back.armed && gamepads.port_of(which) == Some(0) => {
+                        let back = std::mem::take(&mut self.chords.back);
+                        if !back.used && !recovered_primary {
+                            menu_acted = true;
+                            commands.push(MenuCommand::TogglePause);
+                        }
+                    }
+                    // Any player's gamepad can leave a launch failure.
+                    Event::GamepadButtonDown {
+                        which,
+                        button: Button::South,
+                        ..
+                    } if menu == Some(ControllerMenu::Home)
+                        && gamepads.port_of(which).is_some() =>
+                    {
+                        menu_acted = true;
+                        commands.push(MenuCommand::Activate);
                     }
                     Event::GamepadButtonDown { which, button, .. }
                         if !recovered_primary && gamepads.port_of(which) == Some(0) =>
@@ -2377,6 +2770,15 @@ impl DesktopIo {
                             && let Some(bit) = guest_button(button)
                         {
                             self.menu_buttons_held[port] &= !bit;
+                        }
+                        if let Some(port) = gamepads.port_of(which)
+                            && let Some(source) = button_source(button)
+                        {
+                            if port == 0 {
+                                self.chords.release(source);
+                            } else {
+                                self.chords.hidden[port] &= !(1 << source);
+                            }
                         }
                         if let Some(candidate) = self
                             .unassigned
@@ -2403,8 +2805,11 @@ impl DesktopIo {
                                 self.missing |= 1 << port;
                             }
                             self.menu_buttons_held[port] = 0;
+                            self.chords.hidden[port] = 0;
                             if port == 0 {
                                 commands.clear();
+                                self.chords.back = BackPress::default();
+                                self.primary_triggers = PadSpeed::default();
                             }
                         }
                     }
@@ -2412,6 +2817,24 @@ impl DesktopIo {
                 }
                 if gamepads.event(&event) {
                     self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
+                }
+            }
+        }
+        // The queue is drained, so the live state matches the last event.
+        // This also follows a pad that was attached or swapped.
+        let pads = self.gamepads.as_ref();
+        let held = |port, source| {
+            pads.and_then(|pads| pads.pad(port))
+                .is_some_and(|pad| source_held(pad, source))
+        };
+        self.primary_triggers = PadSpeed {
+            fast: held(0, 16),
+            slow: held(0, 2),
+        };
+        for (port, hidden) in self.chords.hidden.iter_mut().enumerate() {
+            for source in 0..u32::BITS as u8 {
+                if *hidden & (1 << source) != 0 && !held(port, source) {
+                    *hidden &= !(1 << source);
                 }
             }
         }
@@ -2445,10 +2868,7 @@ impl DesktopIo {
     // navigation and reconnect identification keep their original meanings.
     fn map_gamepad(&self, ports: &mut Ports, bindings: &PadBindings) {
         let Some(pads) = &self.gamepads else { return };
-        const BITS: [u16; 14] = [
-            0x8000, 0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x0100, 0x0020, 0x0010, 0x0008,
-            0x0004, 0x0002, 0x0001,
-        ];
+        use pinch64_sdl::pad_bindings::ACTION_BUTTONS as BITS;
         for (port, state) in ports.iter_mut().enumerate() {
             let (Some(pad), Some(state)) = (pads.pad(port), state) else {
                 continue;
@@ -2457,10 +2877,14 @@ impl DesktopIo {
                 continue;
             }
             self.calibration.correct(pad, state);
+            // Sources that completed a shortcut stay out of the game until
+            // released.
+            let hidden = self.chords.hidden[port];
             let pressed = |source: u8| match source {
+                _ if hidden & (1 << source) != 0 => false,
                 14 => pad.button(Button::East),
                 15 => pad.button(Button::North),
-                16 => pad.axis(sdl3::gamepad::Axis::TriggerRight) > 0x4000,
+                16 => pad.axis(Axis::TriggerRight) > TRIGGER_PRESSED,
                 _ => state.buttons & BITS[usize::from(source)] != 0,
             };
             state.buttons = bindings.0[port]
@@ -2468,6 +2892,29 @@ impl DesktopIo {
                 .zip(BITS)
                 .filter(|(source, _)| pressed(*source))
                 .fold(0, |held, (_, bit)| held | bit);
+        }
+    }
+
+    /// Follow the profile's shortcuts. A change ends any shortcut in use.
+    fn set_shortcuts(&mut self, shortcuts: [u8; SHORTCUTS]) {
+        if self.chords.sources != shortcuts {
+            self.chords.sources = shortcuts;
+            self.chords.back.speed = PadSpeed::default();
+        }
+    }
+
+    /// Speed held on the primary gamepad: a speed shortcut pressed while
+    /// Back is held.
+    fn pad_speed(&self) -> PadSpeed {
+        let present = self.missing & 1 == 0
+            && self
+                .gamepads
+                .as_ref()
+                .is_some_and(|pads| pads.pad(0).is_some());
+        if present {
+            self.chords.back.speed
+        } else {
+            PadSpeed::default()
         }
     }
 
@@ -2531,10 +2978,101 @@ struct Active {
         [u8; gamepad::PORTS],
     )>,
     pacer: Pacer,
+    fast: Option<FastRun>,
+    slow: bool,
+    /// The deadline from the latest timed step is a slow-motion or limited
+    /// fast-forward one, so its wait stays out of paced health.
+    unpaced_deadline: bool,
+    /// The latest 1x step finished late without a rebase, so this step's
+    /// PCM arrives ahead of playback.
+    repaying: bool,
     save_blocked: bool,
     conflicts: u32,
     writes: WriteStatus,
     mixer: Mixer,
+}
+
+/// What a step does with its guest audio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepAudio {
+    Mute,
+    Play,
+    /// Fast-forward sound, kept out of audio health, which describes 1x play.
+    PlayOutsideHealth,
+}
+
+impl StepAudio {
+    /// `sound` is the profile's fast-forward sound setting. Slow motion
+    /// and other unpaced steps stay muted.
+    fn new(halted: bool, paced: bool, fast: bool, sound: bool) -> Self {
+        match (halted, paced, fast && sound) {
+            (true, ..) => Self::Mute,
+            (false, true, _) => Self::Play,
+            (false, false, true) => Self::PlayOutsideHealth,
+            (false, false, false) => Self::Mute,
+        }
+    }
+}
+
+/// Host side of a fast-forward run. Guest work is never changed by it.
+struct FastRun {
+    window_start: Instant,
+    window_ticks: u64,
+    /// When the next picture is due, on a schedule of one per period.
+    next_picture: Option<Instant>,
+    /// Host time the latest step took.
+    step: Duration,
+}
+
+impl FastRun {
+    /// Host interval between published pictures, about one 60 Hz refresh.
+    const PICTURE_PERIOD: Duration = Duration::from_nanos(16_666_667);
+    /// Host time over which speed is measured.
+    const WINDOW: Duration = Duration::from_millis(250);
+
+    fn new(now: Instant, ticks: u64) -> Self {
+        Self {
+            window_start: now,
+            window_ticks: ticks,
+            next_picture: None,
+            step: Duration::ZERO,
+        }
+    }
+
+    /// Whether a step starting at `now` should produce a picture: the one
+    /// whose start is nearest the due time, given the latest step's length.
+    fn picture_due(&self, now: Instant) -> bool {
+        self.next_picture
+            .is_none_or(|due| now + self.step / 2 >= due)
+    }
+
+    /// Record a step from `start` to `end`. A pictured step moves the
+    /// schedule one period on, restarting it from this step when behind.
+    fn finish_step(&mut self, start: Instant, end: Instant, pictured: bool) {
+        self.step = end.saturating_duration_since(start);
+        if pictured {
+            let due = match self.next_picture {
+                Some(due) if start.saturating_duration_since(due) <= Self::PICTURE_PERIOD => due,
+                _ => start,
+            };
+            self.next_picture = Some(due + Self::PICTURE_PERIOD);
+        }
+    }
+
+    /// Guest time over host time once a window completes. Leaving
+    /// fast-forward, which a pause, halt or frame advance does, ends the
+    /// run, so guest time only grows here.
+    fn observe(&mut self, now: Instant, ticks: u64) -> Option<f32> {
+        let host = now.saturating_duration_since(self.window_start);
+        if host < Self::WINDOW {
+            return None;
+        }
+        let guest = ticks.saturating_sub(self.window_ticks) as f64
+            / pinch64_host::GUEST_TICKS_PER_SECOND as f64;
+        self.window_start = now;
+        self.window_ticks = ticks;
+        Some((guest / host.as_secs_f64()) as f32)
+    }
 }
 
 impl Active {
@@ -2608,6 +3146,10 @@ impl Active {
                 progress,
                 state: None,
                 pacer: Pacer::new(60.0),
+                fast: None,
+                slow: false,
+                unpaced_deadline: false,
+                repaying: false,
                 save_blocked: false,
                 conflicts: 0,
                 writes: WriteStatus::default(),
@@ -2615,6 +3157,61 @@ impl Active {
             },
             game_ports,
         ))
+    }
+
+    /// Enter or leave fast-forward before a step. Leaving re-anchors the
+    /// 1x schedule at the current host time so no catch-up burst follows,
+    /// and paced health restarts with an empty audio queue.
+    fn set_fast(&mut self, fast: bool, exchange: &Exchange, now: Instant, ticks: u64) {
+        if fast == self.fast.is_some() {
+            return;
+        }
+        self.mixer.clear(&exchange.audio);
+        let mut output = exchange.output.lock().unwrap();
+        output.reset_worker_run();
+        if fast {
+            self.fast = Some(FastRun::new(now, ticks));
+            // A fast-forward limit paces from here.
+            self.pacer = Pacer::new(60.0);
+            self.repaying = false;
+            output.fast_forward = Some(FastForward::default());
+        } else {
+            self.end_fast(&mut output);
+        }
+    }
+
+    /// Enter or leave slow motion before a step. Either way the schedule
+    /// restarts from now, audio restarts from an empty queue and paced
+    /// health restarts.
+    fn set_slow(&mut self, slow: bool, exchange: &Exchange) {
+        if slow == self.slow {
+            return;
+        }
+        self.mixer.clear(&exchange.audio);
+        let mut output = exchange.output.lock().unwrap();
+        output.reset_worker_run();
+        if slow {
+            self.slow = true;
+            self.pacer = Pacer::new(60.0);
+            self.repaying = false;
+            output.slow_motion = true;
+        } else {
+            self.end_slow(&mut output);
+        }
+    }
+
+    fn end_slow(&mut self, output: &mut Output) {
+        self.slow = false;
+        self.pacer = Pacer::new(60.0);
+        self.repaying = false;
+        output.slow_motion = false;
+    }
+
+    fn end_fast(&mut self, output: &mut Output) {
+        self.fast = None;
+        self.pacer = Pacer::new(60.0);
+        self.repaying = false;
+        output.fast_forward = None;
     }
 
     fn restart(&mut self, exchange: &Exchange) {
@@ -2733,13 +3330,21 @@ impl Active {
     /// drops the request's audio, leaves rumble off and records no pacing,
     /// sampling or worker-run health, since its wait was the player's.
     fn step(&mut self, exchange: &Exchange, wake: &Wake, timed: bool) -> Instant {
+        self.unpaced_deadline = false;
         let start = Instant::now();
-        if timed {
+        let before = self.session.machine().observe_cpu().time.ticks();
+        let fast = timed && exchange.fast_forward.load(Ordering::Relaxed);
+        let slow = timed && !fast && exchange.slow_motion.load(Ordering::Relaxed);
+        self.set_fast(fast, exchange, start, before);
+        self.set_slow(slow, exchange);
+        let picture = self.fast.as_ref().is_none_or(|run| run.picture_due(start));
+        self.session.set_pictures(picture);
+        let paced = timed && !fast && !slow;
+        if paced {
             self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
         }
         let (input, pickup) = exchange.input.lock().unwrap().pickup();
         let ports = input.gameplay(self.presence);
-        let before = self.session.machine().observe_cpu().time.ticks();
         #[cfg(feature = "native-cpu")]
         let outcome = self
             .session
@@ -2750,12 +3355,23 @@ impl Active {
         self.sync_save();
         let batches = self.session.take_audio();
         let halted = matches!(outcome, CartridgeField::Halted(_));
-        if halted || !timed {
-            self.mixer.clear(&exchange.audio);
-        } else {
-            self.mixer.deliver(&exchange.audio, &batches);
+        let sound = exchange.speed.lock().unwrap().fast_audio;
+        match StepAudio::new(halted, paced, fast, sound) {
+            StepAudio::Mute => self.mixer.clear(&exchange.audio),
+            StepAudio::Play => {
+                if std::mem::take(&mut self.repaying) {
+                    // Trim before this step's field so only real backlog goes.
+                    exchange.audio.cap_backlog();
+                }
+                self.mixer.deliver(&exchange.audio, &batches);
+            }
+            StepAudio::PlayOutsideHealth => {
+                self.mixer
+                    .deliver_uncounted(&exchange.audio, &batches, Instant::now())
+            }
         }
-        let delivered_field = outcome == CartridgeField::Field;
+        // A field without a picture keeps the previous frame on screen.
+        let delivered_field = outcome == CartridgeField::Field && picture;
         let frame = if delivered_field {
             self.session
                 .take_frame()
@@ -2800,6 +3416,10 @@ impl Active {
             CartridgeField::Halted(halt) => {
                 report_error!("session stopped: {halt:?}");
                 output.inspect_progress(&self.session, None);
+                if output.phase == Phase::Playing {
+                    // A quick save's result belongs to play.
+                    output.state_result = StateResult::Idle;
+                }
                 output.phase = Phase::Interrupted;
                 output.problem = Problem::GameStopped;
                 output.hold = None;
@@ -2807,8 +3427,10 @@ impl Active {
             CartridgeField::Field => {
                 output.fields += 1;
                 output.pictured = true;
-                output.frame = frame;
-                output.frame_changed = true;
+                if delivered_field {
+                    output.frame = frame;
+                    output.frame_changed = true;
+                }
             }
             CartridgeField::NoField => {}
         }
@@ -2820,8 +3442,52 @@ impl Active {
             output.reset_worker_run();
             return end;
         }
-        let period = pace_for(ticks - before);
+        if let Some(run) = &mut self.fast {
+            run.finish_step(start, end, delivered_field);
+            if let Some(speed) = run.observe(end, ticks) {
+                output.fast_forward = Some(FastForward { speed: Some(speed) });
+            }
+            if halted {
+                self.end_fast(&mut output);
+            }
+            // Paced health describes 1x play only.
+            output.pacing_health.uncapped_requests += 1;
+            drop(output);
+            if delivered_field || halted {
+                wake();
+            }
+            // An unlimited fast-forward never waits. A limit paces each step
+            // at its share of the guest period.
+            let limit = exchange.speed.lock().unwrap().fast_limit;
+            if limit == 0 || halted {
+                return end;
+            }
+            let period = pace_for(ticks - before) * 100 / u32::from(limit);
+            self.unpaced_deadline = true;
+            return end + self.pacer.advance_at(period, end).delay;
+        }
+        if self.slow {
+            // The guest period stretched to the chosen speed. Paced health
+            // describes 1x play only.
+            let speed = exchange.speed.lock().unwrap().slow_speed;
+            let period = pace_for(ticks - before) * 100 / u32::from(speed);
+            let decision = self.pacer.advance_at(period, end);
+            output.pacing_health.slow_requests += 1;
+            self.unpaced_deadline = true;
+            if halted {
+                self.end_slow(&mut output);
+            }
+            drop(output);
+            if delivered_field || halted {
+                wake();
+            }
+            return end + decision.delay;
+        }
+        let elapsed = ticks - before;
+        let period = pace_for(elapsed);
         let decision = self.pacer.advance_at(period, end);
+        // Repaying lag delivers the next fields faster than they play.
+        self.repaying = !decision.late.is_zero() && !decision.rebased;
         let work = end.duration_since(start);
         output.pacing_health.step(decision, work);
         let request = output.pacing_health.requests;
@@ -2838,7 +3504,7 @@ impl Active {
         } else {
             output
                 .worker_run
-                .observe(request, period, work, decision.late);
+                .observe(request, elapsed, period, work, decision);
             output.work_budget.observe(period, work);
         }
         drop(output);
@@ -2996,7 +3662,9 @@ fn run(
             let start = Instant::now();
             let wait = deadline.saturating_duration_since(start);
             let received = requests.recv_timeout(wait);
-            if !wait.is_zero() {
+            // Account the wait by the mode that set its deadline. Paced
+            // health describes 1x play only.
+            if !wait.is_zero() && !active.as_ref().is_some_and(|game| game.unpaced_deadline) {
                 let elapsed = start.elapsed();
                 exchange
                     .output
@@ -3206,6 +3874,7 @@ fn run(
                         } else {
                             // Time spent waiting for the device is not guest lag.
                             session.pacer = Pacer::new(60.0);
+                            session.repaying = false;
                             output.phase = Phase::Playing;
                         }
                         active = Some(session);
@@ -3222,6 +3891,10 @@ fn run(
             }
             Action::Pause => {
                 if let Some(active) = &mut active {
+                    let ticks = active.session.machine().observe_cpu().time.ticks();
+                    active.set_fast(false, exchange, Instant::now(), ticks);
+                    active.set_slow(false, exchange);
+                    active.session.set_pictures(true);
                     active.mixer.clear(&exchange.audio);
                 }
                 let mut output = exchange.output.lock().unwrap();
@@ -3231,6 +3904,9 @@ fn run(
                 }
                 if output.phase == Phase::Playing {
                     output.phase = Phase::Paused;
+                    // A quick save's result belongs to play, as Resume
+                    // clears a paused one.
+                    output.state_result = StateResult::Idle;
                 }
                 output.hold = None;
                 output.pak_run = false;
@@ -3247,6 +3923,14 @@ fn run(
                 if output.hold.is_none() {
                     output.hold = Some(Hold::default());
                     output.rumble_motors.fill(false);
+                    // A held game does no timed work, so the 1x run and its
+                    // window end here even if no step follows before Pause.
+                    output.reset_worker_run();
+                    // Publish the hold and the end of fast-forward together.
+                    if game.fast.is_some() || game.slow {
+                        game.end_fast(&mut output);
+                        game.end_slow(&mut output);
+                    }
                     drop(output);
                     game.mixer.clear(&exchange.audio);
                     continue;
@@ -3268,6 +3952,7 @@ fn run(
                 }
                 if let Some(active) = &mut active {
                     active.pacer = Pacer::new(60.0);
+                    active.repaying = false;
                 }
                 deadline = Instant::now();
                 let mut output = exchange.output.lock().unwrap();
@@ -3393,7 +4078,16 @@ fn run(
             }
             Action::CaptureState | Action::LoadState => {
                 if let Some(active) = &mut active {
+                    // A step can halt the game after a capture was admitted
+                    // in play. Keep the previous state then.
+                    let stopped = {
+                        let output = exchange.output.lock().unwrap();
+                        !matches!(output.phase, Phase::Playing | Phase::Paused)
+                    };
                     let result = match action {
+                        Action::CaptureState if stopped || active.session.halted().is_some() => {
+                            StateResult::CaptureUnavailable
+                        }
                         Action::CaptureState => active.capture_state(),
                         _ => active.load_state(),
                     };
@@ -3401,6 +4095,18 @@ fn run(
                         active.mixer.clear(&exchange.audio);
                     }
                     let mut output = exchange.output.lock().unwrap();
+                    // A capture during play continues on a fresh schedule,
+                    // so the capture time is no catch-up burst, and a
+                    // fast-forward speed reading leaves it out too.
+                    if output.phase == Phase::Playing {
+                        output.reset_worker_run();
+                        active.pacer = Pacer::new(60.0);
+                        active.repaying = false;
+                        deadline = Instant::now();
+                        if let Some(fast) = &mut active.fast {
+                            *fast = FastRun::new(deadline, output.guest_ticks);
+                        }
+                    }
                     output.vulkan = VulkanDevice::attached(&active.session);
                     output.has_state = active.state.is_some();
                     output.finish_state_action(result, active.session.halted().is_some());
@@ -3425,9 +4131,16 @@ fn run(
                     let mut output = exchange.output.lock().unwrap();
                     if output.phase == Phase::Playing {
                         output.phase = Phase::Paused;
+                        output.state_result = StateResult::Idle;
                     }
                     output.hold = None;
-                    let game = active.as_ref().unwrap();
+                    let game = active.as_mut().unwrap();
+                    if game.fast.is_some() || game.slow {
+                        output.reset_worker_run();
+                        game.end_fast(&mut output);
+                        game.end_slow(&mut output);
+                    }
+                    game.session.set_pictures(true);
                     output.inspect_progress(&game.session, None);
                     output.audio_health = game.mixer.health;
                     if game.save_blocked {
@@ -3841,6 +4554,8 @@ mod tests {
 
     #[test]
     fn a_transfer_pak_lasts_for_the_window_and_keeps_the_saved_accessory() {
+        // `open` prepares desktop input, which initializes SDL on this thread.
+        let _devices = DESKTOP_IO_TEST.lock().unwrap();
         let mut player = Player::new(|| {}).unwrap();
         player.saved_setup = Some(Setup {
             paks: [2, 1, Setup::AUTO_PAK, 0],
@@ -4076,6 +4791,30 @@ mod tests {
             player.exchange.output.lock().unwrap().phase = Phase::Home;
             player.observe(true);
         }
+        // A loss during a quick save pauses as soon as the capture ends.
+        player.set_pause_on_disconnect(true);
+        let primary = attach();
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = Phase::Playing;
+            output.active_presence = [Auto, Auto, Auto, Auto];
+        }
+        player.observe(true);
+        player.exchange.output.lock().unwrap().pending = Pending::CapturingState;
+        drop(primary);
+        assert_eq!(player.observe(true).pending, Pending::CapturingState);
+        assert!(requests.try_recv().is_err());
+        player.exchange.output.lock().unwrap().pending = Pending::None;
+        assert_eq!(player.observe(true).pending, Pending::Pausing);
+        assert!(matches!(requests.try_recv(), Ok(Action::Pause)));
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.pending = Pending::None;
+            output.phase = Phase::Home;
+        }
+        player.observe(true);
+        player.set_pause_on_disconnect(false);
+
         // A keyboard and one pad can play together without a second
         // physical pad to swap with. Keep reserved seats out of the move.
         let pad = attach();
@@ -4291,6 +5030,423 @@ mod tests {
         assert_eq!(io.pump(None, false, None, false).0, [None; gamepad::PORTS]);
     }
 
+    #[test]
+    fn a_quick_save_during_play_keeps_the_controls_live() {
+        assert!(controls_live(Phase::Playing, Pending::None));
+        assert!(controls_live(Phase::Playing, Pending::CapturingState));
+        assert!(!controls_live(Phase::Playing, Pending::LoadingState));
+        assert!(!controls_live(Phase::Paused, Pending::None));
+        assert!(!controls_live(Phase::Paused, Pending::CapturingState));
+    }
+
+    fn check_state_hotkeys(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let connection = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Quick state test")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([
+                        Button::Back,
+                        Button::LeftShoulder,
+                        Button::RightShoulder,
+                        Button::North,
+                    ]),
+            )
+            .unwrap();
+        let pad = joysticks.open(connection.id()).unwrap();
+        // Virtual buttons follow SDL's button order, not the list order.
+        const Y: u32 = 0;
+        const BACK: u32 = 1;
+        const LB: u32 = 2;
+        const RB: u32 = 3;
+        let l = guest_button(Button::LeftShoulder).unwrap();
+        let r = guest_button(Button::RightShoulder).unwrap();
+        let game = Some(ControllerMenu::Game);
+        let bindings = PadBindings::default();
+        let play = |io: &mut DesktopIo| {
+            let (mut ports, commands, _) = io.pump(game, false, None, true);
+            io.map_gamepad(&mut ports, &bindings);
+            (ports[0].unwrap().buttons, commands)
+        };
+        play(io);
+
+        // Bumpers alone stay game controls.
+        pad.set_virtual_button(RB, true).unwrap();
+        assert_eq!(play(io), (r, vec![]));
+        pad.set_virtual_button(RB, false).unwrap();
+        play(io);
+
+        // Back with the right bumper saves, and the bumper stays out of the
+        // game until released, even after Back. Back's release then does
+        // not pause.
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_button(RB, true).unwrap();
+        assert_eq!(play(io), (0, vec![MenuCommand::QuickSave]));
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
+        pad.set_virtual_button(RB, false).unwrap();
+        play(io);
+        pad.set_virtual_button(RB, true).unwrap();
+        assert_eq!(play(io), (r, vec![]));
+        pad.set_virtual_button(RB, false).unwrap();
+        play(io);
+
+        // Back with the left bumper loads.
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_button(LB, true).unwrap();
+        assert_eq!(play(io), (0, vec![MenuCommand::QuickLoad]));
+        pad.set_virtual_button(LB, false).unwrap();
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
+
+        // Back with the top face button (Y) takes a screenshot, and Y stays out
+        // of the game until released.
+        // Y has no default control, so bind it to Z (source 15, Z's slot).
+        let y_bound = PadBindings::default().bind(0, 2, 15).unwrap();
+        let play_y = |io: &mut DesktopIo| {
+            let (mut ports, commands, _) = io.pump(game, false, None, true);
+            io.map_gamepad(&mut ports, &y_bound);
+            (ports[0].unwrap().buttons & 0x2000, commands)
+        };
+        pad.set_virtual_button(BACK, true).unwrap();
+        play_y(io);
+        pad.set_virtual_button(Y, true).unwrap();
+        assert_eq!(play_y(io), (0, vec![MenuCommand::Screenshot]));
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play_y(io), (0, vec![]));
+        pad.set_virtual_button(Y, false).unwrap();
+        play_y(io);
+        pad.set_virtual_button(Y, true).unwrap();
+        assert_eq!(play_y(io), (0x2000, vec![]));
+        pad.set_virtual_button(Y, false).unwrap();
+        play_y(io);
+
+        // A bumper already held when Back goes down stays in the game, and
+        // Back still pauses on release.
+        pad.set_virtual_button(LB, true).unwrap();
+        play(io);
+        pad.set_virtual_button(BACK, true).unwrap();
+        assert_eq!(play(io), (l, vec![]));
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (l, vec![MenuCommand::TogglePause]));
+        pad.set_virtual_button(LB, false).unwrap();
+        play(io);
+
+        // Rebound shortcuts follow their sources: the top face button saves,
+        // the right bumper takes a screenshot and the left bumper holds
+        // fast-forward until released.
+        io.set_shortcuts([8, 2, 15, 16, 9]);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_button(Y, true).unwrap();
+        assert_eq!(play(io), (0, vec![MenuCommand::QuickSave]));
+        pad.set_virtual_button(RB, true).unwrap();
+        assert_eq!(play(io), (0, vec![MenuCommand::Screenshot]));
+        pad.set_virtual_button(LB, true).unwrap();
+        assert_eq!(play(io), (0, vec![]));
+        assert!(io.pad_speed().fast);
+        pad.set_virtual_button(LB, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
+        assert_eq!(io.pad_speed(), PadSpeed::default());
+        pad.set_virtual_button(Y, false).unwrap();
+        pad.set_virtual_button(RB, false).unwrap();
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
+        // The left bumper is a game control again once released.
+        pad.set_virtual_button(LB, true).unwrap();
+        assert_eq!(play(io), (l, vec![]));
+        pad.set_virtual_button(LB, false).unwrap();
+        play(io);
+        io.set_shortcuts(Shortcut::DEFAULTS);
+
+        // A shortcut's button stays out of the game when its gamepad moves
+        // to another port, and the gamepad taking its place is not masked.
+        let partner = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Swap partner pad")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([Button::LeftShoulder]),
+            )
+            .unwrap();
+        let other = joysticks.open(partner.id()).unwrap();
+        let ports = |io: &mut DesktopIo| {
+            let (mut ports, commands, _) = io.pump(game, false, None, true);
+            io.map_gamepad(&mut ports, &bindings);
+            assert!(commands.is_empty());
+            [0, 1].map(|port| ports[port].map(|state| state.buttons))
+        };
+        assert_eq!(ports(io), [Some(0), Some(0)]);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_button(LB, true).unwrap();
+        assert_eq!(play(io), (0, vec![MenuCommand::QuickLoad]));
+        pad.set_virtual_button(BACK, false).unwrap();
+        other.set_virtual_button(0, true).unwrap();
+        assert_eq!(ports(io), [Some(0), Some(l)]);
+        assert!(io.move_pad(0, 1, false));
+        assert_eq!(ports(io), [Some(l), Some(0)]);
+        pad.set_virtual_button(LB, false).unwrap();
+        ports(io);
+        pad.set_virtual_button(LB, true).unwrap();
+        assert_eq!(ports(io), [Some(l), Some(l)]);
+        pad.set_virtual_button(LB, false).unwrap();
+        other.set_virtual_button(0, false).unwrap();
+        assert!(io.move_pad(0, 1, false));
+        assert_eq!(ports(io), [Some(0), Some(0)]);
+        drop(other);
+        drop(partner);
+        drop(pad);
+        drop(connection);
+        io.pump(None, false, None, false);
+    }
+
+    fn check_home_activate(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let attach = |name| {
+            let connection = joysticks
+                .attach_virtual_joystick(
+                    // SDL keys virtual pad mappings on the first bytes of
+                    // the name, so the two names differ at once.
+                    VirtualJoystickDescription::new()
+                        .name(name)
+                        .joystick_type(JoystickType::Gamepad)
+                        .with_buttons([Button::South]),
+                )
+                .unwrap();
+            let pad = joysticks.open(connection.id()).unwrap();
+            (connection, pad)
+        };
+        const SOUTH: u32 = 0;
+        let press = |io: &mut DesktopIo, pad: &sdl3::joystick::Joystick, menu| {
+            pad.set_virtual_button(SOUTH, true).unwrap();
+            let commands = io.pump(menu, false, None, false).1;
+            pad.set_virtual_button(SOUTH, false).unwrap();
+            io.pump(menu, false, None, false);
+            commands
+        };
+        let (first_connection, first) = attach("Home leave first");
+        io.pump(None, false, None, false);
+        let (second_connection, second) = attach("Second home leave");
+        io.pump(None, false, None, false);
+        // Home without a failure to leave ignores the button.
+        assert_eq!(press(io, &first, None), vec![]);
+        let home = Some(ControllerMenu::Home);
+        io.pump(home, false, None, false);
+        assert_eq!(press(io, &first, home), vec![MenuCommand::Activate]);
+        // The gamepad left on controller 2 can leave too.
+        drop(first);
+        drop(first_connection);
+        io.pump(home, false, None, false);
+        assert_eq!(press(io, &second, home), vec![MenuCommand::Activate]);
+        drop(second);
+        drop(second_connection);
+        io.pump(None, false, None, false);
+    }
+
+    fn check_speed_hotkeys(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let connection = joysticks
+            .attach_virtual_joystick(
+                // SDL keys virtual pad mappings on the first few bytes of
+                // the name, so this name must not start as another check's.
+                VirtualJoystickDescription::new()
+                    .name("Speed hotkey test")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([Button::Back])
+                    .with_axes([Axis::TriggerLeft, Axis::TriggerRight]),
+            )
+            .unwrap();
+        let pad = joysticks.open(connection.id()).unwrap();
+        // SDL packs the selected virtual buttons and axes in order.
+        const BACK: u32 = 0;
+        const LEFT: u32 = 0;
+        const RIGHT: u32 = 1;
+        let game = Some(ControllerMenu::Game);
+        let fast = PadSpeed {
+            fast: true,
+            slow: false,
+        };
+        let slow = PadSpeed {
+            fast: false,
+            slow: true,
+        };
+        // The right trigger also drives a remapped C right here.
+        let bindings = PadBindings::default().bind(0, 13, 16).unwrap();
+        let play = |io: &mut DesktopIo| {
+            let (mut ports, commands, _) = io.pump(game, false, None, true);
+            io.map_gamepad(&mut ports, &bindings);
+            (ports[0].unwrap().buttons, commands, io.pad_speed())
+        };
+        play(io);
+
+        // Triggers alone stay game controls.
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0x2001, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        play(io);
+
+        // Back with a trigger changes speed and hides that trigger from the
+        // game. Releasing Back afterwards does not pause.
+        pad.set_virtual_button(BACK, true).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0, vec![], fast));
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+
+        // A trigger pressed just after Back, with both events in one drain,
+        // still counts. SDL's live state is ahead of the queued Back press.
+        pad.set_virtual_button(BACK, true).unwrap();
+        io.events.pump_events();
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0, vec![], fast));
+        // A speed trigger stays out of the game until it is released, even
+        // after Back.
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        play(io);
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io), (1, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        play(io);
+
+        // A trigger already held when Back goes down, such as Z, stays a
+        // game control, and releasing Back still pauses.
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        play(io);
+        pad.set_virtual_button(BACK, true).unwrap();
+        assert_eq!(play(io), (0x2000, vec![], PadSpeed::default()));
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(
+            play(io),
+            (0x2000, vec![MenuCommand::TogglePause], PadSpeed::default())
+        );
+        // Pressed again while Back is held, it changes speed.
+        pad.set_virtual_button(BACK, true).unwrap();
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        play(io);
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0, vec![], slow));
+        pad.set_virtual_button(BACK, false).unwrap();
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+
+        // Rebound to commands and to the other trigger, triggers act once
+        // per press: a held trigger that moves does not repeat, and one
+        // held before Back, even if it moves, stays a game control.
+        io.set_shortcuts([2, 9, 16, 8, 15]);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(
+            play(io),
+            (0, vec![MenuCommand::QuickSave], PadSpeed::default())
+        );
+        pad.set_virtual_axis(RIGHT, 0x6000).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0, vec![], fast));
+        // A change of shortcuts ends the speed, but the trigger stays out of
+        // the game until released.
+        io.set_shortcuts(Shortcut::DEFAULTS);
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        pad.set_virtual_axis(RIGHT, i16::MIN).unwrap();
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![], PadSpeed::default()));
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        play(io);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_axis(LEFT, 0x6000).unwrap();
+        assert_eq!(play(io), (0x2000, vec![], PadSpeed::default()));
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(
+            play(io),
+            (0x2000, vec![MenuCommand::TogglePause], PadSpeed::default())
+        );
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        play(io);
+
+        // Back alone pauses when released.
+        pad.set_virtual_button(BACK, true).unwrap();
+        assert!(play(io).1.is_empty());
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io).1, [MenuCommand::TogglePause]);
+
+        // Back that resumed from the pause menu does not pause again when
+        // it is released in play.
+        pad.set_virtual_button(BACK, true).unwrap();
+        let pause = Some(ControllerMenu::Pause);
+        assert_eq!(
+            io.pump(pause, true, None, true).1,
+            [MenuCommand::TogglePause]
+        );
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert!(play(io).1.is_empty());
+
+        // A speed trigger moved to another port with its gamepad stays out
+        // of the game there until released.
+        let partner = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Trigger swap partner")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([Button::South]),
+            )
+            .unwrap();
+        let second = |io: &mut DesktopIo| {
+            let (mut ports, _, _) = io.pump(game, false, None, true);
+            io.map_gamepad(&mut ports, &bindings);
+            ports[1].unwrap().buttons
+        };
+        second(io);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        assert_eq!(play(io), (0, vec![], slow));
+        pad.set_virtual_button(BACK, false).unwrap();
+        play(io);
+        assert!(io.move_pad(0, 1, false));
+        assert_eq!(second(io), 0);
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        second(io);
+        pad.set_virtual_axis(LEFT, i16::MAX).unwrap();
+        assert_eq!(second(io), 0x2000);
+        pad.set_virtual_axis(LEFT, i16::MIN).unwrap();
+        second(io);
+        assert!(io.move_pad(0, 1, false));
+        drop(partner);
+        play(io);
+
+        // Removing the pad mid-chord forgets it, so the next primary's
+        // Back release cannot pause.
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
+        assert_eq!(play(io).2, fast);
+        drop(pad);
+        drop(connection);
+        io.pump(game, false, None, true);
+        assert!(!io.chords.back.armed);
+        assert_eq!(io.pad_speed(), PadSpeed::default());
+        io.pump(None, false, None, false);
+    }
+
     fn check_primary_reconnect(io: &mut DesktopIo) {
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
@@ -4353,7 +5509,10 @@ mod tests {
             io.pump(game, false, None, true).0[0].unwrap().buttons,
             0x8000
         );
+        // During play Back pauses when released.
         primary.set_virtual_button(BACK, true).unwrap();
+        assert!(io.pump(game, false, None, true).1.is_empty());
+        primary.set_virtual_button(BACK, false).unwrap();
         assert_eq!(
             io.pump(game, false, None, true).1,
             [MenuCommand::TogglePause]
@@ -4587,6 +5746,35 @@ mod tests {
     }
 
     #[test]
+    fn home_activates_only_when_the_frontend_asks() {
+        let mut player = Player::new(|| {}).unwrap();
+        player.set_keys(0, false, true);
+        for _ in 0..2 {
+            assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
+        }
+        player.set_home_activate(true);
+        // The first sample settles the new menu.
+        assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
+        let menu = player.sample_menu(Phase::Home, Pending::None).0.unwrap();
+        assert_eq!(menu_command(menu, Button::South), MenuCommand::Activate);
+        assert_eq!(menu_command(menu, Button::DPadDown), MenuCommand::None);
+        // Only an idle, focused Home.
+        assert!(
+            player
+                .sample_menu(Phase::Home, Pending::Opening)
+                .0
+                .is_none()
+        );
+        player.set_keys(0, false, false);
+        assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
+        player.set_keys(0, false, true);
+        player.set_home_activate(false);
+        for _ in 0..2 {
+            assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
+        }
+    }
+
+    #[test]
     fn archive_controls_arm_only_in_the_focused_chooser() {
         let mut player = Player::new(|| {}).unwrap();
         player.set_keys(0, false, true);
@@ -4658,36 +5846,43 @@ mod tests {
     fn worker_run_separates_cost_from_late_bursts_and_session_peaks() {
         let mut output = Output::default();
         let mut pacer = Pacer::new(60.0);
-        let ns = Duration::from_nanos;
+        let ms = Duration::from_millis;
+        let ticks = 937_500; // 10 ms at 93.75 MHz
         let origin = Instant::now() + Duration::from_secs(1);
         // A slow start rebases the pacer on a known instant. Preserve the
         // larger session peak, but start the next observation with no debt.
-        let startup = pacer.advance_at(ns(10), origin);
+        let startup = pacer.advance_at(ms(10), origin);
         assert!(startup.rebased);
-        output.pacing_health.step(startup, ns(500));
-        output.worker_run.observe(1, ns(10), ns(500), startup.late);
+        output.pacing_health.step(startup, ms(500));
+        output
+            .worker_run
+            .observe(1, ticks, ms(10), ms(500), startup);
         output.reset_worker_run();
 
-        // With 10 ns periods the deadlines are 10, 20, 30, then 81 after
-        // the rebase at 71. A short request at 25 is still late. Finishing
-        // on the deadline at 91 splits the two bursts.
-        for (end, work) in [
-            (20, 20),
-            (25, 5),
-            (71, 46),
-            (85, 14),
-            (91, 6),
-            (101, 10),
-            (141, 40),
+        // With 10 ms periods the deadlines are 10, 20, 30, then 201 after
+        // the rebase at 191, past the 160 ms allowance. A short request at
+        // 25 is still late. Finishing on the deadline at 211 splits the two
+        // bursts.
+        for (end, work, rebased, remaining) in [
+            (20, 20, 0, 10),
+            (25, 5, 0, 5),
+            (191, 166, 161, 0),
+            (205, 14, 161, 4),
+            (211, 6, 161, 0),
+            (221, 10, 161, 0),
+            (261, 40, 161, 30),
         ] {
-            let decision = pacer.advance_at(ns(10), origin + ns(end));
-            output.pacing_health.step(decision, ns(work));
+            let decision = pacer.advance_at(ms(10), origin + ms(end));
+            output.pacing_health.step(decision, ms(work));
             output.worker_run.observe(
                 output.pacing_health.requests,
-                ns(10),
-                ns(work),
-                decision.late,
+                ticks,
+                ms(10),
+                ms(work),
+                decision,
             );
+            assert_eq!(output.worker_run.rebased_late_ns, rebased * 1_000_000);
+            assert_eq!(output.worker_run.remaining_late_ns, remaining * 1_000_000);
         }
         let totals = output.pacing_health;
         assert_eq!(
@@ -4697,6 +5892,7 @@ mod tests {
         assert_eq!(totals.max_late_ns, startup.late.as_nanos() as u64);
         let run = output.worker_run;
         assert_eq!((run.requests, run.late_requests), (7, 5));
+        assert_eq!(run.guest_ticks, 6_562_500);
         assert_eq!(
             (
                 run.late_bursts,
@@ -4705,8 +5901,8 @@ mod tests {
             ),
             (2, 4, 1)
         );
-        assert_eq!((run.max_work_ns, run.max_work_request), (46, 4));
-        assert_eq!((run.max_late_ns, run.max_late_request), (41, 4));
+        assert_eq!((run.max_work_ns, run.max_work_request), (166_000_000, 4));
+        assert_eq!((run.max_late_ns, run.max_late_request), (161_000_000, 4));
         assert_eq!(
             (
                 run.work_over_period,
@@ -4715,18 +5911,31 @@ mod tests {
             ),
             (4, 2, 1)
         );
+        // At 461 the next deadline of 241 is missed by another 220 ms.
+        let decision = pacer.advance_at(ms(10), origin + ms(461));
+        output
+            .worker_run
+            .observe(9, ticks, ms(10), ms(200), decision);
+        assert_eq!(output.worker_run.rebased_late_ns, 381_000_000);
+        assert_eq!(output.worker_run.remaining_late_ns, 0);
     }
 
     #[test]
     fn worker_run_uses_each_guest_period_and_keeps_first_peaks() {
         let mut run = WorkerRun::default();
-        let ns = Duration::from_nanos;
-        run.observe(60, ns(20), ns(20), ns(0));
+        let ms = Duration::from_millis;
+        let decision = |late| PaceDecision {
+            delay: Duration::ZERO,
+            late: ms(late),
+            rebased: false,
+        };
+        run.observe(60, 1_875_000, ms(20), ms(20), decision(0));
         assert_eq!((run.max_late_ns, run.max_late_request), (0, 0));
-        run.observe(61, ns(5), ns(20), ns(15));
-        run.observe(62, ns(10), ns(10), ns(15));
-        assert_eq!((run.max_work_ns, run.max_work_request), (20, 60));
-        assert_eq!((run.max_late_ns, run.max_late_request), (15, 61));
+        run.observe(61, 468_750, ms(5), ms(20), decision(15));
+        run.observe(62, 937_500, ms(10), ms(10), decision(15));
+        assert_eq!(run.guest_ticks, 3_281_250);
+        assert_eq!((run.max_work_ns, run.max_work_request), (20_000_000, 60));
+        assert_eq!((run.max_late_ns, run.max_late_request), (15_000_000, 61));
         assert_eq!(run.work_over_period, 1);
         assert_eq!(run.work_over_two_periods, 1);
         assert_eq!(run.work_over_four_periods, 0);
@@ -4751,6 +5960,9 @@ mod tests {
         let io = center_tests::check_center(DesktopIo::new().unwrap());
         let mut io = check_disconnect_pause(io);
         check_gameplay_stick_range(&mut io);
+        check_speed_hotkeys(&mut io);
+        check_home_activate(&mut io);
+        check_state_hotkeys(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);
         let io = rumble_tests::check_launch_presence(io);

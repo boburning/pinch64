@@ -240,6 +240,21 @@ plain run is slower than real time here, so this host shows only relative
 cost: real-time headroom needs a supported-floor device with a hardware
 GPU.
 
+On a hardware GPU the same four-player title is bound by emulation, not
+rendering. On an AMD RX 9070 XT under Windows (1,800 rendered fields, port
+2 four requests late, so 600 rollbacks replay 2,399 requests), a plain run
+took 26.8 s. Of that, RDP publication and scanout took about 2 s, and the
+rest was the CPU and RSP. A first execution or a replay cost about 12 ms at
+p50 and a restore about 4 ms. The native CPU engine ran about a tenth of
+the title's instructions and was no faster than the reference engine.
+Rollback took about 72 s on either engine when it waited for every
+replayed picture. Waiting for none saved about 0.5 ms per replay and about
+4% of the wall time. Real
+time for this script would need replays of about 2.5 ms, so the remaining
+lever is faster emulation, not rendering. Fewer mispredictions also help:
+the script changes a late port every three requests, more often than real
+play.
+
 Evaluate reuse before dirty pages/deltas or copy-on-write. Dirty tracking must
 include CPU, cache writeback, DMA, mirrored/imported GPU and hidden writes;
 full restore and a hardware-derived workload provide a correctness control.
@@ -480,13 +495,25 @@ seat in any peer stops the whole room before any peer boots. A direct room
 refused the same faults in its last peer, but a fault between two later
 peers was found only after an earlier peer had booted. Each pinned key is
 bound to its seat, so a peer cannot claim another peer's ports. When a
-guest leaves or goes silent, the host stops the room before the first
-request no peer can run, the guest's held entries plus the delay, and
-tells the other guests on a stream it waits to see acknowledged. Every
-remaining peer stopped at the same request with matching state. The host's own departure
-still ends the room without an agreed stop. A guest or the host can ask
-for a pause: the host picks a request no peer can have passed and
-withholds later entries from each guest until it has heard of the pause.
+guest leaves or goes silent, the host finds the first request no peer
+can run with that guest's inputs, its held entries plus the delay. As the
+owner chose, the room goes on: from there every peer runs that guest's
+ports at rest, and the host tells the other guests on a stream it waits to
+see acknowledged. Every remaining peer switched at the same request and
+matched a plain run with the same switch to the end. A host setting
+stops the room at that request instead, as the trial first did. When the
+host itself leaves or is lost, a standby guest takes over. The host
+agrees up to two at setup from the guests that offer, first to last, and
+gives every guest their keys and seats, and each standby guest every other
+guest's, so rooms of invited guests survive the host's loss as well. If
+the first standby guest is lost with the host, the second takes over once
+it and the other guests have tried the first for a fixed window. The
+other guests link to the standby guest that takes over, under a new
+epoch, and pool what they hold of every seat that is gone, the host's and
+any guest's that did not link; the room stops where those inputs end, as
+for a guest's departure. A guest or the host can ask for a pause: the
+host picks a request no peer can have passed and withholds later entries
+from each guest until it has heard of the pause.
 Every peer waits there, and the host resumes them together once all wait.
 Every peer then matched a plain run at every field, also at delay 1 under
 30% loss. A guest whose link drops can link again with its pinned key within a
@@ -494,6 +521,44 @@ configured window. Unless a stop or pause is already agreed, the host
 keeps its seat meanwhile, checks the hello as at
 setup and gives the link a new epoch. Every peer then matched a plain run
 at every field. After the window the room stops as for a departure.
+A guest that restarted and lost its machine can take the seat back the same
+way: the host sends its confirmed machine state and the guest's own held
+entries, and the guest runs on from the host's next request. Every peer,
+the restarted one from there, then matched a plain run.
+A host-routed host can also give each guest seat an invitation instead of
+a pinned guest key: its address, key pin and seat, the guest's seat, an
+expiry and a secret. The guest pins the host from it and shows the secret
+only inside that TLS session, and the host binds the guest's key to the
+seat on first use. Expired, wrong, reused and forged invitations stopped
+the room before it booted, and no peer printed a secret.
+With latency injected under QUIC, the host can choose the delay at setup
+from its links' round-trip estimates: the longest round trip in requests,
+plus one. In one round with 10 to 50 ms each way, clean, with loss and
+with jitter, that kept 49 of 54 rooms on pace, where a fixed delay of 2
+left every 25 and 50 ms room late for every request. The miss rate varied
+between runs, a room that fell behind never caught up, and jitter often
+needed more margin with four peers. The host can also raise the delay
+during the session, at a pause of no length that every peer agrees: the
+requests the raise leaves without a new entry hold the last one applied,
+so no entry already sent is skipped or replayed. When latency rose from 10
+to 50 ms, in one round of five rooms a size, all five two-peer rooms
+that raised the delay kept pace, and none of the ten rooms without it
+did. Three of five four-peer rooms fell behind after the raise, which
+starts their pacing again, for a cause not yet established. The trial
+does not lower the delay, which would skip or merge entries already sent.
+A peer can also [run ahead with rollback](../tools/quic-trial/README.md#rollback-over-the-transport):
+it runs each request on its pace with a remote entry it lacks predicted
+as that port's last held entry, keeps the machine state from before every
+unconfirmed request, and on a different entry restores the state before
+the first wrong request and runs forward again, reporting only confirmed
+digests. All 80 rollback and delay rooms in two rounds matched a plain
+run, but no rollback room kept 60 Hz pace on the 4-vCPU container: a
+request already took about 11 ms of the 16.7 ms field there, and each
+misprediction runs requests again. Rollback rooms with almost no
+mispredictions fell behind too, for a cause not yet established. On that host
+the delay profile, with a delay that covers the round trip, is the one
+that keeps pace; real-GPU headroom for rollback is still owner-only
+evidence.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and
@@ -511,6 +576,93 @@ reachable, guests need one link and a fixed upload, and admission happens
 in one place before boot. Keep direct links as a later option for rooms
 where the extra hop matters. Measure that hop on real networks, together
 with the paced latency above, before choosing it.
+
+### Observed envelope
+
+This is what the [QUIC trial](../tools/quic-trial/README.md#results) has
+shown as of December 2026 (main at 61876070). Every room ran the trial's
+history guest, a small test program with all four ports connected, mostly
+for 240 fields. No commercial game has run over the transport, and none
+of this is product code.
+
+| Area | Observed | Not observed |
+| --- | --- | --- |
+| Platforms | Linux in a 4-vCPU cloud container; Windows 11 and WSL on one 8-core PC | macOS, Android, two separate machines |
+| Address families | IPv4 loopback; IPv6 loopback in WSL and on Windows; a global IPv6 address between peers all in WSL or all in Windows; IPv4 between WSL and Windows over the PC's LAN address; IPv6 between WSL and Windows, which did not link | IPv6 between machines; mixed IPv4/IPv6 rooms |
+| Transport | Quinn 0.11.12 over UDP, TLS 1.3 with pinned self-signed keys or invitations | NAT traversal, restrictive or carrier-grade NAT, blocked UDP, signalling, a separate relay server (for example TURN) |
+| Topology | 2 to 4 peers, host-routed and direct, a peer holding one or more ports | Spectators |
+| Network profiles | Injected loss (for example 5, 10, 30 and 50%), reordering, malformed datagrams, one-way latency with jitter (10 to 50 ms at 60 Hz; up to 500 ms at 20 Hz), latency rising from 10 to 50 ms | Real internet paths, Wi-Fi, address or interface changes during a session |
+| Timing modes | Fixed delays (for example 0, 1, 2, 4 and 8), a delay chosen at setup from round trips, one raise during a session, rollback with a window of 8 (2 and 4 peers, host-routed) | Lowering the delay; more than one raise; a raise or rollback combined with a pause, rejoin, restart or host loss; rollback with a departure; peers mixing delay and rollback; rollback that keeps 60 Hz on the container's CPU |
+| Recovery (host-routed rooms only) | Departure with neutral controls or a stop; pause and resume; rejoin within a window; a restarted guest resuming from the host's state; host loss, where a standby guest (up to two agreed) takes over and stops the room at a common request | Any recovery in direct rooms; play continuing after the host's loss; any room with a save or Pak; resync after a digest mismatch |
+
+Every recovery case the trial's room driver runs matched, on its slice's
+final build, a plain run with the same switch or stop; a restarted guest
+matched from its resume. One uneven host-loss room under a chosen delay
+matched in state but could not show pooling; three reruns passed. Every
+refusal at setup (keys, contract, delay, seats, invitations) stopped a
+host-routed room before any peer booted. The cases known to fail are listed under the trial's
+[Not covered](../tools/quic-trial/README.md#not-covered). The delay,
+raise and rollback pacing figures come only from the cloud container,
+where a request took about 11 ms of the 16.7 ms field, the trial's hash
+of the whole state included. The WSL and Windows runs checked matching
+and link latency; there, a Windows peer linked to WSL peers waited for an
+entry at nearly every request, for a cause not known. None of this
+predicts real networks or real-GPU hosts.
+
+### Later features: dispositions
+
+M6-05 records a disposition for each later feature; the policy behind
+them is under [Pacing, interruption and later features](#pacing-interruption-and-later-features).
+None is adopted into the product. Each one is reopened only on the
+condition given.
+
+- **Controlled resync: deferred.** The trial sends a restarted guest the
+  host's confirmed machine state and the guest runs on to match, which
+  shows the transfer. A resync after a mismatch also needs the product's
+  digest and divergence path (see the
+  [session contract](#deterministic-session-contract)), bounded bytes and
+  time measured with a commercial game's state, and every peer checking
+  the result. Reopen when the product has room sessions under
+  [M6-04](https://github.com/boburning/pinch64/issues/412).
+- **Spectators: deferred.** A spectator needs the state import above plus
+  a confirmed input stream for a peer that owns no port and never holds up
+  confirmation. The trial has no such role. Reopen after product rooms
+  exist and players ask for it.
+- **Late join: deferred.** The session contract keeps topology fixed
+  online until every transition can be ordered, agreed and replayed, and
+  trial invitations work only at setup. Resuming a seat the host kept
+  shows how state arrives, but a new player taking a port mid-session
+  depends on how each game handles a controller appearing. Reopen with
+  per-game evidence and a reassignment flow with explicit host and player
+  approval.
+- **Host migration: deferred (trial only).** In host-routed trial rooms,
+  pinned or invited, a standby guest agreed at setup takes over after the
+  host's loss and the room ends consistently at a common request. The
+  product does not adopt it: play does not continue after the takeover;
+  machine state, saves and Paks stay with each peer; a host lost during
+  a pause or while a switch to rest is on the way fails the room; the
+  standby guest is chosen by lowest port without checking that every
+  guest can reach its address; a second standby guest that cannot reach a
+  live first one splits the room, and so does a standby guest whose own
+  link to the host alone fails; losing every standby guest fails the
+  room; and late detection of the loss is untested. Reopen once product rooms exist, with those gaps closed or
+  accepted.
+- **Confirmed replay sharing: deferred.** Headless runs already record their
+  setup and input script in one file (`--movie-out`), and the headless
+  [rollback reference](TESTING.md#rollback-reference) reports a trace of
+  confirmed requests. Sharing one from a room needs negotiated setup,
+  consent and output without ROM, firmware, credentials or saves, as
+  [below](#pacing-interruption-and-later-features). No network trial was
+  run. Reopen with the product's replay format.
+- **Public matchmaking: not pursued.** It needs a hosted service,
+  moderation and an operator, which this package does not authorize.
+  Private ways in (LAN discovery, direct endpoint entry and invitations,
+  with short codes still to be evaluated) remain the plan; only pinned
+  keys and invitations exist, and only in the trial. The permission and operating-cost
+  analysis that must precede any hosted commitment (see
+  [Standalone rooms and networking](#standalone-rooms-and-networking)) has
+  not been done. Reopen only with an owner decision on hosting and its
+  costs.
 
 ### Pacing, interruption and later features
 

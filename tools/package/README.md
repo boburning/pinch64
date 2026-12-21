@@ -76,6 +76,27 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   Compare on the same host with the same toolchain. A successful offline
   comparison writes a `.source-sha256` file next to the player with the
   player archive digest and the digest of every source path and file body.
+- `--pgo` optimizes the player with a host profile. Install the toolchain's
+  profile tools first with `rustup component add llvm-tools-preview`. The
+  script builds an instrumented player and headless diagnostic in **one**
+  Cargo command and fails unless every player crate keeps the same features
+  there. A profile only applies to identically built crates. It then runs the
+  headless diagnostic without rendering on the benchmark images that
+  `tools/bench/roms.py` generates, 45 fields each, by name from their
+  directory so the build path cannot change the counts, with `PINCH64_*`
+  overrides removed. It merges the profiles in name order and leaves out
+  functions whose symbol names contain `cranelift` or `RandomState`, whose
+  counts vary between runs. `--verify` repeats the training and is what
+  shows the result is reproducible. The indexed profile also holds the
+  instrumented build's ID, which follows the build path, so the script
+  digests the profile's text form. No private game, recording or stored
+  profile is an input. The package `MANIFEST.json` records the images,
+  that digest and the `llvm-profdata` version under `profile_guided`.
+  The instrumented build adds a second full release build and training
+  time. The script deletes its build tree and raw profiles after merging.
+  The candidate and release workflows build both players this way.
+  Guest results must not change. A profile changes only host code
+  generation. [Measurements](https://github.com/boburning/pinch64/issues/10#issuecomment-7902427775)
 - The outputs are `pinch64-player-<commit12>-x86_64-pc-windows-msvc.zip`
   or `pinch64-player-<commit12>-x86_64-unknown-linux-gnu.tar.gz`, plus
   `pinch64-<commit12>-source.tar.gz` when requested. Keep build directories
@@ -105,6 +126,12 @@ The checker requests a normal window close, requires a successful exit
 and checks the save again. Slint must report the software renderer in
 its startup diagnostics on both runners. This covers the X11 path. For a local development
 build the same guest check is available with `--executable target/debug/pinch64`.
+Both then start the player as a launcher would, with `--exit-after-game`
+and a guest in a folder with spaces and non-ASCII names: ending it from
+the pause menu (with `--fullscreen`, which Xvfb without a window manager
+does not apply) and closing the window during play must each exit with 0
+and keep the save, and a missing game must keep its window until it is
+closed, then exit with 3.
 
 The Windows candidate workflow extracts to a path containing a space,
 starts Home from another folder, checks loaded CRT paths and closes the
@@ -277,7 +304,16 @@ the host, because without one the core delivers no VI picture.
 
 `release.py` plans and assembles the [preview releases](../../docs/DEVELOPMENT.md#preview-releases).
 `release.py plan` chooses the next `v<version>-preview.<n>` tag from the
-remote tags. `release.py assemble` checks the input identities for one
+remote tags and release names. For bounded requests and read-only inspection,
+use [preview.py](preview.py) with the [runner instructions](../../docs/DEVELOPMENT.md#preview-releases).
+Ordinary plans reuse a suitable published preview.
+Discovery pages through prereleases and checks the publisher's source line
+against the peeled tag. Historical Qt packages, Slint with separate runtime archives and Slint
+with a bundled runtime each have their own ordered checksum list. When changing public names, order or the source line, keep the old
+format readable in `release.published()` and test the transition. Only
+the publication workflow appends the publisher attempt to the notes.
+
+`release.py assemble` checks the input identities for one
 commit and writes nine public assets under a fresh `OUT/release`: the Windows
 player ZIP, Linux AppImage and tar archive, both core ZIPs, unchanged common source,
 one runtime-source collection, merged core symbols ZIP and `SHA256SUMS`.

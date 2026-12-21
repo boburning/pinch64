@@ -189,6 +189,8 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
     view.guest_ticks = (1 << 55) + 7;
     view.pacing_health = PacingHealth {
         requests: 190,
+        uncapped_requests: 41,
+        slow_requests: 43,
         late_requests: 11,
         rebases: 2,
         max_late_ns: 29,
@@ -198,6 +200,7 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
     };
     view.worker_run = WorkerRun {
         requests: 177,
+        guest_ticks: 96_875_001,
         work_over_period: 9,
         work_over_two_periods: 3,
         work_over_four_periods: 1,
@@ -209,6 +212,8 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         longest_late_burst: 3,
         max_late_ns: 19,
         max_late_request: 49,
+        rebased_late_ns: 14,
+        remaining_late_ns: 8,
     };
     view.window_guest_ns = 1_000_000_011;
     view.window_work_ns = 890_000_000;
@@ -249,16 +254,18 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         session["worker_pacing"],
         json!({
             "timeline":3,
-            "guest_ticks":36028797018963975_u64, "requests":190, "late_requests":11, "rebases":2,
+            "guest_ticks":36028797018963975_u64, "requests":190, "uncapped_requests":41, "slow_requests":43, "late_requests":11, "rebases":2,
             "max_late_ns":29, "work_ns":912000000, "requested_wait_ns":321, "elapsed_wait_ns":317,
         })
     );
     assert_eq!(
         session["worker_run"],
         json!({
-            "requests":177, "work_over_period":9, "work_over_two_periods":3, "work_over_four_periods":1,
+            "requests":177, "guest_ticks":96_875_001,
+            "work_over_period":9, "work_over_two_periods":3, "work_over_four_periods":1,
             "max_work_ns":23000000, "max_work_request":17, "late_requests":7, "late_bursts":4,
             "consecutive_late":2, "longest_late_burst":3, "max_late_ns":19, "max_late_request":49,
+            "rebased_late_ns":14, "remaining_late_ns":8,
         })
     );
     assert_eq!(

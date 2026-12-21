@@ -1225,27 +1225,59 @@ producer store PCs and links producer routines to the cartridge bytes read
 near them.
 Add `--code-replay START:END` (hex virtual PCs, END exclusive) to capture
 execution in that range and, after the run, replay it on a bare machine that
-starts from the range's fetched code and copies every PI ROM buffer from the
-image, taking bytes past the image end from the capture; the [replay
+starts from the range's fetched code. Replay supplies PI ROM buffers from
+the image and takes bytes past the image end from the capture. The [replay
 notes](../crates/pinch64-core/src/code_replay.rs) give the rules and
 premises. The summary's `code_replay` reports `segments`, `captured_steps`
 and `replayed_steps`, the `external_bytes` (once per segment) and
-`external_addresses` it had to be given because they were neither cartridge
-bytes nor written from the range, `rom_bytes` copied, `past_image_bytes`
-(bytes a ROM copy left past the image end, given as the capture saw them),
+`external_addresses` supplied at segment entry, `rom_bytes` copied from
+the image and `past_image_bytes` supplied with their PI copy. These
+counts describe the inputs replay used. They can exceed the minimum.
+A stale cached load can require an external byte in place of a PI
+byte. Replay may supply that address again on reentry, even if a PI
+transfer during the earlier segment already restored the value.
+Only the first load of a byte in a segment can supply its entry value.
+A later incompatible cached alias can show as a mismatch.
+
+The summary also reports
 `sp_words` (SP memory words that loads in the range read, given once per
 segment as the capture saw them),
 `register_mismatches`, `call_register_inputs` (caller-saved values taken
 after calls), `exception_exits` (segments that ended in an exception; the
 replay must stop where the CPU took it), `exit_mismatches`, and
 `words_checked` and `words_matched`: fetched words attributed to stores
-inside the range and how many the replay reproduced. All four bytes must
-agree with both the last replay CPU stores and replay RAM. The values can
-differ if code enables caching. Placed code, PI buffers and external bytes
-clear store evidence for the bytes they supply. Only inputs applied before
-the check affect it. For example, a capture starting at SC can omit the LL
-that made the store succeed. Its replay may retire SC without writing
-anything. Compare against a capture that includes LL.
+inside the range and how many the replay reproduced. Check a fill inside
+a segment after the same number of producer instructions have retired.
+A later store must neither supply a missing word nor erase an earlier
+match. If replay stops early in a segment, its remaining in-segment
+fills count as unmatched. The exit mismatch prevents replay export.
+
+Replay applies PI ROM buffers in recorded order with instruction fills,
+even when a copy and fill share a tick. Between segments, at entry and
+after the last segment, check fills before any later segment's external
+inputs. Inside a segment, apply each PI buffer after the same number
+of completed producer instructions. A buffer that arrives on a CPU
+store's tick follows the store. A buffer that arrives while the CPU
+stalls precedes the next instruction. Replay uses these recorded inputs
+without running the PI device or reproducing its timing.
+
+For example, if PI replaces two words of a line the producer wrote,
+the next fill loses replay credit for both words even if the values
+are identical. A CPU store after that copy can earn credit again.
+Moving the end of the range across the fill must preserve the result.
+A full-line copy can still verify the version against the image.
+
+All four bytes must agree with both the last replay CPU stores and replay
+RAM. The values can differ if code enables caching. Several stores can
+assemble a word. For the last replay store to any byte of the word, the
+low 32 bits of its PC must also match the recorded PC. Placed code, PI
+buffers and external bytes clear store evidence for the bytes they supply.
+Only inputs applied before the check affect it.
+
+For example, excluding the helper that ran LL can make replay retire SC
+without writing. An earlier SW of the same value leaves the bytes correct
+but the writer wrong. A later SW after an instruction-cache fill cannot
+fix that fill either. Compare with a capture that includes LL.
 
 A restore ends the current segment. Replay checks earlier fills on their
 own path, even if guest ticks repeat. It starts again with a fresh machine.
@@ -1261,7 +1293,9 @@ ordered retired PCs and instruction words. If data placed over code makes
 replay run a different instruction, the segment counts toward
 `exit_mismatches` even when the final PC and output agree.
 
-The output alone cannot establish the writer PC or store sequence.
+The record names one PC per word. It cannot distinguish repeated stores
+at that PC or identify each byte's writer. The exported version file omits
+writer PCs. Repeat the capture and replay to check an older result.
 Replay continues past a mismatch with captured values, so require both
 mismatch counts to be 0 and the step counts to agree. Any `dropped`
 capture or record entries prevent replay, even after a record drain.
@@ -1575,7 +1609,9 @@ choose **Open paused…** and select a cartridge. Inspect **Diagnostics…**.
 Before the first request, `session.input_sha256` is the SHA-256 of the
 empty string. After playing, compare fresh sessions with matching media,
 settings, initial state and request counts. Check the count in
-`session.worker_pacing.requests`. With only controller 1 connected and
+`session.worker_pacing.requests`. Use no frame advance, and check that
+no fast-forward or slow motion added unpaced requests (`uncapped_requests`
+and `slow_requests` stay 0). With only controller 1 connected and
 all controls neutral, each request contributes `01` followed by nineteen
 zero bytes. A match establishes the sampled input sequence only. Check
 guest polls and outputs separately. Unset the variable for ordinary play.
@@ -3785,11 +3821,17 @@ the last request every entry is known, and the remaining predictions are
 repaired. Checkpoints are full `CartridgeSnapshot`s taken before each request
 in the window, or every Nth request (below), with the renderer's continuation
 under `--render`. Each field
-reports the [replay trace](#headless-cartridge-field-runs) line of its last execution, and
+reports the [replay trace](#headless-cartridge-field-runs) line of its last execution,
+`replayed` when that execution was a replay, and
 `confirmed` when the entries known at the end confirm every state it ran
 with. A complete session (`complete`, exit 0) has every field confirmed and
 reports exactly the trace of `cartridge run --replay-trace` on the same
-script. A halt stops the session; `halt.speculative` says the halting
+script, except that under `--render` a replayed field has no picture
+(`-`). Nobody sees a replayed field, so the session waits for none of its
+scanout. The renderer still publishes every RDP result the guest can
+observe and submits the scanout, so the VI history and later pictures
+continue exactly. `--replay-pictures` waits for replayed fields' pictures
+too, and the trace then matches exactly. A halt stops the session; `halt.speculative` says the halting
 request ran on a prediction, so the confirmed timeline may not reach that
 halt, and later fields are missing. `rollback` counts rollbacks and
 replayed requests, the capture attempts at boundaries without a checkpoint
@@ -3806,8 +3848,9 @@ retirements over all timelines, those by blocks kept across a restart, and
 the restarts. A test with an input-dependent loop that generated code runs
 checks that such a session reports the reference engine's plain trace,
 with generated code running replays as well as first executions. In an
-`rdp` build, a rendered session on the native engine must also report the
-reference engine's plain pictures when generated code computes the colour
+`rdp` build, a rendered session on the native engine with `--replay-pictures`
+must also report the reference engine's plain pictures when generated code
+computes the colour
 each RDP list leaves for the next, so restores take back the renderer's
 predicted state and the engine's timeline together.
 
@@ -4417,6 +4460,65 @@ checks separate from native presentation, input, dialog and device evidence. Run
 affected integration checks when their contracts or dependencies change, and
 release checks for the declared artifact scope. This plan adds no broad CI
 matrix, paid testing service, screenshot-golden suite or new per-PR report.
+
+### Inspect the Slint player
+
+Use the [player build prerequisites](../tools/package/README.md#build-the-desktop-player)
+and run from the repository root. These are separate development builds.
+Keep both features and their environment variables out of ordinary builds
+and packages. Use a fresh profile, authorized inputs and a private place
+for captures. The examples use a Linux shell.
+
+**Headless inspection.** Choose a free local port. Leave `SLINT_MCP_HOST`
+unset for loopback. Set `SLINT_EMIT_DEBUG_INFO` during compilation so Slint
+includes element metadata. The executable requires the `player` feature.
+
+```sh
+profile=$(mktemp -d) &&
+SLINT_EMIT_DEBUG_INFO=1 SLINT_MCP_PORT=46686 SLINT_BACKEND=headless-software \
+  cargo run --locked -p pinch64-slint --features player,slint/mcp \
+  --bin pinch64 -- --profile "$profile"
+```
+
+Connect an MCP client to `http://127.0.0.1:46686/mcp` using the chosen port.
+After initialization, inspect `tools/list` and check a real operation.
+
+1. Call `list_windows`, then `get_window_properties` with the current
+   `windowHandle`. Pass its `rootElementHandle` as `elementHandle` to
+   `get_element_tree`. Check for truncation. Call `take_screenshot` with
+   the window handle for a fresh PNG.
+2. Use `click_element` on the unique visible, enabled **Game setup…**
+   button. Query again for **Pause on disconnect · Off** and click it.
+   Wait for **On**, choose **Done**, then reopen setup and verify **On**
+   in the tree and a new screenshot. This exercises the session setting.
+   Resolve current handles and localized names after transitions.
+3. Return to Home. Use `dispatch_key_event` on the window to press
+   Control (`eventType` of `Press`, text `\u0011`), then send `q`
+   (`PressAndRelease`). Check for a clean process exit and a closed port.
+
+This uses the real player callbacks without a native window. Verify desktop
+input, pickers, presentation and devices on their respective native paths.
+
+**In-application live preview.** Use a desktop display and set
+`SLINT_LIVE_PREVIEW` at build time. Run without MCP.
+
+```sh
+profile=$(mktemp -d) &&
+SLINT_LIVE_PREVIEW=1 SLINT_BACKEND=winit-software \
+  cargo run --locked -p pinch64-slint --features player,slint/live-preview \
+  --bin pinch64 -- --profile "$profile"
+```
+
+Open **Game setup…**, change **Pause on disconnect**, then temporarily
+edit the **Done** caption in
+[setup-panel.slint](../crates/pinch64-slint/ui/setup-panel.slint). Check
+that the new caption appears in the same process. The Rust setting and
+model survived this edit on X11. Toggle again and reopen the panel to
+check the callback. Restore the source and close the player. Rebuild and
+restart for Rust changes or changes to exposed properties, callbacks or
+model types. Recheck focus and scroll position after reload. With Slint
+1.19.1, combining preview and MCP left the old caption in the element
+tree even after the pixels changed.
 
 ### Authored player probe
 

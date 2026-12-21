@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use pinch64_host::WriteStateError;
 use pinch64_sdl::{
-    game_ports::GamePorts, keyboard, pad_bindings, setup::Setup, stick_settings, toggles,
+    game_ports::GamePorts, keyboard, pad_bindings, setup::Setup, speed, stick_settings, toggles,
 };
 
 use crate::{Action, Player};
@@ -66,6 +66,10 @@ pub(crate) enum Change {
         old: toggles::Settings,
         next: toggles::Settings,
     },
+    Speed {
+        old: speed::Settings,
+        next: speed::Settings,
+    },
 }
 
 impl SettingsWrite {
@@ -89,6 +93,7 @@ impl SettingsWrite {
             Change::Buttons { old, next } => next.save(&self.profile, *old),
             Change::Range { old, next } => next.save(&self.profile, *old),
             Change::Toggles { old, next } => next.save(&self.profile, *old),
+            Change::Speed { old, next } => next.save(&self.profile, *old),
         };
         (EditResult::from_write(result), self.change)
     }
@@ -101,6 +106,7 @@ pub struct SettingsStatus {
     pub pads: bool,
     pub sticks: bool,
     pub toggles: bool,
+    pub speed: bool,
     pub hardware: bool,
 }
 
@@ -110,17 +116,20 @@ impl Player {
         let pads = pad_bindings::Bindings::load(profile);
         let sticks = stick_settings::Settings::load(profile);
         let toggles = toggles::Settings::load(profile);
+        let speed = speed::Settings::load(profile);
         let status = SettingsStatus {
             keyboard: keys.is_ok(),
             pads: pads.is_ok(),
             sticks: sticks.is_ok(),
             toggles: toggles.is_ok(),
+            speed: speed.is_ok(),
             hardware: self.load_setup(profile),
         };
         self.key_bindings = keys.unwrap_or_default();
         self.pad_bindings = pads.unwrap_or_default();
         self.set_sticks(sticks.unwrap_or_default());
         self.set_toggles(toggles.unwrap_or_default());
+        self.set_speed(speed.unwrap_or_default());
         status
     }
 
@@ -222,5 +231,16 @@ impl Player {
             return false;
         };
         self.queue_settings(profile, Change::Toggles { old, next })
+    }
+
+    /// Save new speed settings. They apply to the next fast-forward or
+    /// slow-motion step once saved. On acceptance, wait for
+    /// Observation::edit_result before another edit.
+    pub fn change_speed(&mut self, profile: &Path, next: speed::Settings) -> bool {
+        if !self.can_edit_bindings() {
+            return false;
+        }
+        let old = self.speed();
+        self.queue_settings(profile, Change::Speed { old, next })
     }
 }

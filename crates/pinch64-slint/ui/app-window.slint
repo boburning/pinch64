@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ActionList, Activation, Button, WrappedButton } from "button.slint";
-import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryView } from "recovery-panel.slint";
+import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryText, RecoveryView } from "recovery-panel.slint";
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, RecentGame, Screen } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { PakPanel } from "pak-panel.slint";
 import { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
@@ -13,13 +13,13 @@ export { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, S
 import { SessionPanel } from "session-panel.slint";
 import { SaveDetails, SaveMessages } from "save-details.slint";
 export { SaveMessages }
-import { KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
+import { ControlsPanel, KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
 export { KeyboardAction, KeyboardStatus, KeyboardView }
 import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView } from "gamepad-panel.slint";
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
-export { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, Screen, SystemColors, Theme }
+export { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, RecentGame, Screen, SystemColors, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -80,7 +80,18 @@ export global PlayerMessages {
     out property <string> mupen-title: @tr("Export saves for Mupen64Plus");
     out property <string> project-title: @tr("Export saves for Project64");
     out property <string> retroarch-title: @tr("Export saves for RetroArch");
+    out property <string> recent-not-saved: @tr("Couldn’t update recent games. Check the profile folder.");
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
+    out property <string> speed-unsynced: @tr("Speed updated. Storage could not confirm the save. Check your settings next time.");
+    out property <string> speed-not-saved: @tr("Couldn’t save the speed setting. Check the profile folder. The previous setting is unchanged.");
+    out property <string> state-saved: @tr("State saved");
+    out property <string> state-loaded: @tr("State loaded");
+    out property <string> no-state: @tr("No saved state yet");
+    out property <string> state-not-saved: @tr("Couldn’t save a state now");
+    out property <string> state-not-loaded: @tr("Couldn’t load a state now");
+    out property <string> screenshot-saved: @tr("Screenshot saved");
+    out property <string> screenshot-failed: @tr("Couldn’t save the screenshot");
+    out property <string> no-picture: @tr("No picture to save yet");
 }
 
 component PlayNotice inherits Text {
@@ -90,9 +101,26 @@ component PlayNotice inherits Text {
     accessible-role: text;
 }
 
+// Speaks its text once through a screen reader when it appears, without
+// taking focus or drawing anything.
+component Announcement {
+    in property <string> text;
+    width: 0px;
+    height: 0px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-live-region: polite;
+}
+
 export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
     in property <Screen> screen;
+    // Bound player hotkeys: quick save, quick load, frame advance,
+    // screenshot and fullscreen. The Keyboard panel changes them. The
+    // defaults match `speed::Hotkey::DEFAULTS`.
+    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11];
+    // How the bound frame-advance key reads in notices.
+    in property <string> advance-key: "F9";
     in property <ProgressView> progress;
     callback confirm(string);
     callback copy-saves(Intent, string);
@@ -104,6 +132,7 @@ export component AppWindow inherits Window {
     private property <bool> live-paks: root.setup.page == SetupPage.paks || root.setup.page == SetupPage.slot;
     callback setup-action(SetupAction, int, SetupChoice, string);
     in property <KeyboardView> keyboard;
+    out property <bool> showing-controls: root.keyboard.showing && root.keyboard.controls;
     callback keyboard-action(KeyboardAction, int, string);
     in property <GamepadView> gamepads;
     private property <string> reconnect-hint: root.screen.primary-missing
@@ -125,6 +154,13 @@ export component AppWindow inherits Window {
     in property <image> light-wordmark;
     in property <image> dark-wordmark;
     in property <[StandardListViewItem]> members;
+    // Newest first. Opening one is like choosing its file again.
+    in property <[RecentGame]> recent-games;
+    // After Forget, the row to focus, or -2 for Open game, which also takes
+    // focus when a recent game fails to open. Reset once used.
+    in-out property <int> recent-focus: -1;
+    callback open-recent(int);
+    callback forget-recent(int);
     in property <string> archive-key;
     out property <bool> game-focused: game-scope.has-focus;
     callback game-focus-changed(bool);
@@ -144,12 +180,27 @@ export component AppWindow inherits Window {
     private property <image> brand: Theme.dark ? root.dark-wordmark : root.light-wordmark;
     private property <bool> busy: root.screen.waiting || root.screen.modal;
     pure function no-field-text(count: int) -> string {
-        return @tr("Frame advance: {n} field. Last step reached no field. F9 steps, Esc pauses." | "Frame advance: {n} fields. Last step reached no field. F9 steps, Esc pauses." % count);
+        return @tr("Frame advance: {n} field. Last step reached no field." | "Frame advance: {n} fields. Last step reached no field." % count) + " " + root.advance-steps;
     }
     private property <string> hold-text: root.screen.held-blank
         ? root.no-field-text(root.screen.held-fields)
-        : @tr("Frame advance: {n} field. F9 steps, Esc pauses." | "Frame advance: {n} fields. F9 steps, Esc pauses." % root.screen.held-fields);
+        : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields) + " " + root.advance-steps;
+    private property <string> advance-steps: @tr("{} steps, Esc pauses.", root.advance-key);
 
+    private property <string> copied-text: screen.copied-folder == "" ? ""
+        : @tr("Session ended. Your latest progress is in {} in the folder you chose. Reopening the game uses the profile saves.", screen.copied-folder);
+    private property <string> launcher-hint: @tr("To return to your launcher, press the bottom face button on a gamepad or close this window.");
+    pure function join(first: string, second: string) -> string {
+        return first == "" ? second : second == "" ? first : @tr("{} {}", first, second);
+    }
+    // The startup warning, a save recovery result, the open or copy result
+    // and the launcher hint, in on-screen order, for the screen reader once
+    // focus lands on Open game.
+    private property <string> home-result: join(join(join(screen.home ? settings-warning : "",
+                recovery.status != RecoveryStatus.idle && recovery.status != RecoveryStatus.working
+                    ? RecoveryText.feedback(recovery) : ""),
+            screen.status != "" ? screen.status : copied-text),
+        screen.launch-failed ? launcher-hint : "");
     title: screen.home ? "Pinch64" : @tr("{} — Pinch64", game-name);
     icon: app-icon;
     min-width: 420px;
@@ -212,11 +263,22 @@ export component AppWindow inherits Window {
                     return accept;
                 }
             }
-            if (event.text == Key.F9 && root.screen.playing && !root.busy) {
+            if (event.text == root.hotkeys[2] && root.screen.playing && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
                 root.request(Intent.advance);
                 return accept;
             }
-            if (event.text == Key.F11 && !root.screen.home && !root.busy) {
+            // Quick save and load the temporary state, as in DuckStation.
+            if ((event.text == root.hotkeys[0] || event.text == root.hotkeys[1]) && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                root.request(event.text == root.hotkeys[0] ? Intent.quick-save : Intent.quick-load);
+                return accept;
+            }
+            // Save the game picture, as in DuckStation.
+            if (event.text == root.hotkeys[3] && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                root.request(Intent.screenshot);
+                return accept;
+            }
+            // Alt+Enter also toggles fullscreen. The window filter sends it.
+            if (event.text == root.hotkeys[4] && !root.screen.home && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
                 root.toggle-fullscreen();
                 return accept;
             }
@@ -230,7 +292,7 @@ export component AppWindow inherits Window {
         VerticalLayout {
             // Reports, Home setup and archive imports can use this space.
             // None of them has interactive header controls.
-            if !root.reporting && (!root.screen.full || !root.screen.playing)
+            if !root.reporting && !root.showing-controls && (!root.screen.full || !(root.screen.playing || root.screen.quick))
                 && !(root.screen.home && (root.configuring || (root.screen.choosing && root.recovery.importing))) : Rectangle {
                 background: Theme.header;
                 height: controls.preferred-height + (status.below ? status.height + 12px : 0px);
@@ -360,6 +422,25 @@ export component AppWindow inherits Window {
                         accessible-label: self.text;
                     }
                 }
+                if (root.screen.playing || root.screen.quick) && (root.screen.fast-forward || root.screen.slow-motion || root.screen.notice != "") : Rectangle {
+                    x: 8px;
+                    y: 8px;
+                    width: min(fast.preferred-width + 16px, stage.width - 16px);
+                    height: fast.preferred-height + 8px;
+                    background: #18151ce6;
+                    fast := Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        text: root.screen.notice != "" ? root.screen.notice
+                            : !root.screen.fast-forward ? @tr("Slow motion {}×", root.screen.slow-speed / 100)
+                            : root.screen.speed == "" ? @tr("Fast forward")
+                            : @tr("Fast forward {}×", root.screen.speed);
+                        wrap: word-wrap;
+                        color: #f7ecdf;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+                }
                 if root.screen.playing && root.screen.no-picture : PlayNotice {
                     x: 16px;
                     y: 0px;
@@ -447,7 +528,15 @@ export component AppWindow inherits Window {
                     setup: root.setup;
                     action(kind, index, value, key) => { root.setup-action(kind, index, value, key); }
                 }
-                if root.keyboard.showing : KeyboardPanel {
+                if root.showing-controls : ControlsPanel {
+                    width: min(stage.width - 32px, 580px);
+                    height: min(stage.height - 24px, 620px);
+                    keyboard: root.keyboard;
+                    home: root.screen.home;
+                    enabled: !root.busy;
+                    back(key) => { root.keyboard-action(KeyboardAction.back, 0, key); }
+                }
+                if root.keyboard.showing && !root.keyboard.controls : KeyboardPanel {
                     width: min(stage.width - 32px, 500px);
                     height: min(stage.height - 24px, 580px);
                     keyboard: root.keyboard;
@@ -466,7 +555,7 @@ export component AppWindow inherits Window {
                     modal: root.screen.modal;
                     request(action, preview) => { root.report-action(action, preview); }
                 }
-                if !root.configuring && !root.keyboard.showing && !root.gamepads.showing && !root.reporting && (root.screen.paused || root.screen.interrupted) : Rectangle {
+                if !root.configuring && !root.keyboard.showing && !root.gamepads.showing && !root.reporting && !root.screen.quick && (root.screen.paused || root.screen.interrupted) : Rectangle {
                     background: #100d159e;
                     if root.progress.details != "" : SaveDetails {
                         width: min(stage.width - 32px, 600px);
@@ -482,7 +571,8 @@ export component AppWindow inherits Window {
                         progress: root.progress;
                         return-to-report: root.report.return-focus;
                         return-to-gamepads: root.gamepads.return-focus;
-                        return-to-keyboard: root.keyboard.return-focus;
+                        return-to-keyboard: root.keyboard.return-focus && !root.keyboard.controls;
+                        return-to-controls: root.keyboard.return-focus && root.keyboard.controls;
                         return-to-setup: root.setup.return-focus && !root.setup.live;
                         return-to-paks: root.setup.return-focus && root.setup.live;
                         reconnect-hint: root.reconnect-hint;
@@ -493,7 +583,8 @@ export component AppWindow inherits Window {
                         copy-saves(intent, key) => { root.copy-saves(intent, key); }
                     }
                 }
-                if root.screen.home && root.recovery.key == "" && !root.screen.choosing && !root.configuring && !root.reporting && !root.gamepads.showing : Rectangle {
+                if root.screen.home && root.recovery.key == "" && !root.screen.choosing && !root.configuring
+                    && !root.reporting && !root.gamepads.showing && !root.keyboard.showing : Rectangle {
                     background: transparent;
                     panel := Rectangle {
                         x: (parent.width - self.width) / 2;
@@ -539,7 +630,7 @@ export component AppWindow inherits Window {
                                 }
                                 if root.screen.copied-folder != "" : Text {
                                     horizontal-alignment: Theme.reading;
-                                    text: @tr("Session ended. Your latest progress is in {} in the folder you chose. Reopening the game uses the profile saves.", root.screen.copied-folder);
+                                    text: root.copied-text;
                                     color: Theme.text;
                                     wrap: word-wrap;
                                     accessible-role: text;
@@ -551,6 +642,14 @@ export component AppWindow inherits Window {
                                     color: Theme.error;
                                     wrap: word-wrap;
                                 }
+                                if root.screen.launch-failed : Text {
+                                    horizontal-alignment: Theme.reading;
+                                    text: root.launcher-hint;
+                                    color: Theme.text;
+                                    wrap: word-wrap;
+                                    accessible-role: text;
+                                    accessible-label: self.text;
+                                }
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed : FlexboxLayout {
                                     flex-direction: root.width < 510px ? FlexboxLayoutDirection.column : Theme.row;
                                     flex-wrap: no-wrap;
@@ -561,13 +660,28 @@ export component AppWindow inherits Window {
                                         reveal(position, size) => { home.reveal(position, size); }
                                         width: root.width < 510px ? parent.width : (parent.width - parent.spacing) / 2;
                                         caption: @tr("Open game");
+                                        // Focus lands here after a failed open or an ended
+                                        // session, so carry that result for screen readers.
+                                        description: root.home-result;
                                         primary: true;
                                         // A picker can finish and the game can start before Slint
                                         // retires this button. Its enabled handler must only take
                                         // focus when the player actually returns to Home.
                                         enabled: root.screen.home && !root.screen.failed && !root.busy;
-                                        init => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus && !root.setup.return-focus) { self.focus(); } }
-                                        changed enabled => { if (self.enabled && !root.report.return-focus && !root.gamepads.return-focus && !root.setup.return-focus) { self.focus(); } }
+                                        private property <bool> preferred: !root.report.return-focus && !root.gamepads.return-focus
+                                            && !root.setup.return-focus && !root.keyboard.return-focus;
+                                        init => {
+                                            if (self.enabled && self.preferred) { self.focus(); }
+                                            if (root.recent-focus == -2) { root.recent-focus = -1; }
+                                        }
+                                        changed enabled => { if (self.enabled && self.preferred) { self.focus(); } }
+                                        private property <int> recent-focus: root.recent-focus;
+                                        changed recent-focus => {
+                                            if (root.recent-focus == -2) {
+                                                root.recent-focus = -1;
+                                                self.focus();
+                                            }
+                                        }
                                         clicked => { root.request(Intent.open-game); }
                                     }
                                     WrappedButton {
@@ -580,6 +694,40 @@ export component AppWindow inherits Window {
                                         clicked => { root.request(Intent.setup); }
                                     }
                                 }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.recent-games.length > 0 : Text {
+                                    horizontal-alignment: Theme.reading;
+                                    text: @tr("Recent games");
+                                    color: Theme.text;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
+                                }
+                                for game[index] in root.screen.home && !root.screen.waiting && !root.screen.failed ? root.recent-games : [] : HorizontalLayout {
+                                    spacing: root.height < 500px ? 8px : 14px;
+                                    WrappedButton {
+                                        viewport: home.bounds;
+                                        reveal(position, size) => { home.reveal(position, size); }
+                                        caption: game.found ? game.label : @tr("{} (not found)", game.label);
+                                        description: game.found ? game.folder : @tr("Not found in {}. Choose it to look again.", game.folder);
+                                        enabled: !root.busy;
+                                        init => {
+                                            if (index == root.recent-focus) {
+                                                root.recent-focus = -1;
+                                                self.focus();
+                                            }
+                                        }
+                                        clicked => { root.open-recent(index); }
+                                    }
+                                    if !game.found : WrappedButton {
+                                        viewport: home.bounds;
+                                        reveal(position, size) => { home.reveal(position, size); }
+                                        horizontal-stretch: 0;
+                                        width: min(self.unwrapped-width, home.visible-width / 2);
+                                        caption: @tr("Forget");
+                                        description: @tr("Remove {} from recent games", game.label);
+                                        enabled: !root.busy;
+                                        clicked => { root.forget-recent(index); }
+                                    }
+                                }
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
@@ -587,6 +735,14 @@ export component AppWindow inherits Window {
                                     enabled: !root.busy;
                                     init => { if (root.gamepads.return-focus) { self.focus(); } }
                                     clicked => { root.request(Intent.gamepads); }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
+                                    caption: @tr("Controls…");
+                                    enabled: !root.busy;
+                                    init => { if (root.keyboard.return-focus) { self.focus(); } }
+                                    clicked => { root.request(Intent.controls); }
                                 }
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
                                     viewport: home.bounds;
@@ -614,5 +770,16 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    // A hotkey result such as "State saved" is shown over the game or on
+    // the pause menu, away from focus. A new announcer speaks it, so each
+    // result alternates between two and a repeated result is spoken again.
+    // The second sits one item deeper: the new announcer can reuse the old
+    // one's freed component id, and only a different item index then gives
+    // it a new accessibility node instead of a silent update.
+    if root.screen.told != "" && root.screen.told-odd : Announcement { text: root.screen.told; }
+    if root.screen.told != "" && !root.screen.told-odd : Rectangle {
+        Announcement { text: root.screen.told; }
     }
 }

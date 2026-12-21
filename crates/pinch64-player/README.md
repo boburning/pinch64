@@ -48,6 +48,29 @@ mounted Pak configuration can be refused. Keep both the live game and
 the state available after a refusal. Restart and a successful load start
 a new execution timeline inside the open session.
 
+`Action::CaptureState` is also accepted during play without a frame
+advance hold, for a quick save. The worker captures between steps and
+keeps playing on a fresh schedule, so the capture time is neither a
+catch-up burst nor part of the paced run. Gamepad ports, speed chords
+and rumble stay live while the capture is pending. A result reported
+during play is cleared when play ends, by a pause, halt or failed
+return. Loads still need a pause. `Observation::pak_run` reports play
+that pauses itself at a Pak change, which takes no quick action.
+On the primary gamepad during play, the quick save, quick load and
+screenshot shortcuts (by default the right bumper, left bumper and top face
+button, Y on Xbox-style pads) pressed while Back is held report
+`MenuCommand::QuickSave`, `MenuCommand::QuickLoad` and
+`MenuCommand::Screenshot` instead of reaching the game, under the same
+rules as the speed shortcuts in
+[Fast-forward and slow motion](#fast-forward-and-slow-motion).
+
+`screenshot::save` writes the picture it is given (in the Slint player,
+the game picture last shown), at
+the guest's own size without alpha, with whole lines or columns repeated
+to the shown 4:3 shape, as a PNG named
+`<game> <local date and time>.png`. It never replaces a file: a name taken
+in the same second gets a number.
+
 ## Local profile
 
 Use the SHA-256 of the normalized cartridge image as the game key.
@@ -66,6 +89,10 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
+| `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys and the gamepad Back shortcuts. |
+| `window.bin` | Normal desktop window size and maximized preference. |
+| `recent.bin` | Paths of up to eight games that recently started, newest first (Slint Home). History only; deleting it loses nothing else. |
+| `screenshots/` | PNG screenshots of the game picture (the screenshot key, F10 by default, or its Back shortcut, the top face button by default). |
 
 ### Resolving settings
 
@@ -104,6 +131,10 @@ saved accessory, and a game's port choices cannot select it.
   until disconnection, SDL remapping or game exit.
 - [Toggle settings](../pinch64-sdl/src/toggles.rs) use `P64TGL` version 1
   and a little-endian 16-bit button mask for each of the four ports.
+- [Window settings](../pinch64-sdl/src/window.rs) use `P64WIN` version 1,
+  nonzero little-endian 16-bit client width and height in logical pixels
+  and one maximized byte (0 or 1). The desktop fits the size to the
+  available display and writes a changed preference once on clean close.
 
 Keep damaged or unsupported records intact. Defaults may still be usable.
 When an unreadable game preference could select a different numbered
@@ -297,6 +328,96 @@ These counters begin again on a new session, restart or successful load.
 Pause, cancellation and load refusal preserve them. Ending the game
 drops the in-memory code cache.
 
+### Fast-forward and slow motion
+
+`Player::set_fast_forward` asks for fast-forward from the keyboard, uncapped
+unless the profile sets a limit.
+Holding Back with the fast-forward shortcut on the primary gamepad, the
+right trigger by default, asks for it as well, only while the game has the
+controls. `DesktopIo` follows the profile's `speed().shortcuts` on every
+service tick. Only a shortcut source pressed after Back goes down acts: a
+button on its press, a trigger when it crosses the Z threshold in event
+order. A source that acted does not reach the game until it is released,
+even after Back or when its gamepad moves to another port. One already
+held, such as Z, stays a game control. During play Back pauses when
+released unless a shortcut acted while it was held. Removing the pad
+forgets the chord, and a change of shortcuts ends any speed they held. The
+event thread must turn the keyboard request off whenever the game loses
+its keys. Each timed step reads it
+as the step starts. The guest runs exactly as at 1x: the same requests,
+inputs and guest clocks. Only host behavior changes:
+
+- Steps start without waiting unless a limit is set. Audio is muted unless
+  the profile turns fast-forward sound on: each step drops its guest audio
+  and clears the output queue. With sound on, each step delivers its audio
+  through `pinch64_host::TimeStretch`, which shortens it at the same pitch
+  by the guest's audio rate over real time (decayed sums with a 250 ms
+  time constant, capped at 4), trimmed by 0.8 to 1.25 times by the
+  queue's fill. A delivery counts at most 250 ms of real time, so a host
+  stall can't hold the speed down for long. Entering clears the queue,
+  and its startup silence lasts 55 ms, as long as the stretcher's first
+  sequence. Near 1 times the queue has little spare, so device pulls far
+  out of step with fields can come up short. A device reset restarts the
+  stretch but keeps the speed. Past about 5 times, the queue keeps only
+  the newest audio, so it plays in pieces. The
+  producer's `AudioHealth` and the device's `PullHealth` requests,
+  shortages and trims leave it out until leaving fast-forward discards the
+  queue; failed device writes still count.
+- Pictures follow a 60 Hz host schedule: a field produces one only when
+  its step starts nearest the next due time (with a limit, the first step
+  at or after it), and slower hosts picture every
+  field. Other fields use `CartridgeSession::set_pictures(false)`, so they
+  skip the scanout wait and readback, and the previous picture stays on
+  screen.
+- `Observation::fast_forward` reports it while playing, with the guest time
+  over host time of the latest 250 ms window.
+- Leaving it, by release, pause, frame advance, a return that leaves the
+  game paused or a halt, re-anchors the 1x schedule at the current host
+  time, so no catch-up burst follows, and restarts audio from an empty
+  queue.
+
+The top speed depends on the host and the game. It is bounded by the cost
+of emulation and of the RDP commands the guest submits, which are never
+skipped.
+
+`Player::change_speed` saves the profile's `speed.bin`: a fast-forward
+limit (unlimited, or 150 to 500 percent), a slow-motion speed (25, 50 or
+75 percent), whether fast-forward plays sound (off by default) and the
+fast-forward and slow-motion keys (Tab and F8 by default), then the
+hotkeys in `speed::Hotkey` order: quick save, quick load, frame advance,
+screenshot and fullscreen (F2, F1, F9, F10 and F11 by default), then the
+first gamepad's Back shortcuts in `speed::Shortcut` order: fast-forward,
+slow motion, quick save, quick load and screenshot (the right trigger, left
+trigger, right bumper, left bumper and top face button by default), as
+`pad_bindings` sources. A shortcut is a button or trigger, not a
+right-stick direction, the five differ, and `Settings::bind_shortcut`
+swaps them. A speed key
+is Tab, Backquote, F1 to F12 or a punctuation key, a hotkey is F1 to F12,
+none of them can be a game control, and all seven keys differ.
+`Settings::bind` swaps keys between controls only when the other control
+can use the key it receives. Version 1 files, without sound or keys, and
+version 2 and 3 files, without hotkeys or shortcuts, still load with the
+defaults they lack.
+A version 2 speed key saved as F1, F2 or F10, which became default
+hotkeys, loads as that control's default, or the other default if that
+one is taken, until the next speed save writes it. A version 4 file is
+unreadable to older builds, which then use their defaults and leave it in
+place. With a limit, each fast-forward step waits its guest period
+divided by the limit on a schedule that restarts on entry; those waits,
+like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.
+
+`Player::set_slow_motion` asks for slower timed play, at the profile's
+slow-motion speed, under the same
+event-thread rule. Back with the slow-motion shortcut, the left trigger by
+default, asks for it from the pad.
+Each step waits its guest time divided by that speed on a schedule that
+restarts on entry and exit, with audio muted as in fast-forward and every
+picture shown. Fast-forward takes precedence while both are on.
+`Observation::slow_motion` reports it while playing. Its steps count in
+`worker_pacing.slow_requests` and stay out of paced health like
+fast-forward's, including their waits, which never enter
+`requested_wait_ns` or `elapsed_wait_ns`. The same exits end it.
+
 ### Timing boundaries
 
 Use [worker observations](src/player.rs) with the
@@ -310,15 +431,25 @@ cost and completion relative to a deadline separate.
 | `worker_window` | Most recent complete interval of at least one guest second in that run. Omitted until then. |
 
 Pause retains the run and window. Resume, restart, a successful load, a
-halt, a request without guest progress or a frame-advance step clears them.
+halt, a request without guest progress, entering a frame-advance hold or a
+frame-advance step clears them.
+Fast-forward also clears them as it starts and ends. Its steps stay
+out of the paced `worker_pacing` totals, the run, the window and input
+sampling, which all describe 1x play. `worker_pacing.uncapped_requests`
+counts them, so a paced interval must see it unchanged. Slow motion does the
+same with `slow_requests`. See [fast-forward](#fast-forward-and-slow-motion).
 A refused load preserves them. Slint reports `worker_pacing.timeline`, a
 counter local to the open session. Restart and a successful state load
 change it. Pause, resume and a refused load leave it alone.
 
 For a paced interval on a single uninterrupted timeline, divide the
-change in `guest_ticks` by 93,750,000 and by independently
+change in `worker_pacing.guest_ticks` by 93,750,000 and by independently
 measured active wall seconds. Include stalls inside the interval. Bound
 marker timing error. Count neither frames nor requests as guest time.
+For a Resume through Pause, `worker_run.guest_ticks` must equal that
+clock change. It sums the ticks of just the run's paced steps. A held
+step before the first timed request can advance the clock without
+changing any paced request count.
 
 - `worker_pacing.requests` counts timed execution steps. `work_ns` includes
   emulation, rendering, save synchronization, output handoff and stalls
@@ -327,8 +458,10 @@ marker timing error. Count neither frames nor requests as guest time.
   shorten a wait and host scheduling can extend it. Opening and paused
   idle time fall outside these totals.
 - `late_requests` counts finishes past the cumulative guest deadline.
-  `max_late_ns` includes lag before a rebase. Lag beyond four current
-  request periods resets the schedule and increments `rebases`.
+  `max_late_ns` includes lag before a rebase. Lag beyond sixteen current
+  request periods, and never beyond 267 ms, resets the schedule and
+  increments `rebases`. A late step that stays within it is repaid by
+  running the next steps without waiting.
 - In `worker_run`, `work_over_period`, `work_over_two_periods` and
   `work_over_four_periods` count work strictly above each multiple of
   that request's own guest period. The counts overlap. A late finish
@@ -339,6 +472,12 @@ marker timing error. Count neither frames nor requests as guest time.
   alone leaves it open. `max_work_request` and `max_late_request` give
   the first one-based session request at the corresponding peak in this
   run. Lateness and its position stay zero when all requests are on time.
+- `worker_run.rebased_late_ns` sums the lag absorbed by schedule resets
+  during the run. `remaining_late_ns` is the lag left to repay at the
+  last completion. It is zero on time and after a rebase, even when the
+  burst stays open. For example, two finishes 12 ms and then 8 ms late
+  without a rebase leave 8 ms outstanding. Summing the two observations
+  would count some of the same delay twice. Neither value adjusts pace.
 - `worker_window` includes the whole step crossing the one-second
   boundary. Compare `work_ns` with that window's `guest_ns`. Three
   consecutive windows strictly above 110% set `sustained_over_budget`.
@@ -348,8 +487,8 @@ marker timing error. Count neither frames nor requests as guest time.
 
 A frame-advance hold (`Action::Advance`, see `Hold`) stops timed requests.
 Each step runs one request with the live input sample. Held steps are left
-out of `worker_pacing` and the input sampling totals, but `guest_ticks`,
-field counts and the input digest include them. Their audio is dropped and
+out of the paced request and input sampling totals, but the current
+guest clock, field counts and input digest include them. Their audio is dropped and
 rumble stays off. Saves synchronize after each step as in play, so a held
 step's effects are not isolated. Pause, resume, return and a halt end the
 hold. A run toward a Pak change refuses a hold.
@@ -384,8 +523,10 @@ time before publication, guest polling and display.
 
 For a deliberate comparison, set `PINCH64_INPUT_DIGEST=1` before opening.
 `input_sha256` fingerprints the effective four-port inputs at worker
-requests. It spans the same requests as `worker_pacing`, including across
-restarts and loads. UI events and paused idle time add no requests.
+requests. It spans the paced `worker_pacing.requests`, the
+`uncapped_requests` and `slow_requests` of fast-forward and slow motion,
+and frame-advance steps, including
+across restarts and loads. UI events and paused idle time add no requests.
 Reopen for a fresh sequence. The digest can identify a known sequence.
 Keep it off for ordinary reports. See [headless comparisons](../../docs/TESTING.md)
 for matching `--input-digest` observations.
@@ -431,7 +572,12 @@ on a new game.
   resume after at least 2,400 frames overflowed without a positive pull.
   A full 12,000-frame queue followed by a 512-frame pull then discards
   6,688, supplies 512 and retains 4,800. A zero-length pull leaves the
-  trim pending. Clearing the queue cancels it.
+  trim pending. Clearing the queue cancels it. After a 1x step finishes late without
+  a rebase, the next paced step first drops the oldest queued frames
+  above the 2,400-frame target plus the latest pull, before adding its own
+  field. A repaid burst then skips audio, often the recovery silence it
+  caused, instead of leaving it delayed. Those frames count here too, so
+  they can overlap `recovery_silence_frames`.
 - `failed_writes` and `failed_write_frames` count rejected submissions
   to the SDL stream and the frames offered in them, including silence.
   These counters can include the final drain. A device recovery keeps

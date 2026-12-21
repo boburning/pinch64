@@ -13,6 +13,7 @@ import re
 import sys
 
 GUEST_RATE = 93_750_000
+MAX_CATCH_UP_NS = 267_000_000  # Pacer::MAX_CATCH_UP in pinch64-host
 EEPROM_COUNTS = "writes_accepted writes_busy reads_busy"
 QT = "pinch64-qt-player"
 SLINT = "pinch64-slint-player"
@@ -265,6 +266,73 @@ def worker_interval(start, end, run):
     return worker
 
 
+def run_timing(session):
+    run = session.get("worker_run", {})
+    fields = "guest_ticks rebased_late_ns remaining_late_ns"
+    # Old Slint reports omit all three. A partial group is never a fallback.
+    return counters(run, fields) if any(key in run for key in fields.split()) else {}
+
+
+def catch_up_limit(ticks):
+    # Pacer::advance_at allows sixteen rounded guest periods, up to 267 ms.
+    period_ns = (ticks * 1_000_000_000 + GUEST_RATE // 2) // GUEST_RATE
+    return min(16 * period_ns, MAX_CATCH_UP_NS)
+
+
+def schedule_extension(worker, ticks, last):
+    """Nanoseconds added to the guest schedule through the last completion."""
+    rebases, late = worker["rebases"], worker["late_requests"]
+    ends_late = worker["consecutive_late"] > 0
+    peak = worker["max_late_ns"]
+    if "guest_ticks" not in worker:
+        # Older reports only bound the lag at each rebase and at the end.
+        return min(rebases + int(ends_late), late) * peak
+
+    require(worker["guest_ticks"] == ticks, "run guest ticks differ from clock progress")
+    rebased = worker["rebased_late_ns"]
+    remaining = worker["remaining_late_ns"]
+    # Each request advances at least one tick. Periods can vary within
+    # the run, but a single request must account for the entire interval.
+    requests = worker["requests"]
+    min_reset = catch_up_limit(ticks if requests == 1 else 1) + 1
+    max_kept = catch_up_limit(ticks - requests + 1)
+    require(remaining <= min(peak, max_kept), "invalid remaining lag")
+    # Every late finish either rebased or left lag, never both.
+    final_reset = ends_late and not remaining
+    if remaining:
+        require(ends_late and rebases < late, "unexpected remaining lag")
+    elif final_reset:
+        require(rebases > 0, "missing final rebase lag")
+
+    # Account for the first peak separately when it had to rebase.
+    # An earlier peak and a final reset occupy two distinct requests.
+    peak_request = worker["max_late_request"]
+    final_peak = peak_request == last
+    minimum = rebases * min_reset
+    if final_peak and remaining:
+        require(remaining == peak, "missing final peak lag")
+    elif late and (final_peak or peak > max_kept or late == rebases + int(remaining > 0)):
+        require(rebases >= 1 + int(final_reset and not final_peak) and peak >= min_reset,
+                "missing rebased peak lag")
+        minimum += peak - min_reset
+    if rebases == requests and peak <= MAX_CATCH_UP_NS:
+        # All resets exceeded sixteen periods. A guest tick is 32/3 ns.
+        # Each rounded period loses at most a third of a nanosecond.
+        min_periods_ns = (32 * ticks - requests + 2) // 3
+        minimum = max(minimum, 16 * min_periods_ns + requests)
+
+    # Each reset before the first peak must fall strictly below it.
+    # Count slots from the peak, excluding the on-time separator before
+    # the tail (or the on-time finish) and any final unrepaid lag.
+    slots = last - peak_request + 1
+    if peak_request < last - worker["consecutive_late"]:
+        slots -= 1
+    slots -= int(remaining > 0)
+    maximum = rebases * peak - max(0, rebases - slots)
+    require(minimum <= rebased <= maximum, "invalid rebased lag")
+    return rebased + remaining
+
+
 def measure(reports, qpc):
     require(all(re.fullmatch("[0-9]{1,19}", part) for part in qpc), "invalid performance counter")
     frequency, resume, playing, pause, paused = map(int, qpc)
@@ -294,6 +362,11 @@ def measure(reports, qpc):
         # Older players omit the timeline from both reports.
         timeline = [counters(p, "timeline")["timeline"] if "timeline" in p else None for p in pacing]
         require(timeline[0] == timeline[1], "changed or missing guest timeline")
+        # Fast-forward and slow motion advance the guest outside paced
+        # requests. Older players omit these counters from both reports.
+        for name, mode in (("uncapped_requests", "fast-forward"), ("slow_requests", "slow motion")):
+            steps = [counters(p, name)[name] if name in p else None for p in pacing]
+            require(steps[0] == steps[1], f"{mode} inside the interval")
     clock = [counters(p, "guest_ticks")["guest_ticks"] for p in pacing]
     ticks = clock[1] - clock[0]
     require(ticks > 0, "no forward guest progress")
@@ -302,22 +375,32 @@ def measure(reports, qpc):
                    "work_over_period work_over_two_periods work_over_four_periods "
                    "max_work_ns max_work_request")
     worker = worker_interval(start, end, run)
+    if a["scope"] == SLINT:
+        timing = run_timing(after["session"])
+        if "worker_run" in before["session"]:
+            require(bool(run_timing(before["session"])) == bool(timing), "inconsistent run timing")
+        worker.update(timing)
     # Resume resets the pacer. Only requests advancing at least one tick
     # contribute to this run. Neither work plus waits nor a single late
     # observation can exceed the time since resuming.
     require(ticks >= worker["requests"], "insufficient guest ticks for worker requests")
-    observed_ns = max(worker["work_ns"] + worker["elapsed_wait_ns"], worker["max_late_ns"])
+    observed_ns = max(worker["work_ns"] + worker["elapsed_wait_ns"], worker["max_late_ns"],
+                      worker.get("rebased_late_ns", 0))
     require(observed_ns * frequency <= outer * 1_000_000_000, "worker time exceeds active wall bound")
     # Pacer::advance_at adds each guest period and moves a rebased
     # deadline by its lateness. A late last completion can exceed the
     # deadline but leaves zero delay. Only an on-time finish can have
     # a wait for Pause outside this bound. Allow 1 ns per rounded period.
+    extension = schedule_extension(worker, ticks, end["requests"])
     through_finish = worker["work_ns"]
-    extensions = worker["rebases"]
     if worker["consecutive_late"]:
         through_finish += worker["elapsed_wait_ns"]
-        extensions = min(extensions + 1, worker["late_requests"])
-    allowance = extensions * worker["max_late_ns"] + worker["requests"]
+        if "guest_ticks" in worker:
+            # A late finish reached the last deadline, even if it rebased.
+            finish = ticks * 1_000_000_000 + (extension - worker["requests"]) * GUEST_RATE
+            require(finish * frequency <= outer * 1_000_000_000 * GUEST_RATE,
+                    "late completion exceeds active wall bound")
+    allowance = extension + worker["requests"]
     require((through_finish - allowance) * GUEST_RATE <= ticks * 1_000_000_000,
             "worker time exceeds the resumed schedule")
 

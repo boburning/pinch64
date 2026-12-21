@@ -246,10 +246,20 @@ impl Progress {
         let focus = match self.focus {
             Intent::SaveDetails if view.save_failures().next().is_none() => Intent::Progress,
             Intent::Resume if view.save_failures().next().is_some() => Intent::SaveDetails,
-            Intent::Resume
-                if view.phase == Phase::Interrupted
-                    || view.card_risk != CardRisk::None && card_warning(view).is_none() =>
+            // A hotkey from the menu keeps focus on its row, even beside a
+            // save problem the player already passed. Only a stopped game,
+            // which removes Resume, moves it.
+            Intent::QuickSave | Intent::QuickLoad
+                if view.phase == Phase::Interrupted && view.save_failures().next().is_some() =>
             {
+                Intent::SaveDetails
+            }
+            Intent::Resume | Intent::QuickSave | Intent::QuickLoad
+                if view.phase == Phase::Interrupted =>
+            {
+                Intent::Progress
+            }
+            Intent::Resume if view.card_risk != CardRisk::None && card_warning(view).is_none() => {
                 Intent::Progress
             }
             Intent::Restart if view.phase != Phase::Paused || view.save_blocked => Intent::Back,
@@ -407,6 +417,26 @@ mod tests {
             (stopped.status, stopped.focus),
             (PointStatus::RestartStopped, Intent::Back)
         );
+    }
+
+    #[test]
+    fn a_hotkey_keeps_its_row_unless_the_game_stops() {
+        let mut view = paused();
+        for intent in [Intent::QuickSave, Intent::QuickLoad] {
+            let progress = Progress {
+                focus: intent,
+                ..Progress::default()
+            };
+            view.phase = Phase::Paused;
+            view.conflicts = 0;
+            assert_eq!(progress.project(&view).focus, intent);
+            view.conflicts = 1;
+            assert_eq!(progress.project(&view).focus, intent);
+            view.phase = Phase::Interrupted;
+            assert_eq!(progress.project(&view).focus, Intent::SaveDetails);
+            view.conflicts = 0;
+            assert_eq!(progress.project(&view).focus, Intent::Progress);
+        }
     }
 
     fn reviewing(view: &Observation, question: Question, at: Instant) -> Progress {

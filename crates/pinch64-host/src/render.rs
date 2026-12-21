@@ -771,8 +771,14 @@ impl Renderer {
         Ok(())
     }
 
-    /// Scan out the field that just started.
-    pub(crate) fn scan_out(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+    /// Scan out the field that just started. Without `picture`, submit the
+    /// scanout so that later ones continue exactly, but wait for none of it
+    /// and leave no frame or image.
+    pub(crate) fn scan_out(
+        &mut self,
+        machine: &mut Machine,
+        picture: bool,
+    ) -> Result<(), RenderError> {
         // Drop any earlier candidate if synchronization or publication fails.
         let mut readback = std::mem::take(&mut self.readback);
         let registers = machine
@@ -781,14 +787,19 @@ impl Renderer {
         let mut repeat = false;
         let factor = self.rdp.scale().factor();
         self.sync_before_upload(machine, |before, after| {
-            repeat = readback.matches(registers, factor, before, after);
+            repeat = picture && readback.matches(registers, factor, before, after);
         })?;
         for (register, value) in VI_REGISTERS.into_iter().zip(registers) {
             self.rdp
                 .set_vi_register(register, value)
                 .map_err(RenderError::Renderer)?;
         }
-        if self.device.is_frontend() {
+        if !picture {
+            // The skipped field has no pixels for a later repeat to reuse.
+            self.frame = None;
+            self.image = None;
+            self.rdp.skip_scanout().map_err(RenderError::Renderer)?;
+        } else if self.device.is_frontend() {
             self.image = self.rdp.scanout_image().map_err(RenderError::Renderer)?;
         } else {
             self.frame = Some(

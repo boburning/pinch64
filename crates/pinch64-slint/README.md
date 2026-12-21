@@ -48,6 +48,11 @@ For an upgrade test, close the player, back up the whole profile and point
 `--profile` at a **separate working copy**. Keep saves, cards, history and
 settings together.
 
+Resize or maximize the window, then close normally to keep that choice
+in the profile. Closing while minimized or in fullscreen keeps the last
+windowed size and maximized state. Pinch64 fits the size to the current
+display and leaves positioning to the desktop.
+
 ## Start and finish a session
 
 1. Choose **Open game** or append the quoted game path to the launch
@@ -59,9 +64,28 @@ settings together.
    Enter to open it. Escape cancels. A ZIP containing a single game opens
    directly.
 3. Use the controls below. Press Escape to pause and choose **Resume** to
-   continue. F11 toggles fullscreen during a session.
+   continue. F11 or Alt+Enter toggles fullscreen during a session.
 4. Save inside the game. Wait for any pending writes. Choose **End game**
    from the pause menu and open the game again with the same profile.
+
+Home lists up to eight **Recent games**, newest first. A game joins the
+list once its session starts, whether it plays or opens paused to show a
+warning. An open that fails or is cancelled adds nothing, and neither do
+the Game setup options to open paused, with buffered EEPROM or with an
+imported save. Choose a game to open it as if you had picked its file
+again. A ZIP with several games asks again which one to play. When two
+games share a file name, the list adds the folder name. A game whose
+file is missing, for example on an unplugged drive, stays listed as not
+found. Choose it again once the drive is back, or choose **Forget**
+beside it. Home checks the files in the background when it starts, when
+you return from a game and when a listed game fails to open or is
+cancelled, so a network drive that does not answer holds up neither Home
+nor the other games. A game counts as there until its check says
+otherwise. Opening a game from a drive that does not answer still waits
+for the system to give up, like any other open. The list is `recent.bin`
+in the profile. It holds file paths only. Deleting it removes only the
+list, never saves or settings. A list written on another operating
+system is ignored and replaced by the next game.
 
 When you pass a game on the command line, Pinch64 prepares it while
 the window opens. Play normally starts once the window requests its
@@ -72,6 +96,12 @@ Use a standard single-volume ZIP with Store or Deflate. Split, ZIP64 and
 password-protected archives are unsupported. You can leave the ZIP intact.
 An entry and the same game in a raw cartridge file share progress.
 
+If a game can't open, Home shows the reason and focus returns to
+**Open game**, which carries the reason for screen readers. The same holds
+for the result after copying saves and ending the session, a startup
+warning that settings could not be read, and with `--exit-after-game`, how
+to return to the launcher.
+
 Very long names keep both ends of the path. When names match, Pinch64
 adds the header version and the first eight SHA-256 digits of the unpacked
 entry in its original byte order. The row number distinguishes entries even
@@ -80,7 +110,100 @@ Down or Up to read it before the selection moves on. On controller 1, use
 the D-pad, the bottom face button to open the selection and Back to cancel.
 Release the button before using it in the game.
 
+## Launch from another program
+
+A game launcher can start Pinch64 with one game and get control back when
+that game ends:
+
+```sh
+pinch64 --exit-after-game "/path/to/game.z64"
+```
+
+Pass the full path as one argument; spaces and non-ASCII names work. Add
+`--profile DIRECTORY` only to use another profile: without it a launched
+game uses the same profile, saves and settings as one opened from Home.
+
+When the game ends after running cleanly, by **End game** (or **End
+anyway**, which you confirm), or by closing the window during play,
+Pinch64 exits with status 0. When the game stopped with a problem and
+you end it, Pinch64 exits at once with status 3. If the game cannot be
+opened or a ZIP choice is cancelled, or you copy its saves elsewhere
+because they could not be written, Pinch64 stays on Home with the
+message and exits with status 3 when you close the window or press the
+bottom face button on a gamepad, even if you play another game first. If
+the player's worker fails, Pinch64 also stays on Home with the message
+and exits with status 3 when you close the window. Status 2 means a
+wrong command line, and 1 that Pinch64 itself could not run, for example
+without a display. A launcher on Windows must wait for the process to
+exit. Without `--exit-after-game`, ending a game returns to Home as
+usual.
+
+Add `--fullscreen`, which also needs the game, to play it in fullscreen
+from the start. F11, Alt+Enter or **Exit fullscreen** in the pause menu
+return to a window, and ending the game leaves fullscreen as usual. If the
+game cannot be opened or a ZIP choice is cancelled, the window stays as it
+is, also for the next game.
+
+### ES-DE
+
+ES-DE 3.5 on Linux can start Pinch64 with these two files in its
+`custom_systems` folder, usually `~/ES-DE/custom_systems`. In
+`es_find_rules.xml`, name the Pinch64 program. The static path can be the
+player AppImage; ES-DE accepts wildcards there, for example
+`~/Applications/Pinch64-*-Linux-x64.AppImage` for the preview
+releases:
+
+```xml
+<?xml version="1.0"?>
+<ruleList>
+    <emulator name="PINCH64">
+        <rule type="systempath">
+            <entry>pinch64</entry>
+        </rule>
+        <rule type="staticpath">
+            <entry>/path/to/pinch64</entry>
+        </rule>
+    </emulator>
+</ruleList>
+```
+
+In `es_systems.xml`, give the Nintendo 64 system a Pinch64 command:
+
+```xml
+<?xml version="1.0"?>
+<systemList>
+    <system>
+        <name>n64</name>
+        <fullname>Nintendo 64</fullname>
+        <path>%ROMPATH%/n64</path>
+        <extension>.n64 .N64 .v64 .V64 .z64 .Z64 .zip .ZIP</extension>
+        <command label="Pinch64 (Standalone)">%EMULATOR_PINCH64% --exit-after-game --fullscreen %ROM%</command>
+        <platform>n64</platform>
+        <theme>n64</theme>
+    </system>
+</systemList>
+```
+
+This entry replaces ES-DE's own `n64` entry. To keep its other emulators,
+copy that entry from `resources/systems/linux/es_systems.xml` in the ES-DE
+3.5 source, since the installed copy is inside the AppImage, and put the
+Pinch64 `<command>` line first: ES-DE uses the first command unless you
+choose another under **Other settings › Alternative emulators**. Leave
+out the extensions Pinch64 does not open, such as `.7z` and `.ndd`.
+
+On Linux, ES-DE waits for Pinch64 to close but does not see its exit
+status, because it runs the command as a shell background job. When a
+game cannot be opened, Pinch64 shows why; press the bottom face button
+on a gamepad, or close the window, to return to ES-DE.
+
 ## Controls
+
+Choose **Controls…** on Home or in the pause menu to check your current
+keys and shortcuts. Scroll with Up and Down. Press Escape to return. In
+the pause menu you can also use the first gamepad's D-pad, the bottom
+face button to choose and Back to return.
+
+These are the defaults.
 
 | Action | Keyboard on controller 1 |
 | --- | --- |
@@ -88,8 +211,41 @@ Release the button before using it in the game.
 | A, B, Z | X, C, Z |
 | Start | Enter |
 | Pause | Escape |
+| Quick save | F2 |
+| Quick load | F1 |
+| Screenshot | F10 |
+| Fullscreen | F11 or Alt+Enter |
 | Frame advance | F9 |
+| Fast forward while held | Tab |
+| Fast forward on or off | Shift+Tab |
+| Slow motion while held | F8 |
+| Slow motion on or off | Shift+F8 |
 | Move between menu controls | Tab or Shift+Tab |
+
+On the first gamepad, hold Back and then press the right trigger to
+fast-forward, or the left trigger for slow motion. Hold Back and press the
+right bumper to quick save, the left bumper to quick load, or the top face
+button (Y on Xbox-style pads) for a screenshot. While paused,
+**Gamepads…** › **Controller 1 controls** can move these five shortcuts to
+other buttons or triggers, but not the right stick; choosing one that
+another shortcut uses swaps them. During play Back pauses when you release
+it, unless a shortcut acted while you held it. A button or trigger you were
+already holding, such as Z, stays in the game, so you can still pause
+while holding Z. A shortcut's button or trigger stays out of the game
+until you release it. Only Shift toggles a speed; Tab or F8 with
+Ctrl, Alt or another modifier does nothing during play. The Keyboard panel
+can move fast-forward and slow motion to other keys, and quick save, quick
+load, frame advance, screenshot and fullscreen to other function keys.
+Escape and Alt+Enter stay fixed. Choosing a key another control has swaps
+them, unless that control can't use the other key: a hotkey can only be
+F1 to F12, because the pause menu uses Tab, \` and punctuation for
+navigation or typing. The keys named in this guide are the defaults.
+
+Press F10 during play or on the pause menu's first page to save the game
+picture as a PNG in the profile's `screenshots` folder, named after the
+game and the local time. "Screenshot saved" confirms it. The file has the
+game's own resolution, with lines or columns repeated to the 4:3 shape the
+player shows (640x240 saves as 640x480), without the window or menus.
 
 Press F9 during play to hold the game for frame advance. The picture
 stays and no menu opens. Each later F9 runs the game to its next video
@@ -105,9 +261,47 @@ Escape to pause, and choose **Resume** to return to normal play. F9 has
 no gamepad button and can't be assigned to a game control. While the game
 runs on toward a Pak change, F9 is unavailable.
 
-Open **Keyboard…** while paused to see all current bindings. Choose a
-control and press an unmodified key. Using an assigned key swaps the two
+Hold Tab during play to run the game as fast as this computer allows, as
+in many other emulators. Releasing it returns to normal speed at once.
+Shift+Tab turns fast-forward on until you press it again. During play Tab
+does not move focus; press Escape to pause and use the menu. Sound is muted
+during fast-forward unless you turn it on (see below). A notice in the top-left corner of the picture shows
+the measured speed, such as "Fast forward 3.2×". The picture updates about
+60 times a second, or every field when the computer is slower than that.
+The game itself runs every field, so saves, timers and controls behave as
+in normal play, only sooner.
+
+Hold F8 to play in slow motion, also muted, or press Shift+F8 to turn it
+on until you press Shift+F8 again. In the pause menu, **Fast-forward
+limit** cycles through Unlimited (the default), 150%, 200%, 300%, 400% and
+500%, and **Slow-motion speed** through 25%, 50% (the default) and 75%.
+**Fast-forward sound** turns on sound during fast-forward. It is shortened
+to the game's speed at its usual pitch, up to about five times normal
+speed; faster than that it plays in short pieces. Each choice is saved in the
+profile at once and applies to every game. A
+limit only caps fast-forward; it cannot go faster than this computer
+allows. Fast-forward wins while both are on.
+Pausing, frame advance or switching to another window turns both off;
+press the key again to continue. The picture left on screen when
+fast-forward ends can be a fraction of a second behind the game until the
+next field. None of these keys can be assigned to a game control. To use
+other keys, choose **Fast-forward** or **Slow motion** at the end of the
+**Keyboard** list and press Tab, `, F1 to F12, or a
+punctuation key. Shift with the new key toggles, as with Tab and F8.
+Choosing the key of another speed control or hotkey swaps them, unless
+a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
+Tab, F8 and the hotkeys as well. A
+trigger that changes speed stays out of the game until you release it.
+
+Open **Keyboard…** while paused to see all current bindings. Game controls,
+Tab and punctuation use physical US keyboard positions. For F1 to F12,
+the player and editor use the function key your desktop sends, including
+when you bind one to a speed control. Choose a control and press an
+unmodified key. Using an assigned key swaps the two
 controls. Changes save immediately. **Reset all keys** restores the defaults.
+**Left-hand keys** and **Right-hand keys** move every game control within
+reach of one hand: the stick on W A S D with Start on R, or on I J K L with
+Start on Enter, and A on Space in both. Change any key afterwards as usual.
 
 Use Back on controller 1 to pause. In the pause menu, use the D-pad to
 move focus and the bottom face button to choose an action. If you scroll
@@ -129,6 +323,14 @@ the dead zone if needed. If the stick cannot reach full tilt, measure
 its travel around the outside edge or reduce the full tilt threshold.
 Captured center and measured travel follow that gamepad until it
 disconnects, its device mapping changes or the game ends.
+
+**Toggle buttons** on a controller's controls page lists the 14 N64
+buttons. A toggle button stays pressed after one press and lets go on the
+next, so you don't have to hold it. Toggles are saved per port in
+`toggles.bin` and apply to every device on that port, including the
+keyboard on controller 1. Pausing or leaving the game picture lets go of
+every toggle, and a gamepad that disconnects lets go of its controller's
+toggles. **Hold every button again** clears the port's toggles.
 
 ## Choose the hardware
 
@@ -205,7 +407,23 @@ prepared to lose those saves.
 ## Manage progress
 
 Open **Game progress…** while paused. A temporary state belongs to the
-current session. Save in the game for progress you want to keep. To load
+current session. Press F2 to quick save it during play or on the pause
+menu's first page, and F1 to quick load it, as in DuckStation. A quick
+save replaces the state without asking, and the game keeps running. A
+quick load from play pauses briefly, loads and continues. With
+**Pause on disconnect** on, if gamepad 1 disconnects during that load,
+the game stays paused instead. "State saved" or "State loaded" shows
+over the game. With Orca on Linux, each quick save, quick load and
+screenshot result is spoken once, and a quick save or load from the pause
+menu keeps focus on the same row. If a load is refused, the game stays
+paused on **Game progress…** with the reason, which a screen reader
+also hears on the focused **Back to pause menu**. During frame advance, or
+while the game runs only until a Pak change, pause first: the quick keys
+show "Couldn’t save a state now" or "Couldn’t load a state now". The
+game's controls, speed and rumble stay live during a quick save, and a
+Back tap or Esc during the brief capture is not taken. On the gamepad, a
+quick save while holding Back with a trigger keeps that speed.
+Save in the game for progress you want to keep. To load
 the temporary state, use the same cards and Paks on the same controllers.
 A load can be refused if it would overwrite newer progress. For games
 with a cartridge clock, loading a state rewinds the clock too. The player

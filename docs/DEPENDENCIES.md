@@ -192,7 +192,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | --- | --- | --- | --- | --- | --- |
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
-| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.1 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops and blocks, and RSP blocks (default in the desktop, libretro and standalone player builds) | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/af889753ac9218cb98eb0ed3ffd5e26ee8650c3e/cranelift) |
+| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.2 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops and blocks, and RSP blocks (default in the desktop, libretro and standalone player builds) | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/64d947f7a7e9d4f7e57514242653738f63d19dce/cranelift) |
 | `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030`, `unstable-wgpu-30` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
 | `slint-build` 1.19.1, `i-slint-backend-testing` 1.19.1 (exact) | `pinch64-slint` | Build-time UI compiler and test-only backend | Default build features and test-only `renderer-software` | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
 | `rfd` 0.18.0 | `pinch64-slint` | Native file and folder choosers | `xdg-portal` only | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
@@ -202,6 +202,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `windows` and `windows-core` 0.62.2 | `pinch64-slint` | Windows contrast mode, system colors, change notifications and [copy-only drops](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop) | Default, `Foundation`, `UI_ViewManagement`, `Win32_Graphics_Gdi`, `Win32_System_Com_StructuredStorage`, `Win32_System_Ole`, `Win32_System_SystemServices`, `Win32_UI_Shell` | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.62.2/windows/), [windows-core](https://docs.rs/windows-core/0.62.2/windows_core/) |
 | `dirs` 6.0.0 | `pinch64-slint` | Local data directory for unchanged profile location | Default | MIT OR Apache-2.0 | [dirs](https://docs.rs/dirs/6.0.0/dirs/) |
 | `getrandom` 0.4.4 | `pinch64-player` | Nonzero Controller Pak serials from the OS | Default | MIT OR Apache-2.0 | [getrandom](https://docs.rs/getrandom/0.4.4/getrandom/) |
+| `png` 0.18.1 | `pinch64-player` | Encode player screenshots (`screenshot::save`); the version Slint's build already resolves | None (the crate has no defaults) | MIT OR Apache-2.0 | [image-rs/image-png](https://github.com/image-rs/image-png) |
 | `clap` | `pinch64-headless`, `pinch64-desktop`, `pinch64-slint` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-core`, `pinch64-headless`, `pinch64-desktop` | Snapshot state types (D31); typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `postcard` 1.2.0 | `pinch64-core` | Persistent snapshot payload (D31) | `alloc` only (`default-features = false`: no `heapless`) | MIT OR Apache-2.0 | [jamesmunns/postcard](https://github.com/jamesmunns/postcard) |
@@ -290,13 +291,13 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   pair. One 32-bit result carries earlier complete passes, the final prefix
   length and the sampled condition, including a refused slot.
   The direct Cranelift family uses published commit
-  `af889753ac9218cb98eb0ed3ffd5e26ee8650c3e`; native build and runtime inputs
+  `64d947f7a7e9d4f7e57514242653738f63d19dce`. Native build and runtime inputs
   include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,
   platform allocation APIs and the Wasmtime instruction-cache coherence helper.
-  Player builds carry the Cranelift graph. Keep the notices in each published
-  package. The libretro package tool collects them from its dependency tree;
-  four Wasmtime-repository crates ship no license file, so it packages
-  `cranelift-codegen`'s text for them. The reference headless build uses
+  Keep the notices for linked crates in each player and libretro package.
+  Four linked crates from the Wasmtime repository ship no license file.
+  The [shared collector](../tools/package/package_inputs.py) uses
+  `cranelift-codegen`'s license for them. The reference headless build uses
   neither the optional native crate nor the Cranelift graph. No Wasmtime runtime or persistent cache is included.
 - **SDL3 native build (desktop diagnostic and standalone player).**
   Both desktop frontends link a static SDL from the pinned `sdl3-src` crate.
@@ -410,7 +411,8 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 - **Licenses.** Use the resolved Cargo graph for package licenses and
   [deny.toml](../deny.toml) for the Cargo license policy. The workspace uses
   `GPL-3.0-or-later`. APFloat and applicable Cranelift/Wasmtime packages use
-  version-scoped `Apache-2.0 WITH LLVM-exception` allowances.
+  per-crate `Apache-2.0 WITH LLVM-exception` allowances that do not name a
+  version.
   [Apache-2.0 is compatible with GPLv3](https://www.gnu.org/licenses/license-list.html#apache2).
   The [LLVM exception](https://spdx.org/licenses/LLVM-exception.html)
   grants additional permissions for embedded code and GPLv2 linking.
@@ -458,8 +460,16 @@ as the single advisory, license, source and ban check. It covers:
   keeping path dependencies inside the workspace is contributor policy.
 
 Duplicate versions warn for investigation rather than being banned by count.
-The APFloat and Cranelift graphs use package-and-version exceptions for
-`Apache-2.0 WITH LLVM-exception` without a global allowance.
+The APFloat and Cranelift graphs use per-crate exceptions for
+`Apache-2.0 WITH LLVM-exception` without a global allowance. These exceptions
+name the crate but no version. The license compatibility depends on the
+expression, not the release. If a later version declares a license outside
+the global allow list and its exception, cargo-deny still rejects it.
+Version bumps of these crates therefore do not need a `deny.toml` change.
+Add a new crate of the release family by name. Do not add a versioned entry
+beside a version-free one: cargo-deny uses only the first matching exception.
+Notices and corresponding source for the shipped versions are checked by the
+package notice work (M5-05), not by this exception list.
 Install the tool with
 `cargo install --locked cargo-deny@0.22.3` (MIT OR Apache-2.0) and run:
 
@@ -538,6 +548,7 @@ execution.
 | cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
 | nemu64-test source, its nightly toolchain, nust64 | nemu64-test `9a8b9f7` (MIT), `nightly-2026-07-16` with `rust-src` from its `rust-toolchain.toml`, nust64 0.4.1 (`cargo +stable install --locked`) | github.com, Rustup, crates.io | Building the optional [nemu64-test baseline](../conformance/nemu64-test/README.md). Only [diagnostic walks past guest stops](../conformance/nemu64-test/README.md#diagnose-a-guest-stop) use `skip.patch`. |
+| `llvm-profdata` | LLVM tool, exercised with 23.1.5 from Rust 1.100.1 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Merging the public training profile of the [player package](../tools/package/README.md); required for player candidates and preview releases (`player.py --pgo`) |
 | `llvm-readobj` | Optional LLVM tool, exercised with 23.1.5 from Rust 1.100.1 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Reading embedded ELF headers, sections and demangled symbols for the [nemu64-test stop annotation](../conformance/nemu64-test/README.md#explain-an-unsupported-instruction) |
 | Renovate | Hosted GitHub app | Mend | Sole dependency-update PR provider. See [automation coverage](#automation-coverage) and the [Dependency Dashboard](https://github.com/boburning/pinch64/issues/43). |
 
@@ -1841,8 +1852,10 @@ coverage changes.
 
 Group SDL's Rust wrapper and native binding, the exact Cranelift pins, and the
 AndroidX Lifecycle modules. On a Cranelift update, verify the resolved compiler
-family and its Wasmtime helpers, and re-evaluate the version-scoped license
-exceptions in `deny.toml`.
+family and its Wasmtime helpers, and check that each crate in the family still
+declares `Apache-2.0 WITH LLVM-exception`. Add a `deny.toml` exception by name
+for any new crate in the family, and update the exact version in the dependency
+table above.
 
 Qualify compatibility sets together when the change requires it, including SDL's
 resolved native source, AGP/Gradle/JDK/SDK/NDK, and the AndroidX coroutines runtime

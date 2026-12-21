@@ -74,6 +74,27 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
     });
     ui.show().unwrap();
     draw(ui);
+    // A Home recovery result keeps its translation, on screen and on the
+    // focused Open game.
+    ui.set_recovery(RecoveryView {
+        status: RecoveryStatus::Imported,
+        ..Default::default()
+    });
+    draw(ui);
+    let description = ElementHandle::find_by_accessible_label(ui, &open)
+        .find_map(|e| e.accessible_description())
+        .unwrap();
+    assert_eq!(description.contains('⟦'), translated, "{description}");
+    assert!(
+        description.contains(if translated {
+            "Çårtrîdgé"
+        } else {
+            "Cartridge save imported."
+        }),
+        "{description}"
+    );
+    ui.set_recovery(RecoveryView::default());
+    draw(ui);
     let x = center(ui, &open);
     let setup_x = center(ui, &setup);
     if width > 500. {
@@ -239,12 +260,27 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         showing: true,
         readable: true,
         key: "2".into(),
-        keys: ModelRc::new(VecModel::from(vec!["A".into(); 18])),
+        keys: ModelRc::new(VecModel::from(
+            std::iter::repeat_n("A", 18)
+                .chain(["Tab", "F8", "F2", "F1", "F9", "F10", "F11"])
+                .map(slint::SharedString::from)
+                .collect::<Vec<_>>(),
+        )),
         ..Default::default()
     });
     draw(ui);
     let reset = center(ui, &label("Reset all keys", "Réšét·· åll· kéýš··"));
     assert_eq!(center(ui, &label("Done", "Döñé··")) < reset, rtl);
+    ui.set_keyboard(KeyboardView {
+        controls: true,
+        ..ui.get_keyboard()
+    });
+    draw(ui);
+    inside(ui, &label("Back", "Båçk··"));
+    let list = ElementHandle::find_by_element_id(ui, "ControlsPanel::scroll")
+        .next()
+        .unwrap();
+    assert!(list.size().height >= ui.get_text_size());
     ui.set_keyboard(KeyboardView::default());
 
     let mut pads = GamepadView {
@@ -290,6 +326,33 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
             "{expected}"
         );
     }
+    // The toggle summary and the longest toggle rows fit and translate.
+    let command = |action, index| GamepadCommand {
+        action,
+        index,
+        key: "3".into(),
+    };
+    let mut toggled = vec![false; 14];
+    toggled[7] = true;
+    toggled[13] = true;
+    pads.moved_count = 0;
+    pads.port = 3;
+    pads.toggled = ModelRc::new(VecModel::from(toggled));
+    pads.toggle_count = 2;
+    pads.page = GamepadPage::Controls;
+    pads.commands = ModelRc::new(VecModel::from(vec![command(GamepadAction::OpenToggles, 3)]));
+    ui.set_gamepads(pads.clone());
+    draw(ui);
+    pads.page = GamepadPage::Toggles;
+    pads.status = GamepadStatus::TogglesSaved;
+    pads.commands = ModelRc::new(VecModel::from(vec![
+        command(GamepadAction::Toggle, 7),
+        command(GamepadAction::Toggle, 13),
+        command(GamepadAction::ClearToggles, 3),
+    ]));
+    ui.set_gamepads(pads);
+    draw(ui);
+    assert_eq!(center(ui, &label("Back", "Båçk··")) < width / 2., rtl);
     ui.hide().unwrap();
 }
 

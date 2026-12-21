@@ -189,6 +189,28 @@ fn unavailable_device_counts_each_batch_and_resets_playback() {
 }
 
 #[test]
+fn a_repaid_lag_keeps_the_target_and_latest_pull_of_newest_pcm() {
+    let buffer = available_buffer();
+    let target = Sound::TARGET_QUEUE as usize;
+    let mut queue = buffer.queue.lock().unwrap();
+    queue.last_request = 480;
+    queue.frames.extend((0..9_000).map(|i| [i as i16, 0]));
+    drop(queue);
+    buffer.cap_backlog();
+    let queue = buffer.queue.lock().unwrap();
+    assert_eq!(queue.frames.len(), target + 480);
+    assert_eq!(queue.frames.back(), Some(&[8_999, 0]));
+    assert_eq!(queue.pulls.trimmed_frames, (9_000 - target - 480) as u64);
+    drop(queue);
+    // Within the reserve nothing is dropped.
+    buffer.cap_backlog();
+    assert_eq!(
+        buffer.snapshot().pulls.trimmed_frames,
+        (9_000 - target - 480) as u64
+    );
+}
+
+#[test]
 fn queue_limit_counts_only_frames_that_do_not_fit() {
     let buffer = available_buffer();
     let mut mixer = Mixer::default();
@@ -525,4 +547,313 @@ fn pull_reserve_tracks_demand_before_a_shortage_and_clears_on_refill() {
     assert_eq!(buffer.snapshot().pulls.requests, 6);
     buffer.begin_session();
     assert_eq!(buffer.queue.lock().unwrap().pulls.requests, 0);
+}
+
+#[test]
+fn a_reopen_between_fast_forward_batches_keeps_pulls_out_of_paced_health() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    let capacity = Sound::MAX_QUEUE as usize;
+    let reserve = 2 * Sound::TARGET_QUEUE as usize;
+    let pulls = || {
+        let p = buffer.snapshot().pulls;
+        [
+            p.requests,
+            p.low_after_pull,
+            p.short_pulls,
+            p.missing_frames,
+            p.trimmed_frames,
+        ]
+    };
+    // The first fast delivery uses tempo 1. Simulate a device reset
+    // between its batches, after selecting the tempo. The second batch
+    // resumes conversion on an empty queue with the same tempo.
+    mixer.deliver_uncounted(&buffer, &[batch(64)], Instant::now());
+    buffer.clear();
+    mixer.convert(&buffer, &[batch(2 * capacity)], Some(1.0));
+
+    // Lose a full reserve without demand, then trim and run short.
+    // Playback still supplies the newest samples in both modes.
+    let drain = || {
+        assert_eq!(buffer.snapshot().queued_frames, capacity as u64);
+        assert_eq!(pull_frames(&buffer, 16), vec![PCM; 16]);
+        assert_eq!(pull_frames(&buffer, reserve + 1), vec![PCM; reserve]);
+        assert_eq!(buffer.snapshot().queued_frames, 0);
+    };
+    drain();
+    assert_eq!(pulls(), [0; 5]);
+
+    // Leaving fast-forward discards the queue and restores 1x accounting.
+    mixer.clear(&buffer);
+    mixer.deliver(&buffer, &[batch(2 * capacity)]);
+    drain();
+    assert_eq!(pulls(), [2, 1, 1, 1, (capacity - reserve - 16) as u64]);
+}
+
+#[test]
+fn fast_forward_sound_plays_without_counting_until_the_interval_ends() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    let mut now = Instant::now();
+    let capacity = Sound::MAX_QUEUE as usize;
+    // A quarter second of guest audio every millisecond is far beyond the
+    // stretch, so the queue fills and keeps only the newest audio.
+    for _ in 0..4 {
+        now += Duration::from_millis(1);
+        mixer.deliver_uncounted(&buffer, &[batch(capacity)], now);
+    }
+    let queued = buffer.snapshot().queued_frames as usize;
+    assert_eq!(queued, capacity, "only the newest audio is kept");
+    assert_eq!(pull_frames(&buffer, 16), vec![PCM; 16]);
+    pull_frames(&buffer, capacity + 8);
+    assert_eq!(mixer.health.batches, 0);
+    assert_eq!(mixer.health.dropped_frames, 0);
+    let pulls = buffer.snapshot().pulls;
+    assert_eq!(
+        (pulls.requests, pulls.short_pulls, pulls.trimmed_frames),
+        (0, 0, 0)
+    );
+    // A step without audio keeps the queue and still counts nothing.
+    mixer.deliver_uncounted(&buffer, &[batch(capacity)], now);
+    mixer.deliver_uncounted(&buffer, &[batch(capacity)], now);
+    mixer.deliver_uncounted(&buffer, &[], now);
+    pull_frames(&buffer, 16);
+    let pulls = buffer.snapshot().pulls;
+    assert_eq!((pulls.requests, pulls.trimmed_frames), (0, 0));
+    // Leaving fast-forward clears the queue, and 1x play counts again.
+    mixer.clear(&buffer);
+    assert_eq!(buffer.snapshot().queued_frames, 0);
+    mixer.deliver(&buffer, &[batch(64)]);
+    pull_frames(&buffer, 8);
+    assert_eq!(mixer.health.batches, 1);
+    assert_eq!(buffer.snapshot().pulls.requests, 1);
+}
+
+/// A 440 Hz tone at 48 kHz, from guest frame `first`.
+fn tone(first: usize, frames: usize) -> AudioBatch {
+    AudioBatch {
+        clock_hz: 48_000,
+        clocks_per_sample: 1,
+        samples: (first..first + frames)
+            .map(|n| {
+                let value =
+                    (8_000.0 * (n as f64 * 440.0 / 48_000.0 * std::f64::consts::TAU).sin()) as i16;
+                [value, value]
+            })
+            .collect(),
+        incomplete: false,
+    }
+}
+
+/// Fast-forward as the player runs it: clear the queue, then deliver
+/// `frames` of guest audio per step at each interval in turn while the
+/// device pulls in real time. Returns the steady pulls, after `warm_up`
+/// steps, each checked whole with the queue below its limit.
+fn fast_forward(
+    mixer: &mut Mixer,
+    buffer: &AudioBuffer,
+    frames: usize,
+    intervals_us: &[u64],
+    steps: usize,
+    warm_up: usize,
+) -> Vec<[i16; 2]> {
+    mixer.clear(buffer);
+    let mut now = Instant::now();
+    let mut played = Vec::new();
+    for step in 0..steps {
+        let interval = intervals_us[step % intervals_us.len()];
+        now += Duration::from_micros(interval);
+        mixer.deliver_uncounted(buffer, &[tone(step * frames, frames)], now);
+        assert!(mixer.fast.is_some(), "step {step}");
+        let dropped = buffer.queue.lock().unwrap().dropped_since_pull;
+        let wanted = (48 * interval / 1_000) as usize;
+        let pulled = pull_frames(buffer, wanted);
+        if step >= warm_up {
+            assert_eq!(dropped, 0, "step {step}: the queue never fills");
+            assert_eq!(pulled.len(), wanted, "step {step}: the pull is whole");
+            played.extend(pulled);
+        }
+    }
+    played
+}
+
+fn frequency(played: &[[i16; 2]]) -> f64 {
+    let rises = played
+        .windows(2)
+        .filter(|pair| pair[0][0] < 0 && pair[1][0] >= 0)
+        .count();
+    rises as f64 * 48_000.0 / played.len() as f64
+}
+
+#[test]
+fn fast_forward_sound_follows_the_guest_speed_without_gaps_or_drops() {
+    // The guest makes two fields of audio per 1x field.
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    let played = fast_forward(&mut mixer, &buffer, 1_600, &[16_667], 360, 60);
+    let speed = mixer.fast.unwrap().speed().unwrap();
+    assert!((speed - 2.0).abs() < 0.05, "measured speed {speed}");
+    let frequency = frequency(&played);
+    assert!((frequency - 440.0).abs() < 9.0, "{frequency} Hz");
+    // 1x play ends the stretch.
+    mixer.deliver(&buffer, &[batch(64)]);
+    assert!(mixer.fast.is_none());
+}
+
+#[test]
+fn fast_forward_speed_weighs_steps_by_their_time() {
+    // Equal fields at uneven intervals: 50 ms of guest audio per step,
+    // 83 ms per 5 steps, so 3.01x. A mean of per-step speeds says 4.8x.
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    let intervals = [4_000, 29_000, 11_000, 22_000, 17_000];
+    fast_forward(&mut mixer, &buffer, 2_400, &intervals, 600, 100);
+    let speed = mixer.fast.unwrap().speed().unwrap();
+    assert!((speed - 3.01).abs() < 0.3, "measured speed {speed}");
+}
+
+#[test]
+fn fast_forward_trim_drains_the_queue_just_past_the_stretch_limit() {
+    // At 4.5x the speed is capped at 4, and only the fill trim keeps the
+    // queue from filling.
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    fast_forward(&mut mixer, &buffer, 3_600, &[16_667], 360, 60);
+}
+
+#[test]
+fn fast_forward_entry_starts_with_silence_then_shortened_sound() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    mixer.clear(&buffer);
+    let start = Instant::now();
+    mixer.deliver_uncounted(&buffer, &[tone(0, 1_600)], start);
+    assert_eq!(mixer.fast.unwrap().speed(), None);
+    let first = pull_frames(&buffer, Sound::MAX_QUEUE as usize);
+    // The silence lasts as long as the stretcher's first sequence.
+    let silence = mixer.stretch.latency();
+    assert!(silence > Sound::TARGET_QUEUE as usize);
+    assert!(first[..silence].iter().all(|&frame| frame == [0, 0]));
+    // The stretcher holds the rest of its first sequence back.
+    assert!(first.len() < silence + 1_600, "{} frames", first.len());
+    mixer.deliver_uncounted(
+        &buffer,
+        &[tone(1_600, 1_600)],
+        start + Duration::from_micros(16_667),
+    );
+    let speed = mixer.fast.unwrap().speed().unwrap();
+    assert!((speed - 2.0).abs() < 0.01, "measured speed {speed}");
+}
+
+#[test]
+fn fast_forward_sound_ends_without_audio_and_restarts_after_a_device_reset() {
+    let warm = |mixer: &mut Mixer, buffer: &AudioBuffer| {
+        fast_forward(mixer, buffer, 1_600, &[16_667], 30, 0);
+        mixer.fast.unwrap().speed().unwrap()
+    };
+    for ending in 0..3 {
+        let buffer = available_buffer();
+        let mut mixer = Mixer::default();
+        warm(&mut mixer, &buffer);
+        match ending {
+            0 => mixer.deliver_uncounted(&buffer, &[], Instant::now()),
+            1 => mixer.clear(&buffer),
+            _ => mixer.deliver(&buffer, &[batch(64)]),
+        }
+        assert!(mixer.fast.is_none(), "ending {ending}");
+        assert_stretch_is_fresh(&mut mixer);
+    }
+    // A lost device restarts the stretch but keeps the speed.
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    let speed = warm(&mut mixer, &buffer);
+    buffer.available.store(false, Ordering::Relaxed);
+    let later = mixer.fast.unwrap().last + Duration::from_micros(16_667);
+    mixer.deliver_uncounted(&buffer, &[tone(0, 1_600)], later);
+    assert!(mixer.fast.is_some());
+    assert_stretch_is_fresh(&mut mixer);
+    // So does a device reset, and its startup silence comes first.
+    buffer.available.store(true, Ordering::Relaxed);
+    pull_frames(&buffer, Sound::MAX_QUEUE as usize);
+    buffer.queue.lock().unwrap().reset = true;
+    let later = later + Duration::from_micros(16_667);
+    mixer.deliver_uncounted(&buffer, &[tone(0, 1_600)], later);
+    let measured = mixer.fast.unwrap().speed().unwrap();
+    assert!((measured - speed).abs() < 0.1, "{measured} after {speed}");
+    let queued = pull_frames(&buffer, Sound::MAX_QUEUE as usize);
+    assert!(
+        queued[..Sound::TARGET_QUEUE as usize]
+            .iter()
+            .all(|&frame| frame == [0, 0])
+    );
+}
+
+/// The stretcher holds nothing: the same audio gives what a new one does.
+fn assert_stretch_is_fresh(mixer: &mut Mixer) {
+    let input = tone(0, 9_600).samples;
+    let (mut fresh, mut used) = (Vec::new(), Vec::new());
+    TimeStretch::new(OUTPUT_RATE).process(&input, 2.0, &mut fresh);
+    mixer.stretch.process(&input, 2.0, &mut used);
+    assert_eq!(fresh, used);
+    mixer.stretch.reset();
+}
+
+#[test]
+fn fast_forward_entry_at_1x_plays_without_a_shortage() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    fast_forward(&mut mixer, &buffer, 800, &[16_667], 120, 0);
+}
+
+#[test]
+fn fast_forward_speed_counts_deliveries_at_the_same_instant() {
+    // Two fields delivered together every 16.667 ms: 2x.
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    mixer.clear(&buffer);
+    let start = Instant::now();
+    for step in 0..120 {
+        let now = start + Duration::from_micros(16_667) * step;
+        let first = step as usize * 1_600;
+        mixer.deliver_uncounted(&buffer, &[tone(first, 800)], now);
+        mixer.deliver_uncounted(&buffer, &[tone(first + 800, 800)], now);
+        pull_frames(&buffer, 800);
+    }
+    let speed = mixer.fast.unwrap().speed().unwrap();
+    assert!((speed - 2.0).abs() < 0.05, "measured speed {speed}");
+}
+
+#[test]
+fn fast_forward_speed_recovers_soon_after_a_host_stall() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    fast_forward(&mut mixer, &buffer, 1_600, &[16_667], 60, 0);
+    let mut now = mixer.fast.unwrap().last + Duration::from_secs(10);
+    mixer.deliver_uncounted(&buffer, &[tone(0, 1_600)], now);
+    for step in 0..30 {
+        now += Duration::from_micros(16_667);
+        mixer.deliver_uncounted(&buffer, &[tone(step * 1_600, 1_600)], now);
+    }
+    // Half a second later the estimate is most of the way back.
+    let speed = mixer.fast.unwrap().speed().unwrap();
+    assert!(speed > 1.6, "measured speed {speed}");
+}
+
+#[test]
+fn a_device_reset_restarts_the_fast_forward_stretch() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    fast_forward(&mut mixer, &buffer, 1_600, &[16_667], 30, 0);
+    let speed = mixer.fast.unwrap().speed().unwrap();
+    // A reopened device starts empty.
+    buffer.clear();
+    buffer.queue.lock().unwrap().reset = true;
+    let later = mixer.fast.unwrap().last + Duration::from_micros(16_667);
+    // Just under one sequence: a fresh stretcher emits none of it.
+    let held = mixer.stretch.latency() - 40;
+    mixer.deliver_uncounted(&buffer, &[tone(0, held)], later);
+    let queued = pull_frames(&buffer, Sound::MAX_QUEUE as usize);
+    assert_eq!(queued, vec![[0, 0]; mixer.stretch.latency()]);
+    let measured = mixer.fast.unwrap().speed().unwrap();
+    assert!((measured - speed).abs() < 0.2, "{measured} after {speed}");
 }

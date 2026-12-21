@@ -15,9 +15,10 @@ early portability check, not the Android product UI.
 | `DiagnosticViewModel` | The native session: one handle at a time, every native call on one serial dispatcher, release when cleared. Program document reads and every status message. It survives configuration changes. |
 | `MainActivity` | The `SurfaceView` and its surface (drawing only between `surfaceCreated` and `surfaceDestroyed`), padding for the system bars and display cutout (the app is drawn edge to edge), key and gamepad input, and the document picker. Fields run only while the activity is started (`repeatOnLifecycle(STARTED)`). |
 
-Pacing follows the desktop adapter: one field per nominal field period; if the
-schedule falls more than four fields behind, it restarts instead of running a
-burst. Guest time never depends on host time.
+Pacing is one field per nominal field period; if the schedule falls more than
+four fields behind, it restarts instead of running a burst. This is the app's
+own loop, not the host `Pacer`, which allows sixteen fields. Guest time never
+depends on host time.
 
 - **Programs** are opened with the Storage Access Framework
   (`ACTION_OPEN_DOCUMENT`) and read through `ContentResolver`, so a document

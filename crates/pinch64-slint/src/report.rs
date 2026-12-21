@@ -300,6 +300,8 @@ fn worker(session: &mut Value, view: &Observation) {
     let pacing = view.pacing_health;
     session["worker_pacing"] = json!({
         "requests": pacing.requests,
+        "uncapped_requests": pacing.uncapped_requests,
+        "slow_requests": pacing.slow_requests,
         "timeline": view.revision.timeline,
         "guest_ticks": view.guest_ticks,
         "late_requests": pacing.late_requests,
@@ -313,6 +315,7 @@ fn worker(session: &mut Value, view: &Observation) {
     if run.requests != 0 {
         session["worker_run"] = json!({
             "requests": run.requests,
+            "guest_ticks": run.guest_ticks,
             "work_over_period": run.work_over_period,
             "work_over_two_periods": run.work_over_two_periods,
             "work_over_four_periods": run.work_over_four_periods,
@@ -324,6 +327,8 @@ fn worker(session: &mut Value, view: &Observation) {
             "longest_late_burst": run.longest_late_burst,
             "max_late_ns": run.max_late_ns,
             "max_late_request": run.max_late_request,
+            "rebased_late_ns": run.rebased_late_ns,
+            "remaining_late_ns": run.remaining_late_ns,
         });
     }
     if view.window_guest_ns != 0 {

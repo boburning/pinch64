@@ -107,7 +107,15 @@ fn history_script(fields: u32) -> String {
 }
 
 fn rollback_json(image: &Path, extra: &[&str]) -> (Output, Value) {
-    let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+    rollback_json_with(
+        &mut Command::new(env!("CARGO_BIN_EXE_pinch64")),
+        image,
+        extra,
+    )
+}
+
+fn rollback_json_with(command: &mut Command, image: &Path, extra: &[&str]) -> (Output, Value) {
+    let output = command
         .args(["cartridge", "rollback", "--format", "json"])
         .args(extra)
         .arg(image)
@@ -131,6 +139,26 @@ fn traces(report: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The plain run's trace lines `expected`, without the picture of each field
+/// that `report`'s session last ran as a replay: nobody sees a replayed field.
+fn without_replayed_pictures(report: &Value, expected: &[String]) -> Vec<String> {
+    report["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(expected)
+        .map(|(field, line)| {
+            if field["replayed"] == true {
+                let mut tokens: Vec<&str> = line.split(' ').collect();
+                tokens[2] = "-";
+                tokens.join(" ")
+            } else {
+                line.clone()
+            }
+        })
+        .collect()
+}
+
 /// Compare rollback sessions with `layouts` of lateness to the plain run of
 /// `rom`, with `extra` options on both.
 fn check_layouts(name: &str, rom: &[u8], fields: u32, extra: &[&str], layouts: &[&[&str]]) {
@@ -144,7 +172,16 @@ fn check_layouts(name: &str, rom: &[u8], fields: u32, extra: &[&str], layouts: &
     assert!(output.status.success(), "{plain}");
     let expected = traces(&plain);
     assert_eq!(expected.len(), fields as usize);
+    let rendered = extra.contains(&"--render");
     for &late in layouts {
+        if rendered {
+            // Waiting for every replayed field's picture shows exactly the
+            // plain run's pictures.
+            let pictures = [&common[..], late, &["--replay-pictures"]].concat();
+            let (output, report) = rollback_json(&rom, &pictures);
+            assert!(output.status.success(), "{late:?}: {report}");
+            assert_eq!(traces(&report), expected, "{late:?}");
+        }
         let (output, report) = rollback_json(&rom, &[&common[..], late].concat());
         assert!(output.status.success(), "{late:?}: {report}");
         // Replays publish no sound twice and predictions none at all.
@@ -153,7 +190,14 @@ fn check_layouts(name: &str, rom: &[u8], fields: u32, extra: &[&str], layouts: &
         assert_eq!(published["audio"], plain["audio"], "{late:?}");
         assert_eq!(report["complete"], true, "{late:?}");
         assert_eq!(report["halt"], Value::Null, "{late:?}");
-        assert_eq!(traces(&report), expected, "{late:?}");
+        assert_eq!(
+            without_replayed_pictures(&report, &expected),
+            traces(&report),
+            "{late:?}"
+        );
+        if rendered {
+            assert_ne!(traces(&report), expected, "{late:?}: replays left pictures");
+        }
         assert!(
             report["fields"]
                 .as_array()
@@ -1101,6 +1145,78 @@ fn an_interrupted_session_resumes_from_its_confirmed_state() {
 }
 
 #[test]
+fn rsp_engines_must_match_when_peers_join() {
+    let scratch = Scratch::new("rollback-rsp");
+    let rom = scratch.file("history.z64", &history_image(false));
+    let input = scratch.file("history.script", history_script(4).as_bytes());
+    let contract = scratch.0.join("peer.contract");
+    let session = |setting: Option<&str>, flag: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pinch64"));
+        if let Some(value) = setting {
+            command.env("PINCH64_NATIVE_RSP", value);
+        } else {
+            command.env_remove("PINCH64_NATIVE_RSP");
+        }
+        rollback_json_with(
+            &mut command,
+            &rom,
+            &[
+                "--fields",
+                "4",
+                "--late",
+                "2=1",
+                "--input",
+                input.to_str().unwrap(),
+                flag,
+                contract.to_str().unwrap(),
+            ],
+        )
+    };
+    // A different workspace member can enable native RSP in the host.
+    // The headless command must still respect its own feature selection.
+    let requested = if cfg!(feature = "native-rsp") {
+        "native"
+    } else {
+        "reference"
+    };
+    let default = if cfg!(target_arch = "x86_64") {
+        requested
+    } else {
+        "reference"
+    };
+    for (mode, peer) in [("0", "reference"), ("1", requested)] {
+        let (output, original) = session(Some(mode), "--contract-out");
+        assert!(output.status.success(), "{original}");
+        assert_eq!(original["complete"], true);
+        let expected = traces(&original);
+        assert_eq!(expected.len(), 4);
+        let text = std::fs::read_to_string(&contract).unwrap();
+        assert_eq!(text.lines().nth(6).unwrap(), format!("rsp {peer}"));
+
+        for (setting, local) in [
+            (Some("0"), "reference"),
+            (Some("1"), requested),
+            (None, default),
+        ] {
+            let (output, report) = session(setting, "--join");
+            if local == peer {
+                assert!(output.status.success(), "{report}");
+                assert_eq!(report["complete"], true);
+                assert_eq!(traces(&report), expected);
+            } else {
+                assert_eq!(output.status.code(), Some(1), "{report}");
+                assert_eq!(report["stage"], "contract");
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let reason =
+                    format!("another RSP engine: here `rsp {local}`, the peer `rsp {peer}`");
+                assert!(stderr.contains(&reason), "{stderr}");
+                assert_eq!(stderr.matches("\n- ").count(), 1, "{stderr}");
+            }
+        }
+    }
+}
+
+#[test]
 fn peers_join_only_when_they_would_boot_the_same_machine() {
     let scratch = Scratch::new("rollback-join");
     let original = with_sram(history_image(true));
@@ -1130,7 +1246,13 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
         }
         let flag = if join { "--join" } else { "--contract-out" };
         args.extend([flag, contract.to_str().unwrap()]);
-        rollback_json(&rom, &args)
+        // This contract names both reference engines, independent of
+        // the host's default or an override inherited by the test.
+        rollback_json_with(
+            Command::new(env!("CARGO_BIN_EXE_pinch64")).env("PINCH64_NATIVE_RSP", "0"),
+            &rom,
+            &args,
+        )
     };
 
     let (output, report) = session(&[], false);
@@ -1166,6 +1288,7 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
     let (output, report) = session(&["--late", "3=2"], true);
     assert!(output.status.success(), "{report}");
     let joined = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .env("PINCH64_NATIVE_RSP", "0")
         .args(["cartridge", "rollback", "--fields", "4", "--late", "4=3"])
         .args(["--input", input.to_str().unwrap()])
         .args(["--join", contract.to_str().unwrap()])
@@ -1370,16 +1493,32 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
     assert!(output.status.success(), "{plain}");
     let plain_traces = traces(&plain);
     // Spacing 3 keeps no checkpoint at the recovery point, so recovery
-    // reruns confirmed requests on the renderer.
-    for checkpoints in ["1", "3"] {
-        let recovery = scratch.0.join(format!("{checkpoints}.recovery"));
+    // reruns confirmed requests on the renderer. Replayed fields' pictures
+    // check the rebuilt renderer at once; without them, later pictures do.
+    for (checkpoints, pictures) in [("1", true), ("3", true), ("1", false)] {
+        let recovery = scratch.0.join(format!("{checkpoints}-{pictures}.recovery"));
         let common = [
-            "--render",
-            "--input",
-            input,
-            "--checkpoint-every",
-            checkpoints,
-        ];
+            &[
+                "--render",
+                "--input",
+                input,
+                "--checkpoint-every",
+                checkpoints,
+            ][..],
+            if pictures {
+                &["--replay-pictures"][..]
+            } else {
+                &[]
+            },
+        ]
+        .concat();
+        let shown = |report: &Value, plain: &[String]| {
+            if pictures {
+                plain.to_vec()
+            } else {
+                without_replayed_pictures(report, plain)
+            }
+        };
         let (output, early) = rollback_json(
             &rom,
             &[
@@ -1395,7 +1534,7 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
         assert_eq!(early["recovery_written"], true);
         // Port 2 is four requests late, so its last four are unconfirmed.
         assert_eq!(early["published"]["requests"], 8, "{early}");
-        assert_eq!(traces(&early)[..8], plain_traces[..8]);
+        assert_eq!(traces(&early)[..8], shown(&early, &plain_traces)[..8]);
         let confirmed: Vec<_> = early["fields"]
             .as_array()
             .unwrap()
@@ -1406,7 +1545,8 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
         // The first layout predicts the first resumed request right, so its
         // picture comes from the renderer the recovery file rebuilt; in the
         // second a misprediction repairs it at once.
-        for late in [&["--late", "2=1"][..], &["--late", "1=1", "--late", "2=2"]] {
+        let layouts = [&["--late", "2=1"][..], &["--late", "1=1", "--late", "2=2"]];
+        for (layout, late) in layouts.into_iter().enumerate() {
             let (output, resumed) = rollback_json(
                 &rom,
                 &[
@@ -1422,15 +1562,28 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
             assert_eq!(resumed["fields"][0]["index"], 9);
             assert_eq!(resumed["published"]["requests"], 24);
             assert!(resumed["rollback"]["rollbacks"].as_u64().unwrap() > 0);
-            assert_eq!(
-                traces(&resumed),
-                plain_traces[8..],
+            let expected = shown(&resumed, &plain_traces[8..]);
+            assert_eq!(traces(&resumed), expected, "{checkpoints} {late:?}");
+            // The first layout's right predictions keep their pictures,
+            // which follow replays or the rebuilt renderer.
+            assert!(
+                layout > 0
+                    || expected
+                        .iter()
+                        .any(|line| line.split(' ').nth(2) != Some("-")),
                 "{checkpoints} {late:?}"
             );
         }
     }
+    // The recovery checkpoint follows the session's replays. Whether they
+    // waited for their pictures leaves the machine and renderer continuation
+    // the same.
+    assert_eq!(
+        std::fs::read(scratch.0.join("1-true.recovery")).unwrap(),
+        std::fs::read(scratch.0.join("1-false.recovery")).unwrap()
+    );
     // The rendering setting is part of the contract a resume checks.
-    let recovery = scratch.0.join("1.recovery");
+    let recovery = scratch.0.join("1-true.recovery");
     let (output, report) = rollback_json(
         &rom,
         &["--input", input, "--late", "2=1", "--fields", "24"]
@@ -1463,8 +1616,16 @@ fn a_rendered_native_cpu_rollback_session_reports_the_reference_runs_pictures() 
     assert!(output.status.success(), "{plain}");
     let expected = traces(&plain);
     for late in [LAYOUTS[0], LAYOUTS[2]] {
-        let (output, report) =
-            rollback_json(&rom, &[&common[..], late, &["--engine", "native"]].concat());
+        let native = [&common[..], late, &["--engine", "native"]].concat();
+        // Without replayed fields' pictures, the rest of the trace matches.
+        let (output, report) = rollback_json(&rom, &native);
+        assert!(output.status.success(), "{late:?}: {report}");
+        assert_eq!(
+            traces(&report),
+            without_replayed_pictures(&report, &expected),
+            "{late:?}"
+        );
+        let (output, report) = rollback_json(&rom, &[&native[..], &["--replay-pictures"]].concat());
         assert!(output.status.success(), "{late:?}: {report}");
         assert_eq!(report["complete"], true, "{late:?}");
         assert_eq!(report["engine"], "native");

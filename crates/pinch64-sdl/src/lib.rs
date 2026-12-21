@@ -10,10 +10,13 @@ pub mod gamepad;
 pub mod input;
 pub mod keyboard;
 pub mod pad_bindings;
+pub mod recent;
 pub mod setup;
 mod sound;
+pub mod speed;
 pub mod stick_settings;
 pub mod toggles;
+pub mod window;
 
 pub use sound::{AudioPressure, HostAudio, QueuePlan, Sound};
 

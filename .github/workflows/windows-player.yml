@@ -39,7 +39,7 @@ jobs:
   stage:
     name: Build and open the installed Windows x64 player
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - name: Check out the tested source and renderer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,9 +49,11 @@ jobs:
           ref: ${{ inputs.commit }}
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
+      - name: Install the profile tools
+        run: rustup component add llvm-tools-preview
       - name: Fetch locked crates for the source archive
         run: cargo fetch --locked
-      - name: Test the controls and rebuild the Windows player from offline source
+      - name: Test the controls and rebuild the profile-guided Windows player from offline source
         shell: cmd
         env:
           COMMIT: ${{ inputs.commit }}
@@ -63,7 +65,7 @@ jobs:
           set "CMAKE_BUILD_PARALLEL_LEVEL=3"
           set "CARGO_BUILD_JOBS=3"
           if not defined COMMIT set "COMMIT=HEAD"
-          python -I -B tools/package/player.py --revision "%COMMIT%" --tests --source --verify --out "%RUNNER_TEMP%\player" || exit /b 1
+          python -I -B tools/package/player.py --revision "%COMMIT%" --tests --source --verify --pgo --out "%RUNNER_TEMP%\player" || exit /b 1
       - name: Verify the archive and open and close Home outside the build tree
         env:
           SLINT_BACKEND: winit-software

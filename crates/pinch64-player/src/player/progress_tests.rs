@@ -74,6 +74,10 @@ fn boot(profile: &Path, name: &str, bytes: Vec<u8>) -> Active {
         progress,
         state: None,
         pacer: Pacer::new(60.0),
+        fast: None,
+        slow: false,
+        unpaced_deadline: false,
+        repaying: false,
         save_blocked: false,
         conflicts: 0,
         writes: WriteStatus::default(),
@@ -703,6 +707,102 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     assert_eq!(fs::read(&toggles).unwrap(), b"P64TGL\x02\0\0\0\0\0\0\0\0");
 }
 
+#[test]
+fn speed_settings_save_only_while_paused_and_apply_once_saved() {
+    use crate::EditResult;
+
+    let scratch = Scratch::new("speed");
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let timeout = Duration::from_secs(10);
+    let path = scratch.0.join("speed.bin");
+    let defaults = SpeedSettings::default();
+    let limited = defaults.next_fast_limit();
+    assert!(!player.change_speed(&scratch.0, limited));
+    assert!(!path.exists());
+
+    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    assert!(player.change_speed(&scratch.0, limited));
+    wake.recv_timeout(timeout).unwrap();
+    // Applied only once the event thread takes the result.
+    assert_eq!(player.speed(), defaults);
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
+    assert_eq!(player.speed(), limited);
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"P64SPD\x04\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\x10\x02\x09\x08\x0F".to_vec()
+    );
+
+    // Another writer replaced the file: the stale write fails and the
+    // session keeps its settings.
+    let external = b"P64SPD\x01\x00\x00\x19";
+    fs::write(&path, external).unwrap();
+    assert!(player.change_speed(&scratch.0, limited.next_slow_speed()));
+    wake.recv_timeout(timeout).unwrap();
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Failed));
+    assert_eq!(player.speed(), limited);
+    assert_eq!(fs::read(&path).unwrap(), external);
+
+    for (phase, pending) in [
+        (Phase::Paused, Pending::Resuming),
+        (Phase::Playing, Pending::None),
+    ] {
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = phase;
+            output.pending = pending;
+        }
+        assert!(!player.change_speed(&scratch.0, defaults));
+        assert_eq!(fs::read(&path).unwrap(), external);
+    }
+
+    // A fresh process reads it back.
+    let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(status.speed);
+    assert_eq!(
+        reopened.speed(),
+        SpeedSettings {
+            fast_limit: 0,
+            slow_speed: 25,
+            ..defaults
+        }
+    );
+    drop(reopened);
+
+    // So does a current file with sound and rebound keys, hotkeys and
+    // gamepad shortcuts.
+    fs::write(
+        &path,
+        b"P64SPD\x04\x00\x00\x4B\x01\xF3\x60\xF1\xF2\xF9\xFA\xFB\x0F\x02\x00\x08\x10",
+    )
+    .unwrap();
+    let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(status.speed);
+    assert_eq!(
+        reopened.speed(),
+        SpeedSettings {
+            fast_limit: 0,
+            slow_speed: 75,
+            fast_audio: true,
+            fast_key: 0xF3,
+            slow_key: crate::speed::key::BACKQUOTE,
+            hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB],
+            shortcuts: [15, 2, 0, 8, 16],
+        }
+    );
+    drop(reopened);
+
+    // An unreadable file warns, uses the defaults and is left in place.
+    fs::write(&path, b"P64SPD\x09\x00\x00\x32").unwrap();
+    let (fallback, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(!status.speed);
+    assert_eq!(fallback.speed(), defaults);
+    assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x09\x00\x00\x32");
+}
+
 /// A worker playing an idle guest that waits for interrupts. With `video`
 /// the guest starts the VI, so every request reaches a field. Without it
 /// every request ends at its budget.
@@ -775,6 +875,9 @@ fn frame_advance_holds_play_and_runs_one_request_with_held_controls_per_step() {
     assert!(player.request(Action::Advance));
     let holding = wait_for(&mut player, &|view| view.hold.is_some());
     assert_eq!(holding.hold, Some(Hold::default()));
+    // The 1x run and its window end with the hold, before any step.
+    assert_eq!(holding.worker_run.requests, 0);
+    assert_eq!((holding.window_guest_ns, holding.window_work_ns), (0, 0));
 
     // Each later request runs one guest request with the controls held now:
     // keyboard X is A on controller 1 by default.
@@ -836,6 +939,10 @@ fn frame_advance_holds_play_and_runs_one_request_with_held_controls_per_step() {
         view.pending == Pending::None && view.revision.field > paused.revision.field + 2
     });
     assert_eq!((resumed.phase, resumed.hold), (Phase::Playing, None));
+    assert_eq!(
+        resumed.worker_run.guest_ticks,
+        resumed.guest_ticks - paused.guest_ticks
+    );
     player.finish().unwrap();
 }
 
@@ -857,6 +964,309 @@ fn a_frame_advance_step_without_a_field_ends_at_the_request_budget() {
     assert_eq!(view.revision.field, holding.revision.field);
     assert_eq!(view.revision.field, 0);
     assert!(view.guest_ticks > holding.guest_ticks);
+    assert_eq!(view.worker_run.guest_ticks, 0);
     assert_eq!((view.phase, view.problem), (Phase::Playing, Problem::None));
+    assert!(player.request(Action::Pause));
+    let paused = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!(paused.guest_ticks, view.guest_ticks);
+    assert!(player.request(Action::Resume));
+    let resumed = wait_for(&mut player, &|view| view.worker_run.requests >= 2);
+    assert_eq!(resumed.revision.field, 0);
+    assert_eq!(
+        resumed.worker_run.guest_ticks,
+        resumed.guest_ticks - paused.guest_ticks
+    );
+    player.finish().unwrap();
+}
+
+#[test]
+fn fast_forward_runs_uncapped_outside_paced_health_and_returns_to_1x() {
+    let (_scratch, mut player) = advancing_player("fast-forward", true);
+    let paced = wait_for(&mut player, &|view| view.revision.field >= 2);
+    assert_eq!(paced.fast_forward, None);
+
+    player.set_fast_forward(true);
+    let start = wait_for(&mut player, &|view| view.fast_forward.is_some());
+    // The first speed arrives after a complete measurement window.
+    let fast = wait_for(&mut player, &|view| {
+        view.fast_forward.is_some_and(|fast| fast.speed.is_some())
+    });
+    let speed = fast.fast_forward.unwrap().speed.unwrap();
+    let fields = (fast.revision.field - start.revision.field) as f64;
+    let guest =
+        (fast.guest_ticks - start.guest_ticks) as f64 / pinch64_host::GUEST_TICKS_PER_SECOND as f64;
+    // This idle guest costs far less than its guest time. One window takes
+    // at least 250 ms of host time, which 1x would fill with 15 fields.
+    assert!(speed > 1.5, "speed {speed}");
+    assert!(fields > 30.0 && guest > 0.5, "{fields} fields, {guest} s");
+    // Uncapped requests never wait, so paced health excludes them.
+    assert_eq!(fast.pacing_health.requests, start.pacing_health.requests);
+    assert!(fast.pacing_health.uncapped_requests > start.pacing_health.uncapped_requests);
+    assert_eq!(paced.pacing_health.uncapped_requests, 0);
+    assert_eq!(fast.worker_run.requests, 0);
+
+    // Release returns to the 1x schedule from now, without a catch-up burst.
+    player.set_fast_forward(false);
+    let normal = wait_for(&mut player, &|view| {
+        view.fast_forward.is_none() && view.pacing_health.requests > fast.pacing_health.requests
+    });
+    let since = Instant::now();
+    thread::sleep(Duration::from_millis(500));
+    let later = player.observe(false);
+    let fields = later.revision.field - normal.revision.field;
+    let bound = since.elapsed().as_secs_f64() * 60.0 + 4.0;
+    assert!(
+        fields as f64 <= bound,
+        "{fields} fields at 1x, bound {bound}"
+    );
+    assert!(later.pacing_health.requests > normal.pacing_health.requests);
+
+    // Frame advance ends it even while the request is still on.
+    player.set_fast_forward(true);
+    wait_for(&mut player, &|view| view.fast_forward.is_some());
+    assert!(player.request(Action::Advance));
+    let held = wait_for(&mut player, &|view| view.hold.is_some());
+    assert_eq!(held.fast_forward, None);
+    player.set_fast_forward(false);
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| {
+        view.pending == Pending::None && view.hold.is_none()
+    });
+
+    // A pause ends it even while the request is still on, and the paused
+    // view never reports it.
+    player.set_fast_forward(true);
+    wait_for(&mut player, &|view| view.fast_forward.is_some());
+    assert!(player.request(Action::Pause));
+    let paused = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!((paused.phase, paused.fast_forward), (Phase::Paused, None));
+    player.set_fast_forward(false);
+    assert!(player.request(Action::Resume));
+    let resumed = wait_for(&mut player, &|view| {
+        view.pending == Pending::None && view.revision.field > paused.revision.field
+    });
+    assert_eq!(
+        (resumed.phase, resumed.fast_forward),
+        (Phase::Playing, None)
+    );
+    player.finish().unwrap();
+}
+
+#[test]
+fn fast_forward_pictures_keep_a_60_hz_host_schedule_and_speed_needs_a_whole_window() {
+    // Simulate steps of a fixed host length for one second at several
+    // speeds. Pictures stay near 60 a second whenever steps are shorter.
+    let period = FastRun::PICTURE_PERIOD;
+    for (step, expected) in [
+        (period * 2, 30..=30),
+        (period * 5 / 6, 58..=60),
+        (period / 2, 59..=61),
+        (period / 3, 59..=61),
+        (period / 10, 59..=61),
+    ] {
+        let origin = Instant::now();
+        let mut run = FastRun::new(origin, 0);
+        let mut now = origin;
+        let mut pictures = 0;
+        while now < origin + Duration::from_secs(1) {
+            let pictured = run.picture_due(now);
+            pictures += u32::from(pictured);
+            run.finish_step(now, now + step, pictured);
+            now += step;
+        }
+        assert!(
+            expected.contains(&pictures),
+            "{step:?}: {pictures} pictures"
+        );
+    }
+
+    let start = Instant::now();
+    let mut run = FastRun::new(start, 1_000);
+    assert_eq!(
+        run.observe(start + Duration::from_millis(249), u64::MAX),
+        None
+    );
+    // Two guest seconds in a quarter host second.
+    let ticks = 1_000 + 2 * pinch64_host::GUEST_TICKS_PER_SECOND;
+    let speed = run.observe(start + FastRun::WINDOW, ticks).unwrap();
+    assert!((speed - 8.0).abs() < 1e-3, "{speed}");
+    // The next window starts there.
+    assert_eq!(
+        run.observe(
+            start + FastRun::WINDOW * 2 - Duration::from_millis(1),
+            ticks
+        ),
+        None
+    );
+}
+
+#[test]
+fn slow_motion_runs_at_half_speed_outside_paced_health_and_yields_to_fast_forward() {
+    let (_scratch, mut player) = advancing_player("slow-motion", true);
+    let paced = wait_for(&mut player, &|view| view.revision.field >= 2);
+    assert!(!paced.slow_motion);
+
+    player.set_slow_motion(true);
+    let slow = wait_for(&mut player, &|view| {
+        view.slow_motion && view.pacing_health.slow_requests > 0
+    });
+    let since = Instant::now();
+    thread::sleep(Duration::from_millis(600));
+    let later = player.observe(false);
+    let fields = later.revision.field - slow.revision.field;
+    let bound = since.elapsed().as_secs_f64() * 30.0 + 4.0;
+    assert!(
+        fields >= 1 && fields as f64 <= bound,
+        "{fields} fields, bound {bound}"
+    );
+    assert_eq!(later.pacing_health.requests, slow.pacing_health.requests);
+    assert!(later.pacing_health.slow_requests > slow.pacing_health.slow_requests);
+    // Slow waits stay out of the 1x wait totals.
+    let waits = |view: &Observation| {
+        (
+            view.pacing_health.requested_wait_ns,
+            view.pacing_health.elapsed_wait_ns,
+        )
+    };
+    assert_eq!(waits(&later), waits(&slow));
+    assert_eq!(later.worker_run.requests, 0);
+
+    // Fast-forward takes precedence while both are on.
+    player.set_fast_forward(true);
+    wait_for(&mut player, &|view| {
+        view.fast_forward.is_some() && !view.slow_motion
+    });
+    player.set_fast_forward(false);
+    wait_for(&mut player, &|view| {
+        view.fast_forward.is_none() && view.slow_motion
+    });
+
+    // A pause ends it; resuming with it off returns to 1x.
+    assert!(player.request(Action::Pause));
+    let paused = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert!(!paused.slow_motion);
+    player.set_slow_motion(false);
+    assert!(player.request(Action::Resume));
+    let resumed = wait_for(&mut player, &|view| {
+        view.pending == Pending::None && view.pacing_health.requests > paced.pacing_health.requests
+    });
+    assert!(!resumed.slow_motion);
+    // 1x waits count again.
+    let paced_again = wait_for(&mut player, &|view| {
+        view.pacing_health.requested_wait_ns > later.pacing_health.requested_wait_ns
+    });
+    assert!(paced_again.pacing_health.elapsed_wait_ns > later.pacing_health.elapsed_wait_ns);
+    player.finish().unwrap();
+}
+
+#[test]
+fn speed_settings_limit_fast_forward_and_set_the_slow_motion_speed() {
+    let (_scratch, mut player) = advancing_player("speed-settings", true);
+    wait_for(&mut player, &|view| view.revision.field >= 2);
+    let waits = |view: &Observation| {
+        (
+            view.pacing_health.requested_wait_ns,
+            view.pacing_health.elapsed_wait_ns,
+        )
+    };
+    // Each run counts fields over at least one second of host time.
+    let measure = |player: &mut Player| {
+        let first = player.observe(false);
+        let since = Instant::now();
+        thread::sleep(Duration::from_secs(1));
+        let later = player.observe(false);
+        let fields = later.revision.field - first.revision.field;
+        (fields, since.elapsed().as_secs_f64(), first, later)
+    };
+
+    // A 150% limit: at most 90 fields a second, and its waits stay out of
+    // the 1x totals.
+    player.set_speed(SpeedSettings {
+        fast_limit: 150,
+        slow_speed: 25,
+        ..SpeedSettings::default()
+    });
+    player.set_fast_forward(true);
+    wait_for(&mut player, &|view| {
+        view.fast_forward.is_some() && view.pacing_health.uncapped_requests > 0
+    });
+    let (fields, elapsed, first, later) = measure(&mut player);
+    // More than normal speed can deliver, and at most 1.5x.
+    let (low, high) = (elapsed * 60.0 + 4.0, elapsed * 90.0 + 4.0);
+    assert!(
+        (low..=high).contains(&(fields as f64)),
+        "{fields} fields, expected {low}..={high}"
+    );
+    assert_eq!(waits(&later), waits(&first));
+    assert_eq!(later.pacing_health.requests, first.pacing_health.requests);
+
+    // Quarter-speed slow motion: at most 15 fields a second.
+    player.set_fast_forward(false);
+    player.set_slow_motion(true);
+    wait_for(&mut player, &|view| {
+        view.slow_motion && view.fast_forward.is_none()
+    });
+    let (fields, elapsed, first, later) = measure(&mut player);
+    let (low, high) = (elapsed * 7.5 - 2.0, elapsed * 15.0 + 3.0);
+    assert!(
+        (low..=high).contains(&(fields as f64)),
+        "{fields} fields, expected {low}..={high}"
+    );
+    assert_eq!(waits(&later), waits(&first));
+    player.finish().unwrap();
+}
+
+#[test]
+fn fast_forward_sound_is_optional_and_stays_outside_audio_health() {
+    use super::StepAudio::*;
+    // (halted, paced, fast-forward, fast-forward sound setting)
+    assert_eq!(StepAudio::new(false, true, false, false), Play);
+    assert_eq!(StepAudio::new(false, true, false, true), Play);
+    assert_eq!(StepAudio::new(false, false, true, false), Mute);
+    assert_eq!(StepAudio::new(false, false, true, true), PlayOutsideHealth);
+    // Slow motion stays muted whatever the setting.
+    assert_eq!(StepAudio::new(false, false, false, true), Mute);
+    assert_eq!(StepAudio::new(true, true, false, false), Mute);
+    assert_eq!(StepAudio::new(true, false, true, true), Mute);
+}
+
+#[test]
+fn a_quick_save_during_play_keeps_playing_on_a_fresh_schedule() {
+    let (_scratch, mut player) = advancing_player("quick-save", true);
+    let before = wait_for(&mut player, &|view| view.revision.field >= 30);
+    assert!(player.request(Action::CaptureState));
+    let saved = wait_for(&mut player, &|view| view.pending == Pending::None);
+    // The paced run restarts after the capture, so its time is no late
+    // step and starts no catch-up burst.
+    assert!(
+        saved.worker_run.requests < before.worker_run.requests,
+        "{} then {} paced requests",
+        before.worker_run.requests,
+        saved.worker_run.requests
+    );
+    assert_eq!(saved.phase, Phase::Playing);
+    assert_eq!(saved.state_result, StateResult::Captured);
+    assert!(saved.has_state);
+    // Play goes on after the capture.
+    let field = saved.revision.field;
+    wait_for(&mut player, &|view| view.revision.field >= field + 2);
+    // Pausing clears the result, as Resume does.
+    assert!(player.request(Action::Pause));
+    let paused = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!(paused.state_result, StateResult::Idle);
+    assert!(paused.has_state);
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| {
+        view.phase == Phase::Playing && view.pending == Pending::None
+    });
+    // A frame advance hold only captures from the pause menu.
+    advance(&mut player, 0);
+    assert!(!player.request(Action::CaptureState));
+    // So does a run toward a Pak change, which pauses itself.
+    player.exchange.observation().hold = None;
+    player.exchange.observation().pak_run = true;
+    assert!(!player.request(Action::CaptureState));
     player.finish().unwrap();
 }

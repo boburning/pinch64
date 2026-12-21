@@ -1,25 +1,100 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use pinch64_player::{EditResult, Observation, Pending, Phase, Player, Problem};
-use slint::winit_030::winit::keyboard::{KeyCode, PhysicalKey};
+use pinch64_player::speed::{Control, HOTKEYS};
+use pinch64_player::{
+    EditResult, KeyLayout, Observation, Pending, Phase, Player, Problem, SpeedSettings,
+};
+use slint::winit_030::winit::event::KeyEvent;
+use slint::winit_030::winit::keyboard::{Key, KeyCode, PhysicalKey};
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::input::portable;
+use crate::input::{player_code, portable, speed_label};
 use crate::{AppWindow, KeyboardAction, KeyboardStatus as Status, KeyboardView};
 
 pub(super) struct Editor {
     view: KeyboardView,
     serial: u64,
+    /// Reset all keys restores the game keys, then the speed keys.
+    reset_speed: bool,
+    /// The game keys are restored and the speed keys are saving.
+    resetting_speed: bool,
+    /// A one-handed layout is saving.
+    layout: Option<KeyLayout>,
 }
 
-fn available(view: &Observation) -> bool {
-    view.phase == Phase::Paused && view.pending == Pending::None && view.problem != Problem::Worker
+/// The layout a one-handed action chooses.
+fn hand_layout(action: KeyboardAction) -> Option<KeyLayout> {
+    match action {
+        KeyboardAction::LeftHand => Some(KeyLayout::LeftHand),
+        KeyboardAction::RightHand => Some(KeyLayout::RightHand),
+        _ => None,
+    }
 }
 
-fn labels(keys: &[u8; 18]) -> ModelRc<SharedString> {
+/// The window's number for a saving layout: 1 left, 2 right, 0 none.
+fn hand_row(layout: Option<KeyLayout>) -> i32 {
+    match layout {
+        Some(KeyLayout::LeftHand) => 1,
+        Some(KeyLayout::RightHand) => 2,
+        _ => 0,
+    }
+}
+
+/// Rows 18 and 19 are the fast-forward and slow-motion keys, and rows 20
+/// to 24 the player hotkeys, in `SpeedSettings::controls` order.
+const PLAYER_ROWS: std::ops::Range<usize> = 18..25;
+
+fn control(row: usize) -> Option<Control> {
+    SpeedSettings::controls().nth(row.checked_sub(PLAYER_ROWS.start)?)
+}
+
+/// The stored code a key press gives the row being captured.
+fn row_code(row: usize, physical: KeyCode, logical: &Key) -> Option<u8> {
+    match control(row) {
+        // A physical game binding takes priority in play. Don't offer
+        // that same key as a second, potentially unreachable shortcut.
+        Some(_) if portable(physical).is_some() => None,
+        Some(control) => player_code(physical, logical).filter(|&code| control.accepts(code)),
+        None => portable(physical),
+    }
+}
+
+/// The settings after binding a player row's key. None if the key's
+/// current control can't take the row's key in a swap.
+fn speed_change(speed: SpeedSettings, row: usize, code: u8) -> Option<SpeedSettings> {
+    speed.bind(control(row)?, code)
+}
+
+/// The window's key text for each bound hotkey. Hotkeys are F1 to F12.
+pub(super) fn hotkey_keys(hotkeys: [u8; HOTKEYS]) -> ModelRc<SharedString> {
+    use slint::platform::Key::*;
+    const KEYS: [slint::platform::Key; 12] = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12];
     ModelRc::new(VecModel::from(
-        keys.iter()
-            .map(|k| SharedString::from(char::from(*k).to_string()))
+        hotkeys
+            .iter()
+            .map(|&code| {
+                KEYS.get(usize::from(code.wrapping_sub(0xF1)))
+                    .map_or_else(SharedString::default, |&key| key.into())
+            })
+            .collect::<Vec<_>>(),
+    ))
+}
+
+fn available(view: &Observation, controls: bool) -> bool {
+    (view.phase == Phase::Paused || (controls && view.phase == Phase::Home))
+        && view.pending == Pending::None
+        && view.problem != Problem::Worker
+}
+
+fn labels(player: &Player) -> ModelRc<SharedString> {
+    let speed = player.speed();
+    ModelRc::new(VecModel::from(
+        player
+            .keys()
+            .iter()
+            .map(|k| char::from(*k).to_string())
+            .chain(SpeedSettings::controls().map(|control| speed_label(speed.key(control))))
+            .map(SharedString::from)
             .collect::<Vec<_>>(),
     ))
 }
@@ -28,6 +103,9 @@ impl Editor {
     pub fn new(readable: bool) -> Self {
         Self {
             serial: 0,
+            reset_speed: false,
+            resetting_speed: false,
+            layout: None,
             view: KeyboardView {
                 readable,
                 ..KeyboardView::default()
@@ -47,13 +125,14 @@ impl Editor {
         self.view.return_focus = false;
     }
 
-    pub fn open(&mut self, player: &Player, view: &Observation) -> bool {
-        if !available(view) || self.showing() {
+    pub fn open(&mut self, player: &Player, view: &Observation, controls: bool) -> bool {
+        if !available(view, controls) || self.showing() {
             return false;
         }
         self.view.showing = true;
+        self.view.controls = controls;
         self.clear_focus();
-        self.view.keys = labels(player.keys());
+        self.view.keys = labels(player);
         self.view.status = Status::Ready;
         true
     }
@@ -65,11 +144,21 @@ impl Editor {
         }
     }
 
-    pub fn reconcile(&mut self, player: &Player, next: &Observation, closing: bool) {
+    pub fn reconcile(
+        &mut self,
+        player: &mut Player,
+        profile: &std::path::Path,
+        next: &Observation,
+        closing: bool,
+    ) {
         if self.view.status == Status::Saving && next.pending == Pending::SavingSettings {
             return;
         }
-        if closing || !available(next) {
+        if closing || !available(next, self.view.controls) {
+            self.reset_speed = false;
+            self.resetting_speed = false;
+            self.layout = None;
+            self.view.layout = 0;
             self.view.capture = 0;
             self.view.showing = false;
             self.view.status = Status::Ready;
@@ -79,9 +168,27 @@ impl Editor {
             self.view.capture = 0;
             let result = next.edit_result.unwrap_or(EditResult::Invalid);
             if matches!(result, EditResult::Saved | EditResult::Unsynced) {
-                self.view.keys = labels(player.keys());
+                self.view.keys = labels(player);
+            }
+            // The game keys are reset. Now the speed keys, in their own file.
+            // An unconfirmed game-key save stops there and says so.
+            let second = std::mem::take(&mut self.resetting_speed);
+            let layout = self.layout.take();
+            self.view.layout = 0;
+            if std::mem::take(&mut self.reset_speed) && result == EditResult::Saved {
+                if player.change_speed(profile, player.speed().default_keys()) {
+                    self.resetting_speed = true;
+                } else {
+                    // The game keys are restored; the speed keys never queued.
+                    self.view.status = Status::SpeedFailed;
+                }
+                return;
             }
             self.view.status = match result {
+                // The game keys were already restored.
+                EditResult::Invalid | EditResult::Failed if second => Status::SpeedFailed,
+                EditResult::Saved if layout == Some(KeyLayout::LeftHand) => Status::LeftHand,
+                EditResult::Saved if layout == Some(KeyLayout::RightHand) => Status::RightHand,
                 EditResult::Saved if reset => Status::Reset,
                 EditResult::Saved => Status::Saved,
                 EditResult::Invalid => Status::Unavailable,
@@ -107,7 +214,20 @@ impl super::Desktop {
         let editor = &mut self.keyboard.view;
         // Retain the selected row until completion so the user returns
         // to it even if the save took several event-loop turns.
-        if self.player.change_key(&self.profile, binding) {
+        let queued = match binding {
+            Some((row, code)) if PLAYER_ROWS.contains(&row) => {
+                let Some(next) = speed_change(self.player.speed(), row, code) else {
+                    // The key's control can't take this row's key, such as
+                    // a hotkey offered Tab.
+                    editor.capture = 0;
+                    editor.status = Status::Taken;
+                    return;
+                };
+                self.speed_readable && self.player.change_speed(&self.profile, next)
+            }
+            _ => self.player.change_key(&self.profile, binding),
+        };
+        if queued {
             editor.status = Status::Saving;
         } else {
             editor.capture = 0;
@@ -125,7 +245,9 @@ impl super::Desktop {
         if !self.keyboard.showing()
             || self.picking
             || self.closing
-            || !available(&self.view)
+            || !available(&self.view, self.keyboard.view.controls)
+            // Controls shares the editor's live labels but has no write actions.
+            || (self.keyboard.view.controls && action != KeyboardAction::Back)
             || key != self.keyboard.view.key
         {
             return;
@@ -139,10 +261,33 @@ impl super::Desktop {
                 self.keyboard.view.return_focus = true;
             }
             _ if self.keyboard.capturing() || !self.keyboard.view.readable => {}
-            KeyboardAction::Choose if (0..18).contains(&row) => {
+            KeyboardAction::Choose
+                if PLAYER_ROWS.contains(&(row as usize)) && !self.speed_readable =>
+            {
+                self.keyboard.view.status = Status::SpeedUnreadable;
+            }
+            KeyboardAction::Choose if (0..PLAYER_ROWS.end as i32).contains(&row) => {
                 self.keyboard.view.capture = row + 1;
             }
-            KeyboardAction::Reset => self.set_key(None),
+            KeyboardAction::LeftHand | KeyboardAction::RightHand => {
+                let layout = hand_layout(action);
+                if let Some(layout) = layout
+                    && self.player.choose_key_layout(&self.profile, layout)
+                {
+                    self.keyboard.layout = Some(layout);
+                    self.keyboard.view.layout = hand_row(Some(layout));
+                    self.keyboard.view.status = Status::Saving;
+                } else {
+                    self.keyboard.view.status = Status::Unavailable;
+                }
+            }
+            KeyboardAction::Reset => {
+                self.set_key(None);
+                // Unreadable speed settings stay untouched, as with the menu.
+                self.keyboard.reset_speed = self.keyboard.view.status == Status::Saving
+                    && self.speed_readable
+                    && self.player.speed() != self.player.speed().default_keys();
+            }
             _ => {}
         }
         self.observe(ui, false);
@@ -150,16 +295,10 @@ impl super::Desktop {
 
     /// Winit supplies physical positions, including the keypad. Slint also
     /// receives synthesized navigation from the controller, never bindings.
-    pub(super) fn capture_key(
-        &mut self,
-        ui: &AppWindow,
-        key: PhysicalKey,
-        repeat: bool,
-        synthetic: bool,
-    ) {
-        let code = match key {
+    pub(super) fn capture_key(&mut self, ui: &AppWindow, event: &KeyEvent, synthetic: bool) {
+        let code = match event.physical_key {
             PhysicalKey::Code(k) => {
-                if !self.keys.capture(k, repeat, synthetic) {
+                if !self.keys.capture(k, event.repeat, synthetic) {
                     return;
                 }
                 if k == KeyCode::Escape {
@@ -167,9 +306,10 @@ impl super::Desktop {
                     self.observe(ui, false);
                     return;
                 }
-                portable(k)
+                let row = (self.keyboard.view.capture - 1) as usize;
+                row_code(row, k, &event.logical_key)
             }
-            _ if repeat || synthetic => return,
+            _ if event.repeat || synthetic => return,
             _ => None,
         };
         if self.modifiers.is_empty()
@@ -182,5 +322,167 @@ impl super::Desktop {
             self.keyboard.view.status = Status::Unsupported;
         }
         self.observe(ui, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pinch64_player::speed::{Hotkey, key};
+    use slint::winit_030::winit::keyboard::NamedKey;
+
+    #[test]
+    fn shortcuts_and_speed_keys_capture_the_function_name_shown_by_the_desktop() {
+        assert_eq!(row_code(23, KeyCode::F10, &NamedKey::F6.into()), Some(0xF6));
+        assert_eq!(
+            row_code(23, KeyCode::Insert, &NamedKey::F6.into()),
+            Some(0xF6)
+        );
+        assert_eq!(row_code(23, KeyCode::KeyX, &NamedKey::F6.into()), None);
+        for (physical, code) in [(KeyCode::Tab, key::TAB), (KeyCode::Minus, b'-')] {
+            assert_eq!(row_code(23, physical, &NamedKey::F6.into()), None);
+            assert_eq!(row_code(18, physical, &NamedKey::F6.into()), Some(code));
+        }
+        assert_eq!(
+            row_code(19, KeyCode::F10, &NamedKey::F8.into()),
+            Some(key::F8)
+        );
+        assert_eq!(
+            row_code(23, KeyCode::F10, &NamedKey::AudioVolumeUp.into()),
+            None
+        );
+        assert_eq!(
+            row_code(8, KeyCode::KeyX, &Key::Character("v".into())),
+            Some(b'X')
+        );
+        assert_eq!(
+            row_code(18, KeyCode::Minus, &Key::Character("ß".into())),
+            Some(b'-')
+        );
+    }
+
+    #[test]
+    fn player_rows_take_their_keys_and_game_rows_take_game_keys() {
+        let x = Key::Character("x".into());
+        let f3 = NamedKey::F3.into();
+        let tab = NamedKey::Tab.into();
+        assert_eq!(row_code(0, KeyCode::KeyX, &x), Some(b'X'));
+        assert_eq!(row_code(17, KeyCode::F3, &f3), None);
+        for row in PLAYER_ROWS {
+            assert_eq!(row_code(row, KeyCode::F3, &f3), Some(0xF3));
+            assert_eq!(row_code(row, KeyCode::KeyX, &x), None);
+        }
+        // Speed rows also take Tab; hotkey rows take only function keys.
+        assert_eq!(row_code(18, KeyCode::Tab, &tab), Some(key::TAB));
+        assert_eq!(row_code(20, KeyCode::Tab, &tab), None);
+        assert_eq!(
+            row_code(24, KeyCode::Backquote, &Key::Character("`".into())),
+            None
+        );
+        assert_eq!(row_code(25, KeyCode::F3, &f3), None);
+    }
+
+    #[test]
+    fn each_player_row_binds_its_own_control() {
+        let defaults = SpeedSettings::default();
+        let fast = speed_change(defaults, 18, b'`').unwrap();
+        assert_eq!((fast.fast_key, fast.slow_key), (b'`', key::F8));
+        let slow = speed_change(defaults, 19, b'`').unwrap();
+        assert_eq!((slow.fast_key, slow.slow_key), (key::TAB, b'`'));
+        // The other control's key swaps them.
+        let swapped = speed_change(defaults, 19, key::TAB).unwrap();
+        assert_eq!((swapped.fast_key, swapped.slow_key), (key::F8, key::TAB));
+        // Rows 20 to 24: quick save, quick load, frame advance, screenshot
+        // and fullscreen.
+        for (row, default) in (20..25).zip(Hotkey::DEFAULTS) {
+            assert_eq!(defaults.key(control(row).unwrap()), default);
+        }
+        let quick = speed_change(defaults, 20, key::F9).unwrap();
+        assert_eq!(quick.hotkeys[..3], [key::F9, key::F1, key::F2]);
+        // Frame advance can't move to Tab, so fast-forward can't take F9.
+        assert_eq!(speed_change(defaults, 18, key::F9), None);
+        assert_eq!(speed_change(defaults, 25, 0xF3), None);
+    }
+
+    #[test]
+    fn each_hand_chooses_its_own_layout() {
+        assert_eq!(
+            hand_layout(KeyboardAction::LeftHand),
+            Some(KeyLayout::LeftHand)
+        );
+        assert_eq!(
+            hand_layout(KeyboardAction::RightHand),
+            Some(KeyLayout::RightHand)
+        );
+        assert_eq!(hand_layout(KeyboardAction::Reset), None);
+        assert_eq!(hand_row(Some(KeyLayout::LeftHand)), 1);
+        assert_eq!(hand_row(Some(KeyLayout::RightHand)), 2);
+        assert_eq!(hand_row(None), 0);
+    }
+
+    #[test]
+    fn a_saved_layout_reports_its_hand_and_a_failure_reports_nothing_changed() {
+        let profile =
+            std::env::temp_dir().join(format!("pinch64-key-layout-{}", std::process::id()));
+        assert!(!profile.exists());
+        let (mut player, _) = Player::connect(&profile, || {}).unwrap();
+        let mut view = player.observe(false);
+        view.phase = Phase::Paused;
+        for (layout, result, status) in [
+            (KeyLayout::LeftHand, EditResult::Saved, Status::LeftHand),
+            (KeyLayout::RightHand, EditResult::Saved, Status::RightHand),
+            (KeyLayout::LeftHand, EditResult::Failed, Status::Failed),
+            (KeyLayout::RightHand, EditResult::Unsynced, Status::Unsynced),
+        ] {
+            let mut editor = Editor::new(true);
+            assert!(editor.open(&player, &view, false));
+            editor.layout = Some(layout);
+            editor.view.layout = hand_row(Some(layout));
+            editor.view.status = Status::Saving;
+            view.edit_result = Some(result);
+            editor.reconcile(&mut player, &profile, &view, false);
+            assert_eq!(editor.view.status, status, "{layout:?} {result:?}");
+            assert_eq!((editor.layout, editor.view.layout), (None, 0));
+            // The next save without a layout is a plain reset.
+            editor.view.status = Status::Saving;
+            view.edit_result = Some(EditResult::Saved);
+            editor.reconcile(&mut player, &profile, &view, false);
+            assert_eq!(editor.view.status, Status::Reset);
+        }
+        // Closing as a layout save ends forgets the layout, so a later key
+        // save reports itself.
+        let mut editor = Editor::new(true);
+        assert!(editor.open(&player, &view, false));
+        editor.layout = Some(KeyLayout::LeftHand);
+        editor.view.layout = 1;
+        editor.view.status = Status::Saving;
+        view.edit_result = Some(EditResult::Saved);
+        editor.reconcile(&mut player, &profile, &view, true);
+        assert_eq!((editor.layout, editor.view.layout), (None, 0));
+        assert!(editor.open(&player, &view, false));
+        editor.view.capture = 9;
+        editor.view.status = Status::Saving;
+        editor.reconcile(&mut player, &profile, &view, false);
+        assert_eq!(editor.view.status, Status::Saved);
+        player.finish().unwrap();
+        assert!(!profile.exists());
+    }
+
+    #[test]
+    fn hotkeys_reach_the_window_as_its_function_keys() {
+        use slint::Model;
+        use slint::platform::Key;
+        let keys = hotkey_keys([0xF1, 0xFC, 0xF5, 0xF9, 0x09]);
+        let text = |key: Key| SharedString::from(key);
+        assert_eq!(
+            keys.iter().collect::<Vec<_>>(),
+            [
+                text(Key::F1),
+                text(Key::F12),
+                text(Key::F5),
+                text(Key::F9),
+                SharedString::default()
+            ]
+        );
     }
 }
