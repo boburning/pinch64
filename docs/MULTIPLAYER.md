@@ -588,17 +588,19 @@ of this is product code.
 | Area | Observed | Not observed |
 | --- | --- | --- |
 | Platforms | Linux in a 4-vCPU cloud container; Windows 11 and WSL on one 8-core PC | macOS, Android, two separate machines |
-| Address families | IPv4 loopback; IPv6 loopback in WSL; a global IPv6 address between peers all in WSL or all in Windows; IPv4 between WSL and Windows over the PC's LAN address | IPv6 between machines, or between WSL and Windows; mixed IPv4/IPv6 rooms |
+| Address families | IPv4 loopback; IPv6 loopback in WSL and on Windows; a global IPv6 address between peers all in WSL or all in Windows; IPv4 between WSL and Windows over the PC's LAN address; IPv6 between WSL and Windows, which did not link | IPv6 between machines; mixed IPv4/IPv6 rooms |
 | Transport | Quinn 0.11.12 over UDP, TLS 1.3 with pinned self-signed keys or invitations | NAT traversal, restrictive or carrier-grade NAT, blocked UDP, signalling, a separate relay server (for example TURN) |
 | Topology | 2 to 4 peers, host-routed and direct, a peer holding one or more ports | Spectators |
 | Network profiles | Injected loss (for example 5, 10, 30 and 50%), reordering, malformed datagrams, one-way latency with jitter (10 to 50 ms at 60 Hz; up to 500 ms at 20 Hz), latency rising from 10 to 50 ms | Real internet paths, Wi-Fi, address or interface changes during a session |
-| Timing modes | Fixed delays (for example 0, 1, 2, 4 and 8), a delay chosen at setup from round trips, one raise during a session, rollback with a window of 8 (2 and 4 peers, host-routed) | Lowering the delay; more than one raise; a raise or rollback combined with a pause, rejoin, restart or host loss; peers mixing delay and rollback; rollback that keeps 60 Hz on the container's CPU |
+| Timing modes | Fixed delays (for example 0, 1, 2, 4 and 8), a delay chosen at setup from round trips, one raise during a session, rollback with a window of 8 (2 and 4 peers, host-routed) | Lowering the delay; more than one raise; a raise or rollback combined with a pause, rejoin, restart or host loss; rollback with a departure; peers mixing delay and rollback; rollback that keeps 60 Hz on the container's CPU |
 | Recovery (host-routed rooms only) | Departure with neutral controls or a stop; pause and resume; rejoin within a window; a restarted guest resuming from the host's state; host loss, where a standby guest (up to two agreed) takes over and stops the room at a common request | Any recovery in direct rooms; play continuing after the host's loss; any room with a save or Pak; resync after a digest mismatch |
 
-Every recovery case the trial's room driver runs matched, on the final
-build, a plain run with the same switch or stop; a restarted guest
-matched from its resume. Every host-routed refusal stopped the room
-before boot. The cases known to fail are listed under the trial's
+Every recovery case the trial's room driver runs matched, on its slice's
+final build, a plain run with the same switch or stop; a restarted guest
+matched from its resume. One uneven host-loss room under a chosen delay
+matched in state but could not show pooling; three reruns passed. Every
+refusal at setup (keys, contract, delay, seats, invitations) stopped a
+host-routed room before any peer booted. The cases known to fail are listed under the trial's
 [Not covered](../tools/quic-trial/README.md#not-covered). The delay,
 raise and rollback pacing figures come only from the cloud container,
 where a request took about 11 ms of the 16.7 ms field, the trial's hash
@@ -637,15 +639,16 @@ condition given.
   pinned or invited, a standby guest agreed at setup takes over after the
   host's loss and the room ends consistently at a common request. The
   product does not adopt it: play does not continue after the takeover;
-  saves, Paks and recovery copies stay with each peer; a host lost during
+  machine state, saves and Paks stay with each peer; a host lost during
   a pause or while a switch to rest is on the way fails the room; the
   standby guest is chosen by lowest port without checking that every
   guest can reach its address; a second standby guest that cannot reach a
-  live first one splits the room; and late detection of the loss is
-  untested. Reopen once product rooms exist, with those gaps closed or
+  live first one splits the room, and so does a standby guest whose own
+  link to the host alone fails; losing every standby guest fails the
+  room; and late detection of the loss is untested. Reopen once product rooms exist, with those gaps closed or
   accepted.
-- **Confirmed replay sharing: deferred.** Headless runs already record
-  confirmed inputs (`--movie-out`), and the headless
+- **Confirmed replay sharing: deferred.** Headless runs already record their
+  setup and input script in one file (`--movie-out`), and the headless
   [rollback reference](TESTING.md#rollback-reference) reports a trace of
   confirmed requests. Sharing one from a room needs negotiated setup,
   consent and output without ROM, firmware, credentials or saves, as
@@ -653,8 +656,9 @@ condition given.
   run. Reopen with the product's replay format.
 - **Public matchmaking: not pursued.** It needs a hosted service,
   moderation and an operator, which this package does not authorize.
-  Private invitations to a host's address remain the only planned way in,
-  and they are still trial-only. The permission and operating-cost
+  Private ways in (LAN discovery, direct endpoint entry and invitations,
+  with short codes still to be evaluated) remain the plan; only pinned
+  keys and invitations exist, and only in the trial. The permission and operating-cost
   analysis that must precede any hosted commitment (see
   [Standalone rooms and networking](#standalone-rooms-and-networking)) has
   not been done. Reopen only with an owner decision on hosting and its
