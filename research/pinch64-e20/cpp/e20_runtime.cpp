@@ -31,6 +31,7 @@ struct E20Op {
 void e20_regs(const E20Op* ops, size_t n, uint32_t* out);
 uint32_t e20_store_bridge(uint32_t offset, const uint32_t* words, size_t n);
 uint64_t e20_count();
+void e20_task_started();
 uint32_t e20_wait_event(uint32_t mask, uint64_t deadline, uint32_t has_deadline);
 uint32_t e20_next_input(uint16_t* buttons, int8_t* x, int8_t* y);
 void e20_vi_field();
@@ -414,6 +415,7 @@ extern "C" void osSpTaskLoad_recomp(uint8_t* rdram, recomp_context* ctx) {
 extern "C" void osSpTaskStartGo_recomp(uint8_t* rdram, recomp_context* ctx) {
     e20_counts[0]++;
     run({{2, SP_DMA_BUSY, 0x1}, {0, SP_STATUS, 0x125}});
+    e20_task_started();
 }
 
 extern "C" void osSpTaskYield_recomp(uint8_t* rdram, recomp_context* ctx) {

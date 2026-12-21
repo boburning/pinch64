@@ -12,7 +12,9 @@ use std::sync::Mutex;
 use pinch64_core::{
     ControllerState, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
 };
-use pinch64_host::{CartridgeSession, LaunchHardware, RdpDevice, RenderScale, Renderer};
+use pinch64_host::{
+    CartridgeSession, CartridgeSnapshot, LaunchHardware, RdpDevice, RenderScale, Renderer,
+};
 
 /// Game memory the runtime and the machine share (the game is told 4 MiB).
 const GAME_BYTES: usize = 4 << 20;
@@ -52,6 +54,36 @@ struct State {
     max_fields: u64,
     scanout: Option<PathBuf>,
     stats: Stats,
+    /// E20_CHECK_SYNC: verify both copies at every hand-off.
+    check_sync: bool,
+    /// E20_TASK_CHECK=N: replay the first N RSP tasks (G1 gate).
+    task_check: u64,
+    task: Option<TaskCheck>,
+    tasks: TaskTotals,
+    tasks_started: u64,
+    audio_frames: u64,
+    /// Cumulative AI frames before each controller read.
+    audio_at_read: Vec<u64>,
+}
+
+/// One RSP task in flight under the G1 replay check.
+struct TaskCheck {
+    index: u64,
+    /// Session state just after the task started, CPU parked.
+    capture: CartridgeSnapshot,
+    /// RDRAM at that point.
+    start: Vec<u8>,
+    /// Lines the runtime wrote while the task ran (not RCP output).
+    runtime_lines: Vec<bool>,
+}
+
+#[derive(Default)]
+struct TaskTotals {
+    checked: u64,
+    rcp_bytes: u64,
+    mismatched: u64,
+    runtime_lines: u64,
+    worst: Option<(u64, u64)>,
 }
 
 #[derive(Default)]
@@ -61,6 +93,7 @@ struct Stats {
     handoffs: u64,
     reg_batches: u64,
     reg_ticks: u64,
+    checked_handoffs: u64,
 }
 
 // SAFETY: the state is only used by the one host thread that holds the guest.
@@ -89,10 +122,20 @@ impl State {
     }
 
     fn to_machine(&mut self) {
+        if self.check_sync {
+            // The machine changed nothing since the last sync.
+            let ram = &self.session.machine().e20_rdram()[..GAME_BYTES];
+            if let Some(i) = (0..GAME_BYTES).find(|&i| ram[i] != self.shadow[i]) {
+                panic!("e20 check: machine byte {i:#x} changed outside a sync");
+            }
+        }
         let mut lines = 0;
         for offset in (0..GAME_BYTES).step_by(LINE) {
             let line = self.runtime_line(offset);
             if line[..] != self.shadow[offset..offset + LINE] {
+                if let Some(task) = self.task.as_mut() {
+                    task.runtime_lines[offset / LINE] = true;
+                }
                 self.shadow[offset..offset + LINE].copy_from_slice(&line);
                 self.session.e20_machine_mut().e20_write_ram(offset, &line);
                 lines += 1;
@@ -119,6 +162,73 @@ impl State {
             self.shadow.copy_from_slice(&ram);
         }
         self.stats.from_machine_lines += lines;
+        if self.check_sync {
+            let ram = &self.session.machine().e20_rdram()[..GAME_BYTES];
+            for (i, byte) in ram.iter().enumerate() {
+                // SAFETY: inside the runtime's mapping of game memory.
+                let r = unsafe { *self.runtime.add(i ^ 3) };
+                assert!(r == *byte, "e20 check: byte {i:#x} differs after sync");
+            }
+            self.stats.checked_handoffs += 1;
+        }
+    }
+
+    /// G1 replay check, after a machine run: if the task under check has
+    /// halted, replay it from its start capture with the CPU parked and no
+    /// runtime activity, to the same tick, and compare RCP-written bytes.
+    fn check_task(&mut self) {
+        let halted = self
+            .session
+            .machine()
+            .e20_sp_status()
+            .is_some_and(|s| s & 1 != 0);
+        if !halted || self.task.is_none() {
+            return;
+        }
+        let task = self.task.take().unwrap();
+        let until = self.session.machine().observe_cpu().time.ticks();
+        let n1 = self.session.machine().e20_rdram()[..GAME_BYTES].to_vec();
+        let resume = self.session.snapshot().expect("snapshot");
+        self.session.restore(&task.capture).expect("restore");
+        self.run_machine(|m| {
+            loop {
+                let now = m.observe_cpu().time.ticks();
+                if now >= until {
+                    return Step::Done;
+                }
+                if let Some(step) = advance(m, until, None) {
+                    return step;
+                }
+            }
+        });
+        let replay = self.session.machine().e20_rdram()[..GAME_BYTES].to_vec();
+        self.session.restore(&resume).expect("restore");
+        let mut rcp = 0u64;
+        let mut bad = 0u64;
+        let mut runtime = 0u64;
+        for line in 0..GAME_BYTES / LINE {
+            let range = line * LINE..(line + 1) * LINE;
+            if task.runtime_lines[line] {
+                runtime += 1;
+                continue;
+            }
+            for i in range {
+                if replay[i] != task.start[i] || n1[i] != task.start[i] {
+                    rcp += 1;
+                    if replay[i] != n1[i] {
+                        bad += 1;
+                    }
+                }
+            }
+        }
+        let t = &mut self.tasks;
+        t.checked += 1;
+        t.rcp_bytes += rcp;
+        t.mismatched += bad;
+        t.runtime_lines += runtime;
+        if bad != 0 && t.worst.is_none_or(|(_, b)| bad > b) {
+            t.worst = Some((task.index, bad));
+        }
     }
 
     /// Run `f` inside one field request so renderer publication and
@@ -244,6 +354,7 @@ pub unsafe extern "C" fn e20_regs(ops: *const E20Op, n: usize, out: *mut u32) {
                 }
             }
         });
+        s.check_task();
         s.stats.reg_batches += 1;
         s.stats.reg_ticks += s.session.machine().observe_cpu().time.ticks() - t0;
         park(s.session.e20_machine_mut());
@@ -255,6 +366,29 @@ pub unsafe extern "C" fn e20_regs(ops: *const E20Op, n: usize, out: *mut u32) {
             unsafe { *out.add(i) = word };
         }
         s.from_machine();
+    });
+}
+
+/// The runtime started an RSP task (its start batch has run): capture it for
+/// the G1 replay check.
+#[unsafe(no_mangle)]
+pub extern "C" fn e20_task_started() {
+    with_state(|s| {
+        let index = s.tasks_started;
+        s.tasks_started += 1;
+        if index >= s.task_check {
+            return;
+        }
+        assert!(
+            s.task.is_none(),
+            "e20: task {index} started before the last halted"
+        );
+        s.task = Some(TaskCheck {
+            index,
+            capture: s.session.snapshot().expect("snapshot"),
+            start: s.session.machine().e20_rdram()[..GAME_BYTES].to_vec(),
+            runtime_lines: vec![false; GAME_BYTES / LINE],
+        });
     });
 }
 
@@ -319,6 +453,7 @@ pub extern "C" fn e20_wait_event(mask: u32, deadline: u64, has_deadline: u32) ->
                 }
             }
         });
+        s.check_task();
         s.from_machine();
         bits
     })
@@ -331,6 +466,10 @@ pub extern "C" fn e20_next_input(buttons: *mut u16, x: *mut i8, y: *mut i8) -> u
     with_state(|s| {
         let read = s.input.reads;
         s.input.reads += 1;
+        // AI frames produced before this read (G1 AI check).
+        let frames: usize = s.session.take_audio().iter().map(|b| b.samples.len()).sum();
+        s.audio_frames += frames as u64;
+        s.audio_at_read.push(s.audio_frames);
         let mut state = (0u16, 0i8, 0i8);
         for &(at, b, sx, sy) in &s.input.changes {
             if at <= read {
@@ -408,6 +547,23 @@ fn finish() -> ! {
             "e20: tasks {} sp {} dp {} ai {} vi {} field_ends {}",
             c[0], c[1], c[2], c[3], c[4], s.field_ends
         );
+        let t = &s.tasks;
+        if s.task_check != 0 {
+            eprintln!(
+                "e20 task check: checked {} rcp_bytes {} mismatched {} runtime_lines_excluded {} worst {:?}",
+                t.checked, t.rcp_bytes, t.mismatched, t.runtime_lines, t.worst
+            );
+        }
+        if let Ok(path) = std::env::var("E20_AUDIO_LOG") {
+            let text: String = s.audio_at_read.iter().map(|f| format!("{f}\n")).collect();
+            std::fs::write(path, text).expect("audio log");
+        }
+        if s.check_sync {
+            eprintln!(
+                "e20 sync check: {} hand-offs, 0 differences",
+                s.stats.checked_handoffs
+            );
+        }
     });
     // Guest threads still hold their host threads; leave without unwinding
     // or running destructors for them.
@@ -521,6 +677,16 @@ fn main() {
         max_fields,
         scanout: args.get(4).map(PathBuf::from),
         stats: Stats::default(),
+        check_sync: std::env::var_os("E20_CHECK_SYNC").is_some(),
+        task_check: std::env::var("E20_TASK_CHECK")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+        task: None,
+        tasks: TaskTotals::default(),
+        tasks_started: 0,
+        audio_frames: 0,
+        audio_at_read: Vec::new(),
     });
     // MI mask: SP, AI, VI, DP (SI and PI belong to the runtime).
     let ops = [E20Op {
