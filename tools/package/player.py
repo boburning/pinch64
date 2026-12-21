@@ -252,16 +252,19 @@ def train(source, work, env, offline):
         if not profile.is_file():
             raise Failure(f"training wrote no profile for {image.name}")
         profiles.append(str(profile))
-    merged = work / "player.profdata"
-    run([str(profdata), "merge", f"--no-function={PROFILE_EXCLUDE}", "-o", str(merged),
-         *profiles], source, env)
+    # Indexed profiles keep the instrumented binary's build ID, which follows
+    # the build path. The text form holds only names and counts: digest that.
+    text, merged = work / "player.proftext", work / "player.profdata"
+    run([str(profdata), "merge", "--text", f"--no-function={PROFILE_EXCLUDE}",
+         "-o", str(text), *profiles], source, env)
+    run([str(profdata), "merge", "-o", str(merged), str(text)], source, env)
     return merged, {
         "inputs": [image.name for image in inputs],
         "fields": TRAINING_FIELDS,
         "excluded": PROFILE_EXCLUDE,
         "trainer": libretro.command_line(command),
         "llvm_profdata": run([str(profdata), "--version"], source, env).splitlines()[1].strip(),
-        "profile_sha256": sha256(merged),
+        "profile_text_sha256": sha256(text),
     }
 
 

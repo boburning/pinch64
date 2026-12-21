@@ -432,14 +432,17 @@ class ProfileGuided(TemporaryFiles):
             self.assertIn("pinch64-headless", cmd[0])
             self.assertNotIn("--render", cmd)
             self.assertEqual(Path(env["LLVM_PROFILE_FILE"]).name, Path(cmd[-1]).stem + ".profraw")
-        merge = next(c for c, _ in self.commands if c[1:2] == ["merge"])
+        merge, index = [c for c, _ in self.commands if c[1:2] == ["merge"]]
         self.assertEqual(merge[0], str(self.profdata))
+        self.assertIn("--text", merge)
         self.assertIn("--no-function=cranelift|RandomState", merge)
         self.assertEqual([Path(f).name for f in merge[merge.index("-o") + 2:]],
                          ["a.profraw", "b.profraw"])
+        text = self.root / "player.proftext"
+        self.assertEqual(index[1:], ["merge", "-o", str(merged), str(text)])
         self.assertEqual(merged, self.root / "player.profdata")
         self.assertEqual(info["inputs"], ["a.z64", "b.z64"])
-        self.assertEqual(info["profile_sha256"], hashlib.sha256(b"merged").hexdigest())
+        self.assertEqual(info["profile_text_sha256"], hashlib.sha256(b"merged").hexdigest())
         self.assertEqual(info["llvm_profdata"], "LLVM version 23.1.5-rust")
 
     def test_missing_tools_trainer_images_or_profiles_fail(self):
