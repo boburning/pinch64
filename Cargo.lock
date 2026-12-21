@@ -3807,6 +3807,7 @@ dependencies = [
  "pinch64-sdl",
  "png",
  "sdl3",
+ "zip",
 ]
 
 [[package]]

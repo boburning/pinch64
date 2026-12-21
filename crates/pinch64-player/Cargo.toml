@@ -16,3 +16,7 @@ pinch64-host = { path = "../pinch64-host", features = ["rdp", "archive-content",
 pinch64-sdl = { path = "../pinch64-sdl" }
 png = "0.18.1"
 sdl3.workspace = true
+
+[dev-dependencies]
+# Writes test ZIPs; the same pinned version the host reads them with.
+zip = { version = "=9.9.0", default-features = false }

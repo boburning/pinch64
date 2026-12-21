@@ -110,11 +110,17 @@ impl Binding {
         !self.conflict
     }
 
-    pub(super) fn reopen(&self, profile: &Path, cartridge: &Path) -> Result<SaveFile, Problem> {
+    pub(super) fn reopen(
+        &self,
+        profile: &Path,
+        cartridge: &Path,
+        game_boys: &[&Path],
+    ) -> Result<SaveFile, Problem> {
         let (file, binding) = open(
             SavePaths::new(self.data.clone()),
             profile,
             cartridge,
+            game_boys,
             self.digest,
             None,
         )?;
@@ -129,6 +135,8 @@ pub(super) fn open(
     paths: SavePaths,
     profile: &Path,
     cartridge: &Path,
+    // The ROMs in this session's Transfer Paks, which the card must not alias.
+    game_boys: &[&Path],
     digest: [u8; 32],
     serial: Option<u64>,
 ) -> Result<(SaveFile, Binding), Problem> {
@@ -136,6 +144,7 @@ pub(super) fn open(
     let owner = paths.data.with_extension("owner");
     let numbered: [_; PORTS] = std::array::from_fn(|card| SavePaths::pak(profile, card));
     let mut inputs = vec![("cartridge", cartridge)];
+    inputs.extend(game_boys.iter().map(|rom| ("Game Boy cartridge", *rom)));
     for card in &numbered {
         for path in [&card.data, &card.lock] {
             if path.try_exists().map_err(|_| unavailable)? {

@@ -124,7 +124,7 @@ async fn choose(
             let rom = dialog(
                 text.invoke_game_boy_title(port as i32 + 1),
                 text.get_game_boy_filter(),
-                &["gb", "gbc", "cgb", "sgb"],
+                &["gb", "gbc", "cgb", "sgb", "zip"],
             )
             .pick_file()
             .await?;

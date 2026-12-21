@@ -85,7 +85,7 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `saves/<digest>.rtc` | A separate 32-byte cartridge clock record on boards with a Joybus clock. |
 | `paks/controller-1.mpk` through `controller-4.mpk` | Numbered 32 KiB cards. A card can contain notes from several games. |
 | `paks/<digest>.mpk` and its owner record | A dedicated card for a supported game. The owner binds the game and card ID. Preserve both files together. |
-| `gameboy/<digest>.sav` | The save of a Game Boy cartridge in a Transfer Pak, keyed by the ROM's SHA-256, in the [Game Boy save format](../pinch64-host/src/game_boy_save.rs): battery RAM, then a 48-byte clock footer for a cartridge with a timer. |
+| `gameboy/<digest>.sav` | The save of a Game Boy cartridge in a Transfer Pak, keyed by the ROM's SHA-256 (of the ROM itself, so a ZIP holding it shares the save), in the [Game Boy save format](../pinch64-host/src/game_boy_save.rs): battery RAM, then a 48-byte clock footer for a cartridge with a timer. |
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
@@ -228,8 +228,11 @@ the source, active files, owner records and history.
   Temporary states, game images, the separate clock file and Game Boy
   saves are excluded. A copy alone leaves a blocked write unresolved. When
   concluding a session by copy, a still-pending cartridge operation can be
-  lost. Concluding by copy is not offered while a Transfer Pak holds a
-  cartridge with a save.
+  lost. Concluding by copy first writes the Transfer Pak cartridges' saves
+  in place; it is not offered while one of them is failing, and the
+  session stays open if one cannot be written then. After a transfer
+  between the two cartridges, the profile holds only the Game Boy half
+  until the copy's cartridge save is restored.
 - **Receipt.** [The receipt reader and writer](src/progress/receipt.rs)
   use `complete.sha256`. The ASCII first line is `Pinch64 copy 2`. Each
   entry has a lowercase SHA-256, two spaces and the original filename.

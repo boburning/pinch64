@@ -28,6 +28,10 @@ fn game_boy_rom(scratch: &Scratch, name: &str, kind: u8, ram: u8) -> PathBuf {
     let mut rom = vec![0; 0x8000];
     rom[0x147] = kind;
     rom[0x149] = ram;
+    // The header checksum a ZIP member needs (Pan Docs, 014D).
+    rom[0x14d] = rom[0x134..=0x14c]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_sub(*byte).wrapping_sub(1));
     let path = scratch.0.join(name);
     fs::write(&path, rom).unwrap();
     path
@@ -173,6 +177,62 @@ fn each_controller_keeps_its_cartridge_and_a_file_from_another_emulator() {
     assert_eq!(written[0], 0x42);
     owner.sync_closing(&session).unwrap();
     assert!(!save_of(&profile, &battery).exists());
+}
+
+#[test]
+fn a_damaged_or_split_zip_cannot_mount_as_a_raw_cartridge() {
+    let scratch = scratch("game-boy-invalid-zip");
+    let game = counter_game(&scratch, 0);
+    let profile = scratch.0.join("profile");
+    // Both containers would pass the core's raw ROM size and mapper checks.
+    for (name, prefix) in [("bad.ZiP", [0; 4]), ("split.gb", *b"PK\x07\x08")] {
+        let path = scratch.0.join(name);
+        let mut bytes = vec![0; 0x8000];
+        bytes[..4].copy_from_slice(&prefix);
+        fs::write(&path, bytes).unwrap();
+        assert!(matches!(
+            boot_transfer(&game, &profile, [Some(&path), None, None, None]),
+            Err(Problem::ReadGameBoy)
+        ));
+    }
+}
+
+#[test]
+fn a_zipped_cartridge_shares_the_save_of_its_raw_rom() {
+    use std::io::Write;
+    let scratch = scratch("game-boy-zip");
+    let game = counter_game(&scratch, 0);
+    let rom = game_boy_rom(&scratch, "battery.gb", 0x03, 2);
+    let zipped = scratch.0.join("battery.zip");
+    let mut writer = zip::ZipWriter::new(fs::File::create(&zipped).unwrap());
+    writer
+        .start_file("battery.gb", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(&fs::read(&rom).unwrap()).unwrap();
+    writer.finish().unwrap();
+    let profile = scratch.0.join("profile");
+    let save = save_of(&profile, &rom);
+    fs::create_dir_all(save.parent().unwrap()).unwrap();
+    let mut earlier = vec![0; RAM];
+    earlier[0] = 7;
+    fs::write(&save, &earlier).unwrap();
+    let (session, owner) =
+        boot_transfer(&game, &profile, [Some(&zipped), None, None, None]).unwrap();
+    assert_eq!(first_byte(&session, 0), 7);
+    assert_eq!(
+        owner.game_boy_saves()[0].as_deref(),
+        save.file_stem().unwrap().to_str()
+    );
+
+    // A ZIP without a Game Boy cartridge is reported as one that can't be read.
+    let empty = scratch.0.join("empty.zip");
+    zip::ZipWriter::new(fs::File::create(&empty).unwrap())
+        .finish()
+        .unwrap();
+    assert!(matches!(
+        boot_transfer(&game, &profile, [Some(&empty), None, None, None]),
+        Err(Problem::ReadGameBoy)
+    ));
 }
 
 #[test]
@@ -337,4 +397,42 @@ fn a_failed_write_blocks_and_is_retried() {
     owner.sync(&session).unwrap();
     assert_eq!(fs::read(&save).unwrap()[0], 1);
     assert!(!owner.game_boy_unsaved(&session));
+}
+
+#[test]
+fn ending_by_copy_first_writes_each_game_boy_save_or_keeps_the_session() {
+    let scratch = scratch("game-boy-close");
+    let game = counter_game(&scratch, 0);
+    let rom = game_boy_rom(&scratch, "timer.gb", 0x10, 2);
+    let profile = scratch.0.join("profile");
+    let save = save_of(&profile, &rom);
+    let (mut session, mut owner) =
+        boot_transfer(&game, &profile, [Some(&rom), None, None, None]).unwrap();
+    run_until(&mut session, |session| first_byte(session, 0) == 1);
+    fs::create_dir_all(&save).unwrap();
+    let failure = owner.sync(&session).unwrap_err();
+    assert!(failure.status.game_boy_failed(failure.conflicts));
+    let failure = owner.close_game_boys(&session).unwrap_err();
+    assert!(failure.status.game_boy_failed(failure.conflicts));
+    assert!(owner.game_boy_unsaved(&session));
+
+    // Once the save can be written, its RAM and timer are, and nothing is left.
+    fs::remove_dir(&save).unwrap();
+    owner.close_game_boys(&session).unwrap();
+    assert!(!owner.game_boy_unsaved(&session));
+    let written = fs::read(&save).unwrap();
+    assert_eq!(written.len(), RAM + CLOCK_FOOTER_BYTES);
+    assert_eq!(written[0], 1);
+
+    // A file removed outside is written again; one replaced is a conflict.
+    fs::remove_file(&save).unwrap();
+    owner.close_game_boys(&session).unwrap();
+    assert_eq!(fs::read(&save).unwrap()[..RAM], written[..RAM]);
+    fs::write(&save, b"elsewhere").unwrap();
+    let failure = owner.close_game_boys(&session).unwrap_err();
+    assert_eq!(failure.conflicts, 1 << GAME_BOY_SLOT);
+    assert!(failure.status.game_boy_failed(failure.conflicts));
+    assert_eq!(fs::read(&save).unwrap(), b"elsewhere");
+    // Only Game Boy slots count: here the game card's owner file.
+    assert!(!WriteStatus::default().game_boy_failed(1 << 7));
 }
