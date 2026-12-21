@@ -801,19 +801,18 @@ async fn setup(
     }
 }
 
-/// The local address for a peer that only connects. Links that all go to
-/// one loopback family stay on loopback, as before; otherwise the peer
-/// binds any address, IPv6 (dual-stack) when any link is IPv6, so it can
-/// reach another host's peer.
+/// The local address for a peer that only connects. IPv4 links that all go
+/// to loopback stay on 127.0.0.1, as before. Any IPv6 link takes a
+/// dual-stack [::]: quinn makes every IPv6 socket dual-stack, which Windows
+/// refuses on [::1] (WSAEINVAL). Otherwise the peer binds 0.0.0.0, so it
+/// can reach another host's peer.
 fn client_address(connect: &[SocketAddr]) -> IpAddr {
-    let v6 = connect.iter().any(SocketAddr::is_ipv6);
-    let v4 = connect.iter().any(SocketAddr::is_ipv4);
-    let loopback = connect.iter().all(|address| address.ip().is_loopback());
-    match (v6, v4, loopback) {
-        (true, false, true) => Ipv6Addr::LOCALHOST.into(),
-        (true, _, _) => Ipv6Addr::UNSPECIFIED.into(),
-        (false, _, true) => Ipv4Addr::LOCALHOST.into(),
-        (false, _, false) => Ipv4Addr::UNSPECIFIED.into(),
+    if connect.iter().any(SocketAddr::is_ipv6) {
+        Ipv6Addr::UNSPECIFIED.into()
+    } else if connect.iter().all(|address| address.ip().is_loopback()) {
+        Ipv4Addr::LOCALHOST.into()
+    } else {
+        Ipv4Addr::UNSPECIFIED.into()
     }
 }
 
@@ -2214,7 +2213,7 @@ timeline delay 2
             client_address(&links).to_string()
         };
         assert_eq!(bind(&["127.0.0.1:5000"]), "127.0.0.1");
-        assert_eq!(bind(&["[::1]:5000", "[::1]:5001"]), "::1");
+        assert_eq!(bind(&["[::1]:5000", "[::1]:5001"]), "::");
         assert_eq!(bind(&["192.168.1.3:5000"]), "0.0.0.0");
         assert_eq!(bind(&["127.0.0.1:5000", "192.168.1.3:5000"]), "0.0.0.0");
         assert_eq!(bind(&["[2001:db8::1]:5000"]), "::");
