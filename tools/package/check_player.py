@@ -232,21 +232,45 @@ def check_renderer(output):
         raise Failure("Did not observe the Slint software renderer")
 
 
-def boot(binary, directory, timeout=120):
-    """Boot the public guest and let the player finish a normal window close."""
-    from Xlib import X, display, protocol
-
-    rom = directory / "boot.z64"
-    content = boot_image(IPL3.read_bytes())
-    rom.write_bytes(content)
-    profile = directory / "profile"
-    save = profile / "saves" / (hashlib.sha256(content).hexdigest() + ".sav")
-    expected = SAVED.to_bytes(4, "big") + b"\xff" * (32768 - 4)
+def player_env():
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("SLINT_", "PINCH64_", "SDL_", "WGPU_", "LD_", "WAYLAND_",
                                   "APPIMAGE", "APPDIR", "FUSERMOUNT_PROG"))}
     env.update(SDL_AUDIO_DRIVER="dummy", SLINT_BACKEND="winit-software",
                SLINT_DEBUG_PERFORMANCE="refresh_lazy,console")
+    return env
+
+
+def guest(folder, name):
+    """Write the public guest; return it with its save path and expected SRAM."""
+    rom = folder / name
+    content = boot_image(IPL3.read_bytes())
+    rom.write_bytes(content)
+    save = Path("saves") / (hashlib.sha256(content).hexdigest() + ".sav")
+    return rom, save, SAVED.to_bytes(4, "big") + b"\xff" * (32768 - 4)
+
+
+def close_window(session, window):
+    from Xlib import X, protocol
+
+    close = session.intern_atom("WM_DELETE_WINDOW")
+    if close not in window.get_wm_protocols():
+        raise Failure("The player does not support window close")
+    window.send_event(protocol.event.ClientMessage(
+        window=window, client_type=session.intern_atom("WM_PROTOCOLS"),
+        data=(32, [close, X.CurrentTime, 0, 0, 0]),
+    ))
+    session.sync()
+
+
+def boot(binary, directory, timeout=120):
+    """Boot the public guest and let the player finish a normal window close."""
+    from Xlib import display
+
+    rom, save, expected = guest(directory, "boot.z64")
+    profile = directory / "profile"
+    save = profile / save
+    env = player_env()
     session = display.Display()
     try:
         with (directory / "boot.log").open("xb") as log:
@@ -261,14 +285,7 @@ def boot(binary, directory, timeout=120):
                     if executable.parts[-2:] != ("bin", "pinch64") or not executable.parent.parent.is_mount():
                         raise Failure("The player did not run from a mounted AppImage")
                     print("Observed the player running from the mounted AppImage")
-                close = session.intern_atom("WM_DELETE_WINDOW")
-                if close not in window.get_wm_protocols():
-                    raise Failure("The player does not support window close")
-                window.send_event(protocol.event.ClientMessage(
-                    window=window, client_type=session.intern_atom("WM_PROTOCOLS"),
-                    data=(32, [close, X.CurrentTime, 0, 0, 0]),
-                ))
-                session.sync()
+                close_window(session, window)
                 if player.wait(timeout=30) != 0:
                     raise Failure(f"Player closed with {player.returncode}")
                 if save.read_bytes() != expected:
@@ -280,6 +297,89 @@ def boot(binary, directory, timeout=120):
                 if player.poll() is None:
                     player.kill()
                     player.wait()
+    finally:
+        session.close()
+
+
+def press(session, keys):
+    from Xlib import X, XK
+    from Xlib.ext import xtest
+
+    for name in keys:
+        code = session.keysym_to_keycode(XK.string_to_keysym(name))
+        for event in (X.KeyPress, X.KeyRelease):
+            xtest.fake_input(session, event, code)
+            session.sync()
+            time.sleep(0.15)
+        time.sleep(0.3)
+
+
+def player_window(session, player, timeout):
+    from Xlib import X, Xatom, error
+
+    pid = session.intern_atom("_NET_WM_PID")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if player.poll() is not None:
+            raise Failure(f"Player exited early with {player.returncode}")
+        for window in session.screen().root.query_tree().children:
+            try:
+                prop = window.get_full_property(pid, Xatom.CARDINAL)
+                if (prop and list(prop.value) == [player.pid]
+                        and window.get_attributes().map_state == X.IsViewable):
+                    return window
+            except error.BadWindow:
+                continue
+        time.sleep(0.25)
+    raise Failure("The player window did not appear")
+
+
+def launch(binary, directory, timeout=120):
+    """Start the player as a launcher would, with --exit-after-game.
+
+    A game in a path with spaces and non-ASCII names runs until End game
+    is chosen from the pause menu, and the player then exits with 0. A
+    missing game keeps the window and its message until the window closes,
+    then exits with 2.
+    """
+    from Xlib import X, display
+
+    folder = directory / "Spiele und ゲーム"
+    folder.mkdir()
+    rom, save, expected = guest(folder, "boot game ü.z64")
+    profile = directory / "launcher profile"
+    save = profile / save
+    env = player_env()
+    session = display.Display()
+    try:
+        for game, status in ((rom, 0), (folder / "missing.z64", 2)):
+            with (directory / "launch.log").open("ab") as log:
+                player = subprocess.Popen(
+                    [binary, "--profile", profile, "--exit-after-game", game], cwd=directory,
+                    env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                )
+            try:
+                if status == 0:
+                    window, _ = wait_for_picture(session, player, save, expected, timeout)
+                    session.set_input_focus(window, X.RevertToParent, X.CurrentTime)
+                    session.sync()
+                    time.sleep(0.5)
+                    # Pause, then Tab past Fullscreen to End game.
+                    press(session, ["Escape", "Tab", "Tab", "Return"])
+                else:
+                    window = player_window(session, player, timeout)
+                    time.sleep(2)
+                    if player.poll() is not None:
+                        raise Failure("The player left without showing why the game failed")
+                    close_window(session, window)
+                if player.wait(timeout=30) != status:
+                    raise Failure(f"A launched game ended with {player.returncode}, not {status}")
+            finally:
+                if player.poll() is None:
+                    player.kill()
+                    player.wait()
+        if save.read_bytes() != expected:
+            raise Failure("Progress changed when the launched game ended")
     finally:
         session.close()
 
@@ -305,6 +405,8 @@ def main():
                     raise Failure("Boot checks require Linux and a Linux player")
                 red = boot(binary, work)
                 print(f"Matched 32 KiB SRAM, observed {red:.0%} red and closed normally")
+                launch(binary, work)
+                print("A launched game exited with 0 after End game, and a missing one with 2")
     except (Failure, ImportError, OSError, ValueError, subprocess.SubprocessError,
             tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"check_player: {error}", file=sys.stderr)

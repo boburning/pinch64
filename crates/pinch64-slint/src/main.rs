@@ -29,7 +29,11 @@ fn pseudolocale(ui: &AppWindow, mode: &str) -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
-fn run(startup: Startup) -> Result<(), Box<dyn std::error::Error>> {
+/// The exit status when a game launched with `--exit-after-game` did not
+/// run cleanly.
+const GAME_FAILED: u8 = 2;
+
+fn run(startup: Startup) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let ui = AppWindow::new()?;
     if let Ok(mode) = std::env::var("PINCH64_PSEUDO_LOCALE") {
         pseudolocale(&ui, &mode)?;
@@ -42,9 +46,14 @@ fn run(startup: Startup) -> Result<(), Box<dyn std::error::Error>> {
     // the event loop exits with an error and queued callbacks never run.
     let finished = app::Desktop::finish(app);
     let hidden = ui.hide();
-    finished?;
+    let failed = finished?;
     hidden?;
-    Ok(result?)
+    result?;
+    Ok(if failed {
+        ExitCode::from(GAME_FAILED)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 fn main() -> ExitCode {
@@ -56,7 +65,7 @@ fn main() -> ExitCode {
         }
     };
     match run(startup) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("Pinch64 — {error}");
             if error.is::<slint::PlatformError>() {

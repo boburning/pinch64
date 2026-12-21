@@ -26,6 +26,7 @@ mod cards;
 mod copies;
 mod diagnostics;
 mod drop_site;
+mod exit_after;
 mod feedback;
 mod gamepad;
 mod keyboard;
@@ -91,6 +92,7 @@ pub struct Desktop {
     speed_saving: bool,
     setup: setup::Editor,
     diagnostics: diagnostics::Diagnostics,
+    exit_after: exit_after::ExitAfter,
 }
 
 pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString {
@@ -128,11 +130,14 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
 }
 
 impl Desktop {
-    pub fn finish(state: Rc<RefCell<Self>>) -> std::io::Result<()> {
+    /// Join the worker. True when a game launched with
+    /// `--exit-after-game` did not run cleanly.
+    pub fn finish(state: Rc<RefCell<Self>>) -> std::io::Result<bool> {
         let desktop = Rc::into_inner(state)
             .ok_or_else(|| std::io::Error::other("Player still in use at shutdown."))?
             .into_inner();
-        desktop.player.finish()
+        let failed = desktop.exit_after.failed();
+        desktop.player.finish().map(|()| failed)
     }
 
     pub fn connect(ui: &AppWindow, launch: Startup) -> std::io::Result<Rc<RefCell<Self>>> {
@@ -162,6 +167,7 @@ impl Desktop {
             speed_saving: false,
             setup: setup::Editor::new(settings.hardware),
             diagnostics: diagnostics::Diagnostics::default(),
+            exit_after: exit_after::ExitAfter::new(launch.exit_after_game),
         }));
 
         if !(settings.keyboard
@@ -744,6 +750,15 @@ impl Desktop {
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         self.view = next;
+        if self.exit_after.observe(
+            self.view.phase,
+            self.view.pending,
+            self.view.problem,
+            self.view.save_blocked,
+        ) {
+            self.timer.stop();
+            let _ = slint::quit_event_loop();
+        }
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
             250
