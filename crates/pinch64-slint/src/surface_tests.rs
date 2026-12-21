@@ -3277,11 +3277,20 @@ fn open_game_carries_the_home_result() {
     ui.set_settings_warning("Couldn’t read settings.".into());
     ui.set_screen(Screen {
         launch_failed: true,
-        ..failed.clone()
+        ..failed
     });
     assert_eq!(
         open.accessible_description().unwrap(),
         "Couldn’t read settings. Couldn’t read this game. Check the file and try again. To return to your launcher, press the bottom face button on a gamepad or close this window."
+    );
+    // The visible hint reads the same text.
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            &ui,
+            "To return to your launcher, press the bottom face button on a gamepad or close this window."
+        )
+        .next()
+        .is_some()
     );
     ui.set_screen(home.clone());
     assert_eq!(

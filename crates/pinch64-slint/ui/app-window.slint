@@ -183,10 +183,10 @@ export component AppWindow inherits Window {
         : @tr("Session ended. Your latest progress is in {} in the folder you chose. Reopening the game uses the profile saves.", screen.copied-folder);
     private property <string> launcher-hint: @tr("To return to your launcher, press the bottom face button on a gamepad or close this window.");
     pure function join(first: string, second: string) -> string {
-        return first == "" ? second : second == "" ? first : first + " " + second;
+        return first == "" ? second : second == "" ? first : @tr("{} {}", first, second);
     }
-    // Everything Home shows beside its first action, in the same order, for
-    // the screen reader once focus lands on Open game.
+    // The startup warning, the open or copy result and the launcher hint,
+    // in on-screen order, for the screen reader once focus lands on Open game.
     private property <string> home-result: join(join(screen.home ? settings-warning : "",
             screen.status != "" ? screen.status : copied-text),
         screen.launch-failed ? launcher-hint : "");
