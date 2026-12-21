@@ -122,7 +122,9 @@ is, also for the next game.
 
 ES-DE 3.5 on Linux can start Pinch64 with these two files in its
 `custom_systems` folder, usually `~/ES-DE/custom_systems`. In
-`es_find_rules.xml`, name the Pinch64 program:
+`es_find_rules.xml`, name the Pinch64 program. The static path can be the
+player AppImage; ES-DE accepts wildcards there, for example
+`~/Applications/pinch64-player-*.AppImage`:
 
 ```xml
 <?xml version="1.0"?>
@@ -156,10 +158,15 @@ In `es_systems.xml`, give the Nintendo 64 system a Pinch64 command:
 ```
 
 This entry replaces ES-DE's own `n64` entry. To keep its other emulators,
-copy that entry from ES-DE's `resources/systems/linux/es_systems.xml` and
-add the Pinch64 `<command>` line to it. ES-DE does not show the exit
-status: when a game cannot be opened, Pinch64 shows why, and you close
-its window to return to ES-DE.
+copy that entry from `resources/systems/linux/es_systems.xml` in the ES-DE
+3.5 source, since the installed copy is inside the AppImage, and put the
+Pinch64 `<command>` line first: ES-DE uses the first command unless you
+choose another under **Other settings › Alternative emulators**. Leave
+out the extensions Pinch64 does not open, such as `.7z` and `.ndd`.
+
+On Linux, ES-DE does not see the exit status, because it starts the
+command in the background. When a game cannot be opened, Pinch64 shows
+why; close its window with the keyboard or mouse to return to ES-DE.
 
 ## Controls
 
