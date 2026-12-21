@@ -1128,11 +1128,11 @@ fn speed_settings_limit_fast_forward_and_set_the_slow_motion_speed() {
             view.pacing_health.elapsed_wait_ns,
         )
     };
-    // Each run counts fields over at least 600 ms of host time.
+    // Each run counts fields over at least one second of host time.
     let measure = |player: &mut Player| {
         let first = player.observe(false);
         let since = Instant::now();
-        thread::sleep(Duration::from_millis(600));
+        thread::sleep(Duration::from_secs(1));
         let later = player.observe(false);
         let fields = later.revision.field - first.revision.field;
         (fields, since.elapsed().as_secs_f64(), first, later)
@@ -1149,8 +1149,8 @@ fn speed_settings_limit_fast_forward_and_set_the_slow_motion_speed() {
         view.fast_forward.is_some() && view.pacing_health.uncapped_requests > 0
     });
     let (fields, elapsed, first, later) = measure(&mut player);
-    // At least 1.1x, which normal speed alone never reaches.
-    let (low, high) = (elapsed * 66.0 - 4.0, elapsed * 90.0 + 4.0);
+    // More than normal speed can deliver, and at most 1.5x.
+    let (low, high) = (elapsed * 60.0 + 4.0, elapsed * 90.0 + 4.0);
     assert!(
         (low..=high).contains(&(fields as f64)),
         "{fields} fields, expected {low}..={high}"

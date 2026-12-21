@@ -77,10 +77,10 @@ pub struct Hold {
     pub blank: bool,
 }
 
-/// Uncapped play while [`Player::set_fast_forward`] or the primary gamepad's
-/// Back and right trigger chord holds it on. The guest
-/// runs exactly as at 1x. The host stops waiting, mutes audio and produces at
-/// most about one picture per 60 Hz host period.
+/// Fast-forward while [`Player::set_fast_forward`] or the primary gamepad's
+/// Back and right trigger chord holds it on. The guest runs exactly as at
+/// 1x. The host stops waiting unless the profile sets a limit, mutes audio
+/// and produces at most about one picture per 60 Hz host period.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FastForward {
     /// Guest time over host time in the latest complete measurement window.
