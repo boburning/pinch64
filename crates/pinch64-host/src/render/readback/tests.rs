@@ -390,7 +390,7 @@ fn cpu_writes_and_rdp_submissions_break_the_chain_at(scale: pinch64_rdp::RenderS
             .exit
     };
     let show = |renderer: &mut Renderer, machine: &mut Machine, red: u8, repeats| {
-        renderer.scan_out(machine).unwrap();
+        renderer.scan_out(machine, true).unwrap();
         let factor = scale.factor();
         let frame = renderer.take_frame().unwrap();
         // Every output pixel the red source pixel covers at this scale.

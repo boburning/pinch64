@@ -1237,6 +1237,44 @@ extern "C" int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out)
 	}
 }
 
+extern "C" int p64_rdp_skip_scanout(p64_rdp *rdp)
+{
+	if (!rdp || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		if (rdp->processor->mirror_read_failed())
+			return P64_RDP_INTERNAL_ERROR;
+		// Scanout and frame rotation can submit work, including on an error path.
+		rdp->processor_work_pending = true;
+		rdp->processor->invalidate_host_block_retirement();
+		// Record the field's VI work as p64_rdp_scanout_image does, so the VI
+		// continuation and blank-field history advance as they would there,
+		// but wait for none of it. Granite releases the image after the
+		// frame context recycles. An undelivered image is no longer the latest
+		// field's. With mirrored RDRAM nothing waits for the coherency upload
+		// here: rotating marks processor work pending, so the next host access
+		// idles behind it, as after p64_rdp_scanout_image. The VI's previous
+		// image stays in a sampled layout rather than the transfer layout a
+		// readback leaves; only options off by default ever read it.
+		rdp->processor->scanout(RDP::ScanoutOptions{});
+		rdp->latest_image.reset();
+		// Resolving VI sources can overlap a failed mirror copy.
+		if (rdp->processor->mirror_read_failed())
+			return P64_RDP_INTERNAL_ERROR;
+		return rdp->rotate_frame_context() ? P64_RDP_OK : P64_RDP_INTERNAL_ERROR;
+	}
+	catch (const std::bad_alloc &)
+	{
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		rdp->processor->invalidate_host_block_retirement();
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
 extern "C" int p64_rdp_deliver_image(p64_rdp *rdp, struct p64_rdp_image *out)
 {
 	if (!rdp || !out)

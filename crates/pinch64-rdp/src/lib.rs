@@ -1170,6 +1170,18 @@ impl Rdp {
         Ok(self.undelivered.then(|| image.into()))
     }
 
+    /// Scan out a field nobody sees: submit the same VI work as
+    /// [`Self::scanout`] and [`Self::scanout_image`], but neither wait for it
+    /// as the first does nor keep an image as the second does, so later
+    /// scanouts continue exactly as if this one had been shown. Discards an
+    /// undelivered image.
+    pub fn skip_scanout(&mut self) -> Result<(), RdpError> {
+        self.scanout_size = None;
+        self.undelivered = false;
+        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
+        check(unsafe { ffi::p64_rdp_skip_scanout(self.raw.as_ptr()) })
+    }
+
     /// Hand the latest scanout image to a frontend. It stays valid, so the
     /// frontend can draw it again, until another is delivered or this renderer
     /// is dropped. `None` without an undelivered image.
@@ -1704,6 +1716,56 @@ mod frontend_device_tests {
             picture(&mut rdp) == fresh,
             "a rebuilt processor draws differently"
         );
+    }
+
+    #[test]
+    fn a_skipped_scanout_continues_like_a_shown_one() {
+        let frontend = TestFrontend::new().unwrap();
+        for device in [RdpDevice::Own, frontend.device()] {
+            let on_frontend = device.is_frontend();
+            // Visible, blank twice, then visible again: VI history counts
+            // fields and remembers a blank one.
+            let fields = [true, false, false, true, true];
+            let mut shown = Rdp::on_device(RDRAM_BASE_BYTES, &device).unwrap();
+            let mut skipped = Rdp::on_device(RDRAM_BASE_BYTES, &device).unwrap();
+            for (index, visible) in fields.into_iter().enumerate() {
+                for rdp in [&mut shown, &mut skipped] {
+                    draw_and_show(rdp);
+                    if !visible {
+                        rdp.set_vi_register(ViRegister::Control, 0).unwrap();
+                    }
+                }
+                let picture = shown.scanout().unwrap();
+                if index + 1 == fields.len() {
+                    assert!(!picture.rgba.is_empty());
+                    assert!(
+                        skipped.scanout().unwrap() == picture,
+                        "frontend {on_frontend}"
+                    );
+                } else {
+                    skipped.skip_scanout().unwrap();
+                }
+                assert_eq!(
+                    skipped.continuation().unwrap().to_words(),
+                    shown.continuation().unwrap().to_words(),
+                    "frontend {on_frontend}: field {index}"
+                );
+            }
+            assert_ne!(
+                shown.continuation().unwrap().to_words(),
+                Rdp::on_device(RDRAM_BASE_BYTES, &device)
+                    .unwrap()
+                    .continuation()
+                    .unwrap()
+                    .to_words()
+            );
+            // A skipped field discards an undelivered image and leaves none,
+            // so even an owned device can be rebuilt.
+            skipped.scanout_image().unwrap().unwrap();
+            skipped.skip_scanout().unwrap();
+            assert_eq!(skipped.deliver_image(), None, "frontend {on_frontend}");
+            skipped.rebuild().unwrap();
+        }
     }
 
     #[test]

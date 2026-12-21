@@ -3831,6 +3831,8 @@ mod tests {
 
     #[test]
     fn a_transfer_pak_lasts_for_the_window_and_keeps_the_saved_accessory() {
+        // `open` prepares desktop input, which initializes SDL on this thread.
+        let _devices = DESKTOP_IO_TEST.lock().unwrap();
         let mut player = Player::new(|| {}).unwrap();
         player.saved_setup = Some(Setup {
             paks: [2, 1, Setup::AUTO_PAK, 0],

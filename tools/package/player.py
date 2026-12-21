@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build, package and verify the native x64 standalone player.
 
-Usage: player.py [--revision REV] --out NEW_DIRECTORY [--tests] [--source] [--verify]
+Usage: player.py [--revision REV] --out NEW_DIRECTORY [--tests] [--source] [--verify] [--pgo]
 """
 
 import argparse
@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -30,6 +31,14 @@ PLAYER = "pinch64.exe" if WINDOWS else "bin/pinch64"
 REPO = Path(__file__).resolve().parents[2]
 PACKAGE_ARGS = ["-p", "pinch64-slint", "--no-default-features", "--features", "player"]
 BUILD = ["cargo", "build", "--locked", "--release", *PACKAGE_ARGS, "--bin", "pinch64"]
+# Profile-guided optimization trains on the generated public benchmark images
+# only. The headless trainer shares the player's feature graph, so its core
+# crates and their profile names match the player's.
+TRAINER_ARGS = ["-p", "pinch64-headless", "--features", "pinch64-headless/rdp,pinch64-headless/native-rsp"]
+TRAINING_FIELDS = 45
+# Counts in hash-seeded tables and in Cranelift's own compiler vary between
+# runs. Leave those functions unprofiled so the same source trains the same profile.
+PROFILE_EXCLUDE = "cranelift|RandomState"
 MSVC_RUNTIME = re.compile(
     r"(msvcp140(_1|_2|_atomic_wait|_codecvt_ids)?|vcruntime140(_1)?|concrt140)\.dll", re.I
 )
@@ -203,7 +212,102 @@ def player_features(tree):
     return {name: sorted(nodes[name]) for name in required}
 
 
-def build(source, work, commit, renderer, epoch, offline):
+def trainer(target):
+    """The headless executable of a combined build. Both binaries are called
+    pinch64, so the uplifted copy can be either one. Cargo warns about this
+    collision (rust-lang/cargo#6313); the copy under build/ stays separate."""
+    name = Path(PLAYER).name
+    found = sorted((target / "release/build").glob(f"pinch64-headless/*/out/{name}"))
+    if len(found) != 1:
+        raise Failure(f"expected one headless trainer, found {len(found)}")
+    return found[0]
+
+
+def graph(source, env, args):
+    """Each distinct feature set of every node in `cargo tree`, by package label."""
+    nodes = {}
+    tree = run(
+        # Target crates only: host copies of a crate share its label and
+        # would mask a feature change in the copy the profile applies to.
+        ["cargo", "tree", "--frozen", *args, "-e", "normal,no-proc-macro", "--target", TARGET,
+         "--prefix", "none", "-f", "{p}|{f}"],
+        source, env,
+    )
+    for line in tree.splitlines():
+        if line:
+            label, features = line.removesuffix(" (*)").split("|")
+            nodes.setdefault(label, set()).add(frozenset(filter(None, features.split(","))))
+    return nodes
+
+
+def check_trainer_graph(source, env):
+    """A profile only applies to crates with the same features, and so the same
+    symbol names, in the player and the combined training build."""
+    alone = graph(source, env, PACKAGE_ARGS)
+    combined = graph(source, env, PACKAGE_ARGS + TRAINER_ARGS)
+    changed = sorted(label for label, features in alone.items() if combined.get(label) != features)
+    if changed:
+        raise Failure(f"training changes player crate features: {changed[0]}")
+
+
+def train(source, work, env, offline):
+    """Build an instrumented player and headless trainer in one feature graph,
+    run the trainer on the generated public images and merge one profile."""
+    tools = Path(run(["rustc", "--print", "sysroot"], source, env).strip())
+    profdata = tools / "lib/rustlib" / TARGET / "bin" / (
+        "llvm-profdata.exe" if WINDOWS else "llvm-profdata")
+    if not profdata.is_file():
+        raise Failure("profile-guided builds need: rustup component add llvm-tools-preview")
+    check_trainer_graph(source, env)
+    # Run-time engine overrides would change what the profile counts.
+    clean = {k: v for k, v in env.items()
+             if not k.upper().startswith("PINCH64_") and k.upper() != "LLVM_PROFILE_FILE"}
+    target, raw, images = work / "pgo-target", work / "pgo-raw", work / "pgo-images"
+    for directory in (raw, images):
+        directory.mkdir()
+    instrumented = dict(clean, CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target))
+    instrumented["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(
+        filter(None, [env.get("CARGO_ENCODED_RUSTFLAGS"), f"-Cprofile-generate={raw}"])
+    )
+    command = BUILD + TRAINER_ARGS
+    subprocess.run(command + (["--offline"] if offline else []), cwd=source,
+                   env=instrumented, check=True)
+    headless = trainer(target)
+    run([sys.executable, "-I", str(source / "tools/bench/roms.py"), str(images)], source, clean)
+    inputs = sorted(images.glob("*.z64"))
+    if not inputs:
+        raise Failure("no generated training images")
+    profiles = []
+    for image in inputs:
+        profile = raw / (image.stem + ".profraw")
+        run([str(headless), "cartridge", "run", "--format", "json",
+             "--fields", str(TRAINING_FIELDS), "--memory", "0:4194304", str(image)],
+            source, dict(clean, LLVM_PROFILE_FILE=str(profile)))
+        if not profile.is_file():
+            raise Failure(f"training wrote no profile for {image.name}")
+        profiles.append(str(profile))
+    # Indexed profiles keep the instrumented binary's build ID, which follows
+    # the build path. The text form holds only names and counts: digest that.
+    text, merged = work / "player.proftext", work / "player.profdata"
+    run([str(profdata), "merge", "--text", f"--no-function={PROFILE_EXCLUDE}",
+         "-o", str(text), *profiles], source, clean)
+    run([str(profdata), "merge", "-o", str(merged), str(text)], source, clean)
+    # The instrumented build is a second full release tree. Keep only the profile.
+    for directory in (target, raw):
+        shutil.rmtree(directory)
+    return merged, {
+        "inputs": [image.name for image in inputs],
+        "fields": TRAINING_FIELDS,
+        "excluded": PROFILE_EXCLUDE,
+        "trainer": libretro.command_line(command),
+        "llvm_profdata": next(
+            (line.strip() for line in run([str(profdata), "--version"], source, clean).splitlines()
+             if "LLVM version" in line), "unknown"),
+        "profile_text_sha256": sha256(text),
+    }
+
+
+def build(source, work, commit, renderer, epoch, offline, pgo=False):
     env = build_environment(work, epoch, offline, os.environ)
     if run(["rustc", "--print", "host-tuple"], source, env).strip() != TARGET:
         raise Failure(f"expected a native {TARGET} toolchain")
@@ -230,6 +334,10 @@ def build(source, work, commit, renderer, epoch, offline):
     def version(*cmd):
         return run(list(cmd), source, env).splitlines()[0].strip()
 
+    training = None
+    if pgo:
+        profile, training = train(source, work, env, offline)
+        env["CARGO_ENCODED_RUSTFLAGS"] += f"\x1f-Cprofile-use={profile}"
     # No --target. On the native host, remaps then reach proc macros too.
     command = BUILD + (["--offline"] if offline else [])
     subprocess.run(command, cwd=source, env=env, check=True)
@@ -263,6 +371,8 @@ def build(source, work, commit, renderer, epoch, offline):
         "zlib": zlib.ZLIB_RUNTIME_VERSION,
         "runtime_floor": libretro.runtime_floor(player),
     }
+    if training:
+        info["profile_guided"] = training
     stage = work / "stage"
     stage.mkdir()
 
@@ -435,7 +545,7 @@ def test_candidate(source, env):
             raise Failure(f"Expected one passing result for {case}")
 
 
-def candidate(repo, revision, work, with_source, verify, tests=False):
+def candidate(repo, revision, work, with_source, verify, tests=False, pgo=False):
     if not (repo / libretro.SUBMODULE / ".git").exists():
         raise Failure(f"first run git submodule update --init {libretro.SUBMODULE}")
     commit = run(
@@ -446,7 +556,7 @@ def candidate(repo, revision, work, with_source, verify, tests=False):
     work.mkdir(parents=True)
     source = work / "src"
     export(repo, commit, renderer, source)
-    first, env = build(source, work, commit, renderer, epoch, offline=False)
+    first, env = build(source, work, commit, renderer, epoch, offline=False, pgo=pgo)
     if tests:
         test_candidate(source, env)
     if with_source:
@@ -462,7 +572,9 @@ def candidate(repo, revision, work, with_source, verify, tests=False):
             root.rename(other / "src")
         else:
             export(repo, commit, renderer, other / "src")
-        second, _ = build(other / "src", other, commit, renderer, epoch, offline=with_source)
+        second, _ = build(
+            other / "src", other, commit, renderer, epoch, offline=with_source, pgo=pgo
+        )
         if sha256(first) != sha256(second):
             compare_entries(inventory(work / "unpacked"), inventory(other / "unpacked"))
             raise Failure(f"second archive differs from {first.name}")
@@ -486,11 +598,18 @@ def main():
         help="rebuild under another path and require identical bytes, offline from the "
         "source archive when --source is given",
     )
+    parser.add_argument(
+        "--pgo", action="store_true",
+        help="optimize with a profile trained on the generated public benchmark images",
+    )
     args = parser.parse_args()
     if not WINDOWS and not sys.platform.startswith("linux"):
         parser.error("use Linux or Windows x64")
     try:
-        candidate(REPO, args.revision, args.out.resolve(), args.source, args.verify, args.tests)
+        candidate(
+            REPO, args.revision, args.out.resolve(), args.source, args.verify, args.tests,
+            args.pgo,
+        )
     except (Failure, OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:
         print(f"player.py: {error}", file=sys.stderr)
         return 1
