@@ -107,7 +107,15 @@ fn history_script(fields: u32) -> String {
 }
 
 fn rollback_json(image: &Path, extra: &[&str]) -> (Output, Value) {
-    let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+    rollback_json_with(
+        &mut Command::new(env!("CARGO_BIN_EXE_pinch64")),
+        image,
+        extra,
+    )
+}
+
+fn rollback_json_with(command: &mut Command, image: &Path, extra: &[&str]) -> (Output, Value) {
+    let output = command
         .args(["cartridge", "rollback", "--format", "json"])
         .args(extra)
         .arg(image)
@@ -1136,6 +1144,70 @@ fn an_interrupted_session_resumes_from_its_confirmed_state() {
     }
 }
 
+#[cfg(feature = "native-rsp")]
+#[test]
+fn rsp_engines_must_match_when_peers_join() {
+    let scratch = Scratch::new("rollback-rsp");
+    let rom = scratch.file("history.z64", &history_image(false));
+    let input = scratch.file("history.script", history_script(4).as_bytes());
+    let contract = scratch.0.join("peer.contract");
+    let session = |setting: Option<&str>, flag: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pinch64"));
+        if let Some(value) = setting {
+            command.env("PINCH64_NATIVE_RSP", value);
+        } else {
+            command.env_remove("PINCH64_NATIVE_RSP");
+        }
+        rollback_json_with(
+            &mut command,
+            &rom,
+            &[
+                "--fields",
+                "4",
+                "--late",
+                "2=1",
+                "--input",
+                input.to_str().unwrap(),
+                flag,
+                contract.to_str().unwrap(),
+            ],
+        )
+    };
+    let default = if cfg!(target_arch = "x86_64") {
+        "native"
+    } else {
+        "reference"
+    };
+    for (mode, peer) in [("0", "reference"), ("1", "native")] {
+        let (output, original) = session(Some(mode), "--contract-out");
+        assert!(output.status.success(), "{original}");
+        assert_eq!(original["complete"], true);
+        let text = std::fs::read_to_string(&contract).unwrap();
+        assert_eq!(text.lines().nth(6).unwrap(), format!("rsp {peer}"));
+
+        for (setting, local) in [
+            (Some("0"), "reference"),
+            (Some("1"), "native"),
+            (None, default),
+        ] {
+            let (output, report) = session(setting, "--join");
+            if local == peer {
+                assert!(output.status.success(), "{report}");
+                assert_eq!(report["complete"], true);
+                assert_eq!(traces(&report), traces(&original));
+            } else {
+                assert_eq!(output.status.code(), Some(1), "{report}");
+                assert_eq!(report["stage"], "contract");
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let reason =
+                    format!("another RSP engine: here `rsp {local}`, the peer `rsp {peer}`");
+                assert!(stderr.contains(&reason), "{stderr}");
+                assert_eq!(stderr.matches("\n- ").count(), 1, "{stderr}");
+            }
+        }
+    }
+}
+
 #[test]
 fn peers_join_only_when_they_would_boot_the_same_machine() {
     let scratch = Scratch::new("rollback-join");
@@ -1166,7 +1238,13 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
         }
         let flag = if join { "--join" } else { "--contract-out" };
         args.extend([flag, contract.to_str().unwrap()]);
-        rollback_json(&rom, &args)
+        // This contract names both reference engines, independent of
+        // the host's default or an override inherited by the test.
+        rollback_json_with(
+            Command::new(env!("CARGO_BIN_EXE_pinch64")).env("PINCH64_NATIVE_RSP", "0"),
+            &rom,
+            &args,
+        )
     };
 
     let (output, report) = session(&[], false);
@@ -1202,6 +1280,7 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
     let (output, report) = session(&["--late", "3=2"], true);
     assert!(output.status.success(), "{report}");
     let joined = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .env("PINCH64_NATIVE_RSP", "0")
         .args(["cartridge", "rollback", "--fields", "4", "--late", "4=3"])
         .args(["--input", input.to_str().unwrap()])
         .args(["--join", contract.to_str().unwrap()])
