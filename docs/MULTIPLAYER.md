@@ -502,11 +502,13 @@ ports at rest, and the host tells the other guests on a stream it waits to
 see acknowledged. Every remaining peer switched at the same request and
 matched a plain run with the same switch to the end. A host setting
 stops the room at that request instead, as the trial first did. When the
-host itself leaves or is lost, a standby guest named in the invitation
-takes over: the other guests link to it under a new epoch, they pool what
-they hold of every seat that is gone, the host's and any guest's that did
-not link, and the room stops where those inputs end, as for a guest's
-departure. A guest or the host can ask
+host itself leaves or is lost, a standby guest takes over. The host
+agrees it at setup from the guests that offer and gives every guest its
+key and seat, and the standby guest every other guest's, so rooms of
+invited guests survive the host's loss as well. The other guests link to
+it under a new epoch, they pool what they hold of every seat that is
+gone, the host's and any guest's that did not link, and the room stops
+where those inputs end, as for a guest's departure. A guest or the host can ask
 for a pause: the host picks a request no peer can have passed and
 withholds later entries from each guest until it has heard of the pause.
 Every peer waits there, and the host resumes them together once all wait.
