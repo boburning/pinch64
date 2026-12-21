@@ -1533,8 +1533,11 @@ agree. Older reports can omit these counters on both sides.
 Current Slint reports include `guest_ticks`, `rebased_late_ns` and
 `remaining_late_ns` together in each `worker_run`. The reader checks the
 resumed run's ticks against the change in the guest clock. This catches
-a frame-advance step even before the first paced request. A first report
-can lack a run. Earlier Slint pairs without the group still use the run
+a frame-advance step even before the first paced request. Both reports
+need a positive session request count, even when the first lacks a
+current run. The reader bounds catch-up by sixteen request periods and
+267 ms. Actual periods can vary within a run, so these checks cannot
+reconstruct each deadline. Earlier Slint pairs without the group use the run
 counts and a bound based on peak lag. Check the session and uninterrupted
 play yourself in every case. A hold can end before any step and counters
 can repeat in another session.

@@ -273,6 +273,12 @@ def run_timing(session):
     return counters(run, fields) if any(key in run for key in fields.split()) else {}
 
 
+def catch_up_limit(ticks):
+    # Pacer::advance_at allows sixteen rounded guest periods, up to 267 ms.
+    period_ns = (ticks * 1_000_000_000 + GUEST_RATE // 2) // GUEST_RATE
+    return min(16 * period_ns, MAX_CATCH_UP_NS)
+
+
 def schedule_extension(worker, ticks, last):
     """Nanoseconds added to the guest schedule through the last completion."""
     rebases, late = worker["rebases"], worker["late_requests"]
@@ -285,19 +291,34 @@ def schedule_extension(worker, ticks, last):
     require(worker["guest_ticks"] == ticks, "run guest ticks differ from clock progress")
     rebased = worker["rebased_late_ns"]
     remaining = worker["remaining_late_ns"]
-    require(rebases <= rebased <= rebases * peak and remaining <= min(peak, MAX_CATCH_UP_NS),
-            "invalid run lag")
+    # Each request advances at least one tick. Periods can vary within
+    # the run, but a single request must account for the entire interval.
+    requests = worker["requests"]
+    min_reset = catch_up_limit(ticks if requests == 1 else 1) + 1
+    max_kept = catch_up_limit(ticks - requests + 1)
+    require(remaining <= min(peak, max_kept), "invalid remaining lag")
     # Every late finish either rebased or left lag, never both.
+    final_reset = ends_late and not remaining
     if remaining:
         require(ends_late and rebases < late, "unexpected remaining lag")
-    elif ends_late:
+    elif final_reset:
         require(rebases > 0, "missing final rebase lag")
+
+    # Account for the first peak separately when it had to rebase.
+    # An earlier peak and a final reset occupy two distinct requests.
     final_peak = worker["max_late_request"] == last
+    minimum = rebases * min_reset
     if final_peak and remaining:
         require(remaining == peak, "missing final peak lag")
-    elif final_peak or peak > MAX_CATCH_UP_NS or late == rebases + int(remaining > 0):
-        # The peak rebased if no other late finish could have held it.
-        require(rebased >= peak, "missing rebased peak lag")
+    elif late and (final_peak or peak > max_kept or late == rebases + int(remaining > 0)):
+        require(rebases >= 1 + int(final_reset and not final_peak) and peak >= min_reset,
+                "missing rebased peak lag")
+        minimum += peak - min_reset
+    # A first peak at the end rules out ties with any earlier reset.
+    maximum = rebases * peak
+    if final_peak:
+        maximum -= rebases - int(final_reset)
+    require(minimum <= rebased <= maximum, "invalid rebased lag")
     return rebased + remaining
 
 

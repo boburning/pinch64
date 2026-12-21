@@ -190,13 +190,16 @@ class PlayerComparison(unittest.TestCase):
                         run[key] = value
                     self.compare(a, b, qpc=QPC, error=".")
         a, b = timed_run()
-        a["session"]["worker_run"] = dict(b["session"]["worker_run"], guest_ticks=93_750_000)
+        prior = dict(b["session"]["worker_run"], guest_ticks=187_500_000, max_work_request=124,
+                     max_late_request=125, remaining_late_ns=0, consecutive_late=0, rebased_late_ns=0)
+        a["session"]["worker_run"] = prior.copy()
         self.assertEqual(self.compare(a, b, qpc=QPC)["worker"]["guest_ticks"], 172_500_000)
         for key in ("guest_ticks", "rebased_late_ns", "remaining_late_ns"):
             del a["session"]["worker_run"][key]
         self.compare(a, b, qpc=QPC, error="timing")
-        a["session"]["worker_run"], b["session"]["worker_run"] = (
-            b["session"]["worker_run"], a["session"]["worker_run"])
+        a["session"]["worker_run"] = prior
+        for key in ("guest_ticks", "rebased_late_ns", "remaining_late_ns"):
+            del b["session"]["worker_run"][key]
         self.compare(a, b, qpc=QPC, error="timing")
 
     def test_slint_charges_a_final_rebase_only_once(self):
@@ -242,6 +245,60 @@ class PlayerComparison(unittest.TestCase):
         self.assertEqual(self.compare(a, b, qpc=QPC)["worker"]["remaining_late_ns"], 267_000_000)
         run["remaining_late_ns"] += 1
         self.compare(a, b, qpc=QPC, error="lag")
+
+    def test_slint_requires_a_separate_rebase_for_each_reset(self):
+        # The peak at 245 exceeded the cap. The late last request at 360
+        # left no lag, so it must have reset the schedule again.
+        a, b = timed_run(150_000_000)
+        b["session"]["worker_pacing"]["max_late_ns"] = 300_000_000
+        b["session"]["worker_run"].update(max_late_ns=300_000_000, rebased_late_ns=300_000_000,
+                                          remaining_late_ns=0)
+        self.compare(a, b, qpc=QPC, error="lag")
+        # If every late request rebased, four resets in addition to the
+        # peak must each exceed sixteen of the shortest possible periods.
+        a, b = timed_run()
+        b["session"]["worker_pacing"]["rebases"] = 6
+        run = b["session"]["worker_run"]
+        run.update(remaining_late_ns=0, rebased_late_ns=70_000_000)
+        self.compare(a, b, qpc=QPC, error="lag")
+        run["rebased_late_ns"] += 4 * (16 * 11 + 1) - 1
+        self.compare(a, b, qpc=QPC, error="lag")
+        run["rebased_late_ns"] += 1
+        self.compare(a, b, qpc=QPC)
+
+    def test_slint_records_the_first_of_equal_late_peaks(self):
+        for final_reset in (False, True):
+            with self.subTest(final_reset=final_reset):
+                a, b = timed_run()
+                run = b["session"]["worker_run"]
+                b["session"]["worker_pacing"]["rebases"] += int(final_reset)
+                run.update(rebased_late_ns=140_000_000 if final_reset else 70_000_000,
+                           remaining_late_ns=0 if final_reset else 70_000_000)
+                self.compare(a, b, qpc=QPC)
+                run["max_late_request"] = 360
+                self.compare(a, b, qpc=QPC, error="lag")
+                run["rebased_late_ns"] -= 1
+                self.compare(a, b, qpc=QPC)
+
+    def test_slint_single_request_uses_the_actual_period_for_catch_up(self):
+        # A ten-millisecond request can keep exactly 160 ms of lag.
+        for lag in (160_000_000, 160_000_001):
+            for reset in (False, True):
+                with self.subTest(lag=lag, reset=reset):
+                    a, b = timed_run(937_500)
+                    cost = lag + 10_000_000
+                    session = b["session"]
+                    session["worker_pacing"].update(
+                        requests=241, late_requests=8, max_late_ns=lag, rebases=1 + int(reset),
+                        work_ns=3_100_000_000 + cost, requested_wait_ns=950_000_000,
+                        elapsed_wait_ns=970_000_000)
+                    session["worker_run"].update(
+                        requests=1, late_requests=1, late_bursts=1, longest_late_burst=1,
+                        max_work_request=241, max_work_ns=cost, max_late_request=241, max_late_ns=lag,
+                        work_over_period=1, work_over_two_periods=1, work_over_four_periods=1,
+                        rebased_late_ns=lag if reset else 0, remaining_late_ns=0 if reset else lag)
+                    error = None if reset == (lag > 160_000_000) else "lag"
+                    self.compare(a, b, qpc=(1_000_000_000, 0, 1, cost + 2, cost + 4), error=error)
 
     def test_slint_interval_cannot_span_a_restart_or_load(self):
         # Resume has already cleared the state message. Even a small rewind
