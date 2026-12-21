@@ -106,6 +106,7 @@ fn main() {
             "native/upscaled-hidden.patch",
             "native/upscaled-allocation.patch",
             "native/scratch-reuse.patch",
+            "native/instance-reuse.patch",
         ],
     );
 
