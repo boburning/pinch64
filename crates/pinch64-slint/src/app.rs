@@ -917,6 +917,10 @@ impl Desktop {
             self.drop_offer = None;
         }
         let notice = self.notice();
+        // A result belongs to its session: leave none for object navigation.
+        if !matches!(self.view.phase, Phase::Playing | Phase::Paused) {
+            self.told.0 = SharedString::default();
+        }
         let view = &self.view;
         let text = ui.global::<crate::PlayerMessages>();
         let changed = view.save_blocked && feedback::progress_changed(view);

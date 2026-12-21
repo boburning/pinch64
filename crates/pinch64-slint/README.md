@@ -387,9 +387,9 @@ save replaces the state without asking, and the game keeps running. A
 quick load from play pauses briefly, loads and continues. With
 **Pause on disconnect** on, if gamepad 1 disconnects during that load,
 the game stays paused instead. "State saved" or
-"State loaded" shows over the game. A screen reader speaks each quick
-save, quick load and screenshot result once, and the pause menu keeps
-focus on the same row. If a load is refused, the game stays
+"State loaded" shows over the game. With Orca on Linux, each quick
+save, quick load and screenshot result is spoken once, and a quick save
+from the pause menu keeps focus on the same row. If a load is refused, the game stays
 paused on **Game progress…** with the reason. During frame advance, or
 while the game runs only until a Pak change, pause first: the quick keys
 show "Couldn’t save a state now" or "Couldn’t load a state now". The

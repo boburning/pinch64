@@ -1036,7 +1036,7 @@ fn check_gamepad(paging: bool) {
 
 #[test]
 fn a_hotkey_result_is_announced_once_and_the_menu_keeps_focus() {
-    use i_slint_backend_testing::AccessibleLiveness;
+    use i_slint_backend_testing::{AccessibleLiveness, ElementRoot};
 
     testing_backend();
     let ui = AppWindow::new().unwrap();
@@ -1120,4 +1120,14 @@ fn a_hotkey_result_is_announced_once_and_the_menu_keeps_focus() {
     draw(&ui);
     assert!(second[0].is_valid());
     assert_eq!(announcers(&ui, "State saved").len(), 1);
+    // The notice over the game is drawn text, never a second live region.
+    let live = ui
+        .root_element()
+        .query_descendants()
+        .match_predicate(|e| {
+            e.accessible_live_region()
+                .is_some_and(|live| live != AccessibleLiveness::Off)
+        })
+        .find_all();
+    assert_eq!(live.len(), 1);
 }
