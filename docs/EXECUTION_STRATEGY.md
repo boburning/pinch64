@@ -965,22 +965,24 @@ consumer and a changed measured premise.
 The next native result is **E20 prepared gameplay and transfer**, owned by
 [#3](https://github.com/boburning/pinch64/issues/3) and
 [#4](https://github.com/boburning/pinch64/issues/4), with #10 measurement.
-Follow the [four checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer):
+Follow the [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer):
 select a reusable component integration and declare its contract; demonstrate
-useful gameplay, preparation and internal fallback; freeze for a materially
-different workload; then decide adoption before Slint product qualification.
+useful gameplay, preparation and internal fallback; prove bounded native
+continuation; freeze for a materially different workload; then decide adoption
+before Slint product qualification.
 The first checkpoint sets a finite implementation budget and numerical
 route-level success/stop criteria against the reproduced default-player baseline.
 A longer preparation step is permitted when measured play or launch benefit
 repays it. Record first and repeated launches, tails, memory and manual work.
 
 Preserve E17/E18 and #792 as scoped evidence rather than prerequisites to repeat.
-Freeze runtime, translator changes, integration bridge, recognizers and
-preparation before the holdout. Declare allowable per-game facts; behavioral
-patches and adapters carry separate maintenance costs and cannot hide a port
-behind data files. If shared code changes, record the failed transfer and use a
-fresh holdout for the next claim. A reusable runtime with manual preparation is
-a partial result; a fast first game alone does not establish generalization.
+Freeze runtime, translator changes, integration bridge, recognizers, preparation
+and reusable continuation machinery before the holdout. Declare allowable per-game
+facts; behavioral patches and adapters carry separate maintenance costs and cannot
+hide a port behind data files. If shared code changes, record the failed transfer
+and use a fresh holdout for the next claim. A reusable runtime with manual
+preparation is a partial result; a fast first game alone does not establish
+generalization.
 
 Reject unsupported authority from names or profiles, unvalidated artifacts,
 unbounded preparation and changes to default machine fidelity within this
