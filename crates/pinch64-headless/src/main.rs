@@ -434,9 +434,16 @@ enum CartridgeAction {
         resume: Option<PathBuf>,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
-        /// Checkpoints then include the renderer's continuation.
+        /// Checkpoints then include the renderer's continuation. A replayed
+        /// field publishes every RDP result the guest can observe, and its
+        /// scanout keeps later pictures continuous, but nothing waits for
+        /// its picture, so its trace line has none.
         #[arg(long)]
         render: bool,
+        /// With --render, wait for each replayed field's picture as for a
+        /// shown one, so every trace line has its picture.
+        #[arg(long, requires = "render")]
+        replay_pictures: bool,
         /// Output encoding.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -853,6 +860,7 @@ fn main() -> ExitCode {
                     recovery_out,
                     resume,
                     render,
+                    replay_pictures,
                     format,
                 } => run::rollback::run(&run::rollback::RollbackOptions {
                     image: &image,
@@ -886,6 +894,7 @@ fn main() -> ExitCode {
                     recovery_out: recovery_out.as_deref(),
                     resume: resume.as_deref(),
                     render,
+                    replay_pictures,
                     format,
                 }),
                 CartridgeAction::Gdb {

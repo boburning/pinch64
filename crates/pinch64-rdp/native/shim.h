@@ -249,6 +249,10 @@ struct p64_rdp_image
 // memory and submits the work. `out` is zero when VI shows nothing. The image
 // replaces the previous undelivered one.
 int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out);
+// Records and submits the work of p64_rdp_scanout_image without waiting for it
+// or keeping an image, for a field nobody sees. The VI continuation advances as
+// a scanout's does, and any undelivered image is discarded.
+int p64_rdp_skip_scanout(p64_rdp *rdp);
 // Marks the latest scanout image as delivered and describes it. It stays valid
 // until another is delivered or the renderer is destroyed, so a frontend can
 // draw it again; a replaced image lives until work submitted after the next

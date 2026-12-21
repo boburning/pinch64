@@ -240,6 +240,20 @@ plain run is slower than real time here, so this host shows only relative
 cost: real-time headroom needs a supported-floor device with a hardware
 GPU.
 
+On a hardware GPU the same four-player title is bound by emulation, not
+rendering. On an AMD RX 9070 XT under Windows (1,800 rendered fields, port
+2 four requests late, so 600 rollbacks replay 2,399 requests), a plain run
+took 26.8 s. Of that, RDP publication and scanout took about 2 s, and the
+rest was the CPU and RSP. A first execution or a replay cost about 12 ms at
+p50 and a restore about 4 ms. The native CPU engine ran about a tenth of
+the title's instructions and was no faster than the reference engine.
+Rollback took about 70 s on either engine. Waiting for no replayed field's
+picture saves about 0.5 ms per replay and about 4% of the wall time. Real
+time for this script would need replays of about 2.5 ms, so the remaining
+lever is faster emulation, not rendering. Fewer mispredictions also help:
+the script changes a late port every three requests, more often than real
+play.
+
 Evaluate reuse before dirty pages/deltas or copy-on-write. Dirty tracking must
 include CPU, cache writeback, DMA, mirrored/imported GPU and hidden writes;
 full restore and a hardware-derived workload provide a correctness control.
