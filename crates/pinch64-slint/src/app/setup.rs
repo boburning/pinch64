@@ -30,6 +30,7 @@ fn accessory(pak: PakChoice) -> Choice {
         PakChoice::Controller => Choice::Controller,
         PakChoice::Rumble => Choice::Rumble,
         PakChoice::GameCard => Choice::GameCard,
+        PakChoice::Transfer => Choice::Transfer,
     }
 }
 
@@ -86,6 +87,16 @@ fn row(view: &Observation, port: usize) -> SetupPort {
         automatic: accessory(view.auto_paks[port]),
         override_mode: view.session_ports & (1 << port) != 0,
         override_pak: view.session_paks & (1 << port) != 0,
+        cartridge: if game || pak != Choice::Transfer {
+            SharedString::default()
+        } else {
+            view.requested_game_boys[port]
+                .as_deref()
+                .and_then(std::path::Path::file_name)
+                .map_or_else(SharedString::default, |name| {
+                    name.to_string_lossy().as_ref().into()
+                })
+        },
     }
 }
 
@@ -175,6 +186,9 @@ impl Editor {
             {
                 super::Launch::Cards
             }
+            Action::GameBoy if self.view.page == Page::Accessory && !self.view.game => {
+                super::Launch::GameBoy(self.view.port as usize)
+            }
             _ if self.view.page != Page::Overview => return None,
             Action::OpenPaused => super::Launch::Paused,
             Action::OpenBuffered => super::Launch::Buffered,
@@ -198,6 +212,12 @@ impl Editor {
             Err(()) => Status::PickerFailed,
             Ok(None) => Status::Ready,
             Ok(Some(_)) if self.view.page == Page::Cards => Status::Ready,
+            // The chosen cartridge applies to the port being edited.
+            Ok(Some(_)) if self.view.page == Page::Accessory => {
+                self.view.page = Page::Overview;
+                self.view.focus = Action::Accessory;
+                Status::Ready
+            }
             Ok(Some(_)) => {
                 self.view.page = Page::Closed;
                 self.scope = None;
@@ -211,7 +231,7 @@ impl Editor {
         self.launch_focus = match launch {
             super::Launch::Paused => Some(Action::OpenPaused),
             super::Launch::Buffered => Some(Action::OpenBuffered),
-            super::Launch::Play | super::Launch::Cards => None,
+            super::Launch::Play | super::Launch::Cards | super::Launch::GameBoy(_) => None,
             super::Launch::Import => Some(Action::ImportSave),
             super::Launch::Restore => Some(Action::RestoreCard),
         };
@@ -374,6 +394,21 @@ impl super::Desktop {
         self.setup.dirty = true;
     }
 
+    /// Put a Transfer Pak holding the Game Boy ROM at `rom` in the port
+    /// whose accessory the panel was editing, for this window.
+    pub(super) fn insert_game_boy(&mut self, rom: std::path::PathBuf) {
+        let port = self.setup.view.port as usize;
+        self.setup.view.status = if self.view.presence.get(port) != Some(&Presence::Empty)
+            && self.player.set_transfer_pak(port, Some(rom))
+        {
+            Status::Changed
+        } else {
+            Status::Unavailable
+        };
+        self.setup.view.focus = Action::Accessory;
+        self.setup.dirty = true;
+    }
+
     fn apply_choice(&mut self, value: Choice) -> Status {
         let panel = &self.setup.view;
         if panel.page == Page::Memory && !panel.game {
@@ -387,6 +422,14 @@ impl super::Desktop {
             return Status::Changed;
         }
         let port = panel.port as usize;
+        if !panel.game && panel.page == Page::Accessory && value == Choice::Transfer {
+            if self.view.presence[port] == Presence::Empty
+                || !self.player.set_transfer_pak(port, None)
+            {
+                return Status::Unavailable;
+            }
+            return Status::Changed;
+        }
         let Some(next) = choice(panel.page, value) else {
             return Status::Unavailable;
         };
@@ -450,6 +493,10 @@ impl super::Desktop {
                 self.setup.scope = None;
             }
             Action::Back => {
+                // A cancelled or failed Game Boy chooser returns focus to its Pak row.
+                if panel.focus == Action::GameBoy {
+                    panel.focus = Action::Accessory;
+                }
                 if panel.page == Page::Cards {
                     panel.focus = Action::Cards;
                     panel.receipt = Default::default();
@@ -473,6 +520,9 @@ impl super::Desktop {
                 panel.receipt = Default::default();
             }
             Action::Choose if !overview && panel.available && panel.port == port => {
+                if panel.focus == Action::GameBoy {
+                    panel.focus = Action::Accessory;
+                }
                 let result = self.apply_choice(value);
                 self.setup.view.status = result;
                 self.setup.view.page = Page::Overview;

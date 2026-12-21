@@ -11,8 +11,8 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use support::{
-    bmp_pixel, count_pak, count_sram, fill_list, pak_counter_frames, pif_exchange, pif_frame, rom,
-    store, vi_ntsc,
+    bmp_pixel, count_game_boy, count_pak, count_sram, fill_list, game_boy_counter_frames,
+    pak_counter_frames, pif_exchange, pif_frame, rom, store, vi_ntsc,
 };
 
 const SRAM_BYTES: usize = 32 * 1024;
@@ -1617,64 +1617,22 @@ fn trace_cannot_truncate_a_cartridge_through_an_alias() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--trace"));
 }
 
-/// Transfer Pak frames for controller 1, after a status request: power on,
-/// bank 0, access mode, the MBC's RAM enable, bank 2 (Game Boy 0x8000), then
-/// a read and a write of the block at window 0xE000 (Game Boy 0xA000, the
-/// first bytes of cartridge RAM).
+/// RDRAM for the Transfer Pak frames and the PIF's reply, after the
+/// guest code and its VI setup.
 const GB_FRAMES: u32 = 0x1000;
 const GB_REPLY: u32 = 0x1400;
 const GB_RAM_BYTES: usize = 0x2000;
 const GB_CLOCK_BYTES: usize = 48;
 
-// libdragon `joybus_accessory_calculate_addr_checksum`.
-fn checksummed(address: u16) -> [u8; 2] {
-    const XOR: [u16; 16] = [
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x1f, 0x0b, 0x16, 0x19, 0x07, 0x0e, 0x1c, 0x0d, 0x1a,
-        0x01,
-    ];
-    let checksum = (5..16)
-        .filter(|bit| address >> bit & 1 != 0)
-        .fold(0, |checksum, bit| checksum ^ XOR[bit]);
-    (address | checksum & 0x1f).to_be_bytes()
-}
-
-fn tpak_write(address: u16, fill: u8) -> Vec<u32> {
-    let mut packet = [fill; 37];
-    let [high, low] = checksummed(address);
-    packet[..5].copy_from_slice(&[35, 1, 3, high, low]);
-    pif_frame(0, &packet, 1)
-}
-
 /// A guest that adds one to the first byte of its Game Boy cartridge's RAM
 /// through controller 1's Transfer Pak, then idles.
 fn game_boy_counter() -> Vec<u8> {
-    let frame = |index: u32| GB_FRAMES + 0x40 * index;
-    let (read, write) = (frame(6), frame(7));
-    let mut code = Vec::new();
-    for index in 0..6 {
-        code.extend(pif_exchange(frame(index), GB_REPLY));
-    }
-    code.extend(pif_exchange(read, GB_REPLY));
-    code.extend([
-        0x3c0d_a000,                  // t5 = uncached RDRAM
-        0x91ae_0000 | (GB_REPLY + 5), // lbu t6, the block's first byte
-        0x25ce_0001,                  // addiu t6, t6, 1
-        0xa1ae_0000 | (write + 5),    // sb t6, into the write frame
-    ]);
-    code.extend(pif_exchange(write, GB_REPLY));
+    let mut code = count_game_boy(0, GB_FRAMES, GB_REPLY);
     code.extend(vi_ntsc(FB));
     code.extend([0x1000_ffff, 0]); // idle
     assert!(0x400 + 4 * code.len() as u32 <= GB_FRAMES);
     code.resize(((GB_FRAMES - 0x400) / 4) as usize, 0);
-    code.extend(pif_frame(0, &[1, 3, 0], 3));
-    code.extend(tpak_write(0x8000, 0x84)); // power
-    code.extend(tpak_write(0xa000, 0)); // bank 0
-    code.extend(tpak_write(0xb000, 1)); // access mode
-    code.extend(tpak_write(0xc000, 0x0a)); // Game Boy 0x0000: RAM enable
-    code.extend(tpak_write(0xa000, 2)); // bank 2
-    let [high, low] = checksummed(0xe000);
-    code.extend(pif_frame(0, &[3, 33, 2, high, low], 33));
-    code.extend(tpak_write(0xe000, 0));
+    code.extend(game_boy_counter_frames(0));
     code.resize(((GB_REPLY + 0x40 - 0x400) / 4) as usize, 0);
     rom(code)
 }

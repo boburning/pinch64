@@ -104,6 +104,8 @@ fn swap(view: &Observation, port: usize, choice: Choice, number: i32) -> Option<
     if view.phase != Phase::Paused
         || view.pending != Pending::None
         || view.save_blocked
+        // A Transfer Pak stays inserted until the game ends.
+        || view.installed_paks.get(port) == Some(&PakChoice::Transfer)
         || view
             .presence
             .get(port)

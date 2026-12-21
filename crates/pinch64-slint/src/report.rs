@@ -135,6 +135,7 @@ fn pak_name(pak: PakChoice) -> &'static str {
         PakChoice::Controller => "ControllerPak",
         PakChoice::Rumble => "RumblePak",
         PakChoice::GameCard => "GameCard",
+        PakChoice::Transfer => "TransferPak",
     }
 }
 
@@ -165,6 +166,7 @@ fn active_session(session: &mut Value, view: &Observation) {
             SaveMedium::Clock => "cartridge_clock".to_owned(),
             SaveMedium::GameCard => "game_card".to_owned(),
             SaveMedium::GameCardOwner => "game_card_owner".to_owned(),
+            SaveMedium::GameBoy(controller) => format!("game_boy_{controller}"),
         };
         let reason = match fault {
             SaveFault::Conflict => "conflict",
@@ -385,6 +387,8 @@ fn failure_category(view: &Observation) -> &'static str {
         Problem::GameCardUnavailable => "game_card_unavailable",
         Problem::MissingSaveWithHistory => "missing_save_with_history",
         Problem::MissingCardWithHistory => "missing_card_with_history",
+        Problem::ReadGameBoy => "read_game_boy",
+        Problem::GameBoyInUse => "game_boy_in_use",
     }
 }
 

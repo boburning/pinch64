@@ -70,7 +70,7 @@ pub struct Desktop {
     view: Observation,
     profile: PathBuf,
     timer: Timer,
-    drop_offer: Option<Rc<()>>,
+    drop_offer: Option<Rc<drop_site::Generation>>,
     keys: Keys,
     menu: menu::Menu,
     modifiers: ModifiersState,
@@ -118,6 +118,8 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::GameCardUnavailable => text.get_game_card_unavailable(),
         Problem::MissingSaveWithHistory => text.get_missing_save_with_history(),
         Problem::MissingCardWithHistory => text.get_missing_card_with_history(),
+        Problem::ReadGameBoy => text.get_read_game_boy(),
+        Problem::GameBoyInUse => text.get_game_boy_in_use(),
     }
 }
 
@@ -212,6 +214,7 @@ impl Desktop {
                         | crate::SetupAction::ImportSave
                         | crate::SetupAction::RestoreCard
                         | crate::SetupAction::ImportCards
+                        | crate::SetupAction::GameBoy
                 ) {
                     Self::pick(&state, &ui, Some((action, key)));
                 } else {

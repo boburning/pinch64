@@ -1033,7 +1033,7 @@ impl Rdp {
         Ok((capable != 0, copied))
     }
 
-    /// Report how many renderer scratch buffers the current processor took
+    /// Report how many renderer buffers the current processor took
     /// over from the processor that a rebuild retired.
     #[doc(hidden)]
     pub fn reused_scratch_buffers(&self) -> Result<u32, RdpError> {

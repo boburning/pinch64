@@ -35,6 +35,7 @@ pub(super) fn details(ui: &AppWindow, profile: &Path, view: &Observation) -> Sha
             }
             SaveMedium::GameCard => text.get_game_card(),
             SaveMedium::GameCardOwner => text.get_owner(),
+            SaveMedium::GameBoy(controller) => text.invoke_game_boy(controller as i32),
         };
         let advice = match fault {
             SaveFault::Conflict if medium == SaveMedium::GameCardOwner => text.get_changed_owner(),

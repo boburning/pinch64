@@ -51,7 +51,7 @@ impl Drop for Completed<'_> {
 }
 
 use crate::audio::{AudioBuffer, AudioHealth, DeviceOutput, Mixer, QueueHealth};
-use crate::progress::{Progress, SyncFailure, WriteStatus, card_bytes};
+use crate::progress::{Progress, SyncFailure, WriteStatus, card_bytes, transfer_pak};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -173,6 +173,12 @@ pub enum Problem {
     GameCardUnavailable,
     MissingSaveWithHistory,
     MissingCardWithHistory,
+    /// A Transfer Pak's Game Boy ROM or save could not be read, or the
+    /// cartridge is not one Pinch64 supports.
+    ReadGameBoy,
+    /// The same Game Boy cartridge was chosen for two Transfer Paks, or
+    /// another window is using its save.
+    GameBoyInUse,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -350,6 +356,12 @@ pub struct Observation {
     pub session_ports: u32,
     pub session_paks: u32,
     pub requested_paks: [PakPreference; gamepad::PORTS],
+    /// Private local paths of the Game Boy ROMs chosen for each
+    /// controller's Transfer Pak at the next launch from Home. Exclude
+    /// from reports.
+    pub requested_game_boys: [Option<PathBuf>; gamepad::PORTS],
+    /// The active session's Transfer Pak saves, by the ROM's SHA-256.
+    pub game_boy_saves: [Option<Arc<str>>; gamepad::PORTS],
     /// One-based card number and two one-based ports.
     pub next_card_conflict: Option<[u8; 3]>,
     pub cards: [u8; gamepad::PORTS],
@@ -385,6 +397,10 @@ pub enum PakChoice {
     Rumble,
     /// Dedicated game binding. The installed guest device is a Controller Pak.
     GameCard,
+    /// A Transfer Pak, holding the Game Boy cartridge chosen for the port
+    /// with [`Player::set_transfer_pak`], or empty. The choice lasts for
+    /// the window and is never saved in the profile's settings.
+    Transfer,
 }
 
 /// Home and title preferences are resolved before opening any card file.
@@ -439,6 +455,8 @@ impl PakChoice {
                 Self::Controller
             } else if motor(session, port).is_some() {
                 Self::Rumble
+            } else if transfer_pak(session, port).is_some() {
+                Self::Transfer
             } else {
                 Self::NoPak
             }
@@ -518,6 +536,7 @@ pub struct OpenGame {
     session_ports: u32,
     session_paks: u32,
     requested_paks: [PakPreference; gamepad::PORTS],
+    game_boys: [Option<PathBuf>; gamepad::PORTS],
 }
 
 /// The effective next launch in this window. Live swaps and the
@@ -756,6 +775,7 @@ struct Output {
     space: [Option<PakSpace>; gamepad::PORTS],
     notes: [[PakNote; 16]; gamepad::PORTS],
     installed_paks: [PakChoice; gamepad::PORTS],
+    game_boy_saves: [Option<Arc<str>>; gamepad::PORTS],
     rumble_motors: [bool; gamepad::PORTS],
     has_state: bool,
     state_result: StateResult,
@@ -1116,6 +1136,7 @@ pub struct Player {
     session_paks: u32,
     presence: [Presence; gamepad::PORTS],
     requested_paks: [PakPreference; gamepad::PORTS],
+    game_boys: [Option<PathBuf>; gamepad::PORTS],
     input_active: bool,
     window_focused: bool,
     sampled_menu: Option<ControllerMenu>,
@@ -1166,6 +1187,7 @@ impl Player {
             session_paks: 0,
             presence: [Presence::Auto; gamepad::PORTS],
             requested_paks: [PakPreference::Manual(PakChoice::NoPak); gamepad::PORTS],
+            game_boys: Default::default(),
             input_active: false,
             window_focused: false,
             sampled_menu: None,
@@ -1225,6 +1247,7 @@ impl Player {
         self.requested_paks = setup
             .paks
             .map(|code| PakPreference::decode(code).expect("validated profile Pak"));
+        self.game_boys = Default::default();
         true
     }
 
@@ -1242,7 +1265,11 @@ impl Player {
             pause_on_disconnect: self.pause_on_disconnect,
             expansion: self.expansion,
             presence: self.presence.map(|v| v as u8),
-            paks: self.requested_paks.map(PakPreference::code),
+            // A Transfer Pak lasts for the window: keep the saved choice.
+            paks: std::array::from_fn(|port| match self.requested_paks[port] {
+                PakPreference::Manual(PakChoice::Transfer) => previous.paks[port],
+                requested => requested.code(),
+            }),
         };
         self.queue_settings(
             path,
@@ -1339,6 +1366,7 @@ impl Player {
             session_ports: self.session_ports,
             session_paks: self.session_paks,
             requested_paks: self.requested_paks,
+            game_boys: self.game_boys.clone(),
         }))
     }
 
@@ -1417,7 +1445,9 @@ impl Player {
         };
         let mut next = current;
         match choice {
-            GameChoice::Pak(Some(PakPreference::Manual(PakChoice::GameCard))) => {
+            GameChoice::Pak(Some(PakPreference::Manual(
+                PakChoice::GameCard | PakChoice::Transfer,
+            ))) => {
                 return false;
             }
             GameChoice::Connection(mode) => next.presence[port] = mode,
@@ -1449,12 +1479,33 @@ impl Player {
             && output.pending == Pending::None
             && let Some(slot) = self.requested_paks.get_mut(port)
         {
-            if requested == PakPreference::Manual(PakChoice::GameCard) {
+            if matches!(
+                requested,
+                PakPreference::Manual(PakChoice::GameCard | PakChoice::Transfer)
+            ) {
                 return;
             }
             *slot = requested;
+            self.game_boys[port] = None;
             self.session_paks |= 1 << port;
         }
+    }
+
+    /// On Home, put a Transfer Pak in `port` for the next launch in this
+    /// window, holding the Game Boy cartridge whose ROM is at `rom`, or
+    /// empty. Its save is `gameboy/<ROM SHA-256>.sav` in the profile. The
+    /// choice is not saved in the profile's settings; another Pak choice
+    /// replaces it.
+    pub fn set_transfer_pak(&mut self, port: usize, rom: Option<PathBuf>) -> bool {
+        let output = self.exchange.observation();
+        if output.phase != Phase::Home || output.pending != Pending::None || port >= gamepad::PORTS
+        {
+            return false;
+        }
+        self.requested_paks[port] = PakPreference::Manual(PakChoice::Transfer);
+        self.game_boys[port] = rom;
+        self.session_paks |= 1 << port;
+        true
     }
 
     pub fn gamepad_name(&self, port: usize) -> Option<String> {
@@ -1650,7 +1701,9 @@ impl Player {
                 Pending::None,
             ) if !(*end_after_copy && export.is_some())
                 && (!end_after_copy
-                    || (output.problem == Problem::WriteSave && output.save_blocked))
+                    || (output.problem == Problem::WriteSave
+                        && output.save_blocked
+                        && output.game_boy_saves.iter().all(Option::is_none)))
                 && (output.save_board.is_some()
                     || output.installed_paks.contains(&PakChoice::Controller)) =>
             {
@@ -1956,6 +2009,8 @@ impl Player {
                     session_ports: self.session_ports,
                     session_paks: self.session_paks,
                     requested_paks: self.requested_paks,
+                    requested_game_boys: self.game_boys.clone(),
+                    game_boy_saves: output.game_boy_saves.clone(),
                     cards: output.cards,
                     space: output.space,
                     notes: output.notes,
@@ -2524,6 +2579,7 @@ impl Active {
             paks,
             assigned,
             request.card_serial,
+            &request.game_boys,
         )?;
         let renderer = start_renderer(session.hardware().expansion_pak);
         let failure = if hardware.expansion_pak && !plan.expansion_use.required() {
@@ -2610,6 +2666,11 @@ impl Active {
         }
         if *paks != PakChoice::installed(&self.session) || *cards != self.progress.cards() {
             return StateResult::DifferentPaks;
+        }
+        // A Game Boy cartridge's RAM is progress, and so is its timer,
+        // which matches only at the same guest tick.
+        if !state.matches_transfer_pak_saves(&self.session) {
+            return StateResult::ProtectProgress;
         }
         if !state.matches_controller_paks(&self.session) {
             return StateResult::ProtectControllerPak;
@@ -3132,6 +3193,7 @@ fn run(
                         output.installed_paks = PakChoice::installed(&session.session);
                         output.game_card_available = session.progress.game_card_available();
                         output.cards = session.progress.cards();
+                        output.game_boy_saves = session.progress.game_boy_saves();
                         exchange.audio.begin_session();
                         // Publish the mounted media before the worker can run a field.
                         // A later pause request could race a save during startup.
@@ -3229,9 +3291,19 @@ fn run(
                 export,
             } => {
                 let game = active.as_ref().expect("open game");
-                let result = match export {
-                    None => game.progress.copy_saves(&game.session, &parent),
-                    Some(profile) => game.progress.export_saves(&game.session, &parent, profile),
+                // The request guard already withholds this with a Game Boy
+                // save; refuse here too rather than drop unsaved progress.
+                let result = if end_after_copy && game.progress.game_boy_unsaved(&game.session) {
+                    Err(std::io::Error::other(
+                        "a copy holds no Game Boy saves; one has unsaved progress",
+                    ))
+                } else {
+                    match export {
+                        None => game.progress.copy_saves(&game.session, &parent),
+                        Some(profile) => {
+                            game.progress.export_saves(&game.session, &parent, profile)
+                        }
+                    }
                 }
                 .map_err(|error| report_error!("copy game progress: {error}"));
                 let copy_target = export;
@@ -3755,6 +3827,65 @@ mod tests {
         assert!(player.requested_paks == [PakPreference::Manual(PakChoice::NoPak); 4]);
         assert!(player.saved_setup.is_none());
         assert!(player.pause_on_disconnect && player.expansion == Some(true));
+    }
+
+    #[test]
+    fn a_transfer_pak_lasts_for_the_window_and_keeps_the_saved_accessory() {
+        let mut player = Player::new(|| {}).unwrap();
+        player.saved_setup = Some(Setup {
+            paks: [2, 1, Setup::AUTO_PAK, 0],
+            ..Setup::default()
+        });
+        let (send, requests) = mpsc::channel();
+        let worker = player.requests.replace(send);
+        let cartridge = PathBuf::from("/games/cart.gb");
+        assert!(player.set_transfer_pak(1, Some(cartridge.clone())));
+        assert!(player.set_transfer_pak(2, None));
+        assert!(!player.set_transfer_pak(4, None));
+        // Only `set_transfer_pak` chooses one, and only on Home.
+        player.set_pak(0, PakPreference::Manual(PakChoice::Transfer));
+        assert_eq!(
+            player.requested_paks[0],
+            PakPreference::Manual(PakChoice::NoPak)
+        );
+        player.exchange.output.lock().unwrap().phase = Phase::Paused;
+        assert!(!player.set_transfer_pak(0, None));
+        player.exchange.output.lock().unwrap().phase = Phase::Home;
+        let view = player.observe(false);
+        assert_eq!(
+            view.requested_game_boys,
+            [None, Some(cartridge.clone()), None, None]
+        );
+        assert_eq!(view.session_paks, 0b0110);
+        assert_eq!(
+            view.requested_paks[1..3],
+            [PakPreference::Manual(PakChoice::Transfer); 2]
+        );
+
+        assert!(player.save_setup(std::path::Path::new("/profile/setup.bin")));
+        let Ok(Action::SaveSettings(write)) = requests.try_recv() else {
+            panic!("expected a settings write");
+        };
+        let Change::Defaults { next, .. } = write.change else {
+            panic!("expected the profile defaults");
+        };
+        assert_eq!(next.paks, [0, 1, Setup::AUTO_PAK, 0]);
+
+        player.exchange.output.lock().unwrap().pending = Pending::None;
+        let game = PathBuf::from("/games/game.z64");
+        assert!(player.open(game, PathBuf::from("/profile"), None, true, false));
+        let Ok(Action::Open(open)) = requests.try_recv() else {
+            panic!("expected an open request");
+        };
+        assert_eq!(open.game_boys, [None, Some(cartridge), None, None]);
+        player.exchange.output.lock().unwrap().pending = Pending::None;
+        // Another Pak choice replaces the Transfer Pak and its cartridge.
+        player.set_pak(1, PakPreference::Manual(PakChoice::Rumble));
+        assert_eq!(
+            player.observe(false).requested_game_boys,
+            [None, None, None, None]
+        );
+        player.requests = worker;
     }
 
     #[test]

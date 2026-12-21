@@ -62,6 +62,7 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `saves/<digest>.rtc` | A separate 32-byte cartridge clock record on boards with a Joybus clock. |
 | `paks/controller-1.mpk` through `controller-4.mpk` | Numbered 32 KiB cards. A card can contain notes from several games. |
 | `paks/<digest>.mpk` and its owner record | A dedicated card for a supported game. The owner binds the game and card ID. Preserve both files together. |
+| `gameboy/<digest>.sav` | The save of a Game Boy cartridge in a Transfer Pak, keyed by the ROM's SHA-256, in the [Game Boy save format](../pinch64-host/src/game_boy_save.rs): battery RAM, then a 48-byte clock footer for a cartridge with a timer. |
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
@@ -73,6 +74,10 @@ preferences, which in turn override profile defaults. A live Pak swap
 alone leaves the next launch unchanged. An Auto choice asks the player
 to resolve the device. An inherited choice delegates to the profile.
 Keep these distinct in the UI, files and tests.
+
+A Transfer Pak, empty or holding a Game Boy ROM chosen on Home, lasts for
+the window. Neither record stores it: saving defaults keeps the port's
+saved accessory, and a game's port choices cannot select it.
 
 - [Setup](../pinch64-sdl/src/setup.rs) begins with `P64SET`, a version,
   memory code, four connection codes and four accessory codes. Memory
@@ -147,6 +152,22 @@ and end…** leaves the clock out and skips that last attempt. A wrong-length
 `.rtc` stays untouched and unused. In that case the clock starts at
 local time and runs without saving.
 
+A Game Boy save follows the cartridge rules. A RAM change is written at
+the next field. A timer change alone is written as the session ends, and
+the footer's write time is never compared, so a session that changed
+nothing rewrites nothing. A cartridge without a file gets one at the
+guest's first RAM change, or as the session ends if a timer is all it
+keeps. Until then the timer of a cartridge that also has RAM is not
+kept: the next session starts it again at day 0. A file another emulator wrote, with a 44-byte footer, RAM alone
+or MBC2 cells with their unused high bits set, is compared in Pinch64's
+form and written back in it, as 48-byte footers and clear high bits,
+only when progress changes. One cartridge can be in
+one Transfer Pak at a time, and a Transfer Pak cannot be inserted or
+removed during play. A temporary state loads only when every Transfer
+Pak cartridge's RAM matches, and a cartridge with a timer must also be
+at the same guest tick, so in practice a state taken earlier does not
+load while such a cartridge is inserted.
+
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory
 lock for creation. Windows uses `.pinch64-publish.lock` in the destination
@@ -173,9 +194,11 @@ the source, active files, owner records and history.
   since later writes can rotate out the selected generation.
 - **Copy saves.** A new `Pinch64-copy-N` directory holds completed
   cartridge progress and mounted cards under their raw filenames.
-  Temporary states, game images and the separate clock file are excluded.
-  A copy alone leaves a blocked write unresolved. When concluding a
-  session by copy, a still-pending cartridge operation can be lost.
+  Temporary states, game images, the separate clock file and Game Boy
+  saves are excluded. A copy alone leaves a blocked write unresolved. When
+  concluding a session by copy, a still-pending cartridge operation can be
+  lost. Concluding by copy is not offered while a Transfer Pak holds a
+  cartridge with a save.
 - **Receipt.** [The receipt reader and writer](src/progress/receipt.rs)
   use `complete.sha256`. The ASCII first line is `Pinch64 copy 2`. Each
   entry has a lowercase SHA-256, two spaces and the original filename.
@@ -246,6 +269,7 @@ show the local paths. The report omits them.
 | `cartridge_clock` | Separate clock file. A clock failure alone can leave the outcome at `observed`. |
 | `game_card` | The game’s card |
 | `game_card_owner` | The file binding that card to this game |
+| `game_boy_1` through `game_boy_4` | The save of the Game Boy cartridge in that controller's Transfer Pak |
 
 The reason can be `conflict`, `storage_full`, `write_failed` or
 `replacement_unconfirmed`. For that last case the replacement is visible

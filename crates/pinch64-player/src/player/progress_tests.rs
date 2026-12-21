@@ -63,6 +63,7 @@ fn boot(profile: &Path, name: &str, bytes: Vec<u8>) -> Active {
         [PakChoice::NoPak; gamepad::PORTS],
         [None; gamepad::PORTS],
         42,
+        &Default::default(),
     )
     .unwrap();
     Active {
@@ -289,6 +290,7 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
                 PakPreference::Manual(PakChoice::NoPak),
                 PakPreference::Manual(PakChoice::NoPak),
             ],
+            game_boys: Default::default(),
         };
         let image = CartridgeImage::from_bytes(bytes.clone()).unwrap();
         let plan = LaunchHardware::for_play(&image, None, false);

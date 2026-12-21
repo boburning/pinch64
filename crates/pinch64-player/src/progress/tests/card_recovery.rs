@@ -64,6 +64,7 @@ fn numbered_restore_keeps_its_slot_and_cold_loads_the_selected_raw_card() {
         FIRST_PAK,
         [Some(2), None, None, None],
         42,
+        &Default::default(),
     )
     .unwrap();
     assert_eq!(progress.cards(), [3, 0, 0, 0]);

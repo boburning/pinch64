@@ -870,6 +870,38 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   RDRAM and in the scanout, which at 2x includes the upscaled pass.
   Recheck these shader rules on each renderer pin update. Remove the patch
   when upstream reuses or stops zero-filling these buffers.
+- **Rebuild primitive buffer reuse.** The renderer also creates ten
+  primitive buffers (triangle, attribute and state setup and span jobs) for
+  each of its 32 sync states, with host staging copies when device memory is
+  not host-visible, and a constant blender divider table. On an RX 9070 XT
+  creating them took about 46 ms of each restore, and freeing the retired
+  ones took most of the 65 ms that Granite's idle wait spent destroying
+  objects. The [instance patch](../crates/pinch64-rdp/native/instance-reuse.patch)
+  hands them to the rebuilt renderer with the scratch buffers when size,
+  domain and usage match. There it cut the median rollback
+  restore from about 160 ms to 89 ms ([#411](https://github.com/boburning/pinch64/issues/411)). Upstream never clears the primitive
+  buffers: each pass uploads the ranges it reads, and a running renderer
+  already cycles through the same 32 sets with older contents. Nothing
+  writes the divider table after its creation. The rebuild fixture also
+  checks that these buffers are reused. Remove the patch with the scratch
+  patch, or when upstream keeps them across a processor replacement.
+- **Rebuild device drain.** Granite's `Device::wait_idle` also frees its
+  buffer and descriptor pools and returns unused device memory to the
+  driver. After a rebuild the new processor allocated all of it again. In
+  an instrumented build on the RX 9070 XT, with a median restore of about
+  100 ms, the free took about 45 ms of each restore, the rebuilt
+  renderer's first uniform allocation about 45 ms and the processor's
+  construction 13 ms. The [drain patch](../crates/pinch64-rdp/native/drain-idle.patch)
+  adds `Device::drain_idle`. It ends the frame, waits for the device and
+  begins every frame context, which destroys the deferred objects
+  (the RDRAM import included). It keeps those pools, that memory, command
+  pool capacity and the framebuffer cache, which normal execution also
+  keeps across rotations. The shim uses it when it retires a processor
+  for a rebuild, and keeps `wait_idle` for destruction. Over four main and
+  three candidate runs of one uninstrumented A/B on that GPU, the median
+  rollback restore went from 31–51 ms to 4.2 ms
+  ([#411](https://github.com/boburning/pinch64/issues/411)). Remove the patch
+  when upstream offers an equivalent drain.
 - **Empty render-pass attachments.** The build stages Granite's Vulkan sources
   and applies the
   [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).
@@ -1106,7 +1138,8 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   not start per pass. That is not yet measured on real games.
   In normal execution, rotation lets Granite recycle command pools and staging
   memory and destroy released objects. The shim calls `Device::wait_idle` during
-  destruction to retire the remaining resources.
+  destruction to retire the remaining resources, and the drain above before
+  a rebuild.
   Renderer creation is serialized while Volk fills the instance and device
   tables. Runtime dispatch and teardown use the tables owned by each context.
 

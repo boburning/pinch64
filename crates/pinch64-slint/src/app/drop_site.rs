@@ -34,9 +34,15 @@ struct Target {
 // The desktop owns the only strong reference until the next offer or
 // departure from idle Home. Neither a file manager nor a nested OLE dialog
 // can extend the validity of a pending action.
+#[derive(Default)]
+pub(super) struct Generation {
+    #[cfg(target_os = "linux")]
+    pending: std::cell::Cell<Option<x11::Completion>>,
+}
+
 struct Offer {
     target: Target,
-    key: Weak<()>,
+    key: Weak<Generation>,
 }
 
 impl Target {
@@ -48,7 +54,7 @@ impl Target {
         }
         Some(Offer {
             target: self.clone(),
-            key: Rc::downgrade(app.drop_offer.insert(Rc::new(()))),
+            key: Rc::downgrade(app.drop_offer.insert(Rc::default())),
         })
     }
 }
@@ -100,6 +106,9 @@ impl Site {
             self.attached = false;
             #[cfg(target_os = "linux")]
             {
+                if let Some(state) = self.target.state.upgrade() {
+                    state.borrow_mut().drop_offer = None;
+                }
                 self.listener = x11::Listener::default();
             }
             return;

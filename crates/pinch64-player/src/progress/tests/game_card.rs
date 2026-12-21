@@ -88,6 +88,7 @@ fn dedicated_card_survives_relaunch_and_copies_without_using_a_numbered_slot() {
         AUTO,
         [None; PORTS],
         999,
+        &Default::default(),
     )
     .unwrap();
     assert_eq!(reopened.controller_pak().unwrap().as_slice(), bytes);
@@ -231,6 +232,7 @@ fn reinsert_only_the_original_dedicated_card_without_recreating_it() {
             AUTO,
             [None; PORTS],
             999,
+            &Default::default(),
         )
         .unwrap(),
     );

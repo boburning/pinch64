@@ -483,13 +483,25 @@ bound to its seat, so a peer cannot claim another peer's ports. When a
 guest leaves or goes silent, the host stops the room before the first
 request no peer can run, the guest's held entries plus the delay, and
 tells the other guests on a stream it waits to see acknowledged. Every
-remaining peer stopped at the same request with matching state. The host's own departure
-still ends the room without an agreed stop. A guest or the host can ask
+remaining peer stopped at the same request with matching state. When the
+host itself leaves or is lost, a standby guest named in the invitation
+takes over: the other guests link to it under a new epoch, they pool what
+they hold of every seat that is gone, the host's and any guest's that did
+not link, and the room stops where those inputs end, as for a guest's
+departure. A guest or the host can ask
 for a pause: the host picks a request no peer can have passed and
 withholds later entries from each guest until it has heard of the pause.
 Every peer waits there, and the host resumes them together once all wait.
 Every peer then matched a plain run at every field, also at delay 1 under
-30% loss.
+30% loss. A guest whose link drops can link again with its pinned key within a
+configured window. Unless a stop or pause is already agreed, the host
+keeps its seat meanwhile, checks the hello as at
+setup and gives the link a new epoch. Every peer then matched a plain run
+at every field. After the window the room stops as for a departure.
+A guest that restarted and lost its machine can take the seat back the same
+way: the host sends its confirmed machine state and the guest's own held
+entries, and the guest runs on from the host's next request. Every peer,
+the restarted one from there, then matched a plain run.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
 run at every field: 3 and 4 peers, both topologies, with no faults, 10% and

@@ -37,6 +37,8 @@ export global PlayerMessages {
     out property <string> cards-title: @tr("Import Controller Paks");
     out property <string> cards-filter: @tr("Controller Paks and save sets");
     out property <string> card-filter: @tr("Controller Paks and history");
+    pure public function game-boy-title(controller: int) -> string { return @tr("Choose a Game Boy cartridge for controller {}’s Transfer Pak", controller); }
+    out property <string> game-boy-filter: @tr("Game Boy and Game Boy Color ROMs");
     out property <string> recovery-failed: @tr("Couldn’t start recovery. Choose the copy again.");
     out property <string> open-failed: @tr("Couldn’t start opening this game.");
     out property <string> picker-failed: @tr("Couldn’t open the file chooser. You can open a game from the command line.");
@@ -68,6 +70,8 @@ export global PlayerMessages {
     out property <string> buffered-eeprom-unavailable: @tr("Buffered EEPROM requires a game declaring 4 or 16 Kbit EEPROM. Open the game normally to use standard saves.");
     out property <string> game-card-unavailable: @tr("This game’s Controller Pak may be missing, damaged or in use. End other sessions using it. In Game setup, choose Restore previous card… for an earlier copy or No accessory to play without it.");
     out property <string> missing-save-with-history: @tr("The cartridge save is missing. Back up its .sav.previous folder in saves, then use Game setup → Import cartridge save… to restore a copy.");
+    out property <string> read-game-boy: @tr("Pinch64 couldn’t use a Transfer Pak’s Game Boy cartridge. Check that the ROM and its save in the gameboy folder are readable and that the cartridge is supported. If the save is missing, its backups are in the .sav.previous folder beside it.");
+    out property <string> game-boy-in-use: @tr("A Game Boy cartridge is in use. Choose each cartridge for one Transfer Pak, and end other sessions using its save.");
     out property <string> missing-card-with-history: @tr("A card is missing. Keep its backups in the .mpk.previous folder in paks. In Game setup, choose Restore previous card… or No accessory.");
     out property <string> save-conflict: @tr("Progress changed outside Pinch64. Your game is still open.");
     out property <string> card-risk: @tr("Check the Controller Pak before resuming.");

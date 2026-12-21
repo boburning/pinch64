@@ -25,8 +25,12 @@ pub(super) fn available(view: &Observation) -> bool {
         && (view.save_board.is_some() || view.installed_paks.contains(&PakChoice::Controller))
 }
 
+/// A copy holds no Game Boy save, so it cannot stand in for one.
 pub(super) fn can_end(view: &Observation) -> bool {
-    available(view) && view.problem == Problem::WriteSave && view.save_blocked
+    available(view)
+        && view.problem == Problem::WriteSave
+        && view.save_blocked
+        && view.game_boy_saves.iter().all(Option::is_none)
 }
 
 impl Selection {

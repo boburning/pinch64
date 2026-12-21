@@ -56,7 +56,9 @@ already use one of those folders, a normal launch can update it.
 
 ## Play and return
 
-Choose **Open game** or drop a local cartridge image or ZIP on Home.
+Choose **Open game** on Home. On Windows and X11 (including XWayland),
+you can also drop one local cartridge image or ZIP if the file manager
+allows Copy. Native Wayland windows do not support file drops.
 Supported images include .z64, .v64 and .n64. Use a standard ZIP with Store
 or Deflate. If it contains several games, choose the entry you want. Check
 its row, revision and digest if names repeat. Escape cancels the choice.

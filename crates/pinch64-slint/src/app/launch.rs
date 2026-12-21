@@ -18,6 +18,8 @@ pub(super) enum Launch {
     Import,
     Restore,
     Cards,
+    // The controller whose Transfer Pak receives the cartridge, from 0.
+    GameBoy(usize),
 }
 
 // A drop can precede the startup timer, or follow a failed command-line
@@ -45,6 +47,7 @@ enum Selection {
     Import { game: PathBuf, source: PathBuf },
     Restore(PathBuf),
     Cards(PathBuf),
+    GameBoy(PathBuf),
 }
 
 async fn choose(
@@ -74,6 +77,16 @@ async fn choose(
             .pick_file()
             .await?;
             return Some(Selection::Cards(file.path().to_owned()));
+        }
+        Launch::GameBoy(port) => {
+            let rom = dialog(
+                text.invoke_game_boy_title(port as i32 + 1),
+                text.get_game_boy_filter(),
+                &["gb", "gbc", "cgb", "sgb"],
+            )
+            .pick_file()
+            .await?;
+            return Some(Selection::GameBoy(rom.path().to_owned()));
         }
         Launch::Restore => {
             let card = dialog(
@@ -198,6 +211,7 @@ impl Desktop {
         if !self.closing && (mode == Launch::Play || self.setup.finish_launch(&self.view, &file)) {
             match file {
                 Ok(Some(Selection::Cards(source))) => self.import_cards(source),
+                Ok(Some(Selection::GameBoy(rom))) => self.insert_game_boy(rom),
                 Ok(Some(Selection::Game(path))) if self.idle() => {
                     self.open(ui, path, GameOpen::Picker(mode));
                     return;

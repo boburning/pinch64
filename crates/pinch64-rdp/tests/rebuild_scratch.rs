@@ -2,12 +2,14 @@
 
 //! A rebuilt command processor takes over the retired processor's renderer
 //! scratch buffers (binning, work lists, shaded tiles, TMEM instances and
-//! span setups). The renderer writes them in each pass before it reads them,
-//! so what an earlier, different scene left in them must not change a later
-//! scene. The scenes texture from a TMEM load and depth-test, which uses the
-//! shaded color, depth, coverage and alpha tiles. At 2x the framebuffer is
-//! wide enough for upstream's upscaled pass, whose result only the scanout
-//! shows. Command encodings follow the sources cited in `common`.
+//! span setups), its primitive buffers and the constant blender divider
+//! table. The renderer writes the scratch and primitive buffers in each
+//! pass before it reads them, so what an earlier, different scene left in
+//! them must not change a later scene. The scenes texture from a TMEM load
+//! and depth-test, which uses the shaded color, depth, coverage and alpha
+//! tiles. At 2x the framebuffer is wide enough for upstream's upscaled pass,
+//! whose result only the scanout shows. Command encodings follow the sources
+//! cited in `common`.
 
 mod common;
 
@@ -127,9 +129,24 @@ fn a_rebuilt_processor_draws_what_a_fresh_one_draws_with_the_retired_buffers() {
         let earlier = draw(&mut rdp, &before);
         assert!(earlier.0 != fresh.0, "the scenes must differ");
         let mut rdp = rdp.rebuild().unwrap();
-        // All ten: init_buffers runs before init_caps reads the ubershader
-        // override.
-        assert_eq!(rdp.reused_scratch_buffers().unwrap(), 10, "{scale:?}");
+        // All ten scratch buffers (init_buffers runs before init_caps reads
+        // the ubershader override), the divider table and the ten device
+        // primitive buffers of each of the 32 sync states. Up to ten host
+        // staging buffers each are separate, one for each device buffer
+        // that Granite could not place in host-visible memory.
+        let reused = rdp.reused_scratch_buffers().unwrap();
+        assert!(
+            (10 + 1 + 32 * 10..=10 + 1 + 32 * 20).contains(&reused),
+            "{scale:?}: {reused}"
+        );
         assert!(draw(&mut rdp, &after) == fresh, "{scale:?}");
+        // Later rebuilds draw from the pools and memory the earlier
+        // processors left on the device.
+        for _ in 0..3 {
+            let mut rebuilt = rdp.rebuild().unwrap();
+            draw(&mut rebuilt, &before);
+            rdp = rebuilt.rebuild().unwrap();
+            assert!(draw(&mut rdp, &after) == fresh, "{scale:?}");
+        }
     }
 }

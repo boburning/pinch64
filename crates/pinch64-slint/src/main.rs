@@ -61,6 +61,21 @@ fn main() -> ExitCode {
             eprintln!("Pinch64 — {error}");
             if error.is::<slint::PlatformError>() {
                 eprintln!("For display problems, restart with SLINT_BACKEND=winit-software.");
+                // A Windows shell launch has no console, and the failed UI
+                // may never have created a window. Use a native dialog.
+                #[cfg(windows)]
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("Pinch64 display error")
+                    .set_description(format!(
+                        "{error}\n\n\
+                         To try a software-rendered interface, open PowerShell in the folder \
+                         containing pinch64.exe and run these two lines.\n\n\
+                         $env:SLINT_BACKEND = 'winit-software'\n.\\pinch64.exe\n\n\
+                         If you use --profile, keep that option on the second line. \
+                         Games still require Vulkan."
+                    ))
+                    .show();
             }
             ExitCode::FAILURE
         }

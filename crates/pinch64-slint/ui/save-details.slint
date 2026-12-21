@@ -10,6 +10,7 @@ export global SaveMessages {
     out property <string> clock: @tr("Cartridge clock");
     out property <string> game-card: @tr("This game’s card");
     out property <string> owner: @tr("This game’s card owner file");
+    pure public function game-boy(controller: int) -> string { return @tr("Game Boy save in Controller {}’s Transfer Pak", controller); }
 
     out property <string> changed: @tr("The file changed outside Pinch64. To keep both versions, move the file to a safe place before retrying.");
     out property <string> changed-owner: @tr("Pinch64 couldn’t verify the owner file. Make sure the original owner file is in place and readable before retrying.");

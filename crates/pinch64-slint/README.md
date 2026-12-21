@@ -50,10 +50,11 @@ settings together.
 
 ## Start and finish a session
 
-1. Choose **Open game** or drop a single local file on Home. On Windows
-   and X11, the file manager must allow Copy. Pinch64 leaves the file in
-   place. You can also append the quoted game path to the launch command.
-   Cartridge formats include `.z64`, `.v64` and `.n64`.
+1. Choose **Open game** or append the quoted game path to the launch
+   command. Cartridge formats include `.z64`, `.v64` and `.n64`. On Windows
+   and X11 (including XWayland), you can also drop one local file on Home.
+   The file manager must allow Copy. Pinch64 leaves the file in place.
+   Native Wayland windows do not support file drops.
 2. If a ZIP contains several games, use Up or Down to highlight one. Press
    Enter to open it. Escape cancels. A ZIP containing a single game opens
    directly.
@@ -154,6 +155,16 @@ Left and Right on the D-pad to move between actions and Up and Down to read.
   for that game and port, or leaves the slot empty. **Controller Pak**
   uses the card matching the port number. Some games can have a dedicated
   card on controller 1.
+- A **Transfer Pak** is a Home choice for this window only. Choose
+  **Transfer Pak, no cartridge**, or **Transfer Pak with a Game Boy
+  cartridge…** and pick a `.gb`, `.gbc`, `.cgb` or `.sgb` ROM. ZIP files
+  are not read yet, and the game launch reports one.
+  The cartridge's save is `gameboy/<ROM SHA-256>.sav` in the profile, in
+  the format BGB, SameBoy and VBA-M use. A Transfer Pak stays inserted
+  until the game ends, and **Save as defaults** keeps the port's earlier
+  accessory. **Use built-in setup** and **Clear port overrides** remove
+  it. See the [player service](../pinch64-player/README.md#writes-copies-and-recovery)
+  for when the save is written.
 
 To save choices for one game, pause it and choose **Game setup…**. Check
 the next-launch choices. **Use profile** clears a game choice. End and
