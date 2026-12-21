@@ -820,7 +820,10 @@ fn a_hidden_key_mapping_cannot_begin_capture() {
     let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
         .next()
         .unwrap();
-    keystroke(&ui, Key::Tab);
+    // Past the two one-handed layouts to the first key.
+    for _ in 0..3 {
+        keystroke(&ui, Key::Tab);
+    }
     let label = "Stick left · F";
     within_scroll(&ui, "KeyboardPanel", label);
     let row = button(&ui, label);
@@ -831,6 +834,68 @@ fn a_hidden_key_mapping_cannot_begin_capture() {
     within_scroll(&ui, "KeyboardPanel", label);
     keystroke(&ui, Key::Space);
     assert_eq!(requests.take(), [(KeyboardAction::Choose, 0)]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_saved_layout_keeps_focus_on_its_button() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let mut view = KeyboardView {
+        showing: true,
+        readable: true,
+        key: "keyboard".into(),
+        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from("F"); 18])),
+        ..Default::default()
+    };
+    ui.set_keyboard(view.clone());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_keyboard_action(move |action, row, _| seen.borrow_mut().push((action, row)));
+    ui.show().unwrap();
+    draw(&ui);
+    for (tabs, action, layout, status) in [
+        (1, KeyboardAction::LeftHand, 1, KeyboardStatus::LeftHand),
+        (2, KeyboardAction::RightHand, 2, KeyboardStatus::RightHand),
+    ] {
+        for _ in 0..tabs {
+            keystroke(&ui, Key::Tab);
+        }
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [(action, 0)]);
+        view.status = KeyboardStatus::Saving;
+        view.layout = layout;
+        ui.set_keyboard(view.clone());
+        draw(&ui);
+        view.status = status;
+        view.layout = 0;
+        ui.set_keyboard(view.clone());
+        draw(&ui);
+        // A second press repeats the layout, never Reset all keys.
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [(action, 0)]);
+        // A screen reader hears the result on the focused button.
+        let hand = if layout == 1 {
+            "Left-hand keys"
+        } else {
+            "Right-hand keys"
+        };
+        assert!(
+            button(&ui, hand)
+                .accessible_description()
+                .unwrap()
+                .contains("keys set")
+        );
+        // Leave focus at the top of the panel for the next hand.
+        view.status = KeyboardStatus::Ready;
+        ui.set_keyboard(KeyboardView::default());
+        draw(&ui);
+        ui.set_keyboard(view.clone());
+        draw(&ui);
+    }
     ui.hide().unwrap();
 }
 

@@ -282,8 +282,9 @@ diagnostic samples bypass them, and a recording stores the latched result. `pinc
 port's selection in the profile's `toggles.bin`, so one port's choice never
 changes another's input. `pinch64_sdl::keyboard::Layout` adds left-hand and
 right-hand keyboard layouts that reach every control from one side and stay
-editable key by key. Frontend integration and usability evidence belong to the
-Slint player (#370, #423).
+editable key by key. The Slint player offers both: one-handed layouts on its
+Keyboard panel and a Toggle buttons page per controller. Usability,
+assistive-technology and physical-device evidence remain under #423.
 
 M4-03 remains the single progress/state owner. M4-09 distinguishes ordinary game
 saves from save states and exposes the qualified save/load/resume actions.

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_player::speed::{Control, HOTKEYS};
-use pinch64_player::{EditResult, Observation, Pending, Phase, Player, Problem, SpeedSettings};
+use pinch64_player::{
+    EditResult, KeyLayout, Observation, Pending, Phase, Player, Problem, SpeedSettings,
+};
 use slint::winit_030::winit::event::KeyEvent;
 use slint::winit_030::winit::keyboard::{Key, KeyCode, PhysicalKey};
 use slint::{ModelRc, SharedString, VecModel};
@@ -16,6 +18,26 @@ pub(super) struct Editor {
     reset_speed: bool,
     /// The game keys are restored and the speed keys are saving.
     resetting_speed: bool,
+    /// A one-handed layout is saving.
+    layout: Option<KeyLayout>,
+}
+
+/// The layout a one-handed action chooses.
+fn hand_layout(action: KeyboardAction) -> Option<KeyLayout> {
+    match action {
+        KeyboardAction::LeftHand => Some(KeyLayout::LeftHand),
+        KeyboardAction::RightHand => Some(KeyLayout::RightHand),
+        _ => None,
+    }
+}
+
+/// The window's number for a saving layout: 1 left, 2 right, 0 none.
+fn hand_row(layout: Option<KeyLayout>) -> i32 {
+    match layout {
+        Some(KeyLayout::LeftHand) => 1,
+        Some(KeyLayout::RightHand) => 2,
+        _ => 0,
+    }
 }
 
 /// Rows 18 and 19 are the fast-forward and slow-motion keys, and rows 20
@@ -83,6 +105,7 @@ impl Editor {
             serial: 0,
             reset_speed: false,
             resetting_speed: false,
+            layout: None,
             view: KeyboardView {
                 readable,
                 ..KeyboardView::default()
@@ -134,6 +157,8 @@ impl Editor {
         if closing || !available(next, self.view.controls) {
             self.reset_speed = false;
             self.resetting_speed = false;
+            self.layout = None;
+            self.view.layout = 0;
             self.view.capture = 0;
             self.view.showing = false;
             self.view.status = Status::Ready;
@@ -148,6 +173,8 @@ impl Editor {
             // The game keys are reset. Now the speed keys, in their own file.
             // An unconfirmed game-key save stops there and says so.
             let second = std::mem::take(&mut self.resetting_speed);
+            let layout = self.layout.take();
+            self.view.layout = 0;
             if std::mem::take(&mut self.reset_speed) && result == EditResult::Saved {
                 if player.change_speed(profile, player.speed().default_keys()) {
                     self.resetting_speed = true;
@@ -160,6 +187,8 @@ impl Editor {
             self.view.status = match result {
                 // The game keys were already restored.
                 EditResult::Invalid | EditResult::Failed if second => Status::SpeedFailed,
+                EditResult::Saved if layout == Some(KeyLayout::LeftHand) => Status::LeftHand,
+                EditResult::Saved if layout == Some(KeyLayout::RightHand) => Status::RightHand,
                 EditResult::Saved if reset => Status::Reset,
                 EditResult::Saved => Status::Saved,
                 EditResult::Invalid => Status::Unavailable,
@@ -239,6 +268,18 @@ impl super::Desktop {
             }
             KeyboardAction::Choose if (0..PLAYER_ROWS.end as i32).contains(&row) => {
                 self.keyboard.view.capture = row + 1;
+            }
+            KeyboardAction::LeftHand | KeyboardAction::RightHand => {
+                let layout = hand_layout(action);
+                if let Some(layout) = layout
+                    && self.player.choose_key_layout(&self.profile, layout)
+                {
+                    self.keyboard.layout = Some(layout);
+                    self.keyboard.view.layout = hand_row(Some(layout));
+                    self.keyboard.view.status = Status::Saving;
+                } else {
+                    self.keyboard.view.status = Status::Unavailable;
+                }
             }
             KeyboardAction::Reset => {
                 self.set_key(None);
@@ -361,6 +402,55 @@ mod tests {
         // Frame advance can't move to Tab, so fast-forward can't take F9.
         assert_eq!(speed_change(defaults, 18, key::F9), None);
         assert_eq!(speed_change(defaults, 25, 0xF3), None);
+    }
+
+    #[test]
+    fn each_hand_chooses_its_own_layout() {
+        assert_eq!(
+            hand_layout(KeyboardAction::LeftHand),
+            Some(KeyLayout::LeftHand)
+        );
+        assert_eq!(
+            hand_layout(KeyboardAction::RightHand),
+            Some(KeyLayout::RightHand)
+        );
+        assert_eq!(hand_layout(KeyboardAction::Reset), None);
+        assert_eq!(hand_row(Some(KeyLayout::LeftHand)), 1);
+        assert_eq!(hand_row(Some(KeyLayout::RightHand)), 2);
+        assert_eq!(hand_row(None), 0);
+    }
+
+    #[test]
+    fn a_saved_layout_reports_its_hand_and_a_failure_reports_nothing_changed() {
+        let profile =
+            std::env::temp_dir().join(format!("pinch64-key-layout-{}", std::process::id()));
+        assert!(!profile.exists());
+        let (mut player, _) = Player::connect(&profile, || {}).unwrap();
+        let mut view = player.observe(false);
+        view.phase = Phase::Paused;
+        for (layout, result, status) in [
+            (KeyLayout::LeftHand, EditResult::Saved, Status::LeftHand),
+            (KeyLayout::RightHand, EditResult::Saved, Status::RightHand),
+            (KeyLayout::LeftHand, EditResult::Failed, Status::Failed),
+            (KeyLayout::RightHand, EditResult::Unsynced, Status::Unsynced),
+        ] {
+            let mut editor = Editor::new(true);
+            assert!(editor.open(&player, &view, false));
+            editor.layout = Some(layout);
+            editor.view.layout = hand_row(Some(layout));
+            editor.view.status = Status::Saving;
+            view.edit_result = Some(result);
+            editor.reconcile(&mut player, &profile, &view, false);
+            assert_eq!(editor.view.status, status, "{layout:?} {result:?}");
+            assert_eq!((editor.layout, editor.view.layout), (None, 0));
+            // The next save without a layout is a plain reset.
+            editor.view.status = Status::Saving;
+            view.edit_result = Some(EditResult::Saved);
+            editor.reconcile(&mut player, &profile, &view, false);
+            assert_eq!(editor.view.status, Status::Reset);
+        }
+        player.finish().unwrap();
+        assert!(!profile.exists());
     }
 
     #[test]

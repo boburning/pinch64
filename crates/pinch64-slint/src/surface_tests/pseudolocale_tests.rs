@@ -305,6 +305,32 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
             "{expected}"
         );
     }
+    // The toggle summary and the longest toggle rows fit and translate.
+    let command = |action, index| GamepadCommand {
+        action,
+        index,
+        key: "3".into(),
+    };
+    let mut toggled = vec![false; 14];
+    toggled[7] = true;
+    pads.moved_count = 0;
+    pads.port = 3;
+    pads.toggled = ModelRc::new(VecModel::from(toggled));
+    pads.toggle_count = 2;
+    pads.page = GamepadPage::Controls;
+    pads.commands = ModelRc::new(VecModel::from(vec![command(GamepadAction::OpenToggles, 3)]));
+    ui.set_gamepads(pads.clone());
+    draw(ui);
+    pads.page = GamepadPage::Toggles;
+    pads.status = GamepadStatus::TogglesSaved;
+    pads.commands = ModelRc::new(VecModel::from(vec![
+        command(GamepadAction::Toggle, 7),
+        command(GamepadAction::Toggle, 13),
+        command(GamepadAction::ClearToggles, 3),
+    ]));
+    ui.set_gamepads(pads);
+    draw(ui);
+    assert_eq!(center(ui, &label("Back", "Båçk··")) < width / 2., rtl);
     ui.hide().unwrap();
 }
 

@@ -193,9 +193,32 @@ fn keyboard_controls(ui: &AppWindow) {
     inside(ui, "Done");
     inside(ui, "Reset all keys");
     inside(ui, "Stick left · Left");
+    // One-handed layouts, above the keys, replace every game key at once.
+    for (label, action) in [
+        ("Left-hand keys", KeyboardAction::LeftHand),
+        ("Right-hand keys", KeyboardAction::RightHand),
+    ] {
+        let layout = button(ui, label);
+        assert!(
+            layout
+                .accessible_description()
+                .unwrap()
+                .contains("within reach")
+        );
+        layout.invoke_accessible_default_action();
+        assert_eq!(last.take(), Some((action, 0)));
+    }
+    editor.capture = 9;
+    ui.set_keyboard(editor.clone());
+    assert_eq!(
+        button(ui, "Left-hand keys").accessible_enabled(),
+        Some(false)
+    );
+    editor.capture = 0;
+    ui.set_keyboard(editor.clone());
     let settle =
         || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(30));
-    for _ in 0..9 {
+    for _ in 0..11 {
         route(vec![Next]);
         settle();
     }
@@ -253,7 +276,11 @@ fn keyboard_controls(ui: &AppWindow) {
     let prompt = button(ui, "Cancel").accessible_description().unwrap();
     assert!(prompt.contains("F1 to F12") && prompt.contains("for Fast-forward."));
     editor.capture = 0;
+    editor.status = KeyboardStatus::Ready;
+    ui.set_keyboard(editor.clone());
     for (status, message) in [
+        (KeyboardStatus::LeftHand, "the stick on W A S D"),
+        (KeyboardStatus::RightHand, "the stick on I J K L"),
         (KeyboardStatus::SpeedFailed, "Couldn’t save the speed keys"),
         (KeyboardStatus::SpeedUnreadable, "speed keys can’t change"),
         (KeyboardStatus::Taken, "A hotkey has that key"),
@@ -1080,6 +1107,113 @@ fn gamepad_shortcuts(ui: &AppWindow) {
         .is_some()
     );
     ui.set_gamepads(GamepadView::default());
+}
+
+// Toggle buttons read as hold or toggle per N64 button, with a summary on
+// the controls page.
+fn gamepad_toggles(ui: &AppWindow) {
+    // Rows scrolled out of view are not found.
+    let size = ui.window().size();
+    ui.window().set_size(LogicalSize::new(1040., 1400.));
+    let key: slint::SharedString = "6".into();
+    let command = |action, index| GamepadCommand {
+        action,
+        index,
+        key: key.clone(),
+    };
+    let devices: ModelRc<GamepadDevice> = [
+        GamepadDevice::default(),
+        GamepadDevice::default(),
+        GamepadDevice::default(),
+        GamepadDevice::default(),
+    ]
+    .into();
+    let mut toggled = vec![false; 14];
+    toggled[0] = true;
+    toggled[2] = true;
+    let controls = GamepadView {
+        showing: true,
+        key: key.clone(),
+        page: GamepadPage::Controls,
+        port: 1,
+        focus_row: -1,
+        selected: -1,
+        reconnect: -1,
+        devices,
+        toggled: ModelRc::new(VecModel::from(toggled)),
+        toggle_count: 2,
+        commands: ModelRc::new(VecModel::from(vec![command(GamepadAction::OpenToggles, 1)])),
+        ..Default::default()
+    };
+    ui.set_gamepads(controls.clone());
+    button(ui, "Toggle buttons · 2 buttons");
+    ui.set_gamepads(GamepadView {
+        toggle_count: 0,
+        ..controls.clone()
+    });
+    button(ui, "Toggle buttons · None");
+    let page = GamepadView {
+        page: GamepadPage::Toggles,
+        commands: ModelRc::new(VecModel::from(vec![
+            command(GamepadAction::Toggle, 0),
+            command(GamepadAction::Toggle, 1),
+            command(GamepadAction::Toggle, 2),
+            command(GamepadAction::ClearToggles, 1),
+        ])),
+        status: GamepadStatus::TogglesSaved,
+        ..controls.clone()
+    };
+    ui.set_gamepads(page.clone());
+    button(ui, "N64 A · Toggles");
+    button(ui, "N64 B · Hold");
+    button(ui, "N64 Z · Toggles");
+    button(ui, "Hold every button again");
+    for text in [
+        "A toggle button stays pressed after one press and lets go on the next, so you don’t have to hold it. This applies to controller 2. Pausing or leaving the game picture lets go of every toggle.",
+        "Toggle buttons saved.",
+    ] {
+        assert!(
+            ElementHandle::find_by_accessible_label(ui, text)
+                .next()
+                .is_some(),
+            "{text}"
+        );
+    }
+    // Controller 1's toggles also cover the keyboard.
+    ui.set_gamepads(GamepadView {
+        port: 0,
+        status: GamepadStatus::Idle,
+        ..page.clone()
+    });
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            ui,
+            "A toggle button stays pressed after one press and lets go on the next, so you don’t have to hold it. This applies to the keyboard and gamepad on controller 1. Pausing or leaving the game picture lets go of every toggle."
+        )
+        .next()
+        .is_some()
+    );
+    // Activating a row sends that button's command.
+    let sent = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = sent.clone();
+    ui.on_gamepad_command(move |cmd| seen.set(Some((cmd.action, cmd.index))));
+    button(ui, "N64 Z · Toggles").invoke_accessible_default_action();
+    assert_eq!(sent.take(), Some((GamepadAction::Toggle, 2)));
+    // An unreadable toggles.bin is reported.
+    ui.set_gamepads(GamepadView {
+        toggle_warning: true,
+        ..page
+    });
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            ui,
+            "Using no toggle buttons. Check toggles.bin in the profile folder."
+        )
+        .next()
+        .is_some()
+    );
+    ui.set_gamepads(GamepadView::default());
+    ui.window().set_size(size);
 }
 
 fn copy_controls(ui: &AppWindow) {
@@ -2452,6 +2586,7 @@ fn desktop_controls_on_the_semantic_backend() {
     ui.on_request(move |intent| events.set(intent));
     return_from_gamepads(&ui, &requested);
     gamepad_shortcuts(&ui);
+    gamepad_toggles(&ui);
     controller_boundaries(&ui, &requested);
     // Enter a fresh Pause menu and focus the last control before resizing.
     ui.window().set_size(LogicalSize::new(1040., 780.));

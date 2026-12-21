@@ -3,16 +3,17 @@
 import { ActionList, ActionViewport, ReleaseScope } from "button.slint";
 import { Theme } from "theme.slint";
 
-export enum GamepadPage { home, assignments, controls, source, reset, travel }
+export enum GamepadPage { home, assignments, controls, source, reset, travel, toggles }
 export enum GamepadAction {
     back, toggle-pause, edit, select, deselect, move, swap, replace, reconnect, cancel-reconnect,
     choose, bind, ask-reset, confirm-reset, dead-zone, full-travel, reset-stick,
     capture-center, clear-center, begin-travel, apply-travel, clear-travel,
+    open-toggles, toggle, clear-toggles,
 }
 export enum GamepadStatus {
     idle, moved, swapped, reconnected, changed, unavailable, unchanged, unconfirmed,
     bound, restored, range-saved, centered, center-cleared, release, measured, travel-cleared,
-    incomplete, canceled, saving, shortcut-saved,
+    incomplete, canceled, saving, shortcut-saved, toggles-saved,
 }
 export struct GamepadCommand {
     key: string,
@@ -37,6 +38,7 @@ export struct GamepadView {
     pad-warning: bool,
     stick-warning: bool,
     speed-warning: bool,
+    toggle-warning: bool,
     pause-on-disconnect: bool,
     devices: [GamepadDevice],
     connected: bool,
@@ -52,6 +54,9 @@ export struct GamepadView {
     binding: int,
     sources: [int],
     used-by: [int],
+    // Which N64 buttons toggle on this port, in action order.
+    toggled: [bool],
+    toggle-count: int,
     has-stick: bool,
     centered: bool,
     measured: bool,
@@ -228,6 +233,14 @@ export component GamepadPanel inherits Rectangle {
                 ? @tr("{} · Back + {}", root.shortcuts[index - root.actions.length], root.inputs[root.gamepads.sources[index]])
                 : @tr("N64 {} · {}", root.actions[index], root.inputs[root.gamepads.sources[index]]);
         }
+        if (action == GamepadAction.toggle) {
+            return root.gamepads.toggled[index] ? @tr("N64 {} · Toggles", root.actions[index])
+                : @tr("N64 {} · Hold", root.actions[index]);
+        }
+        if (action == GamepadAction.open-toggles) {
+            return root.gamepads.toggle-count == 0 ? @tr("Toggle buttons · None")
+                : @tr("Toggle buttons · {n} button" | "Toggle buttons · {n} buttons" % root.gamepads.toggle-count);
+        }
         if (action == GamepadAction.bind) {
             let owner = root.gamepads.used-by[index];
             return owner < 0 ? root.inputs[index]
@@ -255,6 +268,7 @@ export component GamepadPanel inherits Rectangle {
             : action == GamepadAction.begin-travel
                 ? (root.gamepads.measured ? @tr("Measure left stick travel again…") : @tr("Measure left stick travel…"))
             : action == GamepadAction.clear-travel ? @tr("Clear left stick travel correction")
+            : action == GamepadAction.clear-toggles ? @tr("Hold every button again")
             : @tr("Apply measurement");
     }
 
@@ -279,8 +293,12 @@ export component GamepadPanel inherits Rectangle {
             ? @tr("Choose an input for N64 {}. Choosing one already in use swaps the bindings.", root.actions[root.gamepads.binding])
             : root.page == GamepadPage.reset
             ? (root.gamepads.port == 0
-                ? @tr("Restore the default buttons for controller 1? Stick settings, Back shortcuts and the other controllers will stay the same.")
-                : @tr("Restore the default buttons for controller {}? Stick settings and the other controllers will stay the same.", root.gamepads.port + 1))
+                ? @tr("Restore the default buttons for controller 1? Stick settings, toggle buttons, Back shortcuts and the other controllers will stay the same.")
+                : @tr("Restore the default buttons for controller {}? Stick settings, toggle buttons and the other controllers will stay the same.", root.gamepads.port + 1))
+            : root.page == GamepadPage.toggles
+            ? (root.gamepads.port == 0
+                ? @tr("A toggle button stays pressed after one press and lets go on the next, so you don’t have to hold it. This applies to the keyboard and gamepad on controller 1. Pausing or leaving the game picture lets go of every toggle.")
+                : @tr("A toggle button stays pressed after one press and lets go on the next, so you don’t have to hold it. This applies to controller {}. Pausing or leaving the game picture lets go of every toggle.", root.gamepads.port + 1))
             : root.page == GamepadPage.travel
             ? @tr("Slowly move the left stick in a full circle along the outside edge. Then apply the measurement.")
             : @tr("Buttons, dead zone and full tilt are saved per port. Increase the dead zone for drift. Reduce the travel for full tilt if the stick falls short.");
@@ -312,6 +330,7 @@ export component GamepadPanel inherits Rectangle {
             : result == GamepadStatus.unconfirmed ? @tr("The change is active. Saving couldn’t be confirmed.")
             : result == GamepadStatus.bound ? @tr("Button assignment saved.")
             : result == GamepadStatus.shortcut-saved ? @tr("Shortcut saved.")
+            : result == GamepadStatus.toggles-saved ? @tr("Toggle buttons saved.")
             : result == GamepadStatus.restored ? @tr("Default buttons restored.")
             : result == GamepadStatus.range-saved ? @tr("Stick settings saved.")
             : result == GamepadStatus.centered ? @tr("Left stick center captured.")
@@ -415,6 +434,10 @@ export component GamepadPanel inherits Rectangle {
                     }
                     if root.gamepads.stick-warning && (root.overview || root.page == GamepadPage.controls) : Explanation {
                         text: @tr("Using default stick settings. Check sticks.bin in the profile folder.");
+                        color: Theme.error;
+                    }
+                    if root.gamepads.toggle-warning && (root.page == GamepadPage.controls || root.page == GamepadPage.toggles) : Explanation {
+                        text: @tr("Using no toggle buttons. Check toggles.bin in the profile folder.");
                         color: Theme.error;
                     }
                     if root.gamepads.speed-warning && root.page == GamepadPage.controls && root.gamepads.port == 0 : Explanation {

@@ -4,8 +4,8 @@ use std::path::Path;
 
 use pinch64_player::speed::Shortcut;
 use pinch64_player::{
-    EditResult, Observation, PORTS, Pending, Phase, Player, Presence, Problem, Revision,
-    SettingsStatus,
+    ACTION_BUTTONS, EditResult, Observation, PORTS, Pending, Phase, Player, Presence, Problem,
+    Revision, SettingsStatus,
 };
 use slint::{ModelRc, SharedString, VecModel};
 
@@ -14,7 +14,7 @@ use crate::{
     GamepadStatus as Status, GamepadView,
 };
 
-const ACTIONS: usize = 14;
+const ACTIONS: usize = ACTION_BUTTONS.len();
 const SOURCES: usize = 17;
 
 /// Controller 1's Back shortcuts follow its game controls as bindings
@@ -112,6 +112,14 @@ fn limits(action: Action, [dead, full]: [u8; 2]) -> Option<[u8; 2]> {
     }
 }
 
+/// A port's toggle buttons after flipping `action`, or after clearing.
+fn toggled(mask: u16, action: Option<usize>) -> Option<u16> {
+    match action {
+        Some(action) => Some(mask ^ ACTION_BUTTONS.get(action)?),
+        None => Some(0),
+    }
+}
+
 fn edit_status(result: EditResult, saved: Status) -> Status {
     match result {
         EditResult::Saved => saved,
@@ -153,6 +161,7 @@ impl Editor {
                 pad_warning: !settings.pads,
                 stick_warning: !settings.sticks,
                 speed_warning: !settings.speed,
+                toggle_warning: !settings.toggles,
                 ..GamepadView::default()
             },
         }
@@ -204,6 +213,7 @@ impl Editor {
             pad_warning: self.view.pad_warning,
             stick_warning: self.view.stick_warning,
             speed_warning: self.view.speed_warning,
+            toggle_warning: self.view.toggle_warning,
             ..GamepadView::default()
         };
         self.dirty = true;
@@ -250,6 +260,7 @@ impl Editor {
                     if matches!(result, EditResult::Saved | EditResult::Unsynced) {
                         match saved {
                             Status::RangeSaved => self.view.stick_warning = false,
+                            Status::TogglesSaved => self.view.toggle_warning = false,
                             Status::ShortcutSaved => {}
                             _ => self.view.pad_warning = false,
                         }
@@ -257,7 +268,11 @@ impl Editor {
                     // Hotplug can retire a control during the save. Stay
                     // at Assignments in that case, but still report errors.
                     let changed = self.view.page == Page::Assignments;
-                    if !changed && result == EditResult::Saved && saved != Status::RangeSaved {
+                    // Stick ranges and toggles change in place.
+                    if !changed
+                        && result == EditResult::Saved
+                        && !matches!(saved, Status::RangeSaved | Status::TogglesSaved)
+                    {
                         self.back(player);
                     }
                     if !changed || result != EditResult::Saved {
@@ -345,6 +360,10 @@ impl Editor {
         self.choices.clear();
         let mut add = |action, index| self.choices.push((action, index));
         let port = self.port;
+        let toggles = player.toggle_mask(port).unwrap_or(0);
+        let toggled = ACTION_BUTTONS.map(|bit| toggles & bit != 0);
+        ui.toggle_count = toggled.iter().filter(|&&on| on).count() as i32;
+        ui.toggled = ModelRc::new(VecModel::from(toggled.to_vec()));
         match ui.page {
             Page::Home => add(Action::TogglePause, 0),
             Page::Assignments => {
@@ -407,6 +426,7 @@ impl Editor {
                     for action in 0..sources.len() {
                         add(Action::Choose, action);
                     }
+                    add(Action::OpenToggles, port);
                     add(Action::AskReset, port);
                     ui.sources = ModelRc::new(VecModel::from(sources));
                 } else {
@@ -431,6 +451,14 @@ impl Editor {
                 }
             }
             Page::Reset => add(Action::ConfirmReset, port),
+            Page::Toggles => {
+                for action in 0..ACTIONS {
+                    add(Action::Toggle, action);
+                }
+                if toggles != 0 {
+                    add(Action::ClearToggles, port);
+                }
+            }
             Page::Travel => add(Action::ApplyTravel, port),
         }
         ui.focus_row = self
@@ -495,6 +523,10 @@ impl Editor {
             Page::Reset => {
                 self.view.page = Page::Controls;
                 self.focus = Some((Action::AskReset, port));
+            }
+            Page::Toggles => {
+                self.view.page = Page::Controls;
+                self.focus = Some((Action::OpenToggles, port));
             }
         }
     }
@@ -600,6 +632,21 @@ impl Editor {
             Action::AskReset => {
                 self.view.page = Page::Reset;
                 self.focus = None;
+            }
+            Action::OpenToggles => {
+                self.view.page = Page::Toggles;
+                self.focus = Some((Action::Toggle, 0));
+            }
+            Action::Toggle | Action::ClearToggles => {
+                let action = (cmd.action == Action::Toggle).then_some(index);
+                let mask = player
+                    .toggle_mask(port)
+                    .and_then(|mask| toggled(mask, action));
+                if cmd.action == Action::ClearToggles {
+                    self.focus = Some((Action::Toggle, 0));
+                }
+                let accepted = mask.is_some_and(|mask| player.change_toggles(profile, port, mask));
+                self.submitted(accepted, Status::TogglesSaved);
             }
             Action::Bind if let Some(shortcut) = shortcut(self.binding) => {
                 let accepted = player
