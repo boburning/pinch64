@@ -875,10 +875,11 @@ impl Resume {
         bytes
     }
 
-    /// Whether the answer fits this session: a start within it, no later
-    /// than the entries the guest must make from it, and entries of it.
+    /// Whether the answer fits this session: a start and entries within it.
+    /// The host may hold entries past its start, made ahead by the delay.
+    /// It is trusted to send every entry before `first`.
     fn check(&self, fields: u32) -> Result<(), String> {
-        if self.start > fields || self.first > self.start {
+        if self.start > fields || self.first > fields {
             return Err(format!(
                 "the host's state starts at {} with entries to {}, in {fields} requests",
                 self.start, self.first
@@ -1030,11 +1031,19 @@ async fn setup(
     {
         *last = format!("{refusal}\nthen: {last}");
     }
-    if options.resume && admitted.is_ok() {
-        let Some(resume) = &resume else {
-            return Err("the host answered a resuming peer without its state".into());
-        };
-        resume.check(options.fields)?;
+    if let (true, Ok(links)) = (options.resume, &admitted) {
+        let checked = resume.as_ref().map_or_else(
+            || Err("the host answered a resuming peer without its state".to_owned()),
+            |resume| resume.check(options.fields),
+        );
+        if let Err(problem) = checked {
+            // Refuse the answer, so that the host does not keep the seat.
+            for link in links {
+                link.connection.close(1u32.into(), b"refused");
+            }
+            let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+            return Err(problem);
+        }
     }
     match admitted {
         Ok(links) => Ok(Ok(Room {
@@ -3617,7 +3626,7 @@ timeline delay 2
         assert_eq!(back.check(240), Ok(()));
         assert!(back.check(121).is_err());
         let mut late = back;
-        late.first = 123;
+        late.first = 241;
         assert!(late.check(240).is_err());
         late.first = 119;
         assert!(late.check(240).unwrap_err().contains("entry 119"));

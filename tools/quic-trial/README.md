@@ -191,9 +191,9 @@ A peer accepts links from some peers and connects to others:
   seat is waiting, the host takes its machine's state between two
   requests (`CartridgeSnapshot`, about 6.3 MB here) and answers with it,
   the request it runs next, and every entry of the guest's own ports that
-  it holds. The guest refuses an answer that starts past the session or
-  before entries it was sent, and own entries that differ from its
-  script. It restores the state, keeps its own entries, makes the rest
+  it holds. The guest refuses an answer that reaches past the session,
+  and own entries that differ from its script, closing its link with
+  code 1. It restores the state, keeps its own entries, makes the rest
   from its script up to that request and runs on from there. Only its
   first link is fresh: a later rejoin is a plain one. A
   guest given `--restart-at N` closes its link with code 4 before request
@@ -291,7 +291,8 @@ restarted peer is compared from the request it started at, which must be
 after request 0 and no later than its exit plus the delay, its restored
 state must match the plain session's before that request, the host's
 rejoin must name that request, and the restarted peer reports no rejoin.
-Latency leaves out the entries the restarted peer took with the state.
+Latency leaves out the restarted peer's entries before its start, both
+those it took with the state and those it made before it exited.
 Every other peer must start at 0. In every other case nobody may rejoin.
 
 ## Results
