@@ -312,6 +312,7 @@ class Assemble(unittest.TestCase):
                 **manifest, "format": "pinch64-player-candidate/v1", "slint": "1.19.1",
                 "license": "GPL-3.0-only", "cpu": "reference", "native_rsp_default": True,
                 "player": binary,
+                "profile_guided": {"inputs": ["cpu.z64"], "profile_text_sha256": "a" * 64},
             }
             self.records[self.cores[host]] = {
                 **manifest, "format": "pinch64-libretro-package/v1", "build_id": key,
@@ -578,6 +579,8 @@ class Assemble(unittest.TestCase):
             (self.players["linux"], {"slint": "1.19.2"}, "different Slint versions"),
             (self.players["windows"], {"slint": None}, "valid Slint version"),
             (self.players["windows"], {"missing_license_texts": ["slint"]}, "license texts"),
+            (self.players["linux"], {"profile_guided": None}, "profile-guided"),
+            (self.players["windows"], {"profile_guided": {"inputs": []}}, "profile-guided"),
             (self.cores["linux"], {"parallel_rdp_export": "c" * 40}, "renderer commit"),
             (self.symbols["windows"], {"build_id": "another"}, "match its core"),
         ):

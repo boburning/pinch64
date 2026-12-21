@@ -93,6 +93,7 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   that digest and the `llvm-profdata` version under `profile_guided`.
   The instrumented build adds a second full release build and training
   time. The script deletes its build tree and raw profiles after merging.
+  The candidate and release workflows build both players this way.
   Guest results must not change. A profile changes only host code
   generation. [Measurements](https://github.com/boburning/pinch64/issues/10#issuecomment-7902427775)
 - The outputs are `pinch64-player-<commit12>-x86_64-pc-windows-msvc.zip`
