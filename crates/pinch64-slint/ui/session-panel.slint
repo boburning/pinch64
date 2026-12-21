@@ -63,6 +63,25 @@ export component SessionPanel inherits FocusScope {
         : progress.copy-result.status == CopyStatus.start-failed ? @tr("Couldn’t start the copy. Check the folder and try again.")
         : progress.copy-result.status == CopyStatus.copy-failed ? @tr("Couldn’t complete the copy. Choose another writable folder and try again.")
         : "";
+    // The latest temporary state result on Game progress. Back carries it
+    // too, so a screen reader hears why a refused quick load stopped there.
+    private property <string> point: progress.status == PointStatus.idle ? ""
+        : progress.status == PointStatus.capturing ? @tr("Saving temporary state…")
+        : progress.status == PointStatus.loading ? @tr("Loading temporary state…")
+        : progress.status == PointStatus.restarting ? @tr("Restarting game…")
+        : progress.status == PointStatus.captured ? @tr("Temporary state saved.")
+        : progress.status == PointStatus.loaded ? @tr("State loaded. Resume from the pause menu.")
+        : progress.status == PointStatus.unavailable ? @tr("A state couldn’t be saved here. Resume and try again.")
+        : progress.status == PointStatus.save-pending ? @tr("Check the pause menu for save recovery steps.")
+        : progress.status == PointStatus.protect-progress ? @tr("Loading would replace your cartridge progress. Save a new temporary state to keep your current progress.")
+        : progress.status == PointStatus.protect-pak ? @tr("Loading would replace Controller Pak progress. Save a new temporary state to keep your current progress.")
+        : progress.status == PointStatus.different-paks ? @tr("Use the same cards and Paks on the same controllers as when you saved this state.")
+        : progress.status == PointStatus.failed ? @tr("The state couldn’t load. Your current game and progress were kept.")
+        : progress.status == PointStatus.recover ? @tr("Graphics stopped during loading. Recover the current game to keep playing.")
+        : progress.status == PointStatus.recovered ? @tr("The current game recovered. You can resume or try loading again.")
+        : progress.status == PointStatus.restarted ? @tr("Game restarted. Resume from the pause menu.")
+        : progress.status == PointStatus.restart-stopped ? @tr("Graphics stopped during restart. Go back to the pause menu, end the game and reopen it.")
+        : @tr("The game’s Controller Pak is unavailable. The current game is still paused.");
     private property <bool> card-alert: progress.warning.port > 0;
     private property <string> card-name: progress.warning.game-card ? @tr("this game’s card")
         : @tr("Card {}", progress.warning.card);
@@ -178,22 +197,7 @@ export component SessionPanel inherits FocusScope {
                     text: @tr("A temporary state keeps one point in this session. It clears when you end the game.");
                 }
                 if !root.asking && root.progress.showing && root.progress.status != PointStatus.idle : Explanation {
-                    text: root.progress.status == PointStatus.capturing ? @tr("Saving temporary state…")
-                        : root.progress.status == PointStatus.loading ? @tr("Loading temporary state…")
-                        : root.progress.status == PointStatus.restarting ? @tr("Restarting game…")
-                        : root.progress.status == PointStatus.captured ? @tr("Temporary state saved.")
-                        : root.progress.status == PointStatus.loaded ? @tr("State loaded. Resume from the pause menu.")
-                        : root.progress.status == PointStatus.unavailable ? @tr("A state couldn’t be saved here. Resume and try again.")
-                        : root.progress.status == PointStatus.save-pending ? @tr("Check the pause menu for save recovery steps.")
-                        : root.progress.status == PointStatus.protect-progress ? @tr("Loading would replace your cartridge progress. Save a new temporary state to keep your current progress.")
-                        : root.progress.status == PointStatus.protect-pak ? @tr("Loading would replace Controller Pak progress. Save a new temporary state to keep your current progress.")
-                        : root.progress.status == PointStatus.different-paks ? @tr("Use the same cards and Paks on the same controllers as when you saved this state.")
-                        : root.progress.status == PointStatus.failed ? @tr("The state couldn’t load. Your current game and progress were kept.")
-                        : root.progress.status == PointStatus.recover ? @tr("Graphics stopped during loading. Recover the current game to keep playing.")
-                        : root.progress.status == PointStatus.recovered ? @tr("The current game recovered. You can resume or try loading again.")
-                        : root.progress.status == PointStatus.restarted ? @tr("Game restarted. Resume from the pause menu.")
-                        : root.progress.status == PointStatus.restart-stopped ? @tr("Graphics stopped during restart. Go back to the pause menu, end the game and reopen it.")
-                        : @tr("The game’s Controller Pak is unavailable. The current game is still paused.");
+                    text: root.point;
                     color: Theme.text;
                 }
                 if !root.asking && !root.progress.showing && root.save-hint != "" : Explanation {
@@ -420,7 +424,7 @@ export component SessionPanel inherits FocusScope {
                 enabled: root.idle;
                 preferred: root.progress.focus == Intent.back;
                 init => { if (self.preferred) { scroll.content-y = 0px; } }
-                description: root.feedback;
+                description: root.feedback != "" ? root.feedback : root.point;
                 clicked => { root.request(Intent.back); }
             }
         }
