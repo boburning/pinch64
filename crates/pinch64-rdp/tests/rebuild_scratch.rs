@@ -5,10 +5,11 @@
 //! span setups), its primitive buffers and the constant blender divider
 //! table. The renderer writes the scratch and primitive buffers in each
 //! pass before it reads them, so what an earlier, different scene left in
-//! them must not change a later scene. The scenes texture from a TMEM load and depth-test, which uses the
-//! shaded color, depth, coverage and alpha tiles. At 2x the framebuffer is
-//! wide enough for upstream's upscaled pass, whose result only the scanout
-//! shows. Command encodings follow the sources cited in `common`.
+//! them must not change a later scene. The scenes texture from a TMEM load
+//! and depth-test, which uses the shaded color, depth, coverage and alpha
+//! tiles. At 2x the framebuffer is wide enough for upstream's upscaled pass,
+//! whose result only the scanout shows. Command encodings follow the sources
+//! cited in `common`.
 
 mod common;
 
