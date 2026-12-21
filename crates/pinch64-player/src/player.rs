@@ -2791,8 +2791,10 @@ enum StepAudio {
 }
 
 impl StepAudio {
-    fn new(halted: bool, paced: bool, fast_audio: bool) -> Self {
-        match (halted, paced, fast_audio) {
+    /// `sound` is the profile's fast-forward sound setting. Slow motion
+    /// and other unpaced steps stay muted.
+    fn new(halted: bool, paced: bool, fast: bool, sound: bool) -> Self {
+        match (halted, paced, fast && sound) {
             (true, ..) => Self::Mute,
             (false, true, _) => Self::Play,
             (false, false, true) => Self::PlayOutsideHealth,
@@ -3137,8 +3139,8 @@ impl Active {
         self.sync_save();
         let batches = self.session.take_audio();
         let halted = matches!(outcome, CartridgeField::Halted(_));
-        let fast_audio = fast && exchange.speed.lock().unwrap().fast_audio;
-        match StepAudio::new(halted, paced, fast_audio) {
+        let sound = exchange.speed.lock().unwrap().fast_audio;
+        match StepAudio::new(halted, paced, fast, sound) {
             StepAudio::Mute => self.mixer.clear(&exchange.audio),
             StepAudio::Play => self.mixer.deliver(&exchange.audio, &batches),
             StepAudio::PlayOutsideHealth => self.mixer.deliver_uncounted(&exchange.audio, &batches),

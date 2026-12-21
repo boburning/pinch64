@@ -546,6 +546,13 @@ fn fast_forward_sound_plays_without_counting_until_the_interval_ends() {
         (pulls.requests, pulls.short_pulls, pulls.trimmed_frames),
         (0, 0, 0)
     );
+    // A step without audio keeps the queue and still counts nothing.
+    mixer.deliver_uncounted(&buffer, &[batch(capacity)]);
+    mixer.deliver_uncounted(&buffer, &[batch(capacity)]);
+    mixer.deliver_uncounted(&buffer, &[]);
+    pull_frames(&buffer, 16);
+    let pulls = buffer.snapshot().pulls;
+    assert_eq!((pulls.requests, pulls.trimmed_frames), (0, 0));
     // Leaving fast-forward clears the queue, and 1x play counts again.
     mixer.clear(&buffer);
     assert_eq!(buffer.snapshot().queued_frames, 0);

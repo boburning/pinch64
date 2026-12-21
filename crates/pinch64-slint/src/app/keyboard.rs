@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use pinch64_player::{EditResult, Observation, Pending, Phase, Player, Problem};
+use pinch64_player::{EditResult, Observation, Pending, Phase, Player, Problem, SpeedSettings};
 use slint::winit_030::winit::keyboard::{KeyCode, PhysicalKey};
 use slint::{ModelRc, SharedString, VecModel};
 
@@ -12,10 +12,26 @@ pub(super) struct Editor {
     serial: u64,
     /// Reset all keys restores the game keys, then the speed keys.
     reset_speed: bool,
+    /// The game keys are restored and the speed keys are saving.
+    resetting_speed: bool,
 }
 
 /// Rows 18 and 19 are the fast-forward and slow-motion keys.
 const SPEED_ROWS: std::ops::Range<usize> = 18..20;
+
+/// The stored code a key press gives the row being captured.
+fn row_code(row: usize, key: KeyCode) -> Option<u8> {
+    if SPEED_ROWS.contains(&row) {
+        speed_code(key)
+    } else {
+        portable(key)
+    }
+}
+
+/// The speed settings after binding a speed row's key.
+fn speed_change(speed: SpeedSettings, row: usize, code: u8) -> Option<SpeedSettings> {
+    speed.bind(row == SPEED_ROWS.start, code)
+}
 
 fn available(view: &Observation) -> bool {
     view.phase == Phase::Paused && view.pending == Pending::None && view.problem != Problem::Worker
@@ -39,6 +55,7 @@ impl Editor {
         Self {
             serial: 0,
             reset_speed: false,
+            resetting_speed: false,
             view: KeyboardView {
                 readable,
                 ..KeyboardView::default()
@@ -88,6 +105,7 @@ impl Editor {
         }
         if closing || !available(next) {
             self.reset_speed = false;
+            self.resetting_speed = false;
             self.view.capture = 0;
             self.view.showing = false;
             self.view.status = Status::Ready;
@@ -104,9 +122,13 @@ impl Editor {
                 && result == EditResult::Saved
                 && player.change_speed(profile, player.speed().default_keys())
             {
+                self.resetting_speed = true;
                 return;
             }
+            let second = std::mem::take(&mut self.resetting_speed);
             self.view.status = match result {
+                // The game keys were already restored.
+                EditResult::Invalid | EditResult::Failed if second => Status::SpeedFailed,
                 EditResult::Saved if reset => Status::Reset,
                 EditResult::Saved => Status::Saved,
                 EditResult::Invalid => Status::Unavailable,
@@ -135,10 +157,7 @@ impl super::Desktop {
         let queued = match binding {
             Some((row, code)) if SPEED_ROWS.contains(&row) => {
                 self.speed_readable
-                    && self
-                        .player
-                        .speed()
-                        .bind(row == SPEED_ROWS.start, code)
+                    && speed_change(self.player.speed(), row, code)
                         .is_some_and(|next| self.player.change_speed(&self.profile, next))
             }
             _ => self.player.change_key(&self.profile, binding),
@@ -175,6 +194,11 @@ impl super::Desktop {
                 self.keyboard.view.return_focus = true;
             }
             _ if self.keyboard.capturing() || !self.keyboard.view.readable => {}
+            KeyboardAction::Choose
+                if SPEED_ROWS.contains(&(row as usize)) && !self.speed_readable =>
+            {
+                self.keyboard.view.status = Status::SpeedUnreadable;
+            }
             KeyboardAction::Choose if (0..SPEED_ROWS.end as i32).contains(&row) => {
                 self.keyboard.view.capture = row + 1;
             }
@@ -209,12 +233,7 @@ impl super::Desktop {
                     self.observe(ui, false);
                     return;
                 }
-                let row = (self.keyboard.view.capture - 1) as usize;
-                if SPEED_ROWS.contains(&row) {
-                    speed_code(k)
-                } else {
-                    portable(k)
-                }
+                row_code((self.keyboard.view.capture - 1) as usize, k)
             }
             _ if repeat || synthetic => return,
             _ => None,
@@ -229,5 +248,34 @@ impl super::Desktop {
             self.keyboard.view.status = Status::Unsupported;
         }
         self.observe(ui, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pinch64_player::speed::key;
+
+    #[test]
+    fn speed_rows_take_speed_keys_and_game_rows_take_game_keys() {
+        assert_eq!(row_code(0, KeyCode::KeyX), Some(b'X'));
+        assert_eq!(row_code(17, KeyCode::F2), None);
+        for row in SPEED_ROWS {
+            assert_eq!(row_code(row, KeyCode::F2), Some(0xF2));
+            assert_eq!(row_code(row, KeyCode::KeyX), None);
+        }
+    }
+
+    #[test]
+    fn each_speed_row_binds_its_own_control() {
+        let defaults = SpeedSettings::default();
+        let fast = speed_change(defaults, 18, b'`').unwrap();
+        assert_eq!((fast.fast_key, fast.slow_key), (b'`', key::F8));
+        let slow = speed_change(defaults, 19, b'`').unwrap();
+        assert_eq!((slow.fast_key, slow.slow_key), (key::TAB, b'`'));
+        // The other control's key swaps them.
+        let swapped = speed_change(defaults, 19, key::TAB).unwrap();
+        assert_eq!((swapped.fast_key, swapped.slow_key), (key::F8, key::TAB));
+        assert_eq!(speed_change(defaults, 18, key::F9), None);
     }
 }

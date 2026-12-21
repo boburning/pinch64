@@ -140,7 +140,7 @@ press the key again to continue. The picture left on screen when
 fast-forward ends can be a fraction of a second behind the game until the
 next field. None of these keys can be assigned to a game control. To use
 other keys, choose **Fast-forward** or **Slow motion** at the end of the
-**Keyboard** list and press Tab, `, a function key other than F9, or a
+**Keyboard** list and press Tab, `, a function key other than F9 or F11, or a
 punctuation key. Shift with the new key toggles, as with Tab and F8.
 Choosing the key of the other speed control swaps them, and **Reset all
 keys** restores Tab and F8 as well. A

@@ -15,7 +15,8 @@ const VERSION_1: [u8; 7] = *b"P64SPD\x01";
 const LENGTH: usize = 6;
 
 /// Keys a speed control can use. None of them can drive a game control,
-/// so the two key sets never collide. Escape pauses and F9 steps frames.
+/// so the two key sets never collide. Escape pauses, F9 steps frames and
+/// F11 toggles fullscreen.
 pub mod key {
     pub const TAB: u8 = b'\t';
     pub const BACKQUOTE: u8 = b'`';
@@ -23,12 +24,13 @@ pub mod key {
     pub const F1: u8 = 0xF1;
     pub const F8: u8 = 0xF8;
     pub const F9: u8 = 0xF9;
+    pub const F11: u8 = 0xFB;
     pub const F12: u8 = 0xFC;
     pub const PUNCTUATION: &[u8] = b"-=[]\\;',./";
 
     pub fn supported(key: u8) -> bool {
         matches!(key, TAB | BACKQUOTE)
-            || (F1..=F12).contains(&key) && key != F9
+            || (F1..=F12).contains(&key) && key != F9 && key != F11
             || PUNCTUATION.contains(&key)
     }
 }
@@ -68,11 +70,13 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(profile: &Path) -> io::Result<Self> {
-        let Some(mut file) = SETTINGS.open(profile)? else {
+        let Some(file) = SETTINGS.open(profile)? else {
             return Ok(Self::default());
         };
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        // One byte past the longest record shows a longer file is invalid.
+        file.take((SETTINGS.header.len() + LENGTH + 1) as u64)
+            .read_to_end(&mut bytes)?;
         let (header, payload) = bytes
             .split_at_checked(SETTINGS.header.len())
             .ok_or_else(|| SETTINGS.invalid())?;
@@ -309,7 +313,7 @@ mod tests {
         assert_eq!((swapped.fast_key, swapped.slow_key), (key::F8, key::TAB));
         let moved = defaults.bind(false, b'`').unwrap();
         assert_eq!((moved.fast_key, moved.slow_key), (key::TAB, b'`'));
-        for refused in [b'A', b'5', b' ', b'\r', b'<', key::F9, 0x1b, 0xFD] {
+        for refused in [b'A', b'5', b' ', b'\r', b'<', key::F9, key::F11, 0x1b, 0xFD] {
             assert_eq!(defaults.bind(true, refused), None, "{refused:#x}");
         }
         assert!(moved.toggle_fast_audio().default_keys().fast_audio);

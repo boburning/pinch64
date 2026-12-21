@@ -167,6 +167,12 @@ impl Keys {
             }
             return true;
         }
+        // Tab never moves focus out of the game, even when it is no
+        // longer a speed key. Escape pauses for menu access.
+        if self.context == Context::Game && key == KeyCode::Tab {
+            slot.insert(Held::Suppress);
+            return true;
+        }
         if let Some(held) = other {
             slot.insert(held);
             return true;
@@ -249,7 +255,6 @@ pub fn speed_code(key: KeyCode) -> Option<u8> {
         F7 => 0xF7,
         F8 => 0xF8,
         F10 => 0xFA,
-        F11 => 0xFB,
         F12 => 0xFC,
         Minus => b'-',
         Equal => b'=',
@@ -282,7 +287,6 @@ pub fn speed_key(code: u8) -> Option<KeyCode> {
         F7,
         F8,
         F10,
-        F11,
         F12,
         Minus,
         Equal,
@@ -581,11 +585,15 @@ mod tests {
         let mut keys = Keys::default();
         keys.set_speed_keys(F2, Backquote);
         keys.context(Context::Game);
-        // The old keys do nothing now.
-        for key in [FAST_FORWARD, SLOW_MOTION] {
-            keys.press(key, Mods::None, false, false, DEFAULT);
-            assert!(!keys.fast_forward() && !keys.slow_motion());
-            keys.release(key);
+        // The old keys do nothing now, and Tab still stays in the game
+        // instead of moving focus.
+        for (key, kept) in [(FAST_FORWARD, true), (SLOW_MOTION, false)] {
+            for mods in [Mods::None, Mods::Shift] {
+                assert_eq!(keys.press(key, mods, false, false, DEFAULT), kept);
+                assert!(!keys.fast_forward() && !keys.slow_motion());
+                assert_eq!(keys.mask(), 0);
+                keys.release(key);
+            }
         }
         assert!(keys.press(F2, Mods::None, false, false, DEFAULT));
         assert!(keys.fast_forward());
@@ -612,6 +620,7 @@ mod tests {
             }
         }
         assert_eq!(speed_code(F9), None, "F9 steps frame advance");
+        assert_eq!(speed_code(F11), None, "F11 toggles fullscreen");
         assert_eq!(speed_label(b'\t'), "Tab");
         assert_eq!(speed_label(0xFC), "F12");
         assert_eq!(speed_label(b';'), ";");

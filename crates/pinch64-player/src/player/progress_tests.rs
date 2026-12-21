@@ -788,11 +788,11 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     drop(reopened);
 
     // An unreadable file warns, uses the defaults and is left in place.
-    fs::write(&path, b"P64SPD\x02\x00\x00\x32").unwrap();
+    fs::write(&path, b"P64SPD\x09\x00\x00\x32").unwrap();
     let (fallback, status) = Player::connect(&scratch.0, || {}).unwrap();
     assert!(!status.speed);
     assert_eq!(fallback.speed(), defaults);
-    assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x02\x00\x00\x32");
+    assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x09\x00\x00\x32");
 }
 
 /// A worker playing an idle guest that waits for interrupts. With `video`
@@ -1198,10 +1198,13 @@ fn speed_settings_limit_fast_forward_and_set_the_slow_motion_speed() {
 #[test]
 fn fast_forward_sound_is_optional_and_stays_outside_audio_health() {
     use super::StepAudio::*;
-    // (halted, paced, fast-forward with sound on)
-    assert_eq!(StepAudio::new(false, true, false), Play);
-    assert_eq!(StepAudio::new(false, false, false), Mute);
-    assert_eq!(StepAudio::new(false, false, true), PlayOutsideHealth);
-    assert_eq!(StepAudio::new(true, true, false), Mute);
-    assert_eq!(StepAudio::new(true, false, true), Mute);
+    // (halted, paced, fast-forward, fast-forward sound setting)
+    assert_eq!(StepAudio::new(false, true, false, false), Play);
+    assert_eq!(StepAudio::new(false, true, false, true), Play);
+    assert_eq!(StepAudio::new(false, false, true, false), Mute);
+    assert_eq!(StepAudio::new(false, false, true, true), PlayOutsideHealth);
+    // Slow motion stays muted whatever the setting.
+    assert_eq!(StepAudio::new(false, false, false, true), Mute);
+    assert_eq!(StepAudio::new(true, true, false, false), Mute);
+    assert_eq!(StepAudio::new(true, false, true, true), Mute);
 }

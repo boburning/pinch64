@@ -1959,7 +1959,7 @@ fn desktop_controls_on_the_semantic_backend() {
 
     // So does an unreadable speed file, which also can't be edited.
     let speed = profile.join("speed.bin");
-    std::fs::write(&speed, b"P64SPD\x02\x00\x00\x32").unwrap();
+    std::fs::write(&speed, b"P64SPD\x09\x00\x00\x32").unwrap();
     let ui = AppWindow::new().unwrap();
     let app = app::Desktop::connect(
         &ui,
@@ -1973,7 +1973,7 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(ui.get_settings_warning().contains("could not be read"));
     assert!(!ui.get_screen().speed_editable);
     app::Desktop::finish(app).unwrap();
-    assert_eq!(std::fs::read(&speed).unwrap(), b"P64SPD\x02\x00\x00\x32");
+    assert_eq!(std::fs::read(&speed).unwrap(), b"P64SPD\x09\x00\x00\x32");
     std::fs::remove_dir_all(&profile).unwrap();
 
     // Layout-only states. The native workflow checks their effects.

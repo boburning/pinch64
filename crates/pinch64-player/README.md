@@ -313,8 +313,10 @@ inputs and guest clocks. Only host behavior changes:
 - Steps start without waiting unless a limit is set. Audio is muted unless
   the profile turns fast-forward sound on: each step drops its guest audio
   and clears the output queue. With sound on, each step delivers its audio
-  and the queue keeps only the newest, so it plays in pieces. Neither the
-  producer's `AudioHealth` nor the device's `PullHealth` counts it.
+  and the queue keeps only the newest, so it plays in pieces. The
+  producer's `AudioHealth` and the device's `PullHealth` requests,
+  shortages and trims leave it out until leaving fast-forward discards the
+  queue; failed device writes still count.
 - Pictures follow a 60 Hz host schedule: a field produces one only when
   its step starts nearest the next due time (with a limit, the first step
   at or after it), and slower hosts picture every
@@ -336,9 +338,10 @@ skipped.
 limit (unlimited, or 150 to 500 percent), a slow-motion speed (25, 50 or
 75 percent), whether fast-forward plays sound (off by default) and the
 fast-forward and slow-motion keys (Tab and F8 by default). A speed key is
-Tab, Backquote, F1 to F12 except F9, or a punctuation key, none of which can
+Tab, Backquote, F1 to F12 except F9 and F11, or a punctuation key, none of which can
 be a game control, and the two keys differ. Version 1 files, without sound
-or keys, still load with those defaults. With a limit, each fast-forward step waits its guest period
+or keys, still load with those defaults. A version 2 file is unreadable to
+older builds, which then use their defaults and leave it in place. With a limit, each fast-forward step waits its guest period
 divided by the limit on a schedule that restarts on entry; those waits,
 like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.
 
