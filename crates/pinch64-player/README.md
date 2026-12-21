@@ -294,6 +294,29 @@ These counters begin again on a new session, restart or successful load.
 Pause, cancellation and load refusal preserve them. Ending the game
 drops the in-memory code cache.
 
+### Fast-forward
+
+`Player::set_fast_forward` asks for uncapped timed play. The event thread
+must turn it off whenever the game loses its keys. Each timed step reads it
+as the step starts. The guest runs exactly as at 1x: the same requests,
+inputs and guest clocks. Only host behavior changes:
+
+- Steps start without waiting. Audio is muted: each step drops its guest
+  audio and clears the output queue.
+- A field produces a picture only when about one 60 Hz host period has
+  passed since the last published one. Other fields use
+  `CartridgeSession::set_pictures(false)`, so they skip the scanout wait and
+  readback, and the previous picture stays on screen.
+- `Observation::fast_forward` reports it while playing, with the guest time
+  over host time of the latest 250 ms window.
+- Leaving it, by release, pause or a frame-advance step, re-anchors the 1x
+  schedule at the current host time, so no catch-up burst follows, and
+  restarts audio from an empty queue.
+
+The top speed depends on the host and the game. It is bounded by the cost
+of emulation and of the RDP commands the guest submits, which are never
+skipped.
+
 ### Timing boundaries
 
 Use [worker observations](src/player.rs) with the
@@ -308,6 +331,9 @@ cost and completion relative to a deadline separate.
 
 Pause retains the run and window. Resume, restart, a successful load, a
 halt, a request without guest progress or a frame-advance step clears them.
+Fast-forward also clears them as it starts and ends. Its uncapped steps stay
+out of `worker_pacing`, the run, the window and input sampling, which all
+describe 1x play. See [fast-forward](#fast-forward).
 A refused load preserves them. Slint reports `worker_pacing.timeline`, a
 counter local to the open session. Restart and a successful state load
 change it. Pause, resume and a refused load leave it alone.

@@ -76,6 +76,16 @@ pub struct Hold {
     pub blank: bool,
 }
 
+/// Uncapped play while [`Player::set_fast_forward`] holds it on. The guest
+/// runs exactly as at 1x. The host stops waiting, mutes audio and produces at
+/// most about one picture per 60 Hz host period.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FastForward {
+    /// Guest time over host time in the latest complete measurement window.
+    /// `None` until the first window completes.
+    pub speed: Option<f32>,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Pending {
     #[default]
@@ -387,6 +397,8 @@ pub struct Observation {
     pub frame: FrameUpdate,
     /// Frame advance while playing. See [`Hold`].
     pub hold: Option<Hold>,
+    /// Fast-forward while playing. See [`FastForward`].
+    pub fast_forward: Option<FastForward>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -797,6 +809,8 @@ struct Output {
     archive_labels: Arc<[String]>,
     /// Frame advance, only meaningful while [`Phase::Playing`].
     hold: Option<Hold>,
+    /// Fast-forward, only meaningful while [`Phase::Playing`].
+    fast_forward: Option<FastForward>,
     /// Play resumed only to reach a Pak change, which ends in its own pause.
     /// Read only while [`Phase::Playing`]. A halt can leave it set until the
     /// next resume.
@@ -935,6 +949,8 @@ struct Exchange {
     input: Mutex<InputSample>,
     audio: Arc<AudioBuffer>,
     cancel_open: AtomicBool,
+    /// Requested by the event thread. Timed steps read it as they start.
+    fast_forward: AtomicBool,
 }
 
 impl Output {
@@ -1869,6 +1885,12 @@ impl Player {
         (settled.filter(|_| ready), reserve_buttons)
     }
 
+    /// Run timed play uncapped while `on`. The event thread turns this off
+    /// whenever the game loses its keys, so a release is never missed.
+    pub fn set_fast_forward(&mut self, on: bool) {
+        self.exchange.fast_forward.store(on, Ordering::Relaxed);
+    }
+
     pub fn audio_queue(&self) -> QueueHealth {
         self.exchange.audio.snapshot()
     }
@@ -2031,6 +2053,9 @@ impl Player {
                     picture: output.picture(),
                     frame,
                     hold: output.hold.filter(|_| output.phase == Phase::Playing),
+                    fast_forward: output
+                        .fast_forward
+                        .filter(|_| output.phase == Phase::Playing),
                 },
                 output.rumble_motors,
             )
@@ -2531,10 +2556,53 @@ struct Active {
         [u8; gamepad::PORTS],
     )>,
     pacer: Pacer,
+    fast: Option<FastRun>,
     save_blocked: bool,
     conflicts: u32,
     writes: WriteStatus,
     mixer: Mixer,
+}
+
+/// Host side of an uncapped run. Guest work is never changed by it.
+struct FastRun {
+    window_start: Instant,
+    window_ticks: u64,
+    /// When the latest picture was published.
+    picture: Option<Instant>,
+}
+
+impl FastRun {
+    /// Host interval between published pictures, about one 60 Hz refresh.
+    const PICTURE_PERIOD: Duration = Duration::from_nanos(16_666_667);
+    /// Host time over which speed is measured.
+    const WINDOW: Duration = Duration::from_millis(250);
+
+    fn new(now: Instant, ticks: u64) -> Self {
+        Self {
+            window_start: now,
+            window_ticks: ticks,
+            picture: None,
+        }
+    }
+
+    fn picture_due(&self, now: Instant) -> bool {
+        self.picture
+            .is_none_or(|shown| now.saturating_duration_since(shown) >= Self::PICTURE_PERIOD)
+    }
+
+    /// Guest time over host time once a window completes. A restart or
+    /// state load cannot reach a fast step, so guest time only grows here.
+    fn observe(&mut self, now: Instant, ticks: u64) -> Option<f32> {
+        let host = now.saturating_duration_since(self.window_start);
+        if host < Self::WINDOW {
+            return None;
+        }
+        let guest = ticks.saturating_sub(self.window_ticks) as f64
+            / pinch64_host::GUEST_TICKS_PER_SECOND as f64;
+        self.window_start = now;
+        self.window_ticks = ticks;
+        Some((guest / host.as_secs_f64()) as f32)
+    }
 }
 
 impl Active {
@@ -2608,6 +2676,7 @@ impl Active {
                 progress,
                 state: None,
                 pacer: Pacer::new(60.0),
+                fast: None,
                 save_blocked: false,
                 conflicts: 0,
                 writes: WriteStatus::default(),
@@ -2615,6 +2684,26 @@ impl Active {
             },
             game_ports,
         ))
+    }
+
+    /// Enter or leave uncapped play before a step. Leaving re-anchors the
+    /// 1x schedule at the current host time so no catch-up burst follows,
+    /// and paced health restarts with an empty audio queue.
+    fn set_fast(&mut self, fast: bool, exchange: &Exchange, now: Instant, ticks: u64) {
+        if fast == self.fast.is_some() {
+            return;
+        }
+        self.mixer.clear(&exchange.audio);
+        let mut output = exchange.output.lock().unwrap();
+        output.reset_worker_run();
+        if fast {
+            self.fast = Some(FastRun::new(now, ticks));
+            output.fast_forward = Some(FastForward::default());
+        } else {
+            self.fast = None;
+            self.pacer = Pacer::new(60.0);
+            output.fast_forward = None;
+        }
     }
 
     fn restart(&mut self, exchange: &Exchange) {
@@ -2734,12 +2823,17 @@ impl Active {
     /// sampling or worker-run health, since its wait was the player's.
     fn step(&mut self, exchange: &Exchange, wake: &Wake, timed: bool) -> Instant {
         let start = Instant::now();
-        if timed {
+        let before = self.session.machine().observe_cpu().time.ticks();
+        let fast = timed && exchange.fast_forward.load(Ordering::Relaxed);
+        self.set_fast(fast, exchange, start, before);
+        let picture = self.fast.as_ref().is_none_or(|run| run.picture_due(start));
+        self.session.set_pictures(picture);
+        let paced = timed && !fast;
+        if paced {
             self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
         }
         let (input, pickup) = exchange.input.lock().unwrap().pickup();
         let ports = input.gameplay(self.presence);
-        let before = self.session.machine().observe_cpu().time.ticks();
         #[cfg(feature = "native-cpu")]
         let outcome = self
             .session
@@ -2750,12 +2844,13 @@ impl Active {
         self.sync_save();
         let batches = self.session.take_audio();
         let halted = matches!(outcome, CartridgeField::Halted(_));
-        if halted || !timed {
+        if halted || !paced {
             self.mixer.clear(&exchange.audio);
         } else {
             self.mixer.deliver(&exchange.audio, &batches);
         }
-        let delivered_field = outcome == CartridgeField::Field;
+        // A field without a picture keeps the previous frame on screen.
+        let delivered_field = outcome == CartridgeField::Field && picture;
         let frame = if delivered_field {
             self.session
                 .take_frame()
@@ -2807,8 +2902,10 @@ impl Active {
             CartridgeField::Field => {
                 output.fields += 1;
                 output.pictured = true;
-                output.frame = frame;
-                output.frame_changed = true;
+                if delivered_field {
+                    output.frame = frame;
+                    output.frame_changed = true;
+                }
             }
             CartridgeField::NoField => {}
         }
@@ -2818,6 +2915,20 @@ impl Active {
         if !timed {
             // The action's completion wakes the event thread.
             output.reset_worker_run();
+            return end;
+        }
+        if let Some(run) = &mut self.fast {
+            if delivered_field {
+                run.picture = Some(end);
+            }
+            if let Some(speed) = run.observe(end, ticks) {
+                output.fast_forward = Some(FastForward { speed: Some(speed) });
+            }
+            // Paced health describes 1x play only. Uncapped steps never wait.
+            drop(output);
+            if delivered_field || halted {
+                wake();
+            }
             return end;
         }
         let period = pace_for(ticks - before);
@@ -3222,6 +3333,9 @@ fn run(
             }
             Action::Pause => {
                 if let Some(active) = &mut active {
+                    let ticks = active.session.machine().observe_cpu().time.ticks();
+                    active.set_fast(false, exchange, Instant::now(), ticks);
+                    active.session.set_pictures(true);
                     active.mixer.clear(&exchange.audio);
                 }
                 let mut output = exchange.output.lock().unwrap();
