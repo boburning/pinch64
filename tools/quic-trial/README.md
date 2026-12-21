@@ -292,17 +292,20 @@ A peer accepts links from some peers and connects to others:
   `pause` message carries the new delay (`pause P delay D`). A guest takes
   only a raise within the range it offered. From P on every peer runs with
   the new delay. Requests P to P + new - old - 1 hold the last entry
-  applied before P, as a held controller would, so every entry already
-  sent is applied once, in order, and none is replayed. The delay is
+  applied before P, as a held controller would: every entry already sent
+  is used in order, none is skipped or replayed, and the last one before P
+  is held. The delay is
   never lowered: a lower delay would have to skip or merge entries that
   were already scheduled. A room raises its delay once, at its one pause,
-  so the host refuses `--readapt` with `--pause-at`; and since the changed
-  delay is not in the contract a later hello states, also with
-  `--rejoin-ms`, `--leave-at` and `--vanish-at`. A stop after the raise
+  so the host refuses `--readapt` with `--pause-at`. It also refuses it
+  with `--rejoin-ms`, since the raised delay is not the one a rejoining
+  guest's hello states, and with `--leave-at` and `--vanish-at`, since a
+  pending pause does not survive a takeover. A stop after the raise
   ends where the held entries end under the delay each request runs with.
   Reports give the change (`delay_change`, `[P, D]`), and the host's the
   round trips it chose from (`readapt_rtts_us`). `--latency-change R:M`
-  sets a peer's injected latency to M ms from request R, to show it.
+  sets a peer's injected latency to M ms from request R (or from its
+  first request, for a guest that resumes later), to show it.
 
 The expectation does not come from the transport. `room` runs one plain
 session that applies the script with the same delay, records the SHA-256 of
@@ -771,14 +774,14 @@ On the same code normal rooms of every size in both topologies, the
 refusal cases, guest departures, pauses, drops, late drops and restarts
 matched as before. The driver refuses a host's loss in a direct room.
 
-The trial's own checks: `cargo test --release` (18 tests: the datagram
+The trial's own checks: `cargo test --release` (19 tests: the datagram
 format and its rejections, the entry store, the drop choice, ports,
 seats, a room's coverage, the agreed stop with the control messages and
 which link ends allow a rejoin, the hello check, a fresh hello, the
 state in a resuming guest's answer and its bounds, a migrating
 hello, an invitation's format, binding and refusals, an invited
-hello, the chosen delay with its stated range, and the entries and stops
-of a raised delay),
+hello, the chosen delay with its stated range, and a raised delay's
+entries and stops, with its entries against a held controller's),
 `cargo clippy --release --all-targets` and `cargo fmt --check`.
 
 `cargo deny --config ../../deny.toml check` (cargo-deny 0.22.3) found no
@@ -914,25 +917,31 @@ requests):
 | 50 then 5 ms (chose 8, kept) | 5 of 5 | 4 of 5 |
 | 25 ms (chose 5, kept) | 5 of 5 | 4 of 5 |
 
-All 40 rooms matched the plain session with the delays each ran. Without
-the raise the guest of a two-peer room started about 185 of 240 requests
-late and stalled about 175 times; with it, about 40 late, from the
-roughly 30 requests between the latency change and the raise. Every peer
-stalls in that stretch, so a room ends it behind its pace; two peers
-caught up, but three of five four-peer rooms stayed behind after the raise
-(one peer 157 to 238 requests late), as rooms that fall behind did at a
-fixed delay, and one kept stalling about 170 times. Catching up needs a
-pacing change that the trial does not have. The misses in the other rows are the
-four-peer margin problem described above. Three earlier rounds ran a
+This is one round of five rooms a row, and the miss rate varies between
+runs as above. All 40 rooms matched the plain session with the delays
+each ran. Without the raise the guest of a two-peer room started 185 to
+192 of 240 requests late and stalled 174 to 182 times. With it, the
+guest started 34 to 47 late, from the roughly 30 requests between the
+latency change and the raise. In the review's four reruns of that room
+the guest was 47 to 95 late, and once the host was late for 126, which
+misses the rule above. The pause starts every peer's pacing again at the
+resume, so lateness from before it does not carry over: the four-peer
+rooms that missed fell behind after the raise, stalling again, in one
+room about 170 times a peer. Why is not established. Delay 8 at 60 Hz
+leaves about two requests of margin over a 102 ms round trip, and four
+machines share 4 vCPUs. The misses in the other rows are the four-peer
+margin problem described above. Three earlier rounds ran a
 version that replayed older entries after a raise and also lowered the
 delay from 8 to 2 when latency fell. They matched too, but a lowered delay
 skipped five entries already sent and a replay applies a press twice, so
 the raise now holds the last entry and lowering was taken out.
 
-Under a raise, a guest leaving or vanishing (also just before and after
-the raise), and an invited room, matched in rooms of two and four peers
-(12 of 12); the stops were the held entries plus the raised delay, and a
-guest that vanished before the pause left the room stopped before it. The
+With latency rising and the delay raised, six rooms matched in each of
+the two sizes: a guest leaving and vanishing at request 120, a guest
+leaving at 96 (after the raise at 91 to 94) and vanishing at 92, an
+invited room, and a guest leaving at 101 while latency fell (no raise).
+The stops were the held entries plus the delay at that point, and a guest
+that vanished before the pause left the room stopped before it. The
 pinned-key, other-delay and port-overlap refusals were refused as before,
 and the driver refused `--readapt` without `--delay-auto` and with a
 pause, a drop or a host's loss. On the same code the regression rooms,

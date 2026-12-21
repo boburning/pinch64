@@ -2422,8 +2422,8 @@ impl Timeline {
     /// The entry a request uses, if any: none while the ports are at rest.
     /// After a raise, the requests that the new delay leaves without a
     /// new entry hold the last entry applied before it, as a held
-    /// controller would, so every entry is applied once and in order and
-    /// none is replayed.
+    /// controller would: every entry is used in order, none is skipped or
+    /// replayed, and the last one before the raise is held.
     fn entry(self, request: u32) -> Option<u32> {
         let new = request.checked_sub(self.delay(request));
         match self.change {
@@ -3774,8 +3774,10 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         if peer.stop.is_some_and(|stop| request >= stop) {
             break;
         }
+        // A guest that resumes past the change takes it at its first
+        // request.
         if let Some((at, latency)) = options.latency_change
-            && at == request
+            && request >= at
         {
             LATENCY_US.store(latency, std::sync::atomic::Ordering::Relaxed);
         }
@@ -4329,12 +4331,21 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             .next_back()
             .unwrap_or(0)
     };
-    let changed = extra
+    let mut changed = 0;
+    for pair in extra
         .windows(2)
         .filter(|pair| pair[0] == "--latency-change")
-        .filter_map(|pair| pair[1].split_once(':')?.1.parse::<u64>().ok())
-        .next_back()
-        .unwrap_or(0);
+    {
+        changed = pair[1]
+            .split_once(':')
+            .and_then(|(at, latency)| Some((at.parse::<u32>().ok()?, latency.parse::<u64>().ok()?)))
+            .filter(|&(at, _)| at < fields)
+            .ok_or("room: --latency-change is REQUEST:MS, the request before --fields")?
+            .1;
+    }
+    if readapt == Some(0) {
+        return Err("room: --readapt is 1 or more".into());
+    }
     let held_back = last("--latency-ms")
         .max(changed)
         .saturating_add(last("--jitter-ms"));
@@ -4778,11 +4789,15 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     // request it paused before; the plain session changes it there too.
     // A guest that left, or that a stop ended, before the pause may not
     // have heard of it.
-    let ended_before = |report: &serde_json::Value, at: u32| {
-        report["left_at"]
-            .as_u64()
-            .or(report["stopped_at"].as_u64())
-            .is_some_and(|end| end <= u64::from(at))
+    // A peer that ran request P - 1 got the entry the host withheld until
+    // it heard of the pause, so only one that ended before then may lack
+    // the raise. A stop at P also ends the pause with no wait.
+    let ended =
+        |report: &serde_json::Value| report["left_at"].as_u64().or(report["stopped_at"].as_u64());
+    let unheard =
+        |report: &serde_json::Value, at: u32| ended(report).is_some_and(|end| end < u64::from(at));
+    let unpaused = |report: &serde_json::Value, at: u32| {
+        unheard(report, at) || report["stopped_at"].as_u64() == Some(u64::from(at))
     };
     let host_report = reports.iter().find(|report| report["relay"] == true);
     let change: Option<(u32, u32)> = host_report
@@ -4801,7 +4816,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
                         serde_json::from_value(report["delay_change"].clone())
                             .ok()
                             .flatten();
-                    theirs == change || (theirs.is_none() && ended_before(report, at))
+                    theirs == change || (theirs.is_none() && unheard(report, at))
                 })
         }
     };
@@ -4959,7 +4974,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let pause_ok = match change {
         _ if pausing => paused.is_some(),
         Some((at, _)) => reports.iter().zip(&pauses).all(|(report, pause)| {
-            *pause == Some(u64::from(at)) || (pause.is_none() && ended_before(report, at))
+            *pause == Some(u64::from(at)) || (pause.is_none() && unpaused(report, at))
         }),
         None => pauses.iter().all(Option::is_none),
     };
@@ -5259,6 +5274,28 @@ timeline delay 2
                     .max()
                     .map_or(0, |e| e + 1);
                 assert_eq!(timeline.needed(stop), used, "{timeline:?} {stop}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_raised_delay_is_a_held_controller() {
+        // An independent model: a request applies its entry under the
+        // delay it runs with, or keeps the one it applied last.
+        for before in 0..4 {
+            for at in 0..20 {
+                for raised in before + 1..before + 7 {
+                    let timeline = Timeline {
+                        before,
+                        change: Some((at, raised)),
+                    };
+                    let mut last: Option<u32> = None;
+                    for request in 0..60 {
+                        let delay = if request >= at { raised } else { before };
+                        last = last.max(request.checked_sub(delay));
+                        assert_eq!(timeline.entry(request), last, "{timeline:?} {request}");
+                    }
+                }
             }
         }
     }
