@@ -4287,7 +4287,7 @@ fn partial_audio_handoff_can_withdraw_delivery_immediately() {
 
 #[test]
 fn cartridge_audio_reaches_the_frontend_at_one_fixed_rate() {
-    let rom = build(Parts {
+    let parts = Parts {
         count: false,
         fill: false,
         pak: false,
@@ -4295,25 +4295,23 @@ fn cartridge_audio_reaches_the_frontend_at_one_fixed_rate() {
         ports: false,
         audio: true,
         replay: false,
-    });
-    let core = Core::load(&rom).unwrap();
-    assert_eq!(core.av_info().sample_rate, 48_000.0);
-    core.run(RUNS);
-    // The guest played at two rates, but the frontend was never asked to
-    // change its audio rate.
-    assert!(take_av_announcements().is_empty());
-    let pcm = AUDIO.lock().unwrap().clone();
-    // 64 frames at 48,681,818 / 1523 Hz, then 64 at 48,681,818 / 2208 Hz,
-    // each scaled to 48 kHz: 96.1 + 139.3 output frames.
-    let expected = 64.0 * 48_000.0 * (1523.0 + 2208.0) / 48_681_818.0;
-    assert!(
-        (pcm.len() as f64 - expected).abs() <= 2.0,
-        "{} frames, expected about {expected}",
-        pcm.len()
-    );
-    // The left channel holds 0x1000 throughout, across the rate change; only
-    // the first frames rise from the resampler's initial silence.
-    assert!(pcm[8..].iter().all(|frame| frame[0] == 0x1000), "{pcm:?}");
+    };
+    // The shorter buffer exposes a lost frame when the second rate
+    // inherits a distance measured in frames at the first rate.
+    for frames in [AUDIO_FRAMES, 62] {
+        let rom = build_guest(parts, 0, frames, false);
+        let core = Core::load(&rom).unwrap();
+        assert_eq!(core.av_info().sample_rate, 48_000.0);
+        core.run(RUNS);
+        assert!(take_av_announcements().is_empty());
+        let pcm = AUDIO.lock().unwrap().clone();
+        // Both batches share one 48 kHz clock starting at sample zero.
+        let clocks = u64::from(frames) * (1523 + 2208);
+        assert_eq!(pcm.len() as u64, (clocks * 48_000).div_ceil(48_681_818));
+        // The left channel stays constant across the change after the
+        // first frames rise from the resampler's initial silence.
+        assert!(pcm[8..].iter().all(|frame| frame[0] == 0x1000), "{pcm:?}");
+    }
 }
 
 #[test]
