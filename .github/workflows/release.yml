@@ -1,9 +1,10 @@
 name: Release
+run-name: ${{ inputs.request_id && format('Preview {0}', inputs.request_id) || 'Release' }}
 
 # Publishes a preview pre-release of the standalone player and the libretro cores. The nightly run takes
 # the next `v<version>-preview.<n>` tag for the newest main commit whose
 # Required run passed, when no preview has released it or a later commit
-# yet. A manual run releases that commit with the next preview number. Pushing a `v*` tag releases that tag's commit under its own name.
+# yet. Manual runs reuse packages unless explicitly rebuilt. Pushing a `v*` tag releases that tag's commit under its own name.
 # Nothing is published unless every gate below passes on the exact commit.
 # See docs/DEVELOPMENT.md#preview-releases.
 on:
@@ -11,6 +12,17 @@ on:
     # 06:30 UTC: 1:30 AM Eastern Standard Time.
     - cron: "30 6 * * *"
   workflow_dispatch:
+    inputs:
+      minimum:
+        description: Full merged main SHA required in the preview
+        type: string
+      rebuild:
+        description: Reserve another number even for unchanged source
+        type: boolean
+        default: false
+      request_id:
+        description: Runner correlation ID
+        type: string
   push:
     tags: ["v*"]
 
@@ -34,6 +46,7 @@ jobs:
       actions: read
       issues: read
     outputs:
+      attempt: ${{ github.run_attempt }}
       tag: ${{ steps.plan.outputs.tag }}
       commit: ${{ steps.plan.outputs.commit }}
       build: ${{ steps.plan.outputs.build }}
@@ -42,15 +55,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Choose the tag and check the gates
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          MINIMUM: ${{ inputs.minimum }}
+          REBUILD: ${{ inputs.rebuild }}
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          if [[ $EVENT == workflow_dispatch && $REF != refs/heads/main ]]; then
+            echo "::error::Dispatch Release on main."
+            exit 1
+          fi
           failed=0
           fail() {
             echo "::error::$1"
@@ -77,6 +97,7 @@ jobs:
               echo "Skipping $candidate: Required is $state on main."
             done
             if [[ -z $commit ]]; then
+              echo "blocked=true" >> "$GITHUB_OUTPUT"
               echo "::error::None of main's latest 50 commits has passed Required; nothing was published."
               echo "No release: no recent main commit has passed Required." >> "$GITHUB_STEP_SUMMARY"
               exit 1
@@ -84,13 +105,19 @@ jobs:
           fi
           git ls-remote --tags "https://github.com/$REPOSITORY" 'v*' > "$RUNNER_TEMP/tags.txt"
           # The tag's version is the chosen commit's, which may predate the tip.
-          git fetch --quiet --depth=1 origin "$commit"
+          git fetch --quiet origin "$commit"
           git show "$commit:Cargo.toml" > "$RUNNER_TEMP/Cargo.toml"
           git show "$commit:tools/package/release.py" > "$RUNNER_TEMP/selected-release.py"
-          python3 -I -B tools/package/release.py plan --event "$EVENT" --ref "$REF" \
+          options=("--minimum=$MINIMUM")
+          if [[ $REBUILD == true ]]; then options+=(--rebuild); fi
+          python3 -I -B tools/package/release.py plan "${options[@]}" --event "$EVENT" --ref "$REF" \
             --commit "$commit" --tags "$RUNNER_TEMP/tags.txt" \
             --release-tools "$RUNNER_TEMP/selected-release.py" \
-            --cargo-toml "$RUNNER_TEMP/Cargo.toml" > "$RUNNER_TEMP/plan.txt"
+            --cargo-toml "$RUNNER_TEMP/Cargo.toml" > "$RUNNER_TEMP/plan.txt" || {
+              status=$?
+              if [[ $status == 1 ]]; then echo "blocked=true" >> "$GITHUB_OUTPUT"; fi
+              exit "$status"
+            }
           cat "$RUNNER_TEMP/plan.txt"
           tag=$(sed -n 's/^tag=//p' "$RUNNER_TEMP/plan.txt")
           build=$(sed -n 's/^build=//p' "$RUNNER_TEMP/plan.txt")
@@ -100,24 +127,12 @@ jobs:
             echo "commit=$commit"
             echo "tag=$tag"
           } >> "$GITHUB_OUTPUT"
-          if [[ $build == true && $EVENT != push && -n $latest && $latest != "$commit" ]]; then
-            # Never release a commit older than the latest preview's.
-            newer=$(gh api "repos/$REPOSITORY/compare/$commit...$latest" --jq .status)
-            if [[ $newer == ahead ]]; then
-              if [[ $EVENT == schedule ]]; then
-                build=false
-              else
-                echo "::error::The latest preview already has a later commit than $commit, the newest main commit with Required passed."
-                echo "No release: the latest preview already has a later commit than $commit." >> "$GITHUB_STEP_SUMMARY"
-                exit 1
-              fi
-            fi
-          fi
           if [[ $build != true ]]; then
             if [[ $reason == release-tools ]]; then
               echo "No release: the selected Required-passed commit $commit predates this release-tool contract. Waiting for a compatible main commit to pass Required; no packages were built." >> "$GITHUB_STEP_SUMMARY"
             else
-              echo "No release: the latest preview already has commit $commit or a newer one." >> "$GITHUB_STEP_SUMMARY"
+              echo "reuse=true" >> "$GITHUB_OUTPUT"
+              echo "Reused [$tag](https://github.com/$REPOSITORY/releases/tag/$tag) from $latest. Qualified candidate $commit." >> "$GITHUB_STEP_SUMMARY"
             fi
             echo "build=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -156,11 +171,19 @@ jobs:
             fail "Open release blockers: $blockers"
           fi
           if [[ $failed != 0 ]]; then
+            echo "blocked=true" >> "$GITHUB_OUTPUT"
             echo "No release of $tag: a gate failed." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           echo "build=true" >> "$GITHUB_OUTPUT"
           echo "Building $tag from \`$commit\`." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Preview eligibility blocked
+        if: failure() && steps.plan.outputs.blocked == 'true'
+        run: echo "Inspect release gates before retrying."
+      - name: Reused published preview
+        if: steps.plan.outputs.reuse == 'true'
+        run: echo "No package build needed."
 
   linux:
     name: Build and check the Linux x64 core
@@ -231,7 +254,7 @@ jobs:
       artifact: release-player-windows
 
   publish:
-    name: Publish the release
+    name: Publish ${{ needs.plan.outputs.tag }} from ${{ needs.plan.outputs.commit }}
     needs: [plan, linux, windows, player-linux, player-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -269,6 +292,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ needs.plan.outputs.commit }}
           TAG: ${{ needs.plan.outputs.tag }}
+          PLAN_ATTEMPT: ${{ needs.plan.outputs.attempt }}
           EVENT: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
         run: |
@@ -281,6 +305,11 @@ jobs:
             exit 1
           fi
           mapfile -t assets < "$RUNNER_TEMP/publish-assets.txt"
+          # A partial rerun could publish a plan superseded by a later release.
+          if [[ $PLAN_ATTEMPT != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::error::Request a fresh plan on main instead of rerunning publish."
+            exit 1
+          fi
           # Gate again: an issue labelled release-blocker during the build.
           blockers=$(gh api "repos/$REPOSITORY/issues?state=open&labels=release-blocker&per_page=100" \
             --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")')
@@ -292,33 +321,15 @@ jobs:
             # The commits API peels an annotated tag to its commit.
             gh api "repos/$REPOSITORY/commits/tags/$TAG" --jq .sha
           }
-          # Remove the tag this run made when the step ends early for any
-          # reason, cancellation included, unless someone has moved it since
-          # or its release was published.
-          cleanup() {
-            [[ ${created:-} == true ]] || return 0
-            published=$(gh release view "$TAG" --repo "$REPOSITORY" --json isDraft --jq '.isDraft | not' || true)
-            if [[ $published == true ]]; then
-              echo "::error::The run ended after publishing $TAG. Check the release."
-            elif [[ $(resolves || true) == "$COMMIT" ]] \
-              && gh api -X DELETE "repos/$REPOSITORY/git/refs/tags/$TAG"; then
-              echo "::error::The release of $TAG failed; its tag was removed and nothing was published."
-            else
-              echo "::error::The release of $TAG failed and its tag was left in place. Delete it if it is this run's."
-            fi
-          }
-          trap cleanup EXIT
-          trap 'exit 1' INT TERM
+          # Reserve failed numbers too. Never delete or move a tag on uncertain publication.
           # A pushed tag already exists. Otherwise create the tag on the commit
           # before uploading anything: the call fails if the tag exists, so a
           # tag pushed meanwhile can never receive this run's assets.
           if [[ $EVENT != push ]]; then
             gh api "repos/$REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
-            created=true
           fi
           tagged=$(resolves)
           if [[ $tagged != "$COMMIT" ]]; then
-            created=false
             echo "::error::Tag $TAG points at $tagged, not $COMMIT. Nothing was published."
             exit 1
           fi
@@ -326,9 +337,10 @@ jobs:
           prerelease=()
           # A version with a suffix, such as -preview.3, is a pre-release.
           if [[ $TAG == *-* ]]; then prerelease=(--prerelease); fi
+          printf '\nPublisher: %s/%s/actions/runs/%s/attempts/%s\n' \
+            "$GITHUB_SERVER_URL" "$REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> NOTES.md
           gh release create "$TAG" --repo "$REPOSITORY" --verify-tag "${prerelease[@]}" \
             --title "Pinch64 $TAG" --notes-file NOTES.md "${assets[@]}"
-          created=false
           tagged=$(resolves)
           if [[ $tagged != "$COMMIT" ]]; then
             echo "::error::Tag $TAG moved to $tagged during the upload. Check the published release."
