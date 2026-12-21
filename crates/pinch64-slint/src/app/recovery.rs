@@ -161,6 +161,7 @@ impl Desktop {
                 .player
                 .open(game, self.profile.clone(), Some(source), false, false);
             if accepted {
+                self.recents.opening(None);
                 ui.set_game_name(name);
             }
             (Launch::Import, media, accepted)

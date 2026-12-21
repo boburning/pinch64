@@ -69,15 +69,19 @@ display and leaves positioning to the desktop.
    from the pause menu and open the game again with the same profile.
 
 Home lists up to eight **Recent games**, newest first. A game joins the
-list once it starts playing; a game that fails to open or is cancelled
-does not. Choose a game to open it as if you had picked its file again. A
-ZIP with several games asks again which one to play. When two games share a
-file name, the list adds the folder name. A game whose file is missing, for
-example on an unplugged drive, stays listed as not found until it returns
-or you choose **Forget** beside it. Home checks again when you return from
-a game or switch back to the window. The list is `recent.bin` in the
-profile. It holds file paths only. Deleting it removes only the list, never
-saves or settings.
+list once its session starts, whether it plays or opens paused to show a
+warning. An open that fails or is cancelled adds nothing, and neither do
+the Game setup options to open paused, with buffered EEPROM or with an
+imported save. Choose a
+game to open it as if you had picked its file again. A ZIP with several
+games asks again which one to play. When two games share a file name, the
+list adds the folder name. A game whose file is missing, for example on an
+unplugged drive, stays listed as not found. Choose it again once the drive
+is back, or choose **Forget** beside it. Home checks the files when it
+starts, when you return from a game and when you choose one. The list is
+`recent.bin` in the profile. It holds file paths only. Deleting it removes
+only the list, never saves or settings. A list written on another operating
+system is ignored and replaced by the next game.
 
 When you pass a game on the command line, Pinch64 prepares it while
 the window opens. Play normally starts once the window requests its

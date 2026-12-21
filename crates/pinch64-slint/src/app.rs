@@ -154,9 +154,10 @@ impl Desktop {
     /// Join the worker. True when a game launched with
     /// `--exit-after-game` did not run cleanly.
     pub fn finish(state: Rc<RefCell<Self>>) -> std::io::Result<bool> {
-        let desktop = Rc::into_inner(state)
+        let mut desktop = Rc::into_inner(state)
             .ok_or_else(|| std::io::Error::other("Player still in use at shutdown."))?
             .into_inner();
+        desktop.recents.finish();
         let failed = desktop.exit_after.failed();
         desktop.player.finish()?;
         // A window preference is best-effort. Save once after a real close,
@@ -383,7 +384,8 @@ impl Desktop {
             EventResult::Propagate
         });
 
-        ui.set_recent_games(desktop.borrow().recents.project());
+        desktop.borrow().recents.project();
+        ui.set_recent_games(desktop.borrow().recents.model());
         desktop.borrow_mut().project(ui);
         if let Some(game) = launch.game {
             let (state, window) = weak();
@@ -407,14 +409,9 @@ impl Desktop {
         Ok(desktop)
     }
 
-    /// Publish the list, after checking which games are there if asked.
-    /// Rows are only replaced when something changed, so focus stays.
-    fn show_recents(&mut self, ui: &AppWindow, check: bool) {
-        if check && !self.recents.refresh() {
-            return;
-        }
+    fn show_recents(&mut self) {
         self.menu.invalidate();
-        ui.set_recent_games(self.recents.project());
+        self.recents.project();
     }
 
     fn open_recent(&mut self, ui: &AppWindow, row: usize) {
@@ -424,10 +421,15 @@ impl Desktop {
         let Some(game) = self.recents.games().get(row).cloned() else {
             return;
         };
-        // It may have gone since Home last looked.
-        self.show_recents(ui, true);
+        // A missing game may be back, or a listed one gone.
+        if self.recents.refresh() {
+            self.show_recents();
+        }
         if game.is_file() {
             self.open(ui, game, GameOpen::Recent);
+        } else {
+            self.message = ui.global::<crate::PlayerMessages>().get_recent_missing();
+            self.observe(ui, false);
         }
     }
 
@@ -444,7 +446,7 @@ impl Desktop {
                 row.min(rows - 1) as i32
             });
             self.message = SharedString::default();
-            self.show_recents(ui, false);
+            self.show_recents();
         } else {
             self.message = ui.global::<crate::PlayerMessages>().get_recent_not_saved();
         }
@@ -512,9 +514,6 @@ impl Desktop {
                         self.keyboard.project(ui);
                     }
                     self.modifiers = ModifiersState::empty();
-                } else if self.view.phase == Phase::Home {
-                    // A missing game may be back, or a listed one gone.
-                    self.show_recents(ui, true);
                 }
                 self.publish_keys();
             }
@@ -916,7 +915,7 @@ impl Desktop {
             recents |= self.recents.refresh();
         }
         if recents {
-            self.show_recents(ui, false);
+            self.show_recents();
         }
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None

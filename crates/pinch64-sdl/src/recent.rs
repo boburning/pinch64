@@ -89,30 +89,40 @@ impl Recent {
         &self.games
     }
 
+    /// The list with this game first. A path too long to keep is left out.
+    pub fn with(&self, game: &Path) -> Self {
+        let mut games = self.without(game).games;
+        if encode(game).is_some() {
+            games.insert(0, game.to_owned());
+            games.truncate(LIMIT);
+        }
+        Self { games }
+    }
+
+    pub fn without(&self, game: &Path) -> Self {
+        let mut games = self.games.clone();
+        games.retain(|known| known != game);
+        Self { games }
+    }
+
     /// Put a game first. Returns the list as written.
     pub fn add(profile: &Path, game: &Path) -> Result<Self, WriteStateError> {
-        Self::update(profile, |games| {
-            games.retain(|known| known != game);
-            if encode(game).is_some() {
-                games.insert(0, game.to_owned());
-                games.truncate(LIMIT);
-            }
-        })
+        Self::update(profile, |recent| recent.with(game))
     }
 
     /// Returns the list as written.
     pub fn forget(profile: &Path, game: &Path) -> Result<Self, WriteStateError> {
-        Self::update(profile, |games| games.retain(|known| known != game))
+        Self::update(profile, |recent| recent.without(game))
     }
 
     // Another player on the same profile can write between the read and
     // the write. Apply the change to its list instead of replacing it.
-    fn update(profile: &Path, change: impl Fn(&mut Vec<PathBuf>)) -> Result<Self, WriteStateError> {
+    // A writer holding the lock is retried briefly too.
+    fn update(profile: &Path, change: impl Fn(&Self) -> Self) -> Result<Self, WriteStateError> {
         let mut attempts = 0;
         loop {
             let current = Self::load(profile)?;
-            let mut next = current.clone();
-            change(&mut next.games);
+            let next = change(&current);
             if next == current {
                 return Ok(next);
             }
@@ -122,9 +132,14 @@ impl Recent {
             }
             match SETTINGS.save(profile, &payload, || Ok(Self::load(profile)? == current)) {
                 Err(WriteStateError::BeforeReplacement(error))
-                    if error.kind() == io::ErrorKind::AlreadyExists && attempts < 2 =>
+                    if attempts < 4
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::AlreadyExists | io::ErrorKind::WouldBlock
+                        ) =>
                 {
                     attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 // The new list is visible. History needs no stronger promise.
                 Ok(()) | Err(WriteStateError::DirectorySync(_)) => return Ok(next),
@@ -270,6 +285,25 @@ mod tests {
             assert!(Recent::forget(profile, Path::new("/a")).is_err());
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn a_change_waits_briefly_for_another_writer() {
+        let TestProfile(profile) = &TestProfile::new();
+        Recent::add(profile, Path::new("/a.z64")).unwrap();
+        let lock = fs::File::options()
+            .write(true)
+            .open(profile.join("recent.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            drop(lock);
+        });
+        let added = Recent::add(profile, Path::new("/b.z64")).unwrap();
+        writer.join().unwrap();
+        assert_eq!(names(&added), ["/b.z64", "/a.z64"]);
+        assert_eq!(Recent::load(profile).unwrap(), added);
     }
 
     #[test]

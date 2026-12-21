@@ -193,9 +193,8 @@ impl Desktop {
         };
         if accepted {
             // Only an ordinary start is a game to come back to.
-            if launch == Launch::Play {
-                self.recents.opening(game);
-            }
+            self.recents
+                .opening((launch == Launch::Play).then_some(game));
             self.recovery = None;
             self.setup.launched(launch);
             ui.set_game_name(name.into());

@@ -3371,12 +3371,12 @@ fn recent_games_on_home() {
     let alpha = button(&ui, "Alpha.z64");
     assert_eq!(alpha.accessible_enabled(), Some(true));
     assert_eq!(alpha.accessible_description().unwrap(), "/games");
-    // A missing game can't start, but stays listed with a way to remove it.
+    // A missing game stays listed, can be looked for again, or removed.
     let beta = button(&ui, "Beta.z64 (not found)");
-    assert_eq!(beta.accessible_enabled(), Some(false));
+    assert_eq!(beta.accessible_enabled(), Some(true));
     assert_eq!(
         beta.accessible_description().unwrap(),
-        "Not found in /media/usb"
+        "Not found in /media/usb. Choose it to look again."
     );
     let forget = button(&ui, "Forget");
     assert_eq!(
@@ -3384,8 +3384,18 @@ fn recent_games_on_home() {
         "Remove Beta.z64 from recent games"
     );
     alpha.invoke_accessible_default_action();
+    beta.invoke_accessible_default_action();
     forget.invoke_accessible_default_action();
-    assert_eq!(calls.take(), [("open", 0), ("forget", 1)]);
+    assert_eq!(calls.take(), [("open", 0), ("open", 1), ("forget", 1)]);
+    // Tab reaches every row, found or not, and its Forget button.
+    tap(Key::Tab);
+    tap(Key::Tab);
+    tap(Key::Return);
+    tap(Key::Tab);
+    tap(Key::Return);
+    tap(Key::Tab);
+    tap(Key::Return);
+    assert_eq!(calls.take(), [("open", 0), ("open", 1), ("forget", 1)]);
 
     // After Forget, focus moves to the row that takes its place...
     ui.set_recent_focus(0);
@@ -3396,7 +3406,7 @@ fn recent_games_on_home() {
     settle();
     assert_eq!(ui.get_recent_focus(), -1);
     tap(Key::Return);
-    assert_eq!(calls.take(), [("forget", 0)]);
+    assert_eq!(calls.take(), [("open", 0)]);
     ui.set_recent_focus(0);
     ui.set_recent_games(games(vec![game("Alpha.z64", "/games", true)]));
     settle();
@@ -3455,10 +3465,24 @@ fn recent_games_on_home() {
         rows(&ui),
         [("Gone.z64".into(), false), ("Kept.z64".into(), true)]
     );
-    // A missing game is not opened, even if Home still showed it there.
+    // A missing game is not opened, and Home says so.
     ui.invoke_open_recent(0);
-    assert!(ui.get_screen().home && !ui.get_screen().waiting);
-    button(&ui, "Forget").invoke_accessible_default_action();
+    let screen = ui.get_screen();
+    assert!(screen.home && !screen.waiting);
+    assert!(screen.status.contains("still missing"), "{}", screen.status);
+    // A game that went missing since Home looked is found out on choosing it.
+    std::fs::rename(&kept, directory.path().join("away")).unwrap();
+    ui.invoke_open_recent(1);
+    assert!(!ui.get_screen().waiting);
+    assert_eq!(
+        rows(&ui),
+        [("Gone.z64".into(), false), ("Kept.z64".into(), false)]
+    );
+    // It is back, and the same row reflects that.
+    std::fs::rename(directory.path().join("away"), &kept).unwrap();
+    ui.invoke_open_recent(0);
+    assert_eq!(rows(&ui)[1], ("Kept.z64".into(), true));
+    ui.invoke_forget_recent(0);
     assert_eq!(rows(&ui), [("Kept.z64".into(), true)]);
     assert_eq!(
         pinch64_player::Recent::load(&profile).unwrap().games(),
