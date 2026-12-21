@@ -3297,6 +3297,24 @@ fn open_game_carries_the_home_result() {
         open.accessible_description().unwrap(),
         "Couldn’t read settings."
     );
+    // A save recovery result from Home follows the warning, as on screen.
+    ui.set_recovery(RecoveryView {
+        status: RecoveryStatus::Imported,
+        ..Default::default()
+    });
+    assert_eq!(
+        open.accessible_description().unwrap(),
+        "Couldn’t read settings. Cartridge save imported. Open the game to continue. Controller Paks are separate."
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            &ui,
+            "Cartridge save imported. Open the game to continue. Controller Paks are separate."
+        )
+        .next()
+        .is_some()
+    );
+    ui.set_recovery(RecoveryView::default());
     ui.set_settings_warning("".into());
     ui.hide().unwrap();
 }

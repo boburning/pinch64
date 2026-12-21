@@ -74,6 +74,27 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
     });
     ui.show().unwrap();
     draw(ui);
+    // A Home recovery result keeps its translation, on screen and on the
+    // focused Open game.
+    ui.set_recovery(RecoveryView {
+        status: RecoveryStatus::Imported,
+        ..Default::default()
+    });
+    draw(ui);
+    let description = ElementHandle::find_by_accessible_label(ui, &open)
+        .find_map(|e| e.accessible_description())
+        .unwrap();
+    assert_eq!(description.contains('⟦'), translated, "{description}");
+    assert!(
+        description.contains(if translated {
+            "Çårtrîdgé"
+        } else {
+            "Cartridge save imported."
+        }),
+        "{description}"
+    );
+    ui.set_recovery(RecoveryView::default());
+    draw(ui);
     let x = center(ui, &open);
     let setup_x = center(ui, &setup);
     if width > 500. {
