@@ -333,6 +333,17 @@ pub fn open_game_boy(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, Error>
     let probe = &mut magic[..len.min(4) as usize];
     source.read_exact(probe)?;
     if !matches!(&magic, b"PK\x03\x04" | b"PK\x05\x06") {
+        // A damaged archive can pass the raw cartridge size and mapper
+        // checks. Never mount the container itself or key a save by it.
+        if &magic == b"PK\x07\x08" {
+            return Err(Error::Unsupported("split ZIP archives are unsupported"));
+        }
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            return Err(invalid_zip("missing ZIP signature"));
+        }
         if len > GAME_BOY_ROM_LIMIT as u64 {
             return Err(Error::Limit("the Game Boy ROM exceeds 8 MiB"));
         }

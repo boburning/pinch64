@@ -180,6 +180,24 @@ fn each_controller_keeps_its_cartridge_and_a_file_from_another_emulator() {
 }
 
 #[test]
+fn a_damaged_or_split_zip_cannot_mount_as_a_raw_cartridge() {
+    let scratch = scratch("game-boy-invalid-zip");
+    let game = counter_game(&scratch, 0);
+    let profile = scratch.0.join("profile");
+    // Both containers would pass the core's raw ROM size and mapper checks.
+    for (name, prefix) in [("bad.ZiP", [0; 4]), ("split.gb", *b"PK\x07\x08")] {
+        let path = scratch.0.join(name);
+        let mut bytes = vec![0; 0x8000];
+        bytes[..4].copy_from_slice(&prefix);
+        fs::write(&path, bytes).unwrap();
+        assert!(matches!(
+            boot_transfer(&game, &profile, [Some(&path), None, None, None]),
+            Err(Problem::ReadGameBoy)
+        ));
+    }
+}
+
+#[test]
 fn a_zipped_cartridge_shares_the_save_of_its_raw_rom() {
     use std::io::Write;
     let scratch = scratch("game-boy-zip");
