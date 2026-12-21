@@ -1995,6 +1995,12 @@ native acceptance additionally requires actual generated code or substitutions
 to execute. Earlier useful evidence can merge while native qualification remains
 incomplete.
 
+The exact observation and ordinary-continuation cases below qualify shared-machine
+claims. A D30 separate runtime uses the [prepared gameplay and transfer cases](#prepared-native-gameplay-and-transfer)
+for its declared behavior. Preserve applicable shared invariants, but do not
+require identical internal state across different contracts or use that distinction
+to excuse a mismatch within an equivalence claim.
+
 | Case | Required observation |
 | --- | --- |
 | Mixed arithmetic, memory and control flow | A useful compiled region runs; precise faults, mode changes, exits and ordinary fallback preserve independently specified effects. Report generated work and guard/reconstruction cost. |
@@ -2036,7 +2042,7 @@ build, native entry or high coverage percentage is not whole-game acceptance.
 | Portability | Scope actual native execution, ABI/code publication, denied executable memory and cache synchronization by OS/architecture. A cross-build does not qualify the host. No-JIT claims must exercise the compiler-disabled path and applicable platform loading rules. |
 | Generality | Freeze a shared implementation before a withheld engine/mechanism, test variants and changed code, and record additional manual work. A related-engine pair is useful transfer evidence but does not establish library-wide automation. |
 
-For comparative execution, the [benchmark runner](../tools/bench/README.md#compare-cpu-execution-strategies)
+For comparative execution within the same machine contract, the [benchmark runner](../tools/bench/README.md#compare-cpu-execution-strategies)
 preserves exact guest observations while retaining validated per-run engine
 measurements separately. Its CPU native fraction is
 `native_retired / (native_retired + reference_retired)` when available and nonzero
@@ -2064,6 +2070,50 @@ technique. Compare the best qualified ordinary implementation, include failed
 controls and regressions, and retain an adopt/narrow/defer/reject result. Do not
 set an arbitrary universal native-coverage target or silently raise existing
 player budgets to make a proposed backend pass.
+
+### Prepared native gameplay and transfer
+
+E20 uses the [existing #3/#4 delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+and [declared runtime ownership](ARCHITECTURE.md#prepared-native-runtime). Consume
+E17/E18 results where applicable; their completion, a faster production JIT,
+persistent caching and whole-M5 closure are not entry gates. This is experimental
+qualification, not approval to ship another runtime or expand beta scope.
+
+Before implementation, reproduce the current default interpreter/player baseline,
+choose the exact first-game route and a materially different second workload,
+then declare numerical route-level success and stop criteria, a finite work budget,
+and admitted behavior. Existing native CPU measurements are secondary comparisons;
+paraLLEl-RDP is a renderer, not the CPU baseline. Reuse existing tools where their
+observations match the contract. Exact state/report comparisons remain required
+for equivalence claims; different-runtime claims require independently specified
+game outcomes, timing, input, progress, audio and targeted semantic cases.
+
+| Question | Evidence required for the prepared-runtime proof |
+| --- | --- |
+| Useful native gameplay | Complete a bounded interactive objective with intended game progression and the route's required video/audio. Identify generated CPU work, native service work and interpretation separately; report RSP execution independently. Boot, displayed frames and high native coverage alone do not close the proof. |
+| Incomplete coverage | Exercise translated code entering an unprepared path and returning inside the declared runtime without lost or repeated effects. Cover relevant indirect targets, loaded code and visibility/lifetime assumptions. A narrower supported route is a narrower result; it cannot stand in for hybrid fallback. |
+| Lifecycle and progress | Demonstrate input, stop, relaunch and actual ordinary save/reload, preserving originals. Record pause/reset/failure behavior, pending operations and callbacks. Ordinary save compatibility does not establish checkpoint or mid-session cross-runtime transfer. |
+| Preparation and cost | Record original-ROM analysis, imported/shipped exact-revision facts, execution-learned facts, manual descriptions and behavioral patches. Measure preparation, time to first playable state, first session, repeat launch, invalidation/rebuild, peak/steady memory and artifact size. Identify exactly what is reused; in-memory preparation does not prove cross-launch persistence. |
+| Practical benefit | Use repeated paired routes sufficient to resolve the declared gain. Include sustained progression, CPU headroom, frame-time tails, audio continuity and fallback cost, with paced/unpaced mode explicit. At a 1× cap, lower CPU use or fewer stalls can be the benefit. Longer preparation must repay its cost through an identified outcome; retain failed controls and remaining limits. |
+
+An existing prepared title is a useful integration control. Its imported facts
+do not establish automatic discovery. Freeze the runtime, translator modifications,
+integration bridge, generic recognizers and preparation implementation before the
+different-engine or service-pattern workload. Declare which per-game knowledge
+inputs may change through the existing interface. Record common code reused
+unchanged, automatically discovered and learned facts, imported/shipped facts,
+manual data/adapters and behavioral patches separately, including acquisition,
+validation and maintenance effort. A runtime fork or title-specific behavior
+cannot silently count as generic transfer. A shared-code change fails the original
+frozen trial; retain the result and use a fresh holdout after any justified repair.
+
+Exercise missing or wrong-revision knowledge, changed bytes and loaded-instance
+validity where relevant. Runtime reuse and automatic preparation have separate
+outcomes. Record adopt, adapt, narrow or reject before product integration. A
+second successful workload supports continuation, not library-wide compatibility.
+Snapshots, replay, rewind, netplay, achievements, Android and libretro require
+their own qualification when claimed. Define their state/resumption implications
+early without requiring all feature implementations for the initial proof.
 
 ### Bounded generated native comparison
 
@@ -3215,7 +3265,7 @@ it exposes. Measure total benefit after recognition, guards, state transfer and
 maintenance cost. A failed specialization may still justify an ordinary compiler
 improvement without authorizing substitution.
 
-The separate E18 service experiment starts when an authored program can exercise
+The E18 authored service experiment starts when an authored program can exercise
 the selected service interaction and real compiled callbacks. It does not require
 whole-game support, all M2/M3 closure, cache adoption or beta delivery. Use a guest
 baseline with a timer, message queue, yield/resume and a supported dynamic-code or
@@ -3240,6 +3290,11 @@ output, input, hosts and distribution. Check ordinary-save compatibility through
 preserved originals and cold game reloads in every claimed direction. Checkpoints,
 replay, rewind, netplay, achievements and libretro each retain their actual feature
 contract. A matching save size or a successful export does not qualify them.
+
+The independently claimable E20 [prepared-runtime proof](#prepared-native-gameplay-and-transfer)
+may establish feasibility through real-game integration under its declared
+contract. It consumes the scoped authored results without waiting for a positive
+completion of the older E18 path.
 
 ### Transfer and maintenance evidence
 

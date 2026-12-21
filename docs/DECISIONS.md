@@ -45,8 +45,8 @@ result; they are not an obligation to ship every candidate.
 | D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
 | D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Keep normal play approachable and offline. Derive and explain effective settings from the applicable owner, capability, user intent and qualified evidence. Protect progress through failure and expose meaningful override and recovery. Reuse D22 and D24–D26, preserve beta scope, and qualify claims at the affected adapter. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
 | D28 | Common enhancements through qualified presentation and opt-in game changes | Approved staged roadmap; implementation unqualified | Reuse existing resolution, pacing, input and progress owners. M6-20 owns visual enhancements; M6-25 owns scoped game changes and cheats, using M6-19 when content is patched. Preserve native defaults, frontend ownership and beta gates. [Scope and acceptance](ENHANCEMENTS.md) |
-| D29 | Generalized whole-game recompilation, native execution and program understanding | Approved long-term objective; staged implementation | Original ROMs should benefit from increasingly automatic analysis and the best qualified combination of execution strategies, without requiring per-game ports or metadata. Build on shared machine semantics, compilation and knowledge; demonstrate reuse and withheld-case benefit. Complete compiled-only conversion remains unproved and is not a beta gate. [Delivery boundaries](#d29-delivery-boundaries) |
-| D30 | Qualified native specialization and early native-service feasibility | Approved experiments and staged direction; no runtime adoption claimed | M6-02 separates one equivalent routine, an early authored timer/queue/yield/callback experiment and later native-game delivery. Shared-machine classification requires ordinary guest continuation at every exposed boundary with substitutions disabled; otherwise define and qualify a separate runtime contract. [Delivery boundaries](#d30-delivery-boundaries) |
+| D29 | Generalized whole-game recompilation, native execution and program understanding | Approved long-term objective; December 20 preparation/runtime priority | Original-ROM play should benefit from increasingly automatic preparation and qualified mixed execution without player-supplied symbols, source or per-game port projects. Validated imported, shipped, inferred and learned facts may assist it. Prioritize reusable native gameplay and frozen transfer under #3/#4; account separately for manual facts and behavioral patches. Complete compiled-only conversion remains unproved and is not a beta gate. [Delivery boundaries](#d29-delivery-boundaries) |
+| D30 | Qualified native specialization, services and prepared runtime feasibility | Approved experiments; December 20 reuse-first proof; no production runtime adoption claimed | Preserve E17/E18 evidence and independently evaluate E20: reuse components, run useful prepared-native gameplay, freeze for a different workload, then decide adoption. Shared-machine classification still requires ordinary guest continuation at every exposed boundary with substitutions disabled; a separate runtime declares and qualifies its own contract. [Delivery boundaries](#d30-delivery-boundaries) |
 | D31 | Persistent machine snapshots in the core, bound to one core build | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility; this is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from this build's encoder. Revisit with a versioned schema when states must survive core updates or come from untrusted peers. |
 | D32 | The first PC beta renders at fixed native 1× without automatic quality | Approved by the owner, December 18, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
 
@@ -106,6 +106,11 @@ test matrix or implicit physical-device qualification.
 
 ## D21 delivery boundaries
 
+The shared lowering, scheduler and lifetime requirements here govern compilation
+that preserves the ordinary machine contract. M3-08/09 retain that scope. A D30
+prepared-runtime experiment declares its own execution and artifact boundaries;
+its initial preparation belongs to M6-01/02, not implicitly to M3-08/09.
+
 | Stage | Work packages | Evidence boundary |
 | --- | --- | --- |
 | Common contracts | M0-02 | Define exits, state and unfinished operations for the implemented diagnostic subset. |
@@ -113,7 +118,7 @@ test matrix or implicit physical-device qualification.
 | Persistent reuse | M3-08 / E12 | Optional late-M3 evaluation after safe lifetime; validate artifacts and measure cold/warm benefit. |
 | Preparation of known code | M3-09 / E14 | Optional after relevant safe lifetime. In-memory preparation does not wait for a persistent-cache decision; include adopted reuse in the comparison when available. Measure local observed code first, then the incremental value of exact-revision hints. |
 | Broader static discovery | M6-01 / E15 | Start useful diagnostic/offline analysis on runnable slices; execution experiments consume the relevant compiler and code-lifetime behavior. Qualify later product claims on their actual host/runtime. |
-| Native specialization, services and exports | M6-02 / E17–E18 | D30 separates early authored feasibility from later game, runtime and distribution qualification. Whole-M5 completion and optional cache adoption are not research prerequisites. |
+| Native specialization, services and prepared runtimes | M6-02 / E17–E18, E20 with M6-01 | D30 separates existing routine/service evidence, independently claimable prepared-native gameplay and transfer, and later product qualification. Whole-M5 completion, a production JIT speedup and optional cache adoption are not research prerequisites. |
 
 Portable state cannot depend on generated host code. ROM identity alone does not validate a translation: guest-visible instructions, mapping/mode, target features and compiler/contract identity matter. A service-replacing native-port runtime does not automatically inherit snapshots, deterministic replay, rewind or libretro support. Persistent caching and preparation can be deferred without blocking M3 or beta.
 
@@ -130,6 +135,10 @@ experiments. See the [ecosystem strategy](ECOSYSTEM.md).
 M0-02 defines the guest/host measurement seam. M3-04/M3-05 and E16 establish available controls, state/history preservation and transition costs; M3-07 measures attributable costs. M4-04 supplies pacing and audio/deadline observations before the shared policy is implemented. Under D32 the first beta ships without it: M4-08 delivers the fixed native setting and M6-27 implements the policy later. M4-05/M4-06 integrate Android/libretro, and M5-04 qualifies sustained behavior.
 
 Live resolution changes remain conditional on renderer evidence. A fixed-scale or launch-only configuration is a valid baseline. Automatic mode cannot change guest clocks, timing/accuracy, required graphics behavior, or execution runtime. It separates temporary settings and learned hints from manual preferences, respects frontend ownership, and explains insufficient resources. It neither requires optional D21 caching nor adds another renderer/compiler prerequisite.
+
+Any future automatic runtime selection at launch needs a separate product
+decision covering content, features, progress and recovery. It is not D22 quality
+control; experimental native sessions are selected explicitly.
 
 ## D23 delivery boundaries
 
@@ -274,15 +283,26 @@ qualified slices ship without waiting for every optional enhancement.
 
 ## D29 delivery boundaries
 
-The December 10, 2026 owner approval makes shared homegrown execution technology
-an explicit product objective. The December 13 whole-game initiative expands it
-to increasingly automated analysis, recompilation and native execution of original
-ROMs, without requiring dedicated per-game ports, symbols or source. Static,
-dynamic and hybrid compilation, interpretation and native services are techniques
-to evaluate, not exclusive product identities. Retain the existing Rust machine, separate CPU/RSP
-semantics, Cranelift starting choice, paraLLEl-RDP renderer and frontend contracts.
-Pinch64 owns N64-specific execution, analysis, validity and scheduling decisions;
-established compiler, rendering and host libraries remain useful dependencies.
+The December 10, 2026 shared-execution direction and December 13 whole-game
+initiative establish increasingly automated analysis, recompilation and native
+execution of original ROMs. The December 20 owner-approved revision makes
+reusable preparation and useful native gameplay the next #3/#4 research result,
+followed by a frozen different-workload test. Static, dynamic and hybrid
+compilation, interpretation and native services remain techniques to evaluate.
+Retain the ordinary Rust machine, separate CPU/RSP semantics, Cranelift starting
+choice, paraLLEl-RDP and the Slint product. A bounded D30 experiment may adopt or
+adapt established translator/runtime components without using the current
+Cranelift hot path. Pinch64 owns the integrated contracts; the experiment does
+not select another permanent production compiler or runtime.
+
+Players must not need to supply symbols, source or manual annotations, or manage
+separate per-game ports. Validated imported, shipped, inferred and
+execution-learned facts may assist preparation. Record provenance, applicability,
+manual work and revalidation cost separately from title-specific behavioral
+patches. Known exact-revision information may bootstrap an integration control;
+that result alone does not demonstrate automatic preparation. Missing or rejected
+optional knowledge preserves ordinary supported launch; any fallback within an
+active native session must obey that runtime's declared contract.
 
 Use recovered symbols, sections, load lifetimes and observed execution first for
 a concrete diagnostic or compiler consumer. Descriptive evidence does not
@@ -301,28 +321,35 @@ Cranelift remains the first backend and already supports AOT; another compiler
 must demonstrate a useful net benefit. Qualified strategy selection inside one
 machine contract is distinct from D22's prohibited automatic runtime replacement.
 
-Demand JIT, preparation and broader translated regions share semantic lowering
-and code lifetime. Measure mixed-region execution and orchestration costs before
-expanding optimizations. Research succeeds when fixes, knowledge or mechanisms
-transfer: freeze an implementation before a withheld workload, reject near
-matches, and record per-game work and revision/compiler/timing revalidation cost.
+Within the ordinary machine, demand JIT, preparation and broader translated
+regions share semantic lowering and code lifetime. Separate runtimes can share
+validated knowledge, diagnostics, tests and suitable application services without
+sharing live execution layout, helper boundaries or scheduling. Research succeeds
+when fixes, knowledge or mechanisms transfer: freeze the runtime, translator
+changes, integration bridge, generic recognizers and preparation implementation
+before a withheld workload. Record allowed per-game facts, behavioral patches,
+rejected near matches and revision/compiler/timing revalidation cost. A shared
+implementation change after the freeze requires a new holdout for a transfer claim.
 Native findings must improve shared analysis, compilation, machine behavior or
 regressions, and machine observations must improve native preparation or diagnosis.
 
 The [delivery sequence](IMPLEMENTATION_PLAN.md#unified-execution-delivery) retains
-M0–M6 and current owners. Product input, saves, pacing, the Slint migration and libretro
+M0–M6 and current owners. Product input, saves, pacing, the Slint player and libretro
 advance alongside research. Optional analysis/cache/native outcomes do not change
 beta scope, D23 host qualification, D22 quality authority or offline operation.
 
 ## D30 delivery boundaries
 
-M6-02 owns three independently claimable stages: one native routine under the
-shared-machine contract (E17), an early authored native-service feasibility
-experiment (E18), then a selected native-game slice and a second-game reuse check.
-Entry depends on the executable behavior the slice consumes. The service
-experiment needs compiled callbacks and the selected timer/message/yield
-interaction; it does not wait for all-M2/all-M5 closure, optional persistence,
-whole-game support or a production JIT speedup.
+M6-02 retains one native routine under the shared-machine contract (E17) and
+authored native-service feasibility (E18). Their delivered findings remain scoped
+inputs. With M6-01, E20 independently evaluates a prepared native runtime: choose
+components and declare ownership, run a useful real-game route, freeze for a
+different engine/service workload, then decide reuse, adapt, narrow or reject.
+The [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+and [evidence](TESTING.md#prepared-native-gameplay-and-transfer) own that proof.
+Entry depends on the behavior it consumes, not a positive old E17/E18 result,
+all-M2/all-M5 closure, optional persistence, whole-game support or a production
+JIT speedup. Existing fixtures need only the additional cases the candidate uses.
 
 A specialization must refuse unsupported cases before effects and preserve
 aliasing, faults, relevant flags, memory observers, timing and debug boundaries.
@@ -346,14 +373,32 @@ progress, checkpoints, replay, rewind, netplay, achievements, libretro and host
 lifecycle before advertising them. Ordinary-save compatibility is a separate
 claim from checkpoint compatibility. D22 never changes runtime to reach a target.
 
-A positive experiment can advance to one exact game revision, then a second
-game with a different engine or service pattern on the same shared implementation
-revision. Record common code, per-game data, adapters, maintenance and feedback
-in both directions. A native export declares whether it keeps machine semantics
-or uses the separate contract. Broad libultra replacement and task-specific
-graphics/audio substitution in the default machine are not approved by this
-experiment. Each stage ends with executable evidence and an adopt, narrow,
-defer or reject decision; an API stub or architecture diagram cannot close it.
+Plan state ownership and resumability before implementation, including pending
+work, callbacks and host stacks/threads. Full checkpoint and advanced-feature
+implementations are not gates for the first gameplay proof. Exercise native to
+interpreted to native execution inside the declared runtime; transferring a
+running session to the exact emulator requires separate conversion evidence.
+
+E20 measures gameplay, input, audio, ordinary save/reload, preparation and
+fallback costs, resource bounds and manual intervention. A longer initial
+preparation is permitted when its benefit is demonstrated. The second workload
+uses the frozen shared implementation and the declared knowledge interface;
+separate runtime forks or uncounted behavioral patches do not prove reuse.
+Record feedback in both directions between machine observations and native work.
+Only after that evidence and an adoption decision does the existing Slint/player,
+save, audio and package ownership qualify an optional product path. D22 is
+unchanged. Broad service/task substitutions in the default machine, new beta
+gates, paid capacity and production runtime adoption are not authorized here.
+An API stub, first frames or preparation alone cannot close the gameplay proof.
+
+## D31 delivery boundaries
+
+The core-build-bound snapshot encoding governs the current machine's persisted
+state. It does not prescribe a separate runtime's live execution layout or require
+per-instruction state materialization. A D30 runtime must identify its own
+checkpoint state, version/identity and restoration contract before claiming that
+feature. Current machine snapshots retain their completeness and independence
+from generated artifacts; no cross-runtime or cross-build compatibility is implied.
 
 ## D32 delivery boundaries
 
