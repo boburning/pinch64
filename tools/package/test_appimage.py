@@ -227,11 +227,11 @@ class SourceBundle(unittest.TestCase):
         index_path = directory / "SOURCES.json"
         index = json.loads(index_path.read_bytes())
         index["sources"][name] = hashlib.sha256(data).hexdigest()
-        index_path.write_text(json.dumps(index, sort_keys=True, indent=2) + "\n")
+        index_path.write_bytes((json.dumps(index, sort_keys=True, indent=2) + "\n").encode())
         with self.assertRaisesRegex(appimage.Failure, "unexpected SHA-256"):
             appimage.check_extracted_sources(directory)
         index["runtime"] = "b" * 40
-        index_path.write_text(json.dumps(index, sort_keys=True, indent=2) + "\n")
+        index_path.write_bytes((json.dumps(index, sort_keys=True, indent=2) + "\n").encode())
         with self.assertRaisesRegex(appimage.Failure, "pinned build inputs"):
             appimage.check_extracted_sources(directory)
 
@@ -249,7 +249,7 @@ class SourceBundle(unittest.TestCase):
                 with unittest.mock.patch.object(sys, "argv", ["appimage.py", "prepare-sources", str(directory)]):
                     with unittest.mock.patch.object(sys, "stdout", io.StringIO()):
                         self.assertEqual(appimage.main(), 0)
-                download.assert_called_once_with(alpine[1], alpine[2], directory / alpine[0])
+                download.assert_called_once_with(alpine[1], alpine[2], directory.resolve() / alpine[0])
                 with unittest.mock.patch.object(sys, "stdout", io.StringIO()):
                     appimage.prepare_sources(directory)
                 self.assertEqual(download.call_count, 1)

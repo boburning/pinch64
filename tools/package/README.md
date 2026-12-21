@@ -284,6 +284,12 @@ one runtime-source collection, merged core symbols ZIP and `SHA256SUMS`.
 GitHub also supplies its own two source-code links; these do not replace the
 vendored corresponding source. `NOTES.md` becomes the release description and is
 not an uploaded asset.
+The plan job also inspects the selected commit's `RELEASE_CONTRACT` declaration
+through `plan --release-tools`, without executing that script. An older passing
+commit can predate the workflow's required commands or source handoff. A scheduled
+run skips it before any builds with an explicit compatibility reason; manual
+dispatch fails with instructions to wait for a compatible commit's `Required`.
+Keep this declaration and workflow consumers aligned when changing their interface.
 Pass the Linux core artifact folder first. Keep each player's
 `.source-sha256` beside it. Assembly checks both players against the actual
 source archive from the Linux core job, including the renderer and vendored

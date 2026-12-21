@@ -88,6 +88,51 @@ class Cli(unittest.TestCase):
             ).stdout
         self.assertEqual(out.splitlines(), ["tag=v0.2.0-preview.2", "build=true", f"latest={B}"])
 
+    def selected_tools_plan(self, event, source):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cargo, tags, script = root / "Cargo.toml", root / "tags", root / "release.py"
+            cargo.write_text('[workspace.package]\nversion = "0.1.0"\n')
+            tags.write_text(f"{B}\trefs/tags/v0.1.0-preview.3\n")
+            script.write_text(source)
+            return subprocess.run(
+                [sys.executable, "-I", "-B", release.__file__, "plan", "--event", event,
+                 "--ref", "refs/heads/main", "--commit", A, "--tags", tags, "--cargo-toml", cargo,
+                 "--release-tools", script], capture_output=True, text=True,
+            )
+
+    def test_schedule_skips_an_older_selected_tool_revision_before_building(self):
+        # Older releases provided plan/assemble but no workflow contract or new
+        # commands. The source is inspected rather than imported or executed.
+        legacy = 'import argparse\nraise RuntimeError("must not execute selected tools")\n'
+        result = self.selected_tools_plan("schedule", legacy)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "tag=v0.1.0-preview.4", "build=false", f"latest={B}", "reason=release-tools",
+        ])
+
+    def test_manual_run_explains_an_older_selected_revision_without_building(self):
+        result = self.selected_tools_plan("workflow_dispatch", "# legacy tools without a contract\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("selected commit lacks release-tool contract", result.stderr)
+        self.assertIn("wait for Required on a compatible main commit", result.stderr)
+        self.assertNotIn("build=true", result.stdout)
+
+    def test_compatible_selected_revision_keeps_scheduled_and_manual_builds(self):
+        for event in ("schedule", "workflow_dispatch"):
+            result = self.selected_tools_plan(event, Path(release.__file__).read_text())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["tag=v0.1.0-preview.4", "build=true", f"latest={B}"])
+
+    def test_contract_requires_one_literal_declaration_not_a_comment_or_dynamic_value(self):
+        for source in ('# RELEASE_CONTRACT = "pinch64-release/v2"\n',
+                       'RELEASE_CONTRACT = "pinch64-release/future"\n',
+                       'RELEASE_CONTRACT = get_contract()\n',
+                       'RELEASE_CONTRACT = "pinch64-release/v2"\n' * 2,
+                       'this is not valid Python !'):
+            with self.subTest(source=source):
+                self.assertFalse(release.compatible_tools(source))
+
 
 TAG = "v0.1.0-preview.4"
 RUNTIME_SOURCES = [
@@ -552,6 +597,11 @@ class Assemble(unittest.TestCase):
 class ReleaseWorkflow(unittest.TestCase):
     def test_the_two_players_feed_the_same_preview_as_the_cores(self):
         workflow = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        planning = workflow.split("\n  plan:\n")[1].split("\n  linux:\n")[0]
+        self.assertIn('git show "$commit:tools/package/release.py" > "$RUNNER_TEMP/selected-release.py"', planning)
+        self.assertIn('--release-tools "$RUNNER_TEMP/selected-release.py"', planning)
+        self.assertIn('if [[ $reason == release-tools ]]', planning)
+        self.assertIn('no packages were built', planning)
         for job, filename in (("player-linux", "player.yml"), ("player-windows", "windows-player.yml")):
             block = workflow.split(f"\n  {job}:\n")[1].split("\n\n")[0]
             self.assertIn("if: needs.plan.outputs.build == 'true'", block)

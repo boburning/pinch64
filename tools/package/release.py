@@ -23,6 +23,7 @@ Exit status: 0 on success, 1 when a step fails, 2 for a usage error.
 """
 
 import argparse
+import ast
 import hashlib
 import html
 import json
@@ -42,6 +43,9 @@ from package_inputs import Failure
 
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "https://github.com/boburning/pinch64"
+# Workflow commands and source handoff must agree with the chosen commit's tools.
+# Advance this identifier when those interfaces become incompatible.
+RELEASE_CONTRACT = "pinch64-release/v2"
 PREVIEW = r"v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*"
 REVISION = r"[0-9a-f]{40}"
 
@@ -105,6 +109,19 @@ def plan(event, ref, commit, version, tags):
     if event == "schedule" and latest and found[latest] == commit:
         return tag, False
     return tag, True
+
+
+def compatible_tools(source):
+    """Inspect the selected revision's declaration without executing its code."""
+    try:
+        module = ast.parse(source)
+    except SyntaxError:
+        return False
+    declarations = [node.value.value if isinstance(node.value, ast.Constant) else None
+                    for node in module.body if isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "RELEASE_CONTRACT"
+                            for target in node.targets)]
+    return declarations == [RELEASE_CONTRACT]
 
 
 # Built name, public name, target and manifest format, in publication order.
@@ -493,6 +510,7 @@ def main():
     planning.add_argument("--commit", required=True)
     planning.add_argument("--tags", help="`git ls-remote --tags` output; default: ask origin")
     planning.add_argument("--cargo-toml", help="the released commit's Cargo.toml; default: this checkout's")
+    planning.add_argument("--release-tools", help="the selected commit's release.py; default: this script")
     assembling = commands.add_parser("assemble")
     assembling.add_argument("--commit", required=True)
     assembling.add_argument("--tag", required=True)
@@ -523,10 +541,19 @@ def main():
                 ).stdout
             tags = remote_tags(listing)
             tag, build = plan(args.event, args.ref, args.commit, version, tags)
+            selected_tools = Path(args.release_tools) if args.release_tools else Path(__file__)
+            compatible = compatible_tools(selected_tools.read_text(encoding="utf-8"))
+            if not compatible:
+                if args.event != "schedule":
+                    raise Failure(f"selected commit lacks release-tool contract {RELEASE_CONTRACT}; "
+                                  "wait for Required on a compatible main commit")
+                build = False
             found = previews(version, tags)
             print(f"tag={tag}")
             print(f"build={'true' if build else 'false'}")
             print(f"latest={found[max(found)] if found else ''}")
+            if not compatible:
+                print("reason=release-tools")
         elif args.command == "assemble":
             changes = json.loads(Path(args.changes).read_text(encoding="utf-8"))
             for path in assemble(args.commit, args.tag, args.out, args.inputs, changes):

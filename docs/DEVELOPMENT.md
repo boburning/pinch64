@@ -1387,6 +1387,10 @@ commits whose `Required` push run passed, with the next preview number. CI
 cancels superseded `main` runs and `main` moves often, so this is often not
 the tip. It skips the night when the latest preview already has that commit
 or a later one.
+If the selected commit predates the workflow's release-tool contract, planning
+skips before any package builds and reports that compatibility reason separately.
+This keeps publication and reconstruction tools on the released revision while
+waiting for a compatible `main` commit to pass `Required`.
 GitHub turns a schedule off after 60 days without repository activity.
 
 **Manual.** Run the workflow on `main` from the Actions tab
@@ -1394,6 +1398,8 @@ GitHub turns a schedule off after 60 days without repository activity.
 number now. It fails if the latest preview already has a later commit. Pushing a
 tag such as `v0.1.0-preview.9` releases that tag's commit under the tag's name.
 Other tag names fail. Wait for `Required` on `main` before tagging.
+Manual dispatch also fails early if the selected commit lacks the workflow's
+release-tool contract; wait for `Required` on a compatible commit, then retry.
 
 **Gates.** The workflow publishes nothing unless all of these hold for the
 exact commit:
