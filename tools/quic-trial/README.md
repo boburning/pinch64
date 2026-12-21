@@ -91,7 +91,7 @@ A peer accepts links from some peers and connects to others:
 - **Schedule.** Request `r` runs every port's entry `r - DELAY`, and every
   connected port is at rest before the first, as with
   `pinch64 cartridge rollback --delay`. A peer that lacks an entry waits
-  for up to `--timeout-ms` (10 s by default). A peer resends on a link
+  for up to twice `--timeout-ms` (10 s by default). A peer resends on a link
   whenever it has sent nothing on it for 5 ms. With `--pace-hz 60` each peer
   starts request `r` no earlier than `r / 60` s after its setup ended;
   without it, each runs as fast as its entries arrive.

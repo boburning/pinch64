@@ -1826,6 +1826,9 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     if departing && !routed {
         return Err(format!("room: {case} needs --topology routed"));
     }
+    if depart_at.is_some() && !departing {
+        return Err("room: --depart-at needs --case guest-leaves or guest-vanishes".into());
+    }
     let leave_at = depart_at.unwrap_or(fields / 2);
     if departing && (leave_at == 0 || leave_at >= fields) {
         return Err("room: --depart-at is 1 to --fields - 1".into());

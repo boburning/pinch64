@@ -479,10 +479,10 @@ seat in any peer stops the whole room before any peer boots. A direct room
 refused the same faults in its last peer, but a fault between two later
 peers was found only after an earlier peer had booted. Each pinned key is
 bound to its seat, so a peer cannot claim another peer's ports. When a
-guest leaves or goes silent, the host stops the room after the last
+guest leaves or goes silent, the host stops the room before the first
 request no peer can run, the guest's held entries plus the delay, and
-tells the other guests on a stream it waits to see acknowledged. Every remaining peer
-stopped at the same request with matching state. The host's own departure
+tells the other guests on a stream it waits to see acknowledged. Every
+remaining peer stopped at the same request with matching state. The host's own departure
 still ends the room without an agreed stop.
 
 On IPv4 loopback in a 4-vCPU cloud container, all 60 runs matched a plain
