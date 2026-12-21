@@ -140,8 +140,9 @@ A peer accepts links from some peers and connects to others:
   port outside it: that seat's peer can be at most inside request
   `c + DELAY`. So the host picks P, the largest `c + DELAY + 1` over its own
   seat and each guest's seat, and no earlier than its own next check. It
-  sends `pause P` to every guest and ignores another request while one is
-  pending or after one has run. From then until a guest answers that it
+  sends `pause P` to every guest. It drops a request while a pause is
+  pending, after one has run, after a departure's stop, or when P would
+  not be before `--fields`. From then until a guest answers that it
   has heard, the host sends it no entry from `P - 1 - DELAY` on. The guest
   may already hold such entries of other ports, but not of the port that
   set its `c`, so it cannot finish request `P - 1` before it knows of the
@@ -463,7 +464,8 @@ on every target before it is adopted.
   the room without an agreed stop (host migration is M6-05).
 - Saving the stopped session's progress.
 - A pause in a direct room (a peer there that asks for one has its link
-  closed), a pause while a guest departs, a second pause, and a pause the
+  closed), a second pause, a pause while a guest departs (tested with a
+  separate build only), and a pause the
   players end rather than one of a fixed length. Control streams are not
   covered by the fault injection; delayed `pause` and `heard` messages
   were tested with a separate build only.
