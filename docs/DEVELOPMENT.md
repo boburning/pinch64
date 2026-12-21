@@ -1406,7 +1406,7 @@ the applicable SHA256SUMS digest, and `minimum` is an ancestor of (or equals)
 workflow SHA is the automation revision. The qualified SHA is the selected
 main push that passed Required. For reuse, the actual package source can
 differ from both. Use the returned tag and digest for your package.
-For example, with `tag` and `source` from that result, in a fresh directory
+For a current Slint Windows ZIP, with `tag` and `source` from that result, in a fresh directory
 outside the checkout (set `repo` to the checkout's absolute path):
 
 ```sh

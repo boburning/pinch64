@@ -36,7 +36,8 @@ class Plan(unittest.TestCase):
         }
         self.assertEqual(release.plan("schedule", "refs/heads/main", A, "0.1.0", tags), ("v0.1.0-preview.11", True))
 
-    def test_serialized_recheck_after_two_empty_preflights(self):
+    @mock.patch.object(release, "contains", return_value=True)
+    def test_serialized_recheck_after_two_empty_preflights(self, contains):
         tag = "v0.1.0-preview.2"
         tags = {tag: A}
         for event in ("schedule", "workflow_dispatch"):
@@ -63,6 +64,12 @@ class Plan(unittest.TestCase):
         self.assertEqual(release.plan(*args, releases=shipped), ("older-number", False))
         with self.assertRaisesRegex(release.Failure, "regress"):
             release.plan("workflow_dispatch", "refs/heads/main", A, "0.1.0", {}, shipped, rebuild=True)
+
+    @mock.patch.object(release, "contains")
+    def test_detached_descendant_cannot_be_reused(self, contains):
+        contains.side_effect = lambda source, minimum: (source, minimum) in {(B, A), ("main", A)}
+        with self.assertRaisesRegex(release.Failure, "regress"):
+            release.plan("schedule", "refs/heads/main", A, "0.1.0", {}, [{"source": B, "tag": "detached"}])
 
     def test_a_pushed_tag_names_itself_and_must_be_a_preview_of_this_version(self):
         self.assertEqual(release.plan("push", "refs/tags/v0.1.0-preview.7", A, "0.1.0", {}), ("v0.1.0-preview.7", True))
@@ -235,11 +242,21 @@ def publication(tag, legacy=False, source=B):
 
 
 class Discovery(unittest.TestCase):
+    def test_notes_with_similar_change_text_still_match_exactly_one_source(self):
+        item = publication(TAG, source=A)
+        changes = dict(CHANGES, commits=[{"sha": A, "message": "Built from a fresh checkout"}])
+        item["body"] = release.notes(TAG, A, "1.0.0", changes)
+        self.assertEqual(next(release.published([[item]], {TAG: A}))["source"], A)
+        item["body"] += f"\n- Built from [{B[:12]}]({release.REPOSITORY}/commit/{B})."
+        self.assertEqual(list(release.published([[item]], {TAG: A})), [])
+
     def test_paged_numeric_previews_and_contracts(self):
-        items = [publication("v1.2.0-preview.9", legacy=True), publication("v1.2.0-preview.10"), dict(publication("v1.2.0-preview.11"), draft=True),
-                 dict(publication("v1.2.0-preview.12"), prerelease=False), dict(publication("v1.2.0-preview.13"), published_at=None),
-                 dict(publication("v1.2.0-preview.14"), assets=[]), publication("v1.2.0-preview.15"), publication("v1.2.0-preview.16"), publication("v1.2.0-preview.17"),
-                 dict(publication("v1.2.0-preview.18"), tag_name="qt-sources-1")]
+        items = [publication(f"v1.2.0-preview.{number}", legacy=number == 9) for number in range(9, 19)]
+        items[2]["draft"] = True
+        items[3]["prerelease"] = False
+        items[4]["published_at"] = None
+        items[5]["assets"] = []
+        items[9]["tag_name"] = "qt-sources-1"
         items[6]["assets"].pop(-3)
         items[7]["assets"][0]["state"] = "starter"
         items[8]["assets"][0]["digest"] = "sha256:" + "a" * 64

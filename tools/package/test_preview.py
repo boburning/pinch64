@@ -53,6 +53,21 @@ class Request(unittest.TestCase):
         self.assertEqual(self.evidence["run"], URL)
         self.api.command.assert_not_called()
 
+    def test_rebuild_follows_returned_id_and_requires_matching_source(self):
+        self.api.command.return_value = mock.Mock(returncode=0, stdout=(
+            'HTTP/2.0 200 OK\n\n{"workflow_run_id":52}'))
+        self.api.get.side_effect = [
+            {"workflow_runs": []}, RUN, {"jobs": [{"name": f"Publish v1.2.0-preview.10 from {TIP}"}]}]
+        self.lookup.return_value = self.item
+        with mock.patch.object(preview.uuid, "uuid4", return_value=mock.Mock(hex="token")):
+            result = preview.request(self.api, SOURCE, self.path, True, self.end, self.evidence)
+        self.assertEqual(result["outcome"], "failed")
+        self.assertIn("disagree", result["reason"])
+        self.lookup.assert_called_once_with(SOURCE, URL)
+        self.assertIn("inputs[rebuild]=true", self.api.command.call_args.args)
+        self.assertIn(f"inputs[minimum]={SOURCE}", self.api.command.call_args.args)
+        self.assertEqual(json.loads(self.path.read_text())["id"], 52)
+
     def test_lost_response_reconciles_only_the_owned_title_on_restart(self):
         self.api.command.side_effect = TimeoutError()
         self.api.get.side_effect = [{"workflow_runs": []}, {"workflow_runs": []}]

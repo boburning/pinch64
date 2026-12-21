@@ -113,7 +113,7 @@ def plan(event, ref, commit, version, tags, releases=(), minimum="", rebuild=Fal
         validate_minimum(minimum)
     if not rebuild:
         for shipped in releases:
-            if contains(shipped["source"], minimum or commit):
+            if covers(shipped["source"], minimum or commit):
                 return shipped["tag"], False
     if minimum and not contains(commit, minimum):
         raise Failure(f"no qualified candidate includes {minimum}; newest Required success is {commit}")
@@ -123,8 +123,53 @@ def plan(event, ref, commit, version, tags, releases=(), minimum="", rebuild=Fal
     return f"v{version}-preview.{latest + 1}", True
 
 
+def covers(source, minimum):
+    return contains(source, minimum) and contains("main", source)
+
+
+def inventory_for(tag, source, body):
+    """Match only publisher records, never a change-list link or target_commitish."""
+    records = re.findall(
+        rf"^(Preview build of Pinch64 at |- Commit: |- Preview `{re.escape(tag)}` passed .* at commit |"
+        rf"- Built from )\[([0-9a-f]{{12}})\]\({re.escape(REPOSITORY)}/commit/({REVISION})\)(.*)$",
+        body, re.M,
+    )
+    if len(records) != 1:
+        return None
+    kind, short, full, suffix = records[0]
+    if full != source or short != source[:12]:
+        return None
+    if kind.startswith("Preview build"):
+        # The first Qt packages used commit names and carried their own Qt and ICU sources.
+        return [
+            f"pinch64-qt-{short}-x86_64-unknown-linux-gnu.tar.gz",
+            f"pinch64-qt-{short}-x86_64-pc-windows-msvc.zip",
+            f"pinch64_libretro-{short}-linux-x86_64.zip",
+            f"pinch64_libretro-{short}-windows-x86_64.zip",
+            f"pinch64-{short}-source.tar.gz",
+            f"pinch64_libretro-{short}-linux-x86_64-symbols.zip",
+            f"pinch64_libretro-{short}-windows-x86_64-symbols.zip",
+            "qtbase-everywhere-src-6.12.1.tar.xz", "qtdeclarative-everywhere-src-6.12.1.tar.xz",
+            "qtsvg-everywhere-src-6.12.1.tar.xz", "qttranslations-everywhere-src-6.12.1.tar.xz",
+            "icu4c-73_2-src.tgz",
+        ]
+    if not suffix.startswith("."):
+        return None
+    names = public_names(tag)
+    runtime = RUNTIME_SOURCE_NAME.format(v=tag[1:])
+    if kind == "- Commit: ":
+        if not suffix.startswith(f". Release tag: `{tag}`."):
+            return None
+        names.remove(IMAGE_NAME.format(v=tag[1:]))
+        names.remove(runtime)
+    elif kind.startswith("- Preview"):
+        index = names.index(runtime)
+        names[index:index + 1] = appimage.PUBLISHED
+    return names
+
+
 def published(pages, tags):
-    """Newest numbered complete Slint previews, including earlier inventories."""
+    """Newest numbered complete application previews, including earlier inventories."""
     releases = {}
     for page in pages:
         for item in page:
@@ -136,19 +181,8 @@ def published(pages, tags):
         item = releases[tag]
         source = tags[tag]
         body = item["body"] or ""
-        # Match the publisher's source line, never a change-list link or target_commitish.
-        if len(re.findall(r"^- (?:Commit: |Preview `v.* passed |Built from )", body, re.M)) != 1:
-            continue
-        prefix = rf"\[{source[:12]}\]\({re.escape(REPOSITORY)}/commit/{source}\)"
-        expected = public_names(tag)
-        version = tag[1:]
-        if re.search(rf"^- Commit: {prefix}\. Release tag:", body, re.M):
-            expected.remove(IMAGE_NAME.format(v=version))
-            expected.remove(RUNTIME_SOURCE_NAME.format(v=version))
-        elif re.search(rf"^- Preview `{re.escape(tag)}` passed .* at commit {prefix}\.", body, re.M):
-            index = expected.index(RUNTIME_SOURCE_NAME.format(v=version))
-            expected[index:index + 1] = appimage.PUBLISHED
-        elif not re.search(rf"^- Built from {prefix}\.", body, re.M):
+        expected = inventory_for(tag, source, body)
+        if not expected:
             continue
         assets = {a["name"]: a["digest"] for a in item["assets"]
                   if a["state"] == "uploaded" and a["size"] > 0

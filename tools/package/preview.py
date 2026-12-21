@@ -24,7 +24,7 @@ def suitable(minimum, publisher=None):
     for item in release.published(release.gh_pages("releases?per_page=100"), tags):
         if publisher and item["publisher"] != publisher:
             continue
-        if release.contains(item["source"], minimum) and release.contains("main", item["source"]):
+        if release.covers(item["source"], minimum):
             return item
 
 
