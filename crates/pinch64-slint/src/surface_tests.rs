@@ -1972,6 +1972,7 @@ fn quick_state_keys_and_notice() {
     settle();
     assert_eq!(tap(Key::F2), []);
     assert_eq!(tap(Key::F1), []);
+    assert_eq!(tap(Key::F10), []);
     let playing = Screen {
         playing: true,
         ..Default::default()
@@ -1982,14 +1983,17 @@ fn quick_state_keys_and_notice() {
     });
     settle();
     assert_eq!(tap(Key::F2), [], "a busy game takes no quick keys");
+    assert_eq!(tap(Key::F10), [], "a busy game takes no screenshot key");
     ui.set_screen(playing.clone());
     ui.invoke_focus_game();
     settle();
     assert_eq!(tap(Key::F2), [Intent::QuickSave]);
     assert_eq!(tap(Key::F1), [Intent::QuickLoad]);
+    assert_eq!(tap(Key::F10), [Intent::Screenshot]);
     for (command, intent) in [
         (MenuCommand::QuickSave, Intent::QuickSave),
         (MenuCommand::QuickLoad, Intent::QuickLoad),
+        (MenuCommand::Screenshot, Intent::Screenshot),
     ] {
         app::menu::navigate(&ui, Phase::Playing, Pending::None, vec![command]);
         assert_eq!(seen.take(), [intent]);
@@ -2009,6 +2013,7 @@ fn quick_state_keys_and_notice() {
     settle();
     assert!(shown(&ui, "Resume"));
     assert_eq!(tap(Key::F2), [Intent::QuickSave]);
+    assert_eq!(tap(Key::F10), [Intent::Screenshot]);
     // The pause before a quick load shows no menu.
     ui.set_screen(Screen {
         quick: true,
@@ -2035,6 +2040,7 @@ fn quick_state_keys_and_notice() {
     ));
     assert_eq!(tap(Key::F2), []);
     assert_eq!(tap(Key::F1), []);
+    assert_eq!(tap(Key::F10), []);
     app::menu::navigate(
         &ui,
         Phase::Paused,

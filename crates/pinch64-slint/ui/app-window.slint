@@ -88,6 +88,9 @@ export global PlayerMessages {
     out property <string> no-state: @tr("No saved state yet");
     out property <string> state-not-saved: @tr("Couldn’t save a state now");
     out property <string> state-not-loaded: @tr("Couldn’t load a state now");
+    out property <string> screenshot-saved: @tr("Screenshot saved");
+    out property <string> screenshot-failed: @tr("Couldn’t save the screenshot");
+    out property <string> no-picture: @tr("No picture to save yet");
 }
 
 component PlayNotice inherits Text {
@@ -227,6 +230,11 @@ export component AppWindow inherits Window {
             // Quick save and load the temporary state, as in DuckStation.
             if ((event.text == Key.F2 || event.text == Key.F1) && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
                 root.request(event.text == Key.F2 ? Intent.quick-save : Intent.quick-load);
+                return accept;
+            }
+            // Save the game picture, as in DuckStation.
+            if (event.text == Key.F10 && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                root.request(Intent.screenshot);
                 return accept;
             }
             // Alt+Enter also toggles fullscreen. The window filter sends it.

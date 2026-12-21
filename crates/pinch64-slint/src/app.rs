@@ -35,6 +35,7 @@ mod progress;
 mod quick;
 mod recovery;
 mod setup;
+mod shot;
 mod window;
 use launch::{GameOpen, Launch};
 use progress::Progress;
@@ -97,6 +98,10 @@ pub struct Desktop {
     quick: Option<QuickRun>,
     /// A short notice over the game and when it ends.
     notice: Option<(SharedString, Instant)>,
+    /// The latest game picture, for a screenshot.
+    picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    /// A screenshot being written.
+    screenshot: Option<shot::Pending>,
     setup: setup::Editor,
     diagnostics: diagnostics::Diagnostics,
 }
@@ -179,6 +184,8 @@ impl Desktop {
             speed_saving: false,
             quick: None,
             notice: None,
+            picture: None,
+            screenshot: None,
             setup: setup::Editor::new(settings.hardware),
             diagnostics: diagnostics::Diagnostics::default(),
         }));
@@ -613,6 +620,7 @@ impl Desktop {
                 self.player.request(Action::LoadState)
             }
             Intent::QuickSave | Intent::QuickLoad => self.start_quick(ui, intent),
+            Intent::Screenshot => self.take_screenshot(ui),
             Intent::Fullscreen if self.view.phase != Phase::Home => {
                 ui.window().set_fullscreen(!ui.window().is_fullscreen());
                 true
@@ -727,14 +735,19 @@ impl Desktop {
         match delivery {
             FrameUpdate::Replace(frame) if next.phase != Phase::Home => {
                 if let Some(image) = video::convert(frame) {
+                    self.keep_picture(Some(image.clone()));
                     ui.set_game_image(Image::from_rgba8(image));
                 } else {
+                    self.keep_picture(None);
                     ui.set_game_image(Image::default());
                     self.message = ui.global::<crate::PlayerMessages>().get_invalid_picture();
                 }
             }
             FrameUpdate::Unchanged if !retired || self.view.phase == Phase::Home => {}
-            _ => ui.set_game_image(Image::default()),
+            _ => {
+                self.keep_picture(None);
+                ui.set_game_image(Image::default());
+            }
         }
         if next.phase == Phase::Home
             && self.view.phase != Phase::Home
@@ -801,6 +814,7 @@ impl Desktop {
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         self.view = next;
         self.advance_quick(ui);
+        self.finish_screenshot(ui);
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
             250

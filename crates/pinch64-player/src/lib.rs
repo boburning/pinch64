@@ -22,6 +22,7 @@ macro_rules! report_error {
 mod audio;
 mod player;
 mod progress;
+pub mod screenshot;
 mod settings;
 
 use std::path::Path;

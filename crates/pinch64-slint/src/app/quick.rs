@@ -258,7 +258,7 @@ impl super::Desktop {
     }
 
     /// A notice over the game during play, or the pause menu's status.
-    fn tell(&mut self, text: SharedString) {
+    pub(super) fn tell(&mut self, text: SharedString) {
         if self.view.phase == Phase::Playing {
             self.notice = Some((text, Instant::now() + NOTICE));
         } else {

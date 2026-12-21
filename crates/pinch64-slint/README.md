@@ -102,6 +102,7 @@ These are the defaults.
 | Pause | Escape |
 | Quick save | F2 |
 | Quick load | F1 |
+| Screenshot | F10 |
 | Fullscreen | F11 or Alt+Enter |
 | Frame advance | F9 |
 | Fast forward while held | Tab |
@@ -112,12 +113,19 @@ These are the defaults.
 
 On the first gamepad, hold Back and then press the right trigger to
 fast-forward, or the left trigger for slow motion. Hold Back and press the
-right bumper to quick save, or the left bumper to quick load. During play Back pauses
+right bumper to quick save, the left bumper to quick load, or Y for a
+screenshot. During play Back pauses
 when you release it, unless a trigger changed the speed while you held it.
 A trigger you were already holding, such as Z, stays in the game, so you
 can still pause while holding Z. Only Shift toggles a speed; Tab or F8 with
 Ctrl, Alt or another modifier does nothing during play. The Keyboard panel
 can move fast-forward and slow motion to other keys.
+
+Press F10 during play or on the pause menu's first page to save the game
+picture as a PNG in the profile's `screenshots` folder, named after the
+game and the local time. "Screenshot saved" confirms it. The file has the
+game's own resolution, with lines or columns repeated to the 4:3 shape the
+player shows (640x240 saves as 640x480), without the window or menus.
 
 Press F9 during play to hold the game for frame advance. The picture
 stays and no menu opens. Each later F9 runs the game to its next video
