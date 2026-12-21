@@ -25,7 +25,7 @@
 
 mod wire;
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
@@ -674,8 +674,15 @@ async fn setup(
             println!("listening {bound}");
             endpoint
         }
-        None => quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into())
-            .map_err(|error| error.to_string())?,
+        // A peer that only connects binds any local address of its first
+        // link's family, so it can reach an IPv6 or another host's peer.
+        None => {
+            let any = match options.connect.first() {
+                Some(SocketAddr::V6(_)) => Ipv6Addr::UNSPECIFIED.into(),
+                _ => Ipv4Addr::UNSPECIFIED.into(),
+            };
+            quinn::Endpoint::client(SocketAddr::new(any, 0)).map_err(|error| error.to_string())?
+        }
     };
     endpoint.set_default_client_config(client);
     match admit(&endpoint, options, contract_text, contract, connected).await? {
@@ -1415,7 +1422,8 @@ fn start(command: &mut Command, listens: bool) -> Result<(Child, Option<String>)
     Ok((Child { process, output }, address))
 }
 
-/// Run a room of peers on loopback and compare them with the plain run.
+/// Run a room of peers on IPv4 loopback, or IPv6 loopback with --ipv6, and
+/// compare them with the plain run.
 fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut args = args.iter();
     let mut directory = None;
@@ -1424,6 +1432,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let mut topology = String::from("routed");
     let mut case = String::from("ok");
     let mut noise = false;
+    let mut listen = "127.0.0.1:0";
     let mut fields = 0u32;
     let mut delay = 2u32;
     let mut positional = Vec::new();
@@ -1442,6 +1451,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             }
             "--reorder" => extra.push(arg.clone()),
             "--noise" => noise = true,
+            "--ipv6" => listen = "[::1]:0",
             _ if name.starts_with("--") => return Err(format!("unknown option {name}")),
             _ => positional.push(arg.clone()),
         }
@@ -1563,7 +1573,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             (peers - 1 - index, index)
         };
         if accept > 0 {
-            command.args(["--listen", "127.0.0.1:0", "--accept", &accept.to_string()]);
+            command.args(["--listen", listen, "--accept", &accept.to_string()]);
         }
         if routed && index == 0 {
             command.arg("--relay");
