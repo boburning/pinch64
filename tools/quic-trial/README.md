@@ -222,9 +222,12 @@ A peer accepts links from some peers and connects to others:
   fails at once; one that gets no answer keeps trying for twice
   `--timeout-ms`, as the standby guest may find the loss up to an idle
   timeout later. Only one takeover happens. A host lost during a pause
-  makes the guests fail, as nobody would end the pause. These options do
-  not mix with `--rejoin-ms`, and a setup or rejoin hello with ` migrate`
-  is refused. A peer waits up to four times `--timeout-ms` for an entry
+  makes the guests fail, as nobody would end the pause. So does a guest
+  whose link to the standby guest ends before it is complete, since only
+  that guest may hold some pooled entries. These options do not mix with
+  `--rejoin-ms`, `--leave-at` or `--vanish-at`, and a setup or rejoin
+  hello with ` migrate` is refused. The standby guest sends each guest
+  only the entries past the counts it reported. A peer waits up to four times `--timeout-ms` for an entry
   instead of two, so that it outlasts finding the loss and the new links.
   A host given `--withhold PORTS@N` sends the guest on PORTS no entry from
   N on, so that guests hold different counts when the host is lost.
@@ -333,8 +336,9 @@ standby guest's held count for each seat it gave up must be what its
 departure says, and no lower than what it or any linked guest reported.
 A host that leaves must fix the stop at its leaving request plus the
 delay. `host-vanishes-unevenly` (four peers) makes this hold where it
-matters: the host withholds its entries from `--depart-at` - 2 on from the
-standby guest and vanishes at `--depart-at`, and so does the last guest.
+matters: the host withholds its entries from `--depart-at` - 3 on from the
+standby guest and vanishes at `--depart-at`, and so does the last guest,
+which follows no standby guest.
 The standby guest must give up both seats, the last one as not linked,
 each with more entries than it held itself, and the room stops where the
 first of them ends. In every other case nobody may take over. Latency
@@ -629,11 +633,14 @@ were up 0 to 18 ms after a guest found the loss. A host that leaves is
 found at once; one that vanishes only by the idle timeout, so the guests
 waited about 2 s for its entries.
 
-`host-vanishes-unevenly` (four peers) matched in 6 of 6 rooms: with no
-faults and with 30% loss and reordering, twice each, and at `--depart-at`
-3 and 239. The standby guest held 118 entries of the host's and the last
-guest's ports, the remaining guest 119 or 120, and the room stopped at
-121 or 122 from the pooled counts (5 and 240 at the edges). The standby
+`host-vanishes-unevenly` (four peers) matched in 8 of 8 rooms on the
+final code: with no faults and with 30% loss and reordering, three times
+each, and at `--depart-at` 3 and 239. The standby guest held 117 entries
+of the host's and the last guest's ports, the remaining guest 119 or 120,
+and the room stopped at 121 or 122 from the pooled counts (4 and 240 at
+the edges). A first version that withheld from `--depart-at` - 2 matched
+in every run, review included, with a margin of one entry
+under loss. The standby
 guest waited the full `--timeout-ms` for the vanished guest. Builds that
 gave up the vanished guest's seat, or every seat, at what the standby
 guest held itself stopped at 120 while the remaining guest ran past it,
@@ -657,7 +664,12 @@ Review found that the first version pooled only the host's entries, so a
 guest that did not link could leave another guest past the stop; that a
 host lost during a pause left the guests waiting for ever; that the cases
 could not tell pooling from no pooling; and that a guest gave up while
-the standby guest might still be finding the loss.
+the standby guest might still be finding the loss. A second round found
+that a guest that left after the takeover was given up over every pooled
+port; guests that stand by or follow can no longer leave, and a link lost
+after the takeover fails the room. A guest that exited just after linking,
+in a separate build, left the others to finish when its link was already
+complete.
 
 On the same code normal rooms of every size in both topologies, the
 refusal cases, guest departures, pauses, drops, late drops and restarts

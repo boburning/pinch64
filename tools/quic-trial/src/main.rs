@@ -562,10 +562,11 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
     if (options.standby.is_some() || options.successor.is_some())
         && (!guest
             || !options.rejoin.is_zero()
+            || leaving.is_some()
             || (options.standby.is_some() && options.successor.is_some()))
     {
         return Err(
-            "peer: one of --standby or --successor, without --rejoin-ms, on a peer with one --connect and no --accept"
+            "peer: one of --standby or --successor, without --rejoin-ms, --leave-at or --vanish-at, on a peer with one --connect and no --accept"
                 .into(),
         );
     }
@@ -2099,7 +2100,11 @@ impl Peer<'_> {
                     .copied()
                     .filter(|port| !options.ports.contains(port))
                     .collect();
-                let link = Link::new(connection.clone(), epoch, sends, hears);
+                let mut link = Link::new(connection.clone(), epoch, sends, hears);
+                // The guest holds what it reported: send it only the rest.
+                for (acked, &port) in link.acked.iter_mut().zip(&link.send) {
+                    *acked = held[port];
+                }
                 (text, Some(((link, held), theirs)))
             }
             Err(reason) => (format!("refused\n{reason}\n"), None),
@@ -2659,6 +2664,15 @@ impl Peer<'_> {
             Err(error) => {
                 let link = &mut self.links[index];
                 link.closed = Some(false);
+                // After a takeover a link carries the pooled seats as well
+                // as its guest's, and only that guest holds some of them:
+                // no stop is safe, so the room fails.
+                if self.took_over.is_some() {
+                    return Err(format!(
+                        "a guest was lost after the host: the link to ports {} ended: {error}",
+                        port_list(&link.recv)
+                    ));
+                }
                 let held = self.store.contiguous(&link.recv);
                 let cause = cause(&error);
                 // A guest that may come back keeps its seat for the rejoin
@@ -3565,7 +3579,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         if uneven && index == 0 {
             command.args([
                 "--withhold",
-                &format!("{}@{}", seats[standby], leave_at.saturating_sub(2)),
+                &format!("{}@{}", seats[standby], leave_at.saturating_sub(3)),
             ]);
         }
         if uneven && index == peers - 1 {
@@ -3573,7 +3587,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
         }
         if host_loss && index == standby {
             command.args(["--standby", listen]);
-        } else if host_loss && index > standby {
+        } else if host_loss && index > standby && !(uneven && index == peers - 1) {
             let address: &String = standby_address.as_ref().ok_or("no standby address")?;
             command.args(["--successor", address]);
         }
