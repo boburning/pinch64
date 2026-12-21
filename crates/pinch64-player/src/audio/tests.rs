@@ -761,7 +761,7 @@ fn assert_stretch_is_fresh(mixer: &mut Mixer) {
 fn fast_forward_entry_at_1x_plays_without_a_shortage() {
     let buffer = available_buffer();
     let mut mixer = Mixer::default();
-    fast_forward(&mut mixer, &buffer, 800, &[16_667], 120, 1);
+    fast_forward(&mut mixer, &buffer, 800, &[16_667], 120, 0);
 }
 
 #[test]

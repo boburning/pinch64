@@ -351,8 +351,10 @@ impl Mixer {
             let plan = QueuePlan::new(Some(queued), self.started, steering);
             self.output.clear();
             if !self.started {
-                // The stretcher holds back its first sequence's input. Even
-                // at 1x, this silence lasts until that sequence is ready.
+                // The stretcher holds back its first sequence's input, so
+                // this silence lasts until that sequence is ready. At 1x,
+                // pulls far out of step with deliveries can still come up
+                // short, since the fill trim never slows the tempo below 1.
                 let silence = match tempo {
                     Some(_) => plan
                         .silence

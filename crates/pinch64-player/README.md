@@ -352,7 +352,8 @@ inputs and guest clocks. Only host behavior changes:
   queue's fill. A delivery counts at most 250 ms of real time, so a host
   stall can't hold the speed down for long. Entering clears the queue,
   and its startup silence lasts 55 ms, as long as the stretcher's first
-  sequence even at 1 times. A device reset restarts the
+  sequence. Near 1 times the queue has little spare, so device pulls far
+  out of step with fields can come up short. A device reset restarts the
   stretch but keeps the speed. Past about 5 times, the queue keeps only
   the newest audio, so it plays in pieces. The
   producer's `AudioHealth` and the device's `PullHealth` requests,
