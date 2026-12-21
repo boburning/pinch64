@@ -93,6 +93,50 @@ in the Transfer Pak row of [Peripherals](PERIPHERALS.md).
 | Pokémon Crystal (USA, Europe) (Rev 1) | [Twitch Plays Pokémon Crystal](https://archive.org/details/TwitchPlaysPokemonSaveFiles), `Twitch Plays Pokemon Crystal.zip`, entry `Twitch Plays Pokemon Crystal.sav` | `65b12b2560de5f8a288ea69bf067f77a281b183f2d3761b0593adce24b500b95` | 32 KiB with a 44-byte clock footer. Natural progress. The source does not state the game revision; a private run continued it on Rev 1. |
 | Pokémon Crystal (USA, Europe) (Rev 1) | [Pokémon Crystal Version save file](https://archive.org/details/pokemon-crystal-version_202508), `Pokémon Crystal Version.sav` | `d7d52267846567b65e70c65c5880395329ab899b2bb172d390a0ab9d905a3b15` | 32 KiB plus a 24-byte trailer, a length Pinch64's loader rejects. The runs use its first 32 KiB, without clock data, so the timer starts at day 0 (SHA-256 `b06dbfba60da02d1dc26fd1736bd726b619067b91b66d53b44e6b410490e885a`). Its description says all eight badges. In a private run, Stadium 2's Lab PC said it was not saved at a Pokémon Center, and GB Tower continued it outdoors. After a GB Tower run flew to a town with a Pokémon Center and saved in that Pokémon Center, the Lab PC accepted the written save (a private file, not a published fixture), which then traded with the Gold Pokémon Center save. |
 
+### Game Boy Camera photo save
+
+The Game Boy Camera import run starts from a public save and adds one
+authored test photo. In the base save, all 30 photo slots
+(0x2000-0x1FFFF, 0x1000 bytes each) have a zero image (first 0xE00) and
+thumbnail (0xE00-0xEFF), and slot 1's picture-owner fields at
+0x2F00-0x2F35 are zero, so the album holds no photos except the authored
+one. The sensor's last-image buffer (0x0000-0x0FFF in the notes) is not
+blank in the base save; it holds a camera image from the public file, which
+the run keeps.
+
+- **Base save.** `Universal_unlocking_save.sav` from
+  [Inject pictures in your Game Boy Camera saves](https://github.com/Raphael-Boichot/Inject-pictures-in-your-Game-Boy-Camera-saves/tree/467c723c6123dc7552e0651b40513222f68aa223/Universal%20cheater%20all%20cameras)
+  (128 KiB, SHA-256
+  `5b5e6a4e27ad547730b878fc33d0aa3423adc926c007fb8cd083cfe036517082`).
+  The repository has no license file, so Pinch64 links to the save and names
+  it by SHA-256 but does not copy it. Its slot table (0x11B2-0x11CF) marks
+  all 30 photo slots unused.
+- **Format.** The offsets come from that repository's save-format notes.
+  The notes give each checksum's seed as "Magic" followed by 0x2F, 0x15,
+  the checksum of a range whose bytes other than "Magic" are all zero
+  (0x4E, 0x54 if "Magic" were zeros too). Equivalently, the byte at
+  0x11D5 is 0x4E plus the 8-bit sum of 0x11B2-0x11D4, a range that includes
+  "Magic" at 0x11D0-0x11D4, and the byte at 0x11D6 is 0x54 XOR the XOR of
+  the same bytes. This gives the base save's stored bytes and the notes'
+  example (E2 14 for a table holding 0x00-0x1D).
+- **Changes.** The slot table changes in one byte: slot 1 becomes photo 1
+  (0x11B2 = 0x00). Both checksum bytes are recomputed, and 0x11B2-0x11D6
+  is copied to its echo at 0x11D7-0x11FB. Slot 1's image (0x2000-0x2DFF,
+  16 x 14 tiles) and thumbnail (0x2E00-0x2EFF, 4 x 4 tiles) are replaced
+  by an authored pattern in the Game Boy's 2-bit tile format (16 bytes a
+  tile, two bytes a row with the low bit plane first, the leftmost pixel in
+  the high bit), tiles in row order. In the image, the top 7 tile rows hold
+  four 4-tile (32-pixel) bands of color 0, 1, 2 and 3 from left to right,
+  and the bottom 7 rows hold colors 3, 2, 1 and 0. The thumbnail uses
+  one-tile bands: its top 2 tile rows run from color 0 to 3 and its bottom
+  2 from 3 to 0. Slot 1's owner data (0x2F00-0x2FFF) and the rest of the
+  save are kept from the base save.
+- **Result.** The written file has SHA-256
+  `3c0a6d77375525e82bad7873baab2c7a36a26eff4cfb69a68f298bf83ca89331`.
+  It is not published. These rules rebuild it from the base save; check a
+  rebuilt file against this hash. Results are in the Game Boy Camera row of
+  [Peripherals](PERIPHERALS.md).
+
 ## Preparation findings
 
 The pinned [RetroPie source](https://github.com/JagDogger2525/RetroPie-Game-Saves/tree/0570677a392178a07b3e8baf02951ab8c4eb3e3e),
