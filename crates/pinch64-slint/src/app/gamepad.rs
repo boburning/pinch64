@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use pinch64_player::speed::Shortcut;
 use pinch64_player::{
     EditResult, Observation, PORTS, Pending, Phase, Player, Presence, Problem, Revision,
     SettingsStatus,
@@ -15,6 +16,12 @@ use crate::{
 
 const ACTIONS: usize = 14;
 const SOURCES: usize = 17;
+
+/// Controller 1's Back shortcuts follow its game controls as bindings
+/// from `ACTIONS` on.
+fn shortcut(binding: usize) -> Option<Shortcut> {
+    Shortcut::ALL.get(binding.checked_sub(ACTIONS)?).copied()
+}
 
 // Device names are display strings. Even two identical names can refer to
 // different connections. Keep the entire observation scope on the Rust side.
@@ -145,6 +152,7 @@ impl Editor {
             view: GamepadView {
                 pad_warning: !settings.pads,
                 stick_warning: !settings.sticks,
+                speed_warning: !settings.speed,
                 ..GamepadView::default()
             },
         }
@@ -195,6 +203,7 @@ impl Editor {
         self.view = GamepadView {
             pad_warning: self.view.pad_warning,
             stick_warning: self.view.stick_warning,
+            speed_warning: self.view.speed_warning,
             ..GamepadView::default()
         };
         self.dirty = true;
@@ -239,10 +248,10 @@ impl Editor {
                 }
                 if let Some((saved, result)) = completion {
                     if matches!(result, EditResult::Saved | EditResult::Unsynced) {
-                        if saved == Status::RangeSaved {
-                            self.view.stick_warning = false;
-                        } else {
-                            self.view.pad_warning = false;
+                        match saved {
+                            Status::RangeSaved => self.view.stick_warning = false,
+                            Status::ShortcutSaved => {}
+                            _ => self.view.pad_warning = false,
                         }
                     }
                     // Hotplug can retire a control during the save. Stay
@@ -363,8 +372,16 @@ impl Editor {
                 ui.devices = devices.into();
             }
             Page::Controls | Page::Source => {
+                // Controller 1 also lists its shortcuts' sources, unless
+                // speed.bin is unreadable and they can't change.
+                let shortcuts = if port == 0 && !ui.speed_warning {
+                    player.speed().shortcuts.to_vec()
+                } else {
+                    Vec::new()
+                };
                 let sources = (0..ACTIONS)
                     .map(|action| player.pad_source(port, action).map_or(-1, i32::from))
+                    .chain(shortcuts.iter().map(|&source| i32::from(source)))
                     .collect::<Vec<_>>();
                 if ui.page == Page::Controls {
                     ui.has_stick = player.has_left_stick(port);
@@ -387,20 +404,28 @@ impl Editor {
                         add(Action::FullTravel, port);
                         add(Action::ResetStick, port);
                     }
-                    for action in 0..ACTIONS {
+                    for action in 0..sources.len() {
                         add(Action::Choose, action);
                     }
                     add(Action::AskReset, port);
                     ui.sources = ModelRc::new(VecModel::from(sources));
                 } else {
+                    // A shortcut shows only the other shortcuts' sources.
+                    let range = if shortcut(self.binding).is_some() {
+                        ACTIONS..sources.len()
+                    } else {
+                        0..ACTIONS
+                    };
                     let mut used = vec![-1; SOURCES];
-                    for (action, &source) in sources.iter().enumerate() {
-                        if let Some(slot) = used.get_mut(source as usize) {
+                    for action in range {
+                        if let Some(slot) = used.get_mut(sources[action] as usize) {
                             *slot = action as i32;
                         }
                     }
                     for source in 0..SOURCES {
-                        add(Action::Bind, source);
+                        if shortcut(self.binding).is_none() || Shortcut::accepts(source as u8) {
+                            add(Action::Bind, source);
+                        }
                     }
                     ui.used_by = ModelRc::new(VecModel::from(used));
                 }
@@ -566,13 +591,22 @@ impl Editor {
             Action::Choose => {
                 self.binding = index;
                 self.view.page = Page::Source;
-                self.focus = player
-                    .pad_source(port, index)
-                    .map(|s| (Action::Bind, usize::from(s)));
+                self.focus = match shortcut(index) {
+                    Some(shortcut) => Some(player.speed().shortcuts[shortcut as usize]),
+                    None => player.pad_source(port, index),
+                }
+                .map(|s| (Action::Bind, usize::from(s)));
             }
             Action::AskReset => {
                 self.view.page = Page::Reset;
                 self.focus = None;
+            }
+            Action::Bind if let Some(shortcut) = shortcut(self.binding) => {
+                let accepted = player
+                    .speed()
+                    .bind_shortcut(shortcut, index as u8)
+                    .is_some_and(|next| player.change_speed(profile, next));
+                self.submitted(accepted, Status::ShortcutSaved);
             }
             Action::Bind | Action::ConfirmReset => {
                 let binding = (cmd.action == Action::Bind).then_some((self.binding, index as u8));

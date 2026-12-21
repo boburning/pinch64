@@ -336,3 +336,92 @@ fn reset_needs_the_current_confirmation_and_back_restores_focus() {
     player.finish().unwrap();
     assert!(!profile.exists());
 }
+
+#[test]
+fn controller_1_lists_its_back_shortcuts() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-chord-{}", std::process::id()));
+    assert!(!profile.exists());
+    let (mut player, mut settings) = Player::connect(&profile, || {}).unwrap();
+    let mut view = player.observe(false);
+    view.phase = Phase::Paused;
+    let mut editor = Editor::new(&settings);
+    assert!(editor.open(&view));
+    let press = |editor: &mut Editor, player: &mut Player, cmd| {
+        editor.request(player, &view, &profile, cmd);
+        editor.observe(player, &view, true).unwrap()
+    };
+    let seats = editor.observe(&mut player, &view, true).unwrap();
+    let controls = press(&mut editor, &mut player, command(&seats, Action::Edit, 0));
+    // The five shortcuts follow the game controls, with their sources.
+    assert_eq!(controls.sources.row_count(), 19);
+    assert_eq!(
+        (14..19)
+            .map(|row| controls.sources.row_data(row).unwrap())
+            .collect::<Vec<_>>(),
+        Shortcut::DEFAULTS.map(i32::from)
+    );
+    // Fast-forward offers buttons and triggers, but not the right stick,
+    // and shows which shortcut uses each source.
+    let source = press(
+        &mut editor,
+        &mut player,
+        command(&controls, Action::Choose, 14),
+    );
+    assert_eq!(source.page, Page::Source);
+    assert_eq!(source.binding, 14);
+    assert_eq!(source.commands.row_count(), 13);
+    for stick in 10..14 {
+        assert!(
+            source
+                .commands
+                .iter()
+                .all(|cmd| cmd.action != Action::Bind || cmd.index != stick)
+        );
+    }
+    let focused = source.commands.row_data(source.focus_row as usize).unwrap();
+    assert_eq!((focused.action, focused.index), (Action::Bind, 16));
+    assert_eq!(source.used_by.row_data(16), Some(14));
+    assert_eq!(source.used_by.row_data(15), Some(18));
+    assert_eq!(source.used_by.row_data(0), Some(-1));
+    // The live service is at Home, so the change is refused and nothing
+    // changes.
+    let refused = press(&mut editor, &mut player, command(&source, Action::Bind, 15));
+    assert_eq!(refused.status, Status::Unavailable);
+    assert_eq!(player.speed().shortcuts, Shortcut::DEFAULTS);
+    // Back returns to the shortcut's row.
+    let back = press(
+        &mut editor,
+        &mut player,
+        GamepadCommand {
+            key: refused.key,
+            action: Action::Back,
+            index: 0,
+        },
+    );
+    let row = back.commands.row_data(back.focus_row as usize).unwrap();
+    assert_eq!((row.action, row.index), (Action::Choose, 14));
+    // Other controllers have no shortcuts.
+    let seats = press(
+        &mut editor,
+        &mut player,
+        GamepadCommand {
+            key: back.key,
+            action: Action::Back,
+            index: 0,
+        },
+    );
+    let other = press(&mut editor, &mut player, command(&seats, Action::Edit, 1));
+    assert_eq!(other.sources.row_count(), 14);
+    editor.close(&mut player);
+
+    // An unreadable speed.bin hides them and says so.
+    settings.speed = false;
+    let mut editor = Editor::new(&settings);
+    assert!(editor.open(&view));
+    let seats = editor.observe(&mut player, &view, true).unwrap();
+    let controls = press(&mut editor, &mut player, command(&seats, Action::Edit, 0));
+    assert!(controls.speed_warning);
+    assert_eq!(controls.sources.row_count(), 14);
+    player.finish().unwrap();
+    assert!(!profile.exists());
+}
