@@ -117,22 +117,28 @@ impl TimeStretch {
         if self.tail.is_empty() {
             return 0;
         }
+        // Accumulate adjacent offsets together so the compiler can
+        // vectorize without changing the order of either sum.
+        const LANES: usize = 4;
         let mut best = (0, f32::NEG_INFINITY);
-        for offset in 0..self.seek {
-            let window = &self.input[position + offset..position + offset + self.overlap];
-            let (dot, energy) =
-                window
-                    .iter()
-                    .zip(&self.tail)
-                    .fold((0.0, 0.0), |(dot, energy), (new, old)| {
-                        (
-                            dot + new[0] * old[0] + new[1] * old[1],
-                            energy + new[0] * new[0] + new[1] * new[1],
-                        )
-                    });
-            let score = dot / energy.max(1.0).sqrt();
-            if score > best.1 {
-                best = (offset, score);
+        for offset in (0..self.seek).step_by(LANES) {
+            let mut dot = [0.0; LANES];
+            let mut energy = [0.0; LANES];
+            // A full sequence follows the seek range, so even the last
+            // partial group has room for the overlap and three more frames.
+            let windows = self.input[position + offset..].array_windows::<LANES>();
+            for (&[left, right], window) in self.tail.iter().zip(windows) {
+                for lane in 0..LANES {
+                    let [l, r] = window[lane];
+                    dot[lane] = dot[lane] + l * left + r * right;
+                    energy[lane] = energy[lane] + l * l + r * r;
+                }
+            }
+            for lane in 0..LANES.min(self.seek - offset) {
+                let score = dot[lane] / energy[lane].max(1.0).sqrt();
+                if score > best.1 {
+                    best = (offset + lane, score);
+                }
             }
         }
         best.0
@@ -148,6 +154,70 @@ mod tests {
     use super::*;
 
     const RATE: u32 = 48_000;
+
+    #[test]
+    fn join_search_matches_one_offset_at_a_time() {
+        // All four remainders of the seek length, plus common device rates.
+        for rate in [1_000, 1_100, 1_140, 1_200, 44_100, RATE] {
+            let mut stretch = TimeStretch::new(rate);
+            let position = 3;
+            let mut state = 123u32;
+            let mut sample = || {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                f32::from((state >> 16) as i16)
+            };
+            stretch.input = (0..position + stretch.latency())
+                .map(|_| [sample(), sample()])
+                .collect();
+            // Include an exact match just beyond the last legal offset.
+            let seek = stretch.seek;
+            for target in [0, seek / 2, seek - 1, seek] {
+                let input = &stretch.input[position..];
+                stretch.tail = input[target..target + stretch.overlap].to_vec();
+                let mut best = (0, f32::NEG_INFINITY);
+                for (offset, frame) in input.windows(stretch.overlap).take(seek).enumerate() {
+                    let mut dot = 0.0;
+                    let mut energy = 0.0f32;
+                    for (&new, &old) in frame.as_flattened().iter().zip(stretch.tail.as_flattened())
+                    {
+                        dot += new * old;
+                        energy += new * new;
+                    }
+                    let score = dot / energy.max(1.0).sqrt();
+                    if score > best.1 {
+                        best = (offset, score);
+                    }
+                }
+                if target < seek {
+                    assert_eq!(best.0, target);
+                }
+                assert_eq!(stretch.best_offset(position), best.0, "{rate}, {target}");
+            }
+        }
+    }
+
+    #[test]
+    fn join_search_keeps_the_first_tie_at_stereo_sample_precision() {
+        // Offsets 0 and 8 tie when the left and right products are
+        // added in order. Summing each pair first makes offset 8 win.
+        let mut stretch = TimeStretch::new(1_000);
+        stretch.tail = [
+            [2843, -11388],
+            [11305, -4154],
+            [4568, -1232],
+            [-7564, -5150],
+            [5966, -6458],
+            [-15938, 9421],
+            [2034, 3287],
+            [8627, 1060],
+        ]
+        .map(|pair: [i16; 2]| pair.map(f32::from))
+        .to_vec();
+        stretch.input = stretch.tail.repeat(2);
+        stretch.input[8][1] += 1.0;
+        stretch.input.resize(stretch.latency(), [0.0; 2]);
+        assert_eq!(stretch.best_offset(0), 0);
+    }
 
     fn sine(frequency: f64, frames: usize) -> Vec<[i16; 2]> {
         stereo(frequency, frames, 0.5)
