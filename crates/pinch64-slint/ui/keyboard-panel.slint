@@ -189,8 +189,8 @@ export component KeyboardPanel inherits Rectangle {
                     min-height: 36px;
                     horizontal-stretch: 1;
                     text: hand;
-                    description: root.keyboard.status == KeyboardStatus.left-hand
-                        || root.keyboard.status == KeyboardStatus.right-hand ? feedback-text.text
+                    // Once a result is shown, announce it here as on the key rows.
+                    description: root.keyboard.status != KeyboardStatus.ready ? feedback-text.text
                         : index == 0 ? @tr("Move every game control within reach of the left hand.")
                         : @tr("Move every game control within reach of the right hand.");
                     enabled: root.keyboard.readable && !root.capturing && !root.saving;

@@ -449,6 +449,21 @@ mod tests {
             editor.reconcile(&mut player, &profile, &view, false);
             assert_eq!(editor.view.status, Status::Reset);
         }
+        // Closing as a layout save ends forgets the layout, so a later key
+        // save reports itself.
+        let mut editor = Editor::new(true);
+        assert!(editor.open(&player, &view, false));
+        editor.layout = Some(KeyLayout::LeftHand);
+        editor.view.layout = 1;
+        editor.view.status = Status::Saving;
+        view.edit_result = Some(EditResult::Saved);
+        editor.reconcile(&mut player, &profile, &view, true);
+        assert_eq!((editor.layout, editor.view.layout), (None, 0));
+        assert!(editor.open(&player, &view, false));
+        editor.view.capture = 9;
+        editor.view.status = Status::Saving;
+        editor.reconcile(&mut player, &profile, &view, false);
+        assert_eq!(editor.view.status, Status::Saved);
         player.finish().unwrap();
         assert!(!profile.exists());
     }

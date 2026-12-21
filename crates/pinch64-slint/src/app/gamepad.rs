@@ -112,11 +112,13 @@ fn limits(action: Action, [dead, full]: [u8; 2]) -> Option<[u8; 2]> {
     }
 }
 
-/// A port's toggle buttons after flipping `action`, or after clearing.
-fn toggled(mask: u16, action: Option<usize>) -> Option<u16> {
+/// A port's toggle buttons after a Toggle command for N64 button `index`
+/// or a ClearToggles command.
+fn toggled(mask: u16, action: Action, index: usize) -> Option<u16> {
     match action {
-        Some(action) => Some(mask ^ ACTION_BUTTONS.get(action)?),
-        None => Some(0),
+        Action::Toggle => Some(mask ^ ACTION_BUTTONS.get(index)?),
+        Action::ClearToggles => Some(0),
+        _ => None,
     }
 }
 
@@ -638,14 +640,14 @@ impl Editor {
                 self.focus = Some((Action::Toggle, 0));
             }
             Action::Toggle | Action::ClearToggles => {
-                let action = (cmd.action == Action::Toggle).then_some(index);
                 let mask = player
                     .toggle_mask(port)
-                    .and_then(|mask| toggled(mask, action));
-                if cmd.action == Action::ClearToggles {
+                    .and_then(|mask| toggled(mask, cmd.action, index));
+                let accepted = mask.is_some_and(|mask| player.change_toggles(profile, port, mask));
+                // Clearing removes its own row.
+                if accepted && cmd.action == Action::ClearToggles {
                     self.focus = Some((Action::Toggle, 0));
                 }
-                let accepted = mask.is_some_and(|mask| player.change_toggles(profile, port, mask));
                 self.submitted(accepted, Status::TogglesSaved);
             }
             Action::Bind if let Some(shortcut) = shortcut(self.binding) => {

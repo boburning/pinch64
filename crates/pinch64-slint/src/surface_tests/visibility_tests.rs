@@ -889,6 +889,18 @@ fn a_saved_layout_keeps_focus_on_its_button() {
                 .unwrap()
                 .contains("keys set")
         );
+        // A failed save is announced on the same focused row.
+        view.status = KeyboardStatus::Failed;
+        ui.set_keyboard(view.clone());
+        draw(&ui);
+        assert!(
+            button(&ui, hand)
+                .accessible_description()
+                .unwrap()
+                .contains("Couldn’t save")
+        );
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [(action, 0)]);
         // Leave focus at the top of the panel for the next hand.
         view.status = KeyboardStatus::Ready;
         ui.set_keyboard(KeyboardView::default());

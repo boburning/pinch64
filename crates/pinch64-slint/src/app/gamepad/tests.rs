@@ -518,8 +518,8 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
     );
     let focused = page.commands.row_data(page.focus_row as usize).unwrap();
     assert_eq!((focused.action, focused.index), (Action::Toggle, 0));
-    // The live service is at Home, so the change is refused. Clearing
-    // moves focus to the first button, since its own row may go away.
+    // The live service is at Home, so the change is refused and focus
+    // stays on the row.
     let refused = press(
         &mut editor,
         &mut player,
@@ -532,7 +532,7 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
         .commands
         .row_data(refused.focus_row as usize)
         .unwrap();
-    assert_eq!((row.action, row.index), (Action::Toggle, 0));
+    assert_eq!((row.action, row.index), (Action::ClearToggles, 3));
     // A completed save stays on the page, on the row that was used.
     editor.focus = Some((Action::Toggle, 2));
     editor.dirty = true;
@@ -598,12 +598,14 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
 
 #[test]
 fn toggling_flips_one_button_and_clearing_releases_all() {
-    assert_eq!(toggled(0, Some(0)), Some(0x8000));
-    assert_eq!(toggled(0x8020, Some(0)), Some(0x0020));
-    assert_eq!(toggled(0x8020, Some(13)), Some(0x8021));
-    assert_eq!(toggled(0x8020, Some(2)), Some(0xA020));
-    assert_eq!(toggled(0x8020, None), Some(0));
-    assert_eq!(toggled(0, Some(14)), None);
+    assert_eq!(toggled(0, Action::Toggle, 0), Some(0x8000));
+    assert_eq!(toggled(0x8020, Action::Toggle, 0), Some(0x0020));
+    assert_eq!(toggled(0x8020, Action::Toggle, 13), Some(0x8021));
+    assert_eq!(toggled(0x8020, Action::Toggle, 2), Some(0xA020));
+    // Clearing ignores the index, which is the port.
+    assert_eq!(toggled(0x8020, Action::ClearToggles, 3), Some(0));
+    assert_eq!(toggled(0, Action::Toggle, 14), None);
+    assert_eq!(toggled(0x8020, Action::Bind, 0), None);
 }
 
 #[test]

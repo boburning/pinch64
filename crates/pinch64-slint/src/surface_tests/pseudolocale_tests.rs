@@ -313,6 +313,7 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
     };
     let mut toggled = vec![false; 14];
     toggled[7] = true;
+    toggled[13] = true;
     pads.moved_count = 0;
     pads.port = 3;
     pads.toggled = ModelRc::new(VecModel::from(toggled));
