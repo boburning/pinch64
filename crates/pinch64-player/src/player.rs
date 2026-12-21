@@ -5219,17 +5219,18 @@ mod tests {
         output.worker_run.observe(1, ns(10), ns(500), startup.late);
         output.reset_worker_run();
 
-        // With 10 ns periods the deadlines are 10, 20, 30, then 81 after
-        // the rebase at 71. A short request at 25 is still late. Finishing
-        // on the deadline at 91 splits the two bursts.
+        // With 10 ns periods the deadlines are 10, 20, 30, then 201 after
+        // the rebase at 191, past the 160 ns allowance. A short request at
+        // 25 is still late. Finishing on the deadline at 211 splits the two
+        // bursts.
         for (end, work) in [
             (20, 20),
             (25, 5),
-            (71, 46),
-            (85, 14),
-            (91, 6),
-            (101, 10),
-            (141, 40),
+            (191, 166),
+            (205, 14),
+            (211, 6),
+            (221, 10),
+            (261, 40),
         ] {
             let decision = pacer.advance_at(ns(10), origin + ns(end));
             output.pacing_health.step(decision, ns(work));
@@ -5256,8 +5257,8 @@ mod tests {
             ),
             (2, 4, 1)
         );
-        assert_eq!((run.max_work_ns, run.max_work_request), (46, 4));
-        assert_eq!((run.max_late_ns, run.max_late_request), (41, 4));
+        assert_eq!((run.max_work_ns, run.max_work_request), (166, 4));
+        assert_eq!((run.max_late_ns, run.max_late_request), (161, 4));
         assert_eq!(
             (
                 run.work_over_period,
