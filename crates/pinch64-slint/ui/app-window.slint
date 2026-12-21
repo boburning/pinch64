@@ -609,6 +609,14 @@ export component AppWindow inherits Window {
                                     color: Theme.error;
                                     wrap: word-wrap;
                                 }
+                                if root.screen.launch-failed : Text {
+                                    horizontal-alignment: Theme.reading;
+                                    text: @tr("To return to your launcher, press the bottom face button on a gamepad or close this window.");
+                                    color: Theme.text;
+                                    wrap: word-wrap;
+                                    accessible-role: text;
+                                    accessible-label: self.text;
+                                }
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed : FlexboxLayout {
                                     flex-direction: root.width < 510px ? FlexboxLayoutDirection.column : Theme.row;
                                     flex-wrap: no-wrap;

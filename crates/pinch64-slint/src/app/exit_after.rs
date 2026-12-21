@@ -101,6 +101,11 @@ impl ExitAfter {
         false
     }
 
+    /// A failure waits on Home for the player to read it and leave.
+    pub(super) fn waiting_to_leave(&self) -> bool {
+        self.armed && self.stage == Stage::Failed
+    }
+
     /// Whether the process should report a failure when it exits.
     pub(super) fn failed(&self) -> bool {
         self.armed && self.stage != Stage::Ended

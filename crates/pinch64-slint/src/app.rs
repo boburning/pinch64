@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use pinch64_player::{
-    Action, CardRisk, FrameUpdate, Observation, Pending, Phase, Picture, Player, Problem,
-    StateResult,
+    Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
+    Problem, StateResult,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -864,6 +864,16 @@ impl Desktop {
         if self.timer.running() && self.timer.interval() != interval {
             self.timer.set_interval(interval);
         }
+        // A panel opened over Home, such as Gamepads, keeps its own buttons.
+        let panel = self.picking
+            || self.gamepads.showing()
+            || self.keyboard.showing()
+            || self.setup.showing()
+            || self.diagnostics.showing()
+            || ui.get_showing_controls()
+            || ui.get_report().step != crate::ReportStep::Closed;
+        let leave = self.exit_after.waiting_to_leave() && home && !panel;
+        self.player.set_home_activate(leave);
         self.project(ui);
         self.menu.sample(
             devices,
@@ -871,6 +881,11 @@ impl Desktop {
             self.modifiers,
             &mut self.view.menu_commands,
         );
+        // A gamepad leaves a launch failure as a window close would.
+        if leave && self.view.menu_commands.contains(&MenuCommand::Activate) {
+            self.view.menu_commands.clear();
+            self.closing = true;
+        }
         if enter_game && !self.closing {
             ui.invoke_focus_game();
         }
@@ -957,6 +972,9 @@ impl Desktop {
                 .and_then(|fast| fast.speed)
                 .map_or_else(SharedString::default, |speed| format!("{speed:.1}").into()),
             status,
+            launch_failed: self.exit_after.waiting_to_leave()
+                && view.phase == Phase::Home
+                && view.pending == Pending::None,
         };
         let recovery = self
             .recovery
