@@ -548,8 +548,9 @@ unconfirmed request, and on a different entry restores the state before
 the first wrong request and runs forward again, reporting only confirmed
 digests. All 80 rollback and delay rooms in two rounds matched a plain
 run, but no rollback room kept 60 Hz pace on the 4-vCPU container: a
-request already took about 11 ms there, keeping a state per request
-added 2 to 4 ms, and each misprediction runs requests again. On that host
+request already took about 11 ms of the 16.7 ms field there, and each
+misprediction runs requests again. Rollback rooms with almost no
+mispredictions fell behind too, for a cause not yet established. On that host
 the delay profile, with a delay that covers the round trip, is the one
 that keeps pace; real-GPU headroom for rollback is still owner-only
 evidence.

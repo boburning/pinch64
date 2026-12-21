@@ -913,16 +913,95 @@ fn parse_peer(args: &[String]) -> Result<PeerOptions, String> {
             || options.resume
             || options.standby.is_some()
             || options.successor.is_some()
-            || options.readapt.is_some())
+            || options.readapt.is_some()
+            || options.end_on_leave)
     {
         return Err(
-            "peer: --rollback 1 to 60, without --leave-at, --vanish-at, --pause-at, --rejoin-ms, --drop-at, --restart-at, --resume, --standby, --successor or --readapt"
+            "peer: --rollback 1 to 60, without --leave-at, --vanish-at, --pause-at, --rejoin-ms, --drop-at, --restart-at, --resume, --standby, --successor, --readapt or --end-on-leave"
                 .into(),
         );
     }
     options.image = image.into();
     options.script = script.into();
     Ok(options)
+}
+
+/// The machine thread: runs requests and gives its state on order, and on
+/// a peer that runs ahead keeps and goes back to earlier states.
+fn machine_thread(
+    bytes: Vec<u8>,
+    restore: Option<Vec<u8>>,
+    give_state: std::sync::mpsc::Sender<Vec<u8>>,
+    requests: std::sync::mpsc::Receiver<Order>,
+    machine_done: tokio::sync::mpsc::UnboundedSender<([u8; 32], u128)>,
+    keep: bool,
+    first: u32,
+) -> Result<(), String> {
+    let mut session = boot(&bytes);
+    if let Some(bytes) = restore {
+        let snapshot = pinch64_host::CartridgeSnapshot::from_bytes(&bytes, &session)
+            .map_err(|error| format!("the host's state: {error:?}"))?;
+        session
+            .restore_owned(snapshot)
+            .map_err(|error| format!("the host's state: {error:?}"))?;
+        // The driver checks the restored state against the plain run.
+        if give_state.send(digest(&session).to_vec()).is_err() {
+            return Ok(());
+        }
+    }
+    // A peer that runs ahead keeps the state from before each request
+    // it may run again, by request.
+    let mut ran = first;
+    let mut kept = keep.then(|| Kept::new(ran, session.snapshot().expect("a request boundary")));
+    for command in requests {
+        match command {
+            Order::Run(ports, keep) => {
+                let start = Instant::now();
+                run(&mut session, ports);
+                ran += 1;
+                let digest = if keep && let Some(kept) = &mut kept {
+                    let snapshot = session
+                        .snapshot()
+                        .expect("a request boundary without RDP output");
+                    let digest = Sha256::digest(snapshot.to_bytes()).into();
+                    kept.keep(ran, snapshot);
+                    digest
+                } else {
+                    digest(&session)
+                };
+                if machine_done
+                    .send((digest, start.elapsed().as_nanos()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Order::Rewind(request) => {
+                let snapshot = kept
+                    .as_mut()
+                    .and_then(|kept| kept.rewind(request))
+                    .ok_or_else(|| format!("no state kept from before request {request}"))?;
+                session
+                    .restore(snapshot)
+                    .map_err(|error| format!("the state before {request}: {error:?}"))?;
+                ran = request;
+            }
+            Order::Forget(request) => {
+                if let Some(kept) = &mut kept {
+                    kept.forget(request);
+                }
+            }
+            Order::State => {
+                let snapshot = session
+                    .snapshot()
+                    .expect("a request boundary without RDP output");
+                if give_state.send(snapshot.to_bytes()).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn boot(bytes: &[u8]) -> CartridgeSession {
@@ -2628,6 +2707,32 @@ enum Order {
 
 type Ports = [Option<ControllerState>; 4];
 
+/// The machine states a peer that runs ahead may go back to, each under
+/// the request it comes before.
+struct Kept<S>(BTreeMap<u32, S>);
+
+impl<S> Kept<S> {
+    /// Start with the state before the first request.
+    fn new(first: u32, state: S) -> Self {
+        Self(BTreeMap::from([(first, state)]))
+    }
+
+    fn keep(&mut self, before: u32, state: S) {
+        self.0.insert(before, state);
+    }
+
+    /// The state before this request, once the ones after it are dropped.
+    fn rewind(&mut self, request: u32) -> Option<&S> {
+        self.0.split_off(&(request + 1));
+        self.0.get(&request)
+    }
+
+    /// Drop the states before this request.
+    fn forget(&mut self, request: u32) {
+        self.0 = self.0.split_off(&request);
+    }
+}
+
 /// What a peer that runs ahead has run past its confirmed requests.
 #[derive(Default)]
 struct Speculation {
@@ -2662,6 +2767,16 @@ impl Speculation {
             .map(|(request, _)| request)
     }
 
+    /// The requests to run again, from the state before the first wrong
+    /// one through the last one run.
+    fn rerun(
+        &self,
+        known: impl Fn(u32, usize) -> Option<ControllerState>,
+    ) -> Option<std::ops::Range<u32>> {
+        let ran = self.frontier + self.used.len() as u32;
+        self.wrong(known).map(|wrong| wrong..ran)
+    }
+
     /// Move the frontier past every request whose entries are all known
     /// and were all applied.
     fn confirm(&mut self, known: impl Fn(u32, usize) -> Option<ControllerState>) {
@@ -2688,7 +2803,9 @@ async fn reconcile(
     all: &[usize],
     rest: Ports,
 ) -> Result<(), String> {
-    if let Some(wrong) = speculation.wrong(|request, port| peer.known(request, port)) {
+    if let Some(again) = speculation.rerun(|request, port| peer.known(request, port)) {
+        debug_assert_eq!(again.end, peer.done);
+        let wrong = again.start;
         let started = Instant::now();
         let machine = peer
             .machine
@@ -2699,7 +2816,7 @@ async fn reconcile(
             .map_err(|_| "the emulation thread stopped")?;
         speculation.rollbacks += 1;
         speculation.deepest = speculation.deepest.max(peer.done - wrong);
-        for request in wrong..peer.done {
+        for request in again {
             let (ports, _) = peer.guess(request, all, rest);
             machine
                 .send(Order::Run(ports, true))
@@ -3382,6 +3499,11 @@ impl Peer<'_> {
             Control::Stop(stop) => {
                 self.stop = Some(self.stop.map_or(stop, |earlier| earlier.min(stop)));
             }
+            // A peer that runs ahead does not wait for the entries a
+            // pause withholds, so it cannot keep one.
+            Control::Pause(..) | Control::AskPause(_) if self.options.rollback.is_some() => {
+                return Err("a pause, which a peer that runs ahead does not take".into());
+            }
             // The host withholds what would let this peer pass the pause
             // until the pause has arrived, so a late one is a fault.
             Control::Pause(at, _) if at < self.checked => {
@@ -3970,70 +4092,20 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
     let keep = options.rollback.is_some();
     let first = resume.as_ref().map_or(0, |resume| resume.start);
     let machine = std::thread::spawn(move || {
-        let mut session = boot(&bytes);
-        if let Some(bytes) = restore {
-            let snapshot = pinch64_host::CartridgeSnapshot::from_bytes(&bytes, &session)
-                .map_err(|error| format!("the host's state: {error:?}"))?;
-            session
-                .restore_owned(snapshot)
-                .map_err(|error| format!("the host's state: {error:?}"))?;
-            // The driver checks the restored state against the plain run.
-            if give_state.send(digest(&session).to_vec()).is_err() {
-                return Ok(());
-            }
+        let ended = machine_thread(
+            bytes,
+            restore,
+            give_state,
+            requests,
+            machine_done,
+            keep,
+            first,
+        );
+        // The session sees only that the thread stopped; say why here.
+        if let Err(error) = &ended {
+            eprintln!("the emulation thread: {error}");
         }
-        // A peer that runs ahead keeps the state from before each request
-        // it may run again, by request.
-        let mut ran = first;
-        let mut kept = BTreeMap::new();
-        if keep {
-            kept.insert(ran, session.snapshot().expect("a request boundary"));
-        }
-        for command in requests {
-            match command {
-                Order::Run(ports, keep) => {
-                    let start = Instant::now();
-                    run(&mut session, ports);
-                    ran += 1;
-                    let digest = if keep {
-                        let snapshot = session
-                            .snapshot()
-                            .expect("a request boundary without RDP output");
-                        let digest = Sha256::digest(snapshot.to_bytes()).into();
-                        kept.insert(ran, snapshot);
-                        digest
-                    } else {
-                        digest(&session)
-                    };
-                    if machine_done
-                        .send((digest, start.elapsed().as_nanos()))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Order::Rewind(request) => {
-                    let snapshot = kept
-                        .get(&request)
-                        .ok_or_else(|| format!("no state kept from before request {request}"))?;
-                    session
-                        .restore(snapshot)
-                        .map_err(|error| format!("the state before {request}: {error:?}"))?;
-                    kept.split_off(&(request + 1));
-                    ran = request;
-                }
-                Order::Forget(request) => kept = kept.split_off(&request),
-                Order::State => {
-                    let snapshot = session
-                        .snapshot()
-                        .expect("a request boundary without RDP output");
-                    if give_state.send(snapshot.to_bytes()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-        Ok::<(), String>(())
+        ended
     });
     let restored = match &resume {
         Some(_) => match states.recv() {
@@ -4373,21 +4445,22 @@ async fn peer_session(mut options: PeerOptions) -> Result<ExitCode, String> {
         peer.stats.run_ns += ns;
     }
     // A peer that runs ahead waits until every request it ran is
-    // confirmed, short of a stop the room agreed.
+    // confirmed, short of a stop the room agreed, which may arrive
+    // meanwhile: the requests past it are dropped.
     if keep {
-        let end = peer
-            .stop
-            .map_or(fields, |stop| stop.min(fields))
-            .max(peer.confirmed);
-        if peer.done > end {
-            digests.truncate((end - start) as usize);
-            speculation
-                .used
-                .truncate((end - speculation.frontier) as usize);
-            peer.done = end;
-        }
         let waited = Instant::now();
         loop {
+            let end = peer
+                .stop
+                .map_or(fields, |stop| stop.min(fields))
+                .max(peer.confirmed);
+            if peer.done > end {
+                digests.truncate((end - start) as usize);
+                speculation
+                    .used
+                    .truncate((end - speculation.frontier) as usize);
+                peer.done = end;
+            }
             reconcile(
                 &mut peer,
                 &mut speculation,
@@ -4870,6 +4943,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     }
     if rollback.is_some()
         && (readapt.is_some()
+            || end_on_leave
             || !matches!(
                 case.as_str(),
                 "ok" | "guest-key"
@@ -4884,7 +4958,8 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
             ))
     {
         return Err(
-            "room: --rollback runs ok and the cases refused at setup, without --readapt".into(),
+            "room: --rollback runs ok and the cases refused at setup, without --readapt or --end-on-leave"
+                .into(),
         );
     }
     if case == "invite-reused" && peers < 3 {
@@ -5860,6 +5935,25 @@ timeline delay 2
     }
 
     #[test]
+    fn kept_states_are_the_ones_before_each_request() {
+        // The state before request r is r's own number here.
+        let mut kept = Kept::new(3, 3);
+        for before in 4..=9 {
+            kept.keep(before, before);
+        }
+        assert_eq!(kept.rewind(6), Some(&6));
+        assert_eq!(kept.0.keys().copied().collect::<Vec<_>>(), [3, 4, 5, 6]);
+        // Running 6 and 7 again keeps the states before 7 and 8 anew.
+        kept.keep(7, 70);
+        kept.keep(8, 80);
+        kept.forget(5);
+        assert_eq!(kept.0.keys().copied().collect::<Vec<_>>(), [5, 6, 7, 8]);
+        assert_eq!(kept.rewind(7), Some(&70));
+        assert_eq!(kept.rewind(4), None);
+        assert_eq!(kept.rewind(3), None);
+    }
+
+    #[test]
     fn a_late_entry_finds_its_first_wrong_request() {
         let pad = |buttons: u16| ControllerState {
             buttons,
@@ -5949,9 +6043,10 @@ timeline delay 2
                 ]
             };
             for now in 0..=requests + 6 {
-                if let Some(wrong) = speculation.wrong(known_at(now)) {
-                    machine.truncate(wrong as usize);
-                    for request in wrong..speculation.frontier + speculation.used.len() as u32 {
+                if let Some(again) = speculation.rerun(known_at(now)) {
+                    assert_eq!(again.end as usize, machine.len(), "seed {seed}");
+                    machine.truncate(again.start as usize);
+                    for request in again {
                         let ports = guess(now, request);
                         machine.push(ports);
                         speculation.used[(request - speculation.frontier) as usize] = ports;

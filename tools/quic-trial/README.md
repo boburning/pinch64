@@ -335,15 +335,18 @@ A peer accepts links from some peers and connects to others:
   last request it waits until every request is confirmed, so its
   reported digests are all confirmed ones. A switch to rest or a stop is
   taken as long as it lands at or after the confirmed requests: a peer
-  that ran past it runs those requests again. `--delay` still applies, so
+  that ran past a switch to rest runs those requests again, and one that
+  ran past a stop drops the requests after it, also when the stop arrives
+  while the peer waits for confirmation. A pause is refused. `--delay`
+  still applies, so
   `--delay 2 --rollback 8` predicts only what is later than two requests.
   The window is the peer's own choice and is not in the hello or the
   contract, since it does not change what the room computes. A peer that
   runs ahead refuses `--leave-at`, `--vanish-at`, `--pause-at`,
   `--rejoin-ms`, `--drop-at`, `--restart-at`, `--resume`, `--standby`,
-  `--successor` and `--readapt`: it has no settled state to pause at, give
-  to a guest or hand on, and a raised delay would skip entries it
-  predicted from. Reports add `rollback`: the window, the confirmed
+  `--successor`, `--readapt` and `--end-on-leave`: it has no settled
+  state to pause at, give to a guest or hand on, and a raised delay would
+  skip entries it predicted from. Reports add `rollback`: the window, the confirmed
   requests, requests first run with a prediction, rollbacks, requests run
   again and their time, the deepest rollback, and waits at the window.
 
@@ -468,13 +471,13 @@ peer's report counts its stalls and their time and its requests that
 started late for their pace, which show what the delay costs.
 `--latency-change R:M` goes to every peer too. `--readapt N` goes to the
 host, with `--delay-auto`, in a case where no peer pauses or drops and
-the host is not lost. `--rollback W` goes to every peer, with `ok` or a
-case refused at setup, and without `--readapt`; the plain session is the
-same one, since rollback changes when a peer runs a request, not what it
-runs. A raise must then be within the range and above the
+the host is not lost. A raise must then be within the range and above the
 chosen delay, every peer must report it and have waited at its request
 (except a peer that left or stopped before it), and the plain session and
 the stop checks run with it.
+`--rollback W` goes to every peer, with `ok` or a case refused at setup,
+and without `--readapt` or `--end-on-leave`; the plain session is the same
+one, since rollback changes when a peer runs a request, not what it runs.
 With `--invited` (host-routed, with any case but a host's loss or the
 pinned-key refusals) the host issues an invitation for each guest seat
 and every guest links with its invitation instead of pins. `matched` then
@@ -1052,25 +1055,35 @@ than 60 of its 240 requests late:
 | delay 0, rollback 8 | 0 of 10 | 0 of 10 |
 | delay 2, rollback 8 | 0 of 10 | 0 of 10 |
 
-No rollback room kept pace, even those with no rollback at all. A request
-took the machine thread about 11 ms on this 4-vCPU container, the trial's
-hash of the whole state included, out of a 16.7 ms field. Keeping a state
-per request raised that to 13 to 15 ms: two-peer rooms at delay 2 with no
-faults made no rollback and still started 70 to 162 requests late. Each
-rollback then runs requests again at the same cost. At delay 0 a peer
+No rollback room kept pace. A request took the machine thread about 11 ms
+on this 4-vCPU container, the trial's hash of the whole state included,
+out of a 16.7 ms field, which leaves little room for running requests
+again. Even two-peer rooms at delay 2 with no faults, which made at most
+one rollback, started 70 to 162 requests late. There a request took 13 to
+15 ms against 11 to 12 ms in the delay rooms, but delay 0 rollback rooms,
+which also keep a state per request, took 11 to 13 ms on their first
+runs, and the time to drop kept states is not counted. Why those rooms
+fell behind is not established: capture, drop and restore were not timed
+apart here (the [rollback reference](../../docs/MULTIPLAYER.md#measure-rollback-before-optimizing)
+timed them for a retail game). Each rollback runs requests again at the
+cost of a request. At delay 0 a peer
 made 54 to 60 rollbacks and ran 73 to 208 requests again on average per
 profile in two-peer rooms, and 83 to 113 rollbacks and 113 to 385
 requests in four-peer rooms; no rollback went deeper than the window of
 8. Once behind, a peer's pace does not catch up, so these counts measure
-cost, not added latency: a rollback peer never waited for an entry, while
-four-peer delay 2 rooms with jitter waited about 4.4 s in all per peer.
+cost, not added latency: in the matrix a rollback peer waited at most
+about 0.3 s in all, at its window (a later two-peer room at 30 ms with
+jitter waited 0.6 s), while four-peer delay 2 rooms with jitter waited about
+4.4 s in all per peer.
 
 Making the machine skip its restore made a two-peer room at 30 ms report
 no match. Predicting rest in place of the last entry still matched, with
 more rollbacks (74 against 64 in one room). Every case refused at setup
-was still refused with `--rollback 8`. Two unit tests check the search
-for the first wrong request and the confirmed frontier, one against a toy
-machine over 200 random arrival orders.
+was still refused with `--rollback 8`. Unit tests check the kept states'
+keys, the search for the first wrong request and the requests to run
+again, and the confirmed frontier, one against a toy machine over 200
+random arrival orders; running again from one request too late, or
+keeping or dropping one state too many, fails them.
 
 This agrees with the [rollback reference](../../docs/MULTIPLAYER.md#measure-rollback-before-optimizing):
 rollback needs a request well under the field's time, and cheaper kept
