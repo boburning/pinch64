@@ -564,7 +564,7 @@ E20_UNPROVIDED(__osGetCause_recomp)
 
 // ---- Start ----
 
-extern "C" int e20_runtime_main(const uint8_t* rom, size_t rom_len, uint32_t mem_size) {
+extern "C" int e20_runtime_main(const uint8_t* rom, size_t rom_len, uint32_t mem_size, uint32_t entry) {
     uint8_t* rdram = (uint8_t*)mmap(nullptr, recomp::allocation_size, PROT_NONE,
                                     MAP_ANON | MAP_PRIVATE, -1, 0);
     rdram_fd = memfd_create("e20-rdram", 0);
@@ -576,7 +576,7 @@ extern "C" int e20_runtime_main(const uint8_t* rom, size_t rom_len, uint32_t mem
         return 1;
     }
     g_rdram = rdram;
-    e20_entry = (int32_t)((uint32_t)rom[8] << 24 | (uint32_t)rom[9] << 16 | (uint32_t)rom[10] << 8 | rom[11]);
+    e20_entry = (int32_t)entry;  // where IPL3 left the CPU
     recomp::set_rom_contents(std::vector<uint8_t>(rom, rom + rom_len));
     e20_attach(rdram);
 

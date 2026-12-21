@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use pinch64_core::{
-    ControllerState, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+    CartridgeCic, CartridgeImage, ControllerState, ExecutionExit, Machine, PhysicalAddress,
+    RunReport, RunRequest, VirtualAddress,
 };
 use pinch64_host::{
     CartridgeSession, CartridgeSnapshot, LaunchHardware, RdpDevice, RenderScale, Renderer,
@@ -769,7 +770,7 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     /// The C++ runtime: maps game memory, calls `e20_attach`, runs the game.
-    fn e20_runtime_main(rom: *const u8, rom_len: usize, mem_size: u32) -> i32;
+    fn e20_runtime_main(rom: *const u8, rom_len: usize, mem_size: u32, entry: u32) -> i32;
     /// The runtime's save buffer (one persistence owner), allocated on the
     /// first call and kept by later calls of the same size.
     fn e20_save_buffer(size: usize) -> *mut u8;
@@ -848,7 +849,16 @@ fn main() {
     let image = std::fs::read(&args[1]).expect("image");
     let input = parse_poll(&std::fs::read_to_string(&args[2]).expect("poll script"));
     let max_fields: u64 = args[3].parse().unwrap();
-    let entry: u32 = u32::from_be_bytes(image[8..12].try_into().unwrap());
+    // IPL3 jumps to the header entry, 1 MiB higher for the 6103 family.
+    let header_entry = u32::from_be_bytes(image[8..12].try_into().unwrap());
+    let cic = CartridgeImage::from_bytes(image.clone())
+        .ok()
+        .and_then(|c| CartridgeCic::identify(&c));
+    let entry = if cic == Some(CartridgeCic::Nus6103) {
+        header_entry + 0x10_0000
+    } else {
+        header_entry
+    };
     let hardware = LaunchHardware {
         expansion_pak: true,
         ..Default::default()
@@ -934,7 +944,7 @@ fn main() {
 
     // SAFETY: the runtime copies the image before returning or exits.
     load_save();
-    let code = unsafe { e20_runtime_main(image.as_ptr(), image.len(), 4 << 20) };
+    let code = unsafe { e20_runtime_main(image.as_ptr(), image.len(), 4 << 20, entry) };
     eprintln!("e20: runtime returned {code}");
     finish();
 }
