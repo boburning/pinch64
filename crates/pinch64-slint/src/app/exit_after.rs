@@ -51,9 +51,11 @@ impl ExitAfter {
         }
     }
 
-    /// The command-line open was refused before it started.
+    /// The command-line open was refused, for example because a dropped
+    /// game was already opening. Whatever happens next is not the
+    /// launched game.
     pub(super) fn refused(&mut self) {
-        if self.armed && self.stage == Stage::Waiting {
+        if self.armed {
             self.stage = Stage::Failed;
         }
     }
@@ -76,7 +78,8 @@ impl ExitAfter {
                 let ended = self.played && !seen.copied;
                 let clean = ended && !self.stopped && seen.problem == Problem::None;
                 self.stage = if clean { Stage::Ended } else { Stage::Failed };
-                return clean || (ended && self.stopped);
+                // A worker failure stays on Home to show the uncertain outcome.
+                return clean || (ended && self.stopped && seen.problem == Problem::None);
             }
             _ => {}
         }
@@ -182,6 +185,12 @@ mod tests {
             vec![(PAUSED, Problem::WriteSave, false), (HOME, OK, true)],
             // The worker failed.
             vec![(PLAYING, OK, false), (HOME, Problem::Worker, false)],
+            // The worker failed after the game stopped.
+            vec![
+                (PLAYING, OK, false),
+                (STOPPED, Problem::GameStopped, false),
+                (HOME, Problem::Worker, false),
+            ],
             // The window closed before the open started.
             vec![(HOME, OK, false)],
         ] {
@@ -193,15 +202,25 @@ mod tests {
 
     #[test]
     fn a_refused_command_line_open_fails_even_if_another_game_ends_cleanly() {
+        let seen = |(phase, pending): (Phase, Pending)| Seen {
+            phase,
+            pending,
+            problem: OK,
+            copied: false,
+        };
+        // Refused before any observation.
         let mut exit = ExitAfter::new(true);
         exit.refused();
-        for (phase, pending) in [OPENING, PLAYING, HOME] {
-            assert!(!exit.observe(Seen {
-                phase,
-                pending,
-                problem: OK,
-                copied: false,
-            }));
+        for step in [OPENING, PLAYING, HOME] {
+            assert!(!exit.observe(seen(step)));
+        }
+        assert!(exit.failed());
+        // Refused because a dropped game was already opening.
+        let mut exit = ExitAfter::new(true);
+        assert!(!exit.observe(seen(OPENING)));
+        exit.refused();
+        for step in [PLAYING, HOME] {
+            assert!(!exit.observe(seen(step)));
         }
         assert!(exit.failed());
     }
