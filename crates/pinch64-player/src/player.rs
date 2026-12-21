@@ -3323,7 +3323,10 @@ impl Active {
                 }
                 self.mixer.deliver(&exchange.audio, &batches);
             }
-            StepAudio::PlayOutsideHealth => self.mixer.deliver_uncounted(&exchange.audio, &batches),
+            StepAudio::PlayOutsideHealth => {
+                self.mixer
+                    .deliver_uncounted(&exchange.audio, &batches, Instant::now())
+            }
         }
         // A field without a picture keeps the previous frame on screen.
         let delivered_field = outcome == CartridgeField::Field && picture;

@@ -553,12 +553,16 @@ fn pull_reserve_tracks_demand_before_a_shortage_and_clears_on_refill() {
 fn fast_forward_sound_plays_without_counting_until_the_interval_ends() {
     let buffer = available_buffer();
     let mut mixer = Mixer::default();
+    let now = Instant::now();
     let capacity = Sound::MAX_QUEUE as usize;
     for _ in 0..4 {
-        mixer.deliver_uncounted(&buffer, &[batch(capacity)]);
+        mixer.deliver_uncounted(&buffer, &[batch(capacity)], now);
     }
     let queued = buffer.snapshot().queued_frames as usize;
-    assert_eq!(queued, capacity, "only the newest audio is kept");
+    assert_eq!(
+        queued, capacity,
+        "past the stretch, only the newest audio is kept"
+    );
     assert_eq!(pull_frames(&buffer, 16), vec![PCM; 16]);
     pull_frames(&buffer, capacity + 8);
     assert_eq!(mixer.health.batches, 0);
@@ -569,9 +573,9 @@ fn fast_forward_sound_plays_without_counting_until_the_interval_ends() {
         (0, 0, 0)
     );
     // A step without audio keeps the queue and still counts nothing.
-    mixer.deliver_uncounted(&buffer, &[batch(capacity)]);
-    mixer.deliver_uncounted(&buffer, &[batch(capacity)]);
-    mixer.deliver_uncounted(&buffer, &[]);
+    mixer.deliver_uncounted(&buffer, &[batch(capacity)], now);
+    mixer.deliver_uncounted(&buffer, &[batch(capacity)], now);
+    mixer.deliver_uncounted(&buffer, &[], now);
     pull_frames(&buffer, 16);
     let pulls = buffer.snapshot().pulls;
     assert_eq!((pulls.requests, pulls.trimmed_frames), (0, 0));
@@ -582,4 +586,51 @@ fn fast_forward_sound_plays_without_counting_until_the_interval_ends() {
     pull_frames(&buffer, 8);
     assert_eq!(mixer.health.batches, 1);
     assert_eq!(buffer.snapshot().pulls.requests, 1);
+}
+
+#[test]
+fn fast_forward_sound_follows_the_guest_speed_without_gaps_or_drops() {
+    // The guest makes two fields of audio per 1x field, and the device
+    // pulls one field's worth in real time.
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    let field = Duration::from_micros(16_667);
+    let start = Instant::now();
+    let tone = |first: usize| AudioBatch {
+        clock_hz: 48_000,
+        clocks_per_sample: 1,
+        samples: (first..first + 1_600)
+            .map(|n| {
+                let value =
+                    (8_000.0 * (n as f64 * 440.0 / 48_000.0 * std::f64::consts::TAU).sin()) as i16;
+                [value, value]
+            })
+            .collect(),
+        incomplete: false,
+    };
+    let mut played = Vec::new();
+    for step in 0..360 {
+        mixer.deliver_uncounted(&buffer, &[tone(step * 1_600)], start + field * step as u32);
+        played.extend(pull_frames(&buffer, 800));
+        if step >= 60 {
+            assert!(
+                buffer.snapshot().queued_frames < u64::from(Sound::MAX_QUEUE),
+                "step {step}: the queue never fills, so nothing is dropped"
+            );
+        }
+    }
+    let speed = mixer.fast.unwrap().speed;
+    assert!((speed - 2.0).abs() < 0.05, "measured speed {speed}");
+    // After the first second every pull is whole, at the tone's pitch.
+    let steady = &played[48_000..];
+    assert_eq!(steady.len(), 300 * 800);
+    let rises = steady
+        .windows(2)
+        .filter(|pair| pair[0][0] < 0 && pair[1][0] >= 0)
+        .count();
+    let frequency = rises as f64 * 48_000.0 / steady.len() as f64;
+    assert!((frequency - 440.0).abs() < 9.0, "{frequency} Hz");
+    // 1x play ends the stretch.
+    mixer.deliver(&buffer, &[batch(64)]);
+    assert!(mixer.fast.is_none());
 }
