@@ -30,8 +30,8 @@ fn pseudolocale(ui: &AppWindow, mode: &str) -> Result<(), Box<dyn std::error::Er
 }
 
 /// The exit status when a game launched with `--exit-after-game` did not
-/// run cleanly.
-const GAME_FAILED: u8 = 2;
+/// run cleanly. Clap already exits with 2 for a wrong command line.
+const GAME_FAILED: u8 = 3;
 
 fn run(startup: Startup) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let ui = AppWindow::new()?;
@@ -39,6 +39,7 @@ fn run(startup: Startup) -> Result<ExitCode, Box<dyn std::error::Error>> {
         pseudolocale(&ui, &mode)?;
     }
     slint::set_xdg_app_id("io.github.boburning.pinch64")?;
+    let armed = startup.exit_after_game;
     let app = app::Desktop::connect(&ui, startup)?;
     let _contrast = contrast::watch(&ui);
     let result = ui.show().and_then(|()| slint::run_event_loop());
@@ -46,7 +47,16 @@ fn run(startup: Startup) -> Result<ExitCode, Box<dyn std::error::Error>> {
     // the event loop exits with an error and queued callbacks never run.
     let finished = app::Desktop::finish(app);
     let hidden = ui.hide();
-    let failed = finished?;
+    // A launcher learns of a worker that failed during the game as of any
+    // other game that did not run cleanly.
+    let failed = match finished {
+        Ok(failed) => failed,
+        Err(error) if armed => {
+            eprintln!("Pinch64 — {error}");
+            true
+        }
+        Err(error) => return Err(error.into()),
+    };
     hidden?;
     result?;
     Ok(if failed {

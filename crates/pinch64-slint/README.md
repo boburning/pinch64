@@ -98,16 +98,18 @@ Pass the full path as one argument; spaces and non-ASCII names work. Add
 `--profile DIRECTORY` only to use another profile: without it a launched
 game uses the same profile, saves and settings as one opened from Home.
 
-When you choose **End game**, or close the window during play, Pinch64
-writes the game's progress and exits with status 0. If the game cannot be
-opened, a ZIP choice is cancelled, or the game ends with a problem (for
-example its save cannot be written), Pinch64 stays on Home with the
-message and exits with status 2 when you close the window. A status of 1
-means Pinch64 itself could not start, for example after a wrong option or
-without a display. Without `--exit-after-game`,
-ending a game returns to Home as usual. F11 or **Fullscreen** in the pause
-menu switches to fullscreen; a fullscreen start option is not available
-yet.
+When the game ends after running cleanly, by **End game** (or **End
+anyway**, which you confirm), or by closing the window during play,
+Pinch64 exits with status 0. When the game stopped with a problem and you
+end it, Pinch64 exits at once with status 3. If the game cannot be opened
+or a ZIP choice is cancelled, or you copy its saves elsewhere because they
+could not be written, Pinch64 stays on Home with the message and exits
+with status 3 when you close the window, even if you play another game
+first. Status 2 means a wrong command line, and 1 that Pinch64 itself
+could not run, for example without a display. A launcher on Windows must
+wait for the process to exit. Without `--exit-after-game`, ending a game
+returns to Home as usual. F11 or **Fullscreen** in the pause menu
+switches to fullscreen; a fullscreen start option is not available yet.
 
 ## Controls
 

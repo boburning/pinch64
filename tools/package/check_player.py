@@ -338,9 +338,9 @@ def launch(binary, directory, timeout=120):
     """Start the player as a launcher would, with --exit-after-game.
 
     A game in a path with spaces and non-ASCII names runs until End game
-    is chosen from the pause menu, and the player then exits with 0. A
-    missing game keeps the window and its message until the window closes,
-    then exits with 2.
+    is chosen from the pause menu, or the window closes during play, and
+    the player then exits with 0. A missing game keeps the window and its
+    message until the window closes, then exits with 3.
     """
     from Xlib import X, display
 
@@ -352,34 +352,44 @@ def launch(binary, directory, timeout=120):
     env = player_env()
     session = display.Display()
     try:
-        for game, status in ((rom, 0), (folder / "missing.z64", 2)):
+        cases = (("end", rom, 0), ("close", rom, 0), ("missing", folder / "missing.z64", 3))
+        for case, game, status in cases:
             with (directory / "launch.log").open("ab") as log:
                 player = subprocess.Popen(
                     [binary, "--profile", profile, "--exit-after-game", game], cwd=directory,
                     env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 )
             try:
-                if status == 0:
+                if case == "end":
                     window, _ = wait_for_picture(session, player, save, expected, timeout)
                     session.set_input_focus(window, X.RevertToParent, X.CurrentTime)
                     session.sync()
                     time.sleep(0.5)
-                    # Pause, then Tab past Fullscreen to End game.
-                    press(session, ["Escape", "Tab", "Tab", "Return"])
+                    press(session, ["Escape"])
+                    # Let the pause menu open, then Tab past Fullscreen to End game.
+                    time.sleep(1.5)
+                    press(session, ["Tab", "Tab", "Return"])
+                elif case == "close":
+                    window, _ = wait_for_picture(session, player, save, expected, timeout)
+                    close_window(session, window)
                 else:
                     window = player_window(session, player, timeout)
                     time.sleep(2)
                     if player.poll() is not None:
                         raise Failure("The player left without showing why the game failed")
                     close_window(session, window)
-                if player.wait(timeout=30) != status:
-                    raise Failure(f"A launched game ended with {player.returncode}, not {status}")
+                try:
+                    player.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    raise Failure(f"The launched player did not exit ({case})") from None
+                if player.returncode != status:
+                    raise Failure(f"A launched game ended with {player.returncode}, not {status} ({case})")
+                if case != "missing" and save.read_bytes() != expected:
+                    raise Failure(f"Progress changed when the launched game ended ({case})")
             finally:
                 if player.poll() is None:
                     player.kill()
                     player.wait()
-        if save.read_bytes() != expected:
-            raise Failure("Progress changed when the launched game ended")
     finally:
         session.close()
 
@@ -406,7 +416,8 @@ def main():
                 red = boot(binary, work)
                 print(f"Matched 32 KiB SRAM, observed {red:.0%} red and closed normally")
                 launch(binary, work)
-                print("A launched game exited with 0 after End game, and a missing one with 2")
+                print("A launched game exited with 0 after End game and after a close, "
+                      "and a missing one with 3")
     except (Failure, ImportError, OSError, ValueError, subprocess.SubprocessError,
             tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"check_player: {error}", file=sys.stderr)

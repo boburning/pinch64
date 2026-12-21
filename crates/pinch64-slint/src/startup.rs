@@ -17,9 +17,8 @@ pub struct Options {
     #[arg(long, value_name = "DIRECTORY")]
     brand_dir: Option<PathBuf>,
 
-    /// Exit when GAME ends, for a launcher: status 0 when it ended with
-    /// its progress written, 2 when it could not run cleanly (after the
-    /// window closes).
+    /// Exit when GAME ends, for a launcher: status 0 when it ended cleanly,
+    /// 3 when it did not.
     #[arg(long, requires = "game")]
     exit_after_game: bool,
 

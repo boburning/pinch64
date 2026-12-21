@@ -343,7 +343,10 @@ impl Desktop {
             let (state, window) = weak();
             Timer::single_shot(Duration::ZERO, move || {
                 if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
-                    state.borrow_mut().open(&ui, game, GameOpen::CommandLine);
+                    let mut desktop = state.borrow_mut();
+                    if !desktop.open(&ui, game, GameOpen::CommandLine) {
+                        desktop.exit_after.refused();
+                    }
                 }
             });
         }
@@ -773,12 +776,12 @@ impl Desktop {
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         self.view = next;
-        if self.exit_after.observe(
-            self.view.phase,
-            self.view.pending,
-            self.view.problem,
-            self.view.save_blocked,
-        ) {
+        if self.exit_after.observe(exit_after::Seen {
+            phase: self.view.phase,
+            pending: self.view.pending,
+            problem: self.view.problem,
+            copied: self.view.save_copy.is_some(),
+        }) {
             // Leave as a window close would, from Home.
             self.closing = true;
         }

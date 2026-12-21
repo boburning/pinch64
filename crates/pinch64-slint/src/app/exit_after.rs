@@ -15,10 +15,21 @@ enum Stage {
     Running,
     /// The session ended with nothing wrong: the player exits now.
     Ended,
-    /// The open failed, was cancelled, or the session ended with a
-    /// problem. The player stays on Home so the message can be read, and
-    /// exits with a failure status when the window closes.
+    /// The open was refused, failed or cancelled, the game stopped with a
+    /// problem, or its saves were copied elsewhere instead of written. The
+    /// player exits with a failure status.
     Failed,
+}
+
+/// The facts of one observation that decide the launched game's outcome.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Seen {
+    pub phase: Phase,
+    pub pending: Pending,
+    pub problem: Problem,
+    /// The worker reported a save copy, made instead of writing the
+    /// profile's saves.
+    pub copied: bool,
 }
 
 #[derive(Default)]
@@ -27,6 +38,9 @@ pub(super) struct ExitAfter {
     stage: Stage,
     /// The launched game reached a session, not only an open.
     played: bool,
+    /// The session stopped with a problem, and no retry has run cleanly
+    /// since.
+    stopped: bool,
 }
 
 impl ExitAfter {
@@ -37,35 +51,42 @@ impl ExitAfter {
         }
     }
 
-    /// Follow one observation. True once, when the launched game has ended
-    /// cleanly and the player should exit.
-    pub(super) fn observe(
-        &mut self,
-        phase: Phase,
-        pending: Pending,
-        problem: Problem,
-        save_blocked: bool,
-    ) -> bool {
+    /// The command-line open was refused before it started.
+    pub(super) fn refused(&mut self) {
+        if self.armed && self.stage == Stage::Waiting {
+            self.stage = Stage::Failed;
+        }
+    }
+
+    /// Follow one observation. True once, when the player should exit now:
+    /// after a clean end, or after the end of a game that had stopped with
+    /// a problem, which the player already showed. A failed open, and a
+    /// save copy, stay on Home with their message until the window closes.
+    pub(super) fn observe(&mut self, seen: Seen) -> bool {
         if !self.armed {
             return false;
         }
-        let idle_home = phase == Phase::Home && pending == Pending::None;
+        let home = seen.phase == Phase::Home;
+        let idle_home = home && seen.pending == Pending::None;
         match self.stage {
             Stage::Waiting if !idle_home => self.stage = Stage::Running,
             Stage::Running if idle_home => {
-                // Only a session that reached play and returned Home with
-                // its progress written counts as ended.
-                self.stage = if problem == Problem::None && !save_blocked && self.played {
-                    Stage::Ended
-                } else {
-                    Stage::Failed
-                };
-                return self.stage == Stage::Ended;
+                // A save copy keeps its receipt on Home until the window
+                // closes; a game that stopped already showed its problem.
+                let ended = self.played && !seen.copied;
+                let clean = ended && !self.stopped && seen.problem == Problem::None;
+                self.stage = if clean { Stage::Ended } else { Stage::Failed };
+                return clean || (ended && self.stopped);
             }
             _ => {}
         }
-        if self.stage == Stage::Running && phase != Phase::Home {
+        if self.stage == Stage::Running && !home {
             self.played = true;
+            match (seen.phase, seen.problem) {
+                (Phase::Interrupted, problem) if problem != Problem::None => self.stopped = true,
+                (Phase::Playing | Phase::Paused, Problem::None) => self.stopped = false,
+                _ => {}
+            }
         }
         false
     }
@@ -83,13 +104,21 @@ mod tests {
     const HOME: (Phase, Pending) = (Phase::Home, Pending::None);
     const OPENING: (Phase, Pending) = (Phase::Home, Pending::Opening);
     const PLAYING: (Phase, Pending) = (Phase::Playing, Pending::None);
+    const PAUSED: (Phase, Pending) = (Phase::Paused, Pending::None);
+    const STOPPED: (Phase, Pending) = (Phase::Interrupted, Pending::None);
+    const OK: Problem = Problem::None;
 
     fn run(armed: bool, steps: &[((Phase, Pending), Problem, bool)]) -> (Vec<bool>, bool) {
         let mut exit = ExitAfter::new(armed);
         let quits = steps
             .iter()
-            .map(|&((phase, pending), problem, blocked)| {
-                exit.observe(phase, pending, problem, blocked)
+            .map(|&((phase, pending), problem, copied)| {
+                exit.observe(Seen {
+                    phase,
+                    pending,
+                    problem,
+                    copied,
+                })
             })
             .collect();
         (quits, exit.failed())
@@ -97,36 +126,64 @@ mod tests {
 
     #[test]
     fn a_launched_game_that_ends_cleanly_exits_once_with_success() {
-        let ok = Problem::None;
         let (quits, failed) = run(
             true,
             &[
                 // Home before the command-line open starts.
-                (HOME, ok, false),
-                (OPENING, ok, false),
-                (PLAYING, ok, false),
-                (HOME, ok, false),
-                (HOME, ok, false),
+                (HOME, OK, false),
+                (OPENING, OK, false),
+                (PLAYING, OK, false),
+                (PAUSED, OK, false),
+                (HOME, OK, false),
+                (HOME, OK, false),
             ],
         );
-        assert_eq!(quits, [false, false, false, true, false]);
+        assert_eq!(quits, [false, false, false, false, true, false]);
+        assert!(!failed);
+        // A stop that a retry cleared.
+        let (quits, failed) = run(
+            true,
+            &[
+                (OPENING, OK, false),
+                (PLAYING, OK, false),
+                (STOPPED, Problem::GameStopped, false),
+                (PLAYING, OK, false),
+                (HOME, OK, false),
+            ],
+        );
+        assert_eq!(quits, [false, false, false, false, true]);
         assert!(!failed);
     }
 
     #[test]
-    fn a_failed_or_cancelled_open_or_a_problem_stays_and_fails() {
-        let ok = Problem::None;
+    fn a_game_that_stopped_and_was_ended_exits_with_failure() {
+        // Ending a stopped game returns Home with no problem left to show.
+        let (quits, failed) = run(
+            true,
+            &[
+                (OPENING, OK, false),
+                (PLAYING, OK, false),
+                (STOPPED, Problem::GameStopped, false),
+                (HOME, OK, false),
+            ],
+        );
+        assert_eq!(quits, [false, false, false, true]);
+        assert!(failed);
+    }
+
+    #[test]
+    fn a_failed_open_or_a_save_copy_stays_on_home_and_fails() {
         for steps in [
             // The open failed.
-            vec![(OPENING, ok, false), (HOME, Problem::ReadGame, false)],
+            vec![(OPENING, OK, false), (HOME, Problem::ReadGame, false)],
             // The open was cancelled, so no game ran.
-            vec![(OPENING, ok, false), (HOME, ok, false)],
-            // The game stopped with a problem.
-            vec![(PLAYING, ok, false), (HOME, Problem::GameStopped, false)],
-            // Its progress could not be written.
-            vec![(PLAYING, ok, false), (HOME, ok, true)],
+            vec![(OPENING, OK, false), (HOME, OK, false)],
+            // The saves were copied elsewhere and the game ended.
+            vec![(PAUSED, Problem::WriteSave, false), (HOME, OK, true)],
+            // The worker failed.
+            vec![(PLAYING, OK, false), (HOME, Problem::Worker, false)],
             // The window closed before the open started.
-            vec![(HOME, ok, false)],
+            vec![(HOME, OK, false)],
         ] {
             let (quits, failed) = run(true, &steps);
             assert!(quits.iter().all(|quit| !quit), "{steps:?}");
@@ -135,17 +192,34 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_command_line_open_fails_even_if_another_game_ends_cleanly() {
+        let mut exit = ExitAfter::new(true);
+        exit.refused();
+        for (phase, pending) in [OPENING, PLAYING, HOME] {
+            assert!(!exit.observe(Seen {
+                phase,
+                pending,
+                problem: OK,
+                copied: false,
+            }));
+        }
+        assert!(exit.failed());
+    }
+
+    #[test]
     fn without_the_option_nothing_changes() {
-        let ok = Problem::None;
         let (quits, failed) = run(
             false,
             &[
-                (OPENING, ok, false),
-                (PLAYING, ok, false),
-                (HOME, ok, false),
+                (OPENING, OK, false),
+                (STOPPED, Problem::GameStopped, false),
+                (HOME, OK, false),
             ],
         );
         assert!(quits.iter().all(|quit| !quit));
         assert!(!failed);
+        let mut exit = ExitAfter::new(false);
+        exit.refused();
+        assert!(!exit.failed());
     }
 }
