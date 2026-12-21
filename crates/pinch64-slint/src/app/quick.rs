@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Quick save and load of the session's temporary state, from F2 and F1
-//! or Back with a bumper. A save during play keeps playing. A load from
-//! play pauses, loads and resumes, with the pause menu hidden meanwhile.
+//! Quick save and load of the session's temporary state, from the bound
+//! keys (F2 and F1 by default) or Back with a bumper. A save during play
+//! keeps playing. A load from play pauses, loads and resumes, with the
+//! pause menu hidden meanwhile.
 
 use std::time::{Duration, Instant};
 

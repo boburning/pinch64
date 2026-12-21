@@ -251,11 +251,12 @@ fn keyboard_controls(ui: &AppWindow) {
     ui.set_keyboard(editor.clone());
     inside(ui, "Cancel");
     let prompt = button(ui, "Cancel").accessible_description().unwrap();
-    assert!(prompt.contains("F3 to F8") && prompt.contains("for Fast-forward."));
+    assert!(prompt.contains("F1 to F12") && prompt.contains("for Fast-forward."));
     editor.capture = 0;
     for (status, message) in [
         (KeyboardStatus::SpeedFailed, "Couldn’t save the speed keys"),
         (KeyboardStatus::SpeedUnreadable, "speed keys can’t change"),
+        (KeyboardStatus::Taken, "A hotkey has that key"),
     ] {
         editor.status = status;
         ui.set_keyboard(editor.clone());
@@ -2033,6 +2034,12 @@ fn quick_state_keys_and_notice() {
     let mut guide = ui.get_keyboard();
     guide.showing = true;
     guide.controls = true;
+    guide.keys = slint::ModelRc::new(slint::VecModel::from(
+        std::iter::repeat_n("", 20)
+            .chain(["F2", "F1", "F9", "F10", "F11"])
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>(),
+    ));
     ui.set_keyboard(guide.clone());
     settle();
     assert!(ui.get_showing_controls());
@@ -2056,6 +2063,56 @@ fn quick_state_keys_and_notice() {
     ui.set_keyboard(guide);
     settle();
     assert_eq!(tap(Key::F2), [Intent::QuickSave]);
+    // Rebound hotkeys follow the window's bound keys, from the keyboard and
+    // from the gamepad chords. The old keys do nothing.
+    ui.set_hotkeys(slint::ModelRc::new(slint::VecModel::from(
+        [Key::F5, Key::F6, Key::F7, Key::F3, Key::F4]
+            .map(slint::SharedString::from)
+            .to_vec(),
+    )));
+    settle();
+    assert_eq!(tap(Key::F5), [Intent::QuickSave]);
+    assert_eq!(tap(Key::F6), [Intent::QuickLoad]);
+    assert_eq!(tap(Key::F3), [Intent::Screenshot]);
+    assert_eq!(tap(Key::F4), [Intent::Fullscreen]);
+    for old in [Key::F1, Key::F2, Key::F10, Key::F11] {
+        assert_eq!(tap(old), []);
+    }
+    // Frame advance follows its key, and so does its notice.
+    let playing = Screen {
+        playing: true,
+        ..Default::default()
+    };
+    ui.set_screen(playing.clone());
+    ui.invoke_focus_game();
+    settle();
+    assert_eq!(tap(Key::F9), []);
+    // A hotkey with a modifier does nothing.
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    assert_eq!(tap(Key::F7), []);
+    assert_eq!(tap(Key::F4), []);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    assert_eq!(tap(Key::F7), [Intent::Advance]);
+    ui.set_advance_key("F7".into());
+    ui.set_screen(Screen {
+        holding: true,
+        ..playing
+    });
+    settle();
+    assert!(shown(&ui, "Frame advance: 0 fields. F7 steps, Esc pauses."));
+    ui.set_screen(paused.clone());
+    settle();
+    app::menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::QuickLoad],
+    );
+    assert_eq!(seen.take(), [Intent::QuickLoad]);
     ui.hide().unwrap();
 }
 

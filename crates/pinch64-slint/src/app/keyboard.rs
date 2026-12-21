@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use pinch64_player::speed::{Control, HOTKEYS};
 use pinch64_player::{EditResult, Observation, Pending, Phase, Player, Problem, SpeedSettings};
 use slint::winit_030::winit::keyboard::{KeyCode, PhysicalKey};
 use slint::{ModelRc, SharedString, VecModel};
@@ -16,21 +17,41 @@ pub(super) struct Editor {
     resetting_speed: bool,
 }
 
-/// Rows 18 and 19 are the fast-forward and slow-motion keys.
-const SPEED_ROWS: std::ops::Range<usize> = 18..20;
+/// Rows 18 and 19 are the fast-forward and slow-motion keys, and rows 20
+/// to 24 the player hotkeys, in `SpeedSettings::controls` order.
+const PLAYER_ROWS: std::ops::Range<usize> = 18..25;
+
+fn control(row: usize) -> Option<Control> {
+    SpeedSettings::controls().nth(row.checked_sub(PLAYER_ROWS.start)?)
+}
 
 /// The stored code a key press gives the row being captured.
 fn row_code(row: usize, key: KeyCode) -> Option<u8> {
-    if SPEED_ROWS.contains(&row) {
-        speed_code(key)
-    } else {
-        portable(key)
+    match control(row) {
+        Some(control) => speed_code(key).filter(|&code| control.accepts(code)),
+        None => portable(key),
     }
 }
 
-/// The speed settings after binding a speed row's key.
+/// The settings after binding a player row's key. None if the key's
+/// current control can't take the row's key in a swap.
 fn speed_change(speed: SpeedSettings, row: usize, code: u8) -> Option<SpeedSettings> {
-    speed.bind(row == SPEED_ROWS.start, code)
+    speed.bind(control(row)?, code)
+}
+
+/// The window's key text for each bound hotkey. Hotkeys are F1 to F12.
+pub(super) fn hotkey_keys(hotkeys: [u8; HOTKEYS]) -> ModelRc<SharedString> {
+    use slint::platform::Key::*;
+    const KEYS: [slint::platform::Key; 12] = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12];
+    ModelRc::new(VecModel::from(
+        hotkeys
+            .iter()
+            .map(|&code| {
+                KEYS.get(usize::from(code.wrapping_sub(0xF1)))
+                    .map_or_else(SharedString::default, |&key| key.into())
+            })
+            .collect::<Vec<_>>(),
+    ))
 }
 
 fn available(view: &Observation, controls: bool) -> bool {
@@ -46,7 +67,7 @@ fn labels(player: &Player) -> ModelRc<SharedString> {
             .keys()
             .iter()
             .map(|k| char::from(*k).to_string())
-            .chain([speed_label(speed.fast_key), speed_label(speed.slow_key)])
+            .chain(SpeedSettings::controls().map(|control| speed_label(speed.key(control))))
             .map(SharedString::from)
             .collect::<Vec<_>>(),
     ))
@@ -161,10 +182,15 @@ impl super::Desktop {
         // Retain the selected row until completion so the user returns
         // to it even if the save took several event-loop turns.
         let queued = match binding {
-            Some((row, code)) if SPEED_ROWS.contains(&row) => {
-                self.speed_readable
-                    && speed_change(self.player.speed(), row, code)
-                        .is_some_and(|next| self.player.change_speed(&self.profile, next))
+            Some((row, code)) if PLAYER_ROWS.contains(&row) => {
+                let Some(next) = speed_change(self.player.speed(), row, code) else {
+                    // The key's control can't take this row's key, such as
+                    // a hotkey offered Tab.
+                    editor.capture = 0;
+                    editor.status = Status::Taken;
+                    return;
+                };
+                self.speed_readable && self.player.change_speed(&self.profile, next)
             }
             _ => self.player.change_key(&self.profile, binding),
         };
@@ -203,11 +229,11 @@ impl super::Desktop {
             }
             _ if self.keyboard.capturing() || !self.keyboard.view.readable => {}
             KeyboardAction::Choose
-                if SPEED_ROWS.contains(&(row as usize)) && !self.speed_readable =>
+                if PLAYER_ROWS.contains(&(row as usize)) && !self.speed_readable =>
             {
                 self.keyboard.view.status = Status::SpeedUnreadable;
             }
-            KeyboardAction::Choose if (0..SPEED_ROWS.end as i32).contains(&row) => {
+            KeyboardAction::Choose if (0..PLAYER_ROWS.end as i32).contains(&row) => {
                 self.keyboard.view.capture = row + 1;
             }
             KeyboardAction::Reset => {
@@ -262,20 +288,25 @@ impl super::Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pinch64_player::speed::key;
+    use pinch64_player::speed::{Hotkey, key};
 
     #[test]
-    fn speed_rows_take_speed_keys_and_game_rows_take_game_keys() {
+    fn player_rows_take_their_keys_and_game_rows_take_game_keys() {
         assert_eq!(row_code(0, KeyCode::KeyX), Some(b'X'));
         assert_eq!(row_code(17, KeyCode::F3), None);
-        for row in SPEED_ROWS {
+        for row in PLAYER_ROWS {
             assert_eq!(row_code(row, KeyCode::F3), Some(0xF3));
             assert_eq!(row_code(row, KeyCode::KeyX), None);
         }
+        // Speed rows also take Tab; hotkey rows take only function keys.
+        assert_eq!(row_code(18, KeyCode::Tab), Some(key::TAB));
+        assert_eq!(row_code(20, KeyCode::Tab), None);
+        assert_eq!(row_code(24, KeyCode::Backquote), None);
+        assert_eq!(row_code(25, KeyCode::F3), None);
     }
 
     #[test]
-    fn each_speed_row_binds_its_own_control() {
+    fn each_player_row_binds_its_own_control() {
         let defaults = SpeedSettings::default();
         let fast = speed_change(defaults, 18, b'`').unwrap();
         assert_eq!((fast.fast_key, fast.slow_key), (b'`', key::F8));
@@ -284,6 +315,33 @@ mod tests {
         // The other control's key swaps them.
         let swapped = speed_change(defaults, 19, key::TAB).unwrap();
         assert_eq!((swapped.fast_key, swapped.slow_key), (key::F8, key::TAB));
+        // Rows 20 to 24: quick save, quick load, frame advance, screenshot
+        // and fullscreen.
+        for (row, default) in (20..25).zip(Hotkey::DEFAULTS) {
+            assert_eq!(defaults.key(control(row).unwrap()), default);
+        }
+        let quick = speed_change(defaults, 20, key::F9).unwrap();
+        assert_eq!(quick.hotkeys[..3], [key::F9, key::F1, key::F2]);
+        // Frame advance can't move to Tab, so fast-forward can't take F9.
         assert_eq!(speed_change(defaults, 18, key::F9), None);
+        assert_eq!(speed_change(defaults, 25, 0xF3), None);
+    }
+
+    #[test]
+    fn hotkeys_reach_the_window_as_its_function_keys() {
+        use slint::Model;
+        use slint::platform::Key;
+        let keys = hotkey_keys([0xF1, 0xFC, 0xF5, 0xF9, 0x09]);
+        let text = |key: Key| SharedString::from(key);
+        assert_eq!(
+            keys.iter().collect::<Vec<_>>(),
+            [
+                text(Key::F1),
+                text(Key::F12),
+                text(Key::F5),
+                text(Key::F9),
+                SharedString::default()
+            ]
+        );
     }
 }
