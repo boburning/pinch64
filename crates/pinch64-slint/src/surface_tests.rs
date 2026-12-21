@@ -3468,27 +3468,76 @@ fn recent_games_on_home() {
             .map(|game| (game.label.to_string(), game.found))
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        rows(&ui),
-        [("Gone.z64".into(), false), ("Kept.z64".into(), true)]
-    );
-    // A missing game is not opened, and Home says so.
+    // Files are checked, and games opened, away from the event thread.
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..1000 {
+            ui.invoke_observe(false);
+            if done() && !ui.get_screen().waiting {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("{what} never happened: {:?}", rows(&ui));
+    };
+    until("the missing game shows", &|| {
+        rows(&ui) == [("Gone.z64".into(), false), ("Kept.z64".into(), true)]
+    });
+    // Its short button keeps its label on one line.
+    let forget = button(&ui, "Forget").size();
+    assert!(forget.width > 50. && forget.height < 50., "{forget:?}");
+    // Choosing a missing game tries it, and says why it did not open.
+    let key = |key: slint::platform::Key| {
+        for event in [
+            WindowEvent::KeyPressed { text: key.into() },
+            WindowEvent::KeyReleased { text: key.into() },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+    };
+    settle();
+    key(Key::Tab);
+    key(Key::Tab);
+    // Not by Return: dispatching a key can draw Home while it opens the
+    // game, and focus must also move when that never happened.
     ui.invoke_open_recent(0);
+    until("the open fails", &|| !ui.get_screen().status.is_empty());
     let screen = ui.get_screen();
-    assert!(screen.home && !screen.waiting);
-    assert!(screen.status.contains("wasn’t found"), "{}", screen.status);
-    // A game that went missing since Home looked is found out on choosing it.
+    assert!(screen.home);
+    assert!(
+        screen.status.contains("Couldn’t read this game"),
+        "{}",
+        screen.status
+    );
+    // However fast that was, focus is back on Open game with the reason.
+    settle();
+    assert_eq!(ui.get_recent_focus(), -1);
+    assert!(
+        button(&ui, "Open game")
+            .accessible_description()
+            .unwrap()
+            .contains("Couldn’t read this game")
+    );
+    let picks = std::rc::Rc::new(std::cell::Cell::new(0));
+    let picked = picks.clone();
+    ui.on_request(move |intent| {
+        assert_eq!(intent, Intent::OpenGame);
+        picked.set(picked.get() + 1);
+    });
+    key(Key::Return);
+    assert_eq!(picks.get(), 1);
+    // A game that went missing since Home looked is found out by its open.
     std::fs::rename(&kept, directory.path().join("away")).unwrap();
     ui.invoke_open_recent(1);
-    assert!(!ui.get_screen().waiting);
-    assert_eq!(
-        rows(&ui),
-        [("Gone.z64".into(), false), ("Kept.z64".into(), false)]
-    );
-    // It is back, and the same row reflects that.
+    until("the vanished game shows as missing", &|| {
+        rows(&ui) == [("Gone.z64".into(), false), ("Kept.z64".into(), false)]
+    });
+    // It is back. This file is empty, so it still can't play, but its row
+    // no longer says it is missing.
     std::fs::rename(directory.path().join("away"), &kept).unwrap();
-    ui.invoke_open_recent(0);
-    assert_eq!(rows(&ui)[1], ("Kept.z64".into(), true));
+    ui.invoke_open_recent(1);
+    until("the returned game shows", &|| {
+        rows(&ui) == [("Gone.z64".into(), false), ("Kept.z64".into(), true)]
+    });
     ui.invoke_forget_recent(0);
     assert_eq!(rows(&ui), [("Kept.z64".into(), true)]);
     settle();

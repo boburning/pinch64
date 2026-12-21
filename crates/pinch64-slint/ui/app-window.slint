@@ -80,7 +80,6 @@ export global PlayerMessages {
     out property <string> mupen-title: @tr("Export saves for Mupen64Plus");
     out property <string> project-title: @tr("Export saves for Project64");
     out property <string> retroarch-title: @tr("Export saves for RetroArch");
-    out property <string> recent-missing: @tr("This game wasn’t found. Reconnect its drive or restore the file, or choose Forget.");
     out property <string> recent-not-saved: @tr("Couldn’t update recent games. Check the profile folder.");
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
     out property <string> speed-unsynced: @tr("Speed updated. Storage could not confirm the save. Check your settings next time.");
@@ -157,7 +156,8 @@ export component AppWindow inherits Window {
     in property <[StandardListViewItem]> members;
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
-    // After Forget, the row to focus, or -2 for Open game. Reset once used.
+    // After Forget, the row to focus, or -2 for Open game, which also takes
+    // focus when a recent game fails to open. Reset once used.
     in-out property <int> recent-focus: -1;
     callback open-recent(int);
     callback forget-recent(int);
@@ -670,9 +670,11 @@ export component AppWindow inherits Window {
                                         enabled: root.screen.home && !root.screen.failed && !root.busy;
                                         private property <bool> preferred: !root.report.return-focus && !root.gamepads.return-focus
                                             && !root.setup.return-focus && !root.keyboard.return-focus;
-                                        init => { if (self.enabled && self.preferred) { self.focus(); } }
+                                        init => {
+                                            if (self.enabled && self.preferred) { self.focus(); }
+                                            if (root.recent-focus == -2) { root.recent-focus = -1; }
+                                        }
                                         changed enabled => { if (self.enabled && self.preferred) { self.focus(); } }
-                                        // The last recent game was forgotten.
                                         private property <int> recent-focus: root.recent-focus;
                                         changed recent-focus => {
                                             if (root.recent-focus == -2) {
@@ -719,6 +721,7 @@ export component AppWindow inherits Window {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
                                         horizontal-stretch: 0;
+                                        width: min(self.unwrapped-width, home.visible-width / 2);
                                         caption: @tr("Forget");
                                         description: @tr("Remove {} from recent games", game.label);
                                         enabled: !root.busy;

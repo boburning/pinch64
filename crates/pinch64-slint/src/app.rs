@@ -43,10 +43,10 @@ use launch::{GameOpen, Launch};
 use progress::Progress;
 use quick::QuickRun;
 
-/// The callback runs on the session worker. Only one wakeup may be waiting
+/// The callback runs on the session worker or a file check. Only one wakeup may be waiting
 /// on the event loop. Rearm before the UI pulls, so a racing publish cannot
 /// be stranded even if the UI is stalled.
-fn wakeup(ui: slint::Weak<AppWindow>) -> impl Fn() + Send + 'static {
+fn wakeup(ui: slint::Weak<AppWindow>) -> impl Fn() + Send + Sync + 'static {
     let posted = Arc::new(AtomicBool::new(false));
     move || {
         if posted.swap(true, Ordering::AcqRel) {
@@ -55,7 +55,8 @@ fn wakeup(ui: slint::Weak<AppWindow>) -> impl Fn() + Send + 'static {
         let pending = Arc::clone(&posted);
         if ui
             .upgrade_in_event_loop(move |ui| {
-                pending.store(false, Ordering::Release);
+                // See everything published before a skipped post.
+                pending.swap(false, Ordering::AcqRel);
                 ui.invoke_observe(false);
             })
             .is_err()
@@ -114,6 +115,8 @@ pub struct Desktop {
     exit_after: exit_after::ExitAfter,
     start_fullscreen: launch::StartFullscreen,
     recents: recent::Recents,
+    /// A recent game is being opened. If it fails, focus leaves its row.
+    recent_open: bool,
 }
 
 pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString {
@@ -173,7 +176,7 @@ impl Desktop {
         let view = player.observe(false);
         let window = window::Placement::load(&launch.profile);
         let window_readable = window.readable();
-        let recents = recent::Recents::load(&launch.profile);
+        let recents = recent::Recents::load(&launch.profile, wakeup(ui.as_weak()));
         let desktop = Rc::new(RefCell::new(Self {
             player,
             view,
@@ -208,6 +211,7 @@ impl Desktop {
             exit_after: exit_after::ExitAfter::new(launch.exit_after_game),
             start_fullscreen: launch::StartFullscreen::Off,
             recents,
+            recent_open: false,
         }));
 
         if !(settings.keyboard
@@ -421,16 +425,10 @@ impl Desktop {
         let Some(game) = self.recents.games().get(row).cloned() else {
             return;
         };
-        // A missing game may be back, or a listed one gone.
-        if self.recents.refresh() {
-            self.show_recents();
-        }
-        if self.recents.found(row) {
-            self.open(ui, game, GameOpen::Recent);
-        } else {
-            self.message = ui.global::<crate::PlayerMessages>().get_recent_missing();
-            self.observe(ui, false);
-        }
+        // A missing game may be back. The worker finds out, as it does for a
+        // picked file, and a failure looks for the file again.
+        self.recent_open = true;
+        self.open(ui, game, GameOpen::Recent);
     }
 
     fn forget_recent(&mut self, ui: &AppWindow, row: usize) {
@@ -907,12 +905,12 @@ impl Desktop {
                 _ => {}
             }
         }
-        let mut recents = self
+        let recents = self
             .recents
             .observe(&self.profile, next.phase, next.pending);
         // A drive may have returned during play.
         if next.phase == Phase::Home && self.view.phase != Phase::Home {
-            recents |= self.recents.refresh();
+            self.recents.look();
         }
         if recents {
             self.show_recents();
@@ -921,6 +919,16 @@ impl Desktop {
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         self.view = next;
+        if self.recent_open
+            && (self.view.phase != Phase::Home || self.view.pending == Pending::None)
+        {
+            self.recent_open = false;
+            // A fast failure can end before Home ever showed it opening.
+            // Open game carries the reason for screen readers.
+            if self.view.phase == Phase::Home {
+                ui.set_recent_focus(-2);
+            }
+        }
         if self.exit_after.observe(exit_after::Seen {
             phase: self.view.phase,
             pending: self.view.pending,
