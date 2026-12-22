@@ -294,6 +294,11 @@ export component SetupPanel inherits FocusScope {
     focus-on-click: false;
     focus-on-tab-navigation: false;
     key-pressed(event) => {
+        // From a result, as from the search itself.
+        if (event.text == Key.Escape && root.cheats && root.setup.searching && !root.busy) {
+            if (!event.repeat) { root.cheat-search(""); }
+            return accept;
+        }
         if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
             // Keep a visible, harmless action focused while reading the
             // instructions. Never leave a hidden import armed.
@@ -413,6 +418,14 @@ export component SetupPanel inherits FocusScope {
                     text: @tr("Codes without a name in this file are always on.");
                 }
                 if root.cheats && root.setup.cheats-total > 10 : FocusScope {
+                    private property <bool> searching: root.setup.searching;
+                    changed searching => {
+                        // Escape on a result ended it.
+                        if (!self.searching && field.text != "") {
+                            field.clear();
+                            field.start();
+                        }
+                    }
                     focus-on-click: false;
                     focus-on-tab-navigation: false;
                     key-pressed(event) => {

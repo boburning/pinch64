@@ -473,15 +473,23 @@ pinch64 --cheats "/path/to/cheats.txt" "/path/to/game.z64"
 If the file names its cheats, a list comes between the file and the game. Turn
 on the ones you want, then choose the game. A long list shows its first 50
 cheats, those that are on before the others, and **Search cheats** finds the
-rest. The list starts as you last left
-it for that file, or as the file has it: named cheats in a text file are on,
-and a `.cht` file says for each. Codes without a name are always on. With
-`--cheats` there is no list, so the game starts with your last choice for it.
+rest. A cheat that Pinch64 can't use stays off and names its line. Codes
+without a name are always on.
+
+The list starts as you left it in this window, or as you last played with that
+file. Otherwise it starts as the file has it: named cheats in a text file are
+on, and a `.cht` file says for each. Pinch64 remembers what you played with for
+as long as the game is in **Recent games**, which holds eight. It goes by name,
+so a cheat renamed in the file is off.
+
+With `--cheats` there is no list. The game starts with the cheats you last
+played it with, or else as the file has it. If that turns on a cheat that can't
+be used, the game doesn't start and the message names the line.
 
 The chosen cheats stay on for the whole game. To change them, end the game
 and choose **Open with cheats…** again; to play without, open the game
-without the file. Each game's name shows its cheat file, and **Recent games** lists it
-apart from the ordinary game.
+without the file. Each game's name shows its cheat file, and **Recent games**
+lists it apart from the ordinary game.
 
 A cheat can change what the game saves, and turning it off does not undo
 that. So a game with cheats has its own cartridge save, Controller Paks and

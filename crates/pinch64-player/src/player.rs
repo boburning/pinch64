@@ -4278,9 +4278,8 @@ pub fn cheat_file(file: &Path, expansion_pak: bool) -> Result<CheatFile, Problem
     })?;
     // Codes are ASCII. A name or comment can be in any encoding.
     let text = String::from_utf8_lossy(&bytes);
-    let text = text.trim_start_matches('\u{feff}');
     let rdram = if expansion_pak { 8 } else { 4 } << 20;
-    let file = CheatFile::parse(text, rdram).map_err(cheat_line)?;
+    let file = CheatFile::parse(&text, rdram).map_err(cheat_line)?;
     if file.cheats().is_empty() && !file.has_unnamed() {
         return Err(Problem::ReadCheats);
     }

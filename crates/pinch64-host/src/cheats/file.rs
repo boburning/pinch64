@@ -45,6 +45,7 @@ impl CheatFile {
     /// Read a file for a machine with `rdram_bytes` of installed RDRAM. An
     /// error is one that no choice of cheats avoids.
     pub fn parse(text: &str, rdram_bytes: usize) -> Result<Self, LineError> {
+        let text = text.trim_start_matches('\u{feff}');
         let mut file = match retroarch(text, rdram_bytes) {
             Some(cheats) => Self {
                 cartridges: Vec::new(),
@@ -84,9 +85,10 @@ impl CheatFile {
             // A name can hold a `#`, so look for one before a comment.
             if let Some(name) = raw.trim().strip_prefix('[') {
                 let name = name
-                    .rsplit_once(']')
-                    .filter(|(_, rest)| rest.trim().is_empty() || rest.trim().starts_with('#'))
-                    .map(|(name, _)| name.trim())
+                    .match_indices(']')
+                    .map(|(end, _)| (name[..end].trim(), name[end + 1..].trim()))
+                    .find(|(_, rest)| rest.is_empty() || rest.starts_with('#'))
+                    .map(|(name, _)| name)
                     .filter(|name| !name.is_empty())
                     .ok_or_else(|| refuse(number, "expected a cheat's name as `[NAME]`"))?;
                 named.push((name.to_owned(), Vec::new()));
@@ -256,10 +258,10 @@ mod tests {
     fn named_cheats_are_chosen_apart_and_unnamed_codes_stay_on() {
         let text = "80001000 0001 # always\n\
                     \n\
-                    [Player #1: lives] # a comment\n\
+                    [Player #1: lives] # see [1] ] x\n\
                     D0001000 0001\n\
                     80001001 0063\n\
-                    [Notes]\n\
+                    [Notes [2]]\n\
                     # nothing here\n\
                     [Broken]\n\
                     D8001000 0001\n\
@@ -308,7 +310,7 @@ mod tests {
         ] {
             assert_eq!(CheatFile::parse(text, MIB4).unwrap_err().line, line);
         }
-        let text = "cartridge NTSE 00\n[Lives]\n80001000 0001";
+        let text = "\u{feff}cartridge NTSE 00\n[Lives]\n80001000 0001";
         let file = CheatFile::parse(text, MIB4).unwrap();
         for on in [None, Some(&[][..])] {
             assert!(file.chosen(on).unwrap().check_cartridge(None).is_err());

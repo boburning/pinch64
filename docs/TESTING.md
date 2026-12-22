@@ -1477,7 +1477,7 @@ none|DISK_SHA256` line per `--disk-change` at its request, in order,
 utterance at the request it was said before if the run used `--voice-unit`,
 one `pak REQUEST PORT none|rumble|controller SHA256` line per
 `--pak-change` at the request where it took effect (after any wait for the
-guest's serial work), one `cheat XXXXXXXX YYYY` line per code line of the `--cheats` file, in
+guest's serial work), one `cheat XXXXXXXX YYYY` line per code of the `--cheats` file that is on, in
 file order (uppercase, one space, comments and blank lines dropped; a file
 without codes adds none), one `gameshark REQUEST` line per request before
 which the run held the GameShark button (`--gameshark-press`, in increasing

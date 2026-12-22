@@ -612,6 +612,7 @@ fn zip_retry_restores_only_the_cancelled_setup_launch() {
     for (mode, focus) in [
         (Launch::Patched, Action::OpenPatched),
         (Launch::Cheats, Action::OpenCheats),
+        (Launch::CheatGame, Action::OpenCheats),
         (Launch::Paused, Action::OpenPaused),
         (Launch::Buffered, Action::OpenBuffered),
     ] {

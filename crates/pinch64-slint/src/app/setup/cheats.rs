@@ -7,7 +7,7 @@ use super::{Action, Editor, Page, Status};
 use crate::SetupCheat;
 use pinch64_player::{AddOn, CheatFile, Observation};
 use slint::{Model, VecModel};
-use std::{path::PathBuf, rc::Rc};
+use std::{collections::HashSet, path::PathBuf, rc::Rc};
 
 const ROWS: usize = 50;
 
@@ -52,18 +52,25 @@ impl Choice {
 }
 
 impl Editor {
-    /// List a file's cheats, with those of the last choice turned on.
+    /// List a file's cheats as this window last left them, or else with those
+    /// that were `played` turned on.
     pub fn choose_cheats(
         &mut self,
         view: &Observation,
         file: PathBuf,
         cheats: &CheatFile,
-        on: Option<Vec<String>>,
+        played: Option<Vec<String>>,
     ) {
         if !self.open(view) {
             return;
         }
-        let on: Option<std::collections::HashSet<String>> = on.map(|on| on.into_iter().collect());
+        // The game may not have started, so this can be newer.
+        let on: Option<HashSet<String>> = if self.cheats.file == file {
+            let left = self.cheats.cheats.iter().filter(|cheat| cheat.on);
+            Some(left.map(|cheat| cheat.name.to_string()).collect())
+        } else {
+            played.map(|played| played.into_iter().collect())
+        };
         self.cheats = Choice {
             cheats: cheats
                 .cheats()
