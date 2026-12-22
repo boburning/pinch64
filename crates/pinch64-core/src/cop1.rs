@@ -1153,11 +1153,6 @@ impl Cop1 {
         }
     }
 
-    #[cfg(feature = "flat-runtime")]
-    pub(crate) fn registers_and_fcsr(&mut self) -> (&mut [u64; 32], &mut u32) {
-        (&mut self.registers, &mut self.fcsr)
-    }
-
     pub(crate) fn registers(&self) -> &[u64; 32] {
         &self.registers
     }

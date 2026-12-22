@@ -40,9 +40,6 @@ pub(crate) struct HiddenRdram {
     /// The RDP saw RAM unchanged (identity decoding at full current) when the
     /// record was last collected.
     identity_view: bool,
-    /// Pages written other than by a research engine's burst.
-    #[cfg(feature = "flat-runtime")]
-    other: Vec<u64>,
 }
 
 impl HiddenRdram {
@@ -53,36 +50,7 @@ impl HiddenRdram {
             written: vec![0; pages.div_ceil(64)],
             all_written: true,
             identity_view: false,
-            #[cfg(feature = "flat-runtime")]
-            other: vec![0; pages.div_ceil(64)],
         }
-    }
-
-    #[cfg(feature = "flat-runtime")]
-    pub(crate) fn record_other(&mut self, range: Range<usize>) {
-        for page in range.start / WRITTEN_PAGE_BYTES..range.end.div_ceil(WRITTEN_PAGE_BYTES) {
-            self.other[page / 64] |= 1 << (page % 64);
-        }
-    }
-
-    #[cfg(feature = "flat-runtime")]
-    pub(crate) fn other_writes(&self) -> Option<&[u64]> {
-        self.other
-            .iter()
-            .any(|&word| word != 0)
-            .then_some(&self.other[..])
-    }
-
-    #[cfg(feature = "flat-runtime")]
-    pub(crate) fn clear_other_writes(&mut self) {
-        self.other.fill(0);
-    }
-
-    /// Values and the written-page record, for an engine that keeps both as
-    /// [`transfer`] does.
-    #[cfg(feature = "flat-runtime")]
-    pub(crate) fn values_and_pages(&mut self) -> (&mut [u8], &mut [u64]) {
-        (&mut self.values, &mut self.written)
     }
 
     pub(crate) fn values(&self) -> &[u8] {
@@ -100,8 +68,6 @@ impl HiddenRdram {
         if range.is_empty() {
             return;
         }
-        #[cfg(feature = "flat-runtime")]
-        self.record_other(range.clone());
         for page in range.start / WRITTEN_PAGE_BYTES..=(range.end - 1) / WRITTEN_PAGE_BYTES {
             self.written[page / 64] |= 1 << (page % 64);
         }

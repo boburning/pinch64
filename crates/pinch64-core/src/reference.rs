@@ -50,8 +50,6 @@ pub(crate) mod native;
 mod nop_prefix_tests;
 mod poll;
 // With the mixed engine, also run these under the native CI filter.
-#[cfg(feature = "flat-runtime")]
-pub mod flat;
 #[cfg(all(test, not(feature = "native-cpu")))]
 mod poll_tests;
 #[cfg(feature = "rdp-output-window")]
@@ -271,41 +269,6 @@ impl Machine {
                 self.cpu.pc = cop0.general_vector();
                 self.flush_cpu_pipeline();
                 break ExecutionExit::InterruptDelivered;
-            }
-            #[cfg(feature = "flat-runtime")]
-            if self.flat.is_some() || self.flat_engaged() {
-                if !INTEGER_IR
-                    && !NATIVE
-                    && !tracking_stores
-                    && let Some(count) = self.run_flat(&request, retired)
-                {
-                    retired += count;
-                    continue;
-                }
-                if self.flat_engaged() {
-                    match self.step::<INTEGER_IR, false>(None) {
-                        Ok(Step::Waiting) => continue,
-                        Ok(Step::Retired { .. }) => retired += 1,
-                        Err(exit) => {
-                            let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
-                                (exit, self.cop0.as_mut())
-                            else {
-                                break exit;
-                            };
-                            cop0.enter_address_error(&self.cpu, address, access);
-                            self.cpu.pc = cop0.general_vector();
-                            self.flush_cpu_pipeline();
-                            break ExecutionExit::AddressErrorDelivered { address, access };
-                        }
-                    }
-                    if self.rdp_output_pending() {
-                        continue;
-                    }
-                    if let Err(exit) = self.advance_rsp_clock() {
-                        break exit;
-                    }
-                    continue;
-                }
             }
             #[cfg(feature = "native-cpu")]
             let try_block = NATIVE && std::mem::take(&mut block_start) && may_batch;
@@ -2043,16 +2006,6 @@ impl Machine {
         self.mi.as_ref().is_some_and(MipsInterface::repeating)
     }
 
-    /// An access the coherent runtime strips of its cache keeps bypassing the
-    /// MI Upper and Repeat modes, which act on uncached accesses only.
-    #[inline(always)]
-    fn flat_cached(&self, _address: VirtualAddress) -> bool {
-        #[cfg(feature = "flat-runtime")]
-        return self.flat_engaged() && _address.0 >> 29 == 0x7_ffff_fffc;
-        #[cfg(not(feature = "flat-runtime"))]
-        false
-    }
-
     fn mi_upper_active(&self) -> bool {
         self.mi.as_ref().is_some_and(MipsInterface::upper)
     }
@@ -2239,9 +2192,6 @@ impl Machine {
         transfer: Cop0Move,
     ) -> Result<InstructionFlow, ExecutionExit> {
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
-        if transfer.write && transfer.register == 10 {
-            self.flat_mapping_changed();
-        }
         let affects_interrupts =
             transfer.write && matches!(transfer.register, 12 | 13) && self.cpu_stall.is_some();
         let rcp_interrupt =
@@ -2348,7 +2298,6 @@ impl Machine {
         operation: TlbOperation,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        self.flat_mapping_changed();
         self.cop0
             .as_mut()
             .expect("TLB instructions require COP0")
@@ -2356,15 +2305,6 @@ impl Machine {
             .execute(operation)
             .then_some(InstructionFlow::Sequential)
             .ok_or(unsupported)
-    }
-
-    /// A research engine may hold translations of the old TLB state.
-    #[inline]
-    fn flat_mapping_changed(&mut self) {
-        #[cfg(feature = "flat-runtime")]
-        if let Some(flat) = self.flat.as_mut() {
-            flat.tlb_dirty = true;
-        }
     }
 
     fn execute_exception_return(
@@ -3036,12 +2976,6 @@ impl Machine {
         operation: usize,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        #[cfg(feature = "flat-runtime")]
-        if self.flat_engaged() {
-            // Address errors and TLB misses still apply. There is no line.
-            self.access_address(address, 4, Access::Load)?;
-            return Ok(InstructionFlow::Sequential);
-        }
         let TranslatedAddress { physical, cached } =
             self.access_address(address, 4, Access::Load)?;
         if self.mi_repeat_active() && matches!(operation, 1 | 0x0d | 0x14 | 0x15 | 0x18 | 0x19) {
@@ -3339,10 +3273,6 @@ impl Machine {
     }
 
     fn cached_kseg0(&self, address: VirtualAddress) -> bool {
-        #[cfg(feature = "flat-runtime")]
-        if self.flat_engaged() {
-            return false;
-        }
         address.is_kseg0() && self.cop0.as_ref().is_some_and(Cop0::cached_kseg0)
     }
 
@@ -3379,13 +3309,7 @@ impl Machine {
         let TranslatedAddress { physical, cached } =
             self.memory_lane(address, mapped, 4, access)?;
         if !cached {
-            #[cfg(feature = "flat-runtime")]
-            let coherent = self.flat_engaged() && self.rdram_range(physical, 4).is_some();
-            #[cfg(not(feature = "flat-runtime"))]
-            let coherent = false;
-            if !coherent {
-                self.charge_base_read(physical);
-            }
+            self.charge_base_read(physical);
             let word = self.read_uncached_word(address, physical, access)?;
             let displaced_row = self
                 .rdram_range(physical, 4)
@@ -3481,7 +3405,7 @@ impl Machine {
         self.catch_up_rsp_lead_before(physical, false);
         let layout = self.rdram_map();
         if let Some(range) = layout.range(physical, 4) {
-            if (self.mi_repeat_active() || self.mi_upper_active()) && !self.flat_cached(address) {
+            if self.mi_repeat_active() || self.mi_upper_active() {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
             self.publish_before_access(&range, Access::Load)?;
@@ -4146,7 +4070,7 @@ impl Machine {
         {
             return Ok(());
         }
-        if (self.mi_repeat_active() || self.mi_upper_active()) && !self.flat_cached(address) {
+        if self.mi_repeat_active() || self.mi_upper_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
         let layout = self.rdram_map();
@@ -4215,11 +4139,7 @@ impl Machine {
         mapped: TranslatedAddress,
         value: u64,
     ) -> Result<(), ExecutionExit> {
-        if mapped.cached
-            || !self.mi_repeat_active()
-            || self.mi_upper_active()
-            || self.flat_cached(address)
-        {
+        if mapped.cached || !self.mi_repeat_active() || self.mi_upper_active() {
             return self.store_unconditional(address, mapped, &value.to_be_bytes()[8 - WIDTH..]);
         }
         self.charge_stall(cpu_stall::UNCACHED_ACCESS);
@@ -4282,8 +4202,7 @@ impl Machine {
             self.cached_data_line(address, physical, access)?
                 .write(physical, bytes);
             self.observe_store(physical, bytes);
-        } else if (self.mi_upper_active() || self.mi_repeat_active()) && !self.flat_cached(address)
-        {
+        } else if self.mi_upper_active() || self.mi_repeat_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         } else {
             let layout = self.rdram_map();
@@ -4922,22 +4841,6 @@ impl Machine {
 
     #[inline(always)]
     fn access_address(
-        &mut self,
-        address: VirtualAddress,
-        width: usize,
-        access: Access,
-    ) -> Result<TranslatedAddress, ExecutionExit> {
-        let mapped = self.modeled_access_address(address, width, access)?;
-        #[cfg(feature = "flat-runtime")]
-        let mapped = TranslatedAddress {
-            cached: mapped.cached && !self.flat_engaged(),
-            ..mapped
-        };
-        Ok(mapped)
-    }
-
-    #[inline(always)]
-    fn modeled_access_address(
         &mut self,
         address: VirtualAddress,
         width: usize,

@@ -953,8 +953,6 @@ pub struct CartridgeSession {
     retired_renderer: Option<Renderer>,
     /// Host policy: whether local RSP windows run compiled blocks.
     native_rsp: bool,
-    #[cfg(feature = "flat-runtime")]
-    flat_engine: Option<fn() -> Box<dyn pinch64_core::flat::FlatEngine>>,
     /// Host policy: whether field starts produce pictures.
     #[cfg(feature = "rdp")]
     pictures: bool,
@@ -1091,26 +1089,12 @@ impl CartridgeSession {
             #[cfg(feature = "rdp")]
             retired_renderer: None,
             native_rsp: native_rsp_default(),
-            #[cfg(feature = "flat-runtime")]
-            flat_engine: None,
             #[cfg(feature = "rdp")]
             pictures: true,
             cheats: None,
             cheats_started: false,
             gameshark_button: false,
         }
-    }
-
-    /// Research only: run the guest CPU on engines this makes, one for each
-    /// machine the session starts or restores.
-    #[cfg(feature = "flat-runtime")]
-    pub fn set_flat_engine(&mut self, engine: fn() -> Box<dyn pinch64_core::flat::FlatEngine>) {
-        self.flat_engine = Some(engine);
-    }
-
-    #[cfg(feature = "flat-runtime")]
-    pub fn flat_stats(&mut self) -> Option<pinch64_core::flat::FlatStats> {
-        self.machine.flat_engine().map(|(_, stats)| stats)
     }
 
     /// Whether local RSP windows run compiled blocks. Guest behavior is the
@@ -1722,13 +1706,6 @@ impl CartridgeSession {
         self.machine.set_rdp_deferral(defer);
         #[cfg(feature = "native-rsp")]
         self.machine.set_native_rsp(self.native_rsp);
-        #[cfg(feature = "flat-runtime")]
-        if let Some(engine) = self.flat_engine
-            && !self.machine.has_flat_engine()
-        {
-            // Also after a reset, which starts a new machine.
-            self.machine.set_flat_engine(engine());
-        }
         loop {
             let report = run(&mut self.machine, remaining - carried)
                 .expect("the cartridge profile has a VI");

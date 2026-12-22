@@ -818,13 +818,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if !cfg!(feature = "native-rsp") {
         session.set_native_rsp(false);
     }
-    #[cfg(feature = "hybrid")]
-    if pinch64_hybrid::Options::from_environment().is_some() {
-        session.set_flat_engine(|| {
-            let options = pinch64_hybrid::Options::from_environment().expect("still set");
-            Box::new(pinch64_hybrid::Hybrid::new(options))
-        });
-    }
     // A movie's presses replace the options, which clap refuses with it.
     let mut presses = if movie_presses.is_empty() {
         options.gameshark_presses.to_vec()
@@ -1745,13 +1738,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         };
         serde_json::json!({"spans": spans.len(), "written": written})
     });
-    #[cfg(feature = "hybrid")]
-    {
-        if let Some(stats) = session.flat_stats() {
-            eprintln!("hybrid machine: {stats:?}");
-        }
-        pinch64_hybrid::report_thread_cpu();
-    }
     let state_digest = lower_hex(&session.machine().state_digest());
     // A halted session runs no further, so the machine is where it stopped.
     let cpu = session.machine().observe_cpu();

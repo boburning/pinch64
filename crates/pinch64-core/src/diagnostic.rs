@@ -136,8 +136,6 @@ struct SnapshotState<Ram> {
     dirty_refill: u8,
     index_writeback: u8,
     sp_status_write: u8,
-    #[cfg(feature = "flat-runtime")]
-    flat_mode: crate::reference::flat::FlatMode,
 }
 
 impl<Ram: crate::snapshot::bytes::Bytes> SnapshotState<Ram> {
@@ -1000,8 +998,6 @@ impl Machine {
             dirty_refill: self.dirty_refill.remaining(self.cpu.time.ticks()),
             index_writeback: self.index_writeback.remaining(self.cpu.time.ticks()),
             sp_status_write: self.sp_status_write.remaining(self.cpu.time.ticks()),
-            #[cfg(feature = "flat-runtime")]
-            flat_mode: self.flat_mode,
         }
     }
 
@@ -1009,8 +1005,6 @@ impl Machine {
         self.restore_except_rdram(snapshot);
         self.ram.clone_from(&snapshot.state.ram);
         self.replace_hidden_rdram(snapshot.state.hidden_rdram.clone());
-        #[cfg(feature = "flat-runtime")]
-        self.flat_restored(snapshot.state.flat_mode);
     }
 
     /// Restore a one-use checkpoint, taking over both RDRAM buffers.
@@ -1018,8 +1012,6 @@ impl Machine {
         self.restore_except_rdram(&snapshot);
         self.ram = snapshot.state.ram;
         self.replace_hidden_rdram(snapshot.state.hidden_rdram);
-        #[cfg(feature = "flat-runtime")]
-        self.flat_restored(snapshot.state.flat_mode);
     }
 
     fn replace_hidden_rdram(&mut self, bytes: Option<Box<[u8]>>) {
