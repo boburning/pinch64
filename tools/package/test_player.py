@@ -572,6 +572,8 @@ class Notices(TemporaryFiles):
         self.crate("clipboard-win", "5.5.0", "BSL-1.0")
         files = self.collect()
         self.assertIn(b"GPL-3.0-or-later", files["COPYING.md"])
+        self.assertIn(b"Artwork rights are reserved", files["COPYING.md"])
+        self.assertIn(b"desktop artwork rights are reserved", files["THIRD_PARTY.md"])
         self.assertIn(b"vendor/option-ext-0.2.0/", files["THIRD_PARTY.md"])
         self.assertIn(b"Android Open Source Project", files["THIRD_PARTY.md"])
         self.assertIn(b"Microsoft Corporation", files["licenses/native/Fluent-MIT.txt"])

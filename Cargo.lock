@@ -3839,6 +3839,7 @@ dependencies = [
  "async-io",
  "clap",
  "dirs",
+ "find-msvc-tools",
  "futures-lite",
  "i-slint-backend-selector",
  "i-slint-backend-testing",

@@ -135,6 +135,11 @@ same Slint syntax used by `slint-build` to generate the development
 translations in Cargo's output directory. No translation utility or locale
 file is required at installation. Keep the testing backend in tests.
 
+For MSVC builds the player build script uses the already locked
+`find-msvc-tools` to locate the Windows SDK resource compiler for the
+[executable icon](FRONTEND.md#brand-permissions). It falls back to `rc.exe`
+on the developer prompt's path. This adds no player runtime dependency.
+
 Use this check with each of `x86_64-pc-windows-msvc` and
 `x86_64-unknown-linux-gnu` as `TARGET`.
 

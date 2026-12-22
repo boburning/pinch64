@@ -210,6 +210,7 @@ def notices(source, env, info, packages, linked, microsoft, player_sha256, put):
         "Original Pinch64 source remains GPL-3.0-or-later (COPYING.md).",
         "This combined player uses Slint under GPL-3.0-only and is distributed",
         "under GPL-3.0-only (LICENSE). Third-party components retain their terms.",
+        "Pinch64 desktop artwork rights are reserved. See COPYING.md for scope.",
         f"Source https://github.com/boburning/pinch64/tree/{commit}",
         f"Renderer https://github.com/Themaister/parallel-rdp-standalone/tree/{info['parallel_rdp_export']}",
         "",
