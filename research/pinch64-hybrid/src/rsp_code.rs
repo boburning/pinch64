@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::c_void;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -90,6 +91,7 @@ fn word(imem: &Imem, pc: u16) -> u32 {
 }
 
 impl Module {
+    /// What `entries` reach, with the start of every block.
     fn discover(imem: &Imem, entries: BTreeSet<u16>) -> (Self, BTreeSet<u16>) {
         let mut leaders = entries.clone();
         let mut words = BTreeMap::new();
@@ -130,12 +132,6 @@ impl Module {
         (Self { entries, words }, leaders)
     }
 
-    fn matches(&self, imem: &Imem) -> bool {
-        self.words
-            .iter()
-            .all(|(&pc, &expected)| word(imem, pc) == expected)
-    }
-
     /// The start of every block, for a module that came without them. `None`
     /// if the module is not one that `discover` returns.
     fn leaders(&self) -> Option<BTreeSet<u16>> {
@@ -154,7 +150,7 @@ impl Module {
         let mut plain = Vec::new();
         let mut pc = leader;
         loop {
-            if plain.len() == MAX_BLOCK || (pc != leader && leaders.contains(&pc)) {
+            if plain.len() == MAX_BLOCK || pc != leader && leaders.contains(&pc) {
                 return (plain, None, pc);
             }
             let here = self.words[&pc];
@@ -369,9 +365,37 @@ impl Module {
 
 struct Prepared {
     module: Module,
+    /// The module's words again, quick to compare.
+    words: Vec<(u16, u32)>,
+    /// Where entering it gets anywhere. The core runs the first word of the
+    /// module's other entries.
+    entries: Vec<u16>,
     run: RegionFn,
     /// What `run` lives in, unless that stays loaded.
     _code: Option<CompiledRegion>,
+}
+
+impl Prepared {
+    fn new(module: Module, run: RegionFn, code: Option<CompiledRegion>) -> Self {
+        let words = module.words.iter().map(|(&pc, &word)| (pc, word)).collect();
+        let entries = module.entries.iter().copied();
+        let entries = entries
+            .filter(|&pc| actions(module.words[&pc], pc).is_some())
+            .collect();
+        Self {
+            module,
+            words,
+            entries,
+            run,
+            _code: code,
+        }
+    }
+
+    fn matches(&self, imem: &Imem) -> bool {
+        self.words
+            .iter()
+            .all(|&(pc, expected)| word(imem, pc) == expected)
+    }
 }
 
 // SAFETY: a module function has no state of its own.
@@ -381,12 +405,9 @@ unsafe impl Send for Prepared {}
 fn load(stem: &Path) -> Option<Prepared> {
     let (manifest, library) = cache::open(stem, "rsp")?;
     let run = library.symbol(c"R")?;
-    Some(Prepared {
-        module: Module::from_text(&manifest)?,
-        // SAFETY: `write` gives `R` this signature.
-        run: unsafe { std::mem::transmute::<*mut c_void, RegionFn>(run) },
-        _code: None,
-    })
+    // SAFETY: `write` gives `R` this signature.
+    let run = unsafe { std::mem::transmute::<*mut c_void, RegionFn>(run) };
+    Some(Prepared::new(Module::from_text(&manifest)?, run, None))
 }
 
 fn compile_with_clang(
@@ -408,12 +429,9 @@ fn compile_here(module: Module, leaders: &BTreeSet<u16>) -> Option<Prepared> {
     let entries: Vec<u16> = module.entries.iter().copied().collect();
     let code =
         CompiledRegion::compile(&entries, &module.blocks(leaders), rsp::LAYOUT, rsp::word).ok()?;
-    Some(Prepared {
-        module,
-        // SAFETY: a compiled region has this signature.
-        run: unsafe { std::mem::transmute::<*const u8, RegionFn>(code.address()) },
-        _code: Some(code),
-    })
+    // SAFETY: a compiled region has this signature.
+    let run = unsafe { std::mem::transmute::<*const u8, RegionFn>(code.address()) };
+    Some(Prepared::new(module, run, Some(code)))
 }
 
 /// Keep the words of a module, from which a later run compiles it again.
@@ -485,15 +503,32 @@ fn thread_cpu_ns() -> u64 {
     time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
 }
 
-/// Entry table values besides a function: ask `find`, and none for now.
+/// Entry table values besides a function: ask `find`, none until new code
+/// arrives, and none while `find` counts the transfers here.
 const UNKNOWN: usize = 0;
 const NONE: usize = 1;
+const COUNTED: usize = 2;
 
 struct Image {
+    hash: u64,
     imem: Box<Imem>,
     table: Box<[usize; WORDS]>,
-    /// Lookups that found no code.
+    /// Transfers to an entry without code.
     heat: Box<[u16; WORDS]>,
+}
+
+/// Distinguishes IMEM contents before they are compared.
+fn hash(imem: &[u8]) -> u64 {
+    let mut lanes = [0u64; 4];
+    for block in imem.as_chunks::<32>().0 {
+        for (lane, word) in lanes.iter_mut().zip(block.as_chunks::<8>().0) {
+            *lane = (*lane ^ u64::from_ne_bytes(*word)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            *lane ^= *lane >> 29;
+        }
+    }
+    lanes
+        .into_iter()
+        .fold(0, |sum, lane| sum.rotate_left(17).wrapping_mul(31) ^ lane)
 }
 
 pub(crate) struct RspCode {
@@ -501,7 +536,10 @@ pub(crate) struct RspCode {
     results: Receiver<Response>,
     worker: Option<JoinHandle<()>>,
     in_flight: usize,
+    compiler: Compiler,
     modules: Vec<Prepared>,
+    /// The modules that can be entered at each word, oldest first.
+    by_entry: Box<[Vec<u16>; WORDS]>,
     /// The current one first.
     images: Vec<Image>,
     generation: Option<u64>,
@@ -551,7 +589,9 @@ impl RspCode {
             results,
             worker: Some(worker),
             in_flight: 0,
+            compiler,
             modules: Vec::new(),
+            by_entry: Box::new([const { Vec::new() }; WORDS]),
             images: Vec::new(),
             generation: None,
             known: HashSet::new(),
@@ -563,16 +603,20 @@ impl RspCode {
             Compiler::Clang => {
                 for prepared in stems.iter().filter_map(|stem| load(stem)) {
                     if code.admit(&prepared.module) {
-                        code.modules.push(prepared);
+                        code.install(prepared);
                         code.counters.rsp_from_cache += 1;
                     }
                 }
             }
             Compiler::Cranelift => {
-                for stem in &stems {
-                    if let Some((module, leaders)) = recall(&stem.with_extension("rsp"))
-                        && code.admit(&module)
-                    {
+                let recalled = stems
+                    .iter()
+                    .filter_map(|stem| recall(&stem.with_extension("rsp")));
+                let mut recalled: Vec<_> = recalled.collect();
+                // Later ones are preferred, so end with those that hold most.
+                recalled.sort_by_key(|(module, _)| module.words.len());
+                for (module, leaders) in recalled {
+                    if code.admit(&module) {
                         code.send(module, leaders, true);
                     }
                 }
@@ -609,30 +653,43 @@ impl RspCode {
     /// The entry table for the IMEM contents that `generation` names.
     pub(crate) fn select(&mut self, generation: u64, memory: &[u8; 0x2000]) -> *mut usize {
         if self.generation != Some(generation) {
-            if self.in_flight != 0 {
-                while let Ok(response) = self.results.try_recv() {
-                    self.receive(response);
-                }
+            if self.in_flight != 0
+                && let Ok(response) = self.results.try_recv()
+            {
+                preparing(|| self.receive(response));
             }
-            let imem = &memory[0x1000..];
-            let found = self
-                .images
-                .iter()
-                .position(|image| image.imem[..] == *imem)
-                .unwrap_or_else(|| {
-                    self.images.truncate(MAX_IMAGES - 1);
-                    self.images.push(Image {
-                        imem: Box::new(imem.try_into().expect("4 KiB")),
-                        table: Box::new([UNKNOWN; WORDS]),
-                        heat: Box::new([0; WORDS]),
-                    });
-                    self.images.len() - 1
-                });
-            // Images recur in short cycles, so keep recent ones in front.
-            self.images[..=found].rotate_right(1);
+            looking(|| self.show(&memory[0x1000..]));
             self.generation = Some(generation);
         }
         self.images[0].table.as_mut_ptr()
+    }
+
+    /// Bring the image with these contents to the front.
+    fn show(&mut self, imem: &[u8]) {
+        let hash = hash(imem);
+        let found = self
+            .images
+            .iter()
+            .position(|image| image.hash == hash && image.imem[..] == *imem)
+            .unwrap_or_else(|| {
+                self.images.truncate(MAX_IMAGES - 1);
+                self.images.push(Image {
+                    hash,
+                    imem: Box::new(imem.try_into().expect("4 KiB")),
+                    table: Box::new([UNKNOWN; WORDS]),
+                    heat: Box::new([0; WORDS]),
+                });
+                self.images.len() - 1
+            });
+        // Images recur in short cycles, so keep recent ones in front.
+        self.images[..=found].rotate_right(1);
+    }
+
+    fn install(&mut self, prepared: Prepared) {
+        for entry in &prepared.entries {
+            self.by_entry[usize::from(*entry) / 4].push(self.modules.len() as u16);
+        }
+        self.modules.push(prepared);
     }
 
     fn receive(&mut self, response: Response) {
@@ -641,66 +698,92 @@ impl RspCode {
         match response.prepared {
             Some(prepared) => {
                 self.counters.rsp_from_cache += u64::from(response.recalled);
-                self.modules.push(prepared);
                 for image in &mut self.images {
-                    for entry in image.table.iter_mut().filter(|entry| **entry == NONE) {
-                        *entry = UNKNOWN;
+                    if prepared.matches(&image.imem) {
+                        for &entry in &prepared.entries {
+                            let code = &mut image.table[usize::from(entry) / 4];
+                            // The new one joins those in use when it was made.
+                            if *code <= COUNTED || self.compiler == Compiler::Cranelift {
+                                *code = prepared.run as usize;
+                            }
+                        }
                     }
                 }
+                self.install(prepared);
             }
             None => self.counters.compile_failures += 1,
         }
     }
 
-    /// `find_code`, with the time that it holds up the machine.
-    fn find(&mut self, pc: u32) -> usize {
-        let begin = Instant::now();
-        let found = self.find_code(pc);
-        self.counters.rsp_find_ns += begin.elapsed().as_nanos() as u64;
-        found
-    }
-
-    /// The code for an entry that the table leaves open.
-    fn find_code(&mut self, pc: u32) -> usize {
-        let image = &mut self.images[0];
+    /// The table's value for an entry that it leaves open. To `learn` is to
+    /// prepare the entry once it has been asked for often.
+    fn find(&mut self, pc: u32, learn: bool) -> usize {
         let index = pc as usize / 4;
-        let found = self.modules.iter().rev().find(|prepared| {
-            prepared.module.entries.contains(&(pc as u16)) && prepared.module.matches(&image.imem)
-        });
-        if let Some(prepared) = found {
-            image.table[index] = prepared.run as usize;
-            return image.table[index];
+        if self.images[0].table[index] == UNKNOWN {
+            let value = looking(|| {
+                self.module_at(&self.images[0].imem, pc as u16)
+                    .map_or(COUNTED, |prepared| prepared.run as usize)
+            });
+            self.images[0].table[index] = value;
+            if value != COUNTED {
+                return value;
+            }
         }
-        image.heat[index] = image.heat[index].saturating_add(1);
-        if image.heat[index] >= LEARN_AFTER {
-            // Asked again once the next module arrives.
-            image.table[index] = NONE;
-            if self.in_flight == 0 && !self.fixed {
-                self.request();
+        if learn {
+            let image = &mut self.images[0];
+            image.heat[index] = image.heat[index].saturating_add(1);
+            // While the worker is busy, keep asking.
+            if image.heat[index] >= LEARN_AFTER && (self.fixed || self.in_flight == 0) {
+                image.table[index] = NONE;
+                if !self.fixed {
+                    preparing(|| self.request());
+                }
             }
         }
         NONE
     }
 
-    /// Prepare every entry of the current image that has been seen often.
     fn request(&mut self) {
-        let image = &mut self.images[0];
-        let mut entries: BTreeSet<u16> = (0..WORDS)
-            .filter(|&index| image.heat[index] >= LEARN_AFTER / 2)
-            .map(|index| 4 * index as u16)
-            .collect();
-        for prepared in &self.modules {
-            if prepared.module.matches(&image.imem)
-                && !prepared.module.entries.is_disjoint(&entries)
-            {
-                entries.extend(&prepared.module.entries);
-            }
-        }
-        let (module, leaders) = Module::discover(&image.imem, entries);
+        let (module, leaders) = self.all_hot();
         if self.admit(&module) {
             self.counters.rsp_modules += 1;
             self.send(module, leaders, false);
         }
+    }
+
+    /// The latest module with these contents that can be entered here.
+    fn module_at(&self, imem: &Imem, pc: u16) -> Option<&Prepared> {
+        self.by_entry[usize::from(pc) / 4]
+            .iter()
+            .rev()
+            .map(|&module| &self.modules[usize::from(module)])
+            .find(|prepared| prepared.matches(imem))
+    }
+
+    /// Every entry of the current image that has been seen often, together
+    /// with the modules already in use there.
+    fn all_hot(&self) -> (Module, BTreeSet<u16>) {
+        let image = &self.images[0];
+        let hot = (0..WORDS).filter(|&index| image.heat[index] >= LEARN_AFTER / 2);
+        let mut entries: BTreeSet<u16> = hot.map(|index| 4 * index as u16).collect();
+        let used = |prepared: &Prepared| match self.compiler {
+            Compiler::Clang => !prepared.module.entries.is_disjoint(&entries),
+            Compiler::Cranelift => image.table.contains(&(prepared.run as usize)),
+        };
+        let used: Vec<&Prepared> = self
+            .modules
+            .iter()
+            .filter(|prepared| prepared.matches(&image.imem) && used(prepared))
+            .collect();
+        for prepared in used {
+            entries.extend(&prepared.module.entries);
+        }
+        let (mut module, leaders) = Module::discover(&image.imem, entries);
+        if self.compiler == Compiler::Cranelift {
+            // Another entry costs no more than its place in a table.
+            module.entries.clone_from(&leaders);
+        }
+        (module, leaders)
     }
 
     pub(crate) fn finish(&mut self) {
@@ -714,7 +797,6 @@ impl RspCode {
         counters.rsp_modules = self.counters.rsp_modules;
         counters.rsp_from_cache = self.counters.rsp_from_cache;
         counters.rsp_compile_ns = self.counters.rsp_compile_ns;
-        counters.rsp_find_ns = self.counters.rsp_find_ns;
         counters.compile_failures += self.counters.compile_failures;
     }
 }
@@ -730,8 +812,33 @@ impl Drop for RspCode {
     }
 }
 
-pub(crate) unsafe extern "C" fn find(code: *mut c_void, pc: u32) -> usize {
+/// How long the machine waited, in this process, while its thread requested
+/// and installed RSP code, that thread's CPU time for it, and how long it
+/// waited while its thread looked for code that is there.
+pub(crate) static HELD_NS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+fn add(counter: usize, ns: u64) {
+    HELD_NS[counter].fetch_add(ns, Ordering::Relaxed);
+}
+
+/// Time a rare step both ways. Other programs can lengthen only the wait.
+fn preparing<T>(work: impl FnOnce() -> T) -> T {
+    let (wall, cpu) = (Instant::now(), thread_cpu_ns());
+    let done = work();
+    add(1, thread_cpu_ns() - cpu);
+    add(0, wall.elapsed().as_nanos() as u64);
+    done
+}
+
+fn looking<T>(work: impl FnOnce() -> T) -> T {
+    let begin = Instant::now();
+    let done = work();
+    add(2, begin.elapsed().as_nanos() as u64);
+    done
+}
+
+pub(crate) unsafe extern "C" fn find(code: *mut c_void, pc: u32, learn: i32) -> usize {
     // SAFETY: `rsp::run` passes its own `RspCode`, which nothing else borrows
     // while the C code runs.
-    unsafe { &mut *code.cast::<RspCode>() }.find(pc)
+    unsafe { &mut *code.cast::<RspCode>() }.find(pc, learn != 0)
 }

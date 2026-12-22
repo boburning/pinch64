@@ -112,6 +112,8 @@ impl Vector {
 /// same live rows when exchanging bytes with scalar registers.
 #[derive(Clone, Default)]
 pub(super) struct Vectors {
+    /// The flag banks hold lane masks, low half first, instead of packed bits.
+    wide: bool,
     pointers: Option<(Value, Value)>,
     registers: [Option<Value>; 32],
     written: [bool; 32],
@@ -139,6 +141,67 @@ fn bank(b: &mut FunctionBuilder<'_>, frame: Value, offset: usize) -> Value {
 }
 
 impl Vectors {
+    pub(super) fn with_wide_flags() -> Self {
+        Self {
+            wide: true,
+            ..Self::default()
+        }
+    }
+
+    fn load_masks(&self, b: &mut FunctionBuilder<'_>, address: Value) -> [Value; 2] {
+        if self.wide {
+            return [0, 16].map(|at| b.ins().load(types::I16X8, row(), address, at));
+        }
+        let flags = load_flags(b, address);
+        let high = b.ins().ushr_imm_u(flags, 8);
+        [lane_mask(b, flags), lane_mask(b, high)]
+    }
+
+    fn load_extension(&self, b: &mut FunctionBuilder<'_>, address: Value) -> Value {
+        if self.wide {
+            return b.ins().load(types::I16X8, row(), address, 0);
+        }
+        let byte = b.ins().load(types::I8, MemFlagsData::trusted(), address, 0);
+        let flags = b.ins().uextend(types::I16, byte);
+        lane_mask(b, flags)
+    }
+
+    fn store_masks(&self, b: &mut FunctionBuilder<'_>, address: Value, masks: [Value; 2]) {
+        if self.wide {
+            for (mask, at) in masks.into_iter().zip([0, 16]) {
+                b.ins().store(row(), mask, address, at);
+            }
+        } else {
+            let value = pack_flags(b, masks);
+            b.ins().store(MemFlagsData::trusted(), value, address, 0);
+        }
+    }
+
+    /// CTC2, after a flush.
+    pub(super) fn write_control(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        frame: Value,
+        destination: Control,
+        value: Value,
+    ) {
+        assert!(self.wide, "only regions write flags");
+        let offset = match destination {
+            Control::Vco => offset_of!(Frame<()>, vco),
+            Control::Vcc => offset_of!(Frame<()>, vcc),
+            Control::Vce => offset_of!(Frame<()>, vce),
+        };
+        let address = bank(b, frame, offset);
+        let flags = b.ins().ireduce(types::I16, value);
+        let low = lane_mask(b, flags);
+        b.ins().store(row(), low, address, 0);
+        if destination != Control::Vce {
+            let high = b.ins().ushr_imm_u(flags, 8);
+            let high = lane_mask(b, high);
+            b.ins().store(row(), high, address, 16);
+        }
+    }
+
     fn banks(&mut self, b: &mut FunctionBuilder<'_>, frame: Value) -> (Value, Value) {
         *self.pointers.get_or_insert_with(|| {
             (
@@ -343,14 +406,14 @@ impl Vectors {
                 Some(_) => self.packed_vco(b),
                 None => {
                     let address = bank(b, frame, offset_of!(Frame<()>, vco));
-                    load_flags(b, address)
+                    self.load_packed(b, address)
                 }
             },
             Control::Vcc => match self.vcc {
                 Some((_, masks)) => pack_flags(b, masks),
                 None => {
                     let address = bank(b, frame, offset_of!(Frame<()>, vcc));
-                    load_flags(b, address)
+                    self.load_packed(b, address)
                 }
             },
             Control::Vce => {
@@ -358,13 +421,27 @@ impl Vectors {
                     Some((_, mask)) => b.ins().vhigh_bits(types::I8, mask),
                     None => {
                         let address = bank(b, frame, offset_of!(Frame<()>, vce));
-                        b.ins().load(types::I8, MemFlagsData::trusted(), address, 0)
+                        if self.wide {
+                            let mask = self.load_extension(b, address);
+                            b.ins().vhigh_bits(types::I8, mask)
+                        } else {
+                            b.ins().load(types::I8, MemFlagsData::trusted(), address, 0)
+                        }
                     }
                 };
                 return b.ins().uextend(types::I32, byte);
             }
         };
         b.ins().sextend(types::I32, flags)
+    }
+
+    fn load_packed(&self, b: &mut FunctionBuilder<'_>, address: Value) -> Value {
+        if self.wide {
+            let masks = self.load_masks(b, address);
+            pack_flags(b, masks)
+        } else {
+            load_flags(b, address)
+        }
     }
 
     fn packed_vco(&self, b: &mut FunctionBuilder<'_>) -> Value {
@@ -382,9 +459,7 @@ impl Vectors {
         }
         let address = bank(b, frame, offset_of!(Frame<()>, vco));
         self.vco = Some(address);
-        let flags = load_flags(b, address);
-        let high = b.ins().ushr_imm_u(flags, 8);
-        Some([lane_mask(b, flags), lane_mask(b, high)])
+        Some(self.load_masks(b, address))
     }
 
     pub(super) fn emit(&mut self, b: &mut FunctionBuilder<'_>, frame: Value, vector: Vector) {
@@ -447,8 +522,7 @@ impl Vectors {
                     Some((_, [mask, _])) => mask,
                     None => {
                         let address = vcc_address(b);
-                        let flags = load_flags(b, address);
-                        lane_mask(b, flags)
+                        self.load_masks(b, address)[0]
                     }
                 };
                 self.vco.get_or_insert_with(|| vco_address(b));
@@ -528,6 +602,7 @@ impl Vectors {
                 product
             }
         });
+        let products = upper;
         if kind == F {
             let add_low = old_low.unwrap_or_else(|| {
                 let round = b.ins().iconst(types::I16, 0x8000);
@@ -563,7 +638,13 @@ impl Vectors {
                     *part = b.ins().iadd(*part, addend);
                 }
             }
-            self.low = Some(low_bits(b, upper));
+            // The low halves again, with fewer steps than narrowing `upper`.
+            let low = if kind == L {
+                b.ins().unarrow(products[0], products[1])
+            } else {
+                b.ins().imul(left, right)
+            };
+            self.low = Some(old_low.map_or(low, |old| b.ins().iadd(low, old)));
             upper = upper.map(|x| b.ins().sshr_imm_u(x, 16));
         }
         if accumulate {
@@ -583,6 +664,67 @@ impl Vectors {
                 }
             }
         }
+    }
+
+    /// `bytes` bytes from the element of `op`, first lane lowest, read as
+    /// lanes of `lane` bytes.
+    pub(super) fn lanes(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        frame: Value,
+        op: Transfer,
+        bytes: u8,
+        lane: u8,
+    ) -> Value {
+        let (vectors, _) = self.banks(b, frame);
+        let row = self.read(b, vectors, op.vector);
+        let order = MemFlagsData::new().with_endianness(Endianness::Little);
+        let (integer, whole) = (integer(lane), integer(bytes));
+        let row = b
+            .ins()
+            .bitcast(integer.by(16 / u32::from(lane)).expect("a row"), order, row);
+        let mut value = None;
+        for part in 0..bytes / lane {
+            let next = b.ins().extractlane(row, op.element / lane + part);
+            let next = if lane == bytes {
+                next
+            } else {
+                let next = b.ins().uextend(whole, next);
+                b.ins().ishl_imm_u(next, i64::from(part * lane) * 8)
+            };
+            value = Some(value.map_or(next, |value| b.ins().bor(value, next)));
+        }
+        value.expect("at least one lane")
+    }
+
+    /// The reverse of `lanes`. Other bytes of the row stay.
+    pub(super) fn set_lanes(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        frame: Value,
+        op: Transfer,
+        bytes: u8,
+        lane: u8,
+        value: Value,
+    ) {
+        let (vectors, _) = self.banks(b, frame);
+        let row = self.read(b, vectors, op.vector);
+        let order = MemFlagsData::new().with_endianness(Endianness::Little);
+        let integer = integer(lane);
+        let mut row = b
+            .ins()
+            .bitcast(integer.by(16 / u32::from(lane)).expect("a row"), order, row);
+        for part in 0..bytes / lane {
+            let next = if lane == bytes {
+                value
+            } else {
+                let next = b.ins().ushr_imm_u(value, i64::from(part * lane) * 8);
+                b.ins().ireduce(integer, next)
+            };
+            row = b.ins().insertlane(row, next, op.element / lane + part);
+        }
+        let row = b.ins().bitcast(types::I16X8, order, row);
+        self.write(op.vector, row);
     }
 
     /// A short transfer observes one register. A partial load must preserve
@@ -611,16 +753,24 @@ impl Vectors {
             return;
         };
         if let Some(address) = self.vco {
-            let value = self.packed_vco(b);
-            b.ins().store(MemFlagsData::trusted(), value, address, 0);
+            if self.wide {
+                let masks = self.masks.unwrap_or_else(|| [zero_lanes(b); 2]);
+                self.store_masks(b, address, masks);
+            } else {
+                let value = self.packed_vco(b);
+                b.ins().store(MemFlagsData::trusted(), value, address, 0);
+            }
         }
         if let Some((address, masks)) = self.vcc {
-            let value = pack_flags(b, masks);
-            b.ins().store(MemFlagsData::trusted(), value, address, 0);
+            self.store_masks(b, address, masks);
         }
         if let Some((address, mask)) = self.vce {
-            let byte = b.ins().vhigh_bits(types::I8, mask);
-            b.ins().store(MemFlagsData::trusted(), byte, address, 0);
+            if self.wide {
+                b.ins().store(row(), mask, address, 0);
+            } else {
+                let byte = b.ins().vhigh_bits(types::I8, mask);
+                b.ins().store(MemFlagsData::trusted(), byte, address, 0);
+            }
         }
         if let Some(upper) = self.upper {
             let high = high_bits(b, upper);
@@ -634,8 +784,15 @@ impl Vectors {
         for i in 0..self.written.len() {
             self.publish(b, vectors, i);
         }
-        *self = Self::default();
+        *self = Self {
+            wide: self.wide,
+            ..Self::default()
+        };
     }
+}
+
+fn integer(bytes: u8) -> types::Type {
+    types::Type::int_with_byte_size(bytes.into()).expect("a power of two")
 }
 
 fn zero_lanes(b: &mut FunctionBuilder<'_>) -> Value {
@@ -643,7 +800,7 @@ fn zero_lanes(b: &mut FunctionBuilder<'_>) -> Value {
     b.ins().splat(types::I16X8, zero)
 }
 
-pub(super) fn pack_flags(b: &mut FunctionBuilder<'_>, [low, high]: [Value; 2]) -> Value {
+fn pack_flags(b: &mut FunctionBuilder<'_>, [low, high]: [Value; 2]) -> Value {
     // Each 0 or -1 narrows exactly. Byte i supplies bit i.
     let flags = b.ins().snarrow(low, high);
     b.ins().vhigh_bits(types::I16, flags)
@@ -655,7 +812,7 @@ fn load_flags(b: &mut FunctionBuilder<'_>, address: Value) -> Value {
 }
 
 /// A set low bit becomes -1 in its own lane. Ignore bits 8..15.
-pub(super) fn lane_mask(b: &mut FunctionBuilder<'_>, flags: Value) -> Value {
+fn lane_mask(b: &mut FunctionBuilder<'_>, flags: Value) -> Value {
     let flags = b.ins().splat(types::I16X8, flags);
     let bits = (0..8).flat_map(|i| (1u16 << i).to_le_bytes()).collect();
     let bits = b.func.dfg.constants.insert(bits);
@@ -732,35 +889,45 @@ fn sum(
 }
 
 fn route(b: &mut FunctionBuilder<'_>, vt: Value, element: u8) -> Value {
-    match element {
-        0 | 1 => vt,
-        8..=15 => {
-            let lane = b.ins().extractlane(vt, element & 7);
-            b.ins().splat(types::I16X8, lane)
-        }
-        _ => {
-            // Preserve the byte within the lane. Replace the lane index
-            // within each pair (2..3) or each group of four (4..7).
-            let mask = if element < 4 { 1 } else { 3 };
-            // Shuffle one half at a time so Cranelift can use SSE2's
-            // PSHUFLW and PSHUFHW. A general byte permutation can request
-            // an unavailable libcall on machines without SSSE3.
-            let order = MemFlagsData::new().with_endianness(Endianness::Little);
-            let mut result = b.ins().bitcast(types::I8X16, order, vt);
-            for half in 0..2 {
-                let bytes: [u8; 16] = std::array::from_fn(|i| {
-                    if i / 8 == half {
-                        (i as u8 & !(mask << 1)) | ((element & mask) << 1)
-                    } else {
-                        i as u8
-                    }
-                });
-                let shuffle = b.func.dfg.immediates.push(bytes.to_vec().into());
-                result = b.ins().shuffle(result, result, shuffle);
+    if element < 2 {
+        return vt;
+    }
+    let order = MemFlagsData::new().with_endianness(Endianness::Little);
+    let mut result = b.ins().bitcast(types::I8X16, order, vt);
+    let mut shuffle = |source: &dyn Fn(u8) -> u8| {
+        let bytes: [u8; 16] = std::array::from_fn(|i| source(i as u8));
+        let bytes = b.func.dfg.immediates.push(bytes.to_vec().into());
+        result = b.ins().shuffle(result, result, bytes);
+    };
+    // A general byte permutation can request an unavailable libcall on
+    // machines without SSSE3. So shuffle within one half at a time, for which
+    // Cranelift can use SSE2's PSHUFLW and PSHUFHW, and whole words with
+    // PSHUFD. A trip through a scalar register would take longer.
+    if element >= 8 {
+        let (half, lane) = (element >> 2 & 1, element & 3);
+        shuffle(&|i| {
+            if i / 8 == half {
+                half * 8 + lane * 2 + i % 2
+            } else {
+                i
             }
-            b.ins().bitcast(types::I16X8, order, result)
+        });
+        shuffle(&|i| half * 8 + i % 4);
+    } else {
+        // Preserve the byte within the lane. Replace the lane index
+        // within each pair (2..3) or each group of four (4..7).
+        let mask = if element < 4 { 1 } else { 3 };
+        for half in 0..2 {
+            shuffle(&|i| {
+                if i / 8 == half {
+                    (i & !(mask << 1)) | ((element & mask) << 1)
+                } else {
+                    i
+                }
+            });
         }
     }
+    b.ins().bitcast(types::I16X8, order, result)
 }
 
 fn widen(b: &mut FunctionBuilder<'_>, lanes: Value, half: usize, signed: bool) -> Value {
@@ -807,8 +974,8 @@ fn clamp_low(b: &mut FunctionBuilder<'_>, upper: [Value; 2], low: Value) -> Valu
         b.ins().icmp(IntCC::Equal, x, signed)
     });
     let fits = b.ins().snarrow(fits[0], fits[1]);
-    let signs = upper.map(|x| b.ins().sshr_imm_u(x, 31));
-    let negative = b.ins().snarrow(signs[0], signs[1]);
+    let clamped = b.ins().snarrow(upper[0], upper[1]);
+    let negative = b.ins().sshr_imm_u(clamped, 15);
     let saturated = b.ins().bnot(negative);
     b.ins().bitselect(fits, low, saturated)
 }

@@ -170,8 +170,6 @@ pub struct Counters {
     pub rsp_from_cache: u64,
     /// Worker CPU time for RSP code, without that of compiler processes.
     pub rsp_compile_ns: u64,
-    /// Time that looking for and requesting RSP code held up the machine.
-    pub rsp_find_ns: u64,
     /// Code writes that hit lines holding prepared code.
     pub code_stores: u64,
     pub regions_installed: u64,
@@ -324,7 +322,8 @@ pub fn unmeasured<T>(work: impl FnOnce() -> T) -> T {
 /// With `PINCH64_FIELD_CPU` set, print this thread's CPU time and the time of
 /// day in ns, then the graphics tasks and full RDP syncs so far, then the CPU
 /// time of all other threads, then the audio tasks and RDP command words, then
-/// how often the picture on show moved to another frame buffer.
+/// how often the picture on show moved to another frame buffer, then the
+/// three times in `rsp_code::HELD_NS`.
 pub fn report_field_cpu(video: Option<[u32; 14]>) {
     if !*WANTED {
         return;
@@ -342,7 +341,7 @@ pub fn report_field_cpu(video: Option<[u32; 14]>) {
         shown.0 = origin;
     }
     eprintln!(
-        "fieldcpu {} {} {} {} {} {} {} {}",
+        "fieldcpu {} {} {} {} {} {} {} {} {} {} {}",
         thread - UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
         clock_ns(libc::CLOCK_MONOTONIC),
         count(&flat::GRAPHICS_TASKS),
@@ -351,6 +350,9 @@ pub fn report_field_cpu(video: Option<[u32; 14]>) {
         count(&flat::AUDIO_TASKS),
         count(&flat::RDP_WORDS),
         shown.1,
+        count(&rsp_code::HELD_NS[0]),
+        count(&rsp_code::HELD_NS[1]),
+        count(&rsp_code::HELD_NS[2]),
     );
 }
 

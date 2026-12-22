@@ -17,6 +17,7 @@ use cranelift_module::{FuncId, Module};
 
 use super::{Allocation, CompileError, finish_code, host_module};
 
+mod file;
 pub mod region;
 mod vectors;
 pub use vectors::{Comparison, Logic, ProductKind, Vector, VectorOp};
@@ -53,6 +54,8 @@ pub enum Width {
     Byte,
     Halfword,
     Word,
+    /// Vector transfers only.
+    Doubleword,
 }
 
 impl Width {
@@ -61,6 +64,7 @@ impl Width {
             Self::Byte => 1,
             Self::Halfword => 2,
             Self::Word => 4,
+            Self::Doubleword => 8,
         }
     }
 
@@ -69,6 +73,7 @@ impl Width {
             Self::Byte => types::I8,
             Self::Halfword => types::I16,
             Self::Word => types::I32,
+            Self::Doubleword => types::I64,
         }
     }
 }
@@ -519,7 +524,7 @@ fn lower(
     builder.def_var(jump, zero);
     let mut emitter = Emitter {
         builder,
-        variables,
+        scalars: Scalars::Variables(variables),
         dmem,
         pointer_type,
     };
@@ -611,17 +616,27 @@ fn lower(
 
 struct Emitter<'a> {
     builder: FunctionBuilder<'a>,
-    variables: [Variable; REGISTERS],
+    scalars: Scalars,
     dmem: Variable,
     pointer_type: types::Type,
+}
+
+/// Where the function keeps the scalar registers.
+enum Scalars {
+    /// In variables from entry to exit.
+    Variables([Variable; REGISTERS]),
+    /// In the register file, except inside a block.
+    File(file::File),
 }
 
 impl Emitter<'_> {
     fn register(&mut self, register: u8) -> Value {
         if register == 0 {
-            self.builder.ins().iconst(types::I32, 0)
-        } else {
-            self.builder.use_var(self.variables[usize::from(register)])
+            return self.builder.ins().iconst(types::I32, 0);
+        }
+        match &mut self.scalars {
+            Scalars::Variables(variables) => self.builder.use_var(variables[usize::from(register)]),
+            Scalars::File(file) => file.read(&mut self.builder, register),
         }
     }
 
@@ -633,9 +648,15 @@ impl Emitter<'_> {
     }
 
     fn write(&mut self, register: u8, value: Value) {
-        if register != 0 {
-            self.builder
-                .def_var(self.variables[usize::from(register)], value);
+        if register == 0 {
+            return;
+        }
+        match &mut self.scalars {
+            Scalars::Variables(variables) => {
+                self.builder
+                    .def_var(variables[usize::from(register)], value);
+            }
+            Scalars::File(file) => file.write(register, value),
         }
     }
 
@@ -658,8 +679,12 @@ impl Emitter<'_> {
                 vectors.quad(&mut self.builder, frame, dmem, address, op);
             }
             TransferKind::Load(bytes) | TransferKind::Store(bytes) => {
-                vectors.before_transfer(&mut self.builder, op.vector, op.is_store());
-                self.transfer(frame, op, bytes);
+                if bytes > 1 && op.element & 1 == 0 && op.element + bytes <= 16 {
+                    self.lane_transfer(vectors, frame, op, bytes);
+                } else {
+                    vectors.before_transfer(&mut self.builder, op.vector, op.is_store());
+                    self.transfer(frame, op, bytes);
+                }
             }
         }
     }
@@ -868,6 +893,53 @@ impl Emitter<'_> {
         self.builder.ins().jump(join, &[]);
 
         self.builder.switch_to_block(join);
+    }
+
+    /// Whole lanes from or to DMEM, without a trip of the row through memory.
+    fn lane_transfer(
+        &mut self,
+        vectors: &mut vectors::Vectors,
+        frame: Value,
+        op: Transfer,
+        bytes: u8,
+    ) {
+        let address = self.address(op.base, op.offset);
+        let width = match bytes {
+            2 => Width::Halfword,
+            4 => Width::Word,
+            _ => Width::Doubleword,
+        };
+        // The widest lanes that hold the bytes at their natural alignment.
+        let lane = (bytes | op.element).trailing_zeros();
+        let lane = 1 << lane.min(bytes.trailing_zeros());
+        if op.is_store() {
+            let value = vectors.lanes(&mut self.builder, frame, op, bytes, lane);
+            let value = self.reverse(value, width);
+            self.store(address, value, width);
+        } else {
+            let value = self.load(address, width);
+            let value = self.reverse(value, width);
+            vectors.set_lanes(&mut self.builder, frame, op, bytes, lane, value);
+        }
+    }
+
+    /// Reverse the order of the halfwords. The first in guest order is the
+    /// highest in a big-endian value and the lowest in host lanes.
+    fn reverse(&mut self, value: Value, width: Width) -> Value {
+        match width {
+            Width::Byte | Width::Halfword => value,
+            Width::Word => self.builder.ins().rotl_imm_u(value, 16),
+            Width::Doubleword => {
+                const ODD: i64 = 0x0000_ffff_0000_ffff;
+                let value = self.builder.ins().rotl_imm_u(value, 32);
+                let high = self.builder.ins().ushr_imm_u(value, 16);
+                let mask = self.builder.ins().iconst(types::I64, ODD);
+                let high = self.builder.ins().band(high, mask);
+                let low = self.builder.ins().band(value, mask);
+                let low = self.builder.ins().ishl_imm_u(low, 16);
+                self.builder.ins().bor(high, low)
+            }
+        }
     }
 
     fn transfer(&mut self, frame: Value, op: Transfer, bytes: u8) {
