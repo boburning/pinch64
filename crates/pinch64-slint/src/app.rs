@@ -751,6 +751,7 @@ impl Desktop {
             }
             Intent::Setup => self.setup.open(&self.view),
             Intent::Paks => self.setup.open_paks(&self.view),
+            Intent::Cheats => self.setup.open_cheats(&self.view),
             Intent::Keyboard | Intent::Controls => {
                 self.keyboard
                     .open(&self.player, &self.view, intent == Intent::Controls)
@@ -1187,6 +1188,10 @@ impl Desktop {
             notice,
             told: self.told.0.clone(),
             told_odd: self.told.1,
+            cheats: view
+                .cheats
+                .as_ref()
+                .is_some_and(|cheats| !cheats.list.cheats().is_empty()),
             speed_editable: self.speed_readable && self.row_saving.is_none(),
             picture_size: match display.size {
                 pinch64_player::PictureSize::Fit => PictureSize::Fit,

@@ -357,8 +357,18 @@ fn board_identification_can_survive_an_open_error_but_activity_needs_a_game() {
         capture(&view)["session"]["eeprom_activity"]["buffered"],
         true
     );
-    view.cheat_codes = 3;
-    assert_eq!(capture(&view)["session"]["cheat_codes"], 3);
+    let list = pinch64_player::CheatFile::parse("[Private name]\n80003001 0064", 4 << 20);
+    for codes in [0, 3] {
+        view.cheats = Some(std::sync::Arc::new(pinch64_player::GameCheats {
+            file: "/private/cheats.txt".into(),
+            list: std::sync::Arc::new(list.clone().unwrap()),
+            on: vec!["Private name".into()],
+            codes,
+        }));
+        let report = capture(&view);
+        assert_eq!(report["session"]["cheat_codes"], codes);
+        assert!(!report.to_string().to_lowercase().contains("private"));
+    }
 }
 
 #[test]

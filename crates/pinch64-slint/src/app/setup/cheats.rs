@@ -5,7 +5,7 @@
 
 use super::{Action, Editor, Page, Status};
 use crate::SetupCheat;
-use pinch64_player::{AddOn, CheatFile, Observation};
+use pinch64_player::{AddOn, CheatFile, Observation, Phase};
 use slint::{Model, VecModel};
 use std::{
     collections::{HashMap, HashSet},
@@ -109,6 +109,24 @@ impl Editor {
         }
     }
 
+    /// The cheats of the game in play, from its pause menu. They change at
+    /// once, so there is no next step.
+    pub(in crate::app) fn open_cheats(&mut self, view: &Observation) -> bool {
+        let Some(cheats) = &view.cheats else {
+            return false;
+        };
+        if view.phase != Phase::Paused || cheats.list.cheats().is_empty() || !self.open(view) {
+            return false;
+        }
+        // The game has them as they are now, whatever this list last had.
+        self.cheats = Choice::default();
+        let on = Some(cheats.on.clone());
+        self.choose_cheats(view, cheats.file.clone(), &cheats.list, on);
+        self.view.live = true;
+        self.focus_first_cheat();
+        true
+    }
+
     fn show_cheats(&mut self) {
         self.view.cheats_found = self.cheats.arrange() as i32;
         self.view.searching = !self.cheats.words.is_empty();
@@ -183,16 +201,83 @@ impl Editor {
         }
     }
 
+    /// The names of what is turned on.
+    pub(super) fn cheats_on(&self) -> Vec<String> {
+        let on = self.cheats.cheats.iter().filter(|cheat| cheat.on);
+        on.map(|cheat| cheat.name.to_string()).collect()
+    }
+
     pub(super) fn can_start_cheats(&self) -> bool {
         self.view.page == Page::Cheats && (self.view.unnamed || self.view.cheats_on > 0)
     }
 
     /// The file on this page with what is turned on.
     pub fn chosen_cheats(&self) -> Option<AddOn> {
-        let on = self.cheats.cheats.iter().filter(|cheat| cheat.on);
         self.can_start_cheats().then(|| AddOn::Cheats {
             file: self.cheats.file.clone(),
-            on: Some(on.map(|cheat| cheat.name.to_string()).collect()),
+            on: Some(self.cheats_on()),
         })
     }
+}
+
+#[cfg(all(test, slint_inspection))]
+#[test]
+fn a_paused_game_lists_its_cheats_as_they_are_now() {
+    use crate::AppWindow;
+    use i_slint_backend_testing::ElementHandle;
+    use pinch64_player::{GameCheats, Pending, Player};
+    use slint::ComponentHandle;
+    use std::sync::Arc;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.show().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let (mut service, _) = Player::connect(directory.path(), || {}).unwrap();
+    let mut view = service.observe(false);
+    let mut editor = Editor::new(true);
+    view.phase = Phase::Paused;
+    view.pending = Pending::None;
+    assert!(!editor.open_cheats(&view), "opened without a cheat file");
+    let playing = |text: &str, on: &[&str]| {
+        Some(Arc::new(GameCheats {
+            file: "cheats.txt".into(),
+            list: Arc::new(CheatFile::parse(text, 8 << 20).unwrap()),
+            on: on.iter().map(|&name| name.to_owned()).collect(),
+            codes: on.len(),
+        }))
+    };
+    view.cheats = playing("80001000 0063", &[]);
+    assert!(!editor.open_cheats(&view), "nothing to turn on");
+
+    // More rows than there are controllers.
+    let text: String = (0..12)
+        .map(|n| format!("[Item {n}]\n8000100{n:X} 0001\n"))
+        .collect();
+    view.cheats = playing(&text, &["Item 7"]);
+    assert!(editor.open_cheats(&view));
+    editor.observe(&ui, &view, false);
+    let shown = ui.get_setup();
+    assert!(shown.live && shown.page == Page::Cheats);
+    // The one that is on comes first and has the focus.
+    assert_eq!((shown.focus, shown.port), (Action::Cheat, 0));
+    let first = shown.cheats.row_data(0).unwrap();
+    assert_eq!((first.name.as_str(), first.on), ("Item 7", true));
+    let label = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).count();
+    assert_eq!(label("Item 7 · On"), 1);
+    // Neither is a step here.
+    assert!(shown.game);
+    assert_eq!((label("Choose the game…"), label("Use profile")), (0, 0));
+    assert!(editor.cheat_action(Action::Cheat, 8));
+    editor.observe(&ui, &view, false);
+    assert_eq!(editor.cheats_on(), ["Item 7", "Item 8"]);
+
+    // The game did not take that change, so its own state returns.
+    assert!(editor.open_cheats(&view));
+    assert_eq!(editor.cheats_on(), ["Item 7"]);
+    // The list closes with the game.
+    view.phase = Phase::Home;
+    editor.observe(&ui, &view, false);
+    assert_eq!(ui.get_setup().page, Page::Closed);
+    service.finish().unwrap();
 }

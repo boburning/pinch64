@@ -126,7 +126,7 @@ fn finish_erase(active: &mut Active) {
 fn assert_progress_protected(active: &mut Active) {
     assert_eq!(
         active.session.save(),
-        active.state.as_ref().unwrap().0.save()
+        active.state.as_ref().unwrap().snapshot.save()
     );
     let before = active.session.machine().state_digest();
     let result = active.load_state();
@@ -299,7 +299,7 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
         };
         let image = CartridgeImage::from_bytes(bytes.clone()).unwrap();
         let plan = LaunchHardware::for_play(&image, None, false);
-        Active::open(image, &request, plan).map(|(_, ports)| ports)
+        Active::open(image, &request, plan).map(|opened| opened.game_ports)
     };
     for pak in [PakChoice::Controller, PakChoice::GameCard] {
         assert!(matches!(open(pak), Err(Problem::UnreadableCardBinding)));
@@ -850,17 +850,21 @@ fn display_settings_save_only_while_paused() {
 /// the guest starts the VI, so every request reaches a field. Without it
 /// every request ends at its budget.
 fn advancing_player(label: &str, video: bool) -> (Scratch, Player) {
+    let mut code = if video {
+        guest::vi_ntsc(0x2000)
+    } else {
+        Vec::new()
+    };
+    code.extend([0x1000_ffff, 0]); // wait for interrupts
+    running_player(label, code)
+}
+
+fn running_player(label: &str, code: Vec<u32>) -> (Scratch, Player) {
     let scratch = Scratch::new(label);
     let profile = scratch.0.clone();
     let (start, held) = mpsc::channel();
     // The session belongs to the worker thread.
     let mut player = Player::spawn(move |exchange, requests| {
-        let mut code = if video {
-            guest::vi_ntsc(0x2000)
-        } else {
-            Vec::new()
-        };
-        code.extend([0x1000_ffff, 0]); // wait for interrupts
         let mut active = boot(&profile, "idle.z64", guest::rom(code));
         active.presence[0] = Presence::Connected;
         held.recv_timeout(ADVANCE_TIMEOUT).unwrap();
@@ -1342,6 +1346,71 @@ fn every_step_applies_the_cheats_and_a_restart_keeps_them() {
 }
 
 #[test]
+fn cheats_change_only_while_paused_and_outlast_a_state_saved_without_them() {
+    let mut code = guest::vi_ntsc(0x2000);
+    code.extend([
+        0x3c09_a000, // lui t1, uncached RDRAM
+        0x8d2a_3000, // lw t2, 0x3000(t1)
+        0x1140_fffd, // wait until a cheat stores there
+        0,
+        0x3c08_a440, // lui t0, VI
+        0xad00_0000, // turn the picture off
+        0x1000_ffff,
+        0,
+    ]);
+    let (_scratch, mut player) = running_player("cheat-change", code);
+    let settled = |view: &Observation| view.pending == Pending::None;
+    let blank = || vec!["Blank".to_owned()];
+    assert!(
+        !player.change_cheats(blank()),
+        "opened without a cheat file"
+    );
+    let list = CheatFile::parse("[Blank]\nA1003002 0001\n[Broken]\n12000000 0000", 4 << 20);
+    player.exchange.observation().cheats = Some(Arc::new(GameCheats {
+        file: "cheats.txt".into(),
+        list: Arc::new(list.unwrap()),
+        on: Vec::new(),
+        codes: 0,
+    }));
+    wait_for(&mut player, &|view| view.revision.field >= 2);
+    assert!(!player.change_cheats(blank()), "in play");
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &settled);
+    assert!(player.request(Action::CaptureState));
+    wait_for(&mut player, &settled);
+
+    let now = |player: &mut Player| {
+        let cheats = player.observe(false).cheats.unwrap();
+        (cheats.on.clone(), cheats.codes)
+    };
+    assert!(!player.change_cheats(vec!["Broken".into()]));
+    assert_eq!(now(&mut player), (vec![], 0));
+    assert!(player.change_cheats(blank()));
+    assert_eq!(now(&mut player), (blank(), 1));
+    // The last change before play counts.
+    assert!(player.change_cheats(Vec::new()));
+    assert_eq!(now(&mut player), (vec![], 0));
+    assert!(player.request(Action::Resume));
+    let field = wait_for(&mut player, &settled).revision.field;
+    wait_for(&mut player, &|view| view.revision.field > field + 3);
+
+    // The state was saved without cheats, and play goes on with them.
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &settled);
+    assert!(player.change_cheats(blank()));
+    assert!(player.request(Action::LoadState));
+    let loaded = wait_for(&mut player, &settled);
+    assert_eq!(loaded.state_result, StateResult::Loaded);
+    assert!(player.request(Action::Resume));
+    let begun = wait_for(&mut player, &settled);
+    let blank = wait_for(&mut player, &|view| {
+        view.guest_ticks > begun.guest_ticks + 100_000_000
+    });
+    assert!(blank.revision.field < loaded.revision.field + 10);
+    player.finish().unwrap();
+}
+
+#[test]
 fn the_gameshark_button_acts_while_held_on_every_kind_of_step() {
     let scratch = Scratch::new("cheat-button");
     let mut active = flash_guest(&scratch.0, 0xff);
@@ -1390,7 +1459,7 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
     .unwrap();
     let profile = scratch.0.join("profile");
     let image = || CartridgeImage::from_bytes(fs::read(&game).unwrap()).unwrap();
-    let boot = |add_on| {
+    let boot = |add_on: Option<AddOn>| {
         let request = OpenGame {
             card_serial: 42,
             start: Start::Paused,
@@ -1408,8 +1477,14 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
         };
         let paks = [PakChoice::NoPak; gamepad::PORTS];
         let hardware = LaunchHardware::default();
-        Active::boot(image(), &request, hardware, paks, Default::default())
-            .map(|(session, _)| session.cheats().map(|cheats| cheats.lines().to_vec()))
+        Active::boot(image(), &request, hardware, paks, Default::default()).map(
+            |(session, _, cheats)| {
+                assert_eq!(cheats.is_some(), request.add_on.is_some());
+                let codes = session.cheats().map_or(0, |cheats| cheats.lines().len());
+                assert_eq!(cheats.map_or(0, |cheats| cheats.codes), codes);
+                session.cheats().map(|cheats| cheats.lines().to_vec())
+            },
+        )
     };
     let with = |on: Option<&[&str]>| {
         boot(Some(AddOn::Cheats {
@@ -1428,6 +1503,8 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
     fs::write(&file, "[Lives]\n80003001 0064\n").unwrap();
     assert_eq!(with(None), lines(&["80003001 0064"]));
     assert_eq!(with(Some(&["Gone"])), Err(Problem::NoCheats));
+    // A game whose cheats were all turned off comes back that way.
+    assert_eq!(with(Some(&[])), Ok(None));
     assert_eq!(boot(None), Ok(None));
 
     // A save conflict names the file that this session writes.
@@ -1438,6 +1515,13 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
     let save = format!("saves/{hex}.sav");
     let named = |view: &Observation| view.save_path(&profile, crate::SaveMedium::Cartridge);
     assert_eq!(named(&view), profile.join(&save));
-    view.cheat_codes = 2;
+    let list = CheatFile::parse("[Lives]\n80003001 0064", 4 << 20).unwrap();
+    view.cheats = Some(Arc::new(GameCheats {
+        file: file.clone(),
+        list: Arc::new(list),
+        // Turning them all off does not move the saves.
+        on: Vec::new(),
+        codes: 0,
+    }));
     assert_eq!(named(&view), profile.join("cheats").join(&hex).join(&save));
 }

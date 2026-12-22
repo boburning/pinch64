@@ -4733,6 +4733,9 @@ held key and gamepad shortcut (`Player::set_gameshark`), covered by
 `the_gameshark_button_acts_while_held_on_every_kind_of_step`. The player
 service's `cheats` progress tests cover the separate progress folder, and
 `every_step_applies_the_cheats_and_a_restart_keeps_them` the session.
+`Player::change_cheats` changes them in a paused game, and the player's quick
+state then loads whatever cheats it was saved with:
+`cheats_change_only_while_paused_and_outlast_a_state_saved_without_them`.
 
 ### Exact-base patches
 

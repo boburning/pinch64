@@ -190,8 +190,8 @@ fn active_session(session: &mut Value, view: &Observation) {
         }
     }
 
-    if view.cheat_codes > 0 {
-        session["cheat_codes"] = json!(view.cheat_codes);
+    if let Some(cheats) = &view.cheats {
+        session["cheat_codes"] = json!(cheats.codes);
     }
     session["active_paks"] = json!(view.installed_paks.map(pak_name));
     session["active_controller_pak"] = json!(view.installed_paks[0] == PakChoice::Controller);

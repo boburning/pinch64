@@ -496,13 +496,18 @@ Back and the right face button on the first gamepad. It works in frame advance
 too, and does nothing for other cheats. [Controls](#controls) says how to
 change both.
 
-The chosen cheats stay on for the whole game. To change them, end the game
-and choose **Open with cheats…** again; to play without, open the game
-without the file. Each game's name shows its cheat file, and **Recent games**
+To change cheats during a game, pause it and choose **Cheats…**. The change
+starts when you resume, and **Recent games** remembers it. Turning a cheat off
+stops its codes, but what they already changed stays changed. Codes that start
+with F0 or F1 act only as a game starts, so they wait for **Restart game…**.
+A temporary state loads whichever cheats were on when you saved it, and the game
+goes on with those you have on now. The menu has no **Cheats…** if the file names none.
+To play without the file or with another one, end the game and open it again.
+Each game's name shows its cheat file, and **Recent games**
 lists it apart from the ordinary game.
 
 A cheat can change what the game saves, and turning it off does not undo
-that. So a game with cheats has its own cartridge save, Controller Paks and
+that. So a game opened with a cheat file, even with every cheat off, has its own cartridge save, Controller Paks and
 Game Boy saves. They start as copies of your ordinary ones the first time
 each is needed, and cheats never write the ordinary files. Later ordinary
 progress does not reach the copies, even if the game could not start when
