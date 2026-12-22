@@ -52,17 +52,18 @@ fn flash_guest(profile: &Path, fill: u8) -> Active {
 }
 
 fn boot(profile: &Path, name: &str, bytes: Vec<u8>) -> Active {
-    let no_paks = [PakChoice::NoPak; gamepad::PORTS];
-    boot_with(profile, name, bytes, LaunchHardware::default(), no_paks)
+    boot_with(profile, name, bytes, Fitted::default())
 }
 
-fn boot_with(
-    profile: &Path,
-    name: &str,
-    bytes: Vec<u8>,
+#[derive(Default)]
+struct Fitted {
     hardware: LaunchHardware,
     paks: [PakChoice; gamepad::PORTS],
-) -> Active {
+    cards: [Option<usize>; gamepad::PORTS],
+    game_boys: [Option<PathBuf>; gamepad::PORTS],
+}
+
+fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Active {
     let game = profile.join(name);
     fs::write(&game, &bytes).unwrap();
     let image = CartridgeImage::from_bytes(bytes).unwrap();
@@ -70,14 +71,14 @@ fn boot_with(
         image,
         &game,
         profile,
-        hardware,
-        paks,
-        [None; gamepad::PORTS],
+        fitted.hardware,
+        fitted.paks,
+        fitted.cards,
         42,
-        &Default::default(),
+        &fitted.game_boys,
     )
     .unwrap();
-    let state_file = StateFile::new(profile, &session);
+    let state_file = StateFile::new(&progress, &session);
     Active {
         #[cfg(feature = "native-cpu")]
         native: pinch64_core::NativeCpu::default(),
@@ -1638,7 +1639,7 @@ fn a_state_outlasts_its_session_and_the_cheats_it_was_saved_with() {
     for codes in [None, Some("80003000 0063\n81003002 1234")] {
         let scratch = Scratch::new("kept-state");
         let mut active = boot(&scratch.0, "count.z64", counting_game());
-        assert!(!active.state_file.exists());
+        assert!(!active.state_file.found);
         let codes = codes.map(|codes| Cheats::parse(codes, 4 << 20).unwrap());
         active.session.set_cheats(codes);
         step(&mut active);
@@ -1652,7 +1653,7 @@ fn a_state_outlasts_its_session_and_the_cheats_it_was_saved_with() {
         kept_state(&scratch.0);
 
         let mut active = boot(&scratch.0, "count.z64", counting_game());
-        assert!(active.state_file.exists());
+        assert!(active.state_file.found);
         let now = Cheats::parse("80003004 0001", 4 << 20).unwrap();
         active.session.set_cheats(Some(now.clone()));
         step(&mut active);
@@ -1720,17 +1721,94 @@ fn a_kept_state_that_does_not_fit_changes_nothing() {
     refused(&mut active, StateResult::ProtectProgress, &good);
     drop(active);
 
-    let no_paks = [PakChoice::NoPak; gamepad::PORTS];
-    let mut hardware = LaunchHardware::default();
-    hardware.expansion_pak = !hardware.expansion_pak;
-    let mut active = boot_with(profile, "count.z64", counting_game(), hardware, no_paks);
+    let mut other = Fitted::default();
+    other.hardware.expansion_pak = !other.hardware.expansion_pak;
+    let mut active = boot_with(profile, "count.z64", counting_game(), other);
     refused(&mut active, StateResult::OtherMemory, &good);
+}
+
+#[test]
+fn a_kept_state_needs_the_same_paks_cards_and_game_boy_cartridges() {
+    let scratch = Scratch::new("kept-paks");
+    let rom = |name: &str, title: u8| {
+        let mut rom = vec![0; 0x8000];
+        rom[0x134] = title;
+        let path = scratch.0.join(name);
+        fs::write(&path, rom).unwrap();
+        path
+    };
+    let card = |number| scratch.0.join(format!("paks/controller-{number}.mpk"));
+    crate::progress::create_card(&scratch.0, 42).unwrap();
+    fs::copy(card(1), card(2)).unwrap();
+    let (first, second) = (rom("first.gb", b'A'), rom("second.gb", b'B'));
+    let with = |pak, card, game_boy: Option<&PathBuf>| {
+        let mut fitted = Fitted::default();
+        fitted.paks[0] = pak;
+        fitted.cards[0] = card;
+        fitted.game_boys[0] = game_boy.cloned();
+        fitted
+    };
+    let open = |fitted| boot_with(&scratch.0, "count.z64", counting_game(), fitted);
+    use PakChoice::*;
+    let same_card = || with(Controller, Some(0), None);
+    let same_game_boy = || with(Transfer, None, Some(&first));
+    let cases: [(&dyn Fn() -> Fitted, Vec<Fitted>); 2] = [
+        (
+            &same_card,
+            // The cards hold the same bytes, so only their numbers differ.
+            vec![with(Controller, Some(1), None), with(Rumble, None, None)],
+        ),
+        (
+            &same_game_boy,
+            vec![
+                with(Transfer, None, Some(&second)),
+                with(Transfer, None, None),
+            ],
+        ),
+    ];
+    for (same, others) in cases {
+        let mut active = open(same());
+        step(&mut active);
+        assert!(active.capture_state() == StateResult::Captured);
+        drop(active);
+        for other in others {
+            assert_eq!(open(other).load_state(), StateResult::DifferentPaks);
+        }
+        assert_eq!(open(same()).load_state(), StateResult::Loaded);
+    }
+}
+
+#[test]
+fn the_newest_of_several_quick_saves_is_kept() {
+    let scratch = Scratch::new("kept-newest");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    // Faster than they can be written, so some wait and are replaced.
+    for _ in 0..4 {
+        step(&mut active);
+        assert!(active.capture_state() == StateResult::Captured);
+    }
+    let saved = active.session.machine().state_digest();
     drop(active);
-    let mut paks = no_paks;
-    paks[0] = PakChoice::Rumble;
-    let hardware = LaunchHardware::default();
-    let mut active = boot_with(profile, "count.z64", counting_game(), hardware, paks);
-    refused(&mut active, StateResult::DifferentPaks, &good);
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    assert_eq!(active.load_state(), StateResult::Loaded);
+    assert_eq!(active.session.machine().state_digest(), saved);
+}
+
+#[test]
+fn a_state_lost_as_the_game_ends_is_reported_on_home() {
+    let (scratch, mut player) = advancing_player("lost-state", true);
+    wait_for(&mut player, &|view| view.revision.field >= 2);
+    fs::write(scratch.0.join("states"), b"").unwrap();
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert!(player.request(Action::CaptureState));
+    wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert!(player.request(Action::Return {
+        discard_programming: false
+    }));
+    let home = wait_for(&mut player, &|view| view.phase == Phase::Home);
+    assert_ne!(home.state_unkept, 0);
+    player.finish().unwrap();
 }
 
 #[test]
@@ -1747,13 +1825,18 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
     fs::write(scratch.0.join("states"), b"").unwrap();
     let mut active = opened.publish(&mut player.exchange.output.lock().unwrap());
     let view = player.observe(false);
-    assert!(!view.has_state && !view.state_unkept);
+    assert!(!view.has_state && view.state_unkept == 0);
     step(&mut active);
     assert!(active.capture_state() == StateResult::Captured);
     let saved = active.session.machine().state_digest();
     active.state_file.finish();
-    assert!(player.observe(false).state_unkept);
+    let first = player.observe(false).state_unkept;
+    assert_ne!(first, 0);
     assert!(!active.save_blocked);
+    // Each failure can be told apart, so each is reported.
+    assert!(active.capture_state() == StateResult::Captured);
+    active.state_file.finish();
+    assert!(![0, first].contains(&player.observe(false).state_unkept));
     step(&mut active);
     assert_eq!(active.load_state(), StateResult::Loaded);
     assert_eq!(active.session.machine().state_digest(), saved);
@@ -1762,7 +1845,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
     fs::remove_file(scratch.0.join("states")).unwrap();
     assert!(active.capture_state() == StateResult::Captured);
     active.state_file.finish();
-    assert!(!player.observe(false).state_unkept);
+    assert_eq!(player.observe(false).state_unkept, 0);
     drop(active);
     let opened = Opened {
         active: boot(&scratch.0, "count.z64", counting_game()),

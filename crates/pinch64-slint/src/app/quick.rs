@@ -263,11 +263,20 @@ impl super::Desktop {
         }
     }
 
-    /// Say once that the newest state could not be written.
+    /// Say once for each state that it could not be written, after its
+    /// "State saved".
     pub(super) fn warn_unkept(&mut self, ui: &AppWindow) {
+        if self.quick.is_some() || self.view.pending != Pending::None {
+            return;
+        }
         let warned = std::mem::replace(&mut self.state_unkept, self.view.state_unkept);
-        if self.view.state_unkept && !warned {
-            self.tell(ui.global::<PlayerMessages>().get_state_unkept());
+        if ![0, warned].contains(&self.view.state_unkept) {
+            let text = ui.global::<PlayerMessages>();
+            self.tell(if self.view.phase == Phase::Home {
+                text.get_state_lost()
+            } else {
+                text.get_state_unkept()
+            });
         }
     }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::{
     EditResult,
     settings::{Change, SettingsWrite},
-    states::{State, StateFile},
+    states::{Mounted, State, StateFile},
 };
 use pinch64_core::{CartridgeImage, ControllerState, EepromActivity, EepromMode, SaveBoard};
 pub use pinch64_host::PortPresence as Presence;
@@ -450,9 +450,10 @@ pub struct Observation {
     pub reconnect_port: Option<usize>,
     /// Whether there is a state to load, from this session or an earlier one.
     pub has_state: bool,
-    /// The newest state could not be written to the profile, so it ends
-    /// with the session.
-    pub state_unkept: bool,
+    /// Not zero when the newest state could not be written to the profile,
+    /// so that it ends with the session. Each failed write has its own
+    /// number. It stays on Home after a session that ended with a failure.
+    pub state_unkept: u32,
     pub state_result: StateResult,
     pub pak_result: PakResult,
     pub recovery: Recovery,
@@ -536,7 +537,7 @@ impl PakChoice {
         }
     }
 
-    fn installed(session: &CartridgeSession) -> [Self; gamepad::PORTS] {
+    pub(crate) fn installed(session: &CartridgeSession) -> [Self; gamepad::PORTS] {
         std::array::from_fn(|port| {
             if card_bytes(session, port).is_some() {
                 Self::Controller
@@ -905,7 +906,7 @@ struct Output {
     rumble_motors: [bool; gamepad::PORTS],
     has_state: bool,
     /// Set by the state writer, beside the worker.
-    state_unkept: Arc<AtomicBool>,
+    state_unkept: Arc<AtomicU32>,
     state_result: StateResult,
     pak_result: PakResult,
     recovery: Recovery,
@@ -3138,7 +3139,7 @@ impl Opened {
         output.game_ports_uncertain = false;
         output.game_display = self.game_display;
         output.cheats = self.cheats;
-        output.has_state = self.active.state_file.exists();
+        output.has_state = self.active.state_file.found;
         output.state_unkept = self.active.state_file.failed();
         self.active
     }
@@ -3328,7 +3329,7 @@ impl Active {
         if !session.attach_renderer(renderer) {
             return Err(failure);
         }
-        let state_file = StateFile::new(progress.folder(), &session);
+        let state_file = StateFile::new(&progress, &session);
         Ok(Opened {
             active: Self {
                 presence,
@@ -3469,14 +3470,21 @@ impl Active {
         self.mixer.clear(&exchange.audio);
     }
 
+    /// Finish the last state before Home says whether it was kept.
+    fn end(active: Option<Self>) -> Arc<AtomicU32> {
+        active.map_or_else(Arc::default, |mut active| {
+            active.state_file.finish();
+            active.state_file.failed()
+        })
+    }
+
     fn capture_state(&mut self) -> StateResult {
         let Some(state) = self.session.snapshot() else {
             return StateResult::CaptureUnavailable;
         };
         let state = Arc::new(State {
             snapshot: state,
-            paks: PakChoice::installed(&self.session),
-            cards: self.progress.cards(),
+            mounted: Mounted::new(&self.session, &self.progress),
             cheats: self.session.cheats().cloned(),
             earlier: false,
         });
@@ -3499,18 +3507,17 @@ impl Active {
         if self.save_blocked {
             return StateResult::SavePending;
         }
-        let (installed, mounted) = (PakChoice::installed(&self.session), self.progress.cards());
+        let now = Mounted::new(&self.session, &self.progress);
         let state = match &self.state {
             Some(state) => state.clone(),
-            None => match self.state_file.read(&self.session, installed, mounted) {
+            None => match self.state_file.read(&self.session, now) {
                 Ok(state) => self.state.insert(Arc::new(state)).clone(),
                 Err(refused) => return refused,
             },
         };
         let State {
             snapshot: state,
-            paks,
-            cards,
+            mounted,
             cheats,
             earlier,
         } = &*state;
@@ -3526,7 +3533,7 @@ impl Active {
         {
             return StateResult::ProtectProgress;
         }
-        if *paks != installed || *cards != mounted {
+        if *mounted != now {
             return StateResult::DifferentPaks;
         }
         // A Game Boy cartridge's RAM is progress, and so is its timer,
@@ -4288,8 +4295,9 @@ fn run(
                 // Only this request's fresh, complete copy can release the
                 // stopped session. Never retry or acknowledge a profile write.
                 if end_after_copy && result.is_ok() {
-                    drop(active.take());
+                    let state_unkept = Active::end(active.take());
                     *exchange.output.lock().unwrap() = Output {
+                        state_unkept,
                         save_copy: Some(result),
                         copy_target,
                         ..Output::default()
@@ -4416,8 +4424,11 @@ fn run(
                     active.prepare_return(discard_programming)
                 });
                 if finished {
-                    drop(active.take());
-                    *exchange.output.lock().unwrap() = Output::default();
+                    let state_unkept = Active::end(active.take());
+                    *exchange.output.lock().unwrap() = Output {
+                        state_unkept,
+                        ..Output::default()
+                    };
                 } else {
                     let mut output = exchange.output.lock().unwrap();
                     if output.phase == Phase::Playing {

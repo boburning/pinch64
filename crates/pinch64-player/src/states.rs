@@ -4,7 +4,7 @@
 //! session: `states/<SHA-256 of the image as played>.state`, one per game.
 //!
 //! The file is [`TAG`], the SHA-256 of everything after it as 64 hexadecimal
-//! digits, each port's Pak and card, the length of the cheats as a little-endian u32, the cheats
+//! digits, what was [`Mounted`], the length of the cheats as a little-endian u32, the cheats
 //! ([`Cheats::lines`], one per line), then [`CartridgeSnapshot::to_bytes`].
 //! Only a core built from the same sources can restore the snapshot. It is
 //! never ordinary progress, so a failed write blocks nothing.
@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU32, Ordering},
     },
     thread::JoinHandle,
 };
@@ -26,7 +26,10 @@ use pinch64_host::{
 };
 use pinch64_sdl::gamepad::PORTS;
 
-use crate::{PakChoice, StateResult, progress};
+use crate::{
+    PakChoice, StateResult,
+    progress::{self, Progress},
+};
 
 const KIND: &[u8; 6] = b"P64QST";
 const TAG: &[u8; 7] = b"P64QST\x01";
@@ -35,11 +38,30 @@ const DIGEST: usize = 64;
 /// cartridge's RAM included.
 const LIMIT: usize = 256 << 20;
 
+/// What a state needs in the controllers: each port's Pak and card, and the
+/// SHA-256 of each Transfer Pak's cartridge, or zeros.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Mounted([u8; MOUNTED]);
+
+const MOUNTED: usize = PORTS * (1 + 1 + 32);
+
+impl Mounted {
+    pub(crate) fn new(session: &CartridgeSession, progress: &Progress) -> Self {
+        let paks = PakChoice::installed(session).map(|pak| pak as u8);
+        let game_boys = std::array::from_fn::<_, PORTS, _>(|port| {
+            progress::transfer_pak(session, port)
+                .flatten()
+                .map_or([0; 32], |cartridge| *cartridge.rom_sha256())
+        });
+        let parts = [&paks[..], &progress.cards(), game_boys.as_flattened()];
+        Self(parts.concat().try_into().expect("one of each for a port"))
+    }
+}
+
 /// One point of a session to come back to.
 pub(crate) struct State {
     pub snapshot: CartridgeSnapshot,
-    pub paks: [PakChoice; PORTS],
-    pub cards: [u8; PORTS],
+    pub mounted: Mounted,
     /// The cheats it was saved with.
     pub cheats: Option<Cheats>,
     /// Whether it was read from the profile, so real time has passed since.
@@ -56,8 +78,7 @@ impl State {
             .collect();
         let mut bytes = TAG.to_vec();
         bytes.extend([0; DIGEST]);
-        bytes.extend(self.paks.map(|pak| pak as u8));
-        bytes.extend(self.cards);
+        bytes.extend(self.mounted.0);
         bytes.extend((cheats.len() as u32).to_le_bytes());
         bytes.extend(cheats.as_bytes());
         bytes.extend(self.snapshot.to_bytes());
@@ -70,8 +91,7 @@ impl State {
     fn decode(
         bytes: &[u8],
         session: &CartridgeSession,
-        paks: [PakChoice; PORTS],
-        cards: [u8; PORTS],
+        mounted: Mounted,
     ) -> Result<Self, StateResult> {
         let damaged = StateResult::Unreadable;
         let Some(rest) = bytes.strip_prefix(TAG) else {
@@ -85,10 +105,10 @@ impl State {
         if digest[..] != *sha256_hex(rest).as_bytes() {
             return Err(damaged);
         }
-        let (saved_paks, rest) = rest.split_first_chunk::<PORTS>().ok_or(damaged)?;
-        let (saved_cards, rest) = rest.split_first_chunk::<PORTS>().ok_or(damaged)?;
-        // Before the snapshot, which names Game Boy cartridges it needs.
-        if *saved_paks != paks.map(|pak| pak as u8) || *saved_cards != cards {
+        let (saved, rest) = rest.split_first_chunk::<MOUNTED>().ok_or(damaged)?;
+        // Before the snapshot, which reports a missing Game Boy cartridge
+        // as it does another build.
+        if *saved != mounted.0 {
             return Err(StateResult::DifferentPaks);
         }
         let (length, rest) = rest.split_first_chunk::<4>().ok_or(damaged)?;
@@ -113,8 +133,7 @@ impl State {
         };
         Ok(Self {
             snapshot,
-            paks,
-            cards,
+            mounted,
             cheats,
             earlier: true,
         })
@@ -128,8 +147,17 @@ pub(crate) struct StateFile {
     path: PathBuf,
     queue: Arc<Mutex<Queue>>,
     writer: Option<JoinHandle<()>>,
-    /// Whether the newest state could not be written.
-    failed: Arc<AtomicBool>,
+    /// Zero, or which write failed if the newest state was not written.
+    failed: Arc<AtomicU32>,
+    /// Whether there was a state when the game was opened.
+    pub(crate) found: bool,
+}
+
+/// Counts failed writes, so that each can be reported.
+static FAILURES: AtomicU32 = AtomicU32::new(0);
+
+fn failure() -> u32 {
+    FAILURES.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 #[derive(Default)]
@@ -139,36 +167,33 @@ struct Queue {
 }
 
 impl StateFile {
-    pub(crate) fn new(folder: &Path, session: &CartridgeSession) -> Self {
+    pub(crate) fn new(progress: &Progress, session: &CartridgeSession) -> Self {
         let digest = session.cartridge_sha256();
         let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let path = progress.folder().join("states").join(name + ".state");
         Self {
-            path: folder.join("states").join(name + ".state"),
+            found: path.is_file(),
+            path,
             queue: Arc::default(),
             writer: None,
             failed: Arc::default(),
         }
     }
 
-    pub(crate) fn exists(&self) -> bool {
-        self.path.is_file()
-    }
-
-    pub(crate) fn failed(&self) -> Arc<AtomicBool> {
+    pub(crate) fn failed(&self) -> Arc<AtomicU32> {
         self.failed.clone()
     }
 
     pub(crate) fn read(
         &self,
         session: &CartridgeSession,
-        paks: [PakChoice; PORTS],
-        cards: [u8; PORTS],
+        mounted: Mounted,
     ) -> Result<State, StateResult> {
         let bytes = progress::read_file(&self.path, LIMIT).map_err(|error| {
             report_error!("read save state: {error}");
             StateResult::Unreadable
         })?;
-        State::decode(&bytes, session, paks, cards)
+        State::decode(&bytes, session, mounted)
     }
 
     pub(crate) fn write(&mut self, state: Arc<State>) {
@@ -195,7 +220,8 @@ impl StateFile {
                     if let Err(error) = &written {
                         report_error!("write save state: {error}");
                     }
-                    failed.store(written.is_err(), Ordering::Relaxed);
+                    let result = if written.is_err() { failure() } else { 0 };
+                    failed.store(result, Ordering::Relaxed);
                 }
             });
         match started {
@@ -206,7 +232,7 @@ impl StateFile {
             Err(error) => {
                 queue.next = None;
                 report_error!("write save state: {error}");
-                self.failed.store(true, Ordering::Relaxed);
+                self.failed.store(failure(), Ordering::Relaxed);
             }
         }
     }
