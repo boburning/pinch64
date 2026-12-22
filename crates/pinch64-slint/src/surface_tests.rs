@@ -712,6 +712,37 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     for _ in 0..5 {
         tap(Key::Tab);
     }
+    // A mouse click leaves focus on Done. Slint then scrolls to the chosen
+    // row itself, even if the list was scrolled behind the chooser.
+    let shown = ui.get_setup();
+    let choose = |status| {
+        ui.set_setup(SetupView {
+            status,
+            focus: Act::RestoreCard,
+            ..shown.clone()
+        });
+        settle();
+    };
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    choose(SetupStatus::Choosing);
+    let size = ui.window().size();
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(size.width as f32 / 2., size.height as f32 / 2.),
+        delta_x: 0.,
+        delta_y: 4000.,
+    });
+    settle();
+    choose(SetupStatus::Ready);
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    settle();
+    within_scroll(ui, "SetupPanel", "Restore previous card…");
+    ui.set_setup(shown);
+    settle();
+    for _ in 0..4 {
+        tap(Key::Tab);
+    }
     assert!(!profile.exists());
     // Default focus goes to Done. A delayed callback should fail on a
     // different page and on the same overview after a window-only edit.
