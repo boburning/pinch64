@@ -1283,6 +1283,48 @@ impl Desktop {
 
 #[cfg(slint_inspection)]
 #[test]
+fn each_state_that_could_not_be_kept_is_reported_once() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let ui = AppWindow::new().unwrap();
+    let startup = crate::startup::Startup {
+        profile: root.path().to_owned(),
+        brand: None,
+        game: None,
+        exit_after_game: false,
+        fullscreen: false,
+        add_on: None,
+    };
+    let app = Desktop::connect(&ui, startup).unwrap();
+    const UNKEPT: &str = "State saved until you end the game. Check the profile folder.";
+    const LOST: &str = "Couldn’t keep the last state of that game. Check the profile folder.";
+    for (phase, pending, blocked, failure, told) in [
+        (Phase::Playing, Pending::None, false, 0, ""),
+        (Phase::Playing, Pending::CapturingState, false, 1, ""),
+        (Phase::Playing, Pending::None, false, 1, UNKEPT),
+        (Phase::Playing, Pending::None, false, 1, ""),
+        (Phase::Paused, Pending::None, false, 2, UNKEPT),
+        (Phase::Playing, Pending::None, false, 0, ""),
+        // A reason that needs an action is not covered.
+        (Phase::Paused, Pending::None, true, 3, ""),
+        (Phase::Interrupted, Pending::None, false, 3, ""),
+        (Phase::Home, Pending::None, false, 3, LOST),
+        (Phase::Home, Pending::None, false, 3, ""),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.view.phase = phase;
+        desktop.view.pending = pending;
+        desktop.view.save_blocked = blocked;
+        desktop.view.state_unkept = failure;
+        desktop.told.0 = SharedString::default();
+        desktop.warn_unkept(&ui);
+        assert_eq!(desktop.told.0, told, "{phase:?} {pending:?} {failure}");
+    }
+    app.borrow_mut().view.phase = Phase::Home;
+    Desktop::finish(app).unwrap();
+}
+
+#[test]
 fn picture_rows_follow_the_file_in_use() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();

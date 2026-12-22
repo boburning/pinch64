@@ -1566,8 +1566,10 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
         let paks = [PakChoice::NoPak; gamepad::PORTS];
         let hardware = LaunchHardware::default();
         Active::boot(image(), &request, hardware, paks, Default::default()).map(
-            |(session, _, cheats)| {
+            |(session, progress, cheats)| {
                 assert_eq!(cheats.is_some(), request.add_on.is_some());
+                // Its state goes there too.
+                assert_eq!(progress.folder() == profile, cheats.is_none());
                 let codes = session.cheats().map_or(0, |cheats| cheats.lines().len());
                 assert_eq!(cheats.map_or(0, |cheats| cheats.codes), codes);
                 session.cheats().map(|cheats| cheats.lines().to_vec())
@@ -1752,7 +1754,8 @@ fn a_kept_state_needs_the_same_paks_cards_and_game_boy_cartridges() {
     use PakChoice::*;
     let same_card = || with(Controller, Some(0), None);
     let same_game_boy = || with(Transfer, None, Some(&first));
-    let cases: [(&dyn Fn() -> Fitted, Vec<Fitted>); 2] = [
+    let cases: [(&dyn Fn() -> Fitted, Vec<Fitted>); 3] = [
+        (&Fitted::default, vec![with(Rumble, None, None)]),
         (
             &same_card,
             // The cards hold the same bytes, so only their numbers differ.
@@ -1782,12 +1785,19 @@ fn a_kept_state_needs_the_same_paks_cards_and_game_boy_cartridges() {
 fn the_newest_of_several_quick_saves_is_kept() {
     let scratch = Scratch::new("kept-newest");
     let mut active = boot(&scratch.0, "count.z64", counting_game());
-    // Faster than they can be written, so some wait and are replaced.
-    for _ in 0..4 {
-        step(&mut active);
-        assert!(active.capture_state() == StateResult::Captured);
-    }
+    let states: Vec<_> = (0..4)
+        .map(|_| {
+            step(&mut active);
+            assert!(active.capture_state() == StateResult::Captured);
+            active.state.clone().unwrap()
+        })
+        .collect();
     let saved = active.session.machine().state_digest();
+    active.state_file.finish();
+    // Faster than they can be written, so some wait and are replaced.
+    for state in states {
+        active.state_file.write(state);
+    }
     drop(active);
     let mut active = boot(&scratch.0, "count.z64", counting_game());
     assert_eq!(active.load_state(), StateResult::Loaded);

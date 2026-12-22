@@ -643,8 +643,9 @@ the Pinch64 version that saved it, or one with the same emulation core, and
 updates usually change that. A load can also be refused if it would overwrite
 newer progress, so after you save in the game, save a new state. To load a
 state, use the same cards, Paks and Game Boy cartridges on the same
-controllers, the same console memory, and **Open buffered…** if you used it. A refused state stays until you save another one. A game
-opened with a cheat file has its own state. For games with a cartridge clock,
+controllers, the same console memory, and **Open buffered…** if you used it.
+A refused state stays until you save another one. A game opened with a cheat
+file has its own state. For games with a cartridge clock,
 loading a state from this session rewinds the clock too, and the player tries
 to save that clock time when you end the session. After a state from an earlier
 session the clock keeps its current time.
@@ -654,7 +655,7 @@ the game's folder in `cheats`, named by the SHA-256 of the game. You can delete
 them. Do not load one from somebody else: a changed file can crash Pinch64.
 If a state can't be written, Pinch64 says so and it lasts until you end the
 game. Closing the window in the first moment after saving leaves no time to
-say so.
+say so, and neither does ending a game started with `--exit-after-game`.
 
 If the pause menu says **Check saves**, choose **Review save problem…**.
 Read the file names and advice for each problem. Use Up and Down to

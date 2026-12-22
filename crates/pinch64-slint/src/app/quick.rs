@@ -264,9 +264,13 @@ impl super::Desktop {
     }
 
     /// Say once for each state that it could not be written, after its
-    /// "State saved".
+    /// "State saved". Blocked progress and a stopped game come first.
     pub(super) fn warn_unkept(&mut self, ui: &AppWindow) {
-        if self.quick.is_some() || self.view.pending != Pending::None {
+        if self.quick.is_some()
+            || self.view.pending != Pending::None
+            || self.view.save_blocked
+            || self.view.phase == Phase::Interrupted
+        {
             return;
         }
         let warned = std::mem::replace(&mut self.state_unkept, self.view.state_unkept);
