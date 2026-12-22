@@ -88,7 +88,10 @@ impl Options {
             game: self.game.as_deref().map(absolute).transpose()?,
             add_on: match (&self.patch, &self.cheats) {
                 (Some(patch), _) => Some(AddOn::Patch(absolute(patch)?)),
-                (None, Some(cheats)) => Some(AddOn::Cheats(absolute(cheats)?)),
+                (None, Some(cheats)) => Some(AddOn::Cheats {
+                    file: absolute(cheats)?,
+                    on: None,
+                }),
                 (None, None) => None,
             },
             exit_after_game: self.exit_after_game,
@@ -159,7 +162,13 @@ mod tests {
             .unwrap()
             .resolve_with(|| Some(std::env::temp_dir()))
             .unwrap();
-        assert_eq!(paths.add_on, Some(AddOn::Cheats(here.join("c.txt"))));
+        assert_eq!(
+            paths.add_on,
+            Some(AddOn::Cheats {
+                file: here.join("c.txt"),
+                on: None,
+            })
+        );
     }
 
     #[test]

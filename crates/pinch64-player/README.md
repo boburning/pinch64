@@ -97,7 +97,7 @@ its own. See [content loading](../pinch64-host/src/content.rs),
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys and the gamepad Back shortcuts. |
 | `display.bin` | How the window draws the picture: fit, whole multiple or stretch, and smooth or sharp scaling. |
 | `window.bin` | Normal desktop window size and maximized preference. |
-| `recent.bin` | Paths, patch or cheat file paths and SHA-256 before any patch of up to eight games that recently started, newest first (Slint Home). History only; deleting it loses nothing else. |
+| `recent.bin` | Paths, patch or cheat file paths, the names of the chosen cheats and SHA-256 before any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
 | `library-folder.bin` | The games folder (Slint Home). |
 | `favorites.bin` | Favorite games (Slint Home), as SHA-256 digests of their normalized images. |
 | `artwork/` | One picture for each game that a person gave one (Slint Home): `<SHA-256>.cover.png`, a small copy named by the digest of the normalized image. Deleting it removes the pictures only. |
@@ -395,22 +395,25 @@ limit (unlimited, or 150 to 500 percent), a slow-motion speed (25, 50 or
 75 percent), whether fast-forward plays sound (off by default) and the
 fast-forward and slow-motion keys (Tab and F8 by default), then the
 hotkeys in `speed::Hotkey` order: quick save, quick load, frame advance,
-screenshot and fullscreen (F2, F1, F9, F10 and F11 by default), then the
-first gamepad's Back shortcuts in `speed::Shortcut` order: fast-forward,
-slow motion, quick save, quick load and screenshot (the right trigger, left
-trigger, right bumper, left bumper and top face button by default), as
+screenshot, fullscreen and the GameShark button (F2, F1, F9, F10, F11 and F7
+by default), then the first gamepad's Back shortcuts in `speed::Shortcut`
+order: fast-forward, slow motion, quick save, quick load, screenshot and the
+GameShark button (the right trigger, left trigger, right bumper, left bumper,
+top face button and right face button by default), as
 `pad_bindings` sources. A shortcut is a button or trigger, not a
-right-stick direction, the five differ, and `Settings::bind_shortcut`
+right-stick direction, the six differ, and `Settings::bind_shortcut`
 swaps them. A speed key
 is Tab, Backquote, F1 to F12 or a punctuation key, a hotkey is F1 to F12,
-none of them can be a game control, and all seven keys differ.
+none of them can be a game control, and all eight keys differ.
 `Settings::bind` swaps keys between controls only when the other control
 can use the key it receives. Version 1 files, without sound or keys, and
 version 2 and 3 files, without hotkeys or shortcuts, still load with the
-defaults they lack.
+defaults they lack. So do version 4 files, without the GameShark button. If
+one of its defaults is taken, it gets the first free function key or gamepad
+source instead, so no older control moves.
 A version 2 speed key saved as F1, F2 or F10, which became default
 hotkeys, loads as that control's default, or the other default if that
-one is taken, until the next speed save writes it. A version 4 file is
+one is taken, until the next speed save writes it. A version 5 file is
 unreadable to older builds, which then use their defaults and leave it in
 place. With a limit, each fast-forward step waits its guest period
 divided by the limit on a schedule that restarts on entry; those waits,
@@ -537,7 +540,8 @@ requests. It spans the paced `worker_pacing.requests`, the
 `uncapped_requests` and `slow_requests` of fast-forward and slow motion,
 and frame-advance steps, including
 across restarts and loads. UI events and paused idle time add no requests.
-Reopen for a fresh sequence. The digest can identify a known sequence.
+It leaves out the GameShark button, so equal digests don't prove equal play
+when a cheat uses it. Reopen for a fresh sequence. The digest can identify a known sequence.
 Keep it off for ordinary reports. See [headless comparisons](../../docs/TESTING.md)
 for matching `--input-digest` observations.
 

@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Theme } from "theme.slint";
+
+// Fluent's editor stays light until the desktop reports a color scheme, and
+// does not tell when an input method is composing.
+export component SearchField inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled;
+    out property <string> text: input.text;
+    out property <bool> composing: input.preedit-text != "";
+    callback edited(string);
+    callback leave();
+
+    public function start() {
+        input.focus();
+        input.select-all();
+    }
+
+    public function clear() {
+        input.text = "";
+        root.edited("");
+    }
+
+    forward-focus: input;
+    height: max(36px, input.preferred-height + 14px);
+    background: Theme.raised;
+    border-color: input.has-focus ? Theme.control-focus : Theme.control-line;
+    border-width: input.has-focus ? 2px : 1px;
+    border-radius: 6px;
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-value: input.text;
+    accessible-placeholder-text: root.label;
+    accessible-action-set-value(text) => {
+        input.text = text;
+        root.edited(text);
+    }
+
+    view := Rectangle {
+        x: 10px + (Theme.rtl && reset.visible ? reset.width : 0px);
+        width: parent.width - 20px - (reset.visible ? reset.width : 0px);
+        clip: true;
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: MouseCursor.text;
+            clicked => { input.focus(); }
+        }
+        input := TextInput {
+            // Keep the cursor in view in a long search.
+            private property <length> shift;
+            // The input clips to its own width, so that has room for a cursor
+            // at the end. In right-to-left, it is only as wide as its text.
+            x: self.width < parent.width ? parent.width - self.width : min(0px, max(parent.width - self.width, self.shift));
+            width: max(Theme.rtl ? 0px : parent.width, self.preferred-width + self.text-cursor-width);
+            height: parent.height;
+            single-line: true;
+            enabled: root.enabled;
+            color: root.enabled ? Theme.control-text : Theme.disabled-text;
+            selection-background-color: Theme.selection;
+            selection-foreground-color: Theme.selection-text;
+            vertical-alignment: center;
+            accessible-role: none;
+            cursor-position-changed(cursor) => {
+                if (cursor.x + self.shift < 0px) {
+                    self.shift = -cursor.x;
+                } else if (cursor.x + self.shift > parent.width - self.text-cursor-width) {
+                    self.shift = parent.width - self.text-cursor-width - cursor.x;
+                }
+            }
+            edited => { root.edited(self.text); }
+            key-pressed(event) => {
+                if (!root.composing && (event.text == Key.DownArrow || event.text == Key.Return)) {
+                    if (!event.repeat) { root.leave(); }
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        if input.text == "" && !root.composing : Text {
+            width: 100%;
+            height: 100%;
+            text: root.label;
+            color: Theme.secondary;
+            horizontal-alignment: Theme.reading;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+    // For the mouse. Escape does the same from the keyboard.
+    reset := TouchArea {
+        visible: input.text != "" && root.enabled;
+        x: Theme.rtl ? 4px : parent.width - self.width - 4px;
+        width: parent.height;
+        mouse-cursor: pointer;
+        clicked => {
+            root.clear();
+            input.focus();
+        }
+        Text {
+            text: "×";
+            color: reset.has-hover ? Theme.control-text : Theme.secondary;
+            font-size: 1.4rem;
+            accessible-role: none;
+        }
+    }
+}

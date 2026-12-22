@@ -199,7 +199,7 @@ fn keyboard_controls(ui: &AppWindow) {
             "<>v^TGFHXCASZIKJL\r"
                 .chars()
                 .map(|k| k.to_string())
-                .chain(["Tab", "F8", "F2", "F1", "F9", "F10", "F11"].map(String::from))
+                .chain(["Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7"].map(String::from))
                 .map(slint::SharedString::from)
                 .collect::<Vec<_>>(),
         )),
@@ -1167,7 +1167,7 @@ fn gamepad_shortcuts(ui: &AppWindow) {
     ]
     .into();
     let mut sources = (0..14).collect::<Vec<i32>>();
-    sources.extend([16, 2, 9, 8, 15]);
+    sources.extend([16, 2, 9, 8, 15, 14]);
     let controls = GamepadView {
         showing: true,
         key: key.clone(),
@@ -1184,6 +1184,12 @@ fn gamepad_shortcuts(ui: &AppWindow) {
     button(ui, "N64 C right · Right stick right");
     button(ui, "Fast-forward · Back + Right trigger");
     button(ui, "Screenshot · Back + Top face button");
+    // The panel is too short for a fourth row.
+    ui.set_gamepads(GamepadView {
+        commands: commands(GamepadAction::Choose, &[19]),
+        ..controls.clone()
+    });
+    button(ui, "GameShark button · Back + Right face button");
     let mut used = vec![-1; 17];
     used[16] = 14;
     used[15] = 18;
@@ -2399,7 +2405,7 @@ fn quick_state_keys_and_notice() {
     guide.controls = true;
     guide.keys = slint::ModelRc::new(slint::VecModel::from(
         std::iter::repeat_n("", 20)
-            .chain(["F2", "F1", "F9", "F10", "F11"])
+            .chain(["F2", "F1", "F9", "F10", "F11", "F7"])
             .map(slint::SharedString::from)
             .collect::<Vec<_>>(),
     ));
@@ -3782,7 +3788,10 @@ fn recent_games_on_home() {
     let cheats = directory.path().join("Lives.txt");
     std::fs::write(&cheats, "# Lives\n80001000 0163").unwrap();
     let cheating = pinch64_player::Played {
-        add_on: Some(pinch64_player::AddOn::Cheats(cheats)),
+        add_on: Some(pinch64_player::AddOn::Cheats {
+            file: cheats,
+            on: None,
+        }),
         ..played(&ready)
     };
     pinch64_player::Recent::add(&profile, &cheating).unwrap();

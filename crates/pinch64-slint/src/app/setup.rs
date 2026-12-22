@@ -2,6 +2,7 @@
 
 //! Window defaults and the next launch of this exact game are separate
 //! editing contexts. The service owns saved settings and the active ports.
+mod cheats;
 mod paks;
 
 use pinch64_player::{
@@ -143,6 +144,7 @@ pub(super) struct Editor {
     launch_focus: Option<Action>,
     saving: Option<Status>,
     view: SetupView,
+    cheats: cheats::Choice,
     dirty: bool,
 }
 
@@ -157,8 +159,15 @@ impl Editor {
                 readable,
                 ..Default::default()
             },
+            cheats: cheats::Choice::default(),
             dirty: false,
         }
+    }
+
+    /// Return the focus to Game setup on Home, whose message says why.
+    pub fn return_home(&mut self) {
+        self.view.return_focus = true;
+        self.dirty = true;
     }
 
     pub fn showing(&self) -> bool {
@@ -189,6 +198,7 @@ impl Editor {
             Action::GameBoy if self.view.page == Page::Accessory && !self.view.game => {
                 super::Launch::GameBoy(self.view.port as usize)
             }
+            Action::CheatGame if self.can_start_cheats() => super::Launch::CheatGame,
             _ if self.view.page != Page::Overview => return None,
             Action::OpenPatched => super::Launch::Patched,
             Action::OpenCheats => super::Launch::Cheats,
@@ -232,7 +242,7 @@ impl Editor {
     pub fn launched(&mut self, launch: super::Launch) {
         self.launch_focus = match launch {
             super::Launch::Patched => Some(Action::OpenPatched),
-            super::Launch::Cheats => Some(Action::OpenCheats),
+            super::Launch::Cheats | super::Launch::CheatGame => Some(Action::OpenCheats),
             super::Launch::Paused => Some(Action::OpenPaused),
             super::Launch::Buffered => Some(Action::OpenBuffered),
             super::Launch::Play | super::Launch::Cards | super::Launch::GameBoy(_) => None,
@@ -413,6 +423,13 @@ impl super::Desktop {
         self.setup.dirty = true;
     }
 
+    pub(super) fn cheat_search(&mut self, ui: &AppWindow, text: &str) {
+        if self.setup.scope == scope(&self.view) && !self.closing && !self.picking {
+            self.setup.search_cheats(text);
+            self.observe(ui, false);
+        }
+    }
+
     fn apply_choice(&mut self, value: Choice) -> Status {
         let panel = &self.setup.view;
         if panel.page == Page::Memory && !panel.game {
@@ -501,6 +518,10 @@ impl super::Desktop {
                 if panel.focus == Action::GameBoy {
                     panel.focus = Action::Accessory;
                 }
+                if panel.page == Page::Cheats {
+                    panel.focus = Action::OpenCheats;
+                    panel.port = 0;
+                }
                 if panel.page == Page::Cards {
                     panel.focus = Action::Cards;
                     panel.receipt = Default::default();
@@ -518,6 +539,11 @@ impl super::Desktop {
                 });
             }
             _ if panel.page == Page::Cards => return,
+            _ if panel.page == Page::Cheats => {
+                if !self.setup.cheat_action(action, port) {
+                    return;
+                }
+            }
             Action::Cards if overview => {
                 panel.page = Page::Cards;
                 panel.status = Status::Ready;
@@ -586,6 +612,7 @@ fn zip_retry_restores_only_the_cancelled_setup_launch() {
     for (mode, focus) in [
         (Launch::Patched, Action::OpenPatched),
         (Launch::Cheats, Action::OpenCheats),
+        (Launch::CheatGame, Action::OpenCheats),
         (Launch::Paused, Action::OpenPaused),
         (Launch::Buffered, Action::OpenBuffered),
     ] {

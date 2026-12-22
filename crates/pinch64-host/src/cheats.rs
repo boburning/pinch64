@@ -36,7 +36,8 @@
 //! [`Machine::load_for_host`]). Other code types, such as boot-time
 //! `2A`/`2C`, `D8`–`DB` and
 //! `DE`/`EE`/`FF` device settings, are refused with a reason, as is any
-//! address outside installed RDRAM, so a file applies whole or not at all.
+//! address outside installed RDRAM, so the codes apply whole or not at all.
+//! A file can also name groups of codes to choose from ([`CheatFile`]).
 //! Disabling a code does not undo earlier stores.
 //!
 //! Codes are written for one game revision: the same address holds other
@@ -51,6 +52,9 @@
 //! code lists. mupen64plus-core's `cheat.c` (GPL-2.0-or-later) and ares
 //! (ISC) were read as references; this interpreter is written separately.
 
+mod file;
+
+pub use file::{Cheat, CheatFile};
 use pinch64_core::{CartridgeImage, HostAccessError, Machine, PhysicalAddress};
 use sha2::{Digest, Sha256};
 
@@ -97,7 +101,7 @@ enum Code {
 
 /// A checked cheat file, ready to apply to a machine with at least the
 /// RDRAM it was checked against.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cheats {
     codes: Vec<Code>,
     /// Each checked line as `XXXXXXXX YYYY` in uppercase, in order.
@@ -254,7 +258,7 @@ fn parse_line(code: &str, rdram_bytes: usize) -> Result<Line, String> {
     }
 }
 
-/// The first line of a cheat file that can't be used.
+/// The first line of a cheat file, or of one cheat in it, that can't be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineError {
     /// Counted from 1.
@@ -272,34 +276,10 @@ impl std::error::Error for LineError {}
 
 impl Cheats {
     /// Parse and check a cheat file for a machine with `rdram_bytes` of
-    /// installed RDRAM, or say which line is wrong.
+    /// installed RDRAM, or say which line is wrong. Of the cheats it names,
+    /// this takes those that the file turns on (see [`CheatFile`]).
     pub fn parse(text: &str, rdram_bytes: usize) -> Result<Self, LineError> {
-        let refuse = |line, reason| LineError { line, reason };
-        let mut cartridges = Vec::new();
-        let mut codes = Vec::new();
-        for (index, raw) in text.lines().enumerate() {
-            let number = index + 1;
-            let line = raw.split('#').next().unwrap_or_default().trim();
-            let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-            if word.eq_ignore_ascii_case("cartridge") {
-                let revision = rest;
-                if !codes.is_empty() {
-                    return Err(refuse(
-                        number,
-                        "`cartridge` lines come before the codes".to_owned(),
-                    ));
-                }
-                cartridges.push(Revision::parse(revision.trim()).ok_or_else(|| {
-                    refuse(number, "expected `cartridge GAME VV` (a game code of four ASCII letters or digits and a hexadecimal version) or `cartridge sha256 HEX`".to_owned())
-                })?);
-            } else if !line.is_empty() {
-                codes.push((number, line.to_owned()));
-            }
-        }
-        let mut cheats = Self::check(codes.into_iter(), rdram_bytes)
-            .map_err(|(number, reason)| refuse(number, reason))?;
-        cheats.cartridges = cartridges;
-        Ok(cheats)
+        CheatFile::parse(text, rdram_bytes)?.chosen(None)
     }
 
     /// Accept `image`, or the 64DD alone for `None`, if the file named no
@@ -486,8 +466,8 @@ impl Cheats {
     }
 
     /// These cheats followed by `other`'s, as when a frontend applies its
-    /// enabled entries in order. Only the codes are appended: frontend
-    /// entries name no cartridges.
+    /// enabled entries in order. Only the codes are appended: single
+    /// entries and cheats name no cartridges.
     pub fn append(&mut self, other: &Self) {
         debug_assert!(other.cartridges.is_empty(), "entries name no cartridges");
         self.codes.extend_from_slice(&other.codes);

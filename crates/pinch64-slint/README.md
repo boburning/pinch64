@@ -282,6 +282,7 @@ These are the defaults.
 | Screenshot | F10 |
 | Fullscreen | F11 or Alt+Enter |
 | Frame advance | F9 |
+| GameShark button while held | F7 |
 | Fast forward while held | Tab |
 | Fast forward on or off | Shift+Tab |
 | Slow motion while held | F8 |
@@ -291,8 +292,9 @@ These are the defaults.
 On the first gamepad, hold Back and then press the right trigger to
 fast-forward, or the left trigger for slow motion. Hold Back and press the
 right bumper to quick save, the left bumper to quick load, or the top face
-button (Y on Xbox-style pads) for a screenshot. While paused,
-**Gamepads…** › **Controller 1 controls** can move these five shortcuts to
+button (Y on Xbox-style pads) for a screenshot. Hold Back, then hold the right
+face button (B on Xbox-style pads) as the GameShark button. While paused,
+**Gamepads…** › **Controller 1 controls** can move these six shortcuts to
 other buttons or triggers, but not the right stick; choosing one that
 another shortcut uses swaps them. During play Back pauses when you release
 it, unless a shortcut acted while you held it. A button or trigger you were
@@ -301,7 +303,8 @@ while holding Z. A shortcut's button or trigger stays out of the game
 until you release it. Only Shift toggles a speed; Tab or F8 with
 Ctrl, Alt or another modifier does nothing during play. The Keyboard panel
 can move fast-forward and slow motion to other keys, and quick save, quick
-load, frame advance, screenshot and fullscreen to other function keys.
+load, frame advance, screenshot, fullscreen and the GameShark button to
+other function keys.
 Escape and Alt+Enter stay fixed. Choosing a key another control has swaps
 them, unless that control can't use the other key: a hotkey can only be
 F1 to F12, because the pause menu uses Tab, \` and punctuation for
@@ -448,14 +451,20 @@ downloads patches.
 
 ## Play a game with cheats
 
-Put GameShark codes in a text file, one on each line. `#` starts a comment:
+Put GameShark codes in a text file, one on each line. A name in brackets
+starts a cheat you can turn on and off, and `#` starts a comment:
 
 ```text
 # Example only: use codes made for your game and version
+[Infinite lives]
 80123456 0063
+
+[Jump higher with L]
 D0123457 0020
 81123458 2400
 ```
+
+RetroArch `.cht` files work too.
 
 Open **Game setup…** on Home, choose **Open with cheats…**, pick that file,
 then the game. A launcher can pass the file instead:
@@ -464,10 +473,33 @@ then the game. A launcher can pass the file instead:
 pinch64 --cheats "/path/to/cheats.txt" "/path/to/game.z64"
 ```
 
-Every code in the file is on for the whole game. To turn cheats off, end the
-game and open it without the file; to change them, edit the file and open it
-again. Each game's name shows its cheat file, and **Recent games** lists it
-apart from the ordinary game.
+If the file names its cheats, a list comes between the file and the game. Turn
+on the ones you want, then choose the game. A long list shows its first 50
+cheats, those that are on before the others, and **Search cheats** finds the
+rest. A cheat that Pinch64 can't use stays off and names its line. Codes
+without a name are always on.
+
+If you pick the same file twice in a row in this window, the list starts as you
+left it. Otherwise it starts as you last played with that file. A file you have
+not played with starts as it says itself: named cheats in a text file are on,
+and a `.cht` file says for each. Pinch64 remembers what you played with for as
+long as the game is in **Recent games**, which holds eight. It goes by name, so
+renaming a cheat in the file loses its choice.
+
+With `--cheats` there is no list. The game starts with the cheats you last
+played it with, or else as the file has it. If that turns on a cheat that can't
+be used, the game doesn't start and the message names the line.
+
+Some cheats act only while you hold the GameShark button, such as "press to
+jump higher". Their codes start with 88, 89, A8 or A9. Hold F7 during play, or
+Back and the right face button on the first gamepad. It works in frame advance
+too, and does nothing for other cheats. [Controls](#controls) says how to
+change both.
+
+The chosen cheats stay on for the whole game. To change them, end the game
+and choose **Open with cheats…** again; to play without, open the game
+without the file. Each game's name shows its cheat file, and **Recent games**
+lists it apart from the ordinary game.
 
 A cheat can change what the game saves, and turning it off does not undo
 that. So a game with cheats has its own cartridge save, Controller Paks and
@@ -483,14 +515,13 @@ only, so they can't put a save into that folder. They also can't tell that a
 copied or older save comes from play with cheats: if you choose one, it
 becomes ordinary progress.
 
-If a line can't be used, Home says which one and nothing starts. The
+A cheat with a line that can't be used stays off, and the list names the
+line. In codes without a name, such a line starts nothing. The
 [cheat reference](../../docs/TESTING.md#cheat-pilot) lists the supported
 codes and explains `cartridge` lines, which tie a file to a game version.
-Codes that wait for the GameShark button (88, 89, A8 and A9) are accepted
-but do nothing here yet, since the player has no such button. Cheats can't
-be combined with a patch, and RetroArch `.cht` files are not read. Pinch64
-neither finds cheats nor checks that they work: a code for another version
-of a game can crash it.
+Cheats can't be combined with a patch, and cheats from RetroArch's own memory
+search don't work. Pinch64 neither finds cheats nor checks that they work: a code for
+another version of a game can crash it.
 
 ## Choose the hardware
 

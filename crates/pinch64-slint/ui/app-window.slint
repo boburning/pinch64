@@ -11,8 +11,8 @@ export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
 import { PakPanel } from "pak-panel.slint";
-import { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
-export { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
+import { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
+export { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
 import { SessionPanel } from "session-panel.slint";
 import { SaveDetails, SaveMessages } from "save-details.slint";
 export { SaveMessages }
@@ -40,7 +40,7 @@ export global PlayerMessages {
     out property <string> patch-filter: @tr("BPS patches");
     out property <string> cheats-title: @tr("Choose a cheat file");
     out property <string> cheats-game-title: @tr("Choose the game these cheats are for");
-    out property <string> cheats-filter: @tr("Text files");
+    out property <string> cheats-filter: @tr("Cheat files");
     pure public function game-name(game: string, add-on: string) -> string { return add-on == "" ? game : @tr("{} with {}", game, add-on); }
     out property <string> save-filter: @tr("Cartridge saves and history");
     out property <string> restore-title: @tr("Select a previous card or a verified copy");
@@ -71,8 +71,9 @@ export global PlayerMessages {
     out property <string> archive-limit: @tr("The file exceeds the loading limits. Try the original cartridge image or a smaller ZIP.");
     out property <string> read-patch: @tr("Couldn’t read this patch. Check that the file is there and is a complete BPS patch.");
     out property <string> other-patch: @tr("This patch is for a different game or version. Choose the game file it was made for.");
-    out property <string> read-cheats: @tr("Couldn’t read cheats from this file. Choose a text file with one GameShark code on each line.");
+    out property <string> read-cheats: @tr("Couldn’t read cheats from this file. Choose a text file with one GameShark code on each line, or a RetroArch .cht file.");
     pure public function cheat-line(line: int) -> string { return @tr("The game can’t use line {} of this cheat file. Correct or remove that line, or choose another file.", line); }
+    out property <string> no-cheats: @tr("No cheat in this file is turned on. In Game setup, choose Open with cheats… and turn on the ones you want.");
     out property <string> other-cheats: @tr("These cheats are for a different game or version. Choose the game they were made for.");
     out property <string> cheat-copy: @tr("Couldn’t copy this game’s saves for play with cheats. Open the game without cheats to see what is wrong.");
     out property <string> cheat-saves: @tr("Couldn’t use the separate saves this game keeps for play with cheats. Your ordinary saves are safe. Check its folder in cheats in the profile, or move that folder away to start again from your ordinary saves.");
@@ -130,9 +131,9 @@ export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
     in property <Screen> screen;
     // Bound player hotkeys: quick save, quick load, frame advance,
-    // screenshot and fullscreen. The Keyboard panel changes them. The
-    // defaults match `speed::Hotkey::DEFAULTS`.
-    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11];
+    // screenshot, fullscreen and the GameShark button, which the app reads
+    // itself. The Keyboard panel changes them. The defaults match `speed::Hotkey::DEFAULTS`.
+    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11, Key.F7];
     // How the bound frame-advance key reads in notices.
     in property <string> advance-key: "F9";
     in property <ProgressView> progress;
@@ -145,6 +146,7 @@ export component AppWindow inherits Window {
     private property <bool> configuring: root.setup.page != SetupPage.closed;
     private property <bool> live-paks: root.setup.page == SetupPage.paks || root.setup.page == SetupPage.slot;
     callback setup-action(SetupAction, int, SetupChoice, string);
+    callback cheat-search(string);
     in property <KeyboardView> keyboard;
     out property <bool> showing-controls: root.keyboard.showing && root.keyboard.controls;
     callback keyboard-action(KeyboardAction, int, string);
@@ -575,6 +577,7 @@ export component AppWindow inherits Window {
                     height: min(stage.height - 24px, 620px);
                     setup: root.setup;
                     action(kind, index, value, key) => { root.setup-action(kind, index, value, key); }
+                    cheat-search(text) => { root.cheat-search(text); }
                 }
                 if root.showing-controls : ControlsPanel {
                     width: min(stage.width - 32px, 580px);

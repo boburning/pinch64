@@ -2756,8 +2756,8 @@ pub(crate) fn apply_patches(
     ))
 }
 
-/// A cheat file is a list of short codes; 64 KiB holds thousands.
-const CHEATS_READ_LIMIT: u64 = 64 * 1024;
+/// As in the player. The largest file RetroArch offers is under 1 MiB.
+const CHEATS_READ_LIMIT: u64 = 4 << 20;
 
 /// Read and check a cheat file before boot against the installed RDRAM.
 /// Returns the cheats and the file's SHA-256.
