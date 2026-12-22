@@ -269,6 +269,7 @@ impl Progress {
             | Intent::SlowSpeed
             | Intent::FastAudio
             | Intent::PictureSize
+            | Intent::PictureCrop
             | Intent::PictureScaling
                 if view.phase == Phase::Interrupted && view.save_failures().next().is_some() =>
             {
@@ -281,6 +282,7 @@ impl Progress {
             | Intent::SlowSpeed
             | Intent::FastAudio
             | Intent::PictureSize
+            | Intent::PictureCrop
             | Intent::PictureScaling
                 if view.phase == Phase::Interrupted =>
             {
@@ -456,6 +458,7 @@ mod tests {
             Intent::SlowSpeed,
             Intent::FastAudio,
             Intent::PictureSize,
+            Intent::PictureCrop,
             Intent::PictureScaling,
         ] {
             let progress = Progress {

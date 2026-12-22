@@ -357,6 +357,13 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.request(Intent.picture-size); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: root.screen.crop == 0 ? @tr("Crop edges · Off") : @tr("Crop edges · {}%", root.screen.crop);
+                    enabled: root.idle && root.screen.display-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-crop); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: root.screen.sharp ? @tr("Picture scaling · Sharp") : @tr("Picture scaling · Smooth");
                     enabled: root.idle && root.screen.display-editable;
                     viewport: scroll.bounds;

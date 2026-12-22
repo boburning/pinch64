@@ -3,7 +3,7 @@
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
     progress, save-details, back, capture, load, restart, gamepads, keyboard, controls, setup, paks, cheats,
     copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio,
-    picture-size, picture-scaling,
+    picture-size, picture-crop, picture-scaling,
     quick-save, quick-load, screenshot }
 // The largest 4:3 picture, the largest one that is a whole multiple of the
 // game's lines, or the full window.
@@ -112,9 +112,10 @@ export struct Screen {
     /// The game was opened with a file of cheats to turn on and off.
     cheats: bool,
     speed-editable: bool,
-    // How the window draws the picture: its size, and whether enlarging
-    // keeps hard pixel edges.
+    // How the window draws the picture: its size, the percentage left out
+    // at each edge, and whether enlarging keeps hard pixel edges.
     picture-size: PictureSize,
+    crop: int,
     sharp: bool,
     display-editable: bool,
     status: string,

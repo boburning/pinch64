@@ -362,7 +362,7 @@ a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
 Tab, F8 and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
-Two more choices in the pause menu change how the window draws the picture.
+Three more choices in the pause menu change how the window draws the picture.
 You can see the effect behind the menu.
 
 - **Picture size.** **Fit** (the default) is the largest 4:3 picture that
@@ -371,6 +371,14 @@ You can see the effect behind the menu.
   1080-line screen, with a wider border. A window too small for one
   multiple uses Fit. **Stretch** fills the window and changes the
   proportions; it does not show more of the game.
+- **Crop edges.** Many games leave black or unfinished pixels at the edges,
+  which a television hid. **2%** to **8%** leaves out that much of the
+  picture at every edge and enlarges the rest to the chosen size, in the same
+  proportions. It cuts anything a game draws there, such as a score, so it is
+  **Off** by default. With Whole multiple the lines that are left decide the
+  multiple, so the picture can also get smaller: 880 instead of 960 for a
+  240-line game at 4% on a 1080-line screen. With Smooth, a trace of the
+  nearest cut pixels can blend into the outermost line.
 - **Picture scaling.** **Smooth** (the default) blends neighboring pixels.
   **Sharp** keeps hard pixel edges. Together with Whole multiple every line
   is equally tall, except in an interlaced picture at an odd multiple.
@@ -378,7 +386,7 @@ You can see the effect behind the menu.
   Without a usable graphics card, or with `SLINT_BACKEND=winit-software`,
   the window always draws hard edges and some lines can be a pixel taller.
 
-Both are saved in the profile at once and apply to every game. They do not
+They are saved in the profile at once and apply to every game. They do not
 change the game, its internal resolution, its own filtering or screenshots.
 
 Open **Keyboard…** while paused to see all current bindings. Game controls,
