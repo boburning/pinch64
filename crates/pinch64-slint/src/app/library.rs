@@ -13,11 +13,13 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use pinch64_player::Favorites;
+use pinch64_player::artwork::ArtworkError;
 use pinch64_player::library::{Game, Index, Kind, ScanError};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, ModelRc, SharedString, StandardListViewItem, VecModel};
 
 use super::Desktop;
+use super::artwork::Pictures;
 use super::launch::GameOpen;
 use crate::{AppWindow, LibraryAction, LibraryStatus, LibraryView, PlayerMessages};
 
@@ -170,6 +172,7 @@ pub(super) struct Library {
     /// The search, as lowercase words.
     words: Vec<String>,
     favorites: Favorites,
+    pictures: Pictures,
     selected: Option<Game>,
     revision: u64,
     status: LibraryStatus,
@@ -186,10 +189,12 @@ impl Library {
     pub(super) fn load(profile: &Path, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let folder = pinch64_player::load_folder(profile);
         let favorites = Favorites::load(profile);
+        let wake: Wake = Arc::new(wake);
         Self {
             readable: folder.is_ok() && favorites.is_ok(),
             folder: folder.unwrap_or_default(),
-            wake: Arc::new(wake),
+            pictures: Pictures::new(profile, wake.clone()),
+            wake,
             check: None,
             workers: Vec::new(),
             waiting: None,
@@ -417,6 +422,37 @@ impl Library {
         self.selected = self.game(row).cloned();
     }
 
+    /// Add a picture, or remove the one that is there. The caller asks for
+    /// the file when this returns a game.
+    fn toggle_picture(&mut self, row: usize) -> Option<[u8; 32]> {
+        let id = self.game(row).and_then(digest)?;
+        // Never do the opposite of what the button said.
+        if self.pictures.adding() || self.selected.as_ref().and_then(digest) != Some(id) {
+            return None;
+        }
+        if !self.view.picture {
+            return Some(id);
+        }
+        self.trouble = (!self.pictures.remove(id)).then_some(LibraryStatus::PictureNotSaved);
+        None
+    }
+
+    fn project_picture(&mut self, ui: &AppWindow, id: Option<[u8; 32]>) {
+        match self.pictures.observe() {
+            Ok(()) => {}
+            Err(ArtworkError::Source) => self.trouble = Some(LibraryStatus::PictureNotRead),
+            Err(ArtworkError::Profile) => self.trouble = Some(LibraryStatus::PictureNotSaved),
+        }
+        self.pictures.want(id);
+        self.view.status = self.shown_status();
+        let image = self.pictures.image().cloned();
+        self.view.picture = image.is_some();
+        let image = image.unwrap_or_default();
+        if ui.get_library_picture() != image {
+            ui.set_library_picture(image);
+        }
+    }
+
     fn shown_status(&self) -> LibraryStatus {
         self.trouble.unwrap_or(self.status)
     }
@@ -432,6 +468,9 @@ impl Library {
         self.view.status = self.shown_status();
         let selected = self.selected.as_ref().and_then(|game| self.find(game));
         self.view.selected = selected.map_or(-1, |row| row as i32);
+        let game = selected.and_then(|row| self.game(row));
+        let id = game.and_then(digest).filter(|_| self.showing());
+        self.project_picture(ui, id);
         let game = selected.and_then(|row| self.game(row));
         let several = game.is_some_and(|game| game.kind == Kind::Several);
         let favorite = game.is_some_and(|game| self.is_favorite(game));
@@ -554,6 +593,15 @@ impl Desktop {
                     desktop.library.toggle_favorite(&desktop.profile, row);
                 }
             }
+            LibraryAction::Picture => {
+                let row = usize::try_from(row)
+                    .ok()
+                    .filter(|_| desktop.library.view.key == key);
+                if let Some(game) = row.and_then(|row| desktop.library.toggle_picture(row)) {
+                    Self::choose_picture(state, desktop, ui, game);
+                    desktop.publish_keys();
+                }
+            }
             LibraryAction::Open => {
                 // Rows can change between a key press and its action.
                 let game = usize::try_from(row)
@@ -574,6 +622,48 @@ impl Desktop {
             }
         }
         desktop.observe(ui, false);
+    }
+
+    fn choose_picture(
+        state: &Rc<RefCell<Self>>,
+        desktop: &mut Self,
+        ui: &AppWindow,
+        game: [u8; 32],
+    ) {
+        if !ui.window().has_winit_window() {
+            desktop.library.trouble = Some(LibraryStatus::NoPicker);
+            return;
+        }
+        desktop.picking = true;
+        let parent = ui.clone_strong();
+        let weak = Rc::downgrade(state);
+        let text = ui.global::<PlayerMessages>();
+        let (title, kind) = (text.get_picture_title(), text.get_picture_files());
+        let task = slint::spawn_local(async move {
+            let file = rfd::AsyncFileDialog::new()
+                .set_parent(&parent.window().window_handle())
+                .set_title(title.as_str())
+                .add_filter(kind.as_str(), &["png", "jpg", "jpeg", "PNG", "JPG", "JPEG"])
+                .pick_file()
+                .await;
+            let Some(state) = weak.upgrade() else { return };
+            let mut desktop = state.borrow_mut();
+            let desktop = &mut *desktop;
+            desktop.picking = false;
+            if let Some(file) = file
+                && !desktop.closing
+                && desktop.library.showing()
+            {
+                desktop.library.trouble = None;
+                desktop.library.pictures.add(game, file.path().to_owned());
+            }
+            desktop.publish_keys();
+            desktop.observe(&parent, false);
+        });
+        if task.is_err() {
+            desktop.picking = false;
+            desktop.library.trouble = Some(LibraryStatus::NoPicker);
+        }
     }
 
     fn choose_folder(state: &Rc<RefCell<Self>>, desktop: &mut Self, ui: &AppWindow) {

@@ -370,8 +370,9 @@ fn search_and_favorites_follow_the_game() {
     check_again(&ui, LibraryStatus::Ready);
     key(&ui, Key::Home);
 
-    // By keyboard: from the list past Done, Choose folder and Check again.
-    for _ in 0..4 {
+    // By keyboard: from the list past Add picture, Done, Choose folder and
+    // Check again.
+    for _ in 0..5 {
         key(&ui, Key::Tab);
     }
     key(&ui, Key::Return);
@@ -496,6 +497,72 @@ fn leaving_the_panel_early_still_finds_a_moved_game() {
         let game = ui.get_recent_games().row_data(0).unwrap();
         game.found && game.label == "New.z64"
     });
+    app::Desktop::finish(app).unwrap();
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_picture_belongs_to_the_selected_game() {
+    use pinch64_player::artwork;
+    use pinch64_player::library::{Index, Kind};
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let folder = directory.path().join("games");
+    std::fs::create_dir(&folder).unwrap();
+    let mut other = ROM.to_vec();
+    *other.last_mut().unwrap() ^= 0x80;
+    std::fs::write(folder.join("Alpha.z64"), ROM).unwrap();
+    std::fs::write(folder.join("Beta.z64"), other).unwrap();
+    std::fs::write(folder.join("Many.zip"), several()).unwrap();
+    let mut index = Index::load(&profile, &folder);
+    index.scan(&Default::default(), |_, _, _| {}).unwrap();
+    let Kind::Game { digest, .. } = index.games()[0].kind else {
+        panic!("not a game");
+    };
+    let brand = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/brand/pinch64-256.png");
+    artwork::add(&profile, &digest, &brand).unwrap();
+    pinch64_player::save_folder(&profile, &folder, None).unwrap();
+
+    let (ui, app) = connect(&profile);
+    button(&ui, "Games folder…").invoke_accessible_default_action();
+    checked(&ui, LibraryStatus::Ready);
+    let enabled = |label: &str| button(&ui, label).accessible_enabled() == Some(true);
+    let picture = "Picture of the selected game";
+    assert!(!enabled("Add picture…") && !shows(&ui, picture));
+    key(&ui, Key::DownArrow);
+    until(&ui, "the picture shows", || ui.get_library().picture);
+    assert!(shows(&ui, picture) && enabled("Remove picture"));
+    assert_eq!(ui.get_library_picture().size().width, 256);
+    // Not for a moment on another game, or on a ZIP with several.
+    key(&ui, Key::DownArrow);
+    assert!(!shows(&ui, picture) && enabled("Add picture…"));
+    assert_eq!(ui.get_library_picture().size().width, 0);
+    key(&ui, Key::DownArrow);
+    assert!(!enabled("Add picture…"));
+    key(&ui, Key::Home);
+    until(&ui, "the picture is back", || ui.get_library().picture);
+
+    // An action for other rows does nothing. Focus stays on the button.
+    ui.invoke_library_action(LibraryAction::Picture, 0, "0".into());
+    assert!(ui.get_library().picture);
+    key(&ui, Key::Tab);
+    key(&ui, Key::Return);
+    assert!(!shows(&ui, picture) && enabled("Add picture…"));
+    assert_eq!(artwork::load(&profile, &digest).unwrap(), None);
+    assert!(brand.is_file());
+    key(&ui, Key::Return);
+    assert_eq!(ui.get_library().status, LibraryStatus::NoPicker);
+
+    // A narrow window has the button but not the picture.
+    artwork::add(&profile, &digest, &brand).unwrap();
+    key(&ui, Key::Backtab);
+    key(&ui, Key::DownArrow);
+    key(&ui, Key::Home);
+    until(&ui, "the new picture shows", || ui.get_library().picture);
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    settle();
+    assert!(!shows(&ui, picture) && enabled("Remove picture"));
     app::Desktop::finish(app).unwrap();
     ui.hide().unwrap();
 }

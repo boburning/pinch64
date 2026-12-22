@@ -1249,6 +1249,7 @@ fn compact_games_folder_reveals_each_action() {
         assert_eq!(row.accessible_item_selected(), Some(true));
         keystroke(&ui, Key::Tab);
         for name in [
+            "Add picture…",
             "Done",
             "Choose folder…",
             "Check again",
@@ -1268,7 +1269,7 @@ fn compact_games_folder_reveals_each_action() {
             assert_eq!((action, row), (crate::LibraryAction::Open, 0));
             count.set(count.get() + 1);
         });
-        for _ in 0..6 {
+        for _ in 0..7 {
             keystroke(&ui, Key::Backtab);
             draw(&ui);
         }

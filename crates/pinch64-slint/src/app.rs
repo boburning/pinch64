@@ -22,6 +22,7 @@ use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
+mod artwork;
 mod cards;
 mod copies;
 mod diagnostics;

@@ -122,6 +122,14 @@ remembers favorites by content, so one stays a favorite when you rename or
 move its file, choose another folder or delete the list. A ZIP with several
 games can't be a favorite. Favorites are `favorites.bin` in the profile.
 
+**Add picture…** gives the selected game a picture from a PNG or JPEG file
+of yours, up to 32 MB and 8192 pixels a side. Pinch64 only reads that file
+and keeps its own copy, at most 512 pixels a side, in the profile's
+`artwork` folder. The picture shows beside the list when the window is wide
+enough. **Remove picture** deletes that copy and never your file. Like a
+favorite, a picture follows the game's content, and a ZIP with several games
+can't have one. Pinch64 downloads and includes no game pictures.
+
 Pinch64 checks the folder in the background each time you open this
 panel, and stops when you leave it. A search for a missing recent game
 goes on without the panel, and stops when a game starts. Files with the
