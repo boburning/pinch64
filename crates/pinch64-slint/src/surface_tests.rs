@@ -95,7 +95,11 @@ fn report_controls(ui: &AppWindow) {
 }
 
 fn within_scroll(ui: &AppWindow, panel: &str, label: &str) {
-    let list = ElementHandle::find_by_element_id(ui, &format!("{panel}::scroll"))
+    within_list(ui, &format!("{panel}::scroll"), label);
+}
+
+fn within_list(ui: &AppWindow, id: &str, label: &str) {
+    let list = ElementHandle::find_by_element_id(ui, id)
         .next()
         .expect("visible list");
     let row = button(ui, label);
@@ -360,14 +364,17 @@ fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(80));
 }
 
+fn tap_key(ui: &AppWindow, key: slint::platform::Key) {
+    use slint::platform::WindowEvent;
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+}
+
 fn gamepad_controls(ui: &AppWindow) {
     use slint::platform::{Key, WindowEvent};
-    let tap = |key: Key| {
-        ui.window()
-            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
-        ui.window()
-            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
-    };
+    let tap = |key| tap_key(ui, key);
     inside(ui, "Gamepads…");
     button(ui, "Gamepads…").invoke_accessible_default_action();
     assert_eq!(ui.get_gamepads().page, GamepadPage::Home);
@@ -953,6 +960,14 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
 }
 
 fn report_preview(ui: &AppWindow) {
+    use slint::platform::Key;
+
+    // Closing Gamepads returned focus to its Home row. Tab past Controls
+    // and let Diagnostics scroll into view in the compact window.
+    tap_key(ui, Key::Tab);
+    tap_key(ui, Key::Tab);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
+    within_list(ui, "AppWindow::home", "Diagnostics…");
     inside(ui, "Diagnostics…");
     button(ui, "Diagnostics…").invoke_accessible_default_action();
     // The semantic platform has no event loop, device or native parent.
