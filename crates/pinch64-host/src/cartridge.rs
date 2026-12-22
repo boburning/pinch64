@@ -1726,7 +1726,7 @@ impl CartridgeSession {
         if let Some(engine) = self.flat_engine
             && !self.machine.has_flat_engine()
         {
-            // Also after a reset or restore, which start a new machine.
+            // Also after a reset, which starts a new machine.
             self.machine.set_flat_engine(engine());
         }
         loop {

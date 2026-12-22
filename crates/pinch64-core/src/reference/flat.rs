@@ -32,6 +32,9 @@ const PAGES: usize = 1 << 20;
 pub const NO_READ: u32 = 1;
 pub const NO_WRITE: u32 = 2;
 pub const UNFILLED: u32 = 4;
+/// Deferred RDP output is the only reason for `NO_READ` or `NO_WRITE`.
+pub const GUARD_READ: u32 = NO_READ << 3;
+pub const GUARD_WRITE: u32 = NO_WRITE << 3;
 
 /// One burst's view of the machine. Every field is guest state except the
 /// page map, which holds host translations.
@@ -50,8 +53,11 @@ pub struct FlatBurst<'a> {
     pub map: &'a mut [u32],
     /// The map entry of an [`UNFILLED`] page.
     pub fill: &'a mut dyn FnMut(u32) -> u32,
+    /// Whether deferred RDP output leaves alone the bytes from a physical
+    /// address, of a length, for a load or (`true`) a store.
+    pub clear: &'a dyn Fn(u32, usize, bool) -> bool,
     pub pc: u64,
-    /// `(branch_pc, resume_pc)` when the PC is a live delay slot at the end.
+    /// `(branch_pc, resume_pc)` when the PC is a live delay slot.
     pub slot: Option<(u64, u64)>,
     /// Instructions left. A final delay slot can pass zero.
     pub left: i64,
@@ -69,6 +75,12 @@ pub enum FlatExit {
     Step,
     /// The PC names a branch to itself with an empty slot.
     Idle,
+    /// The instruction at the PC needs deferred RDP output first, for a load
+    /// or (`store`) a store at this physical address.
+    Publish {
+        physical: u32,
+        store: bool,
+    },
 }
 
 /// A CPU engine for [`Machine::set_flat_engine`].
@@ -105,11 +117,20 @@ impl Default for FlatStats {
     }
 }
 
+/// The runtime's own guest-visible state, which snapshots carry.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FlatMode {
+    engaged: bool,
+    /// Instructions left and already run in a burst that waits for RDP
+    /// output. It resumes as if it had not stopped, so guest timing does not
+    /// depend on when the host draws.
+    held: Option<(i64, u64)>,
+}
+
 pub(crate) struct Flat {
     engine: Option<Box<dyn FlatEngine>>,
     map: Box<[u32]>,
     mapped: Vec<u32>,
-    pub(crate) engaged: bool,
     pub(crate) tlb_dirty: bool,
     /// Pages whose map entries now refuse loads and stores because deferred
     /// RDP output may depend on them.
@@ -119,7 +140,7 @@ pub(crate) struct Flat {
 }
 
 impl Flat {
-    fn new(engine: Box<dyn FlatEngine>, ram_bytes: usize) -> Self {
+    fn direct_map(ram_bytes: usize) -> Box<[u32]> {
         let mut map = vec![UNFILLED | NO_READ | NO_WRITE; PAGES].into_boxed_slice();
         for page in 0..0x20000 {
             let physical = page << 12;
@@ -131,11 +152,14 @@ impl Flat {
             map[0x80000 + page] = entry;
             map[0xa0000 + page] = entry;
         }
+        map
+    }
+
+    fn new(engine: Box<dyn FlatEngine>, ram_bytes: usize) -> Self {
         Self {
             engine: Some(engine),
-            map,
+            map: Self::direct_map(ram_bytes),
             mapped: Vec::new(),
-            engaged: false,
             tlb_dirty: false,
             guarded: vec![(0, 0); (ram_bytes / 0x1000).div_ceil(64)],
             any_guarded: false,
@@ -143,8 +167,20 @@ impl Flat {
         }
     }
 
+    /// Forget everything derived from the machine, whose state was replaced.
+    /// The engine keeps code it can check again.
+    fn reset(&mut self, ram_bytes: usize) {
+        self.map = Self::direct_map(ram_bytes);
+        self.mapped.clear();
+        self.guarded.fill((0, 0));
+        self.any_guarded = false;
+        if let Some(engine) = &mut self.engine {
+            engine.pages_written(&vec![!0; self.guarded.len()]);
+        }
+    }
+
     /// Follow the RDRAM pages that deferred RDP output guards. An access
-    /// there takes the reference step, which publishes the output if needed.
+    /// there tests its exact address with [`FlatBurst::clear`].
     fn guard(&mut self, dp: Option<&crate::dp::Dpc>) {
         let deferred = dp.is_some_and(crate::dp::Dpc::output_deferred);
         if !deferred && !self.any_guarded {
@@ -162,8 +198,16 @@ impl Flat {
                 let page = index * 64 + bits.trailing_zeros() as usize;
                 bits ^= bit;
                 let entry = (page as u32) << 12
-                    | if wanted.0 & bit != 0 { NO_READ } else { 0 }
-                    | if wanted.1 & bit != 0 { NO_WRITE } else { 0 };
+                    | if wanted.0 & bit != 0 {
+                        NO_READ | GUARD_READ
+                    } else {
+                        0
+                    }
+                    | if wanted.1 & bit != 0 {
+                        NO_WRITE | GUARD_WRITE
+                    } else {
+                        0
+                    };
                 self.map[0x80000 + page] = entry;
                 self.map[0xa0000 + page] = entry;
             }
@@ -193,12 +237,21 @@ fn fill(cop0: &Cop0, guarded: &[(u64, u64)], address: u32) -> u32 {
     let guards = |base: u32| {
         let page = (base >> 12) as usize;
         let (read, write) = guarded[page / 64];
-        (((read >> (page % 64)) as u32 & 1) * NO_READ)
-            | (((write >> (page % 64)) as u32 & 1) * NO_WRITE)
+        let flags = |pages: u64, flags| {
+            if pages >> (page % 64) & 1 != 0 {
+                flags
+            } else {
+                0
+            }
+        };
+        (
+            flags(read, NO_READ | GUARD_READ),
+            flags(write, NO_WRITE | GUARD_WRITE),
+        )
     };
     match (page(Access::Load), page(Access::Store)) {
-        (Some(base), Some(_)) => base | guards(base),
-        (Some(base), None) => base | guards(base) | NO_WRITE,
+        (Some(base), Some(_)) => base | guards(base).0 | guards(base).1,
+        (Some(base), None) => base | guards(base).0 | NO_WRITE,
         _ => NO_READ | NO_WRITE,
     }
 }
@@ -220,14 +273,29 @@ impl Machine {
     }
 
     pub(crate) fn flat_engaged(&self) -> bool {
-        self.flat.as_ref().is_some_and(|flat| flat.engaged)
+        self.flat_mode.engaged
+    }
+
+    /// Restore replaced the machine state.
+    pub(crate) fn flat_restored(&mut self, mode: FlatMode) {
+        self.flat_mode = mode;
+        if self
+            .flat
+            .as_ref()
+            .is_some_and(|flat| flat.guarded.len() != (self.ram.len() / 0x1000).div_ceil(64))
+        {
+            self.flat = None;
+        }
+        if let Some(flat) = &mut self.flat {
+            flat.reset(self.ram.len());
+        }
     }
 
     /// Publish dirty data lines to RDRAM and drop both caches.
     fn engage_flat(&mut self) -> bool {
         if self.mi_repeat_active()
             || self.mi_upper_active()
-            || self.rdp_output_deferred()
+            || self.cpu_stall.is_none_or(|stall| stall.invalidated_fetch)
             || !self.rdram_map().is_identity(self.ram.len())
         {
             return false;
@@ -244,9 +312,9 @@ impl Machine {
             }
         }
         self.icache = None;
+        self.flat_mode.engaged = true;
         let now = self.cpu.time.ticks();
         let flat = self.flat.as_mut().expect("checked by the caller");
-        flat.engaged = true;
         flat.stats.engaged_at = Some(now);
         true
     }
@@ -255,32 +323,52 @@ impl Machine {
     /// the retired instructions, or `None` to use the reference step.
     pub(super) fn run_flat(&mut self, request: &RunRequest, retired: u64) -> Option<u64> {
         let pc = self.cpu.pc.0;
-        let flat = self.flat.as_ref()?;
-        if !flat.engaged
-            && (!(0xffff_ffff_8000_0400..0xffff_ffff_8000_0000 + self.ram.len() as u64)
-                .contains(&pc)
+        self.flat.as_ref()?;
+        if !self.flat_mode.engaged {
+            if !(0xffff_ffff_8000_0400..0xffff_ffff_8000_0000 + self.ram.len() as u64).contains(&pc)
                 || self.cpu.delay_slot.is_some()
-                || !self.engage_flat())
-        {
-            return None;
+            {
+                return None;
+            }
+            // Dropping the caches writes RDRAM. The loop comes back here
+            // once the host has drawn.
+            if self
+                .dp
+                .as_mut()
+                .is_some_and(crate::dp::Dpc::publish_deferred)
+            {
+                return Some(0);
+            }
+            if !self.engage_flat() {
+                return None;
+            }
         }
+        let held = self.flat_mode.held.take();
         let cop0 = self.cop0.as_ref()?;
         let stall = self.cpu_stall.as_mut()?;
-        let ready = self.cpu.delay_slot.is_none()
-            && request.stop_at.is_none()
+        let ready = request.stop_at.is_none()
             && stall.count_writeback.is_none()
             && !stall.invalidated_fetch
             && !stall.interrupt_delay
             && cop0.address_mode().0 == OperatingMode::Kernel
             && !cop0.error_level()
             && cop0.watch_lo & 3 == 0;
-        if !ready || self.mi_repeat_active() || self.mi_upper_active() {
+        if !ready
+            || self.mi_repeat_active()
+            || self.mi_upper_active()
+            || !self.rdram_map().is_identity(self.ram.len())
+        {
             self.count_flat_step(pc);
             return None;
         }
-        let left = i64::try_from(request.instruction_budget - retired)
-            .unwrap_or(i64::MAX)
-            .min(QUANTUM);
+        // A burst can end one instruction late, after a delay slot.
+        let budget = i64::try_from(request.instruction_budget - retired).unwrap_or(i64::MAX);
+        if budget < 2 && held.is_none() {
+            self.count_flat_step(pc);
+            return None;
+        }
+        let (left, before) = held.unwrap_or((QUANTUM, 0));
+        let left = left.min(budget - 1);
         let mut flat = self.flat.take().expect("checked");
         if std::mem::take(&mut flat.tlb_dirty) {
             flat.forget_mapped();
@@ -300,6 +388,7 @@ impl Machine {
         let (fpr, fcsr) = self.cop1.registers_and_fcsr();
         let cop1 = cop0.cop1_usable();
         let guarded = &flat.guarded;
+        let dp = self.dp.as_ref();
         let mapped = &mut flat.mapped;
         let mut burst = FlatBurst {
             gpr: &mut self.cpu.gpr,
@@ -314,8 +403,20 @@ impl Machine {
                 mapped.push(address >> 12);
                 fill(cop0, guarded, address)
             },
+            clear: &|physical, bytes, store| {
+                let start = physical as usize;
+                let access = if store {
+                    crate::rdp_footprint::Access::Write
+                } else {
+                    crate::rdp_footprint::Access::Read
+                };
+                !dp.is_some_and(|dp| dp.output_blocks(&(start..start + bytes), access))
+            },
             pc,
-            slot: None,
+            slot: self
+                .cpu
+                .delay_slot
+                .map(|slot| (slot.branch_pc.0, slot.resume_pc.0)),
             left,
             cop1,
             fast_fp: cop1 && *fcsr & (3 | 1 << 7) == 0,
@@ -329,10 +430,22 @@ impl Machine {
             branch_pc: VirtualAddress(branch),
             resume_pc: VirtualAddress(resume),
         });
-        let mut owed = count as u32 * TICKS;
+        let mut owed = (before + count) as u32 * TICKS;
         flat.stats.bursts += 1;
         flat.stats.burst_instructions += count;
-        if exit == FlatExit::Idle && count == 0 {
+        if let FlatExit::Publish { physical, store } = exit {
+            flat.engine = Some(engine);
+            self.flat = Some(flat);
+            self.flat_mode.held = Some((left - count as i64, before + count));
+            let start = physical as usize & !7;
+            let access = if store { Access::Store } else { Access::Load };
+            // Deferred output becomes pending. The loop then asks the host
+            // to draw it and comes back here.
+            let waits = self.publish_before_access(&(start..start + 8), access);
+            debug_assert!(waits.is_err() && self.rdp_output_pending());
+            return Some(count);
+        }
+        if exit == FlatExit::Idle && before + count == 0 {
             // Nothing the CPU does can change what it waits for. Pass time
             // to the next device or timer edge, then test interrupts.
             let now = self.cpu.time;
@@ -355,7 +468,11 @@ impl Machine {
             self.count_flat_step(pc);
             return None;
         }
-        self.cop0.as_mut().expect("checked").tlb.advance_by(count);
+        self.cop0
+            .as_mut()
+            .expect("checked")
+            .tlb
+            .advance_by(before + count);
         let stall = self.cpu_stall.as_mut().expect("checked");
         stall.cop1_result = None;
         stall.pending += owed;
@@ -367,7 +484,9 @@ impl Machine {
             .direct_physical(true)
             .and_then(|physical| self.ram.get(physical.0 as usize..)?.first_chunk::<4>())
             .map_or(0, |bytes| u32::from_be_bytes(*bytes));
-        let flat = self.flat.as_mut().expect("engaged");
+        let Some(flat) = self.flat.as_mut() else {
+            return;
+        };
         flat.stats.steps += 1;
         flat.stats.step_opcodes[(word >> 26) as usize] += 1;
     }

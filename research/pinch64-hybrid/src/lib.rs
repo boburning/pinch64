@@ -51,15 +51,18 @@ struct Ctx {
     full: u32,
     fill: unsafe extern "C" fn(*mut c_void, u32) -> u32,
     fill_with: *mut c_void,
+    clear: unsafe extern "C" fn(*mut c_void, u32, i32) -> i32,
     code_store: unsafe extern "C" fn(*mut c_void, u32, u32),
     hot: unsafe extern "C" fn(*mut c_void, u32),
     engine: *mut c_void,
     entries: *mut u32,
-    heat: *mut u8,
+    heat: *mut u16,
     ram_bytes: u32,
     learn: u32,
     stale: u32,
-    reserved: u32,
+    publish: u32,
+    publish_at: u32,
+    publish_store: u32,
     interpreted: u64,
     native: u64,
     native_calls: u64,
@@ -153,11 +156,13 @@ struct Code {
     entries: Vec<u32>,
     pages: Vec<u8>,
     lines: Vec<u8>,
-    heat: Vec<u8>,
+    heat: Vec<u16>,
     by_page: Vec<Vec<u32>>,
     hot: Vec<u32>,
     ram: *const u8,
     map: *const u32,
+    /// Valid during a burst.
+    clear: *const c_void,
     ram_bytes: usize,
     stale: *mut u32,
     counters: Counters,
@@ -208,6 +213,7 @@ impl Code {
             hot: Vec::new(),
             ram: std::ptr::null(),
             map: std::ptr::null(),
+            clear: std::ptr::null(),
             ram_bytes,
             stale: std::ptr::null_mut(),
             counters: Counters::default(),
@@ -265,19 +271,31 @@ impl Code {
         })
     }
 
-    /// Whether the CPU can fetch every page of a region now. Deferred RDP
-    /// output closes pages, and the interpreter stops exactly there.
+    /// Whether deferred RDP output leaves these bytes alone.
+    fn is_clear(&self, physical: u32, bytes: usize, store: bool) -> bool {
+        // SAFETY: `burst` points this at its own closure reference.
+        let clear = unsafe { *self.clear.cast::<&dyn Fn(u32, usize, bool) -> bool>() };
+        clear(physical, bytes, store)
+    }
+
+    /// Whether the CPU can fetch every word of a region now. The interpreter
+    /// stops exactly at one that it cannot.
     fn readable(&self, index: usize) -> bool {
         self.regions[index]
             .region
             .spans
             .iter()
             .all(|(start, words)| {
+                let bytes = 4 * words.len();
                 let first = *start >> 12;
-                let last = (*start + 4 * words.len() as u32 - 1) >> 12;
+                let last = (*start + bytes as u32 - 1) >> 12;
                 // SAFETY: `map` has an entry for each page during a burst.
-                (first..=last)
-                    .all(|page| unsafe { *self.map.add(page as usize) } & flat::NO_READ == 0)
+                let flags = (first..=last).fold(0, |flags, page| {
+                    flags | unsafe { *self.map.add(page as usize) }
+                });
+                flags & flat::NO_READ == 0
+                    || flags & flat::GUARD_READ != 0
+                        && self.is_clear(offset(*start) as u32, bytes, false)
             })
     }
 
@@ -359,6 +377,13 @@ unsafe extern "C" fn find(code: *mut c_void, pc: u32) -> Option<RegionFn> {
 unsafe extern "C" fn code_store(code: *mut c_void, physical: u32, _bytes: u32) {
     // SAFETY: as for `find`.
     unsafe { &mut *code.cast::<Code>() }.code_store(physical as usize);
+}
+
+unsafe extern "C" fn clear(code: *mut c_void, physical: u32, store: i32) -> i32 {
+    // The doubleword covers every access width.
+    // SAFETY: as for `find`.
+    let clear = unsafe { &*code.cast::<Code>() }.is_clear(physical & !7, 8, store != 0);
+    clear.into()
 }
 
 unsafe extern "C" fn hot(code: *mut c_void, pc: u32) {
@@ -454,6 +479,7 @@ impl FlatEngine for Hybrid {
             assert_eq!(code.ram_bytes, ram_bytes);
             code.ram = burst.ram.as_ptr();
             code.map = burst.map.as_ptr();
+            code.clear = (&raw const burst.clear).cast();
         }
         if self.countdown == 0 {
             self.countdown = POLL_BURSTS;
@@ -484,14 +510,15 @@ impl FlatEngine for Hybrid {
             code_pages: pages,
             code_lines: lines,
             pc: burst.pc,
-            branch_pc: 0,
-            resume_pc: 0,
+            branch_pc: burst.slot.map_or(0, |slot| slot.0),
+            resume_pc: burst.slot.map_or(0, |slot| slot.1),
             left: burst.left,
-            slot: 0,
+            slot: burst.slot.is_some().into(),
             cop1: burst.cop1.into(),
             fast_fp: burst.fast_fp.into(),
             full: burst.full_fpr.into(),
             fill,
+            clear,
             fill_with: (&raw mut fill_with).cast(),
             code_store,
             hot,
@@ -505,7 +532,9 @@ impl FlatEngine for Hybrid {
                 0
             },
             stale: 0,
-            reserved: 0,
+            publish: 0,
+            publish_at: 0,
+            publish_store: 0,
             interpreted: 0,
             native: 0,
             native_calls: 0,
@@ -527,6 +556,10 @@ impl FlatEngine for Hybrid {
             1 => FlatExit::Quantum,
             2 => FlatExit::Step,
             3 => FlatExit::Idle,
+            5 => FlatExit::Publish {
+                physical: context.publish_at,
+                store: context.publish_store != 0,
+            },
             other => unreachable!("burst exit {other}"),
         }
     }

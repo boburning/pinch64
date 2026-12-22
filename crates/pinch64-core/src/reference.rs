@@ -273,7 +273,7 @@ impl Machine {
                 break ExecutionExit::InterruptDelivered;
             }
             #[cfg(feature = "flat-runtime")]
-            if self.flat.is_some() {
+            if self.flat.is_some() || self.flat_engaged() {
                 if !INTEGER_IR
                     && !NATIVE
                     && !tracking_stores

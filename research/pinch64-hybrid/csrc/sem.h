@@ -22,7 +22,10 @@ typedef int64_t s64;
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 
 enum { NO_READ = 1, NO_WRITE = 2, UNFILLED = 4 };
-enum { INTERPRET = 0, QUANTUM = 1, STEP = 2, IDLE = 3, NEXT = 4 };
+// GUARD_READ and GUARD_WRITE say that deferred RDP output is the only reason
+// for the refusal three bits below, so an exact test can lift it.
+enum { GUARD_READ = NO_READ << 3, GUARD_WRITE = NO_WRITE << 3 };
+enum { INTERPRET = 0, QUANTUM = 1, STEP = 2, IDLE = 3, NEXT = 4, PUBLISH = 5 };
 
 typedef struct Ctx {
   u64 *r;
@@ -41,16 +44,20 @@ typedef struct Ctx {
   u32 slot, cop1, fast_fp, full;
   u32 (*fill)(void *, u32);
   void *fill_with;
+  // Whether deferred RDP output leaves this address alone.
+  int (*clear)(void *, u32, int);
   // Interpreter only.
   void (*code_store)(void *, u32, u32);
   void (*hot)(void *, u32);
   void *engine;
   u32 *entries;
-  u8 *heat;
+  uint16_t *heat;
   u32 ram_bytes;
   u32 learn;
   // Set when a store changes a line that holds prepared code.
-  u32 stale, reserved;
+  u32 stale;
+  // Set when an access must wait for deferred RDP output at `publish_at`.
+  u32 publish, publish_at, publish_store;
   u64 interpreted, native, native_calls;
 } Ctx;
 
@@ -67,6 +74,13 @@ AI u32 page(Ctx *c, u64 va, u32 refuse) {
   if (UNLIKELY(e & refuse) && (e & UNFILLED)) {
     e = c->fill(c->fill_with, (u32)va);
     c->map[(u32)va >> 12] = e;
+  }
+  if (UNLIKELY(e & refuse) && (e & (refuse << 3))) {
+    const u32 pa = (e & ~0xfffu) | ((u32)va & 0xfff);
+    if (c->clear(c->engine, pa, refuse == NO_WRITE)) return e & ~refuse;
+    c->publish = 1;
+    c->publish_at = pa;
+    c->publish_store = refuse == NO_WRITE;
   }
   return e;
 }

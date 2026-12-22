@@ -23,7 +23,8 @@ instructions:
 
 Interpreted and prepared code expand the same per-instruction C in
 `csrc/sem.h`. They stop at the same instructions, so preparation, and how
-quickly it finishes, cannot change guest state.
+quickly it finishes, is meant never to change guest state. Runs with prepared
+code used, partly withheld and fully withheld check that.
 
 ## Contract
 
@@ -33,12 +34,13 @@ From then on:
 
 | Topic | Contract |
 | --- | --- |
-| CPU time | Two CPU ticks per ordinary instruction for every title. No cache, interlock or multiply cost. |
+| CPU time | Two CPU ticks per instruction that this crate runs, for every title, with no cache, interlock or multiply cost. An instruction that takes the reference step pays the core's own cost, without cache fills. That covers devices, COP0, LL, SC and refused floating-point cases. |
 | Interleaving | The CPU runs at most 1,024 instructions, then devices, RSP and RDP catch up. An instruction that needs the reference step ends a burst early. |
 | Memory | Coherent. Neither cache is modeled and CACHE only checks its address. |
 | FPU | Bit-exact results and exceptions, except that Inexact is not maintained. |
+| Drawing | Deferred RDP output never changes guest time. An access that needs it pauses the burst, the host draws, and the same burst goes on. |
 | Interrupts | Sampled between bursts and reference steps. |
-| Snapshots | All guest state is in the machine. A snapshot carries no prepared code and resumes without it. |
+| Snapshots | All guest state is in the machine, including whether the runtime has taken over. A snapshot carries no prepared code and resumes without it. A build with the feature refuses snapshots from one without it. |
 
 Code that depends on stale cache contents, exact instruction timing or the
 Inexact flag is outside the contract. Prepared code covers KSEG0 only.
@@ -67,9 +69,19 @@ cargo test --release --manifest-path research/pinch64-hybrid/Cargo.toml
 PINCH64_HYBRID=interpret python3 -I conformance/nemu64-test/walk.py SUITE PINCH64 OUT
 ```
 
-The Rust tests compare random programs, interpreted and prepared, with the
-reference CPU after each program. Other tests have expected values written by
-hand: code replaced by DMA, code that stores over itself while prepared, a
-withheld region and a page closed to reads. The hardware suite is the
-independent check. Its remaining failures under this runtime must all be
-cache contents or Inexact.
+`tests/semantics.rs` compares random programs, interpreted and prepared, with
+the reference CPU after each program, masking Inexact. It covers paired FPU
+registers, COP1 off and every rounding mode. Other tests there have expected
+values written by hand: code replaced by DMA, code that stores over itself while
+prepared, a withheld region, and code beside and under deferred RDP output.
+`tests/machine.rs` boots a small guest in a whole machine. It continues
+snapshots in new machines, including from an exception vector and a delay slot,
+and restores to before a code change.
+
+The reference CPU is also what runs refused instructions, so agreement with it
+is not independent. nemu64-test, whose expectations come from hardware, is the
+independent check. Every remaining failure under this runtime must be a test of
+cache contents or of Inexact. Its randomized FPU tests hash Inexact with the
+result, so for those the comparison above is the evidence that only Inexact
+differs. The suite visits most code too few times to prepare it, so prepared
+code is checked mainly by the shared semantics and the comparisons above.

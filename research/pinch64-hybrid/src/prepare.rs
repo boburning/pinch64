@@ -14,11 +14,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
 const SEMANTICS: &str = include_str!("../csrc/sem.h");
-const FLAGS: [&str; 7] = [
+const FLAGS: [&str; 8] = [
     "-O1",
     "-march=x86-64-v2",
     "-ffp-contract=off",
     "-fno-math-errno",
+    "-fno-strict-aliasing",
     "-fPIC",
     "-shared",
     "-w",

@@ -5,7 +5,9 @@
 //! values in the code-change tests are written by hand.
 
 use pinch64_core::ExecutionExit;
-use pinch64_core::flat::{FlatBurst, FlatEngine, FlatExit, FlatProbe, NO_READ, NO_WRITE};
+use pinch64_core::flat::{
+    FlatBurst, FlatEngine, FlatExit, FlatProbe, GUARD_READ, NO_READ, NO_WRITE,
+};
 use pinch64_hybrid::{Hybrid, Options};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -13,8 +15,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 const RAM: usize = 0x40000;
 const CODE: u32 = 0x8001_0000;
 const DATA: u32 = 0x8000_4000;
-/// CU1 and FR.
-const STATUS: u32 = 1 << 29 | 1 << 26;
+const CU1: u32 = 1 << 29;
+const FR: u32 = 1 << 26;
 /// Inexact cause and flag, which the contract leaves unmaintained.
 const INEXACT: u32 = 1 << 12 | 1 << 2;
 
@@ -219,7 +221,8 @@ fn program(rng: &mut Rng, at: u32, floats: bool) -> Vec<u32> {
         if rng.below(6) == 0 {
             let skip = 1 + rng.below(4);
             let (a, b) = (rng.below(18), rng.below(18));
-            words.push(match rng.below(4) {
+            words.push(match rng.below(5) {
+                4 => 3 << 26 | ((at >> 2) + words.len() as u32 + 1 + skip) & 0x03ff_ffff,
                 0 => i(rng.pick(&[4, 5, 0x14, 0x15]), a, b, skip),
                 1 => i(rng.pick(&[6, 7, 0x16, 0x17]), a, 0, skip),
                 2 => i(1, a, rng.pick(&[0, 1, 2, 3, 0x10, 0x11, 0x12, 0x13]), skip),
@@ -236,6 +239,9 @@ fn program(rng: &mut Rng, at: u32, floats: bool) -> Vec<u32> {
 
 struct Bench {
     directory: PathBuf,
+    status: u32,
+    /// A physical address that deferred RDP output would change.
+    deferred: usize,
     engine: Hybrid,
     hidden: Vec<u8>,
     written: Vec<u64>,
@@ -267,6 +273,8 @@ impl Bench {
                 withhold,
             }),
             directory,
+            status: CU1 | FR,
+            deferred: usize::MAX,
             hidden: vec![0; RAM / 2],
             written: vec![0; 1],
             map,
@@ -286,12 +294,16 @@ impl Bench {
             written: &mut self.written,
             map: &mut self.map,
             fill: &mut |_| NO_READ | NO_WRITE,
+            clear: &|physical, bytes, _| {
+                let end = physical as usize + bytes;
+                !(physical as usize..end).contains(&self.deferred)
+            },
             pc: probe.pc,
-            slot: None,
+            slot: probe.slot,
             left,
-            cop1: true,
+            cop1: self.status & CU1 != 0,
             fast_fp,
-            full_fpr: true,
+            full_fpr: self.status & FR != 0,
         };
         let exit = self.engine.burst(&mut burst);
         let count = left - burst.left;
@@ -336,7 +348,8 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> FlatProbe {
         }),
         hi: rng.value(),
         lo: rng.value(),
-        fcsr: 1 << 24,
+        // Flush, with any rounding mode in a quarter of the runs.
+        fcsr: 1 << 24 | if rng.below(4) == 0 { rng.below(4) } else { 0 },
         pc: entry as i32 as u64,
         slot: None,
         ram: ram.to_vec(),
@@ -346,6 +359,8 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> FlatProbe {
 /// Compare one program run in bursts of random length with the reference.
 /// Returns whether it ran to its end without an exception.
 fn compare(bench: &mut Bench, rng: &mut Rng, first: &FlatProbe, words: &[u32]) -> bool {
+    // Mostly the ordinary mode, sometimes paired registers or no COP1.
+    bench.status = rng.pick(&[CU1 | FR, CU1 | FR, CU1 | FR, CU1, CU1, FR]);
     let mut hybrid = first.clone();
     let mut retired = 0;
     let finished = loop {
@@ -355,8 +370,9 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &FlatProbe, words: &[u32]) -
         match exit {
             FlatExit::Idle => break true,
             FlatExit::Quantum => {}
+            FlatExit::Publish { .. } => unreachable!("nothing is deferred"),
             FlatExit::Step => {
-                let report = hybrid.run_reference(STATUS, 1);
+                let report = hybrid.run_reference(bench.status, 1);
                 if report.exit != ExecutionExit::BudgetExhausted {
                     break false;
                 }
@@ -367,7 +383,7 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &FlatProbe, words: &[u32]) -
     };
     let mut expected = first.clone();
     // An exception ends both runs at the same instruction.
-    expected.run_reference(STATUS, retired + u64::from(!finished));
+    expected.run_reference(bench.status, retired + u64::from(!finished));
     for probe in [&mut hybrid, &mut expected] {
         probe.fcsr &= !INEXACT;
     }
@@ -575,4 +591,46 @@ fn prepared_code_stops_at_a_page_closed_to_reads() {
     assert_eq!(bench.burst(&mut probe.clone(), 100), (FlatExit::Step, 0));
     bench.map[page] &= !NO_READ;
     assert_eq!(sum(&mut bench, &probe, 10), (30, true));
+}
+
+#[test]
+fn code_beside_deferred_output_runs_and_code_under_it_waits() {
+    for prepare in [false, true] {
+        let mut bench = Bench::new(prepare, None);
+        let mut probe = blank(CODE);
+        // The loop starts one word in, so its branch and slot are in different
+        // doublewords, the unit of the exact test.
+        let entry = CODE + 4;
+        let words = [
+            i(ADDIU, 6, 6, 3),
+            i(ADDIU, 5, 5, 0xffff),
+            i(5, 5, 0, -3i32 as u32),
+            0,
+            2 << 26 | ((entry + 16) >> 2) & 0x03ff_ffff,
+            0,
+        ];
+        write(&mut probe.ram, entry, &words);
+        probe.pc = entry as i32 as u64;
+        if prepare {
+            bench.prepare(&probe, &[entry]);
+        }
+        bench.map[CODE as usize >> 12] |= NO_READ | GUARD_READ;
+        assert_eq!(sum(&mut bench, &probe, 10), (30, prepare));
+
+        // The slot of the loop's branch waits, before the branch has run.
+        let slot = entry + 12;
+        bench.deferred = (slot & 0x1fff_ffff) as usize;
+        probe.gpr[5] = 10;
+        let wait = FlatExit::Publish {
+            physical: slot & 0x1fff_ffff,
+            store: false,
+        };
+        assert_eq!(bench.burst(&mut probe, 100), (wait, 2));
+        assert_eq!((probe.pc as u32, probe.slot), (entry + 8, None));
+
+        // Once drawn, the same burst goes on.
+        bench.deferred = usize::MAX;
+        assert_eq!(bench.burst(&mut probe, 98).0, FlatExit::Idle);
+        assert_eq!(probe.gpr[6], 30);
+    }
 }

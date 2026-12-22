@@ -240,6 +240,8 @@ pub struct Machine {
     /// Research engine and its host-side maps, not guest state.
     #[cfg(feature = "flat-runtime")]
     pub(crate) flat: Option<Box<crate::reference::flat::Flat>>,
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) flat_mode: crate::reference::flat::FlatMode,
 }
 
 /// A summary: the CPU boundary and which profile parts are present, without
@@ -323,6 +325,8 @@ impl Machine {
             rsp_blocks: Default::default(),
             #[cfg(feature = "flat-runtime")]
             flat: None,
+            #[cfg(feature = "flat-runtime")]
+            flat_mode: Default::default(),
         }
     }
 
