@@ -64,13 +64,13 @@ This proposal sets no dates. Work is ordered by what depends on what: each phase
 
 | Part | What it does | Starts from |
 |---|---|---|
-| Exact machine | Reference and oracle. It also observes: which words ran as code, where each came from in the ROM, and which code touched which device | `pinch64-core`. The opt-in code record exists ([`Machine::enable_code_record`](../ARCHITECTURE.md#ownership)) |
+| Exact machine | Reference and oracle. It also observes: its opt-in code record holds fetched code lines and each word's ROM origin. Calls, indirect targets and device access by calling PC are new work | `pinch64-core`. The opt-in code record exists ([`Machine::enable_code_record`](../ARCHITECTURE.md#ownership)) |
 | Factory | Per game: survey, code map, bring-up, routes, enhancement methods, kit. Run by agents from a written guide and a symptom index | New. Uses `tools/bench`, the headless runner and the [knowledge-flow rules](../EXECUTION_STRATEGY.md#recommended-composition-and-knowledge-flow) |
-| Code map | Functions, loaded segments and overlays, indirect targets, library names where known. Each entry says whether it is observed, inferred or validated | New. Written in N64Recomp's symbol format, so that existing tools read it. A map made from a commercial ROM stays in private sessions unless the owner allows publishing it; the analyser that makes it is ordinary code and ships |
+| Code map | Functions, loaded segments and overlays, indirect targets, library names where known. Each entry says whether it is observed, inferred or validated | First versions exist on the [#1771](https://github.com/boburning/pinch64/pull/1771) branch: a symbol-file builder, run on one game and one route, and a library recogniser whose only transfer result is 40 of 115 functions. Written in N64Recomp's symbol format, so that existing tools read it. A map made from a commercial ROM stays in private sessions unless the owner allows publishing it; the analyser that makes it is ordinary code and ships |
 | Kit | Project-shipped, signed, data only: identity, renderer and timing settings, enhancement options. It carries the code map only if the owner allows that in [section 9](#9-decisions-for-the-owner) | New |
-| Native path | Translated game code with a runtime and a display-list renderer | Adopt first: N64Recomp, [N64ModernRuntime](https://github.com/N64Recomp/N64ModernRuntime) and [RT64](https://github.com/rt64/rt64), unmodified. The hybrid runtime is the second candidate |
+| Native path | Translated game code with a runtime and a display-list renderer | Adopt first: N64Recomp, [N64ModernRuntime](https://github.com/N64Recomp/N64ModernRuntime) and [RT64](https://github.com/rt64/rt64), pinned, and patched only where needed with each patch recorded. The first research branch needed such patches. The hybrid runtime is the second candidate. A second renderer needs a new host boundary, because rendering is written directly against paraLLEl-RDP today |
 | Fallback path | Every game without a kit, and every game whose native build fails | The player and the ordinary machine. The fast runtime improves it on a [parallel track](#7-parallel-track--the-fallback-player) |
-| Oracle harness | Plays a scripted route on the exact machine and on the built game, then compares named actions, audio, saves and pictures | `tools/bench`, headless runner, existing route controls |
+| Oracle harness | Plays a scripted route on the exact machine and on the built game, then compares named actions, audio, saves and pictures | `tools/bench` and the headless runner have controller scripts, movies, digests and paired medians. Named actions, comparison with a tolerance, a picture distance and emulation-thread CPU time are new work |
 | Player | Library with labels from the compatibility inventory, Build queue, per-game page | `pinch64-player`, `pinch64-slint` |
 
 Three rules hold the design together:
@@ -88,7 +88,7 @@ It comes first because everything in [section 6](#6-if-the-test-passes) depends 
 | Question | What an agent does | Frozen measure |
 |---|---|---|
 | A1. Can agents derive the code map without a decompilation? | Static analysis of the ROM, plus what the exact machine observed on a scripted route | Against each key, in the segments the frozen route loads: precision and recall of function start addresses, and library names right, wrong and unknown |
-| A2. Does the map make a working native build? | Give the map to unmodified N64Recomp. Run its output on N64ModernRuntime with RT64. Where that does not boot, give the same functions to the hybrid runtime as its regions | The route's named actions, audio and save, compared with the exact machine |
+| A2. Does the map make a working native build? | Give the map to a pinned N64Recomp, recording any patch it needs. Run its output on N64ModernRuntime with RT64. Where that does not boot, give the same functions to the hybrid runtime as its regions | The route's named actions, audio and save, compared with the exact machine |
 | A3. Can an agent add an enhancement from the map alone? | In one game, raise the frame rate by a method from a written catalogue, with no decompilation | On the frozen route, in guest time, against the unpatched run on the same runtime: distinct game-drawn frames per guest second, and the interval of a guest event named before the run |
 | A4. What does a game cost? | Record agent session hours, CI minutes, and every manual fact and patch, per game. Count work on shared tools separately | Median over the five, and the fifth against the first in the fixed order |
 
@@ -149,6 +149,7 @@ Starts when phase B's gate passes, and then continues.
 Starts when phase C's gate passes.
 
 - The survey records recompiled ports that ship Android ARM64 and Linux ARM64 builds with RT64, so the renderer is not the unknown it first appeared to be. Confirm it on the hosted ARM64 runner.
+- The Android shell runs only the first diagnostic program today, with no cartridge, renderer or audio. The hybrid's RSP code is x86-only. Both are new work here.
 
 **Gate:** three public cartridges build and pass their routes against the exact machine on the `ubuntu-24.04-arm` runner. The public cartridges are small authored guests without the system library or display lists, so if the selected stack cannot run one, the gate is that the stack builds and passes its own tests there, and RT64 on ARM64 stays "not run". The Android libraries and app cross-build, and the adapter's host tests pass with the player session. This is an ARM64 portability gate. Android and macOS stay "not run" until an emulator, a no-cost runner or a device executes them.
 
@@ -190,6 +191,7 @@ These are decisions, not gates: each is a yes or no on an issue, and none needs 
 | D23 and D30: coarse timing in the player | Allow Fast as a named, opt-in mode after its gate. Decide separately whether the beta may ship it |
 | D28 and [D32](../DECISIONS.md#d32-delivery-boundaries): enhancements and native 1× | Keep both for Exact. Decide on built games after phase D's first method passes |
 | [#10](https://github.com/boburning/pinch64/issues/10): compiled CPU units in the ordinary machine | Stop further recognizers and units there. Keep the measured results |
+| Removing the native CPU path | A separate decision from the row above. The [reuse audit](2026-12-22-reuse-audit.md#5-remove-if-the-owner-decides-so) recommends it and lists what it touches. It reverses the record that the path and its regression coverage remain |
 
 ### Owner confirmations
 
@@ -203,6 +205,8 @@ Optional. Each adds evidence that agents cannot produce. None is a gate.
 | A run on an Android phone or a Mac | Device evidence for that host |
 
 ## 10. What stops and what continues
+
+The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reuse, extend, freeze and remove for this direction.
 
 - **Stop, if the owner agrees to the #10 row:** new compiled CPU blocks and loop regions inside the ordinary machine. The beta's speed stays with #10 until the owner decides whether Fast may serve it.
 - **Continue:** the Slint player, saves, input, audio, conformance, and beta work at 1×.
@@ -223,19 +227,19 @@ Optional. Each adds evidence that agents cannot produce. None is a gate.
 
 1. Record the two decisions that phase A needs.
 2. Choose and freeze the five games, their routes and the measures.
-3. Code map from static analysis and the exact machine's observations, in N64Recomp's symbol format.
+3. Code map from static analysis and the exact machine's observations, in N64Recomp's symbol format: move the #1771 builder and recogniser onto main's code record, and add calls, indirect targets and device access by calling PC to that record.
 4. Scoring tool against a decompilation key, with the key kept out of discovery.
-5. Build N64Recomp, N64ModernRuntime and RT64 unmodified in a cloud session; record what each needs.
+5. Build pinned N64Recomp, N64ModernRuntime and RT64 in a cloud session; record what each needs and every patch.
 6. Hybrid runtime that takes the map's functions as its regions.
 7. Frame-rate method catalogue and the A3 measurement.
-8. Oracle harness: route comparison between the exact machine and a native build.
+8. Oracle harness: a route format with named actions, comparison with a tolerance, and emulation-thread CPU time, between the exact machine and a native build.
 9. Phase A result, recomputed by an independent agent.
 10. Parallel track: prepared RSP code through Cranelift, and the six-game paired run.
 
 ## 13. Not verified
 
 - N64Recomp, N64ModernRuntime, RT64 and N64Recomp-X were not built or run for this proposal. Their capabilities are from their own documentation and source, read on December 22, and from the [ecosystem survey](../ECOSYSTEM.md#recompilation-and-native-ports).
-- Published ports built on N64ModernRuntime are per-game projects. How much of their glue is general is unknown until A2.
+- Published ports built on N64ModernRuntime are per-game projects, and the first research branch needed patched copies of the recompiler and runtime. How much of that is general is unknown until A2.
 - RT64's README says emulator support is "not available in this repository yet" and that widescreen and frame interpolation have "limited game support". Whether it draws on software Vulkan is unknown.
 - N64Recomp's in-memory generator exists in its source. Whether it suits whole games is not established.
 - The thresholds in section 5 are proposals. N64Recomp-X reports 91% to nearly 100% of functions found on five games, counted in the segments it found; it missed one game's compressed main segment, and its documents mention a patched recompiler. That is why 90% and 95% were chosen.
