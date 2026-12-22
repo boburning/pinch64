@@ -91,7 +91,7 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `toggles.bin` | Buttons that toggle on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys and the gamepad Back shortcuts. |
 | `window.bin` | Normal desktop window size and maximized preference. |
-| `recent.bin` | Paths of up to eight games that recently started, newest first (Slint Home). History only; deleting it loses nothing else. |
+| `recent.bin` | Paths and SHA-256 of up to eight games that recently started, newest first (Slint Home). History only; deleting it loses nothing else. |
 | `library-folder.bin` | The games folder (Slint Home). |
 | `favorites.bin` | Favorite games (Slint Home), as SHA-256 digests of their normalized images. |
 | `library.bin` | Index of the games in that folder: paths, sizes, times and content digests. A cache that can be deleted at any time. |

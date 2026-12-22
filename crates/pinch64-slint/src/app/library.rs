@@ -2,7 +2,8 @@
 
 //! The games folder panel. All reading of the folder happens on a thread
 //! that nothing joins, because a dead network drive can hold it for
-//! minutes. It checks files only while the panel is open.
+//! minutes. It checks files while the panel is open, and on Home when a
+//! recent game is missing.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -172,6 +173,10 @@ pub(super) struct Library {
     selected: Option<Game>,
     revision: u64,
     status: LibraryStatus,
+    /// A check has ended since Home was last left, so its games are there.
+    fresh: bool,
+    /// The panel was left before its check ended.
+    interrupted: bool,
     /// Why the last choice failed. It hides the status until the next try.
     trouble: Option<LibraryStatus>,
     view: LibraryView,
@@ -195,6 +200,8 @@ impl Library {
             selected: None,
             revision: 0,
             status: LibraryStatus::default(),
+            fresh: false,
+            interrupted: false,
             trouble: None,
             view: LibraryView::default(),
         }
@@ -220,12 +227,43 @@ impl Library {
         self.begin(profile);
     }
 
+    /// Check the folder without the panel, unless it is open.
+    pub(super) fn search_hidden(&mut self, profile: &Path) {
+        if !self.showing() && self.folder.is_some() {
+            self.begin(profile);
+        }
+    }
+
+    /// A game plays. Leave the drive to it.
+    pub(super) fn rest(&mut self) {
+        self.fresh = false;
+        self.interrupted = false;
+        if !self.showing() {
+            self.check = None;
+            self.waiting = None;
+        }
+    }
+
+    pub(super) fn interrupted(&self) -> bool {
+        self.interrupted
+    }
+
+    /// Where the last check found this game.
+    pub(super) fn locate(&self, wanted: &[u8; 32]) -> Option<&Path> {
+        self.games
+            .iter()
+            .find(|game| self.fresh && !game.missing && digest(game).as_ref() == Some(wanted))
+            .map(|game| &*game.path)
+    }
+
     fn begin(&mut self, profile: &Path) {
         // Cancel the last one before a new one can store its index.
         self.check = None;
         self.waiting = None;
         self.view.folder = SharedString::default();
         self.trouble = None;
+        self.fresh = false;
+        self.interrupted = false;
         self.status = LibraryStatus::Ready;
         self.arrange();
         let Some(folder) = &self.folder else { return };
@@ -259,6 +297,7 @@ impl Library {
     /// Closing the panel stops its check. The next one goes on from the last
     /// index that was stored.
     pub(super) fn close(&mut self, focus: bool) {
+        self.interrupted = self.status == LibraryStatus::Checking;
         self.check = None;
         self.waiting = None;
         self.words.clear();
@@ -363,6 +402,7 @@ impl Library {
         });
         let Some(news) = news else { return false };
         self.status = news.status;
+        self.fresh = matches!(news.status, LibraryStatus::Ready | LibraryStatus::Partial);
         self.view.done = news.done as i32;
         self.view.total = news.total as i32;
         let Some(games) = news.games else {
@@ -383,6 +423,12 @@ impl Library {
 
     pub(super) fn project(&mut self, ui: &AppWindow) -> bool {
         let mut rows = self.observe();
+        if !self.showing() && !ui.get_library().showing {
+            // Nothing shows a check for a recent game, and its rows must not
+            // cancel a key press on Home.
+            self.view.key = ui.get_library().key;
+            rows = false;
+        }
         self.view.status = self.shown_status();
         let selected = self.selected.as_ref().and_then(|game| self.find(game));
         self.view.selected = selected.map_or(-1, |row| row as i32);
@@ -734,5 +780,56 @@ mod tests {
         finish(&mut library);
         assert_eq!(library.status, LibraryStatus::Ready);
         assert_eq!(library.games, []);
+    }
+
+    #[test]
+    fn only_a_finished_check_since_the_last_game_tells_where_a_game_is() {
+        let fixture = Fixture::new();
+        let game = fixture.folder.join("One.z64");
+        let mut library = Library::load(&fixture.profile, || {});
+        library.search_hidden(&fixture.profile);
+        finish(&mut library);
+        let id = digest(&library.games[0]).unwrap();
+        assert!(!library.showing());
+        assert_eq!(library.locate(&id), Some(&*game));
+        assert_eq!(library.locate(&[0; 32]), None);
+        library.rest();
+        assert_eq!(library.locate(&id), None);
+
+        // Neither the stored list nor a file that is gone says where it is.
+        let (mut library, stops, turn) = held(&fixture.profile);
+        library.search_hidden(&fixture.profile);
+        stops.recv().unwrap();
+        library.observe();
+        assert_eq!((library.games.len(), library.locate(&id)), (1, None));
+        std::fs::rename(&fixture.folder, fixture.profile.join("away")).unwrap();
+        drop(turn);
+        finish(&mut library);
+        assert_eq!(library.status, LibraryStatus::Unreachable);
+        assert_eq!((library.games.len(), library.locate(&id)), (1, None));
+    }
+
+    #[test]
+    fn a_game_stops_a_hidden_check_but_not_one_in_the_panel() {
+        let fixture = Fixture::new();
+        let (mut library, stops, turn) = held(&fixture.profile);
+        library.search_hidden(&fixture.profile);
+        stops.recv().unwrap();
+        let cancel = library.check.as_ref().unwrap().cancel.clone();
+        library.rest();
+        assert!(cancel.load(Ordering::Relaxed) && !library.interrupted());
+        library.show(&fixture.profile);
+        // The panel has its own check, which this does not replace.
+        library.search_hidden(&fixture.profile);
+        library.rest();
+        assert!(library.showing() && library.waiting.is_some());
+        library.close(true);
+        assert!(library.interrupted());
+        drop(turn);
+        library.search_hidden(&fixture.profile);
+        assert!(!library.interrupted());
+        finish(&mut library);
+        library.close(true);
+        assert!(!library.interrupted());
     }
 }
