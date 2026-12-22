@@ -339,7 +339,10 @@ fn cheats_that_can_not_be_used_start_nothing() {
             Some(codes) => std::fs::write(&file, codes).unwrap(),
             None => std::fs::remove_file(&file).unwrap(),
         }
-        let add_on = AddOn::Cheats(file.clone());
+        let add_on = AddOn::Cheats {
+            file: file.clone(),
+            on: None,
+        };
         assert!(player.open_with(game.clone(), add_on, profile.clone()));
         wakes.recv_timeout(Duration::from_secs(5)).unwrap();
         let view = player.observe(false);

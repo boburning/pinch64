@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ActionList, ActionViewport, ReleaseScope } from "button.slint";
+import { SearchField } from "search-field.slint";
 import { Theme } from "theme.slint";
 import { CardMessages, CardReceipt, CardStatus } from "card-receipt.slint";
 
-export enum SetupPage { closed, overview, memory, connection, accessory, cards, paks, slot }
+export enum SetupPage { closed, overview, memory, connection, accessory, cards, cheats, paks, slot }
 export enum SetupAction {
     back, memory, connection, accessory, choose, pause, defaults, save, clear, cards, create-card, import-cards,
-    import-save, restore-card, open-patched, open-cheats, open-paused, open-buffered, game-boy,
+    import-save, restore-card, open-patched, open-cheats, open-paused, open-buffered, game-boy, cheat, cheat-game, cheat-list,
     inspect, next-note, change-pak, remember, wait-idle,
 }
 export enum SetupChoice {
@@ -53,6 +54,12 @@ export struct PakView {
     game: string,
     blocks: int,
 }
+export struct SetupCheat {
+    name: string,
+    on: bool,
+    /// The line of the file that keeps it from being turned on, or 0.
+    broken: int,
+}
 export struct SetupView {
     live: bool,
     pak: PakView,
@@ -80,6 +87,16 @@ export struct SetupView {
     first: int,
     second: int,
     ports: [SetupPort],
+    cheat-file: string,
+    cheats: [SetupCheat],
+    /// The file has codes without a name, which are always on.
+    unnamed: bool,
+    /// How many cheats the file has, how many are on, and how many the
+    /// search finds. Only the first of those have a row.
+    cheats-total: int,
+    cheats-on: int,
+    cheats-found: int,
+    searching: bool,
 }
 
 export component Detail inherits Text {
@@ -160,15 +177,17 @@ export component Setting inherits ReleaseScope {
 export component SetupPanel inherits FocusScope {
     in property <SetupView> setup;
     callback action(SetupAction, int, SetupChoice, string);
+    callback cheat-search(string);
     private property <bool> busy: setup.status == SetupStatus.saving || setup.status == SetupStatus.choosing;
     private property <string> import-hint: @tr("Choose a save, then select the matching game or ZIP entry. Review any replacement before writing.");
     private property <string> restore-hint: @tr("Choose a .raw from this profile’s .mpk.previous folder or a .mpk with complete.sha256. Review the original slot and both paths before restoring the whole card.");
     private property <string> patched-hint: @tr("Play a translation or other change that comes as a BPS patch. Your game file stays as it is, and the patched game keeps its own cartridge save.");
-    private property <string> cheats-hint: @tr("Play with the GameShark codes in a text file. The game then uses its own copy of your saves, so cheats can’t change the ordinary ones.");
+    private property <string> cheats-hint: @tr("Play with GameShark codes from a text file or a RetroArch .cht file. The game then uses its own copy of your saves, so cheats can’t change the ordinary ones.");
     private property <string> paused-hint: @tr("Start paused to copy saves before the game runs.");
     private property <string> buffered-hint: @tr("For homebrew that needs consecutive EEPROM writes. Start paused and skip the programming delay for this session only.");
     private property <string> cards-hint: @tr("A copy may use a different free slot. A set can fill several slots. To keep the original slot, choose Restore previous card…");
     private property <bool> cards: setup.page == SetupPage.cards;
+    private property <bool> cheats: setup.page == SetupPage.cheats;
     private property <bool> received: setup.receipt.status != CardStatus.idle;
     private property <bool> overview: setup.page == SetupPage.overview;
     private property <bool> defaults-unreadable: root.overview && !root.setup.game && !root.setup.readable;
@@ -240,6 +259,19 @@ export component SetupPanel inherits FocusScope {
             : @tr("Create or import into unused slots shared across games. Import a 32 KiB card, Mupen64Plus .mpk or RetroArch .srm.");
     }
 
+    pure function cheat-hint() -> string {
+        return root.setup.status != SetupStatus.ready ? root.feedback(root.setup.status)
+            : root.setup.searching && root.setup.cheats-found == 0 ? @tr("No cheats match your search.")
+            : root.setup.searching && root.setup.cheats-found > root.setup.cheats.length
+                ? @tr("{} cheats found. These are the first {}.", root.setup.cheats-found, root.setup.cheats.length)
+            : root.setup.searching ? @tr("{n} cheat found" | "{n} cheats found" % root.setup.cheats-found)
+            : root.setup.cheats-total > root.setup.cheats.length
+                ? @tr("Turn on the cheats you want from {}, then choose the game. These are the first {} of {}. Search to find the others.", root.setup.cheat-file, root.setup.cheats.length, root.setup.cheats-total)
+            : @tr("Turn on the cheats you want from {}, then choose the game.", root.setup.cheat-file);
+    }
+
+    private property <bool> can-start: root.setup.unnamed || root.setup.cheats-on > 0;
+
     pure function hint() -> string {
         return root.memory ? @tr("Auto uses 8 MB unless the game declares it does not use the Expansion Pak.")
             : root.connection ? @tr("Auto uses the keyboard on port 1 and assigned gamepads. Connected keeps the controller present. Empty disconnects the controller and its Pak.")
@@ -290,7 +322,7 @@ export component SetupPanel inherits FocusScope {
             font-weight: 700;
             text: root.setup.status == SetupStatus.saving
                     ? (root.cards ? @tr("Saving cards…") : @tr("Saving settings…"))
-                : (root.overview || root.cards || root.game-boy-pick) && root.setup.status == SetupStatus.picker-failed
+                : (root.overview || root.cards || root.cheats || root.game-boy-pick) && root.setup.status == SetupStatus.picker-failed
                     ? @tr("File picker unavailable")
                 : root.overview && root.setup.status == SetupStatus.changed ? @tr("Changed for this window")
                 : root.overview && root.setup.status == SetupStatus.reset ? @tr("Using built-in setup")
@@ -298,6 +330,7 @@ export component SetupPanel inherits FocusScope {
                 : root.overview && root.setup.uncertain ? @tr("Earlier game settings")
                 : root.overview ? (root.setup.game ? @tr("Next launch of this game") : @tr("Game setup"))
                 : root.cards ? @tr("Controller Pak files")
+                : root.cheats ? @tr("Choose cheats")
                 : root.memory ? @tr("Console memory")
                 : root.connection ? @tr("Controller {} connection", root.seat + 1)
                 : @tr("Controller {} accessory", root.seat + 1);
@@ -317,7 +350,11 @@ export component SetupPanel inherits FocusScope {
                     color: root.defaults-unreadable || (root.cards && root.setup.receipt.failed) ? Theme.error : Theme.secondary;
                     text: root.defaults-unreadable ? @tr("Couldn’t read the defaults. {}", root.feedback(root.setup.status))
                         : root.cards ? root.card-hint()
+                        : root.cheats ? root.cheat-hint()
                         : root.overview || root.game-boy-pick ? root.feedback(root.setup.status) : root.hint();
+                    // Speak the result while the search field has focus.
+                    accessible-live-region: root.cheats && root.setup.searching
+                        ? AccessibleLiveness.polite : AccessibleLiveness.off;
                 }
                 if root.cards && !root.received : Setting {
                     enabled: !root.busy && !root.setup.blocked;
@@ -351,7 +388,7 @@ export component SetupPanel inherits FocusScope {
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.choose, root.seat, SetupChoice.inherit, token); }
                 }
-                for value in root.overview || root.cards ? [] : root.options : Setting {
+                for value in root.overview || root.cards || root.cheats ? [] : root.options : Setting {
                     enabled: !root.busy;
                     text: value == SetupChoice.auto && root.setup.game && !root.connection
                         ? root.automatic(root.setup.ports[root.seat].automatic)
@@ -360,6 +397,53 @@ export component SetupPanel inherits FocusScope {
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.choose, root.seat, value, token); }
+                }
+                if root.cheats : Setting {
+                    enabled: !root.busy && root.can-start;
+                    text: @tr("Choose the game…");
+                    note: @tr("{n} cheat on" | "{n} cheats on" % root.setup.cheats-on);
+                    preferred: root.focus-target == SetupAction.cheat-game;
+                    viewport: root.viewport;
+                    accessible-description: root.can-start ? self.note : @tr("Turn on a cheat first.");
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.cheat-game, 0, SetupChoice.auto, token); }
+                }
+                if root.cheats && root.setup.unnamed : Detail {
+                    text: @tr("Codes without a name in this file are always on.");
+                }
+                if root.cheats && root.setup.cheats-total > 10 : FocusScope {
+                    focus-on-click: false;
+                    focus-on-tab-navigation: false;
+                    key-pressed(event) => {
+                        // An unfinished composition owns its keys.
+                        if (event.text == Key.Escape && !event.repeat && (field.text != "" || field.composing)) {
+                            if (!field.composing) { field.clear(); }
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    height: field.height;
+                    field := SearchField {
+                        width: 100%;
+                        label: @tr("Search cheats");
+                        enabled: !root.busy;
+                        edited(text) => { root.cheat-search(text); }
+                        // Neither key turns a cheat on. The list needs its own press.
+                        leave => { root.action(SetupAction.cheat-list, 0, SetupChoice.auto, root.setup.key); }
+                    }
+                }
+                for cheat[index] in root.cheats ? root.setup.cheats : [] : Setting {
+                    enabled: !root.busy && cheat.broken == 0;
+                    text: cheat.broken > 0 ? cheat.name
+                        : cheat.on ? @tr("{} · On", cheat.name) : @tr("{} · Off", cheat.name);
+                    note: cheat.broken > 0 ? @tr("Can’t be used because of line {}.", cheat.broken) : "";
+                    preferred: root.focus-target == SetupAction.cheat && root.seat == index;
+                    viewport: root.viewport;
+                    accessible-description: self.note;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.cheat, index, SetupChoice.auto, token); }
                 }
                 if root.setup.page == SetupPage.accessory && !root.setup.game : Setting {
                     enabled: !root.busy;
@@ -616,7 +700,8 @@ export component SetupPanel inherits FocusScope {
     changed overview => {
         if (root.setup.page != SetupPage.closed && !root.overview) {
             scroll.content-y = 0px;
-            bottom.focus();
+            // The cheats page starts at its own first step.
+            if (!root.cheats) { bottom.focus(); }
         }
     }
 }

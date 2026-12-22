@@ -11,7 +11,7 @@ use std::{
 
 use slint::{ComponentHandle, SharedString, winit_030::WinitWindowAccessor};
 
-use pinch64_player::{AddOn, Pending, Phase, Played};
+use pinch64_player::{AddOn, CheatFile, Pending, Phase, Played, Problem};
 
 use super::Desktop;
 use crate::{AppWindow, PlayerMessages, SetupAction};
@@ -21,6 +21,8 @@ pub(super) enum Launch {
     Play,
     Patched,
     Cheats,
+    // The game for the cheats chosen in Game setup.
+    CheatGame,
     Paused,
     Buffered,
     Import,
@@ -33,7 +35,10 @@ pub(super) enum Launch {
 impl Launch {
     /// Starts playing, and Home lists the game after that.
     fn ordinary(self) -> bool {
-        matches!(self, Self::Play | Self::Patched | Self::Cheats)
+        matches!(
+            self,
+            Self::Play | Self::Patched | Self::Cheats | Self::CheatGame
+        )
     }
 }
 
@@ -100,8 +105,18 @@ impl GameOpen {
 // the worker to open the game if either selection was cancelled.
 enum Selection {
     Game(PathBuf),
-    With { game: PathBuf, add_on: AddOn },
-    Import { game: PathBuf, source: PathBuf },
+    With {
+        game: PathBuf,
+        add_on: AddOn,
+    },
+    /// A file with named cheats to choose from first.
+    Cheats(PathBuf, CheatFile),
+    /// A cheat file that no choice makes usable.
+    Unusable(Problem),
+    Import {
+        game: PathBuf,
+        source: PathBuf,
+    },
     Restore(PathBuf),
     Cards(PathBuf),
     GameBoy(PathBuf),
@@ -121,6 +136,7 @@ async fn choose(
             .add_filter(text.get_all_files().as_str(), &["*"])
     };
     let mut source = None;
+    let mut add_on = None;
     let title = match mode {
         Launch::Play => text.get_open_title(),
         Launch::Paused => text.get_paused_title(),
@@ -166,21 +182,34 @@ async fn choose(
             if desktop.upgrade()?.borrow().closing {
                 return None;
             }
-            source = Some(patch.path().to_owned());
+            add_on = Some(AddOn::Patch(patch.path().to_owned()));
             text.get_patch_game_title()
         }
         Launch::Cheats => {
             let cheats = dialog(
                 text.get_cheats_title(),
                 text.get_cheats_filter(),
-                &["txt", "TXT"],
+                &["txt", "TXT", "cht", "CHT"],
             )
             .pick_file()
             .await?;
             if desktop.upgrade()?.borrow().closing {
                 return None;
             }
-            source = Some(cheats.path().to_owned());
+            let file = cheats.path().to_owned();
+            // Codes past the smaller memory wait for the game's setup.
+            match pinch64_player::cheat_file(&file, true) {
+                Err(problem) => return Some(Selection::Unusable(problem)),
+                Ok(cheats) if !cheats.cheats().is_empty() => {
+                    return Some(Selection::Cheats(file, cheats));
+                }
+                Ok(_) => {}
+            }
+            add_on = Some(AddOn::Cheats { file, on: None });
+            text.get_cheats_game_title()
+        }
+        Launch::CheatGame => {
+            add_on = Some(desktop.upgrade()?.borrow().setup.chosen_cheats()?);
             text.get_cheats_game_title()
         }
         Launch::Import => {
@@ -203,17 +232,10 @@ async fn choose(
         .await?
         .path()
         .to_owned();
-    Some(match source {
-        None => Selection::Game(game),
-        Some(patch) if mode == Launch::Patched => Selection::With {
-            game,
-            add_on: AddOn::Patch(patch),
-        },
-        Some(cheats) if mode == Launch::Cheats => Selection::With {
-            game,
-            add_on: AddOn::Cheats(cheats),
-        },
-        Some(source) => Selection::Import { game, source },
+    Some(match (add_on, source) {
+        (Some(add_on), _) => Selection::With { game, add_on },
+        (None, Some(source)) => Selection::Import { game, source },
+        (None, None) => Selection::Game(game),
     })
 }
 
@@ -237,11 +259,15 @@ impl Desktop {
         &mut self,
         ui: &AppWindow,
         path: PathBuf,
-        add_on: Option<AddOn>,
+        mut add_on: Option<AddOn>,
         source: GameOpen,
     ) -> bool {
         if !self.idle() {
             return false;
+        }
+        // A launcher names no cheats, so it gets the player's last choice.
+        if let (GameOpen::CommandLine, Some(AddOn::Cheats { file, on })) = (&source, &mut add_on) {
+            *on = self.recents.cheats_on(file, Some(&path));
         }
         let name = game_name(ui, &file_name(&path), add_on.as_ref());
         self.message = SharedString::default();
@@ -346,6 +372,14 @@ impl Desktop {
                     self.open(ui, game, Some(add_on), GameOpen::Picker(mode));
                     return;
                 }
+                Ok(Some(Selection::Cheats(file, cheats))) => {
+                    let on = self.recents.cheats_on(&file, None);
+                    self.setup.choose_cheats(&self.view, file, &cheats, on);
+                }
+                Ok(Some(Selection::Unusable(problem))) => {
+                    self.setup.return_home();
+                    self.message = super::problem_message(ui, problem);
+                }
                 Ok(Some(Selection::Import { game, source })) if self.idle() => {
                     self.recover(ui, source, Some(game));
                     return;
@@ -446,4 +480,170 @@ fn a_fullscreen_start_waits_for_the_command_line_session() {
             .iter()
             .all(|entered| !entered)
     );
+}
+
+#[cfg(slint_inspection)]
+#[test]
+fn cheats_are_chosen_from_their_file_before_the_game() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::Model;
+    use slint::platform::{Key, WindowEvent};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile");
+    let file = root.path().join("cheats.cht");
+    std::fs::write(
+        &file,
+        "cheats = 3\n\
+         cheat0_desc = \"Lives\"\ncheat0_code = \"80001000 0063\"\n\
+         cheat1_desc = \"Broken\"\ncheat1_code = \"12001000 0063\"\n\
+         cheat2_desc = \"Health\"\ncheat2_code = \"80001001 0063\"\n",
+    )
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    let startup = crate::startup::Startup {
+        profile,
+        brand: None,
+        game: None,
+        exit_after_game: false,
+        fullscreen: false,
+        add_on: None,
+    };
+    let app = Desktop::connect(&ui, startup).unwrap();
+    ui.window().set_size(slint::LogicalSize::new(640., 600.));
+    ui.show().unwrap();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
+    let tap = |key: Key| {
+        let text: SharedString = key.into();
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        settle();
+    };
+    let row = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap_or_else(|| panic!("no {label}"))
+    };
+    // This backend has no native chooser, so stand in for its answer.
+    let pick = |action, mode, answer| {
+        let mut desktop = app.borrow_mut();
+        let desktop = &mut *desktop;
+        let begun = desktop
+            .setup
+            .begin_launch(&desktop.view, action, ui.get_setup().key);
+        assert!(begun == Some(mode));
+        desktop.finish_pick(&ui, mode, Ok(answer));
+    };
+    let listed = || {
+        let cheats = pinch64_player::cheat_file(&file, true).unwrap();
+        Some(Selection::Cheats(file.clone(), cheats))
+    };
+    let on = || match app.borrow().setup.chosen_cheats() {
+        Some(AddOn::Cheats { on, .. }) => on,
+        _ => None,
+    };
+    row("Game setup…").invoke_accessible_default_action();
+    settle();
+    pick(SetupAction::OpenCheats, Launch::Cheats, listed());
+    settle();
+    // The file has them all off, so the first usable one has the focus.
+    assert_eq!(row("Choose the game…").accessible_enabled(), Some(false));
+    assert_eq!(row("Broken").accessible_enabled(), Some(false));
+    let reason = row("Broken").accessible_description().unwrap();
+    assert!(reason.contains("line 5"), "{reason}");
+    tap(Key::Return);
+    assert_eq!(on(), Some(vec!["Lives".to_owned()]));
+    // The row stays in use while it changes, and the broken one comes last.
+    tap(Key::Return);
+    assert_eq!(on(), None);
+    let last = ui.get_setup().cheats.row_data(2).unwrap();
+    assert_eq!(last.name, "Broken");
+    tap(Key::Tab);
+    tap(Key::Return);
+    assert_eq!(on(), Some(vec!["Health".to_owned()]));
+    row("Health · On");
+    assert_eq!(row("Choose the game…").accessible_enabled(), Some(true));
+    // Cancelling the game's chooser keeps the choice.
+    pick(SetupAction::CheatGame, Launch::CheatGame, None);
+    settle();
+    assert_eq!(on(), Some(vec!["Health".to_owned()]));
+    row("Back").invoke_accessible_default_action();
+    settle();
+    assert_eq!(ui.get_setup().page, crate::SetupPage::Overview);
+
+    // The last choice from this file returns with the focus on the next step.
+    let played = Played {
+        path: root.path().join("game.z64"),
+        digest: None,
+        add_on: Some(AddOn::Cheats {
+            file: file.clone(),
+            on: Some(vec!["Broken".into(), "Health".into()]),
+        }),
+    };
+    app.borrow_mut().recents.remember(played);
+    pick(SetupAction::OpenCheats, Launch::Cheats, listed());
+    settle();
+    assert_eq!(on(), Some(vec!["Health".to_owned()]));
+    assert_eq!(ui.get_setup().focus, SetupAction::CheatGame);
+    row("Back").invoke_accessible_default_action();
+    settle();
+
+    // A long file shows its first cheats, and a search finds the others.
+    let long: String = (0..200)
+        .map(|n| format!("cheat{n}_desc = \"Item {n}\"\ncheat{n}_code = \"80001000 0001\"\n"))
+        .collect();
+    std::fs::write(&file, format!("cheats = 200\n{long}")).unwrap();
+    pick(SetupAction::OpenCheats, Launch::Cheats, listed());
+    settle();
+    let search = |text: &str| {
+        row("Search cheats").set_accessible_value(text);
+        settle();
+    };
+    let found = || {
+        (
+            ui.get_setup().cheats_found,
+            ui.get_setup().cheats.row_count(),
+        )
+    };
+    assert_eq!(found(), (200, 50));
+    search("ITEM 19");
+    assert_eq!(found(), (12, 12));
+    row("12 cheats found");
+    // Down in the field asks for the first result, which takes its own press.
+    ui.invoke_setup_action(
+        SetupAction::CheatList,
+        0,
+        crate::SetupChoice::Auto,
+        ui.get_setup().key,
+    );
+    settle();
+    assert_eq!(on(), None);
+    tap(Key::Return);
+    assert_eq!(on(), Some(vec!["Item 19".to_owned()]));
+    // It stays on when a search leaves it out, and comes first after that.
+    search("199");
+    assert_eq!(found(), (1, 1));
+    assert_eq!(on(), Some(vec!["Item 19".to_owned()]));
+    search("nothing");
+    assert_eq!(found(), (0, 0));
+    row("No cheats match your search.");
+    search("");
+    row("Item 19 · On");
+    assert_eq!(found(), (200, 50));
+    row("Back").invoke_accessible_default_action();
+    settle();
+
+    // A file that can't be used returns to Home with the reason.
+    let answer = Some(Selection::Unusable(Problem::ReadCheats));
+    pick(SetupAction::OpenCheats, Launch::Cheats, answer);
+    settle();
+    assert_eq!(ui.get_setup().page, crate::SetupPage::Closed);
+    let reason = ui.global::<PlayerMessages>().get_read_cheats();
+    assert_eq!(app.borrow().message, reason);
+    Desktop::finish(app).unwrap();
+    ui.hide().unwrap();
 }

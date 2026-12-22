@@ -214,7 +214,8 @@ with the cheats they were saved with. A cheat file can name the
 cartridge revisions it is for and is refused on any other. The Slint player
 opens a game with a cheat file and keeps that play's progress apart
 ([play a game with cheats](../crates/pinch64-slint/README.md#play-a-game-with-cheats)).
-It can't yet turn single cheats on and off.
+Its list turns single cheats on and off before the game starts, from a file
+with named cheats or a RetroArch `.cht` file, but not during play.
 
 Keep original content identity, ordered patch recipe/effective content,
 guest-affecting runtime configuration and visual-asset/preset identity separate.

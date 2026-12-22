@@ -448,14 +448,20 @@ downloads patches.
 
 ## Play a game with cheats
 
-Put GameShark codes in a text file, one on each line. `#` starts a comment:
+Put GameShark codes in a text file, one on each line. A name in brackets
+starts a cheat you can turn on and off, and `#` starts a comment:
 
 ```text
 # Example only: use codes made for your game and version
+[Infinite lives]
 80123456 0063
+
+[Jump higher with L]
 D0123457 0020
 81123458 2400
 ```
+
+RetroArch `.cht` files work too.
 
 Open **Game setup…** on Home, choose **Open with cheats…**, pick that file,
 then the game. A launcher can pass the file instead:
@@ -464,9 +470,17 @@ then the game. A launcher can pass the file instead:
 pinch64 --cheats "/path/to/cheats.txt" "/path/to/game.z64"
 ```
 
-Every code in the file is on for the whole game. To turn cheats off, end the
-game and open it without the file; to change them, edit the file and open it
-again. Each game's name shows its cheat file, and **Recent games** lists it
+If the file names its cheats, a list comes between the file and the game. Turn
+on the ones you want, then choose the game. A long list shows its first 50
+cheats, those that are on before the others, and **Search cheats** finds the
+rest. The list starts as you last left
+it for that file, or as the file has it: named cheats in a text file are on,
+and a `.cht` file says for each. Codes without a name are always on. With
+`--cheats` there is no list, so the game starts with your last choice for it.
+
+The chosen cheats stay on for the whole game. To change them, end the game
+and choose **Open with cheats…** again; to play without, open the game
+without the file. Each game's name shows its cheat file, and **Recent games** lists it
 apart from the ordinary game.
 
 A cheat can change what the game saves, and turning it off does not undo
@@ -483,14 +497,15 @@ only, so they can't put a save into that folder. They also can't tell that a
 copied or older save comes from play with cheats: if you choose one, it
 becomes ordinary progress.
 
-If a line can't be used, Home says which one and nothing starts. The
+A cheat with a line that can't be used stays off, and the list names the
+line. In codes without a name, such a line starts nothing. The
 [cheat reference](../../docs/TESTING.md#cheat-pilot) lists the supported
 codes and explains `cartridge` lines, which tie a file to a game version.
 Codes that wait for the GameShark button (88, 89, A8 and A9) are accepted
 but do nothing here yet, since the player has no such button. Cheats can't
-be combined with a patch, and RetroArch `.cht` files are not read. Pinch64
-neither finds cheats nor checks that they work: a code for another version
-of a game can crash it.
+be combined with a patch, and cheats from RetroArch's own memory search don't
+work. Pinch64 neither finds cheats nor checks that they work: a code for
+another version of a game can crash it.
 
 ## Choose the hardware
 

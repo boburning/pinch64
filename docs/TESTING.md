@@ -4655,6 +4655,12 @@ and snapshots and movies bind the cartridge already.
 `cartridge_lines_name_the_revisions_the_codes_are_for` covers the parser
 and the match.
 
+A line `[NAME]` names the codes after it as one cheat, and the runner applies
+every named cheat. A RetroArch `.cht` file is read too: the runner applies the
+cheats it enables. RetroArch's own memory cheats (`cheatN_handler = 1`) can't
+be used. `pinch64_host::cheats::CheatFile` lists the cheats of either file for
+a player to choose from, and its tests cover both forms.
+
 Boot-time F0/F1 codes are cached stores made once per boot: at the first
 request boundary after a cold boot or reset that finds the VI enabled,
 before the other codes, where mupen64plus-core makes them at its first VI.
