@@ -123,7 +123,7 @@ and restores to before a code change. It also runs an RSP wait for the RDP
 with its laps passed and with every lap run, and compares the machines.
 `tests/polls.rs` compares waits with laps passed against the same words run
 one at a time, for several word costs and slice lengths. The loops include
-ones that only look like a wait. Two lap counts are written by hand.
+ones that only look like a wait. Some lap counts are written by hand.
 
 The reference CPU is also what runs refused instructions, so agreement with it
 is not independent. nemu64-test, whose expectations come from hardware, is the
