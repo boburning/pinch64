@@ -5571,19 +5571,40 @@ fn code_replay_needs_a_store_even_when_the_word_is_zero() {
 
 #[test]
 fn code_replay_export_requires_all_eight_words_before_the_fill() {
-    check_sc_export(false);
-    check_sc_export(true);
+    let ll = 0xc109_0000; // ll t1, 0(t0)
+    let sc = 0xe109_0000; // sc t1, 0(t0)
+    check_sc_export("replay-missed-sc", &[ll, sc], 0);
+    // SW writes the same bytes before SC.
+    check_sc_export("replay-earlier-sw", &[ll, 0xad09_0000, sc], 0);
 }
 
-fn check_sc_export(earlier_store: bool) {
-    let scratch = Scratch::new("replay-before-fill");
+#[test]
+fn code_replay_export_requires_the_last_visit_to_the_same_sw() {
+    // The loop visits SW twice. Omitting LL redirects only the second
+    // visit to scratch. The first SW already supplied the same zero word.
+    check_sc_export(
+        "replay-repeated-sw",
+        &[
+            0xc109_0020, // ll t1, 32(t0)
+            0xe109_0020, // sc t1, 32(t0)
+            0x250a_0000, // addiu t2, t0, 0
+            0x240b_0001, // addiu t3, zero, 1
+            0x0009_6140, // sll t4, t1, 5
+            0xad40_0000, // loop: sw zero, 0(t2)
+            0x250a_0020, // addiu t2, t0, 32
+            0x014c_5023, // subu t2, t2, t4
+            0x1560_fffc, // bne t3, zero, loop
+            0x256b_ffff, // addiu t3, t3, -1
+        ],
+        5,
+    );
+}
+
+fn check_sc_export(name: &str, stores: &[u32], repeated_steps: u32) {
+    let scratch = Scratch::new(name);
     let mut code = vec![0x3c08_a000, 0x3508_0000 | BUILT]; // t0 = uncached BUILT
     let ll = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
-    code.push(0xc109_0000); // ll t1, 0(t0)
-    if earlier_store {
-        code.push(0xad09_0000); // sw t1, 0(t0) writes the same bytes as SC
-    }
-    code.push(0xe109_0000); // sc t1, 0(t0)
+    code.extend_from_slice(stores);
     code.extend((4u32..32).step_by(4).map(|offset| 0xad00_0000 | offset));
     code.extend([
         0xbd14_0000, // cache Fill I, 0(t0)
@@ -5619,7 +5640,7 @@ fn check_sc_export(earlier_store: bool) {
         assert_eq!(json["memory"][0]["sha256"], sha256_hex(&expected));
         let replay = json["code_replay"].take();
         assert_eq!(replay["segments"], 1);
-        assert_eq!(replay["captured_steps"], (end - start) / 4);
+        assert_eq!(replay["captured_steps"], (end - start) / 4 + repeated_steps);
         assert_eq!(replay["replayed_steps"], replay["captured_steps"]);
         for key in ["register_mismatches", "exit_mismatches", "dropped"] {
             assert_eq!(replay[key], 0);
@@ -5641,7 +5662,7 @@ fn check_sc_export(earlier_store: bool) {
         assert_eq!(counts["partial_versions"], u32::from(matched != 8));
         (json, std::fs::read(record).unwrap())
     };
-    // Without LL, replay's SC fails. Neither a matching SW before it nor
+    // Without LL, replay's SC fails. Neither an earlier identical SW nor
     // the one after the fill can verify that word. The guest stays the same.
     assert_eq!(capture(ll, 8), capture(ll + 4, 7));
 }
