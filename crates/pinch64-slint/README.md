@@ -390,7 +390,9 @@ They are saved in the profile at once and apply to every game. To keep other
 choices for one game, set **Picture settings** to **This game** first. It starts
 from what you see, and the rows below it then change only that game. A changed
 or patched copy counts as another game. **Every game** discards the game's own
-choices and returns to the shared ones.
+choices and returns to the shared ones. If the row says it couldn't read this
+game's settings, the rows below change every game. To repair that, delete the
+game's `display-….bin` in the profile, which is named by its SHA-256.
 
 None of these change the game, its internal resolution, its own filtering or screenshots.
 

@@ -386,6 +386,13 @@ pub struct Observation {
     /// The cheats of a game opened with a cheat file. It keeps its progress
     /// apart, even with all of them off.
     pub cheats: Option<Arc<GameCheats>>,
+    /// How the frontend should draw the picture: the game's own settings, or
+    /// else the shared ones. The service, its frames and screenshots don't
+    /// use it.
+    pub display: DisplaySettings,
+    /// Whether the open game has display settings of its own. None without a
+    /// game, or if its file can't be read, so it uses the shared ones.
+    pub own_display: Option<bool>,
     pub audio_unavailable: bool,
     pub audio_health: AudioHealth,
     pub pacing_health: PacingHealth,
@@ -2219,6 +2226,11 @@ impl Player {
                     save_digest: output.save_digest,
                     source_digest: output.source_digest,
                     cheats: output.cheats.clone(),
+                    display: output.game_display.own.unwrap_or(self.display),
+                    own_display: output
+                        .game_display
+                        .readable
+                        .then_some(output.game_display.own.is_some()),
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
@@ -3112,6 +3124,16 @@ struct Opened {
     game_ports: Option<GamePorts>,
     game_display: GameDisplay,
     cheats: Option<Arc<GameCheats>>,
+}
+
+impl Opened {
+    fn publish(self, output: &mut Output) -> Active {
+        output.game_ports = self.game_ports;
+        output.game_ports_uncertain = false;
+        output.game_display = self.game_display;
+        output.cheats = self.cheats;
+        self.active
+    }
 }
 
 /// How the open game overrides the shared display settings.
@@ -4082,27 +4104,18 @@ fn run(
                 output.source_digest = source;
                 match result {
                     Ok((opened, usage, start)) => {
-                        let Opened {
-                            active: mut session,
-                            game_ports,
-                            game_display,
-                            cheats,
-                        } = opened;
+                        let mut session = opened.publish(&mut output);
                         if std::env::var_os("PINCH64_INPUT_DIGEST").is_some_and(|v| v == "1") {
                             output.input_digest = Some(pinch64_host::InputDigest::default());
                         }
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.native_rsp = Some(session.session.native_rsp());
                         output.active_presence = session.presence;
-                        output.game_ports = game_ports;
-                        output.game_display = game_display;
-                        output.game_ports_uncertain = false;
                         output.expansion_active = session.session.hardware().expansion_pak;
                         output.buffered_eeprom =
                             session.session.hardware().eeprom_mode == EepromMode::Buffered;
                         output.expansion_conflict = usage.required() && !output.expansion_active;
                         output.save_digest = session.session.cartridge_sha256();
-                        output.cheats = cheats;
                         output.save_board = board;
                         output.installed_paks = PakChoice::installed(&session.session);
                         output.game_card_available = session.progress.game_card_available();

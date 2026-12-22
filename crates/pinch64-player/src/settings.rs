@@ -262,25 +262,19 @@ impl Player {
         self.queue_settings(profile, Change::Speed { old, next })
     }
 
-    /// How the window should draw the picture: the game's own settings, or
-    /// else the shared ones. It is for the frontend: the service, its frames
-    /// and screenshots don't use it.
+    /// The display settings in use, as in Observation::display.
     pub fn display(&self) -> display::Settings {
         self.game_display().0.own.unwrap_or(self.display)
-    }
-
-    /// Whether the open game has display settings of its own. None without a
-    /// game, or if its file can't be read, so it uses the shared ones.
-    pub fn own_display(&self) -> Option<bool> {
-        let (game, _) = self.game_display();
-        game.readable.then_some(game.own.is_some())
     }
 
     /// Give the paused game its own display settings, starting from those in
     /// use, or return it to the shared ones. On acceptance, wait for
     /// Observation::edit_result before another edit.
-    pub fn set_own_display(&mut self, profile: &Path, own: bool) -> bool {
-        let next = own.then(|| self.display());
+    pub fn toggle_own_display(&mut self, profile: &Path) -> bool {
+        let next = match self.game_display().0.own {
+            None => Some(self.display),
+            Some(_) => None,
+        };
         self.change_game_display(profile, next)
     }
 
@@ -300,7 +294,7 @@ impl Player {
         if !self.can_edit_bindings() {
             return false;
         }
-        if self.own_display() == Some(true) {
+        if self.game_display().0.own.is_some() {
             return self.change_game_display(profile, Some(next));
         }
         let old = self.display;
