@@ -12,5 +12,6 @@ tools/bench/rdpq-fixed-work.patch whitespace=-blank-at-eol
 tools/bench/sdl-pgo-observations.patch whitespace=-blank-at-eol
 *.z64 binary
 *.elf binary
+*.bps binary
 crates/pinch64-headless/tests/fixtures/libdragon-rdp-scene/COPYING.NEWLIB -whitespace
 site/catalog/*.dat -text whitespace=cr-at-eol linguist-vendored=true

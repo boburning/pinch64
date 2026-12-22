@@ -46,6 +46,10 @@ export struct ProgressView {
 export struct RecentGame {
     label: string,
     folder: string,
+    // The patch it is played with, if any.
+    patch: string,
+    // `folder` is then where the patch was.
+    patch-missing: bool,
     found: bool,
 }
 

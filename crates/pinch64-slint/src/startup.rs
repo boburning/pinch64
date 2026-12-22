@@ -27,6 +27,11 @@ pub struct Options {
     #[arg(long, requires = "game")]
     fullscreen: bool,
 
+    /// Apply this BPS patch to GAME before it starts. The files stay as
+    /// they are, and the patched game has its own cartridge save.
+    #[arg(long, value_name = "FILE", requires = "game")]
+    patch: Option<PathBuf>,
+
     /// Open a cartridge image or ZIP.
     #[arg(value_name = "GAME")]
     game: Option<PathBuf>,
@@ -36,6 +41,7 @@ pub struct Startup {
     pub profile: PathBuf,
     pub brand: Option<PathBuf>,
     pub game: Option<PathBuf>,
+    pub patch: Option<PathBuf>,
     pub exit_after_game: bool,
     pub fullscreen: bool,
 }
@@ -66,6 +72,7 @@ impl Options {
             profile,
             brand: self.brand_dir.as_deref().map(absolute).transpose()?,
             game: self.game.as_deref().map(absolute).transpose()?,
+            patch: self.patch.as_deref().map(absolute).transpose()?,
             exit_after_game: self.exit_after_game,
             fullscreen: self.fullscreen,
         })
@@ -88,6 +95,7 @@ mod tests {
             "--brand-dir",
             "--exit-after-game",
             "--fullscreen",
+            "--patch",
             "[GAME]",
         ] {
             assert!(help.to_string().contains(token));
@@ -99,6 +107,7 @@ mod tests {
             // A launcher names the game it waits for.
             ["pinch64", "--exit-after-game", "--brand-dir=b"],
             ["pinch64", "--fullscreen", "--profile=p"],
+            ["pinch64", "--patch=x.bps", "--profile=p"],
         ] {
             assert!(Options::try_parse_from(args).is_err());
         }
@@ -112,6 +121,8 @@ mod tests {
             "new player",
             "--brand-dir",
             "brand",
+            "--patch",
+            "new.bps",
             "game.zip",
         ])
         .unwrap()
@@ -121,6 +132,7 @@ mod tests {
         assert_eq!(paths.profile, here.join("new player"));
         assert_eq!(paths.brand, Some(here.join("brand")));
         assert_eq!(paths.game, Some(here.join("game.zip")));
+        assert_eq!(paths.patch, Some(here.join("new.bps")));
     }
 
     #[test]

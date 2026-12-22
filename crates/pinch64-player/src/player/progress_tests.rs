@@ -282,6 +282,7 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
             eeprom_mode: EepromMode::Timed,
             recovery: None,
             game: game.clone(),
+            patch: None,
             profile: profile.clone(),
             expansion: None,
             presence: [Presence::Auto; gamepad::PORTS],

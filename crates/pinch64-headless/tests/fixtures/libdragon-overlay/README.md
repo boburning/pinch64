@@ -14,6 +14,12 @@ IS-Viewer. `overlay.elf` is the same build's ELF without DWARF, for
   `bdb794689cbcd3bd1b7767745ddd1195167eab708e82260595f18dde954d87a7`.
 - `overlay.elf`: 139,192 bytes, SHA-256
   `bed3465da1bb1b12d230665860044d8ba8262ba4f94a8757ed1253cd4320c278`.
+- `patched.bps`: 54 bytes, SHA-256
+  `2c63ffc506573db832cf72f83b1232d13c45aab2980ae01fed431b40e91f3ec2`. A BPS patch for
+  `overlay.z64` that changes only the header: the title and an ED declaration
+  of a 4 Kbit EEPROM. A short script wrote it from the format's description,
+  with zlib's CRC-32 and none of Pinch64's code. Its result has SHA-256
+  `a527865b0c2ef69f5c83890067ff77821ac9266354f570730bd915a753efd8fe`.
 - Source: [`src/overlay.c`](src/overlay.c) and the [`Makefile`](Makefile)
   are original Pinch64 work under GPL-3.0-or-later.
 

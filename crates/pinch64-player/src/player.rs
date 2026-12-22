@@ -191,6 +191,10 @@ pub enum Problem {
     /// The same Game Boy cartridge was chosen for two Transfer Paks, or
     /// another window is using its save.
     GameBoyInUse,
+    /// The patch can't be read, is damaged or makes no game.
+    ReadPatch,
+    /// The patch was made for another game or revision.
+    OtherPatch,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -349,6 +353,8 @@ pub struct Observation {
     pub conflicts: u32,
     pub writes: WriteStatus,
     pub save_digest: [u8; 32],
+    /// The game's file, which `save_digest` differs from under a patch.
+    pub source_digest: [u8; 32],
     pub audio_unavailable: bool,
     pub audio_health: AudioHealth,
     pub pacing_health: PacingHealth,
@@ -562,6 +568,8 @@ pub struct OpenGame {
     eeprom_mode: EepromMode,
     recovery: Option<PathBuf>,
     game: PathBuf,
+    /// Applied to `game` before anything else looks at it.
+    patch: Option<PathBuf>,
     profile: PathBuf,
     expansion: Option<bool>,
     presence: [Presence; gamepad::PORTS],
@@ -826,6 +834,7 @@ struct Output {
     conflicts: u32,
     writes: WriteStatus,
     save_digest: [u8; 32],
+    source_digest: [u8; 32],
     expansion_active: bool,
     expansion_conflict: bool,
     save_board: Option<SaveBoard>,
@@ -1408,15 +1417,26 @@ impl Player {
         } else {
             Start::Play
         };
-        self.launch(game, profile, recovery, start, buffered)
+        self.launch(game, None, profile, recovery, start, buffered)
+    }
+
+    /// Play what this BPS patch makes of the game. It has its own progress,
+    /// and neither file changes.
+    pub fn open_patched(&mut self, game: PathBuf, patch: PathBuf, profile: PathBuf) -> bool {
+        self.launch(game, Some(patch), profile, None, Start::Play, false)
     }
 
     /// Prepare a positional launch while the desktop is still coming up.
     /// Only this request needs a signal before playing. Normal opens and
     /// paused starts do not depend on the existence of a window.
-    pub fn open_during_startup(&mut self, game: PathBuf, profile: PathBuf) -> bool {
+    pub fn open_during_startup(
+        &mut self,
+        game: PathBuf,
+        patch: Option<PathBuf>,
+        profile: PathBuf,
+    ) -> bool {
         let (ready, wait) = mpsc::channel();
-        if !self.launch(game, profile, None, Start::AwaitWindow(wait), false) {
+        if !self.launch(game, patch, profile, None, Start::AwaitWindow(wait), false) {
             return false;
         }
         self.startup = Some(ready);
@@ -1433,6 +1453,7 @@ impl Player {
     fn launch(
         &mut self,
         game: PathBuf,
+        patch: Option<PathBuf>,
         profile: PathBuf,
         recovery: Option<PathBuf>,
         start: Start,
@@ -1454,6 +1475,7 @@ impl Player {
             },
             recovery,
             game,
+            patch,
             profile,
             expansion: self.expansion,
             presence: self.presence,
@@ -2101,6 +2123,7 @@ impl Player {
                     conflicts: output.conflicts,
                     writes: output.writes,
                     save_digest: output.save_digest,
+                    source_digest: output.source_digest,
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
@@ -3541,7 +3564,7 @@ fn pause_for_paks(output: &mut Output, remaining: &mut u8, idle: bool) -> bool {
 // Never keep a writer or an open game file while waiting for a choice.
 enum RecoveryMedia {
     Cartridge {
-        request: OpenGame,
+        request: Box<OpenGame>,
         row: Option<usize>,
     },
     Card {
@@ -3802,7 +3825,7 @@ fn run(
                     let output = recovery_prompt(
                         &mut recovery_choice,
                         RecoveryMedia::Cartridge {
-                            request,
+                            request: Box::new(request),
                             row: member,
                         },
                         image.sha256(),
@@ -3812,8 +3835,14 @@ fn run(
                     continue;
                 }
                 let mut digest = [0; 32];
+                let mut source = [0; 32];
                 let mut board = None;
-                let result = prepared.and_then(|(request, image)| {
+                let result = prepared.and_then(|(request, mut image)| {
+                    source = image.sha256();
+                    if let Some(patch) = &request.patch {
+                        image = content::patched(&image, patch, &exchange.cancel_open)
+                            .map_err(content_problem)?;
+                    }
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);
                     }
@@ -3842,6 +3871,7 @@ fn run(
                 if exchange.cancel_open.load(Ordering::Relaxed) {
                     continue;
                 }
+                output.source_digest = source;
                 match result {
                     Ok(((mut session, game_ports), usage, start)) => {
                         if std::env::var_os("PINCH64_INPUT_DIGEST").is_some_and(|v| v == "1") {
@@ -4181,6 +4211,8 @@ fn content_problem(error: content::Error) -> Problem {
         content::Error::Limit(_) => Problem::ArchiveLimit,
         content::Error::NoGame => Problem::ArchiveNoGame,
         content::Error::Changed | content::Error::UnknownSelection => Problem::ArchiveChanged,
+        content::Error::Patch(_) => Problem::ReadPatch,
+        content::Error::OtherPatch => Problem::OtherPatch,
         content::Error::Cancelled => Problem::None,
     }
 }

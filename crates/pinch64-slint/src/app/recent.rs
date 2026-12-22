@@ -20,6 +20,11 @@ pub(super) fn file_label(game: &Path) -> String {
         .into_owned()
 }
 
+/// A game's own file, and its patch.
+fn files(game: &Played) -> impl Iterator<Item = &Path> {
+    std::iter::once(&*game.path).chain(game.patch.as_deref())
+}
+
 type Probe = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// Looks for files without waiting for them. A dead network drive can hold
@@ -96,8 +101,9 @@ pub(super) struct Recents {
     /// Whether a missing game is worth one look through the games folder.
     search: bool,
     /// The game of the last accepted ordinary open, until it plays or ends,
-    /// and whether it was picked from several in a ZIP.
-    starting: Option<(PathBuf, bool)>,
+    /// and whether it was picked from several in a ZIP. Its digest comes
+    /// with its session.
+    starting: Option<(Played, bool)>,
     /// Remembering a game waits for storage, so it runs off the event
     /// thread. One write at a time keeps the order of sessions.
     writing: Option<JoinHandle<()>>,
@@ -138,15 +144,17 @@ impl Recents {
     }
 
     fn lists(&self, path: &Path) -> bool {
-        self.games().iter().any(|game| game.path == path)
+        self.games()
+            .iter()
+            .any(|game| files(game).any(|file| file == path))
     }
 
     /// Look again for every game, such as after a drive returns. Answers
     /// arrive through `observe`.
     pub(super) fn look(&mut self) {
         self.search = true;
-        for game in self.recent.games() {
-            self.checks.look(&game.path);
+        for file in self.recent.games().iter().flat_map(files) {
+            self.checks.look(file);
         }
     }
 
@@ -187,12 +195,18 @@ impl Recents {
         // file then has another name in turn.
         let mut next = 0;
         while let Some((game, path)) = moves.get(next) {
-            let replaced = self.games().iter().find(|other| {
-                other.path == *path
-                    && other.digest != game.digest
-                    && !moves.iter().any(|(moving, _)| moving == *other)
-            });
-            moves.extend(replaced.and_then(new_place));
+            // With and without a patch, one file can have several entries.
+            let replaced: Vec<_> = self
+                .games()
+                .iter()
+                .filter(|other| {
+                    other.path == *path
+                        && other.digest != game.digest
+                        && !moves.iter().any(|(moving, _)| moving == *other)
+                })
+                .filter_map(new_place)
+                .collect();
+            moves.extend(replaced);
             next += 1;
         }
         if moves.is_empty() {
@@ -255,8 +269,13 @@ impl Recents {
 
     /// Any accepted open replaces the last one. Only an ordinary open
     /// names its game, which is remembered once its session starts.
-    pub(super) fn opening(&mut self, game: Option<PathBuf>) {
+    pub(super) fn opening(&mut self, game: Option<Played>) {
         self.starting = game.map(|game| (game, false));
+    }
+
+    /// The patch of the ordinary open under way, if it has one.
+    pub(super) fn opening_patch(&self) -> Option<&Path> {
+        self.starting.as_ref()?.0.patch.as_deref()
     }
 
     /// Follow one observation. True when the list changed.
@@ -269,15 +288,15 @@ impl Recents {
         match phase {
             _ if self.starting.is_none() || !self.readable => answered,
             Phase::Playing | Phase::Paused => {
-                let (path, several) = self.starting.take().expect("checked above");
-                let game = Played {
-                    path,
-                    digest: (!several).then_some(view.save_digest),
-                };
+                let (mut game, several) = self.starting.take().expect("checked above");
+                game.digest = (!several).then_some(view.source_digest);
                 self.recent = self.recent.with(&game);
                 // It has just been read, whatever an older look still finds.
-                self.checks.doubt(&game.path);
-                self.missing.retain(|missing| *missing != game.path);
+                for file in files(&game) {
+                    self.checks.doubt(file);
+                }
+                self.missing
+                    .retain(|missing| !files(&game).any(|file| file == missing));
                 self.write(profile, move |profile| {
                     let _ = Recent::add(profile, &game);
                 });
@@ -286,11 +305,14 @@ impl Recents {
             Phase::Home if pending != Pending::None => answered,
             // A failed or cancelled open, or a start that never played.
             _ => {
-                if let Some((game, _)) = self.starting.take()
-                    && self.lists(&game)
-                {
-                    self.search = true;
-                    self.checks.look(&game);
+                if let Some((game, _)) = self.starting.take() {
+                    for file in files(&game)
+                        .filter(|file| self.lists(file))
+                        .collect::<Vec<_>>()
+                    {
+                        self.search = true;
+                        self.checks.look(file);
+                    }
                 }
                 answered
             }
@@ -305,7 +327,7 @@ impl Recents {
     }
 
     pub(super) fn forget(&mut self, profile: &Path, row: usize) -> bool {
-        let Some(game) = self.games().get(row).map(|game| game.path.clone()) else {
+        let Some(game) = self.games().get(row).cloned() else {
             return false;
         };
         self.finish();
@@ -314,8 +336,13 @@ impl Recents {
             return false;
         };
         self.recent = recent;
-        self.checks.doubt(&game);
-        self.missing.retain(|missing| *missing != game);
+        // Another entry can still need one of its files.
+        for file in files(&game) {
+            if !self.lists(file) {
+                self.checks.doubt(file);
+                self.missing.retain(|missing| missing != file);
+            }
+        }
         // Rebuild every row, so the one that takes focus is created anew
         // even if another player added a game in the meantime.
         self.rows.set_vec(self.rows());
@@ -342,34 +369,44 @@ impl Recents {
     }
 
     fn rows(&self) -> Vec<RecentGame> {
-        let name = |game: &Path| file_label(game);
-        let folder = |game: &Path| {
-            game.parent()
+        let folder = |file: &Path| {
+            file.parent()
                 .map(|folder| folder.to_string_lossy().into_owned())
                 .unwrap_or_default()
         };
-        let games: Vec<_> = self.games().iter().map(|game| &*game.path).collect();
-        games
+        // Entries that would read the same name the folder of what differs.
+        let name = |game: &Played| files(game).map(file_label).collect::<Vec<_>>();
+        let label = |file: &Path, shared: bool| {
+            let shown = file_label(file);
+            if !shared {
+                return shown;
+            }
+            let last = file.parent().and_then(Path::file_name);
+            let last = last.map_or_else(|| folder(file), |f| f.to_string_lossy().into_owned());
+            format!("{shown} ({last})")
+        };
+        self.games()
             .iter()
-            .map(|&game| {
-                let shown = name(game);
-                // Name the folder when two games share a file name.
-                let shared = games.iter().filter(|other| name(other) == shown).count() > 1;
-                let place = folder(game);
-                let label = if shared {
-                    let last = game
-                        .parent()
-                        .and_then(Path::file_name)
-                        .map(|f| f.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| place.clone());
-                    format!("{shown} ({last})")
-                } else {
-                    shown
+            .map(|game| {
+                let alike = || {
+                    self.games()
+                        .iter()
+                        .filter(|other| name(other) == name(game))
                 };
+                let shared = alike().any(|other| other.path != game.path);
+                let patched = alike().any(|other| other.patch != game.patch);
+                let missing = |file: &Path| self.missing.iter().any(|gone| gone == file);
+                let gone = files(game).find(|file| missing(file));
                 RecentGame {
-                    label: label.into(),
-                    folder: place.into(),
-                    found: !self.missing.iter().any(|missing| missing == game),
+                    label: label(&game.path, shared).into(),
+                    folder: folder(gone.unwrap_or(&game.path)).into(),
+                    patch_missing: gone.is_some_and(|gone| gone != game.path),
+                    patch: game
+                        .patch
+                        .as_deref()
+                        .map(|patch| label(patch, patched).into())
+                        .unwrap_or_default(),
+                    found: gone.is_none(),
                 }
             })
             .collect()
@@ -388,6 +425,7 @@ mod tests {
         Played {
             path: path.to_owned(),
             digest: None,
+            patch: None,
         }
     }
 
@@ -398,7 +436,7 @@ mod tests {
             pinch64_player::Player::connect(&directory.path().join("other"), || {}).unwrap();
         let mut view = player.observe(false);
         player.finish().unwrap();
-        (view.phase, view.pending, view.save_digest) = (phase, pending, ID);
+        (view.phase, view.pending, view.source_digest) = (phase, pending, ID);
         view
     }
 
@@ -440,7 +478,7 @@ mod tests {
         // A failed or cancelled open leaves the list alone, and so does a
         // start that stopped before any play.
         for end in [Phase::Home, Phase::Interrupted] {
-            recents.opening(Some(game.clone()));
+            recents.opening(Some(at(&game)));
             assert!(!recents.observe(profile, &seen(Phase::Home, Pending::Opening)));
             assert!(!recents.observe(profile, &seen(end, Pending::None)));
             assert!(!recents.observe(profile, &seen(Phase::Playing, Pending::None)));
@@ -449,14 +487,14 @@ mod tests {
 
         // An open that failed before the first observation leaves nothing
         // for the next open that is not ordinary, such as Open paused.
-        recents.opening(Some(game.clone()));
+        recents.opening(Some(at(&game)));
         assert!(!recents.observe(profile, &seen(Phase::Home, Pending::None)));
         recents.opening(None);
         assert!(!recents.observe(profile, &seen(Phase::Home, Pending::Opening)));
         assert!(!recents.observe(profile, &seen(Phase::Paused, Pending::None)));
         assert!(!profile.exists());
 
-        recents.opening(Some(game.clone()));
+        recents.opening(Some(at(&game)));
         assert!(!recents.observe(profile, &seen(Phase::Home, Pending::Choosing)));
         assert!(recents.observe(profile, &seen(Phase::Paused, Pending::None)));
         // A ZIP with several games has no single content.
@@ -467,7 +505,7 @@ mod tests {
         // The game is written off the event thread.
         recents.finish();
         assert_eq!(load(profile).games(), [at(&game)]);
-        recents.opening(Some(game.clone()));
+        recents.opening(Some(at(&game)));
         assert!(recents.observe(profile, &seen(Phase::Playing, Pending::None)));
         assert_eq!(recents.games()[0].digest, Some(ID));
         recents.finish();
@@ -511,7 +549,7 @@ mod tests {
         assert!(rows(&recents)[0].1);
         // An open that failed looks again for its game alone.
         std::fs::remove_file(&second).unwrap();
-        recents.opening(Some(second.clone()));
+        recents.opening(Some(at(&second)));
         recents.observe(profile, &seen(Phase::Home, Pending::Opening));
         assert!(recents.checks.waiting.is_empty());
         recents.observe(profile, &seen(Phase::Home, Pending::None));
@@ -585,7 +623,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let profile = directory.path();
         let (mut recents, release, looks) = stuck(profile);
-        recents.opening(Some(profile.join("stuck.z64")));
+        recents.opening(Some(at(&profile.join("stuck.z64"))));
         assert!(recents.observe(profile, &seen(Phase::Playing, Pending::None)));
         release.send(false).unwrap();
         release.send(true).unwrap();
@@ -605,7 +643,7 @@ mod tests {
         std::fs::write(&game, b"").unwrap();
         let mut recents = load(profile);
         assert!(!recents.readable() && recents.games().is_empty());
-        recents.opening(Some(game));
+        recents.opening(Some(at(&game)));
         assert!(!recents.observe(profile, &seen(Phase::Playing, Pending::None)));
         recents.finish();
         assert!(!recents.readable());
@@ -620,6 +658,7 @@ mod tests {
         let known = Played {
             path: old.clone(),
             digest: Some(ID),
+            patch: None,
         };
         Recent::add(profile, &known).unwrap();
         Recent::add(profile, &at(&profile.join("unknown.z64"))).unwrap();
@@ -650,7 +689,7 @@ mod tests {
         recents.look();
         checked(&mut recents);
         assert!(recents.wants_search());
-        recents.opening(Some(new.clone()));
+        recents.opening(Some(at(&new)));
         recents.observe(profile, &seen(Phase::Home, Pending::None));
         checked(&mut recents);
         assert!(recents.wants_search());
@@ -664,6 +703,7 @@ mod tests {
         let game = |name: &str, digest| Played {
             path: file(name),
             digest: Some([digest; 32]),
+            patch: None,
         };
         Recent::add(profile, &game("a", 1)).unwrap();
         Recent::add(profile, &game("b", 2)).unwrap();
@@ -676,6 +716,82 @@ mod tests {
         assert!(recents.relocate(profile, |digest| Some(if digest[0] == 1 { &b } else { &c })));
         assert_eq!(recents.games(), [game("c", 2), game("b", 1)]);
         assert!(!recents.any_gone());
+        recents.finish();
+        assert_eq!(load(profile).games(), recents.games());
+    }
+
+    #[test]
+    fn a_patched_game_needs_both_files_and_moves_with_its_own() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path();
+        let file = |name: &str| profile.join(name);
+        for folder in ["v1", "v2"] {
+            std::fs::create_dir(file(folder)).unwrap();
+            std::fs::write(file(folder).join("fix.bps"), b"").unwrap();
+        }
+        std::fs::write(file("game.z64"), b"").unwrap();
+        let with = |patch: Option<&str>| Played {
+            digest: Some(ID),
+            patch: patch.map(&file),
+            ..at(&file("game.z64"))
+        };
+        let mut recents = load(profile);
+        for patch in [None, Some("v1/fix.bps"), Some("v2/fix.bps")] {
+            recents.opening(Some(Played {
+                digest: None,
+                ..with(patch)
+            }));
+            assert!(recents.observe(profile, &seen(Phase::Playing, Pending::None)));
+        }
+        let listed = [
+            with(Some("v2/fix.bps")),
+            with(Some("v1/fix.bps")),
+            with(None),
+        ];
+        assert_eq!(recents.games(), listed);
+        let shown = |recents: &Recents| {
+            rows(recents);
+            let games = recents.model();
+            games
+                .iter()
+                .map(|game| (game.label.into(), game.patch.into(), game.found))
+                .collect::<Vec<(String, String, bool)>>()
+        };
+        let row = |label: &str, patch: &str, found| (label.into(), patch.into(), found);
+        // Only what differs names its folder.
+        assert_eq!(
+            shown(&recents),
+            [
+                row("game.z64", "fix.bps (v2)", true),
+                row("game.z64", "fix.bps (v1)", true),
+                row("game.z64", "", true),
+            ]
+        );
+        // Without its patch, that entry alone is missing. The game is there,
+        // so there is nothing to search for.
+        std::fs::remove_file(file("v1/fix.bps")).unwrap();
+        recents.look();
+        checked(&mut recents);
+        assert!(!recents.wants_search());
+        assert_eq!(
+            shown(&recents).iter().map(|row| row.2).collect::<Vec<_>>(),
+            [true, false, true]
+        );
+        let missing = recents.model().row_data(1).unwrap();
+        assert!(missing.patch_missing);
+        assert_eq!(missing.folder, file("v1").to_string_lossy().as_ref());
+        // Forgetting it leaves the others' file alone.
+        assert!(recents.forget(profile, 1));
+        std::fs::rename(file("game.z64"), file("new.z64")).unwrap();
+        recents.look();
+        checked(&mut recents);
+        assert!(recents.wants_search());
+        let new = file("new.z64");
+        assert!(recents.relocate(profile, |digest| (*digest == ID).then_some(&*new)));
+        assert_eq!(
+            shown(&recents),
+            [row("new.z64", "fix.bps", true), row("new.z64", "", true)]
+        );
         recents.finish();
         assert_eq!(load(profile).games(), recents.games());
     }

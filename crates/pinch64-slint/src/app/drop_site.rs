@@ -74,7 +74,7 @@ impl Offer {
                 return false;
             }
             app.drop_offer = None;
-            app.open(&ui, path, GameOpen::Drop)
+            app.open(&ui, path, None, GameOpen::Drop)
         })
     }
 }

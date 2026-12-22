@@ -7,7 +7,7 @@ import { CardMessages, CardReceipt, CardStatus } from "card-receipt.slint";
 export enum SetupPage { closed, overview, memory, connection, accessory, cards, paks, slot }
 export enum SetupAction {
     back, memory, connection, accessory, choose, pause, defaults, save, clear, cards, create-card, import-cards,
-    import-save, restore-card, open-paused, open-buffered, game-boy,
+    import-save, restore-card, open-patched, open-paused, open-buffered, game-boy,
     inspect, next-note, change-pak, remember, wait-idle,
 }
 export enum SetupChoice {
@@ -157,6 +157,7 @@ export component SetupPanel inherits FocusScope {
     private property <bool> busy: setup.status == SetupStatus.saving || setup.status == SetupStatus.choosing;
     private property <string> import-hint: @tr("Choose a save, then select the matching game or ZIP entry. Review any replacement before writing.");
     private property <string> restore-hint: @tr("Choose a .raw from this profile’s .mpk.previous folder or a .mpk with complete.sha256. Review the original slot and both paths before restoring the whole card.");
+    private property <string> patched-hint: @tr("Play a translation or other change that comes as a BPS patch. Your game file stays as it is, and the patched game keeps its own cartridge save.");
     private property <string> paused-hint: @tr("Start paused to copy saves before the game runs.");
     private property <string> buffered-hint: @tr("For homebrew that needs consecutive EEPROM writes. Start paused and skip the programming delay for this session only.");
     private property <string> cards-hint: @tr("A copy may use a different free slot. A set can fill several slots. To keep the original slot, choose Restore previous card…");
@@ -523,6 +524,19 @@ export component SetupPanel inherits FocusScope {
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.restore-card, 0, SetupChoice.auto, token); }
+                }
+                if root.overview && !root.setup.game : Detail {
+                    text: root.patched-hint;
+                }
+                if root.overview && !root.setup.game : Setting {
+                    text: @tr("Open with a patch…");
+                    preferred: root.focus-target == SetupAction.open-patched;
+                    viewport: root.viewport;
+                    enabled: !root.busy;
+                    accessible-description: root.patched-hint;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.open-patched, 0, SetupChoice.auto, token); }
                 }
                 if root.overview && !root.setup.game : Detail {
                     text: root.paused-hint;

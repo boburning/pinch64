@@ -38,7 +38,9 @@ work can proceed without closing every parent or qualifying every future host.
 M6-19 owns the [verified patch workflow](https://github.com/boburning/pinch64/issues/419)
 used by M6-25. Its patch slice can ship independently of the optional library.
 Headless runs apply exact-base BPS patches in order
-([exact-base patches](TESTING.md#exact-base-patches)).
+([exact-base patches](TESTING.md#exact-base-patches)), and the Slint player
+plays a game with one
+([play a game with a patch](../crates/pinch64-slint/README.md#play-a-game-with-a-patch)).
 M4-06 owns the [libretro integration](https://github.com/boburning/pinch64/issues/13):
 frontend shaders, output scaling, speed controls and save ownership stay with
 the frontend. Core-owned enhancements still require explicit capability and

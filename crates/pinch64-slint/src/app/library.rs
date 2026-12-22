@@ -677,7 +677,7 @@ impl Desktop {
                     // Home shows a failure, on Open game.
                     desktop.library.close(false);
                     desktop.listed_open = true;
-                    desktop.open(ui, game.path, GameOpen::Listed);
+                    desktop.open(ui, game.path, None, GameOpen::Listed);
                 }
             }
             LibraryAction::ChooseFolder => {
