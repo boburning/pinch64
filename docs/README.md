@@ -78,6 +78,7 @@ owns any later Discussions adoption.
 | Revisit the December 9 strategic audit | [Dated assessment, scores and risks](audits/2026-12-09-roadmap.md), [near-term evidence](IMPLEMENTATION_PLAN.md#near-term-evidence-and-parallel-work) |
 | Review architecture and portability findings | [December 11 assessment and owners](audits/2026-12-11-architecture.md), [near-term delivery](IMPLEMENTATION_PLAN.md#near-term-evidence-and-parallel-work) |
 | Apply the December 15 audit dispositions | [Speed, preview and compatibility follow-through](IMPLEMENTATION_PLAN.md#december-15-audit-follow-through), [audit record and proposals not adopted](audits/2026-12-15-roadmap.md) |
+| Review the December 22 native-builds proposal | [Proposed outcome, phases, gates and owner decisions](audits/2026-12-22-native-builds-proposal.md), [current D29/D30 direction](DECISIONS.md#d29-delivery-boundaries), [hybrid evidence](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel) |
 
 ## Find an implementation
 
