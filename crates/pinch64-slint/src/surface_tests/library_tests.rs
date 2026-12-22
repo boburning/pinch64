@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::{LibraryAction, LibraryStatus, PictureState};
+use i_slint_backend_testing::ElementRoot;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use std::path::Path;
 use std::time::Duration;
@@ -86,6 +87,70 @@ fn shows(ui: &AppWindow, text: &str) -> bool {
     ElementHandle::find_by_accessible_label(ui, text)
         .next()
         .is_some()
+}
+
+/// What a screen reader is told now, by the announcers and the status text.
+fn told(ui: &AppWindow) -> Vec<String> {
+    settle();
+    ui.root_element()
+        .query_descendants()
+        .match_predicate(|e| {
+            e.accessible_live_region() == Some(i_slint_backend_testing::AccessibleLiveness::Polite)
+        })
+        .find_all()
+        .iter()
+        .map(|e| e.accessible_label().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_requested_check_and_a_failure_are_announced() {
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let folder = directory.path().join("games");
+    std::fs::create_dir(&profile).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    pinch64_player::save_folder(&profile, &folder, None).unwrap();
+    let (ui, app) = connect(&profile);
+    button(&ui, "Games folder…").invoke_accessible_default_action();
+    checked(&ui, LibraryStatus::Ready);
+    // The list has focus and describes itself.
+    assert!(told(&ui).is_empty());
+
+    check_again(&ui, LibraryStatus::Ready);
+    assert_eq!(told(&ui), ["No games found in this folder."]);
+    // The same result again comes from a new element, or it stays silent.
+    let first = ui.get_library().told;
+    check_again(&ui, LibraryStatus::Ready);
+    assert_eq!(told(&ui), ["No games found in this folder."]);
+    assert_ne!(ui.get_library().told, first);
+
+    std::fs::write(folder.join("Beta.z64"), ROM).unwrap();
+    check_again(&ui, LibraryStatus::Ready);
+    assert_eq!(told(&ui), ["1 game"]);
+    // A search speaks for itself, and its end is not a new result.
+    ui.invoke_library_search("beta".into());
+    assert_eq!(ui.get_library().told, 0);
+    assert_eq!(told(&ui), ["1 game found"]);
+    // The same count again needs an announcer, and only one voice.
+    check_again(&ui, LibraryStatus::Ready);
+    assert_ne!(ui.get_library().told, 0);
+    assert_eq!(told(&ui), ["1 game found"]);
+    ui.invoke_library_search("".into());
+    assert!(told(&ui).is_empty());
+
+    // The test window has no native parent for a chooser.
+    button(&ui, "Choose folder…").invoke_accessible_default_action();
+    assert_eq!(told(&ui), ["Couldn’t open the file chooser."]);
+    let first = ui.get_library().told;
+    button(&ui, "Choose folder…").invoke_accessible_default_action();
+    assert_eq!(told(&ui), ["Couldn’t open the file chooser."]);
+    assert_ne!(ui.get_library().told, first);
+    check_again(&ui, LibraryStatus::Ready);
+    assert_eq!(told(&ui), ["1 game"]);
+    app::Desktop::finish(app).unwrap();
+    ui.hide().unwrap();
 }
 
 #[test]
