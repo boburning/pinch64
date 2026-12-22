@@ -418,14 +418,18 @@ export component AppWindow inherits Window {
                     // An interlaced picture has the lines of two fields. Use
                     // one field, so the size stays when a game switches.
                     property <length> lines: 1phx * (self.source.height > 300 ? self.source.height / 2 : self.source.height);
-                    property <bool> whole: root.screen.picture-size == PictureSize.whole && self.lines > 0px && self.fit >= self.lines;
+                    // Display scales such as 180% turn an exact multiple into
+                    // slightly less, so allow for that before rounding down.
+                    property <int> multiple: root.screen.picture-size == PictureSize.whole && self.lines > 0px
+                        ? floor(self.fit / self.lines + 0.001) : 0;
+                    property <bool> whole: self.multiple > 0;
                     property <bool> stretch: root.screen.picture-size == PictureSize.stretch;
                     height: self.stretch ? stage.height
-                        : self.whole ? floor(self.fit / self.lines) * self.lines : self.fit;
+                        : self.whole ? self.multiple * self.lines : self.fit;
                     width: self.stretch ? stage.width : self.height * 4 / 3;
-                    // A fraction of a pixel would blur or repeat a line.
+                    // Start on a whole pixel of the stage, for clean edges.
                     pure function centered(space: length) -> length {
-                        return self.whole ? floor(space / 2 / 1phx) * 1phx : space / 2;
+                        return self.whole ? floor(space / 2 / 1phx + 0.01) * 1phx : space / 2;
                     }
                     x: self.centered(stage.width - self.width);
                     y: self.centered(stage.height - self.height);

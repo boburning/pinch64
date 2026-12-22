@@ -1794,9 +1794,21 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
             "{choice:?} {window:?} {source:?}"
         );
     }
-    // Multiples count screen pixels, not logical ones.
-    assert_eq!(
-        shown(Whole, 1.5, (1280., 720.), (640, 240)),
-        [320, 60, 1280, 960]
-    );
+    // Multiples count screen pixels, not logical ones. Exact multiples stay
+    // exact at scales that 32-bit floats can't represent.
+    for (scale, window, lines, expected) in [
+        (1.5, (1920., 1080.), 240, [320, 60, 1280, 960]),
+        (1.8, (2560., 1440.), 240, [320, 0, 1920, 1440]),
+        (1.8, (3840., 2160.), 240, [480, 0, 2880, 2160]),
+        (1.4, (2560., 1440.), 288, [320, 0, 1920, 1440]),
+        (1.25, (2304., 1728.), 288, [0, 0, 2304, 1728]),
+        (1.75, (2560., 1600.), 240, [320, 80, 1920, 1440]),
+    ] {
+        let logical = (window.0 / scale, window.1 / scale);
+        assert_eq!(
+            shown(Whole, scale, logical, (640, lines)),
+            expected,
+            "{scale} {window:?} {lines}"
+        );
+    }
 }

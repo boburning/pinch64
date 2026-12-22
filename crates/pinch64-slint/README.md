@@ -370,7 +370,9 @@ You can see the effect behind the menu.
 - **Picture scaling.** **Smooth** (the default) blends neighboring pixels.
   **Sharp** keeps hard pixel edges. Together with Whole multiple every line
   is equally tall. Columns can still differ in width, for example with
-  288-line PAL pictures.
+  288-line PAL pictures. Without a usable graphics card, or with
+  `SLINT_BACKEND=winit-software`, the window always draws hard edges and
+  some lines can be a pixel taller.
 
 Both are saved in the profile at once and apply to every game. They do not
 change the game, its internal resolution, its own filtering or screenshots.
