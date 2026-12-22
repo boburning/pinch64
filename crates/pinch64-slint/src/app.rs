@@ -561,6 +561,7 @@ impl Desktop {
         self.player
             .set_fast_forward(game && self.keys.fast_forward());
         self.player.set_slow_motion(game && self.keys.slow_motion());
+        self.player.set_gameshark(game && self.keys.gameshark());
     }
 
     /// Without a native window, as in tests, nothing takes focus from it.

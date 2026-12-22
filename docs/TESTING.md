@@ -4728,7 +4728,9 @@ binds no cheats, as it binds no input: `--verify-trace` needs the same
 cheats, so `--cheats` conflicts with `--code-verify`.
 
 The Slint player reads the same file format (`--cheats FILE` or Game setup)
-and applies it before every field. It has no GameShark button. The player
+and applies it before every field. Its GameShark button is a
+held key and gamepad shortcut (`Player::set_gameshark`), covered by
+`the_gameshark_button_acts_while_held_on_every_kind_of_step`. The player
 service's `cheats` progress tests cover the separate progress folder, and
 `every_step_applies_the_cheats_and_a_restart_keeps_them` the session.
 

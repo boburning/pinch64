@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use pinch64_player::SpeedSettings;
+use pinch64_player::speed::{Control, Hotkey};
 use slint::winit_030::winit::keyboard::{Key, KeyCode, NamedKey};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -41,6 +42,8 @@ enum Held {
     FastForward,
     /// Holding the slow-motion key while the game has the keys.
     SlowMotion,
+    /// Holding the GameShark button while the game has the keys.
+    GameShark,
     Ui,
     Modified,
     Suppress,
@@ -62,7 +65,10 @@ impl Keys {
         // may activate a menu action or republish a key after a resume.
         for (key, held) in &mut self.down {
             if activation(*key)
-                || matches!(held, Held::Game(_) | Held::FastForward | Held::SlowMotion)
+                || matches!(
+                    held,
+                    Held::Game(_) | Held::FastForward | Held::SlowMotion | Held::GameShark
+                )
             {
                 *held = Held::Suppress;
             }
@@ -156,6 +162,17 @@ impl Keys {
             slot.insert(Held::Suppress);
             return true;
         }
+        // The GameShark button is only for a game in play.
+        if self.context == Context::Game
+            && function_code(logical) == Some(settings.key(Control::Hotkey(Hotkey::GameShark)))
+        {
+            slot.insert(if repeat {
+                Held::Suppress
+            } else {
+                Held::GameShark
+            });
+            return true;
+        }
         // Tab never moves focus out of the game, even when it is no
         // longer a speed key. Escape pauses for menu access.
         if self.context == Context::Game && key == KeyCode::Tab {
@@ -193,6 +210,7 @@ impl Keys {
                 Held::Game(_)
                 | Held::FastForward
                 | Held::SlowMotion
+                | Held::GameShark
                 | Held::Modified
                 | Held::Suppress,
             ) => true,
@@ -218,6 +236,14 @@ impl Keys {
                 .down
                 .values()
                 .any(|held| matches!(held, Held::SlowMotion))
+    }
+
+    /// Whether the GameShark button was pressed in the current game context
+    /// and is still held.
+    pub fn gameshark(&self) -> bool {
+        self.down
+            .values()
+            .any(|held| matches!(held, Held::GameShark))
     }
 
     pub fn mask(&self) -> u32 {
@@ -325,7 +351,6 @@ pub fn portable(key: KeyCode) -> Option<u8> {
 mod tests {
     use super::*;
     use KeyCode::*;
-    use pinch64_player::speed::{Control, Hotkey};
 
     const FAST_FORWARD: KeyCode = Tab;
     const SLOW_MOTION: KeyCode = F8;
@@ -606,6 +631,60 @@ mod tests {
         keys.release(KeyX);
         keys.press(KeyX, Mods::None, false, false, DEFAULT);
         assert_eq!(keys.mask(), 1 << 8);
+    }
+
+    #[test]
+    fn the_gameshark_button_is_held_only_in_the_game_and_never_toggles() {
+        let mut keys = Keys::default();
+        // A press in a menu belongs to the menu, even after play resumes.
+        keys.context(Context::Menu);
+        assert!(!keys.press(F7, Mods::None, false, false, DEFAULT));
+        keys.context(Context::Game);
+        assert!(!keys.gameshark());
+        keys.release(F7);
+        // A repeat of a press that this window never saw does nothing.
+        assert!(keys.press(F7, Mods::None, true, false, DEFAULT));
+        assert!(!keys.gameshark());
+        keys.release(F7);
+        for mods in [Mods::Shift, Mods::Other] {
+            assert!(keys.press(F7, mods, false, false, DEFAULT));
+            assert!(!keys.gameshark());
+            keys.release(F7);
+            assert!(!keys.gameshark());
+        }
+        // Game keys go on beside it, and it ends with its own release.
+        assert!(keys.press(F7, Mods::None, false, false, DEFAULT));
+        assert!(keys.press(KeyX, Mods::None, false, false, DEFAULT));
+        assert!(keys.gameshark() && keys.mask() != 0);
+        assert!(keys.release(KeyX));
+        assert!(keys.gameshark());
+        assert!(keys.release(F7));
+        assert!(!keys.gameshark());
+        // Pausing or losing the window lets go for good.
+        keys.press(F7, Mods::None, false, false, DEFAULT);
+        keys.context(Context::Menu);
+        keys.context(Context::Game);
+        assert!(!keys.gameshark());
+        keys.release(F7);
+        keys.press(F7, Mods::None, false, false, DEFAULT);
+        keys.clear();
+        assert!(!keys.gameshark());
+        // It follows its binding.
+        keys.context(Context::Game);
+        let moved = SpeedSettings::default()
+            .bind(Control::Hotkey(Hotkey::GameShark), 0xF5)
+            .unwrap();
+        for (key, held) in [(F7, false), (F5, true)] {
+            keys.press_mapped(
+                (key, &unremapped(key)),
+                moved,
+                Mods::None,
+                false,
+                false,
+                DEFAULT,
+            );
+            assert_eq!(keys.gameshark(), held);
+        }
     }
 
     #[test]

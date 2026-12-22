@@ -41,8 +41,8 @@ fn hand_row(layout: Option<KeyLayout>) -> i32 {
 }
 
 /// Rows 18 and 19 are the fast-forward and slow-motion keys, and rows 20
-/// to 24 the player hotkeys, in `SpeedSettings::controls` order.
-const PLAYER_ROWS: std::ops::Range<usize> = 18..25;
+/// to 25 the player hotkeys, in `SpeedSettings::controls` order.
+const PLAYER_ROWS: std::ops::Range<usize> = 18..26;
 
 fn control(row: usize) -> Option<Control> {
     SpeedSettings::controls().nth(row.checked_sub(PLAYER_ROWS.start)?)
@@ -379,7 +379,7 @@ mod tests {
             row_code(24, KeyCode::Backquote, &Key::Character("`".into())),
             None
         );
-        assert_eq!(row_code(25, KeyCode::F3, &f3), None);
+        assert_eq!(row_code(26, KeyCode::F3, &f3), None);
     }
 
     #[test]
@@ -392,16 +392,16 @@ mod tests {
         // The other control's key swaps them.
         let swapped = speed_change(defaults, 19, key::TAB).unwrap();
         assert_eq!((swapped.fast_key, swapped.slow_key), (key::F8, key::TAB));
-        // Rows 20 to 24: quick save, quick load, frame advance, screenshot
-        // and fullscreen.
-        for (row, default) in (20..25).zip(Hotkey::DEFAULTS) {
+        // Rows 20 to 25: quick save, quick load, frame advance, screenshot,
+        // fullscreen and the GameShark button.
+        for (row, default) in (20..26).zip(Hotkey::DEFAULTS) {
             assert_eq!(defaults.key(control(row).unwrap()), default);
         }
         let quick = speed_change(defaults, 20, key::F9).unwrap();
         assert_eq!(quick.hotkeys[..3], [key::F9, key::F1, key::F2]);
         // Frame advance can't move to Tab, so fast-forward can't take F9.
         assert_eq!(speed_change(defaults, 18, key::F9), None);
-        assert_eq!(speed_change(defaults, 25, 0xF3), None);
+        assert_eq!(speed_change(defaults, 26, 0xF3), None);
     }
 
     #[test]
@@ -472,7 +472,7 @@ mod tests {
     fn hotkeys_reach_the_window_as_its_function_keys() {
         use slint::Model;
         use slint::platform::Key;
-        let keys = hotkey_keys([0xF1, 0xFC, 0xF5, 0xF9, 0x09]);
+        let keys = hotkey_keys([0xF1, 0xFC, 0xF5, 0xF9, 0x09, 0xF7]);
         let text = |key: Key| SharedString::from(key);
         assert_eq!(
             keys.iter().collect::<Vec<_>>(),
@@ -481,7 +481,8 @@ mod tests {
                 text(Key::F12),
                 text(Key::F5),
                 text(Key::F9),
-                SharedString::default()
+                SharedString::default(),
+                text(Key::F7)
             ]
         );
     }
