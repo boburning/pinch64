@@ -136,15 +136,15 @@ impl DataCache {
     /// Put every valid line's bytes over `output`, which holds RDRAM from
     /// physical address 0, as [`Self::held`] would choose between a line
     /// and its alias: lines at an alias index first, then lines at the
-    /// index their own physical address selects. Only lines whose
-    /// addresses `answered` accepts are copied, so a line filled where no
-    /// RDRAM device answers stays out, as [`Self::held`]'s callers refuse
-    /// such addresses. Clean lines count too, even when a DMA has since
-    /// written RDRAM behind them, as for a cached load.
+    /// index their own physical address selects. Use `copy` only for
+    /// addresses the memory map answers. This excludes lines filled
+    /// outside installed RDRAM. Clean lines count too, even when a
+    /// DMA has since written RDRAM behind them, as for a cached load.
     pub(crate) fn overlay_for_host(
         &self,
         output: &mut [u8],
-        answered: impl Fn(PhysicalAddress) -> bool,
+        map: RdramMap,
+        copy: impl Fn(&mut [u8], &[u8]),
     ) {
         for own in [false, true] {
             for (index, line) in self.lines.iter().enumerate() {
@@ -153,7 +153,7 @@ impl DataCache {
                 }
                 let physical = backing_address(index, line.tag);
                 if (Self::index(VirtualAddress(u64::from(physical.0))) == index) != own
-                    || !answered(physical)
+                    || map.range(physical, LINE_BYTES).is_none()
                 {
                     continue;
                 }
@@ -161,7 +161,8 @@ impl DataCache {
                 let start = physical.0 as usize;
                 let end = output.len().min(start + LINE_BYTES);
                 if let Some(bytes) = output.get_mut(start..end) {
-                    bytes.copy_from_slice(&line.data[..bytes.len()]);
+                    let len = bytes.len();
+                    copy(bytes, &line.data[..len]);
                 }
             }
         }
