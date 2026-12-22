@@ -1438,3 +1438,62 @@ fn a_double_click_opens_a_game_in_either_list() {
     assert_eq!(opened.take(), [(crate::LibraryAction::Open, 1, "2".into())]);
     ui.hide().unwrap();
 }
+
+#[test]
+fn the_search_cursor_stays_in_view() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(640., 480.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_library(crate::LibraryView {
+        showing: true,
+        folder: "/games".into(),
+        selected: -1,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    draw(&ui);
+    let field = ElementHandle::find_by_accessible_label(&ui, "Search games")
+        .next()
+        .unwrap();
+    // The cursor is what blinks.
+    let blinking = || {
+        let shot = || {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(200));
+            ui.window().take_snapshot().unwrap()
+        };
+        let first = shot();
+        (0..6).any(|_| shot().as_slice() != first.as_slice())
+    };
+    draw(&ui);
+    assert!(!blinking(), "another control has focus");
+    for rtl in [false, true] {
+        ui.global::<Theme>().set_rtl(rtl);
+        for text in ["", "abc", &"a long name ".repeat(12)] {
+            field.set_accessible_value(text);
+            draw(&ui);
+            // Click where the text is not, unless it fills the field.
+            let (at, size) = (field.absolute_position(), field.size());
+            let position = slint::LogicalPosition::new(
+                at.x + size.width * if rtl { 0.2 } else { 0.8 },
+                at.y + size.height / 2.,
+            );
+            let button = slint::platform::PointerEventButton::Left;
+            ui.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            for end in [Key::Home, Key::End] {
+                keystroke(&ui, end);
+                draw(&ui);
+                assert!(blinking(), "right to left: {rtl}, {} letters", text.len());
+            }
+        }
+    }
+    ui.hide().unwrap();
+}

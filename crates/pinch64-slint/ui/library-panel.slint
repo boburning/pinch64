@@ -65,19 +65,24 @@ component SearchField inherits Rectangle {
         x: 10px + (Theme.rtl && reset.visible ? reset.width : 0px);
         width: parent.width - 20px - (reset.visible ? reset.width : 0px);
         clip: true;
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: MouseCursor.text;
+            clicked => { input.focus(); }
+        }
         input := TextInput {
             // Keep the cursor in view in a long search.
             private property <length> shift;
-            x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.shift));
-            // Leave room for a cursor at the end, also on the right.
-            width: max(parent.width - self.text-cursor-width, self.preferred-width);
+            // The input clips to its own width, so that has room for a cursor
+            // at the end. In right-to-left, it is only as wide as its text.
+            x: self.width < parent.width ? parent.width - self.width : min(0px, max(parent.width - self.width, self.shift));
+            width: max(Theme.rtl ? 0px : parent.width, self.preferred-width + self.text-cursor-width);
             height: parent.height;
             single-line: true;
             enabled: root.enabled;
             color: root.enabled ? Theme.control-text : Theme.disabled-text;
             selection-background-color: Theme.selection;
             selection-foreground-color: Theme.selection-text;
-            horizontal-alignment: Theme.reading;
             vertical-alignment: center;
             accessible-role: none;
             cursor-position-changed(cursor) => {
@@ -248,8 +253,9 @@ export component LibraryPanel inherits Rectangle {
                     wrap: word-wrap;
                     accessible-role: text;
                     accessible-label: self.text;
-                    // Speak the result of a search while the field has focus.
-                    accessible-live-region: root.library.searching ? AccessibleLiveness.polite : AccessibleLiveness.off;
+                    // Speak the result of a search while the field has focus,
+                    // but not the progress of a check over the typing.
+                    accessible-live-region: root.library.searching && (root.counting || !root.checking) ? AccessibleLiveness.polite : AccessibleLiveness.off;
                 }
                 field := SearchField {
                     label: @tr("Search games");
