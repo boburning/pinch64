@@ -10,9 +10,9 @@
 //! `pinch64_core::flat` for the execution contract.
 
 mod prepare;
+pub mod region;
 mod rsp;
 mod rsp_code;
-pub mod region;
 
 use pinch64_core::flat::{self, Contract, FlatBurst, FlatEngine, FlatExit, FlatRsp};
 use prepare::{Installed, Preparer};
@@ -141,7 +141,6 @@ pub struct Counters {
     pub rsp_native: u64,
     pub rsp_modules: u64,
     pub rsp_from_cache: u64,
-    pub rsp_images: u64,
     /// Code writes that hit lines holding prepared code.
     pub code_stores: u64,
     pub regions_installed: u64,
@@ -271,14 +270,12 @@ pub fn report_field_cpu() {
     if !*WANTED {
         return;
     }
-    let count = |counter: &std::sync::atomic::AtomicU64| {
-        counter.load(std::sync::atomic::Ordering::Relaxed)
-    };
+    let count =
+        |counter: &std::sync::atomic::AtomicU64| counter.load(std::sync::atomic::Ordering::Relaxed);
     let thread = clock_ns(libc::CLOCK_THREAD_CPUTIME_ID);
     eprintln!(
         "fieldcpu {} {} {} {} {}",
-        thread
-            - UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
+        thread - UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
         clock_ns(libc::CLOCK_MONOTONIC),
         count(&flat::GRAPHICS_TASKS),
         count(&flat::FULL_SYNCS),

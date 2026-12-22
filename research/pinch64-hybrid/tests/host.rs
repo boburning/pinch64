@@ -221,8 +221,7 @@ impl Run {
             .is_some_and(|every| self.pauses.is_multiple_of(every))
         {
             let mut machine = self.host.machine();
-            let snapshot =
-                Snapshot::from_bytes(&self.machine.snapshot_bytes(), &machine).unwrap();
+            let snapshot = Snapshot::from_bytes(&self.machine.snapshot_bytes(), &machine).unwrap();
             machine.restore(&snapshot);
             self.machine = machine;
         }

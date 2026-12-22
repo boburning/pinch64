@@ -32,6 +32,9 @@ const MAX_BLOCK: usize = 48;
 const LEARN_AFTER: u16 = 16;
 /// Prepared or refused modules after which no more are made.
 const MAX_MODULES: usize = 512;
+/// IMEM contents whose entry tables are kept, most recent first. Programs
+/// differ in what earlier ones left behind, so there is no natural end.
+const MAX_IMAGES: usize = 64;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Kind {
@@ -184,9 +187,7 @@ impl Module {
                 self.write_block(leader, leaders, &mut open, &mut out);
             }
         }
-        out.push_str(
-            "out:\n  c->left = left;\n  c->pc = pc;\n  return why;\n}\n",
-        );
+        out.push_str("out:\n  c->left = left;\n  c->pc = pc;\n  return why;\n}\n");
         out
     }
 
@@ -390,9 +391,9 @@ pub(crate) struct RspCode {
     worker: Option<JoinHandle<()>>,
     in_flight: usize,
     modules: Vec<Prepared>,
+    /// The current one first.
     images: Vec<Image>,
     generation: Option<u64>,
-    current: usize,
     known: HashSet<u64>,
     withhold: Option<u64>,
     counters: Counters,
@@ -421,7 +422,10 @@ impl RspCode {
             .name("hybrid-prepare".into())
             .spawn(move || {
                 for (module, source) in incoming {
-                    if outgoing.send(compile(&directory, &module, &source)).is_err() {
+                    if outgoing
+                        .send(compile(&directory, &module, &source))
+                        .is_err()
+                    {
                         return;
                     }
                 }
@@ -435,7 +439,6 @@ impl RspCode {
             modules: Vec::new(),
             images: Vec::new(),
             generation: None,
-            current: 0,
             known: HashSet::new(),
             withhold: options.withhold,
             counters: Counters::default(),
@@ -460,18 +463,19 @@ impl RspCode {
 
     /// The entry table for the IMEM contents that `generation` names.
     pub(crate) fn select(&mut self, generation: u64, memory: &[u8; 0x2000]) -> *mut usize {
-        if self.in_flight != 0 {
-            while let Ok(prepared) = self.results.try_recv() {
-                self.receive(prepared);
-            }
-        }
         if self.generation != Some(generation) {
+            if self.in_flight != 0 {
+                while let Ok(prepared) = self.results.try_recv() {
+                    self.receive(prepared);
+                }
+            }
             let imem = &memory[0x1000..];
-            self.current = self
+            let found = self
                 .images
                 .iter()
                 .position(|image| image.imem[..] == *imem)
                 .unwrap_or_else(|| {
+                    self.images.truncate(MAX_IMAGES - 1);
                     self.images.push(Image {
                         imem: Box::new(imem.try_into().expect("4 KiB")),
                         table: Box::new([UNKNOWN; WORDS]),
@@ -480,8 +484,7 @@ impl RspCode {
                     self.images.len() - 1
                 });
             // Images recur in short cycles, so keep recent ones in front.
-            self.images[..=self.current].rotate_right(1);
-            self.current = 0;
+            self.images[..=found].rotate_right(1);
             self.generation = Some(generation);
         }
         self.images[0].table.as_mut_ptr()
@@ -504,7 +507,7 @@ impl RspCode {
 
     /// The code for an entry that the table leaves open.
     fn find(&mut self, pc: u32) -> usize {
-        let image = &mut self.images[self.current];
+        let image = &mut self.images[0];
         let index = pc as usize / 4;
         let found = self.modules.iter().rev().find(|prepared| {
             prepared.module.entries.contains(&(pc as u16)) && prepared.module.matches(&image.imem)
@@ -526,7 +529,7 @@ impl RspCode {
 
     /// Prepare every entry of the current image that has been seen often.
     fn request(&mut self) {
-        let image = &mut self.images[self.current];
+        let image = &mut self.images[0];
         let mut entries: BTreeSet<u16> = (0..WORDS)
             .filter(|&index| image.heat[index] >= LEARN_AFTER / 2)
             .map(|index| 4 * index as u16)
@@ -562,7 +565,6 @@ impl RspCode {
         counters.rsp_modules = self.counters.rsp_modules;
         counters.rsp_from_cache = self.counters.rsp_from_cache;
         counters.compile_failures += self.counters.compile_failures;
-        counters.rsp_images = self.images.len() as u64;
     }
 }
 
