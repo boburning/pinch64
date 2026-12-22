@@ -460,7 +460,11 @@ impl Desktop {
             {
                 self.show_recents();
             }
-            if !self.library.showing() && self.recents.wants_search() {
+            // Also when the last check was left before it could tell.
+            if !self.library.showing()
+                && (self.recents.wants_search()
+                    || self.recents.any_gone() && self.library.interrupted())
+            {
                 self.library.search_hidden(&self.profile);
             }
         }
@@ -962,9 +966,7 @@ impl Desktop {
                 _ => {}
             }
         }
-        let recents =
-            self.recents
-                .observe(&self.profile, next.phase, next.pending, next.save_digest);
+        let recents = self.recents.observe(&self.profile, &next);
         // A drive may have returned during play.
         if next.phase == Phase::Home && self.view.phase != Phase::Home {
             self.recents.look();

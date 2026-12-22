@@ -125,22 +125,27 @@ impl Recent {
         Self { games }
     }
 
-    /// The list with this game at another path, in the same place. The game
-    /// leaves the list when that path is on it already.
-    pub fn moved(&self, game: &Played, path: &Path) -> Self {
-        let mut moved = self.clone();
-        let Some(index) = self.games.iter().position(|known| known == game) else {
-            return moved;
-        };
-        if encode(path).is_none() {
-            return moved;
+    /// The list with these games at other paths, all at once, so that they
+    /// can trade places. Two games at one path become one, in the higher
+    /// place, and what moved there is what the file holds.
+    pub fn moved(&self, moves: &[(Played, PathBuf)]) -> Self {
+        let mut games: Vec<Played> = Vec::new();
+        for game in &self.games {
+            let path = moves
+                .iter()
+                .find(|(moving, path)| moving == game && encode(path).is_some())
+                .map(|(_, path)| path);
+            let listed = path.unwrap_or(&game.path);
+            match games.iter_mut().find(|other| other.path == *listed) {
+                Some(other) if path.is_some() => other.digest = game.digest,
+                Some(_) => {}
+                None => games.push(Played {
+                    path: listed.clone(),
+                    digest: game.digest,
+                }),
+            }
         }
-        if self.games.iter().any(|known| known.path == path) {
-            moved.games.remove(index);
-        } else {
-            moved.games[index].path = path.to_owned();
-        }
-        moved
+        Self { games }
     }
 
     /// Put a game first. Returns the list as written.
@@ -149,8 +154,8 @@ impl Recent {
     }
 
     /// Returns the list as written.
-    pub fn relocate(profile: &Path, game: &Played, path: &Path) -> Result<Self, WriteStateError> {
-        Self::update(profile, |recent| recent.moved(game, path))
+    pub fn relocate(profile: &Path, moves: &[(Played, PathBuf)]) -> Result<Self, WriteStateError> {
+        Self::update(profile, |recent| recent.moved(moves))
     }
 
     /// Returns the list as written.
@@ -360,16 +365,21 @@ mod tests {
         for game in [game("/a", 1), game("/b", 2), game("/c", 3)] {
             Recent::add(profile, &game).unwrap();
         }
-        let moved = Recent::relocate(profile, &game("/b", 2), Path::new("/d")).unwrap();
+        let moved = Recent::relocate(profile, &[(game("/b", 2), "/d".into())]).unwrap();
         assert_eq!(names(&moved), ["/c", "/d", "/a"]);
         assert_eq!(Recent::load(profile).unwrap(), moved);
         // Another player replaced the file's entry in the meantime.
-        let kept = Recent::relocate(profile, &game("/a", 9), Path::new("/e")).unwrap();
+        let kept = Recent::relocate(profile, &[(game("/a", 9), "/e".into())]).unwrap();
         assert_eq!(kept, moved);
         // The new place is listed already, or was played from there.
-        let merged = Recent::relocate(profile, &game("/c", 3), Path::new("/d")).unwrap();
+        let merged = Recent::relocate(profile, &[(game("/c", 3), "/d".into())]).unwrap();
         assert_eq!(names(&merged), ["/d", "/a"]);
+        assert_eq!(merged.games()[0], game("/d", 3));
         let again = Recent::add(profile, &game("/f", 1)).unwrap();
-        assert_eq!(names(&again), ["/f", "/d"]);
+        assert_eq!(again.games(), [game("/f", 1), game("/d", 3)]);
+        // One game took the name of another, which has a new one too.
+        let moves = [(game("/f", 1), "/d".into()), (game("/d", 3), "/g".into())];
+        let traded = Recent::relocate(profile, &moves).unwrap();
+        assert_eq!(traded.games(), [game("/d", 1), game("/g", 3)]);
     }
 }

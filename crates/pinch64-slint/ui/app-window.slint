@@ -759,7 +759,16 @@ export component AppWindow inherits Window {
                                 }
                                 for game[index] in root.screen.home && !root.screen.waiting && !root.screen.failed ? root.recent-games : [] : HorizontalLayout {
                                     spacing: root.height < 500px ? 8px : 14px;
-                                    WrappedButton {
+                                    // Forget leaves when its game is found. Keep its focus here.
+                                    private property <bool> forgetting;
+                                    private property <bool> found: game.found;
+                                    changed found => {
+                                        if (self.found && self.forgetting) {
+                                            self.forgetting = false;
+                                            row.focus();
+                                        }
+                                    }
+                                    row := WrappedButton {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
                                         caption: game.found ? game.label : @tr("{} (not found)", game.label);
@@ -781,6 +790,7 @@ export component AppWindow inherits Window {
                                         caption: @tr("Forget");
                                         description: @tr("Remove {} from recent games", game.label);
                                         enabled: !root.busy;
+                                        changed has-focus => { forgetting = self.has-focus; }
                                         clicked => { root.forget-recent(index); }
                                     }
                                 }

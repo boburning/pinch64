@@ -175,6 +175,8 @@ pub(super) struct Library {
     status: LibraryStatus,
     /// A check has ended since Home was last left, so its games are there.
     fresh: bool,
+    /// The panel was left before its check ended.
+    interrupted: bool,
     /// Why the last choice failed. It hides the status until the next try.
     trouble: Option<LibraryStatus>,
     view: LibraryView,
@@ -199,6 +201,7 @@ impl Library {
             revision: 0,
             status: LibraryStatus::default(),
             fresh: false,
+            interrupted: false,
             trouble: None,
             view: LibraryView::default(),
         }
@@ -234,10 +237,15 @@ impl Library {
     /// A game plays. Leave the drive to it.
     pub(super) fn rest(&mut self) {
         self.fresh = false;
+        self.interrupted = false;
         if !self.showing() {
             self.check = None;
             self.waiting = None;
         }
+    }
+
+    pub(super) fn interrupted(&self) -> bool {
+        self.interrupted
     }
 
     /// Where the last check found this game.
@@ -255,6 +263,7 @@ impl Library {
         self.view.folder = SharedString::default();
         self.trouble = None;
         self.fresh = false;
+        self.interrupted = false;
         self.status = LibraryStatus::Ready;
         self.arrange();
         let Some(folder) = &self.folder else { return };
@@ -288,6 +297,7 @@ impl Library {
     /// Closing the panel stops its check. The next one goes on from the last
     /// index that was stored.
     pub(super) fn close(&mut self, focus: bool) {
+        self.interrupted = self.status == LibraryStatus::Checking;
         self.check = None;
         self.waiting = None;
         self.words.clear();
@@ -770,5 +780,56 @@ mod tests {
         finish(&mut library);
         assert_eq!(library.status, LibraryStatus::Ready);
         assert_eq!(library.games, []);
+    }
+
+    #[test]
+    fn only_a_finished_check_since_the_last_game_tells_where_a_game_is() {
+        let fixture = Fixture::new();
+        let game = fixture.folder.join("One.z64");
+        let mut library = Library::load(&fixture.profile, || {});
+        library.search_hidden(&fixture.profile);
+        finish(&mut library);
+        let id = digest(&library.games[0]).unwrap();
+        assert!(!library.showing());
+        assert_eq!(library.locate(&id), Some(&*game));
+        assert_eq!(library.locate(&[0; 32]), None);
+        library.rest();
+        assert_eq!(library.locate(&id), None);
+
+        // Neither the stored list nor a file that is gone says where it is.
+        let (mut library, stops, turn) = held(&fixture.profile);
+        library.search_hidden(&fixture.profile);
+        stops.recv().unwrap();
+        library.observe();
+        assert_eq!((library.games.len(), library.locate(&id)), (1, None));
+        std::fs::rename(&fixture.folder, fixture.profile.join("away")).unwrap();
+        drop(turn);
+        finish(&mut library);
+        assert_eq!(library.status, LibraryStatus::Unreachable);
+        assert_eq!((library.games.len(), library.locate(&id)), (1, None));
+    }
+
+    #[test]
+    fn a_game_stops_a_hidden_check_but_not_one_in_the_panel() {
+        let fixture = Fixture::new();
+        let (mut library, stops, turn) = held(&fixture.profile);
+        library.search_hidden(&fixture.profile);
+        stops.recv().unwrap();
+        let cancel = library.check.as_ref().unwrap().cancel.clone();
+        library.rest();
+        assert!(cancel.load(Ordering::Relaxed) && !library.interrupted());
+        library.show(&fixture.profile);
+        // The panel has its own check, which this does not replace.
+        library.search_hidden(&fixture.profile);
+        library.rest();
+        assert!(library.showing() && library.waiting.is_some());
+        library.close(true);
+        assert!(library.interrupted());
+        drop(turn);
+        library.search_hidden(&fixture.profile);
+        assert!(!library.interrupted());
+        finish(&mut library);
+        library.close(true);
+        assert!(!library.interrupted());
     }
 }

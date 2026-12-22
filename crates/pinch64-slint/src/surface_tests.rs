@@ -3463,6 +3463,13 @@ fn recent_games_on_home() {
     button(&ui, "Alpha.z64 (not found)");
     tap(Key::Return);
     assert_eq!(calls.take(), [("open", 0)]);
+    // Its Forget button leaves when the file is found, and focus stays.
+    tap(Key::Tab);
+    ui.get_recent_games()
+        .set_row_data(0, game("New.z64", "/games", true));
+    settle();
+    tap(Key::Return);
+    assert_eq!(calls.take(), [("open", 0)]);
     // After Forget, Open game takes focus when no row is left.
     ui.set_recent_focus(-2);
     ui.set_recent_games(games(Vec::new()));
