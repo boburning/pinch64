@@ -288,7 +288,7 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 ## 12. First issues to open
 
 1. Record the two decisions that phase A needs.
-2. Skip steady `DPC_CURRENT` wait loops on the base runtime, starting from the exact machine's recogniser and its repeated-lap check, and cover the second loop shape. A scratch prototype measured the gain in [section 5](#5-phase-a--the-factory-test). Repeat the time split on a hardware GPU and in play when a host allows.
+2. Skip steady `DPC_CURRENT` wait loops on the base runtime, starting from the exact machine's recogniser and its repeated-lap check, and cover the second loop shape. A scratch prototype measured the gain in [section 5](#5-phase-a--the-factory-test), and [#1856](https://github.com/boburning/pinch64/pull/1856) proposes the first loop shape to the research branch with tests. Repeat the time split on a hardware GPU and in play when a host allows.
 3. Make CPU cost a setting and sweep it in heavy scenes in play; the attract-sequence sweep is done.
 4. Choose and freeze the five games, their scoring routes and the measures.
 5. Bus log and checkpointed replay under the coarse contract, with a running instruction counter and a bus-read hook.
