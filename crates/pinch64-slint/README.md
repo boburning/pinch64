@@ -117,9 +117,10 @@ and press Enter to open it, as if you had picked its file. A ZIP with
 several games is one entry and asks which one to play.
 
 Type in **Search games** to filter the list by file and folder name. Every
-word must match, in any order and case. Enter or Down moves to the list
-without opening a game. Escape clears the search, and pressed again leaves
-the panel. Ctrl+F returns to the search.
+word must match, in any order and case. File endings count only with their
+dot, such as `.v64`, so "64" finds Mario 64 and not every `.z64` file.
+Enter or Down moves to the list without opening a game. Escape clears the
+search, and pressed again leaves the panel. Ctrl+F returns to the search.
 
 **Add favorite** puts the selected game at the top of the list. Pinch64
 remembers favorites by content, so one stays a favorite when you rename or
