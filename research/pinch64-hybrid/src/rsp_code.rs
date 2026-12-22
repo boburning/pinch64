@@ -4,14 +4,13 @@
 //! direct control flow reaches from entries seen in use. It runs only while
 //! IMEM holds exactly those words, whatever program they belong to.
 
+use crate::cache::{self, digest};
 use crate::rsp::RegionFn;
 use crate::{Counters, Options};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ffi::{CString, c_void};
+use std::ffi::c_void;
 use std::fmt::Write;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
@@ -326,26 +325,12 @@ struct Prepared {
 // SAFETY: a module function has no state of its own.
 unsafe impl Send for Prepared {}
 
-fn digest(text: &str) -> u64 {
-    let hash = Sha256::digest(text.as_bytes());
-    u64::from_be_bytes(hash[..8].try_into().expect("eight bytes"))
-}
-
-/// Load the module at `stem`, whose manifest has the extension `rsp`.
+/// Load the module at `stem`.
 fn load(stem: &Path) -> Option<Prepared> {
-    let module = Module::from_text(&std::fs::read_to_string(stem.with_extension("rsp")).ok()?)?;
-    let path = CString::new(stem.with_extension("so").to_str()?).ok()?;
-    // SAFETY: the library is one this runtime compiled from its own C++. It
-    // stays loaded for the life of the process.
-    let run = unsafe {
-        let library = libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
-        if library.is_null() {
-            return None;
-        }
-        libc::dlsym(library, c"R".as_ptr())
-    };
-    (!run.is_null()).then(|| Prepared {
-        module,
+    let (manifest, library) = cache::open(stem, "rsp")?;
+    let run = library.symbol(c"R")?;
+    Some(Prepared {
+        module: Module::from_text(&manifest)?,
         // SAFETY: `write` gives `R` this signature.
         run: unsafe { std::mem::transmute::<*mut c_void, RegionFn>(run) },
     })
@@ -353,25 +338,9 @@ fn load(stem: &Path) -> Option<Prepared> {
 
 fn compile(directory: &Path, module: &Module, source: &str) -> Option<Prepared> {
     let manifest = module.to_text();
-    let stem = directory.join(format!("{:016x}", digest(&manifest)));
-    let code = stem.with_extension("cpp");
-    std::fs::write(&code, source).ok()?;
-    let status = Command::new("clang")
-        .args(FLAGS)
-        .arg("-o")
-        .arg(stem.with_extension("so"))
-        .arg(&code)
-        .status()
-        .ok()?;
-    if !status.success() {
-        return None;
-    }
-    if std::env::var_os("PINCH64_HYBRID_KEEP_C").is_none() {
-        let _ = std::fs::remove_file(&code);
-    }
-    // Written last, so a library without a manifest is never loaded.
-    std::fs::write(stem.with_extension("rsp"), manifest).ok()?;
-    load(&stem)
+    load(&cache::compile(
+        directory, &manifest, "rsp", source, "cpp", &FLAGS,
+    )?)
 }
 
 /// Entry table values besides a function: ask `find`, and none for now.
@@ -395,6 +364,7 @@ pub(crate) struct RspCode {
     images: Vec<Image>,
     generation: Option<u64>,
     known: HashSet<u64>,
+    fixed: bool,
     withhold: Option<u64>,
     counters: Counters,
 }
@@ -402,20 +372,18 @@ pub(crate) struct RspCode {
 impl RspCode {
     /// Keep code in `directory`, which holds that of earlier runs.
     pub(crate) fn new(root: &Path, options: &Options) -> Self {
-        let version = digest(&format!(
-            "{SEMANTICS}{}{}",
-            include_str!("rsp_code.rs"),
-            FLAGS.join(" ")
-        ));
+        let version = digest(
+            format!(
+                "{SEMANTICS}{}{}",
+                include_str!("rsp_code.rs"),
+                FLAGS.join(" ")
+            )
+            .as_bytes(),
+        );
         let directory = root.join(format!("rsp-{version:016x}"));
         std::fs::create_dir_all(&directory).expect("a writable preparation directory");
         std::fs::write(directory.join("rsp.h"), SEMANTICS).expect("write rsp.h");
-        let mut stems: Vec<PathBuf> = std::fs::read_dir(&directory)
-            .expect("readable")
-            .filter_map(|entry| Some(entry.ok()?.path()))
-            .filter(|path| path.extension().is_some_and(|kind| kind == "rsp"))
-            .collect();
-        stems.sort();
+        let stems = cache::stems(&directory, "rsp");
         let (requests, incoming) = channel::<(Module, String)>();
         let (outgoing, results) = channel();
         let worker = std::thread::Builder::new()
@@ -440,6 +408,7 @@ impl RspCode {
             images: Vec::new(),
             generation: None,
             known: HashSet::new(),
+            fixed: options.fixed,
             withhold: options.withhold,
             counters: Counters::default(),
         };
@@ -453,7 +422,7 @@ impl RspCode {
     }
 
     fn admit(&mut self, module: &Module) -> bool {
-        let digest = digest(&module.to_text());
+        let digest = digest(module.to_text().as_bytes());
         self.known.len() < MAX_MODULES
             && self.known.insert(digest)
             && !self
@@ -520,7 +489,7 @@ impl RspCode {
         if image.heat[index] >= LEARN_AFTER {
             // Asked again once the next module arrives.
             image.table[index] = NONE;
-            if self.in_flight == 0 {
+            if self.in_flight == 0 && !self.fixed {
                 self.request();
             }
         }

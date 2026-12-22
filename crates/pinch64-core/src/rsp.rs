@@ -392,11 +392,15 @@ impl Rsp {
                 // OSTask's type and flags start its DMEM copy. A flag marks
                 // a task that continues after it yielded.
                 #[cfg(feature = "flat-runtime")]
-                if self.halted
-                    && self.memory.read_dmem(0xfc0) == 1u32.to_be_bytes()
-                    && self.memory.read_dmem::<1>(0xfc7)[0] & 1 == 0
-                {
-                    crate::flat::GRAPHICS_TASKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if self.halted && self.memory.read_dmem::<1>(0xfc7)[0] & 1 == 0 {
+                    let tasks = match u32::from_be_bytes(self.memory.read_dmem(0xfc0)) {
+                        1 => Some(&crate::flat::GRAPHICS_TASKS),
+                        2 => Some(&crate::flat::AUDIO_TASKS),
+                        _ => None,
+                    };
+                    if let Some(tasks) = tasks {
+                        tasks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 self.halted = false;
             }

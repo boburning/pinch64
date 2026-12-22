@@ -264,6 +264,8 @@ impl Machine {
             // A displaced slot word also holds a ready interrupt back.
             let may_batch =
                 !INTEGER_IR && !deferred && !displaced && !watch_pending && !tracking_stores;
+            #[cfg(feature = "flat-runtime")]
+            let may_batch = may_batch && !self.awaits_flat();
             // Evaluating every RCP source is costly; skip it when COP0 would
             // ignore the line anyway.
             let rcp_interrupt = self

@@ -34,7 +34,8 @@ impl Random {
 /// A word of one of the kinds that the engine claims, with random fields.
 fn word(random: &mut Random) -> u32 {
     let fields = random.word();
-    match random.word() % 16 {
+    match random.word() % 17 {
+        16 => 0x4000_0000 | fields & 0x001f_0000 | (random.word() % 7) << 11,
         0..=6 => 0x4a00_0000 | (fields & 0x01ff_ffff),
         7 | 8 => 0xc800_0000 | (fields & 0x03ff_ffff & !0x4000) | (random.word() & 0x1800),
         9 | 10 => 0xe800_0000 | (fields & 0x03ff_ffff & !0x4000) | (random.word() & 0x1800),
@@ -250,4 +251,77 @@ fn prepared_code_stops_once_its_words_change() {
     let second = load(&mut memory, 2);
     compare(&mut engine, &second, 3000, "second");
     assert_eq!(engine.counters().rsp_native, native);
+}
+
+#[test]
+fn a_damaged_cache_file_is_not_used() {
+    let cache = std::env::temp_dir().join(format!("hybrid-damaged-{}", std::process::id()));
+    let options = || Options {
+        prepare: true,
+        cache: Some(cache.clone()),
+        ..Options::default()
+    };
+    // Adds `step` to $3 in an endless loop.
+    let memory = |step: u32| {
+        let mut memory = [0; 0x2000];
+        let words = [0x2421_0001, 0x2442_0001, 0x2463_0000 | step, 0x0800_0000, 0];
+        for (index, word) in words.iter().enumerate() {
+            memory[0x1000 + 4 * index..][..4].copy_from_slice(&u32::to_be_bytes(*word));
+        }
+        memory
+    };
+    let run = |engine: &mut Hybrid, step| {
+        let mut probe = RspProbe::new(&memory(step));
+        let mut view = probe.view(3000);
+        engine.rsp(&mut view);
+        view.registers[3]
+    };
+    let mut engine = Hybrid::new(options());
+    for _ in 0..40 {
+        run(&mut engine, 1);
+    }
+    engine.finish();
+    run(&mut engine, 1);
+    assert!(engine.counters().rsp_native > 0);
+    drop(engine);
+    let reused = Hybrid::new(options()).counters().rsp_from_cache;
+    assert!(reused > 0);
+
+    let files = |extension: &str| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(&cache)
+            .unwrap()
+            .flat_map(|directory| std::fs::read_dir(directory.unwrap().path()).unwrap())
+            .map(|file| file.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|kind| kind == extension))
+            .collect()
+    };
+    for library in files("so") {
+        let bytes = std::fs::read(&library).unwrap();
+        // A loaded library must keep its own file.
+        std::fs::remove_file(&library).unwrap();
+        std::fs::write(&library, [&bytes[..], &[0]].concat()).unwrap();
+    }
+    assert_eq!(Hybrid::new(options()).counters().rsp_from_cache, 0);
+    for library in files("so") {
+        let bytes = std::fs::read(&library).unwrap();
+        std::fs::remove_file(&library).unwrap();
+        std::fs::write(&library, &bytes[..bytes.len() - 1]).unwrap();
+    }
+    assert_eq!(Hybrid::new(options()).counters().rsp_from_cache, reused);
+    // Without the word that differs, the manifest would match either program.
+    for manifest in files("rsp") {
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let cut: String = text
+            .lines()
+            .filter(|line| !line.starts_with("8 "))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        assert_ne!(text, cut);
+        std::fs::write(&manifest, cut).unwrap();
+    }
+    let mut engine = Hybrid::new(options());
+    assert_eq!(engine.counters().rsp_from_cache, 0);
+    assert_eq!(run(&mut engine, 2), 1200);
+    drop(engine);
+    std::fs::remove_dir_all(&cache).unwrap();
 }

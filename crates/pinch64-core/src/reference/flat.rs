@@ -17,7 +17,9 @@
 //!   early at a timer, video line, interrupt or transfer completion;
 //! * every reference step (a device access, COP0 operation or exception)
 //!   first brings the RSP and then the devices to the CPU's time, and ends
-//!   the slice;
+//!   the slice. It costs the reference step's own tick and stall time;
+//! * a CPU that only waits for an interrupt goes on to the next edge above,
+//!   which can be past the slice's end;
 //! * an RSP word costs [`Contract::rsp_half_ticks`] with no pipeline, and SP
 //!   DMA copies at once.
 //!
@@ -49,6 +51,8 @@ impl Default for Contract {
 /// Work done by any machine in this process, for comparing runs.
 pub static GRAPHICS_TASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static FULL_SYNCS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static AUDIO_TASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static RDP_WORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 const PAGES: usize = 1 << 20;
 /// Page map flags beside the physical page base.
@@ -195,6 +199,21 @@ pub(crate) struct FlatMode {
 impl FlatMode {
     pub(crate) fn engaged(&self) -> bool {
         self.engaged
+    }
+
+    /// Whether a restored contract lets time pass.
+    pub(crate) fn valid(&self) -> bool {
+        !self.engaged || self.contract.slice != 0 && self.contract.rsp_half_ticks != 0
+    }
+
+    /// The earliest time at which the guest can next observe the DPC. The
+    /// RSP can be behind the CPU within a slice.
+    pub(crate) fn dpc_time(&self, cpu: crate::GuestTime) -> crate::GuestTime {
+        if self.engaged {
+            cpu.min(crate::GuestTime::from_ticks(self.rsp_time / 2))
+        } else {
+            cpu
+        }
     }
 
     pub(crate) fn hash_state(&self, hash: &mut sha2::Sha256) {
@@ -362,6 +381,7 @@ impl Machine {
     }
 
     /// Restore replaced the machine state.
+    /// A snapshot keeps the contract that it was taken under.
     pub(crate) fn flat_restored(&mut self, mode: FlatMode) {
         self.flat_mode = mode;
         if self
@@ -435,6 +455,12 @@ impl Machine {
             return false;
         }
         self.engage_flat()
+    }
+
+    /// Whether an engine waits to take over. It does so at a fixed place in
+    /// the guest program, which batched instructions could pass.
+    pub(super) fn awaits_flat(&self) -> bool {
+        self.flat.is_some() && !self.flat_mode.engaged
     }
 
     /// Complete every SP DMA transfer now.
@@ -623,8 +649,13 @@ impl Machine {
                 Err(exit) => break exit,
             }
             self.count_flat_step(self.cpu.pc.0);
-            self.flat_mode.slice_end = 0;
-            match self.step::<false, false>(None) {
+            let stepped = self.step::<false, false>(None);
+            if !matches!(stepped, Err(ExecutionExit::RdpOutputPending)) {
+                // A refused step runs again after the host has drawn. Until
+                // then its slice goes on, so that no interrupt comes first.
+                self.flat_mode.slice_end = 0;
+            }
+            match stepped {
                 Ok(Step::Waiting) => {}
                 Ok(Step::Retired { .. }) => retired += 1,
                 Err(exit) => {
@@ -638,6 +669,13 @@ impl Machine {
                     self.flush_cpu_pipeline();
                     break ExecutionExit::AddressErrorDelivered { address, access };
                 }
+            }
+            if self.rdp_output_pending()
+                && let Some(cop0) = self.cop0.as_mut()
+            {
+                // The rest of this tick waits for the host, but the owed
+                // time below would pass over a timer match on it.
+                cop0.advance(self.cpu.time, false);
             }
             self.finish_sp_dma();
             let owed = self

@@ -1098,6 +1098,9 @@ impl Dpc {
         };
         self.state.record(&command);
         #[cfg(feature = "flat-runtime")]
+        crate::flat::RDP_WORDS
+            .fetch_add(command.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "flat-runtime")]
         if opcode == SYNC_FULL {
             crate::flat::FULL_SYNCS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }

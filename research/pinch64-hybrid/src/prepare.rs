@@ -2,13 +2,12 @@
 
 //! Compile discovered regions on a worker thread and keep them on disk.
 
+use crate::cache::{self, digest};
 use crate::region::Region;
 use crate::{Counters, Options, RegionFn};
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::ffi::{CString, c_void};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
@@ -53,6 +52,7 @@ pub(crate) struct Preparer {
     /// Removed at the end when no cache directory was given.
     temporary: Option<PathBuf>,
     root: PathBuf,
+    fixed: bool,
     withhold: Option<u64>,
     withheld: u64,
     from_cache: u64,
@@ -62,12 +62,7 @@ pub(crate) struct Preparer {
     cpu_ns: u64,
 }
 
-fn digest(text: &str) -> u64 {
-    let hash = Sha256::digest(text.as_bytes());
-    u64::from_be_bytes(hash[..8].try_into().expect("eight bytes"))
-}
-
-fn children_cpu_ns() -> u64 {
+pub(crate) fn children_cpu_ns() -> u64 {
     // SAFETY: `getrusage` fills the zeroed struct it is given.
     let usage = unsafe {
         let mut usage: libc::rusage = std::mem::zeroed();
@@ -80,22 +75,13 @@ fn children_cpu_ns() -> u64 {
 
 /// Load the batch at `stem`, whose manifest lists its regions in order.
 fn load(stem: &Path) -> Option<Vec<Installed>> {
-    let manifest = std::fs::read_to_string(stem.with_extension("regions")).ok()?;
-    let path = CString::new(stem.with_extension("so").to_str()?).ok()?;
-    // SAFETY: the library is one this runtime compiled from its own C. It
-    // stays loaded for the life of the process.
-    let library = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-    if library.is_null() {
-        return None;
-    }
+    let (manifest, library) = cache::open(stem, "regions")?;
     manifest
         .lines()
         .enumerate()
         .map(|(index, line)| {
             let name = CString::new(format!("R{index}")).expect("no NUL");
-            // SAFETY: `library` is open.
-            let run = unsafe { libc::dlsym(library, name.as_ptr()) };
-            (!run.is_null()).then_some(())?;
+            let run = library.symbol(&name)?;
             Some(Installed {
                 region: Region::from_line(line)?,
                 // SAFETY: `write_c` gives each `R` symbol this signature.
@@ -113,34 +99,21 @@ fn compile(directory: &Path, regions: &[Region]) -> Option<Vec<Installed>> {
         manifest.push_str(&region.to_line());
         manifest.push('\n');
     }
-    let stem = directory.join(format!("{:016x}", digest(&manifest)));
-    std::fs::write(stem.with_extension("c"), source).ok()?;
-    let status = Command::new("clang")
-        .args(FLAGS)
-        .arg("-o")
-        .arg(stem.with_extension("so"))
-        .arg(stem.with_extension("c"))
-        .arg("-lm")
-        .status()
-        .ok()?;
-    if !status.success() {
-        return None;
-    }
-    if std::env::var_os("PINCH64_HYBRID_KEEP_C").is_none() {
-        let _ = std::fs::remove_file(stem.with_extension("c"));
-    }
-    // Written last, so a batch without a manifest is never loaded.
-    std::fs::write(stem.with_extension("regions"), manifest).ok()?;
-    load(&stem)
+    load(&cache::compile(
+        directory, &manifest, "regions", &source, "c", &FLAGS,
+    )?)
 }
 
 impl Preparer {
     pub(crate) fn new(options: &Options) -> Self {
-        let version = digest(&format!(
-            "{SEMANTICS}{}{}",
-            include_str!("region.rs"),
-            FLAGS.join(" ")
-        ));
+        let version = digest(
+            format!(
+                "{SEMANTICS}{}{}",
+                include_str!("region.rs"),
+                FLAGS.join(" ")
+            )
+            .as_bytes(),
+        );
         let root = options.cache.clone().unwrap_or_else(|| {
             static ENGINES: AtomicU32 = AtomicU32::new(0);
             let engine = ENGINES.fetch_add(1, Ordering::Relaxed);
@@ -150,12 +123,7 @@ impl Preparer {
         let directory = root.join(format!("{version:016x}"));
         std::fs::create_dir_all(&directory).expect("a writable preparation directory");
         std::fs::write(directory.join("sem.h"), SEMANTICS).expect("write sem.h");
-        let mut stems: Vec<PathBuf> = std::fs::read_dir(&directory)
-            .expect("readable")
-            .filter_map(|entry| Some(entry.ok()?.path()))
-            .filter(|path| path.extension().is_some_and(|kind| kind == "regions"))
-            .collect();
-        stems.sort();
+        let stems = cache::stems(&directory, "regions");
         let (requests, incoming) = channel::<Vec<Region>>();
         let (outgoing, results) = channel();
         let worker = std::thread::Builder::new()
@@ -186,6 +154,7 @@ impl Preparer {
             in_flight: 0,
             temporary,
             root,
+            fixed: options.fixed,
             withhold: options.withhold,
             withheld: 0,
             from_cache: 0,
@@ -209,7 +178,7 @@ impl Preparer {
     }
 
     fn admit(&mut self, region: &Region) -> bool {
-        let digest = digest(&region.to_line());
+        let digest = digest(region.to_line().as_bytes());
         if !self.known.insert(digest) {
             return false;
         }
@@ -224,6 +193,9 @@ impl Preparer {
     }
 
     pub(crate) fn request(&mut self, region: Region) {
+        if self.fixed {
+            return;
+        }
         // An inner loop is often noticed before the code around it. Keep the
         // larger region when one covers the other.
         if self

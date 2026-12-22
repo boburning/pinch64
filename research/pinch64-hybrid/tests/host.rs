@@ -25,6 +25,7 @@ const S2: u32 = 18;
 const S3: u32 = 19;
 const S4: u32 = 20;
 const K0: u32 = 26;
+const K1: u32 = 27;
 
 const BEQ: u32 = 4;
 const BNE: u32 = 5;
@@ -58,19 +59,217 @@ const COUNT: u32 = 9;
 const COMPARE: u32 = 11;
 const STATUS: u32 = 12;
 
+/// Fill 64 by 24 pixels at 0x200000 with a color.
+const FILL: [[u32; 2]; 8] = [
+    [0x3f10_003f, 0x0020_0000],
+    [0x3e00_0000, 0x0021_0000],
+    [0x2d00_0000, 256 << 12 | 24 << 2],
+    [0x2f30_0000, 0],
+    [0x3700_0000, 0x1234_5678],
+    [0x3600_0000 | (63 * 4) << 12 | (23 * 4), 0],
+    [0x2700_0000, 0],
+    [0x2900_0000, 0],
+];
+
+/// Store `values` from `offset` in the 64 KiB at `high`.
+fn put(words: &mut Vec<u32>, high: u32, offset: u32, values: &[u32]) {
+    words.push(immediate(LUI, 0, T0, high));
+    for (index, value) in values.iter().enumerate() {
+        words.extend([
+            immediate(LUI, 0, T1, value >> 16),
+            immediate(ORI, T1, T1, *value),
+            immediate(SW, T0, T1, offset + 4 * index as u32),
+        ]);
+    }
+}
+
+/// End the pass that starts at word `pass`.
+fn again(words: &mut Vec<u32>, pass: usize) {
+    let distance = (pass as u32).wrapping_sub(words.len() as u32 + 1);
+    words.extend([immediate(BEQ, 0, 0, distance), 0]);
+}
+
+/// Count `register` down to zero.
+fn delay(register: u32) -> [u32; 3] {
+    [
+        immediate(ADDIU, register, register, 0xffff),
+        immediate(BNE, register, 0, 0xfffe),
+        0,
+    ]
+}
+
+/// Submit the commands at 0x100000. The last word starts them.
+const SUBMIT_FILL: [u32; 5] = [
+    LUI << 26 | T1 << 16 | 0xa410,
+    LUI << 26 | T2 << 16 | 0x0010,
+    SW << 26 | T1 << 21 | T2 << 16,
+    ADDIU << 26 | T2 << 21 | T2 << 16 | 64,
+    SW << 26 | T1 << 21 | T2 << 16 | 4,
+];
+
+/// The RSP ends a delay of varying length with an interrupt while the CPU
+/// starts an SP DMA from memory that waits for a fill. S2 sums the addresses
+/// at which interrupts arrive.
+fn dma_guest() -> Vec<u32> {
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    let handler = [
+        mfc0(K0, 14),
+        addu(S2, S2, K0),
+        immediate(ADDIU, S4, S4, 1),
+        immediate(LUI, 0, K1, 0xa404),
+        immediate(ADDIU, 0, K0, 8),
+        immediate(SW, K1, K0, 0x10),
+        0,
+        0,
+        ERET,
+        0,
+    ];
+    put(&mut words, 0x8000, 0x180, &handler);
+    put(&mut words, 0x8010, 0, FILL.as_flattened());
+    let rsp = [
+        immediate(LW, 0, 1, 0),
+        immediate(ADDIU, 1, 1, 0xffff),
+        immediate(BNE, 1, 0, 0xfffe),
+        0,
+        0x0d,
+        0,
+    ];
+    put(&mut words, 0xa400, 0x1000, &rsp);
+    // Let SP interrupts through.
+    put(&mut words, 0xa430, 0xc, &[2]);
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    words.extend([immediate(ORI, 0, T0, 0x401), mtc0(T0, STATUS), 0, 0, 0]);
+    let pass = words.len();
+    words.extend([
+        immediate(ADDIU, S1, S1, 1),
+        immediate(LUI, 0, T4, 0xa404),
+        immediate(ANDI, S1, T3, 0xff),
+        immediate(ADDIU, T3, T3, 20),
+        immediate(LUI, 0, T0, 0xa400),
+        immediate(SW, T0, T3, 0),
+        immediate(LUI, 0, T0, 0xa408),
+        immediate(SW, T0, 0, 0),
+        // Clear halt, broke and interrupt, and interrupt on BREAK.
+        immediate(ADDIU, 0, T3, 0x10d),
+        immediate(SW, T4, T3, 0x10),
+    ]);
+    words.extend(SUBMIT_FILL);
+    words.extend([
+        immediate(ADDIU, 0, T3, 0x100),
+        immediate(SW, T4, T3, 0),
+        immediate(LUI, 0, T3, 0x20),
+        immediate(SW, T4, T3, 4),
+        immediate(ADDIU, 0, T3, 7),
+        immediate(ANDI, S1, T2, 0x7f),
+        immediate(ADDIU, T2, T2, 1),
+    ]);
+    words.extend(delay(T2));
+    words.extend([
+        immediate(SW, T4, T3, 8),
+        addu(S0, S0, S1),
+        // Until the RSP has halted.
+        immediate(LW, T4, T2, 0x10),
+        immediate(ANDI, T2, T2, 1),
+        immediate(BEQ, T2, 0, 0xfffd),
+        0,
+        immediate(ADDIU, 0, T2, 100),
+    ]);
+    words.extend(delay(T2));
+    again(&mut words, pass);
+    words
+}
+
+/// Sets a timer in each pass so that some match on the very tick of the
+/// store that submits a fill.
+fn timer_guest() -> Vec<u32> {
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    let handler = [
+        mtc0(ZERO, COMPARE),
+        immediate(ADDIU, S4, S4, 1),
+        0,
+        0,
+        0,
+        ERET,
+        0,
+    ];
+    put(&mut words, 0x8000, 0x180, &handler);
+    put(&mut words, 0x8010, 0, FILL.as_flattened());
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    words.extend([immediate(ORI, 0, T0, 0x8001), mtc0(T0, STATUS), 0, 0, 0]);
+    let pass = words.len();
+    words.extend([
+        immediate(ADDIU, S1, S1, 1),
+        immediate(ANDI, S1, T3, 0x3f),
+        immediate(ADDIU, T3, T3, 4),
+    ]);
+    words.extend(&SUBMIT_FILL[..4]);
+    words.extend([
+        mfc0(K1, COUNT),
+        0,
+        addu(K1, K1, T3),
+        mtc0(K1, COMPARE),
+        0,
+        0,
+        SUBMIT_FILL[4],
+        immediate(ADDIU, 0, T2, 400),
+    ]);
+    words.extend(delay(T2));
+    again(&mut words, pass);
+    words
+}
+
+/// The RSP submits long lists and sums DPC_CURRENT and DPC_STATUS. The CPU
+/// only counts, so that it runs whole slices.
+fn list_guest() -> Vec<u32> {
+    let mut words = vec![
+        mtc0(ZERO, STATUS),
+        // 200 pipe syncs at 0x100000.
+        immediate(LUI, 0, T0, 0x8010),
+        immediate(LUI, 0, T1, 0x2700),
+        immediate(ADDIU, 0, T2, 200),
+        immediate(SW, T0, T1, 0),
+        immediate(SW, T0, 0, 4),
+        immediate(ADDIU, T0, T0, 8),
+        immediate(ADDIU, T2, T2, 0xffff),
+        immediate(BNE, T2, 0, 0xfffb),
+        0,
+    ];
+    let rsp = [
+        immediate(LUI, 0, 1, 0x10),
+        immediate(ORI, 1, 2, 1600),
+        mtc0(1, 8),
+        mtc0(2, 9),
+        immediate(ADDIU, 0, 5, 300),
+        mfc0(3, 10),
+        addu(4, 4, 3),
+        mfc0(6, 11),
+        addu(7, 7, 6),
+        immediate(ADDIU, 5, 5, 0xffff),
+        immediate(BNE, 5, 0, 0xfffa),
+        0,
+        2 << 26 | 2,
+        0,
+    ];
+    put(&mut words, 0xa400, 0x1000, &rsp);
+    put(&mut words, 0xa408, 0, &[0]);
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    put(&mut words, 0xa404, 0x10, &[1]);
+    let pass = words.len();
+    words.extend([
+        immediate(ADDIU, S1, S1, 1),
+        addu(S0, S0, S1),
+        immediate(ANDI, S0, S3, 0xff),
+        addu(S2, S2, S3),
+    ]);
+    again(&mut words, pass);
+    words
+}
+
 /// Each pass submits a fill of 0x200000 to the RDP, waits a varying time, and
 /// reads and writes the filled memory, once in a jump's delay slot. A timer
 /// interrupt counts in S4. S2 sums Count, so any change of guest time shows.
 fn guest() -> Vec<u32> {
     let mut words = vec![mtc0(ZERO, STATUS)];
-    let put = |words: &mut Vec<u32>, high: u32, offset: u32, value: u32| {
-        words.extend([
-            immediate(LUI, 0, T0, high),
-            immediate(LUI, 0, T1, value >> 16),
-            immediate(ORI, T1, T1, value),
-            immediate(SW, T0, T1, offset),
-        ]);
-    };
     let handler = [
         mfc0(K0, COUNT),
         immediate(ADDIU, K0, K0, 5000),
@@ -82,23 +281,9 @@ fn guest() -> Vec<u32> {
         ERET,
         0,
     ];
-    for (index, word) in handler.into_iter().enumerate() {
-        put(&mut words, 0x8000, 0x180 + 4 * index as u32, word);
-    }
-    let commands = [
-        [0x3f10_003f, 0x0020_0000],
-        [0x3e00_0000, 0x0021_0000],
-        [0x2d00_0000, 256 << 12 | 24 << 2],
-        [0x2f30_0000, 0],
-        // The fill color, which each pass replaces.
-        [0x3700_0000, 0],
-        [0x3600_0000 | (63 * 4) << 12 | (23 * 4), 0],
-        [0x2700_0000, 0],
-        [0x2900_0000, 0],
-    ];
-    for (index, word) in commands.as_flattened().iter().enumerate() {
-        put(&mut words, 0x8010, 4 * index as u32, *word);
-    }
+    put(&mut words, 0x8000, 0x180, &handler);
+    // Each pass replaces the fill color.
+    put(&mut words, 0x8010, 0, FILL.as_flattened());
     words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
     words.extend([
         mfc0(K0, COUNT),
@@ -149,8 +334,7 @@ fn guest() -> Vec<u32> {
     words
 }
 
-fn cartridge() -> CartridgeImage {
-    let words = guest();
+fn cartridge(words: &[u32]) -> CartridgeImage {
     let half = |value: u16| value.to_be_bytes().to_vec();
     let word = |value: u32| value.to_be_bytes().to_vec();
     let bytes = 4 * words.len() as u32;
@@ -171,14 +355,27 @@ fn cartridge() -> CartridgeImage {
     CartridgeImage::from_bytes(rom).unwrap()
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Host {
+    guest: fn() -> Vec<u32>,
     defer: bool,
     /// Move to a new machine by snapshot at every Nth drawing pause.
     restore_every: Option<u64>,
     /// Most instructions per request.
     request: Option<u64>,
     options: Options,
+}
+
+impl Default for Host {
+    fn default() -> Self {
+        Self {
+            guest,
+            defer: false,
+            restore_every: None,
+            request: None,
+            options: Options::default(),
+        }
+    }
 }
 
 struct Run {
@@ -190,7 +387,7 @@ struct Run {
 
 impl Host {
     fn machine(&self) -> Machine {
-        let mut machine = Machine::start_cartridge_ipl3(cartridge()).unwrap();
+        let mut machine = Machine::start_cartridge_ipl3(cartridge(&(self.guest)())).unwrap();
         machine.set_flat_engine(
             Box::new(Hybrid::new(self.options.clone())),
             self.options.contract,
@@ -261,25 +458,38 @@ impl Run {
     }
 }
 
-/// State digests at fixed guest times.
+impl Run {
+    fn new(host: Host) -> Self {
+        Self {
+            machine: host.machine(),
+            host,
+            color: 0x1234_5678,
+            pauses: 0,
+        }
+    }
+
+    fn register(&self, index: u32) -> u64 {
+        self.machine.observe_cpu().register(index as u8).unwrap()
+    }
+
+    /// State digests at fixed guest times.
+    fn digests(&mut self) -> Vec<[u8; 32]> {
+        let mut at = 4_000_000;
+        (0..120)
+            .map(|index| {
+                at += 17_001 + index * 131;
+                self.run_until(GuestTime::from_ticks(at));
+                self.machine.state_digest()
+            })
+            .collect()
+    }
+}
+
 fn digests(host: Host) -> Vec<[u8; 32]> {
-    let mut run = Run {
-        machine: host.machine(),
-        host,
-        color: 0,
-        pauses: 0,
-    };
-    let mut at = 4_000_000;
-    let digests = (0..120)
-        .map(|index| {
-            at += 17_001 + index * 131;
-            run.run_until(GuestTime::from_ticks(at));
-            run.machine.state_digest()
-        })
-        .collect();
-    let register = |index| run.machine.observe_cpu().register(index).unwrap();
-    assert!(register(S1 as u8) > 200, "{} passes", register(S1 as u8));
-    assert!(register(S4 as u8) > 200, "{} timers", register(S4 as u8));
+    let mut run = Run::new(host);
+    let digests = run.digests();
+    assert!(run.register(S1) > 200, "{} passes", run.register(S1));
+    assert!(run.register(S4) > 200, "{} timers", run.register(S4));
     assert!(run.pauses > 200, "{} drawing pauses", run.pauses);
     digests
 }
@@ -330,4 +540,97 @@ fn host_choices_do_not_change_guest_state() {
             ..deferred
         },
     );
+}
+
+#[test]
+fn events_keep_their_order_around_drawing_pauses() {
+    for (name, guest) in [
+        ("DMA", dma_guest as fn() -> Vec<u32>),
+        ("timer", timer_guest),
+    ] {
+        let mut expected = None;
+        for (defer, request) in [
+            (false, None),
+            (true, None),
+            (true, Some(1)),
+            (false, Some(97)),
+        ] {
+            let mut run = Run::new(Host {
+                guest,
+                defer,
+                request,
+                ..Host::default()
+            });
+            let digests = run.digests();
+            // Every pass has one interrupt.
+            let (passes, interrupts) = (run.register(S1), run.register(S4));
+            assert!(passes > 200, "{name}: {passes} passes");
+            assert!(
+                passes - interrupts <= 1,
+                "{name}: {interrupts} interrupts in {passes} passes, deferral {defer}"
+            );
+            let first = digests
+                .iter()
+                .zip(expected.get_or_insert_with(|| digests.clone()))
+                .position(|(a, b)| a != b);
+            assert_eq!(first, None, "{name}: deferral {defer}, request {request:?}");
+        }
+    }
+}
+
+#[test]
+fn a_snapshot_within_a_slice_continues_the_same() {
+    let host = Host {
+        guest: list_guest,
+        ..Host::default()
+    };
+    let new = || {
+        let mut machine = Machine::start_cartridge_ipl3(cartridge(&(host.guest)())).unwrap();
+        machine.set_flat_engine(
+            Box::new(Hybrid::new(host.options.clone())),
+            host.options.contract,
+        );
+        machine
+    };
+    let step = |machine: &mut Machine, count: u64| {
+        let report = machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: count,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+    };
+    let mut machine = new();
+    step(&mut machine, 3_000_000);
+    assert!(machine.observe_cpu().register(S1 as u8).unwrap() > 1000);
+    for index in 0..60 {
+        step(&mut machine, 437);
+        let mut copy = new();
+        copy.restore(&Snapshot::from_bytes(&machine.snapshot_bytes(), &copy).unwrap());
+        assert_eq!(machine.state_digest(), copy.state_digest());
+        step(&mut machine, 6000);
+        step(&mut copy, 6000);
+        assert_eq!(
+            machine.state_digest(),
+            copy.state_digest(),
+            "snapshot {index}"
+        );
+    }
+}
+
+#[test]
+fn the_takeover_point_does_not_depend_on_requests() {
+    let engaged = |request| {
+        let mut run = Run::new(Host {
+            request,
+            ..Host::default()
+        });
+        run.run_until(GuestTime::from_ticks(4_000_000));
+        run.machine.flat_engine().unwrap().1.engaged_at
+    };
+    let expected = engaged(None);
+    assert!(expected.is_some());
+    for request in [1, 2, 7, 97, 997] {
+        assert_eq!(engaged(Some(request)), expected, "{request} at a time");
+    }
 }

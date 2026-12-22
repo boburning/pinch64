@@ -9,6 +9,7 @@
 //! earlier one, and runs only while RDRAM still holds those words. See
 //! `pinch64_core::flat` for the execution contract.
 
+mod cache;
 mod prepare;
 pub mod region;
 mod rsp;
@@ -85,6 +86,8 @@ pub struct Options {
     pub prepare: bool,
     /// Prepare RSP code only, to tell its share of a gain.
     pub rsp_only: bool,
+    /// Use the cache as it is and compile nothing.
+    pub fixed: bool,
     /// Keep prepared code here and use it again on the next launch.
     pub cache: Option<PathBuf>,
     /// Refuse to install one region in this many, chosen by digest, so that
@@ -96,7 +99,7 @@ pub struct Options {
 
 impl Options {
     /// `PINCH64_HYBRID=interpret|rsp|prepare`, `PINCH64_HYBRID_CACHE=DIR`,
-    /// `PINCH64_HYBRID_WITHHOLD=N`, `PINCH64_HYBRID_SLICE=TICKS` and
+    /// `PINCH64_HYBRID_FIXED=1`, `PINCH64_HYBRID_WITHHOLD=N`, `PINCH64_HYBRID_SLICE=TICKS` and
     /// `PINCH64_HYBRID_RSP=HALF_TICKS`. `None` when the runtime is not
     /// requested.
     pub fn from_environment() -> Option<Self> {
@@ -121,6 +124,7 @@ impl Options {
         Some(Self {
             prepare,
             rsp_only: mode == "rsp",
+            fixed: setting("PINCH64_HYBRID_FIXED").is_some_and(|value| value != 0),
             cache: std::env::var_os("PINCH64_HYBRID_CACHE")
                 .map(PathBuf::from)
                 .filter(|_| prepare),
@@ -221,7 +225,13 @@ pub fn report_thread_cpu() {
             .unwrap_or(0);
         *threads.entry(read("comm").trim().to_owned()).or_default() += ns;
     }
-    eprintln!("thread cpu ns: {threads:?}");
+    // Threads keep the name of the one that started them unless they set one.
+    eprintln!("thread cpu ns by name: {threads:?}");
+    eprintln!(
+        "compiler cpu ns: {}, left out of field times: {}",
+        prepare::children_cpu_ns(),
+        UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
+    );
 }
 
 /// Where to write the picture of a field, for `PINCH64_SHOTS=STEP:PREFIX`.
@@ -283,7 +293,7 @@ pub fn unmeasured<T>(work: impl FnOnce() -> T) -> T {
 
 /// With `PINCH64_FIELD_CPU` set, print this thread's CPU time and the time of
 /// day in ns, then the graphics tasks and full RDP syncs so far, then the CPU
-/// time of all other threads.
+/// time of all other threads, then the audio tasks and RDP command words.
 pub fn report_field_cpu() {
     if !*WANTED {
         return;
@@ -292,12 +302,14 @@ pub fn report_field_cpu() {
         |counter: &std::sync::atomic::AtomicU64| counter.load(std::sync::atomic::Ordering::Relaxed);
     let thread = clock_ns(libc::CLOCK_THREAD_CPUTIME_ID);
     eprintln!(
-        "fieldcpu {} {} {} {} {}",
+        "fieldcpu {} {} {} {} {} {} {}",
         thread - UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
         clock_ns(libc::CLOCK_MONOTONIC),
         count(&flat::GRAPHICS_TASKS),
         count(&flat::FULL_SYNCS),
         clock_ns(libc::CLOCK_PROCESS_CPUTIME_ID) - thread,
+        count(&flat::AUDIO_TASKS),
+        count(&flat::RDP_WORDS),
     );
 }
 

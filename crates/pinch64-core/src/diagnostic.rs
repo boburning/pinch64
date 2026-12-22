@@ -225,6 +225,10 @@ impl SnapshotState<Box<[u8]>> {
         let in_step = !self.flat_mode.engaged();
         #[cfg(not(feature = "flat-runtime"))]
         let in_step = true;
+        #[cfg(feature = "flat-runtime")]
+        if !self.flat_mode.valid() {
+            return false;
+        }
         if !crate::cpu_stall::StoreBuffer::valid(self.store_buffer, self.cpu_stall)
             || !crate::cpu_stall::DirtyRefill::valid(self.dirty_refill, self.cpu_stall)
             || !crate::cpu_stall::IndexWriteback::valid(self.index_writeback, self.cpu_stall)
@@ -972,6 +976,14 @@ impl Machine {
         self.capture_state::<&[u8]>().encode()
     }
 
+    /// When the guest can next observe the DPC.
+    fn dpc_time(&self) -> crate::GuestTime {
+        #[cfg(feature = "flat-runtime")]
+        return self.flat_mode.dpc_time(self.cpu.time);
+        #[cfg(not(feature = "flat-runtime"))]
+        self.cpu.time
+    }
+
     fn capture_state<'a, Ram: From<&'a [u8]>>(&'a self) -> SnapshotState<Ram> {
         SnapshotState {
             cpu: self.cpu,
@@ -995,7 +1007,7 @@ impl Machine {
             cartridge_ai: self.cartridge_ai.clone(),
             vi: self.vi.clone(),
             mi: self.mi,
-            dp: self.dp.as_ref().map(|dp| dp.snapshot(self.cpu.time)),
+            dp: self.dp.as_ref().map(|dp| dp.snapshot(self.dpc_time())),
             hidden_rdram: self
                 .hidden_rdram
                 .as_ref()
@@ -1189,7 +1201,7 @@ impl Machine {
             ri.hash_state(&mut hash);
         }
         if let Some(dp) = &self.dp {
-            dp.hash_state(&mut hash, self.cpu.time);
+            dp.hash_state(&mut hash, self.dpc_time());
         }
         if let Some(hidden) = &self.hidden_rdram {
             hash.update(b"HRDR\0");
