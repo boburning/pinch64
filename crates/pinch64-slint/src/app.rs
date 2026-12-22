@@ -736,7 +736,11 @@ impl Desktop {
             || self.progress.page == progress::Page::Progress
                 && !matches!(
                     intent,
-                    Intent::Back | Intent::Capture | Intent::Load | Intent::Restart
+                    Intent::Back
+                        | Intent::StateSlot
+                        | Intent::Capture
+                        | Intent::Load
+                        | Intent::Restart
                 )
         {
             return;
@@ -812,6 +816,10 @@ impl Desktop {
             }
             Intent::Back if stopped => {
                 self.progress.back() || self.can_resume() && self.player.request(Action::Resume)
+            }
+            Intent::StateSlot if stopped && self.progress.page == progress::Page::Progress => {
+                self.progress.focus = Intent::StateSlot;
+                self.player.next_state_slot()
             }
             Intent::Capture if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.focus = Intent::Capture;
@@ -1297,7 +1305,7 @@ fn each_state_that_could_not_be_kept_is_reported_once() {
     };
     let app = Desktop::connect(&ui, startup).unwrap();
     const UNKEPT: &str = "State saved until you end the game. Check the profile folder.";
-    const LOST: &str = "Couldn’t keep the last state of that game. Check the profile folder.";
+    const LOST: &str = "Couldn’t keep a state of that game. Check the profile folder.";
     for (phase, pending, blocked, failure, told) in [
         (Phase::Playing, Pending::None, false, 0, ""),
         (Phase::Playing, Pending::CapturingState, false, 1, ""),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
-    progress, save-details, back, capture, load, restart, gamepads, keyboard, controls, setup, paks, cheats,
+    progress, save-details, back, state-slot, capture, load, restart, gamepads, keyboard, controls, setup, paks, cheats,
     copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio,
     picture-scope, picture-size, picture-crop, picture-scaling,
     quick-save, quick-load, screenshot }
@@ -36,6 +36,10 @@ export struct ProgressView {
     details: string,
     showing: bool,
     focus: Intent,
+    // The current state slot, from 1, of how many, and when its state was saved.
+    slot: int,
+    slots: int,
+    saved: string,
     has-state: bool,
     programming: bool,
     copies: bool,

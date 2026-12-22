@@ -210,13 +210,16 @@ Pak cartridge's RAM matches, and a cartridge with a timer must also be
 at the same guest tick, so in practice a state taken earlier does not
 load while such a cartridge is inserted.
 
-[The save state](src/states.rs) of a game is `states/<SHA-256>.state` in the
+[The save states](src/states.rs) of a game are `states/<SHA-256>.state` for slot
+1 and `states/<SHA-256>-2.state` to `-5.state` for the others, in the
 folder that holds its progress: the profile, or `cheats/<SHA-256>` for a game
 with a cheat file. `<SHA-256>` is that of the image as played. Each capture is
-written on a thread of its own, the newest one last, and ending the session
-waits for it. A failed write sets `state_unkept` and blocks nothing. The file
-takes no lock: with the same game in two windows, the last capture stays. It is
-read at the first load of a session that has not captured one. Only a core
+written on a thread of its own, the newest one of a slot last, and ending the
+session waits for it. A failed write sets `state_unkept` and blocks nothing. The
+files take no lock: with the same game in two windows, the last capture of a slot
+stays. `Player::next_state_slot` changes the slot of a paused game, and a session
+starts at the slot whose file is newest. A file is
+read at the first load from its slot in a session that has not captured one there. Only a core
 built from the same sources can restore it (D31), and every check for newer
 progress applies as for a state of this session.
 

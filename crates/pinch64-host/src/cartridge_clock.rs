@@ -66,7 +66,11 @@ impl WallClock {
     /// The host's wall clock and local time zone now. A time zone that
     /// cannot be found counts as UTC.
     pub fn now() -> Self {
-        let now = std::time::SystemTime::now();
+        Self::at(std::time::SystemTime::now())
+    }
+
+    /// A host time and the local time zone then, as [`Self::now`].
+    pub fn at(now: std::time::SystemTime) -> Self {
         let unix_seconds = match now.duration_since(std::time::UNIX_EPOCH) {
             Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
             Err(before) => i64::try_from(before.duration().as_secs()).map_or(i64::MIN, |s| -s),

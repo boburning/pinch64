@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::{
     EditResult,
     settings::{Change, SettingsWrite},
-    states::{Mounted, State, StateFile},
+    states::{Mounted, STATE_SLOTS, Saved, State, StateFiles, Unkept, saved_at},
 };
 use pinch64_core::{CartridgeImage, ControllerState, EepromActivity, EepromMode, SaveBoard};
 pub use pinch64_host::PortPresence as Presence;
@@ -448,12 +448,19 @@ pub struct Observation {
     pub moving_gamepad_sticks: u32,
     pub missing_gamepads: u32,
     pub reconnect_port: Option<usize>,
-    /// Whether there is a state to load, from this session or an earlier one.
+    /// The slot that saving and loading a state use, from 0.
+    pub state_slot: usize,
+    /// Whether that slot has a state, from this session or an earlier one.
     pub has_state: bool,
-    /// Not zero when the newest state could not be written to the profile,
-    /// so that it ends with the session. Each failed write has its own
-    /// number. It stays on Home after a session that ended with a failure.
+    /// When it was saved, as a local date and time, or empty.
+    pub state_saved: Arc<str>,
+    /// Not zero when the newest state of a slot could not be written to the
+    /// profile, so that it ends with the session. Each failed write has a
+    /// higher number. It stays on Home after a session that ended with a
+    /// failure.
     pub state_unkept: u32,
+    /// Whether that is so for the current slot.
+    pub slot_unkept: bool,
     pub state_result: StateResult,
     pub pak_result: PakResult,
     pub recovery: Recovery,
@@ -904,9 +911,10 @@ struct Output {
     installed_paks: [PakChoice; gamepad::PORTS],
     game_boy_saves: [Option<Arc<str>>; gamepad::PORTS],
     rumble_motors: [bool; gamepad::PORTS],
-    has_state: bool,
+    state_slot: usize,
+    states: Saved,
     /// Set by the state writer, beside the worker.
-    state_unkept: Arc<AtomicU32>,
+    state_unkept: Arc<Unkept>,
     state_result: StateResult,
     pak_result: PakResult,
     recovery: Recovery,
@@ -1885,7 +1893,9 @@ impl Player {
             {
                 Pending::CapturingState
             }
-            (Action::LoadState, Phase::Paused, Pending::None) if output.has_state => {
+            (Action::LoadState, Phase::Paused, Pending::None)
+                if output.states[output.state_slot].is_some() =>
+            {
                 Pending::LoadingState
             }
             (Action::LoadState, Phase::Interrupted, Pending::None)
@@ -2110,6 +2120,19 @@ impl Player {
         true
     }
 
+    /// Use the next state slot of a paused game, and the first after the
+    /// last. The states themselves stay.
+    pub fn next_state_slot(&mut self) -> bool {
+        let mut output = self.exchange.observation();
+        if output.phase != Phase::Paused || output.pending != Pending::None {
+            return false;
+        }
+        output.state_slot = (output.state_slot + 1) % STATE_SLOTS;
+        // The last result was the other slot's.
+        output.state_result = StateResult::Idle;
+        true
+    }
+
     fn publish_holds(&self) {
         let pad = if self.input_active {
             self.pad_holds
@@ -2287,8 +2310,17 @@ impl Player {
                     moving_gamepad_sticks: 0,
                     missing_gamepads: 0,
                     reconnect_port: None,
-                    has_state: output.has_state,
-                    state_unkept: output.state_unkept.load(Ordering::Relaxed),
+                    state_slot: output.state_slot,
+                    has_state: output.states[output.state_slot].is_some(),
+                    state_saved: output.states[output.state_slot].clone().unwrap_or_default(),
+                    state_unkept: output
+                        .state_unkept
+                        .iter()
+                        .map(|failed| failed.load(Ordering::Relaxed))
+                        .max()
+                        .unwrap_or(0),
+                    slot_unkept: output.state_unkept[output.state_slot].load(Ordering::Relaxed)
+                        != 0,
                     state_result: output.state_result,
                     pak_result: output.pak_result,
                     recovery: output.recovery,
@@ -3139,8 +3171,9 @@ impl Opened {
         output.game_ports_uncertain = false;
         output.game_display = self.game_display;
         output.cheats = self.cheats;
-        output.has_state = self.active.state_file.found;
-        output.state_unkept = self.active.state_file.failed();
+        output.states = self.active.state_files.found.clone();
+        output.state_slot = self.active.state_files.newest;
+        output.state_unkept = self.active.state_files.failed();
         self.active
     }
 }
@@ -3174,9 +3207,9 @@ struct Active {
     #[cfg(feature = "native-cpu")]
     native: pinch64_core::NativeCpu,
     progress: Progress,
-    /// The state of this session, or the kept one once it was read.
-    state: Option<Arc<State>>,
-    state_file: StateFile,
+    /// Each slot's state of this session, or its kept one once it was read.
+    states: [Option<Arc<State>>; STATE_SLOTS],
+    state_files: StateFiles,
     pacer: Pacer,
     fast: Option<FastRun>,
     slow: bool,
@@ -3329,7 +3362,7 @@ impl Active {
         if !session.attach_renderer(renderer) {
             return Err(failure);
         }
-        let state_file = StateFile::new(&progress, &session);
+        let state_files = StateFiles::new(&progress, &session);
         Ok(Opened {
             active: Self {
                 presence,
@@ -3337,8 +3370,8 @@ impl Active {
                 #[cfg(feature = "native-cpu")]
                 native: pinch64_core::NativeCpu::default(),
                 progress,
-                state: None,
-                state_file,
+                states: Default::default(),
+                state_files,
                 pacer: Pacer::new(60.0),
                 fast: None,
                 slow: false,
@@ -3470,15 +3503,15 @@ impl Active {
         self.mixer.clear(&exchange.audio);
     }
 
-    /// Finish the last state before Home says whether it was kept.
-    fn end(active: Option<Self>) -> Arc<AtomicU32> {
+    /// Finish the last states before Home says whether they were kept.
+    fn end(active: Option<Self>) -> Arc<Unkept> {
         active.map_or_else(Arc::default, |mut active| {
-            active.state_file.finish();
-            active.state_file.failed()
+            active.state_files.finish();
+            active.state_files.failed()
         })
     }
 
-    fn capture_state(&mut self) -> StateResult {
+    fn capture_state(&mut self, slot: usize) -> StateResult {
         let Some(state) = self.session.snapshot() else {
             return StateResult::CaptureUnavailable;
         };
@@ -3488,12 +3521,12 @@ impl Active {
             cheats: self.session.cheats().cloned(),
             earlier: false,
         });
-        self.state_file.write(state.clone());
-        self.state = Some(state);
+        self.state_files.write(slot, state.clone());
+        self.states[slot] = Some(state);
         StateResult::Captured
     }
 
-    fn load_state(&mut self) -> StateResult {
+    fn load_state(&mut self, slot: usize) -> StateResult {
         if self.session.renderer_recovery_pending() {
             return match self.session.recover_renderer() {
                 Ok(true) => StateResult::Recovered,
@@ -3508,10 +3541,10 @@ impl Active {
             return StateResult::SavePending;
         }
         let now = Mounted::new(&self.session, &self.progress);
-        let state = match &self.state {
+        let state = match &self.states[slot] {
             Some(state) => state.clone(),
-            None => match self.state_file.read(&self.session, now) {
-                Ok(state) => self.state.insert(Arc::new(state)).clone(),
+            None => match self.state_files.read(slot, &self.session, now) {
+                Ok(state) => self.states[slot].insert(Arc::new(state)).clone(),
                 Err(refused) => return refused,
             },
         };
@@ -4378,16 +4411,18 @@ fn run(
                 if let Some(active) = &mut active {
                     // A step can halt the game after a capture was admitted
                     // in play. Keep the previous state then.
-                    let stopped = {
+                    // The slot can't change while the request is pending.
+                    let (stopped, slot) = {
                         let output = exchange.output.lock().unwrap();
-                        !matches!(output.phase, Phase::Playing | Phase::Paused)
+                        let live = matches!(output.phase, Phase::Playing | Phase::Paused);
+                        (!live, output.state_slot)
                     };
                     let result = match action {
                         Action::CaptureState if stopped || active.session.halted().is_some() => {
                             StateResult::CaptureUnavailable
                         }
-                        Action::CaptureState => active.capture_state(),
-                        _ => active.load_state(),
+                        Action::CaptureState => active.capture_state(slot),
+                        _ => active.load_state(slot),
                     };
                     if result == StateResult::Loaded {
                         active.mixer.clear(&exchange.audio);
@@ -4407,7 +4442,9 @@ fn run(
                     }
                     output.vulkan = VulkanDevice::attached(&active.session);
                     // Saving can only add one. A refused file stays.
-                    output.has_state |= active.state.is_some();
+                    if result == StateResult::Captured {
+                        output.states[slot] = Some(saved_at(SystemTime::now()));
+                    }
                     output.finish_state_action(result, active.session.halted().is_some());
                     if result == StateResult::Loaded {
                         output.retire_frame(&active.session);

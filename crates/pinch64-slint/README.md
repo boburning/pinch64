@@ -620,13 +620,16 @@ prepared to lose those saves.
 ## Manage progress
 
 Open **Game progress…** while paused. **Save state** keeps the exact point
-you are at, one for each game, and **Load state** returns to it, also after
-you ended the game or closed Pinch64. Press F2 to quick save it during play or on the pause
+you are at, and **Load state** returns to it, also after
+you ended the game or closed Pinch64. Each game has five slots for states.
+**State slot** shows the current one and when its state was saved, and choosing
+it goes on to the next slot. Saving and loading use the current slot. A
+game opens at the slot saved last, going by the dates of the files. Press F2 to quick save it during play or on the pause
 menu's first page, and F1 to quick load it, as in DuckStation. A quick
-save replaces the state without asking, and the game keeps running. A
+save replaces the state in the current slot without asking, and the game keeps running. A
 quick load from play pauses briefly, loads and continues. With
 **Pause on disconnect** on, if gamepad 1 disconnects during that load,
-the game stays paused instead. "State saved" or "State loaded" shows
+the game stays paused instead. "State saved in slot 1" or "State loaded from slot 1", with the slot used, shows
 over the game. With Orca on Linux, each quick save, quick load and
 screenshot result is spoken once, and a quick save or load from the pause
 menu keeps focus on the same row. If a load is refused, the game stays
@@ -644,15 +647,15 @@ updates usually change that. A load can also be refused if it would overwrite
 newer progress, so after you save in the game, save a new state. To load a
 state, use the same cards, Paks and Game Boy cartridges on the same
 controllers, the same console memory, and **Open buffered…** if you used it.
-A refused state stays until you save another one. A game opened with a cheat
-file has its own state. For games with a cartridge clock,
+A refused state stays until you save another one in that slot. A game opened
+with a cheat file has its own states. For games with a cartridge clock,
 loading a state from this session rewinds the clock too, and the player tries
 to save that clock time when you end the session. After a state from an earlier
 session the clock keeps its current time.
 
 States are files of about 6 to 13 MB in the profile's `states` folder, or in
-the game's folder in `cheats`, named by the SHA-256 of the game. You can delete
-them. Do not load one from somebody else: a changed file can crash Pinch64.
+the game's folder in `cheats`, named by the SHA-256 of the game, with the
+slot number after it from slot 2 on. You can delete them while the game isn't open. Do not load one from somebody else: a changed file can crash Pinch64.
 If a state can't be written, Pinch64 says so and it lasts until you end the
 game. Closing the window in the first moment after saving leaves no time to
 say so, and neither does ending a game started with `--exit-after-game`.

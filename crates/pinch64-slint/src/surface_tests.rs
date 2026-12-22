@@ -1606,22 +1606,22 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     assert_eq!(requested.get(), Intent::Progress);
 
     menu.project(ui, page);
-    inside(ui, "Restart game…");
+    inside(ui, "State slot 0 of 0 · Empty");
     sample(&mut menu, true, plain, vec![Activate]);
     assert_eq!(requested.get(), Intent::Progress);
     sample(
         &mut menu,
         true,
         plain,
-        vec![Previous, Activate, Next, Activate],
+        vec![Next, Activate, Previous, Activate],
     );
-    assert_eq!(requested.get(), Intent::Restart);
+    assert_eq!(requested.get(), Intent::StateSlot);
     // The same physical Down and Up that scroll a confirmation must
-    // still navigate between Restart and Back in the ordinary menu.
-    sample(&mut menu, true, plain, vec![ScrollDown, Activate]);
-    assert_eq!(requested.get(), Intent::Back);
+    // still navigate between the first row and Back in the ordinary menu.
     sample(&mut menu, true, plain, vec![ScrollUp, Activate]);
-    assert_eq!(requested.get(), Intent::Restart);
+    assert_eq!(requested.get(), Intent::Back);
+    sample(&mut menu, true, plain, vec![ScrollDown, Activate]);
+    assert_eq!(requested.get(), Intent::StateSlot);
     menu.project(
         ui,
         ProgressView {
@@ -1634,7 +1634,7 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     );
     inside(ui, "Cancel");
     sample(&mut menu, true, plain, vec![Activate]);
-    assert_eq!(requested.get(), Intent::Restart);
+    assert_eq!(requested.get(), Intent::StateSlot);
     sample(&mut menu, true, plain, vec![Activate]);
     assert_eq!(requested.get(), Intent::Back);
     ui.set_progress(ProgressView::default());
@@ -2818,7 +2818,7 @@ fn desktop_controls_on_the_semantic_backend() {
     // wrap to a usable control without landing on the shortcut scope.
     tap(Key::Tab);
     tap(Key::Return);
-    assert_eq!(requested.get(), Intent::Capture);
+    assert_eq!(requested.get(), Intent::StateSlot);
     tap(Key::Backtab);
     tap(Key::Return);
     assert_eq!(requested.get(), Intent::Back);
@@ -2831,6 +2831,9 @@ fn desktop_controls_on_the_semantic_backend() {
     let mut progress = ProgressView {
         showing: true,
         focus: Intent::Capture,
+        slot: 2,
+        slots: 5,
+        saved: "2026-12-22 17:05".into(),
         has_state: true,
         status: PointStatus::Captured,
         ..ProgressView::default()
@@ -2839,11 +2842,17 @@ fn desktop_controls_on_the_semantic_backend() {
     assert_eq!(button(&ui, "Load state").accessible_enabled(), Some(true));
     button(&ui, "Replace state…").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Capture);
+    let slot = button(&ui, "State slot 2 of 5 · Saved 2026-12-22 17:05");
+    slot.invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::StateSlot);
     progress.question = Question::Replace;
     progress.key = key.into();
     ui.set_progress(progress.clone());
     inside(&ui, "Cancel");
     inside(&ui, "Replace state");
+    assert!(shown(
+        "You’ll lose the state saved 2026-12-22 17:05 in slot 2. You can’t undo this."
+    ));
     assert_eq!(
         button(&ui, "Replace state").accessible_enabled(),
         Some(false)
@@ -2886,13 +2895,17 @@ fn desktop_controls_on_the_semantic_backend() {
     // Settle the change handlers before checking placement and focus.
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
     inside(&ui, "Back to pause menu");
+    requested.set(Intent::Quit);
+    tap(Key::Return);
+    assert_eq!(requested.get(), Intent::Back);
+    // Restart is below the fold of the small window.
+    let size = ui.window().size();
+    ui.window().set_size(LogicalSize::new(1040., 780.));
     assert_eq!(
         button(&ui, "Restart game…").accessible_enabled(),
         Some(false)
     );
-    requested.set(Intent::Quit);
-    tap(Key::Return);
-    assert_eq!(requested.get(), Intent::Back);
+    ui.window().set_size(size);
     ui.set_screen(Screen {
         interrupted: true,
         status: "Progress still needs attention. The game is open.".into(),

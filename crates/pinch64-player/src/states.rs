@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The save state of a game, kept in the profile so that it outlasts the
-//! session: `states/<SHA-256 of the image as played>.state`, one per game.
+//! The save states of a game, kept in the profile so that they outlast the
+//! session: `states/<SHA-256 of the image as played>.state` is slot 1, and
+//! `states/<SHA-256>-<slot>.state` the others.
 //!
 //! The file is [`TAG`], the SHA-256 of everything after it as 64 hexadecimal
 //! digits, what was [`Mounted`], the length of the cheats as a little-endian u32, the cheats
@@ -17,19 +18,24 @@ use std::{
         atomic::{AtomicU32, Ordering},
     },
     thread::JoinHandle,
+    time::SystemTime,
 };
 
 use pinch64_core::SnapshotError;
 use pinch64_host::{
-    CartridgeSession, CartridgeSnapshot, RestoreError, cheats::Cheats, sha256_hex,
-    write_owned_state,
+    CartridgeSession, CartridgeSnapshot, RestoreError, cartridge_clock::WallClock, cheats::Cheats,
+    sha256_hex, write_owned_state,
 };
 use pinch64_sdl::gamepad::PORTS;
 
 use crate::{
     PakChoice, StateResult,
     progress::{self, Progress},
+    screenshot::local_time,
 };
+
+/// The states a game can have.
+pub const STATE_SLOTS: usize = 5;
 
 const KIND: &[u8; 6] = b"P64QST";
 const TAG: &[u8; 7] = b"P64QST\x01";
@@ -140,17 +146,24 @@ impl State {
     }
 }
 
-/// Writes the newest state beside play. Saving again while a write is under
-/// way replaces what waits, so states never pile up in memory. Dropping it
-/// waits for the newest one.
-pub(crate) struct StateFile {
-    path: PathBuf,
+/// When a slot's state was saved, in local time, for each slot that has one.
+pub(crate) type Saved = [Option<Arc<str>>; STATE_SLOTS];
+
+/// Zero, or which write failed if a slot's newest state was not written.
+pub(crate) type Unkept = [AtomicU32; STATE_SLOTS];
+
+/// Writes the newest state of each slot beside play. Saving to a slot again
+/// while a write is under way replaces what waits for that slot, so states
+/// never pile up in memory. Dropping it waits for the newest ones.
+pub(crate) struct StateFiles {
+    paths: [PathBuf; STATE_SLOTS],
     queue: Arc<Mutex<Queue>>,
     writer: Option<JoinHandle<()>>,
-    /// Zero, or which write failed if the newest state was not written.
-    failed: Arc<AtomicU32>,
-    /// Whether there was a state when the game was opened.
-    pub(crate) found: bool,
+    failed: Arc<Unkept>,
+    /// The states there were when the game was opened.
+    pub(crate) found: Saved,
+    /// The slot saved last, or the first one.
+    pub(crate) newest: usize,
 }
 
 /// Counts failed writes, so that each can be reported.
@@ -162,66 +175,94 @@ fn failure() -> u32 {
 
 #[derive(Default)]
 struct Queue {
-    next: Option<Arc<State>>,
+    next: [Option<Arc<State>>; STATE_SLOTS],
     writing: bool,
 }
 
-impl StateFile {
+impl Queue {
+    fn take(&mut self) -> Option<(usize, Arc<State>)> {
+        let slot = self.next.iter().position(Option::is_some)?;
+        Some((slot, self.next[slot].take()?))
+    }
+}
+
+/// How the player shows when a state was saved.
+pub(crate) fn saved_at(time: SystemTime) -> Arc<str> {
+    let (date, [hour, minute, _]) = local_time(WallClock::at(time));
+    format!("{date} {hour}:{minute}").into()
+}
+
+impl StateFiles {
     pub(crate) fn new(progress: &Progress, session: &CartridgeSession) -> Self {
         let digest = session.cartridge_sha256();
         let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        let path = progress.folder().join("states").join(name + ".state");
+        let folder = progress.folder().join("states");
+        let paths = std::array::from_fn(|slot| {
+            folder.join(match slot {
+                0 => format!("{name}.state"),
+                _ => format!("{name}-{}.state", slot + 1),
+            })
+        });
+        let times = paths.each_ref().map(|path: &PathBuf| {
+            let file = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
+            Some(file.modified().unwrap_or(SystemTime::UNIX_EPOCH))
+        });
+        // The first of equal times.
+        let newest = (0..STATE_SLOTS).rev().max_by_key(|&slot| times[slot]);
         Self {
-            found: path.is_file(),
-            path,
+            found: times.map(|time| time.map(saved_at)),
+            newest: newest.unwrap_or(0),
+            paths,
             queue: Arc::default(),
             writer: None,
             failed: Arc::default(),
         }
     }
 
-    pub(crate) fn failed(&self) -> Arc<AtomicU32> {
+    pub(crate) fn failed(&self) -> Arc<Unkept> {
         self.failed.clone()
     }
 
     pub(crate) fn read(
         &self,
+        slot: usize,
         session: &CartridgeSession,
         mounted: Mounted,
     ) -> Result<State, StateResult> {
-        let bytes = progress::read_file(&self.path, LIMIT).map_err(|error| {
+        let bytes = progress::read_file(&self.paths[slot], LIMIT).map_err(|error| {
             report_error!("read save state: {error}");
             StateResult::Unreadable
         })?;
         State::decode(&bytes, session, mounted)
     }
 
-    pub(crate) fn write(&mut self, state: Arc<State>) {
+    pub(crate) fn write(&mut self, slot: usize, state: Arc<State>) {
         let mut queue = self.queue.lock().unwrap();
-        queue.next = Some(state);
+        queue.next[slot] = Some(state);
         if queue.writing {
             return;
         }
         // The last writer has nothing left to do but return.
-        let (path, shared, failed) = (self.path.clone(), self.queue.clone(), self.failed.clone());
+        let (paths, shared) = (self.paths.clone(), self.queue.clone());
+        let failed = self.failed.clone();
         let started = std::thread::Builder::new()
             .name("save state".into())
             .spawn(move || {
                 loop {
-                    let state = {
+                    let (slot, state) = {
                         let mut queue = shared.lock().unwrap();
-                        let Some(state) = queue.next.take() else {
+                        let Some(next) = queue.take() else {
                             queue.writing = false;
                             return;
                         };
-                        state
+                        next
                     };
-                    let written = store(&path, &state.encode());
+                    let written = store(&paths[slot], &state.encode());
                     if let Err(error) = &written {
                         report_error!("write save state: {error}");
                     }
                     let result = if written.is_err() { failure() } else { 0 };
-                    failed.store(result, Ordering::Relaxed);
+                    failed[slot].store(result, Ordering::Relaxed);
                 }
             });
         match started {
@@ -230,14 +271,14 @@ impl StateFile {
                 self.writer = Some(writer);
             }
             Err(error) => {
-                queue.next = None;
+                queue.next[slot] = None;
                 report_error!("write save state: {error}");
-                self.failed.store(failure(), Ordering::Relaxed);
+                self.failed[slot].store(failure(), Ordering::Relaxed);
             }
         }
     }
 
-    /// Wait until the newest state is written, or has failed.
+    /// Wait until the newest states are written, or have failed.
     pub(crate) fn finish(&mut self) {
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
@@ -245,7 +286,7 @@ impl StateFile {
     }
 }
 
-impl Drop for StateFile {
+impl Drop for StateFiles {
     fn drop(&mut self) {
         self.finish();
     }
