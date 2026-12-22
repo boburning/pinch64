@@ -91,6 +91,7 @@ impl Editor {
                     name: cheat.name.as_str().into(),
                     on: on(cheat),
                     broken: cheat.error().map_or(0, |error| error.line as i32),
+                    boot: cheat.has_boot_codes(),
                 })
                 .collect(),
             file,
@@ -252,7 +253,12 @@ fn a_paused_game_lists_its_cheats_as_they_are_now() {
 
     // More rows than there are controllers.
     let text: String = (0..12)
-        .map(|n| format!("[Item {n}]\n8000100{n:X} 0001\n"))
+        .map(|n| {
+            format!(
+                "[Item {n}]\n{}000100{n:X} 0001\n",
+                if n == 0 { "F" } else { "8" }
+            )
+        })
         .collect();
     view.cheats = playing(&text, &["Item 7"]);
     assert!(editor.open_cheats(&view));
@@ -265,6 +271,12 @@ fn a_paused_game_lists_its_cheats_as_they_are_now() {
     assert_eq!((first.name.as_str(), first.on), ("Item 7", true));
     let label = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).count();
     assert_eq!(label("Item 7 · On"), 1);
+    let waits = |label: &str| {
+        let row = ElementHandle::find_by_accessible_label(&ui, label).next();
+        let note = row.unwrap().accessible_description().unwrap_or_default();
+        note.contains("restart")
+    };
+    assert!(waits("Item 0 · Off") && !waits("Item 1 · Off"));
     // Neither is a step here.
     assert!(shown.game);
     assert_eq!((label("Choose the game…"), label("Use profile")), (0, 0));

@@ -59,6 +59,8 @@ export struct SetupCheat {
     on: bool,
     /// The line of the file that keeps it from being turned on, or 0.
     broken: int,
+    /// It has codes that act only as a game starts.
+    boot: bool,
 }
 export struct SetupView {
     live: bool,
@@ -453,7 +455,8 @@ export component SetupPanel inherits FocusScope {
                     enabled: !root.busy && cheat.broken == 0;
                     text: cheat.broken > 0 ? cheat.name
                         : cheat.on ? @tr("{} · On", cheat.name) : @tr("{} · Off", cheat.name);
-                    note: cheat.broken > 0 ? @tr("Can’t be used because of line {}.", cheat.broken) : "";
+                    note: cheat.broken > 0 ? @tr("Can’t be used because of line {}.", cheat.broken)
+                        : root.setup.live && cheat.boot ? @tr("Has codes that wait until you restart the game.") : "";
                     preferred: root.focus-target == SetupAction.cheat && root.seat == index;
                     viewport: root.viewport;
                     accessible-description: self.note;

@@ -3069,7 +3069,8 @@ fn mounted_card_controls() {
         .unwrap()
         .size();
     settle();
-    assert_eq!(cheats(), 1);
+    let row = button(&ui, "Cheats…").accessible_description().unwrap();
+    assert!(row.contains("doesn’t undo"), "{row}");
     send(vec![Activate]);
     assert_eq!(requested.get(), Intent::Cheats);
     screen.cheats = false;

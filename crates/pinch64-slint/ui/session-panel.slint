@@ -301,6 +301,8 @@ export component SessionPanel inherits FocusScope {
                 if !root.asking && !root.progress.showing && root.screen.paused && root.screen.cheats : MenuButton {
                     caption: @tr("Cheats…");
                     enabled: root.idle;
+                    // The list starts on a cheat, past its own explanation.
+                    description: @tr("Turning a cheat off doesn’t undo what it already changed.");
                     preferred: root.return-to-cheats;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
