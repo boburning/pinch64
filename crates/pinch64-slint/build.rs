@@ -15,7 +15,16 @@ fn windows_icon() {
     println!("cargo::rerun-if-changed=build/icon.rc");
     println!("cargo::rerun-if-changed=ui/brand/pinch64.ico");
     let resource = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("icon.res");
-    let status = std::process::Command::new("rc.exe")
+    // Plain Cargo sessions may have the SDK installed without a developer prompt.
+    let compiler =
+        find_msvc_tools::find_windows_sdk(&std::env::var("CARGO_CFG_TARGET_ARCH").unwrap())
+            .and_then(|sdk| {
+                sdk.path()
+                    .map(|dir| dir.join("rc.exe"))
+                    .find(|rc| rc.is_file())
+            })
+            .unwrap_or_else(|| "rc.exe".into());
+    let status = std::process::Command::new(compiler)
         .args(["/nologo", "/fo"])
         .arg(&resource)
         .arg("build/icon.rc")

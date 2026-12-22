@@ -14,7 +14,7 @@ required-features = ["player"]
 
 [features]
 player = [
-    "dep:clap", "dep:dirs", "dep:i-slint-backend-selector", "dep:pinch64-player", "dep:rfd",
+    "dep:clap", "dep:dirs", "dep:find-msvc-tools", "dep:i-slint-backend-selector", "dep:pinch64-player", "dep:rfd",
     "dep:i-slint-compiler",
     "dep:async-io", "dep:futures-lite", "dep:url", "dep:x11rb", "dep:zbus",
     "dep:windows", "dep:windows-core",
@@ -57,6 +57,7 @@ windows = { version = "0.62.2", optional = true, features = [
 windows-core = { version = "0.62.2", optional = true }
 
 [build-dependencies]
+find-msvc-tools = { version = "0.1.18", optional = true }
 # Read the same syntax tree as slint-build to exercise every @tr in pseudolocales.
 i-slint-compiler = { version = "=1.19.1", default-features = false, optional = true }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"], optional = true }
