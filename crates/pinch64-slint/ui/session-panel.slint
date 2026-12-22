@@ -64,19 +64,23 @@ export component SessionPanel inherits FocusScope {
         : progress.copy-result.status == CopyStatus.start-failed ? @tr("Couldn’t start the copy. Check the folder and try again.")
         : progress.copy-result.status == CopyStatus.copy-failed ? @tr("Couldn’t complete the copy. Check for save errors and choose a writable folder.")
         : "";
-    // The latest temporary state result on Game progress. Back carries it
+    // The latest save state result on Game progress. Back carries it
     // too, so a screen reader hears why a refused quick load stopped there.
     private property <string> point: progress.status == PointStatus.idle ? ""
-        : progress.status == PointStatus.capturing ? @tr("Saving temporary state…")
-        : progress.status == PointStatus.loading ? @tr("Loading temporary state…")
+        : progress.status == PointStatus.capturing ? @tr("Saving state…")
+        : progress.status == PointStatus.loading ? @tr("Loading state…")
         : progress.status == PointStatus.restarting ? @tr("Restarting game…")
-        : progress.status == PointStatus.captured ? @tr("Temporary state saved.")
+        : progress.status == PointStatus.captured ? @tr("State saved.")
+        : progress.status == PointStatus.captured-unkept ? @tr("State saved until you end the game. It couldn’t be written to the profile folder.")
         : progress.status == PointStatus.loaded ? @tr("State loaded. Resume from the pause menu.")
         : progress.status == PointStatus.unavailable ? @tr("A state couldn’t be saved here. Resume and try again.")
         : progress.status == PointStatus.save-pending ? @tr("Check the pause menu for save recovery steps.")
-        : progress.status == PointStatus.protect-progress ? @tr("Loading would replace your cartridge progress. Save a new temporary state to keep your current progress.")
-        : progress.status == PointStatus.protect-pak ? @tr("Loading would replace Controller Pak progress. Save a new temporary state to keep your current progress.")
-        : progress.status == PointStatus.different-paks ? @tr("Use the same cards and Paks on the same controllers as when you saved this state.")
+        : progress.status == PointStatus.protect-progress ? @tr("Loading would replace your cartridge progress. Save a new state to keep your current progress.")
+        : progress.status == PointStatus.protect-pak ? @tr("Loading would replace Controller Pak progress. Save a new state to keep your current progress.")
+        : progress.status == PointStatus.different-paks ? @tr("Use the same cards, Paks and Game Boy cartridges on the same controllers as when you saved this state.")
+        : progress.status == PointStatus.other-version ? @tr("Another version of Pinch64 saved this state, so it can’t load here. Your current game was kept.")
+        : progress.status == PointStatus.other-memory ? @tr("This state needs the console memory and EEPROM choices it was saved with. End the game and check Game setup.")
+        : progress.status == PointStatus.unreadable ? @tr("The state file is damaged or can’t be read. Your current game was kept.")
         : progress.status == PointStatus.failed ? @tr("The state couldn’t load. Your current game and progress were kept.")
         : progress.status == PointStatus.recover ? @tr("Graphics stopped during loading. Recover the current game to keep playing.")
         : progress.status == PointStatus.recovered ? @tr("The current game recovered. You can resume or try loading again.")
@@ -93,7 +97,7 @@ export component SessionPanel inherits FocusScope {
         progress.question == Question.card ? @tr("{} Stay paused to copy saves from Game progress first.", card-notice)
         : progress.question == Question.copy-end ? @tr("The cartridge is still saving. Copying and ending now loses the unfinished write. The copy keeps previously completed saves. Game Boy saves are written to the profile first and excluded from the copy.")
         : progress.question == Question.end ? @tr("The cartridge is still saving. Ending now will lose the unfinished write. Previously completed saves will be kept.")
-        : progress.question == Question.replace ? @tr("You’ll lose the previous temporary state. You can’t undo this.")
+        : progress.question == Question.replace ? @tr("You’ll lose the previous state. You can’t undo this.")
         : progress.programming ? @tr("The cartridge is still saving. Restarting now will lose the unfinished write and unsaved play. Cancel and resume to let saving finish.")
         : @tr("Unsaved play will be lost. Cartridge and Controller Pak saves will be kept.");
 
@@ -123,7 +127,7 @@ export component SessionPanel inherits FocusScope {
             text: root.progress.question == Question.card ? @tr("Controller Pak warning")
                 : root.progress.question == Question.copy-end ? @tr("Copy and end during a save?")
                 : root.progress.question == Question.end ? @tr("End during a save?")
-                : root.progress.question == Question.replace ? @tr("Replace temporary state?")
+                : root.progress.question == Question.replace ? @tr("Replace state?")
                 : root.progress.question == Question.restart ? @tr("Restart game?")
                 : root.progress.showing ? @tr("Game progress")
                 : root.alert && root.screen.save-blocked ? @tr("{} · Check saves", root.session-title)
@@ -195,7 +199,7 @@ export component SessionPanel inherits FocusScope {
                     text: @tr("Audio unavailable");
                 }
                 if !root.asking && root.progress.showing && root.screen.paused : Explanation {
-                    text: @tr("A temporary state keeps one point in this session. It clears when you end the game.");
+                    text: @tr("A state keeps one point in this game, also after you end it. Save in the game too: another version of Pinch64 can’t load a state.");
                 }
                 if !root.asking && root.progress.showing && root.progress.status != PointStatus.idle : Explanation {
                     text: root.point;
@@ -404,7 +408,7 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.diagnostics(); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
-                    caption: root.progress.has-state ? @tr("Replace temporary state…") : @tr("Save temporary state");
+                    caption: root.progress.has-state ? @tr("Replace state…") : @tr("Save state");
                     enabled: root.paused;
                     preferred: root.progress.focus == Intent.capture;
                     viewport: scroll.bounds;
@@ -412,7 +416,7 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.request(Intent.capture); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
-                    caption: root.screen.can-retry ? @tr("Recover current game") : @tr("Load temporary state");
+                    caption: root.screen.can-retry ? @tr("Recover current game") : @tr("Load state");
                     enabled: root.can-load;
                     preferred: root.progress.focus == Intent.load;
                     viewport: scroll.bounds;

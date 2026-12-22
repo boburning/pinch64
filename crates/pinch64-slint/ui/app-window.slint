@@ -111,6 +111,8 @@ export global PlayerMessages {
     out property <string> display-unsynced: @tr("Picture updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> display-not-saved: @tr("Couldn’t save the picture setting. Check the profile folder. The previous setting is unchanged.");
     out property <string> state-saved: @tr("State saved");
+    out property <string> state-unkept: @tr("State saved until you end the game. Check the profile folder.");
+    out property <string> state-lost: @tr("Couldn’t keep the last state of that game. Check the profile folder.");
     out property <string> state-loaded: @tr("State loaded");
     out property <string> no-state: @tr("No saved state yet");
     out property <string> state-not-saved: @tr("Couldn’t save a state now");
@@ -299,7 +301,7 @@ export component AppWindow inherits Window {
                 root.request(Intent.advance);
                 return accept;
             }
-            // Quick save and load the temporary state, as in DuckStation.
+            // Quick save and load the game’s state, as in DuckStation.
             if ((event.text == root.hotkeys[0] || event.text == root.hotkeys[1]) && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
                 root.request(event.text == root.hotkeys[0] ? Intent.quick-save : Intent.quick-load);
                 return accept;

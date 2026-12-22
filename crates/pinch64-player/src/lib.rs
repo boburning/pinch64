@@ -25,6 +25,7 @@ mod player;
 mod progress;
 pub mod screenshot;
 mod settings;
+mod states;
 
 use std::path::Path;
 

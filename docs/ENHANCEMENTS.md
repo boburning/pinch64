@@ -293,6 +293,8 @@ assistive-technology and physical-device evidence remain under #423.
 
 M4-03 remains the single progress/state owner. M4-09 distinguishes ordinary game
 saves from save states and exposes the qualified save/load/resume actions.
+The Slint player keeps one save state for each game in its profile, bound to one
+core build (D31), and refuses it over newer progress.
 Optional thumbnails/history, undo-load and automatic resume need bounded
 retention, interrupted-write/recovery and compatibility evidence; they must not
 turn an incompatible snapshot into loss of ordinary progress. Rewind/run-ahead

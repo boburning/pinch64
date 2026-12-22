@@ -1365,6 +1365,12 @@ impl Progress {
             })
     }
 
+    /// Where the game keeps its progress: the profile, or its own folder
+    /// there with cheats.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.profile
+    }
+
     /// Numbered card, dedicated game card (5), or empty (0).
     pub(crate) fn cards(&self) -> [u8; PORTS] {
         self.controller_paks.each_ref().map(|mounted| {
@@ -1981,14 +1987,14 @@ impl SavePaths {
 }
 
 // The host writer syncs the file and its directory. Before first publication,
-// also persist the saves/, paks/ or gameboy/ entry in the profile. Checking only at
+// also persist the saves/, paks/, gameboy/ or states/ entry in the profile. Checking only at
 // mkdir would miss retries and directories left behind by an interrupted open.
 #[cfg(unix)]
-fn sync_media_directory_entry(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_media_directory_entry(path: &Path) -> io::Result<()> {
     let profile = path
         .parent()
         .and_then(Path::parent)
-        .expect("profile media lives under saves, paks or gameboy");
+        .expect("profile media lives in a folder of the profile");
     File::open(profile)?.sync_all()
 }
 
