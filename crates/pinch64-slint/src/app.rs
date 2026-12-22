@@ -840,6 +840,7 @@ impl Desktop {
                 self.player.request(Action::LoadState)
             }
             Intent::QuickSave | Intent::QuickLoad => self.start_quick(ui, intent),
+            Intent::NextSlot => self.next_slot(ui),
             Intent::Screenshot => self.take_screenshot(ui),
             Intent::Fullscreen if self.view.phase != Phase::Home => {
                 ui.window().set_fullscreen(!ui.window().is_fullscreen());

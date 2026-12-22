@@ -199,7 +199,7 @@ fn keyboard_controls(ui: &AppWindow) {
             "<>v^TGFHXCASZIKJL\r"
                 .chars()
                 .map(|k| k.to_string())
-                .chain(["Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7"].map(String::from))
+                .chain(["Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7", "F3"].map(String::from))
                 .map(slint::SharedString::from)
                 .collect::<Vec<_>>(),
         )),
@@ -1163,7 +1163,7 @@ fn gamepad_shortcuts(ui: &AppWindow) {
     ]
     .into();
     let mut sources = (0..14).collect::<Vec<i32>>();
-    sources.extend([16, 2, 9, 8, 15, 14]);
+    sources.extend([16, 2, 9, 8, 15, 14, 1]);
     let controls = GamepadView {
         showing: true,
         key: key.clone(),
@@ -1186,6 +1186,11 @@ fn gamepad_shortcuts(ui: &AppWindow) {
         ..controls.clone()
     });
     button(ui, "GameShark button · Back + Right face button");
+    ui.set_gamepads(GamepadView {
+        commands: commands(GamepadAction::Choose, &[20]),
+        ..controls.clone()
+    });
+    button(ui, "Next state slot · Back + Left face button");
     let mut used = vec![-1; 17];
     used[16] = 14;
     used[15] = 18;
@@ -2352,16 +2357,19 @@ fn quick_state_keys_and_notice() {
     settle();
     assert_eq!(tap(Key::F2), [], "a busy game takes no quick keys");
     assert_eq!(tap(Key::F10), [], "a busy game takes no screenshot key");
+    assert_eq!(tap(Key::F3), [], "a busy game keeps its state slot");
     ui.set_screen(playing.clone());
     ui.invoke_focus_game();
     settle();
     assert_eq!(tap(Key::F2), [Intent::QuickSave]);
     assert_eq!(tap(Key::F1), [Intent::QuickLoad]);
     assert_eq!(tap(Key::F10), [Intent::Screenshot]);
+    assert_eq!(tap(Key::F3), [Intent::NextSlot]);
     for (command, intent) in [
         (MenuCommand::QuickSave, Intent::QuickSave),
         (MenuCommand::QuickLoad, Intent::QuickLoad),
         (MenuCommand::Screenshot, Intent::Screenshot),
+        (MenuCommand::NextSlot, Intent::NextSlot),
     ] {
         app::menu::navigate(&ui, Phase::Playing, Pending::None, vec![command]);
         assert_eq!(seen.take(), [intent]);
@@ -2382,6 +2390,7 @@ fn quick_state_keys_and_notice() {
     assert!(shown(&ui, "Resume"));
     assert_eq!(tap(Key::F2), [Intent::QuickSave]);
     assert_eq!(tap(Key::F10), [Intent::Screenshot]);
+    assert_eq!(tap(Key::F3), [Intent::NextSlot]);
     // The pause before a quick load shows no menu.
     ui.set_screen(Screen {
         quick: true,
@@ -2401,7 +2410,7 @@ fn quick_state_keys_and_notice() {
     guide.controls = true;
     guide.keys = slint::ModelRc::new(slint::VecModel::from(
         std::iter::repeat_n("", 20)
-            .chain(["F2", "F1", "F9", "F10", "F11", "F7"])
+            .chain(["F2", "F1", "F9", "F10", "F11", "F7", "F3"])
             .map(slint::SharedString::from)
             .collect::<Vec<_>>(),
     ));
@@ -2410,7 +2419,7 @@ fn quick_state_keys_and_notice() {
     assert!(ui.get_showing_controls());
     assert!(shown(
         &ui,
-        "Press F2 to quick save or F1 to quick load. A quick save replaces the game’s state without asking."
+        "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 changes the slot."
     ));
     assert!(shown(
         &ui,
@@ -2431,6 +2440,7 @@ fn quick_state_keys_and_notice() {
             MenuCommand::QuickSave,
             MenuCommand::QuickLoad,
             MenuCommand::Screenshot,
+            MenuCommand::NextSlot,
         ],
     );
     assert_eq!(seen.take(), []);
@@ -2443,15 +2453,24 @@ fn quick_state_keys_and_notice() {
     // Rebound hotkeys follow the window's bound keys, from the keyboard and
     // from the gamepad chords. The old keys do nothing.
     ui.set_hotkeys(slint::ModelRc::new(slint::VecModel::from(
-        [Key::F5, Key::F6, Key::F7, Key::F3, Key::F4]
-            .map(slint::SharedString::from)
-            .to_vec(),
+        [
+            Key::F5,
+            Key::F6,
+            Key::F7,
+            Key::F3,
+            Key::F4,
+            Key::F8,
+            Key::F12,
+        ]
+        .map(slint::SharedString::from)
+        .to_vec(),
     )));
     settle();
     assert_eq!(tap(Key::F5), [Intent::QuickSave]);
     assert_eq!(tap(Key::F6), [Intent::QuickLoad]);
     assert_eq!(tap(Key::F3), [Intent::Screenshot]);
     assert_eq!(tap(Key::F4), [Intent::Fullscreen]);
+    assert_eq!(tap(Key::F12), [Intent::NextSlot]);
     for old in [Key::F1, Key::F2, Key::F10, Key::F11] {
         assert_eq!(tap(old), []);
     }

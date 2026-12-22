@@ -6,7 +6,7 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -22,7 +22,7 @@ import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
-export { CardWarning, CopyResult, CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, SystemColors, Theme }
+export { CardWarning, CopyResult, CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText, SystemColors, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -133,9 +133,10 @@ export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
     in property <Screen> screen;
     // Bound player hotkeys: quick save, quick load, frame advance,
-    // screenshot, fullscreen and the GameShark button, which the app reads
-    // itself. The Keyboard panel changes them. The defaults match `speed::Hotkey::DEFAULTS`.
-    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11, Key.F7];
+    // screenshot, fullscreen, the GameShark button, which the app reads
+    // itself, and the next state slot. The Keyboard panel changes them. The
+    // defaults match `speed::Hotkey::DEFAULTS`.
+    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11, Key.F7, Key.F3];
     // How the bound frame-advance key reads in notices.
     in property <string> advance-key: "F9";
     in property <ProgressView> progress;
@@ -304,6 +305,10 @@ export component AppWindow inherits Window {
             // Quick save and load the game’s state, as in DuckStation.
             if ((event.text == root.hotkeys[0] || event.text == root.hotkeys[1]) && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
                 root.request(event.text == root.hotkeys[0] ? Intent.quick-save : Intent.quick-load);
+                return accept;
+            }
+            if (event.text == root.hotkeys[6] && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                root.request(Intent.next-slot);
                 return accept;
             }
             // Save the game picture, as in DuckStation.

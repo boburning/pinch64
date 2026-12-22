@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Quick save and load of the game's state, from the bound
-//! keys (F2 and F1 by default) or Back with a bumper. A save during play
+//! keys (F2 and F1 by default) or Back with a bumper, and the next slot,
+//! from F3 or Back with the left face button. A save during play
 //! keeps playing. A load from play pauses, loads and resumes, with the
 //! pause menu hidden meanwhile.
 
 use std::time::{Duration, Instant};
 
-use pinch64_player::{Action, Observation, Pending, Phase, StateResult};
+use pinch64_player::{Action, Observation, Pending, Phase, STATE_SLOTS, StateResult};
 use slint::{ComponentHandle, SharedString};
 
 use super::progress;
-use crate::{AppWindow, Intent, PlayerMessages};
+use crate::{AppWindow, Intent, PlayerMessages, StateSlotText};
 
 /// How long a notice stays over the game.
 const NOTICE: Duration = Duration::from_secs(2);
@@ -261,6 +262,29 @@ impl super::Desktop {
             }
             Next::Stop => {}
         }
+    }
+
+    /// Go on to the next state slot and name it. A quick load under way
+    /// keeps its slot between its steps.
+    pub(super) fn next_slot(&mut self, ui: &AppWindow) -> bool {
+        if self.quick.is_some() || !self.player.next_state_slot() {
+            return false;
+        }
+        // This look can bring news, such as a state that was not written,
+        // which goes first.
+        let told = self.told.1;
+        self.observe(ui, false);
+        if self.told.1 != told {
+            return true;
+        }
+        let label = ui.global::<StateSlotText>().invoke_label(
+            self.state_slot(),
+            STATE_SLOTS as i32,
+            self.view.state_saved.as_ref().into(),
+            self.view.slot_unkept,
+        );
+        self.tell(label);
+        true
     }
 
     /// The current state slot as the player shows it.

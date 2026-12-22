@@ -104,11 +104,15 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
             (
                 Pending::None,
                 Phase::Playing | Phase::Paused,
-                MenuCommand::QuickSave | MenuCommand::QuickLoad | MenuCommand::Screenshot,
+                MenuCommand::QuickSave
+                | MenuCommand::QuickLoad
+                | MenuCommand::NextSlot
+                | MenuCommand::Screenshot,
             ) => {
                 let hotkey = match command {
                     MenuCommand::QuickSave => Hotkey::QuickSave,
                     MenuCommand::QuickLoad => Hotkey::QuickLoad,
+                    MenuCommand::NextSlot => Hotkey::NextSlot,
                     _ => Hotkey::Screenshot,
                 };
                 let Some(text) = ui.get_hotkeys().row_data(hotkey as usize) else {
