@@ -737,6 +737,11 @@ impl Desktop {
                     _ => speed.toggle_fast_audio(),
                 };
                 self.speed_saving = self.player.change_speed(&self.profile, next);
+                // The menu waits for the save. Leave focus on this row
+                // instead of returning it to Resume.
+                if self.speed_saving {
+                    self.progress.focus = intent;
+                }
                 self.speed_saving
             }
             Intent::Gamepads if self.gamepads.open(&self.view) => {

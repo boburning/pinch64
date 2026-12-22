@@ -1565,3 +1565,53 @@ fn the_search_cursor_stays_in_view() {
     }
     ui.hide().unwrap();
 }
+
+#[test]
+fn repeated_speed_changes_stay_on_their_row() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let paused = Screen {
+        paused: true,
+        can_resume: true,
+        speed_editable: true,
+        ..Default::default()
+    };
+    ui.set_screen(paused.clone());
+    ui.set_progress(ProgressView {
+        focus: Intent::Resume,
+        ready: true,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    // Resume is first; the limit is the eighth row after it.
+    for _ in 0..7 {
+        keystroke(&ui, Key::Tab);
+    }
+    for row in [Intent::FastLimit, Intent::SlowSpeed, Intent::FastAudio] {
+        keystroke(&ui, Key::Tab);
+        for _ in 0..2 {
+            keystroke(&ui, Key::Space);
+            assert_eq!(requests.take(), [row]);
+            // Saving disables the whole menu, then returns it.
+            ui.set_progress(ProgressView {
+                focus: row,
+                ready: true,
+                ..Default::default()
+            });
+            ui.set_screen(Screen {
+                waiting: true,
+                speed_editable: false,
+                ..paused.clone()
+            });
+            draw(&ui);
+            ui.set_screen(paused.clone());
+            draw(&ui);
+        }
+    }
+    ui.hide().unwrap();
+}

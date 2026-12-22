@@ -246,15 +246,24 @@ impl Progress {
         let focus = match self.focus {
             Intent::SaveDetails if view.save_failures().next().is_none() => Intent::Progress,
             Intent::Resume if view.save_failures().next().is_some() => Intent::SaveDetails,
-            // A hotkey from the menu keeps focus on its row, even beside a
+            // A hotkey or speed row keeps focus on its row, even beside a
             // save problem the player already passed. Only a stopped game,
             // which removes Resume, moves it.
-            Intent::QuickSave | Intent::QuickLoad
+            Intent::QuickSave
+            | Intent::QuickLoad
+            | Intent::FastLimit
+            | Intent::SlowSpeed
+            | Intent::FastAudio
                 if view.phase == Phase::Interrupted && view.save_failures().next().is_some() =>
             {
                 Intent::SaveDetails
             }
-            Intent::Resume | Intent::QuickSave | Intent::QuickLoad
+            Intent::Resume
+            | Intent::QuickSave
+            | Intent::QuickLoad
+            | Intent::FastLimit
+            | Intent::SlowSpeed
+            | Intent::FastAudio
                 if view.phase == Phase::Interrupted =>
             {
                 Intent::Progress
@@ -420,9 +429,15 @@ mod tests {
     }
 
     #[test]
-    fn a_hotkey_keeps_its_row_unless_the_game_stops() {
+    fn a_hotkey_or_speed_change_keeps_its_row_unless_the_game_stops() {
         let mut view = paused();
-        for intent in [Intent::QuickSave, Intent::QuickLoad] {
+        for intent in [
+            Intent::QuickSave,
+            Intent::QuickLoad,
+            Intent::FastLimit,
+            Intent::SlowSpeed,
+            Intent::FastAudio,
+        ] {
             let progress = Progress {
                 focus: intent,
                 ..Progress::default()
