@@ -3489,8 +3489,12 @@ fn recent_games_on_home() {
     let kept = directory.path().join("Kept.z64");
     std::fs::write(&kept, b"").unwrap();
     let gone = directory.path().join("Gone.z64");
-    pinch64_player::Recent::add(&profile, &kept).unwrap();
-    pinch64_player::Recent::add(&profile, &gone).unwrap();
+    let played = |path: &std::path::Path| pinch64_player::Played {
+        path: path.to_owned(),
+        digest: None,
+    };
+    pinch64_player::Recent::add(&profile, &played(&kept)).unwrap();
+    pinch64_player::Recent::add(&profile, &played(&gone)).unwrap();
     let ui = AppWindow::new().unwrap();
     let app = app::Desktop::connect(
         &ui,
@@ -3588,7 +3592,7 @@ fn recent_games_on_home() {
     assert_eq!(ui.get_recent_focus(), -1, "no row took focus");
     assert_eq!(
         pinch64_player::Recent::load(&profile).unwrap().games(),
-        [kept]
+        [played(&kept)]
     );
     app::Desktop::finish(app).unwrap();
     ui.hide().unwrap();

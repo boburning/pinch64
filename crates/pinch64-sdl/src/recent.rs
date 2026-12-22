@@ -16,15 +16,27 @@ use std::{
 const SETTINGS: SettingsFile = SettingsFile {
     name: "recent.bin",
     kind: "recent games",
-    header: *b"P64RCT\x01",
+    header: *b"P64RCT\x02",
 };
+
+/// This version held paths only.
+const FIRST: [u8; 7] = *b"P64RCT\x01";
 
 /// The list keeps at most this many games.
 pub const LIMIT: usize = 8;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Played {
+    pub path: PathBuf,
+    /// SHA-256 of the normalized image, to find the game in another file.
+    /// Unknown for a ZIP with several games and in a list from before it
+    /// was kept.
+    pub digest: Option<[u8; 32]>,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Recent {
-    games: Vec<PathBuf>,
+    games: Vec<Played>,
 }
 
 impl Recent {
@@ -35,11 +47,15 @@ impl Recent {
         };
         let mut bytes = Vec::new();
         // Never trust the length of a damaged file.
-        let limit = (SETTINGS.header.len() + 2 + LIMIT * (2 + 2 * LONGEST) + 1) as u64;
+        let limit = (SETTINGS.header.len() + 2 + LIMIT * (2 + 2 * LONGEST + 33) + 1) as u64;
         file.by_ref().take(limit).read_to_end(&mut bytes)?;
-        let payload = bytes
-            .strip_prefix(&SETTINGS.header[..])
-            .ok_or_else(|| SETTINGS.invalid())?;
+        let (payload, digests) = match bytes.strip_prefix(&SETTINGS.header[..]) {
+            Some(payload) => (payload, true),
+            None => {
+                let first = bytes.strip_prefix(&FIRST[..]);
+                (first.ok_or_else(|| SETTINGS.invalid())?, false)
+            }
+        };
         let [platform, count, rest @ ..] = payload else {
             return Err(SETTINGS.invalid());
         };
@@ -52,7 +68,16 @@ impl Recent {
         for _ in 0..count {
             let (encoded, tail) =
                 native_path::split(rest, platform).ok_or_else(|| SETTINGS.invalid())?;
-            games.push(encoded);
+            let (digest, tail) = match tail {
+                _ if !digests => (None, tail),
+                [0, tail @ ..] => (None, tail),
+                [1, tail @ ..] => tail
+                    .split_first_chunk()
+                    .map(|(digest, tail)| (Some(*digest), tail))
+                    .ok_or_else(|| SETTINGS.invalid())?,
+                _ => return Err(SETTINGS.invalid()),
+            };
+            games.push((encoded, digest));
             rest = tail;
         }
         if !rest.is_empty() || platform > 1 {
@@ -63,46 +88,74 @@ impl Recent {
         }
         let games = games
             .into_iter()
-            .map(native_path::decode)
+            .map(|(path, digest)| Played {
+                path: native_path::decode(path),
+                digest,
+            })
             .collect::<Vec<_>>();
         if games
             .iter()
             .enumerate()
-            .any(|(i, game)| games[..i].contains(game))
+            .any(|(i, game)| games[..i].iter().any(|other| other.path == game.path))
         {
             return Err(SETTINGS.invalid());
         }
         Ok(Self { games })
     }
 
-    pub fn games(&self) -> &[PathBuf] {
+    pub fn games(&self) -> &[Played] {
         &self.games
     }
 
-    /// The list with this game first. A path too long to keep is left out.
-    pub fn with(&self, game: &Path) -> Self {
-        let mut games = self.without(game).games;
-        if encode(game).is_some() {
-            games.insert(0, game.to_owned());
+    /// The list with this game first, once. A path too long to keep is left
+    /// out.
+    pub fn with(&self, game: &Played) -> Self {
+        let mut games = self.without(&game.path).games;
+        if encode(&game.path).is_some() {
+            games.retain(|known| known.digest.is_none() || known.digest != game.digest);
+            games.insert(0, game.clone());
             games.truncate(LIMIT);
         }
         Self { games }
     }
 
-    pub fn without(&self, game: &Path) -> Self {
+    pub fn without(&self, path: &Path) -> Self {
         let mut games = self.games.clone();
-        games.retain(|known| known != game);
+        games.retain(|known| known.path != path);
         Self { games }
     }
 
+    /// The list with this game at another path, in the same place. The game
+    /// leaves the list when that path is on it already.
+    pub fn moved(&self, game: &Played, path: &Path) -> Self {
+        let mut moved = self.clone();
+        let Some(index) = self.games.iter().position(|known| known == game) else {
+            return moved;
+        };
+        if encode(path).is_none() {
+            return moved;
+        }
+        if self.games.iter().any(|known| known.path == path) {
+            moved.games.remove(index);
+        } else {
+            moved.games[index].path = path.to_owned();
+        }
+        moved
+    }
+
     /// Put a game first. Returns the list as written.
-    pub fn add(profile: &Path, game: &Path) -> Result<Self, WriteStateError> {
+    pub fn add(profile: &Path, game: &Played) -> Result<Self, WriteStateError> {
         Self::update(profile, |recent| recent.with(game))
     }
 
     /// Returns the list as written.
-    pub fn forget(profile: &Path, game: &Path) -> Result<Self, WriteStateError> {
-        Self::update(profile, |recent| recent.without(game))
+    pub fn relocate(profile: &Path, game: &Played, path: &Path) -> Result<Self, WriteStateError> {
+        Self::update(profile, |recent| recent.moved(game, path))
+    }
+
+    /// Returns the list as written.
+    pub fn forget(profile: &Path, path: &Path) -> Result<Self, WriteStateError> {
+        Self::update(profile, |recent| recent.without(path))
     }
 
     fn update(profile: &Path, change: impl Fn(&Self) -> Self) -> Result<Self, WriteStateError> {
@@ -113,7 +166,9 @@ impl Recent {
             |next| {
                 let mut payload = vec![PLATFORM, next.games.len() as u8];
                 for game in &next.games {
-                    payload.extend(encode(game).expect("only encodable paths are added"));
+                    payload.extend(encode(&game.path).expect("only encodable paths are added"));
+                    payload.push(game.digest.is_some().into());
+                    payload.extend(game.digest.iter().flatten());
                 }
                 payload
             },
@@ -127,8 +182,19 @@ mod tests {
     use crate::bindings::TestProfile;
     use std::fs;
 
+    fn at(path: &Path) -> Played {
+        Played {
+            path: path.to_owned(),
+            digest: None,
+        }
+    }
+
     fn names(recent: &Recent) -> Vec<&str> {
-        recent.games().iter().map(|p| p.to_str().unwrap()).collect()
+        recent
+            .games()
+            .iter()
+            .map(|game| game.path.to_str().unwrap())
+            .collect()
     }
 
     #[test]
@@ -136,9 +202,9 @@ mod tests {
         let TestProfile(profile) = &TestProfile::new();
         assert_eq!(Recent::load(profile).unwrap(), Recent::default());
         for n in 0..LIMIT + 1 {
-            Recent::add(profile, Path::new(&format!("/games/{n}.z64"))).unwrap();
+            Recent::add(profile, &at(Path::new(&format!("/games/{n}.z64")))).unwrap();
         }
-        let added = Recent::add(profile, Path::new("/games/3.z64")).unwrap();
+        let added = Recent::add(profile, &at(Path::new("/games/3.z64"))).unwrap();
         let loaded = Recent::load(profile).unwrap();
         assert_eq!(added, loaded);
         assert_eq!(
@@ -167,17 +233,22 @@ mod tests {
     #[test]
     fn the_record_is_versioned_and_keeps_native_path_units() {
         let TestProfile(profile) = &TestProfile::new();
-        Recent::add(profile, Path::new("/a.z64")).unwrap();
-        Recent::add(profile, Path::new("/é.v64")).unwrap();
+        let known = Played {
+            digest: Some([b'*'; 32]),
+            ..at(Path::new("/a.z64"))
+        };
+        Recent::add(profile, &known).unwrap();
+        Recent::add(profile, &at(Path::new("/é.v64"))).unwrap();
+        assert_eq!(Recent::load(profile).unwrap().games()[1], known);
         #[cfg(unix)]
         assert_eq!(
             fs::read(profile.join("recent.bin")).unwrap(),
-            b"P64RCT\x01\x00\x02\x07\x00/\xc3\xa9.v64\x06\x00/a.z64"
+            b"P64RCT\x02\x00\x02\x07\x00/\xc3\xa9.v64\x00\x06\x00/a.z64\x01********************************"
         );
         #[cfg(windows)]
         assert_eq!(
             fs::read(profile.join("recent.bin")).unwrap(),
-            b"P64RCT\x01\x01\x02\x06\x00/\0\xe9\0.\0v\x006\x004\0\x06\x00/\0a\0.\0z\x006\x004\0"
+            b"P64RCT\x02\x01\x02\x06\x00/\0\xe9\0.\0v\x006\x004\0\x00\x06\x00/\0a\0.\0z\x006\x004\0\x01********************************"
         );
     }
 
@@ -187,8 +258,8 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         let TestProfile(profile) = &TestProfile::new();
         let game = Path::new(std::ffi::OsStr::from_bytes(b"/games/\xff.z64"));
-        Recent::add(profile, game).unwrap();
-        assert_eq!(Recent::load(profile).unwrap().games(), [game]);
+        Recent::add(profile, &at(game)).unwrap();
+        assert_eq!(Recent::load(profile).unwrap().games(), [at(game)]);
     }
 
     #[test]
@@ -202,7 +273,7 @@ mod tests {
         };
         fs::write(&path, other).unwrap();
         assert_eq!(Recent::load(profile).unwrap(), Recent::default());
-        Recent::add(profile, Path::new("/b.z64")).unwrap();
+        Recent::add(profile, &at(Path::new("/b.z64"))).unwrap();
         assert_eq!(names(&Recent::load(profile).unwrap()), ["/b.z64"]);
     }
 
@@ -211,7 +282,10 @@ mod tests {
         let TestProfile(profile) = &TestProfile::new();
         let path = profile.join("recent.bin");
         for bytes in [
-            &b"P64RCT\x02\x00\x00"[..],
+            &b"P64RCT\x03\x00\x00"[..],
+            b"P64RCT\x02\x00\x01\x02\x00/a",
+            b"P64RCT\x02\x00\x01\x02\x00/a\x02",
+            b"P64RCT\x02\x00\x01\x02\x00/a\x01*******************************",
             b"P64RCT\x01",
             b"P64RCT\x01\x00",
             b"P64RCT\x01\x02\x00",
@@ -223,7 +297,7 @@ mod tests {
         ] {
             fs::write(&path, bytes).unwrap();
             assert!(Recent::load(profile).is_err(), "{bytes:?}");
-            assert!(Recent::add(profile, Path::new("/b.z64")).is_err());
+            assert!(Recent::add(profile, &at(Path::new("/b.z64"))).is_err());
             assert!(Recent::forget(profile, Path::new("/a")).is_err());
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
@@ -232,7 +306,7 @@ mod tests {
     #[test]
     fn a_change_waits_briefly_for_another_writer() {
         let TestProfile(profile) = &TestProfile::new();
-        Recent::add(profile, Path::new("/a.z64")).unwrap();
+        Recent::add(profile, &at(Path::new("/a.z64"))).unwrap();
         let lock = fs::File::options()
             .write(true)
             .open(profile.join("recent.lock"))
@@ -242,7 +316,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
             drop(lock);
         });
-        let added = Recent::add(profile, Path::new("/b.z64")).unwrap();
+        let added = Recent::add(profile, &at(Path::new("/b.z64"))).unwrap();
         writer.join().unwrap();
         assert_eq!(names(&added), ["/b.z64", "/a.z64"]);
         assert_eq!(Recent::load(profile).unwrap(), added);
@@ -252,11 +326,50 @@ mod tests {
     fn an_empty_or_overlong_path_is_not_remembered() {
         let TestProfile(profile) = &TestProfile::new();
         let long = PathBuf::from("/".repeat(LONGEST + 1));
-        assert_eq!(Recent::add(profile, &long).unwrap(), Recent::default());
+        assert_eq!(Recent::add(profile, &at(&long)).unwrap(), Recent::default());
         assert_eq!(
-            Recent::add(profile, Path::new("")).unwrap(),
+            Recent::add(profile, &at(Path::new(""))).unwrap(),
             Recent::default()
         );
         assert!(!profile.join("recent.bin").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_list_from_before_digests_is_read_and_brought_up_to_date() {
+        let TestProfile(profile) = &TestProfile::new();
+        let path = profile.join("recent.bin");
+        fs::write(&path, b"P64RCT\x01\x00\x02\x02\x00/a\x02\x00/b").unwrap();
+        let (a, b) = (at(Path::new("/a")), at(Path::new("/b")));
+        assert_eq!(Recent::load(profile).unwrap().games(), [a.clone(), b]);
+        let known = Played {
+            digest: Some([1; 32]),
+            ..at(Path::new("/b"))
+        };
+        assert_eq!(Recent::add(profile, &known).unwrap().games(), [known, a]);
+        assert!(fs::read(&path).unwrap().starts_with(b"P64RCT\x02"));
+    }
+
+    #[test]
+    fn a_game_is_listed_once_and_keeps_its_place_when_it_moves() {
+        let TestProfile(profile) = &TestProfile::new();
+        let game = |path: &str, digest| Played {
+            path: path.into(),
+            digest: Some([digest; 32]),
+        };
+        for game in [game("/a", 1), game("/b", 2), game("/c", 3)] {
+            Recent::add(profile, &game).unwrap();
+        }
+        let moved = Recent::relocate(profile, &game("/b", 2), Path::new("/d")).unwrap();
+        assert_eq!(names(&moved), ["/c", "/d", "/a"]);
+        assert_eq!(Recent::load(profile).unwrap(), moved);
+        // Another player replaced the file's entry in the meantime.
+        let kept = Recent::relocate(profile, &game("/a", 9), Path::new("/e")).unwrap();
+        assert_eq!(kept, moved);
+        // The new place is listed already, or was played from there.
+        let merged = Recent::relocate(profile, &game("/c", 3), Path::new("/d")).unwrap();
+        assert_eq!(names(&merged), ["/d", "/a"]);
+        let again = Recent::add(profile, &game("/f", 1)).unwrap();
+        assert_eq!(names(&again), ["/f", "/d"]);
     }
 }

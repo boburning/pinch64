@@ -2,7 +2,8 @@
 
 //! The games folder panel. All reading of the folder happens on a thread
 //! that nothing joins, because a dead network drive can hold it for
-//! minutes. It checks files only while the panel is open.
+//! minutes. It checks files while the panel is open, and on Home when a
+//! recent game is missing.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -172,6 +173,8 @@ pub(super) struct Library {
     selected: Option<Game>,
     revision: u64,
     status: LibraryStatus,
+    /// A check has ended since Home was last left, so its games are there.
+    fresh: bool,
     /// Why the last choice failed. It hides the status until the next try.
     trouble: Option<LibraryStatus>,
     view: LibraryView,
@@ -195,6 +198,7 @@ impl Library {
             selected: None,
             revision: 0,
             status: LibraryStatus::default(),
+            fresh: false,
             trouble: None,
             view: LibraryView::default(),
         }
@@ -220,12 +224,37 @@ impl Library {
         self.begin(profile);
     }
 
+    /// Check the folder without the panel, unless it is open.
+    pub(super) fn search_hidden(&mut self, profile: &Path) {
+        if !self.showing() && self.folder.is_some() {
+            self.begin(profile);
+        }
+    }
+
+    /// A game plays. Leave the drive to it.
+    pub(super) fn rest(&mut self) {
+        self.fresh = false;
+        if !self.showing() {
+            self.check = None;
+            self.waiting = None;
+        }
+    }
+
+    /// Where the last check found this game.
+    pub(super) fn locate(&self, wanted: &[u8; 32]) -> Option<&Path> {
+        self.games
+            .iter()
+            .find(|game| self.fresh && !game.missing && digest(game).as_ref() == Some(wanted))
+            .map(|game| &*game.path)
+    }
+
     fn begin(&mut self, profile: &Path) {
         // Cancel the last one before a new one can store its index.
         self.check = None;
         self.waiting = None;
         self.view.folder = SharedString::default();
         self.trouble = None;
+        self.fresh = false;
         self.status = LibraryStatus::Ready;
         self.arrange();
         let Some(folder) = &self.folder else { return };
@@ -363,6 +392,7 @@ impl Library {
         });
         let Some(news) = news else { return false };
         self.status = news.status;
+        self.fresh = matches!(news.status, LibraryStatus::Ready | LibraryStatus::Partial);
         self.view.done = news.done as i32;
         self.view.total = news.total as i32;
         let Some(games) = news.games else {
@@ -383,6 +413,12 @@ impl Library {
 
     pub(super) fn project(&mut self, ui: &AppWindow) -> bool {
         let mut rows = self.observe();
+        if !self.showing() && !ui.get_library().showing {
+            // Nothing shows a check for a recent game, and its rows must not
+            // cancel a key press on Home.
+            self.view.key = ui.get_library().key;
+            rows = false;
+        }
         self.view.status = self.shown_status();
         let selected = self.selected.as_ref().and_then(|game| self.find(game));
         self.view.selected = selected.map_or(-1, |row| row as i32);

@@ -448,6 +448,24 @@ impl Desktop {
         Ok(desktop)
     }
 
+    /// Missing recent games can have moved within the games folder.
+    fn find_moved(&mut self) {
+        if self.view.phase != Phase::Home {
+            self.library.rest();
+        } else if self.view.pending == Pending::None && !self.closing {
+            let library = &self.library;
+            if self
+                .recents
+                .relocate(&self.profile, |digest| library.locate(digest))
+            {
+                self.show_recents();
+            }
+            if !self.library.showing() && self.recents.wants_search() {
+                self.library.search_hidden(&self.profile);
+            }
+        }
+    }
+
     fn show_recents(&mut self) {
         self.menu.invalidate();
         self.recents.project();
@@ -457,7 +475,7 @@ impl Desktop {
         if !self.idle() {
             return;
         }
-        let Some(game) = self.recents.games().get(row).cloned() else {
+        let Some(game) = self.recents.games().get(row).map(|game| game.path.clone()) else {
             return;
         };
         // A missing game may be back. The worker finds out, as it does for a
@@ -944,9 +962,9 @@ impl Desktop {
                 _ => {}
             }
         }
-        let recents = self
-            .recents
-            .observe(&self.profile, next.phase, next.pending);
+        let recents =
+            self.recents
+                .observe(&self.profile, next.phase, next.pending, next.save_digest);
         // A drive may have returned during play.
         if next.phase == Phase::Home && self.view.phase != Phase::Home {
             self.recents.look();
@@ -1158,5 +1176,7 @@ impl Desktop {
         if ui.get_screen() != screen {
             ui.set_screen(screen);
         }
+        // After the check above has shown what it found.
+        self.find_moved();
     }
 }

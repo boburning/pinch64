@@ -393,3 +393,70 @@ fn search_and_favorites_follow_the_game() {
     app::Desktop::finish(app).unwrap();
     ui.hide().unwrap();
 }
+
+#[test]
+fn a_recent_game_that_moved_in_the_folder_is_found_again() {
+    use pinch64_player::library::{Index, Kind};
+    use pinch64_player::{Played, Recent};
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let folder = directory.path().join("games");
+    std::fs::create_dir_all(folder.join("Racing")).unwrap();
+    let old = folder.join("Old.z64");
+    std::fs::write(&old, ROM).unwrap();
+    let mut index = Index::load(&profile, &folder);
+    index.scan(&Default::default(), |_, _, _| {}).unwrap();
+    let Kind::Game { digest, .. } = index.games()[0].kind else {
+        panic!("not a game");
+    };
+    for (path, digest) in [(&old, Some(digest)), (&folder.join("Lost.z64"), None)] {
+        let path = path.clone();
+        Recent::add(&profile, &Played { path, digest }).unwrap();
+    }
+    pinch64_player::save_folder(&profile, &folder, None).unwrap();
+    let recent = |ui: &AppWindow| {
+        ui.get_recent_games()
+            .iter()
+            .map(|game| (game.label.to_string(), game.found))
+            .collect::<Vec<_>>()
+    };
+
+    // Nothing is checked for a game that is there, or can't be told.
+    let (ui, app) = connect(&profile);
+    until(&ui, "the lost game shows", || !recent(&ui)[0].1);
+    for _ in 0..20 {
+        ui.invoke_observe(false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!profile.join("library.bin").exists());
+    app::Desktop::finish(app).unwrap();
+    ui.hide().unwrap();
+
+    // Renamed, moved and packed in another byte order between two runs.
+    std::fs::remove_file(&old).unwrap();
+    let swapped: Vec<u8> = ROM
+        .as_chunks()
+        .0
+        .iter()
+        .flat_map(|&[a, b]| [b, a])
+        .collect();
+    std::fs::write(folder.join("Racing/New.v64"), swapped).unwrap();
+    let (ui, app) = connect(&profile);
+    key(&ui, Key::Tab);
+    until(&ui, "the moved game shows", || {
+        recent(&ui)[1] == ("New.v64".into(), true)
+    });
+    assert!(!ui.get_library().showing && ui.get_library().key.is_empty());
+    assert_eq!(recent(&ui)[0], ("Lost.z64".into(), false));
+    // The panel still starts with its own check.
+    button(&ui, "Games folder…").invoke_accessible_default_action();
+    checked(&ui, LibraryStatus::Ready);
+    assert_eq!(rows(&ui), ["New.v64"]);
+    key(&ui, Key::Escape);
+    app::Desktop::finish(app).unwrap();
+    ui.hide().unwrap();
+    let games = Recent::load(&profile).unwrap();
+    assert_eq!(games.games()[1].path, folder.join("Racing/New.v64"));
+    assert_eq!(games.games()[1].digest, Some(digest));
+}

@@ -92,9 +92,16 @@ cancelled, so a network drive that does not answer holds up neither Home
 nor the other games. A game counts as there until its check says
 otherwise. Opening a game from a drive that does not answer still waits
 for the system to give up, like any other open. The list is `recent.bin`
-in the profile. It holds file paths only. Deleting it removes only the
-list, never saves or settings. A list written on another operating
+in the profile. It holds file paths and the SHA-256 of each game.
+Deleting it removes only the list, never saves or settings. A list written on another operating
 system is ignored and replaced by the next game.
+
+When a recent game is missing, Home checks your games folder once in the
+background and looks for the same game by content. If you renamed the file
+or moved it within that folder, the recent game points to it again and
+keeps its place in the list. This works for games played since Pinch64
+began to store their SHA-256, and not for a ZIP with several games. Saves
+follow the game's content, so they do not depend on where its file is.
 
 **Games folder…** on Home lists the games in one folder that you choose,
 and in the folders below it. It reads `.z64`, `.n64`, `.v64` and `.zip`
@@ -114,7 +121,8 @@ move its file, choose another folder or delete the list. A ZIP with several
 games can't be a favorite. Favorites are `favorites.bin` in the profile.
 
 Pinch64 checks the folder in the background each time you open this
-panel, and stops when you leave it. Files with the same size and time are
+panel, and stops when you leave it. A search for a missing recent game
+stops when a game starts. Files with the same size and time are
 not read again, so a later check is quick. A drive that does not answer
 holds up only the check, and opening the panel again does not start
 another one for it. While the folder can't be reached, or holds none
