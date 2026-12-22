@@ -95,7 +95,11 @@ fn report_controls(ui: &AppWindow) {
 }
 
 fn within_scroll(ui: &AppWindow, panel: &str, label: &str) {
-    let list = ElementHandle::find_by_element_id(ui, &format!("{panel}::scroll"))
+    within_list(ui, &format!("{panel}::scroll"), label);
+}
+
+fn within_list(ui: &AppWindow, id: &str, label: &str) {
+    let list = ElementHandle::find_by_element_id(ui, id)
         .next()
         .expect("visible list");
     let row = button(ui, label);
@@ -150,6 +154,8 @@ fn home_controls(ui: &AppWindow) {
     release(Key::Space);
     assert!(!ui.get_keyboard().showing);
     assert_eq!(ui.get_screen().status, status);
+    // The newly focused Controls button can still be scrolling into view.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
     press(Key::Return);
     assert!(!ui.get_keyboard().showing);
     release(Key::Return);
@@ -358,14 +364,17 @@ fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(80));
 }
 
+fn tap_key(ui: &AppWindow, key: slint::platform::Key) {
+    use slint::platform::WindowEvent;
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+}
+
 fn gamepad_controls(ui: &AppWindow) {
     use slint::platform::{Key, WindowEvent};
-    let tap = |key: Key| {
-        ui.window()
-            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
-        ui.window()
-            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
-    };
+    let tap = |key| tap_key(ui, key);
     inside(ui, "Gamepads…");
     button(ui, "Gamepads…").invoke_accessible_default_action();
     assert_eq!(ui.get_gamepads().page, GamepadPage::Home);
@@ -736,42 +745,66 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     // A Transfer Pak is a Home choice for this window. Without a native
     // chooser, asking for a Game Boy cartridge fails and stays on the page.
     action(Act::Accessory, 2, Choice::Auto);
-    inside(ui, "Transfer Pak, no cartridge");
     let cartridge = "Transfer Pak with a Game Boy cartridge…";
-    // The compact window shows it only after scrolling.
     let compact = ui.window().size();
-    ui.window().set_size(LogicalSize::new(1100., 1030.));
-    settle();
+    // Both choices can start below the compact viewport. The cartridge
+    // picker is the last choice before Back.
+    tap(Key::Backtab);
+    inside(ui, cartridge);
+    within_scroll(ui, "SetupPanel", cartridge);
     assert!(
         button(ui, cartridge)
             .accessible_description()
             .unwrap()
             .contains("Game Boy Color ROM")
     );
-    button(ui, cartridge).invoke_accessible_default_action();
-    settle();
-    ui.window().set_size(compact);
-    settle();
-    assert_eq!(ui.get_setup().status, SetupStatus::PickerFailed);
-    assert_eq!(ui.get_setup().page, Page::Accessory);
+    let check_picker_failure = || {
+        let setup = ui.get_setup();
+        assert_eq!(setup.status, SetupStatus::PickerFailed);
+        assert_eq!(setup.page, Page::Accessory);
+        assert_eq!(setup.focus, Act::GameBoy);
+    };
+    tap(Key::Return);
+    check_picker_failure();
     let shown = |label: &str| {
         ElementHandle::find_by_accessible_label(ui, label)
             .next()
             .is_some()
     };
     assert!(shown("File picker unavailable"));
+    // Up Arrow scrolls half a viewport and moves focus to Back.
+    tap(Key::UpArrow);
+    tap(Key::UpArrow);
     assert!(shown("Couldn’t open the file chooser. Try again."));
-    // Back returns to the Pak row, not to the cartridge button.
-    action(Act::Back, 0, Choice::Auto);
+    // Back returns to the Pak row for this port.
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().page, Page::Overview);
+    assert_eq!(ui.get_setup().status, SetupStatus::Ready);
     assert_eq!(ui.get_setup().focus, Act::Accessory);
-    action(Act::Accessory, 2, Choice::Auto);
+    assert_eq!(ui.get_setup().port, 2);
+    within_scroll(ui, "SetupPanel", "Pak 3 · Auto");
+    // Reopen the focused row and retry through the accessible action.
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().page, Page::Accessory);
+    assert_eq!(ui.get_setup().port, 2);
+    inside(ui, "Back");
     ui.window().set_size(LogicalSize::new(1100., 1030.));
     settle();
     button(ui, cartridge).invoke_accessible_default_action();
     settle();
     ui.window().set_size(compact);
     settle();
-    action(Act::Choose, 2, Choice::Transfer);
+    check_picker_failure();
+    // Start from Back again regardless of the accessible action's focus.
+    tap(Key::UpArrow);
+    tap(Key::Backtab);
+    tap(Key::Backtab);
+    let empty = "Transfer Pak, no cartridge";
+    inside(ui, empty);
+    within_scroll(ui, "SetupPanel", empty);
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().page, Page::Overview);
+    inside(ui, "Done");
     assert_eq!(ui.get_setup().status, SetupStatus::Changed);
     assert_eq!(ui.get_setup().focus, Act::Accessory);
     ui.window().set_size(LogicalSize::new(1100., 1030.));
@@ -927,6 +960,14 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
 }
 
 fn report_preview(ui: &AppWindow) {
+    use slint::platform::Key;
+
+    // Closing Gamepads returned focus to its Home row. Tab past Controls
+    // and let Diagnostics scroll into view in the compact window.
+    tap_key(ui, Key::Tab);
+    tap_key(ui, Key::Tab);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
+    within_list(ui, "AppWindow::home", "Diagnostics…");
     inside(ui, "Diagnostics…");
     button(ui, "Diagnostics…").invoke_accessible_default_action();
     // The semantic platform has no event loop, device or native parent.
