@@ -97,7 +97,8 @@ several games is one entry and asks which one to play.
 Pinch64 checks the folder in the background each time you open this
 panel, and stops when you leave it. Files with the same size and time are
 not read again, so a later check is quick. A drive that does not answer
-holds up only the check. While the folder can't be reached, or holds none
+holds up only the check, and opening the panel again does not start
+another one for it. While the folder can't be reached, or holds none
 of the listed games, the games stay listed as not found. A file that you
 remove from a folder that can be read leaves the list. A check covers up
 to 20,000 files and eight levels of folders, and does not follow links to

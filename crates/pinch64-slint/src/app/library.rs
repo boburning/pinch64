@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use pinch64_player::library::{Game, Index, Kind, ScanError};
@@ -25,6 +25,9 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 /// cancel a key press that is under way, so they must not be too frequent.
 const SHOW: Duration = Duration::from_secs(1);
 const STORE: Duration = Duration::from_secs(10);
+/// Checks that may be under way at once. A cancelled one can hang on its
+/// drive, and only one runs for each folder.
+const WORKERS: usize = 4;
 
 /// What a check has to show. Games are absent when they did not change.
 #[derive(Default)]
@@ -36,6 +39,8 @@ struct News {
 }
 
 struct Check {
+    /// Gone once the thread has ended.
+    alive: Weak<()>,
     cancel: Arc<AtomicBool>,
     news: Arc<Mutex<Option<News>>>,
 }
@@ -48,14 +53,21 @@ impl Drop for Check {
 
 impl Check {
     fn start(profile: PathBuf, folder: PathBuf, wake: Wake) -> Option<Self> {
+        let alive = Arc::new(());
         let check = Self {
+            alive: Arc::downgrade(&alive),
             cancel: Arc::default(),
             news: Arc::default(),
         };
         let (cancel, news) = (check.cancel.clone(), check.news.clone());
         std::thread::Builder::new()
             .name("games folder".into())
-            .spawn(move || run(&profile, &folder, &cancel, &news, &*wake))
+            .spawn(move || {
+                run(&profile, &folder, &cancel, &news, &*wake);
+                // Another check may wait for this one to end.
+                drop(alive);
+                wake();
+            })
             .ok()?;
         Some(check)
     }
@@ -142,6 +154,10 @@ pub(super) struct Library {
     readable: bool,
     wake: Wake,
     check: Option<Check>,
+    /// The checks that have not ended, cancelled ones too.
+    workers: Vec<(PathBuf, Weak<()>)>,
+    /// The profile of a check that waits for an earlier one to end.
+    waiting: Option<PathBuf>,
     games: Vec<Game>,
     selected: Option<Game>,
     revision: u64,
@@ -159,6 +175,8 @@ impl Library {
             folder: folder.unwrap_or_default(),
             wake: Arc::new(wake),
             check: None,
+            workers: Vec::new(),
+            waiting: None,
             games: Vec::new(),
             selected: None,
             revision: 0,
@@ -191,6 +209,7 @@ impl Library {
     fn begin(&mut self, profile: &Path) {
         // Cancel the last one before a new one can store its index.
         self.check = None;
+        self.waiting = None;
         self.view.folder = SharedString::default();
         self.trouble = None;
         self.status = LibraryStatus::Ready;
@@ -199,9 +218,27 @@ impl Library {
         self.view.folder = folder.to_string_lossy().as_ref().into();
         self.status = LibraryStatus::Checking;
         (self.view.done, self.view.total) = (0, 0);
-        self.check = Check::start(profile.to_owned(), folder.clone(), self.wake.clone());
-        if self.check.is_none() {
-            self.status = LibraryStatus::Partial;
+        self.waiting = Some(profile.to_owned());
+        self.start();
+    }
+
+    /// Start the check that is wanted, unless one for its folder has not
+    /// ended. The end of any check comes back here.
+    fn start(&mut self) {
+        self.workers.retain(|(_, alive)| alive.strong_count() > 0);
+        let Some(folder) = self.folder.clone().filter(|_| self.waiting.is_some()) else {
+            return;
+        };
+        if self.workers.len() >= WORKERS || self.workers.iter().any(|(busy, _)| *busy == folder) {
+            return;
+        }
+        let Some(profile) = self.waiting.take() else {
+            return;
+        };
+        self.check = Check::start(profile, folder.clone(), self.wake.clone());
+        match &self.check {
+            Some(check) => self.workers.push((folder, check.alive.clone())),
+            None => self.status = LibraryStatus::Partial,
         }
     }
 
@@ -209,6 +246,7 @@ impl Library {
     /// index that was stored.
     pub(super) fn close(&mut self, focus: bool) {
         self.check = None;
+        self.waiting = None;
         self.view = LibraryView {
             return_focus: focus,
             ..LibraryView::default()
@@ -239,6 +277,7 @@ impl Library {
 
     /// Take what the check has to show. True when the rows changed.
     fn observe(&mut self) -> bool {
+        self.start();
         let news = self.check.as_ref().and_then(|check| {
             check
                 .news
@@ -527,6 +566,37 @@ mod tests {
         finish(&mut library);
         assert_eq!(library.status, LibraryStatus::Ready);
         assert_eq!(library.games.len(), 1);
+    }
+
+    #[test]
+    fn reopening_on_a_dead_drive_starts_no_further_check() {
+        let fixture = Fixture::new();
+        let (mut library, stops, turn) = held(&fixture.profile);
+        for _ in 0..10 {
+            library.show(&fixture.profile);
+            library.observe();
+            assert_eq!(library.status, LibraryStatus::Checking);
+            assert_eq!(library.workers.len(), 1);
+            library.close(true);
+        }
+        stops.recv().unwrap();
+        assert!(stops.try_recv().is_err(), "a second check started");
+
+        // Another folder does not wait for that drive, up to a limit.
+        library.show(&fixture.profile);
+        for count in 2..=WORKERS + 2 {
+            let folder = fixture.profile.join(count.to_string());
+            std::fs::create_dir(&folder).unwrap();
+            library.choose(&fixture.profile, folder);
+            library.observe();
+            assert_eq!(library.workers.len(), count.min(WORKERS));
+        }
+        assert!(library.check.is_none());
+        // The last choice gets its check once an earlier one ends.
+        drop(turn);
+        finish(&mut library);
+        assert_eq!(library.status, LibraryStatus::Ready);
+        assert!(library.check.is_some());
     }
 
     #[test]
