@@ -460,3 +460,42 @@ fn a_recent_game_that_moved_in_the_folder_is_found_again() {
     assert_eq!(games.games()[1].path, folder.join("Racing/New.v64"));
     assert_eq!(games.games()[1].digest, Some(digest));
 }
+
+#[test]
+fn leaving_the_panel_early_still_finds_a_moved_game() {
+    use pinch64_player::library::{Index, Kind};
+    use pinch64_player::{Played, Recent};
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let folder = directory.path().join("games");
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("New.z64");
+    std::fs::write(&file, ROM).unwrap();
+    let mut index = Index::load(&profile, &folder);
+    index.scan(&Default::default(), |_, _, _| {}).unwrap();
+    let Kind::Game { digest, .. } = index.games()[0].kind else {
+        panic!("not a game");
+    };
+    let old = Played {
+        path: folder.join("Old.z64"),
+        digest: Some(digest),
+    };
+    Recent::add(&profile, &old).unwrap();
+    pinch64_player::save_folder(&profile, &folder, None).unwrap();
+    // The search at startup ends without the game and stores its list.
+    std::fs::remove_file(&file).unwrap();
+    let (ui, app) = connect(&profile);
+    until(&ui, "the first search ends", || {
+        profile.join("library.bin").exists()
+    });
+    std::fs::write(&file, ROM).unwrap();
+    button(&ui, "Games folder…").invoke_accessible_default_action();
+    ui.invoke_library_action(LibraryAction::Back, 0, "".into());
+    until(&ui, "the moved game shows", || {
+        let game = ui.get_recent_games().row_data(0).unwrap();
+        game.found && game.label == "New.z64"
+    });
+    app::Desktop::finish(app).unwrap();
+    ui.hide().unwrap();
+}
