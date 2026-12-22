@@ -1270,7 +1270,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             _ => None,
         };
         #[cfg(feature = "hybrid")]
-        pinch64_hybrid::report_field_cpu();
+        pinch64_hybrid::report_field_cpu(session.machine().video_registers());
         let (outcome, digest) = match outcome {
             CartridgeField::Field => {
                 let image = scanout(&session);

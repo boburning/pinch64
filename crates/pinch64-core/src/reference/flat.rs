@@ -833,6 +833,12 @@ impl Machine {
                 // host to draw it and comes back here.
                 let waits = self.publish_before_access(&(start..start + 8), access);
                 debug_assert!(waits.is_err() && self.rdp_output_pending());
+                if self.cpu.delay_slot.is_some() {
+                    // Without deferral the slot runs with its branch, even
+                    // where the branch was the slice's last instruction.
+                    self.flat_mode.slice_end =
+                        self.flat_mode.slice_end.max(self.cpu.time.ticks() + 1);
+                }
                 Some(count)
             }
             FlatExit::Idle if count == 0 => {

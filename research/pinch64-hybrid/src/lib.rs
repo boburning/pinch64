@@ -227,10 +227,13 @@ pub fn report_thread_cpu() {
     }
     // Threads keep the name of the one that started them unless they set one.
     eprintln!("thread cpu ns by name: {threads:?}");
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
     eprintln!(
-        "compiler cpu ns: {}, left out of field times: {}",
+        "compiler cpu ns: {}, left out of field times: {}, peak memory: {}",
         prepare::children_cpu_ns(),
         UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
+        peak.unwrap_or("unknown").trim(),
     );
 }
 
@@ -293,16 +296,26 @@ pub fn unmeasured<T>(work: impl FnOnce() -> T) -> T {
 
 /// With `PINCH64_FIELD_CPU` set, print this thread's CPU time and the time of
 /// day in ns, then the graphics tasks and full RDP syncs so far, then the CPU
-/// time of all other threads, then the audio tasks and RDP command words.
-pub fn report_field_cpu() {
+/// time of all other threads, then the audio tasks and RDP command words, then
+/// how often the picture on show moved to another frame buffer.
+pub fn report_field_cpu(video: Option<[u32; 14]>) {
     if !*WANTED {
         return;
     }
     let count =
         |counter: &std::sync::atomic::AtomicU64| counter.load(std::sync::atomic::Ordering::Relaxed);
     let thread = clock_ns(libc::CLOCK_THREAD_CPUTIME_ID);
+    static SHOWN: std::sync::Mutex<(u32, u64)> = std::sync::Mutex::new((0, 0));
+    let mut shown = SHOWN.lock().expect("one reporting thread");
+    if let Some([_, origin, width, ..]) = video {
+        // The two fields of one interlaced frame start a line or two apart.
+        if origin.abs_diff(shown.0) > 16 * width {
+            shown.1 += 1;
+        }
+        shown.0 = origin;
+    }
     eprintln!(
-        "fieldcpu {} {} {} {} {} {} {}",
+        "fieldcpu {} {} {} {} {} {} {} {}",
         thread - UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
         clock_ns(libc::CLOCK_MONOTONIC),
         count(&flat::GRAPHICS_TASKS),
@@ -310,6 +323,7 @@ pub fn report_field_cpu() {
         clock_ns(libc::CLOCK_PROCESS_CPUTIME_ID) - thread,
         count(&flat::AUDIO_TASKS),
         count(&flat::RDP_WORDS),
+        shown.1,
     );
 }
 

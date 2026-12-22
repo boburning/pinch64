@@ -211,7 +211,57 @@ fn timer_guest() -> Vec<u32> {
         0,
         0,
         SUBMIT_FILL[4],
+        // An odd number of ticks, so that both phases of Count occur.
+        mfc0(K1, COUNT),
         immediate(ADDIU, 0, T2, 400),
+    ]);
+    words.extend(delay(T2));
+    again(&mut words, pass);
+    words
+}
+
+/// Sets a timer in each pass so that some slices end at a branch whose slot
+/// stores to memory that waits for a fill. S2 sums the addresses at which
+/// interrupts arrive.
+fn slot_guest() -> Vec<u32> {
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    let handler = [
+        mfc0(K0, 14),
+        addu(S2, S2, K0),
+        mtc0(ZERO, COMPARE),
+        immediate(ADDIU, S4, S4, 1),
+        0,
+        0,
+        0,
+        ERET,
+        0,
+    ];
+    put(&mut words, 0x8000, 0x180, &handler);
+    put(&mut words, 0x8010, 0, FILL.as_flattened());
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    words.extend([immediate(ORI, 0, T0, 0x8001), mtc0(T0, STATUS), 0, 0, 0]);
+    let pass = words.len();
+    words.extend([
+        immediate(ADDIU, S1, S1, 1),
+        immediate(ANDI, S1, T3, 0x7f),
+        immediate(ADDIU, T3, T3, 150),
+        T2 << 11 | S1 << 16 | 7 << 6 | 2, // srl t2, s1, 7
+        immediate(ANDI, T2, T2, 7),
+        immediate(ADDIU, T2, T2, 600),
+        immediate(LUI, 0, T4, 0x8020),
+        mfc0(K1, COUNT),
+        0,
+        addu(K1, K1, T2),
+        mtc0(K1, COMPARE),
+        0,
+        0,
+    ]);
+    words.extend(SUBMIT_FILL);
+    words.extend(delay(T3));
+    words.extend([
+        immediate(BEQ, 0, 0, 1),
+        immediate(SW, T4, S1, 0),
+        immediate(ADDIU, 0, T2, 200),
     ]);
     words.extend(delay(T2));
     again(&mut words, pass);
@@ -547,6 +597,7 @@ fn events_keep_their_order_around_drawing_pauses() {
     for (name, guest) in [
         ("DMA", dma_guest as fn() -> Vec<u32>),
         ("timer", timer_guest),
+        ("delay slot", slot_guest),
     ] {
         let mut expected = None;
         for (defer, request) in [
