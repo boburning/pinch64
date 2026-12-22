@@ -273,6 +273,22 @@ impl Recents {
         self.starting = game.map(|game| (game, false));
     }
 
+    #[cfg(test)]
+    pub(super) fn remember(&mut self, game: Played) {
+        self.recent = self.recent.with(&game);
+    }
+
+    /// The cheats last turned on from this file, for this game or for any.
+    pub(super) fn cheats_on(&self, file: &Path, game: Option<&Path>) -> Option<Vec<String>> {
+        let games = self.games().iter();
+        games
+            .filter(|played| game.is_none_or(|game| played.path == game))
+            .find_map(|played| match &played.add_on {
+                Some(AddOn::Cheats { file: known, on }) if known == file => on.clone(),
+                _ => None,
+            })
+    }
+
     /// The patch or cheats of the ordinary open under way, if it has any.
     pub(super) fn opening_add_on(&self) -> Option<&AddOn> {
         self.starting.as_ref()?.0.add_on.as_ref()
@@ -394,14 +410,18 @@ impl Recents {
                         .filter(|other| name(other) == name(game))
                 };
                 let shared = alike().any(|other| other.path != game.path);
-                let differs = alike().any(|other| other.add_on != game.add_on);
+                let file = |game: &Played| {
+                    let add_on = game.add_on.as_ref();
+                    add_on.map(|add_on| add_on.path().to_owned())
+                };
+                let differs = alike().any(|other| file(other) != file(game));
                 let missing = |file: &Path| self.missing.iter().any(|gone| gone == file);
                 let gone = files(game).find(|file| missing(file));
                 RecentGame {
                     label: label(&game.path, shared).into(),
                     folder: folder(gone.unwrap_or(&game.path)).into(),
                     add_on_missing: gone.is_some_and(|gone| gone != game.path),
-                    cheats: matches!(game.add_on, Some(AddOn::Cheats(_))),
+                    cheats: matches!(game.add_on, Some(AddOn::Cheats { .. })),
                     add_on: game
                         .add_on
                         .as_ref()

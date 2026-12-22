@@ -3782,7 +3782,10 @@ fn recent_games_on_home() {
     let cheats = directory.path().join("Lives.txt");
     std::fs::write(&cheats, "# Lives\n80001000 0163").unwrap();
     let cheating = pinch64_player::Played {
-        add_on: Some(pinch64_player::AddOn::Cheats(cheats)),
+        add_on: Some(pinch64_player::AddOn::Cheats {
+            file: cheats,
+            on: None,
+        }),
         ..played(&ready)
     };
     pinch64_player::Recent::add(&profile, &cheating).unwrap();

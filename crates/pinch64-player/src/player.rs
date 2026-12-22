@@ -13,7 +13,7 @@ use crate::{
 };
 use pinch64_core::{CartridgeImage, ControllerState, EepromActivity, EepromMode, SaveBoard};
 pub use pinch64_host::PortPresence as Presence;
-use pinch64_host::cheats::Cheats;
+use pinch64_host::cheats::{CheatFile, Cheats, LineError};
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::save_migration::Profile;
 use pinch64_host::{
@@ -23,7 +23,7 @@ use pinch64_host::{
 };
 use pinch64_sdl::display::Settings as DisplaySettings;
 use pinch64_sdl::game_ports::GamePorts;
-use pinch64_sdl::recent::AddOn;
+use pinch64_sdl::recent::{AddOn, CHEATS_LIMIT};
 use pinch64_sdl::setup::Setup;
 use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
 use pinch64_sdl::stick_settings::Settings as StickSettings;
@@ -204,6 +204,8 @@ pub enum Problem {
     ReadCheats,
     /// This line of the cheat file is not a code that this console can use.
     CheatLine(usize),
+    /// No cheat in the file is turned on.
+    NoCheats,
     /// The cheat file names other games or revisions than this one.
     OtherCheats,
     /// An ordinary save can't be copied for play with cheats.
@@ -3208,7 +3210,9 @@ impl Active {
         assigned: [Option<usize>; gamepad::PORTS],
     ) -> Result<(CartridgeSession, Progress), Problem> {
         let codes = match &request.add_on {
-            Some(AddOn::Cheats(file)) => Some(read_cheats(file, &image, hardware)?),
+            Some(AddOn::Cheats { file, on }) => {
+                Some(read_cheats(file, on.as_deref(), &image, hardware)?)
+            }
             _ => None,
         };
         let folder = cheats::folder(&request.profile, image.sha256());
@@ -4266,29 +4270,39 @@ fn run(
     Ok(())
 }
 
-/// A cheat file is a list of short codes; 64 KiB holds thousands.
-const CHEATS_LIMIT: usize = 64 * 1024;
-
-/// Read a cheat file, whole or not at all, for this game and its memory.
-fn read_cheats(
-    file: &Path,
-    image: &CartridgeImage,
-    hardware: LaunchHardware,
-) -> Result<Cheats, Problem> {
+/// Read a cheat file for a console with or without the Expansion Pak.
+pub fn cheat_file(file: &Path, expansion_pak: bool) -> Result<CheatFile, Problem> {
     let bytes = crate::progress::read_file(file, CHEATS_LIMIT).map_err(|error| {
         report_error!("read cheats: {error}");
         Problem::ReadCheats
     })?;
-    // Codes are ASCII. A comment can be in any encoding.
+    // Codes are ASCII. A name or comment can be in any encoding.
     let text = String::from_utf8_lossy(&bytes);
-    let text = text.trim_start_matches('\u{feff}');
-    let rdram = if hardware.expansion_pak { 8 } else { 4 } << 20;
-    let cheats = Cheats::parse(text, rdram).map_err(|error| {
-        report_error!("read cheats: {error}");
-        Problem::CheatLine(error.line)
-    })?;
-    if cheats.is_empty() {
+    let rdram = if expansion_pak { 8 } else { 4 } << 20;
+    let file = CheatFile::parse(&text, rdram).map_err(cheat_line)?;
+    if file.cheats().is_empty() && !file.has_unnamed() {
         return Err(Problem::ReadCheats);
+    }
+    Ok(file)
+}
+
+fn cheat_line(error: LineError) -> Problem {
+    report_error!("read cheats: {error}");
+    Problem::CheatLine(error.line)
+}
+
+/// Take the chosen cheats, whole or not at all, for this game and its memory.
+fn read_cheats(
+    file: &Path,
+    on: Option<&[String]>,
+    image: &CartridgeImage,
+    hardware: LaunchHardware,
+) -> Result<Cheats, Problem> {
+    let cheats = cheat_file(file, hardware.expansion_pak)?
+        .chosen(on)
+        .map_err(cheat_line)?;
+    if cheats.is_empty() {
+        return Err(Problem::NoCheats);
     }
     cheats.check_cartridge(Some(image)).map_err(|error| {
         report_error!("read cheats: {error}");

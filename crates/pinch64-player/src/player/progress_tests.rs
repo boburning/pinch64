@@ -1346,7 +1346,11 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
     let game = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64");
     let file = scratch.0.join("cheats.txt");
-    fs::write(&file, "80003000 0063\n80003001 0064\n").unwrap();
+    fs::write(
+        &file,
+        "80003000 0063\n[Lives]\n80003001 0064\n80003002 0065\n[Broken]\n12003000 0001\n",
+    )
+    .unwrap();
     let profile = scratch.0.join("profile");
     let image = || CartridgeImage::from_bytes(fs::read(&game).unwrap()).unwrap();
     let boot = |add_on| {
@@ -1367,13 +1371,27 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
         };
         let paks = [PakChoice::NoPak; gamepad::PORTS];
         let hardware = LaunchHardware::default();
-        Active::boot(image(), &request, hardware, paks, Default::default()).unwrap()
+        Active::boot(image(), &request, hardware, paks, Default::default())
+            .map(|(session, _)| session.cheats().map(|cheats| cheats.lines().to_vec()))
     };
-    let codes = |session: &CartridgeSession| session.cheats().map(Cheats::len);
-    let (session, _) = boot(Some(AddOn::Cheats(file)));
-    assert_eq!(codes(&session), Some(2));
-    let (session, _) = boot(None);
-    assert_eq!(codes(&session), None);
+    let with = |on: Option<&[&str]>| {
+        boot(Some(AddOn::Cheats {
+            file: file.clone(),
+            on: on.map(|on| on.iter().map(|&name| name.to_owned()).collect()),
+        }))
+    };
+    let lines = |lines: &[&str]| Ok(Some(lines.iter().map(|&line| line.to_owned()).collect()));
+    assert_eq!(with(Some(&[])), lines(&["80003000 0063"]));
+    assert_eq!(
+        with(Some(&["Lives"])),
+        lines(&["80003000 0063", "80003001 0064", "80003002 0065"])
+    );
+    // The file itself turns the broken one on.
+    assert_eq!(with(None), Err(Problem::CheatLine(6)));
+    fs::write(&file, "[Lives]\n80003001 0064\n").unwrap();
+    assert_eq!(with(None), lines(&["80003001 0064"]));
+    assert_eq!(with(Some(&["Gone"])), Err(Problem::NoCheats));
+    assert_eq!(boot(None), Ok(None));
 
     // A save conflict names the file that this session writes.
     let mut player = Player::new(|| {}).unwrap();

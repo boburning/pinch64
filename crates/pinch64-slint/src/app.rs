@@ -148,6 +148,7 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::OtherPatch => text.get_other_patch(),
         Problem::ReadCheats => text.get_read_cheats(),
         Problem::CheatLine(line) => text.invoke_cheat_line(line as i32),
+        Problem::NoCheats => text.get_no_cheats(),
         Problem::OtherCheats => text.get_other_cheats(),
         Problem::CheatCopy => text.get_cheat_copy(),
         Problem::CheatSaves => text.get_cheat_saves(),
@@ -283,6 +284,12 @@ impl Desktop {
             }
         });
         let (state, window) = weak();
+        ui.on_cheat_search(move |text| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                state.borrow_mut().cheat_search(&ui, &text);
+            }
+        });
+        let (state, window) = weak();
         ui.on_library_selected(move |row, key| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade())
                 && let Ok(mut desktop) = state.try_borrow_mut()
@@ -319,6 +326,7 @@ impl Desktop {
                     action,
                     crate::SetupAction::OpenPatched
                         | crate::SetupAction::OpenCheats
+                        | crate::SetupAction::CheatGame
                         | crate::SetupAction::OpenPaused
                         | crate::SetupAction::OpenBuffered
                         | crate::SetupAction::ImportSave

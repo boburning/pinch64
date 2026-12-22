@@ -1477,7 +1477,7 @@ none|DISK_SHA256` line per `--disk-change` at its request, in order,
 utterance at the request it was said before if the run used `--voice-unit`,
 one `pak REQUEST PORT none|rumble|controller SHA256` line per
 `--pak-change` at the request where it took effect (after any wait for the
-guest's serial work), one `cheat XXXXXXXX YYYY` line per code line of the `--cheats` file, in
+guest's serial work), one `cheat XXXXXXXX YYYY` line per code of the `--cheats` file that is on, in
 file order (uppercase, one space, comments and blank lines dropped; a file
 without codes adds none), one `gameshark REQUEST` line per request before
 which the run held the GameShark button (`--gameshark-press`, in increasing
@@ -4654,6 +4654,12 @@ naming both. The lines are not codes: `--movie-out` does not record them,
 and snapshots and movies bind the cartridge already.
 `cartridge_lines_name_the_revisions_the_codes_are_for` covers the parser
 and the match.
+
+A line `[NAME]` names the codes after it as one cheat, and the runner applies
+every named cheat. A RetroArch `.cht` file is read too: the runner applies the
+cheats it enables. RetroArch's own memory cheats (`cheatN_handler = 1`) can't
+be used. `pinch64_host::cheats::CheatFile` lists the cheats of either file for
+a player to choose from, and its tests cover both forms.
 
 Boot-time F0/F1 codes are cached stores made once per boot: at the first
 request boundary after a cold boot or reset that finds the VI enabled,

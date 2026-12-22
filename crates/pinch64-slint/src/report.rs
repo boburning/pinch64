@@ -389,6 +389,7 @@ fn failure_category(view: &Observation) -> &'static str {
         Problem::OtherPatch => "other_patch",
         Problem::ReadCheats => "read_cheats",
         Problem::CheatLine(_) => "cheat_line",
+        Problem::NoCheats => "no_cheats",
         Problem::OtherCheats => "other_cheats",
         Problem::CheatCopy => "cheat_copy",
         Problem::CheatSaves => "cheat_saves",
