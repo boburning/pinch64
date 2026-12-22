@@ -3,7 +3,7 @@
 //! The C RSP semantics against the core's own RSP words.
 
 use pinch64_core::flat::{FlatEngine, RspProbe};
-use pinch64_hybrid::{Hybrid, Options};
+use pinch64_hybrid::{Compiler, Hybrid, Options};
 
 struct Random(u64);
 
@@ -35,7 +35,7 @@ impl Random {
 fn word(random: &mut Random) -> u32 {
     let fields = random.word();
     match random.word() % 17 {
-        16 => 0x4000_0000 | fields & 0x001f_0000 | (random.word() % 7) << 11,
+        16 => 0x4000_0000 | fields & 0x001f_0000 | (random.word() % 8) << 11,
         0..=6 => 0x4a00_0000 | (fields & 0x01ff_ffff),
         7 | 8 => 0xc800_0000 | (fields & 0x03ff_ffff & !0x4000) | (random.word() & 0x1800),
         9 | 10 => 0xe800_0000 | (fields & 0x03ff_ffff & !0x4000) | (random.word() & 0x1800),
@@ -122,9 +122,9 @@ fn single_words_match_the_core() {
         memory[0x1000..0x1004].copy_from_slice(&tested.to_be_bytes());
         let probe = seeded(&mut random, &memory);
         let accepted = compare(&mut engine, &probe, 1, &format!("case {case} {tested:08x}"));
-        // Only BREAK is left to the core.
+        // Only BREAK and the semaphore are left to the core.
         assert!(
-            accepted == 0 || tested & 0xfc00_003f == 0x0d,
+            accepted == 0 || tested & 0xfc00_003f == 0x0d || tested & 0xffe0_ffff == 0x4000_3800,
             "{tested:08x} is refused"
         );
     }
@@ -186,15 +186,25 @@ fn programs_match_the_core_for_every_word_budget() {
 }
 
 #[test]
-fn prepared_programs_match_the_core_for_every_word_budget() {
+fn programs_prepared_by_clang_match_the_core_for_every_word_budget() {
+    prepared_programs_match(Compiler::Clang, 8);
+}
+
+#[test]
+fn programs_prepared_here_match_the_core_for_every_word_budget() {
+    prepared_programs_match(Compiler::Cranelift, 150);
+}
+
+fn prepared_programs_match(compiler: Compiler, programs: u64) {
     let mut random = Random(0x0123_4567_89ab_cdef);
     let mut engine = Hybrid::new(Options {
         prepare: true,
+        compiler,
         ..Options::default()
     });
     const WORDS: u32 = 160;
     let mut native = 0;
-    for case in 0..8 {
+    for case in 0..programs {
         let mut memory = [0; 0x2000];
         program(&mut random, &mut memory, WORDS);
         // Every program loops, with a random word in the slot.
@@ -219,14 +229,21 @@ fn prepared_programs_match_the_core_for_every_word_budget() {
     }
     let counters = engine.counters();
     assert_eq!(counters.compile_failures, 0);
-    assert!(native > 200_000, "{counters:?}");
+    assert!(native > 25_000 * programs, "{counters:?}");
 }
 
 #[test]
 fn prepared_code_stops_once_its_words_change() {
+    for compiler in [Compiler::Clang, Compiler::Cranelift] {
+        code_stops_once_its_words_change(compiler);
+    }
+}
+
+fn code_stops_once_its_words_change(compiler: Compiler) {
     let mut random = Random(0x5555_aaaa_1234_4321);
     let mut engine = Hybrid::new(Options {
         prepare: true,
+        compiler,
         ..Options::default()
     });
     let mut memory = [0; 0x2000];
@@ -323,5 +340,51 @@ fn a_damaged_cache_file_is_not_used() {
     assert_eq!(engine.counters().rsp_from_cache, 0);
     assert_eq!(run(&mut engine, 2), 1200);
     drop(engine);
+    std::fs::remove_dir_all(&cache).unwrap();
+}
+
+#[test]
+fn remembered_words_are_compiled_again_only_if_whole() {
+    let cache = std::env::temp_dir().join(format!("hybrid-words-{}", std::process::id()));
+    let options = |fixed| Options {
+        prepare: true,
+        compiler: Compiler::Cranelift,
+        fixed,
+        cache: Some(cache.clone()),
+        ..Options::default()
+    };
+    let mut memory = [0; 0x2000];
+    let words = [0x2421_0001u32, 0x2442_0001, 0x0800_0000, 0x2463_0001];
+    for (index, word) in words.iter().enumerate() {
+        memory[0x1000 + 4 * index..][..4].copy_from_slice(&word.to_be_bytes());
+    }
+    let run = |engine: &mut Hybrid| {
+        let mut probe = RspProbe::new(&memory);
+        let mut view = probe.view(4000);
+        engine.rsp(&mut view);
+        assert_eq!((view.left, view.registers[3]), (0, 1000));
+    };
+    let mut engine = Hybrid::new(options(false));
+    for _ in 0..40 {
+        run(&mut engine);
+    }
+    engine.finish();
+    drop(engine);
+
+    let mut again = Hybrid::new(options(true));
+    assert!(again.counters().rsp_from_cache > 0);
+    run(&mut again);
+    assert!(again.counters().rsp_native >= 3900);
+    drop(again);
+
+    for file in std::fs::read_dir(cache.join("rsp-words")).unwrap() {
+        let path = file.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replacen("24630001", "24630002", 1)).unwrap();
+    }
+    let mut damaged = Hybrid::new(options(true));
+    assert_eq!(damaged.counters().rsp_from_cache, 0);
+    run(&mut damaged);
+    drop(damaged);
     std::fs::remove_dir_all(&cache).unwrap();
 }

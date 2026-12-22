@@ -3786,6 +3786,7 @@ dependencies = [
  "cc",
  "libc",
  "pinch64-core",
+ "pinch64-native",
  "sha2",
 ]
 

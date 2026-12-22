@@ -17,6 +17,7 @@ use cranelift_module::{FuncId, Module};
 
 use super::{Allocation, CompileError, finish_code, host_module};
 
+pub mod region;
 mod vectors;
 pub use vectors::{Comparison, Logic, ProductKind, Vector, VectorOp};
 
@@ -542,28 +543,7 @@ fn lower(
                 let value = emitter.register(register);
                 emitter.builder.def_var(jump, value);
             }
-            Operation::Transfer(op) => match op.kind {
-                TransferKind::Lpv | TransferKind::Luv => {
-                    let address = emitter.address(op.base, op.offset);
-                    // Each half must fit in DMEM even when the second
-                    // starts at zero. Never read through the bank end.
-                    let first = emitter.builder.ins().band_imm_u(address, DMEM_MASK & !7);
-                    let next = emitter.builder.ins().iadd_imm_s(first, 8);
-                    let next = emitter.builder.ins().band_imm_u(next, DMEM_MASK);
-                    let halves = [emitter.dmem_address(first), emitter.dmem_address(next)];
-                    vectors.packed(&mut emitter.builder, frame, halves, address, op);
-                }
-                TransferKind::Load(16) | TransferKind::Store(16) | TransferKind::Lrv => {
-                    let address = emitter.address(op.base, op.offset);
-                    let row = emitter.builder.ins().band_imm_u(address, DMEM_MASK & !15);
-                    let dmem = emitter.dmem_address(row);
-                    vectors.quad(&mut emitter.builder, frame, dmem, address, op);
-                }
-                TransferKind::Load(bytes) | TransferKind::Store(bytes) => {
-                    vectors.before_transfer(&mut emitter.builder, op.vector, op.is_store());
-                    emitter.transfer(frame, op, bytes);
-                }
-            },
+            Operation::Transfer(op) => emitter.vector_transfer(&mut vectors, frame, op),
             Operation::Vector(op) => {
                 vectors.emit(&mut emitter.builder, frame, op);
             }
@@ -656,6 +636,31 @@ impl Emitter<'_> {
         if register != 0 {
             self.builder
                 .def_var(self.variables[usize::from(register)], value);
+        }
+    }
+
+    fn vector_transfer(&mut self, vectors: &mut vectors::Vectors, frame: Value, op: Transfer) {
+        match op.kind {
+            TransferKind::Lpv | TransferKind::Luv => {
+                let address = self.address(op.base, op.offset);
+                // Each half must fit in DMEM even when the second
+                // starts at zero. Never read through the bank end.
+                let first = self.builder.ins().band_imm_u(address, DMEM_MASK & !7);
+                let next = self.builder.ins().iadd_imm_s(first, 8);
+                let next = self.builder.ins().band_imm_u(next, DMEM_MASK);
+                let halves = [self.dmem_address(first), self.dmem_address(next)];
+                vectors.packed(&mut self.builder, frame, halves, address, op);
+            }
+            TransferKind::Load(16) | TransferKind::Store(16) | TransferKind::Lrv => {
+                let address = self.address(op.base, op.offset);
+                let row = self.builder.ins().band_imm_u(address, DMEM_MASK & !15);
+                let dmem = self.dmem_address(row);
+                vectors.quad(&mut self.builder, frame, dmem, address, op);
+            }
+            TransferKind::Load(bytes) | TransferKind::Store(bytes) => {
+                vectors.before_transfer(&mut self.builder, op.vector, op.is_store());
+                self.transfer(frame, op, bytes);
+            }
         }
     }
 

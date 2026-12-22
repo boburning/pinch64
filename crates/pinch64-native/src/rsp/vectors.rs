@@ -110,7 +110,7 @@ impl Vector {
 
 /// SSA values valid up to the next host call. MFC2 and MTC2 use these
 /// same live rows when exchanging bytes with scalar registers.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Vectors {
     pointers: Option<(Value, Value)>,
     registers: [Option<Value>; 32],
@@ -643,7 +643,7 @@ fn zero_lanes(b: &mut FunctionBuilder<'_>) -> Value {
     b.ins().splat(types::I16X8, zero)
 }
 
-fn pack_flags(b: &mut FunctionBuilder<'_>, [low, high]: [Value; 2]) -> Value {
+pub(super) fn pack_flags(b: &mut FunctionBuilder<'_>, [low, high]: [Value; 2]) -> Value {
     // Each 0 or -1 narrows exactly. Byte i supplies bit i.
     let flags = b.ins().snarrow(low, high);
     b.ins().vhigh_bits(types::I16, flags)
@@ -655,7 +655,7 @@ fn load_flags(b: &mut FunctionBuilder<'_>, address: Value) -> Value {
 }
 
 /// A set low bit becomes -1 in its own lane. Ignore bits 8..15.
-fn lane_mask(b: &mut FunctionBuilder<'_>, flags: Value) -> Value {
+pub(super) fn lane_mask(b: &mut FunctionBuilder<'_>, flags: Value) -> Value {
     let flags = b.ins().splat(types::I16X8, flags);
     let bits = (0..8).flat_map(|i| (1u16 << i).to_le_bytes()).collect();
     let bits = b.func.dfg.constants.insert(bits);

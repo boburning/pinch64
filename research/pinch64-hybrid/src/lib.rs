@@ -13,6 +13,7 @@ mod cache;
 mod prepare;
 pub mod region;
 mod rsp;
+mod rsp_blocks;
 mod rsp_code;
 
 use pinch64_core::flat::{self, Contract, FlatBurst, FlatEngine, FlatExit, FlatRsp};
@@ -79,6 +80,16 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+/// What makes native RSP code.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Compiler {
+    /// The system's clang, through C++ source.
+    #[default]
+    Clang,
+    /// The compiler built into the emulator.
+    Cranelift,
+}
+
 /// What the runtime may do beyond interpreting.
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -88,6 +99,8 @@ pub struct Options {
     pub rsp_only: bool,
     /// Use the cache as it is and compile nothing.
     pub fixed: bool,
+    /// What prepares RSP code.
+    pub compiler: Compiler,
     /// Keep prepared code here and use it again on the next launch.
     pub cache: Option<PathBuf>,
     /// Refuse to install one region in this many, chosen by digest, so that
@@ -99,7 +112,8 @@ pub struct Options {
 
 impl Options {
     /// `PINCH64_HYBRID=interpret|rsp|prepare`, `PINCH64_HYBRID_CACHE=DIR`,
-    /// `PINCH64_HYBRID_FIXED=1`, `PINCH64_HYBRID_WITHHOLD=N`, `PINCH64_HYBRID_SLICE=TICKS` and
+    /// `PINCH64_HYBRID_FIXED=1`, `PINCH64_HYBRID_COMPILER=clang|cranelift`,
+    /// `PINCH64_HYBRID_WITHHOLD=N`, `PINCH64_HYBRID_SLICE=TICKS` and
     /// `PINCH64_HYBRID_RSP=HALF_TICKS`. `None` when the runtime is not
     /// requested.
     pub fn from_environment() -> Option<Self> {
@@ -125,6 +139,11 @@ impl Options {
             prepare,
             rsp_only: mode == "rsp",
             fixed: setting("PINCH64_HYBRID_FIXED").is_some_and(|value| value != 0),
+            compiler: match std::env::var("PINCH64_HYBRID_COMPILER").as_deref() {
+                Err(_) | Ok("clang") => Compiler::Clang,
+                Ok("cranelift") => Compiler::Cranelift,
+                Ok(_) => panic!("PINCH64_HYBRID_COMPILER must be clang or cranelift"),
+            },
             cache: std::env::var_os("PINCH64_HYBRID_CACHE")
                 .map(PathBuf::from)
                 .filter(|_| prepare),
@@ -145,6 +164,10 @@ pub struct Counters {
     pub rsp_native: u64,
     pub rsp_modules: u64,
     pub rsp_from_cache: u64,
+    /// Worker CPU time for RSP code, without that of compiler processes.
+    pub rsp_compile_ns: u64,
+    /// Time that looking for and requesting RSP code held up the machine.
+    pub rsp_find_ns: u64,
     /// Code writes that hit lines holding prepared code.
     pub code_stores: u64,
     pub regions_installed: u64,

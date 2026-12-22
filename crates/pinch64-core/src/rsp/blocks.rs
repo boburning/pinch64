@@ -686,6 +686,29 @@ fn scalar_move(word: u32) -> Option<Operation> {
     }
 }
 
+/// Append what generated code does for `word` at `pc`, except the transfer of
+/// control itself. A decision or register target comes before any link.
+/// Returns whether that is all of it: if not, nothing is appended, and either
+/// a core handler runs the word (`Some`) or only the core can (`None`).
+#[cfg(feature = "flat-runtime")]
+pub fn word_operations(word: u32, pc: u16, operations: &mut Vec<Operation>) -> Option<bool> {
+    let before = operations.len();
+    match decode(word, pc, operations) {
+        Word::Plain | Word::Control(_) => return Some(true),
+        Word::Interpreted => {}
+        Word::Stop => {
+            operations.truncate(before);
+            return None;
+        }
+    }
+    let operation = arithmetic(word)
+        .map(Operation::Vector)
+        .or_else(|| transfer(word).map(Operation::Transfer))
+        .or_else(|| scalar_move(word));
+    operations.extend(operation);
+    Some(operation.is_some())
+}
+
 impl Plan {
     // Every run executes all covered words. Count it once, then expand
     // host work on inspection or before losing the plan. Committed issues

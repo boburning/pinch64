@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Prepared RSP code. One module is one C++ function for the IMEM words that
-//! direct control flow reaches from entries seen in use. It runs only while
+//! Prepared RSP code. One module is one function for the IMEM words that
+//! direct control flow reaches from entries seen in use, compiled in this
+//! process or, for comparison, as C++ by clang. It runs only while
 //! IMEM holds exactly those words, whatever program they belong to.
 
 use crate::cache::{self, digest};
-use crate::rsp::RegionFn;
-use crate::{Counters, Options};
+use crate::rsp::{self, RegionFn};
+use crate::rsp_blocks::actions;
+use crate::{Compiler, Counters, Options};
+use pinch64_native::rsp::region::{Block, CompiledRegion, End, Word};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::c_void;
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 const SEMANTICS: &str = include_str!("../csrc/rsp.h");
 const FLAGS: [&str; 7] = [
@@ -91,7 +95,7 @@ impl Module {
         let mut words = BTreeMap::new();
         let mut open: Vec<u16> = entries.iter().copied().collect();
         while let Some(mut pc) = open.pop() {
-            while !words.contains_key(&pc) {
+            loop {
                 let here = word(imem, pc);
                 words.insert(pc, here);
                 let kind = kind(here);
@@ -100,62 +104,27 @@ impl Module {
                 }
                 if kind == Kind::Plain {
                     pc = step(pc);
+                    if leaders.contains(&pc) {
+                        break;
+                    }
                     continue;
                 }
                 // The slot belongs to this block, and may start another.
                 let slot = step(pc);
-                let mut next = Vec::new();
-                if kind != Kind::Register {
-                    next.push(target(pc, here));
-                }
+                words.insert(slot, word(imem, slot));
                 let links = here >> 26 == 3 || here >> 26 == 1 && here >> 20 & 1 != 0;
-                if kind == Kind::Branch || links || kind == Kind::Register && here & 63 == 9 {
-                    next.push(step(slot));
-                }
-                for leader in next {
+                let returns =
+                    kind == Kind::Branch || links || kind == Kind::Register && here & 63 == 9;
+                let next = [
+                    (kind != Kind::Register).then(|| target(pc, here)),
+                    returns.then(|| step(slot)),
+                ];
+                for leader in next.into_iter().flatten() {
                     if leaders.insert(leader) {
                         open.push(leader);
                     }
                 }
-                words.entry(slot).or_insert_with(|| word(imem, slot));
                 break;
-            }
-        }
-        // A word first reached as a slot stops the walk above, so follow the
-        // blocks again until nothing is missing.
-        loop {
-            let mut missing = Vec::new();
-            for &leader in &leaders {
-                let mut pc = leader;
-                for _ in 0..WORDS {
-                    let Some(&here) = words.get(&pc) else {
-                        missing.push(pc);
-                        break;
-                    };
-                    match kind(here) {
-                        Kind::Plain => pc = step(pc),
-                        Kind::Refused => break,
-                        _ => {
-                            if !words.contains_key(&step(pc)) {
-                                missing.push(step(pc));
-                            }
-                            break;
-                        }
-                    }
-                }
-            }
-            if missing.is_empty() {
-                break;
-            }
-            for pc in missing {
-                let here = word(imem, pc);
-                words.insert(pc, here);
-                if matches!(kind(here), Kind::Branch | Kind::Jump) {
-                    leaders.insert(target(pc, here));
-                }
-                if !matches!(kind(here), Kind::Plain | Kind::Refused) {
-                    leaders.insert(step(step(pc)));
-                }
             }
         }
         (Self { entries, words }, leaders)
@@ -165,6 +134,98 @@ impl Module {
         self.words
             .iter()
             .all(|(&pc, &expected)| word(imem, pc) == expected)
+    }
+
+    /// The start of every block, for a module that came without them. `None`
+    /// if the module is not one that `discover` returns.
+    fn leaders(&self) -> Option<BTreeSet<u16>> {
+        let mut imem = [0; 4 * WORDS];
+        for (&pc, word) in &self.words {
+            imem.get_mut(usize::from(pc)..usize::from(pc) + 4)?
+                .copy_from_slice(&word.to_be_bytes());
+        }
+        let (whole, leaders) = Self::discover(&imem, self.entries.clone());
+        (whole == *self).then_some(leaders)
+    }
+
+    /// The plain words from `leader` up to the next block or transfer, that
+    /// transfer, and the PC after the plain words.
+    fn run(&self, leader: u16, leaders: &BTreeSet<u16>) -> (Vec<(u16, u32)>, Option<u32>, u16) {
+        let mut plain = Vec::new();
+        let mut pc = leader;
+        loop {
+            if plain.len() == MAX_BLOCK || (pc != leader && leaders.contains(&pc)) {
+                return (plain, None, pc);
+            }
+            let here = self.words[&pc];
+            if kind(here) != Kind::Plain {
+                return (plain, Some(here), pc);
+            }
+            plain.push((pc, here));
+            pc = step(pc);
+        }
+    }
+
+    fn blocks(&self, leaders: &BTreeSet<u16>) -> BTreeMap<u16, Block> {
+        let mut blocks = BTreeMap::new();
+        // Splitting a long block adds a leader, which then gets a block too.
+        let mut open: Vec<u16> = leaders.iter().copied().collect();
+        while let Some(leader) = open.pop() {
+            if blocks.contains_key(&leader) {
+                continue;
+            }
+            let block = self.block(leader, leaders);
+            if let End::Goto(next) = block.end {
+                open.push(next);
+            }
+            blocks.insert(leader, block);
+        }
+        blocks
+    }
+
+    fn block(&self, leader: u16, leaders: &BTreeSet<u16>) -> Block {
+        let (plain, transfer, after) = self.run(leader, leaders);
+        let mut words = Vec::new();
+        let finish = |words: Vec<Word>, end| Block {
+            count: words.len() as u32,
+            words,
+            end,
+        };
+        for (pc, here) in plain {
+            let Some(actions) = actions(here, pc) else {
+                return finish(words, End::Leave(pc));
+            };
+            words.push(Word { pc, actions });
+        }
+        let Some(here) = transfer else {
+            return finish(words, End::Goto(after));
+        };
+        // A transfer whose slot is another transfer is left to the core.
+        let slot_pc = step(after);
+        let slot = (kind(here) != Kind::Refused)
+            .then(|| self.words[&slot_pc])
+            .filter(|&slot| kind(slot) == Kind::Plain)
+            .and_then(|slot| actions(slot, slot_pc));
+        let (Some(slot), Some(own)) = (slot, actions(here, after)) else {
+            return finish(words, End::Leave(after));
+        };
+        words.push(Word {
+            pc: after,
+            actions: own,
+        });
+        words.push(Word {
+            pc: slot_pc,
+            actions: slot,
+        });
+        let end = match kind(here) {
+            Kind::Branch => End::Branch {
+                taken: target(after, here),
+                otherwise: step(slot_pc),
+            },
+            Kind::Jump => End::Jump(target(after, here)),
+            _ => End::Register,
+        };
+        finish(words, end)
     }
 
     fn write(&self, leaders: &BTreeSet<u16>) -> String {
@@ -197,19 +258,8 @@ impl Module {
         open: &mut Vec<u16>,
         out: &mut String,
     ) {
-        let mut plain = Vec::new();
-        let mut pc = leader;
-        let transfer = loop {
-            if plain.len() == MAX_BLOCK || (pc != leader && leaders.contains(&pc)) {
-                break None;
-            }
-            let here = self.words[&pc];
-            match kind(here) {
-                Kind::Plain => plain.push((pc, here)),
-                _ => break Some((pc, here)),
-            }
-            pc = step(pc);
-        };
+        let (plain, transfer, pc) = self.run(leader, leaders);
+        let transfer = transfer.map(|here| (pc, here));
         // A transfer whose slot is another transfer is left to the core.
         let slot = transfer
             .filter(|(_, here)| kind(*here) != Kind::Refused)
@@ -320,6 +370,8 @@ impl Module {
 struct Prepared {
     module: Module,
     run: RegionFn,
+    /// What `run` lives in, unless that stays loaded.
+    _code: Option<CompiledRegion>,
 }
 
 // SAFETY: a module function has no state of its own.
@@ -333,14 +385,104 @@ fn load(stem: &Path) -> Option<Prepared> {
         module: Module::from_text(&manifest)?,
         // SAFETY: `write` gives `R` this signature.
         run: unsafe { std::mem::transmute::<*mut c_void, RegionFn>(run) },
+        _code: None,
     })
 }
 
-fn compile(directory: &Path, module: &Module, source: &str) -> Option<Prepared> {
-    let manifest = module.to_text();
+fn compile_with_clang(
+    directory: &Path,
+    module: &Module,
+    leaders: &BTreeSet<u16>,
+) -> Option<Prepared> {
     load(&cache::compile(
-        directory, &manifest, "rsp", source, "cpp", &FLAGS,
+        directory,
+        &module.to_text(),
+        "rsp",
+        &module.write(leaders),
+        "cpp",
+        &FLAGS,
     )?)
+}
+
+fn compile_here(module: Module, leaders: &BTreeSet<u16>) -> Option<Prepared> {
+    let entries: Vec<u16> = module.entries.iter().copied().collect();
+    let code =
+        CompiledRegion::compile(&entries, &module.blocks(leaders), rsp::LAYOUT, rsp::word).ok()?;
+    Some(Prepared {
+        module,
+        // SAFETY: a compiled region has this signature.
+        run: unsafe { std::mem::transmute::<*const u8, RegionFn>(code.address()) },
+        _code: Some(code),
+    })
+}
+
+/// Keep the words of a module, from which a later run compiles it again.
+/// The file is named after its content and appears whole. Losing it only
+/// costs learning the module again.
+fn remember(directory: &Path, module: &Module) {
+    let text = module.to_text();
+    let path = directory.join(format!("{:016x}.rsp", digest(text.as_bytes())));
+    let unfinished = path.with_extension(format!("{}.tmp", std::process::id()));
+    if std::fs::write(&unfinished, text).is_ok() {
+        let _ = std::fs::rename(&unfinished, &path);
+    }
+}
+
+fn recall(path: &Path) -> Option<(Module, BTreeSet<u16>)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    if path.file_stem()?.to_str()? != format!("{:016x}", digest(text.as_bytes())) {
+        return None;
+    }
+    let module = Module::from_text(&text)?;
+    let leaders = module.leaders()?;
+    Some((module, leaders))
+}
+
+struct Request {
+    module: Module,
+    leaders: BTreeSet<u16>,
+    /// From an earlier run.
+    recalled: bool,
+}
+
+struct Response {
+    prepared: Option<Prepared>,
+    recalled: bool,
+    cpu_ns: u64,
+}
+
+fn answer(compiler: Compiler, directory: &Path, request: Request) -> Response {
+    let begin = thread_cpu_ns();
+    let Request {
+        module,
+        leaders,
+        recalled,
+    } = request;
+    let prepared = match compiler {
+        Compiler::Clang => compile_with_clang(directory, &module, &leaders),
+        Compiler::Cranelift => {
+            if !recalled {
+                remember(directory, &module);
+            }
+            compile_here(module, &leaders)
+        }
+    };
+    Response {
+        prepared,
+        recalled,
+        cpu_ns: thread_cpu_ns() - begin,
+    }
+}
+
+/// CPU time of this thread, without that of a compiler process.
+fn thread_cpu_ns() -> u64 {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the pointer is to a live `timespec`.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
+    time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
 }
 
 /// Entry table values besides a function: ask `find`, and none for now.
@@ -355,8 +497,8 @@ struct Image {
 }
 
 pub(crate) struct RspCode {
-    requests: Option<Sender<(Module, String)>>,
-    results: Receiver<Option<Prepared>>,
+    requests: Option<Sender<Request>>,
+    results: Receiver<Response>,
     worker: Option<JoinHandle<()>>,
     in_flight: usize,
     modules: Vec<Prepared>,
@@ -372,6 +514,7 @@ pub(crate) struct RspCode {
 impl RspCode {
     /// Keep code in `directory`, which holds that of earlier runs.
     pub(crate) fn new(root: &Path, options: &Options) -> Self {
+        let compiler = options.compiler;
         let version = digest(
             format!(
                 "{SEMANTICS}{}{}",
@@ -380,20 +523,24 @@ impl RspCode {
             )
             .as_bytes(),
         );
-        let directory = root.join(format!("rsp-{version:016x}"));
+        let directory: PathBuf = match compiler {
+            Compiler::Clang => root.join(format!("rsp-{version:016x}")),
+            // Only guest words, which no change to a compiler outdates.
+            Compiler::Cranelift => root.join("rsp-words"),
+        };
         std::fs::create_dir_all(&directory).expect("a writable preparation directory");
-        std::fs::write(directory.join("rsp.h"), SEMANTICS).expect("write rsp.h");
+        if compiler == Compiler::Clang {
+            std::fs::write(directory.join("rsp.h"), SEMANTICS).expect("write rsp.h");
+        }
         let stems = cache::stems(&directory, "rsp");
-        let (requests, incoming) = channel::<(Module, String)>();
+        let (requests, incoming) = channel::<Request>();
         let (outgoing, results) = channel();
         let worker = std::thread::Builder::new()
             .name("hybrid-prepare".into())
             .spawn(move || {
-                for (module, source) in incoming {
-                    if outgoing
-                        .send(compile(&directory, &module, &source))
-                        .is_err()
-                    {
+                for request in incoming {
+                    let response = answer(compiler, &directory, request);
+                    if outgoing.send(response).is_err() {
                         return;
                     }
                 }
@@ -412,10 +559,26 @@ impl RspCode {
             withhold: options.withhold,
             counters: Counters::default(),
         };
-        for prepared in stems.iter().filter_map(|stem| load(stem)) {
-            if code.admit(&prepared.module) {
-                code.modules.push(prepared);
-                code.counters.rsp_from_cache += 1;
+        match compiler {
+            Compiler::Clang => {
+                for prepared in stems.iter().filter_map(|stem| load(stem)) {
+                    if code.admit(&prepared.module) {
+                        code.modules.push(prepared);
+                        code.counters.rsp_from_cache += 1;
+                    }
+                }
+            }
+            Compiler::Cranelift => {
+                for stem in &stems {
+                    if let Some((module, leaders)) = recall(&stem.with_extension("rsp"))
+                        && code.admit(&module)
+                    {
+                        code.send(module, leaders, true);
+                    }
+                }
+                if code.fixed {
+                    code.finish();
+                }
             }
         }
         code
@@ -430,12 +593,25 @@ impl RspCode {
                 .is_some_and(|one_in| digest.is_multiple_of(one_in))
     }
 
+    fn send(&mut self, module: Module, leaders: BTreeSet<u16>, recalled: bool) {
+        self.requests
+            .as_ref()
+            .expect("open until drop")
+            .send(Request {
+                module,
+                leaders,
+                recalled,
+            })
+            .expect("the worker is running");
+        self.in_flight += 1;
+    }
+
     /// The entry table for the IMEM contents that `generation` names.
     pub(crate) fn select(&mut self, generation: u64, memory: &[u8; 0x2000]) -> *mut usize {
         if self.generation != Some(generation) {
             if self.in_flight != 0 {
-                while let Ok(prepared) = self.results.try_recv() {
-                    self.receive(prepared);
+                while let Ok(response) = self.results.try_recv() {
+                    self.receive(response);
                 }
             }
             let imem = &memory[0x1000..];
@@ -459,10 +635,12 @@ impl RspCode {
         self.images[0].table.as_mut_ptr()
     }
 
-    fn receive(&mut self, prepared: Option<Prepared>) {
+    fn receive(&mut self, response: Response) {
         self.in_flight -= 1;
-        match prepared {
+        self.counters.rsp_compile_ns += response.cpu_ns;
+        match response.prepared {
             Some(prepared) => {
+                self.counters.rsp_from_cache += u64::from(response.recalled);
                 self.modules.push(prepared);
                 for image in &mut self.images {
                     for entry in image.table.iter_mut().filter(|entry| **entry == NONE) {
@@ -474,8 +652,16 @@ impl RspCode {
         }
     }
 
-    /// The code for an entry that the table leaves open.
+    /// `find_code`, with the time that it holds up the machine.
     fn find(&mut self, pc: u32) -> usize {
+        let begin = Instant::now();
+        let found = self.find_code(pc);
+        self.counters.rsp_find_ns += begin.elapsed().as_nanos() as u64;
+        found
+    }
+
+    /// The code for an entry that the table leaves open.
+    fn find_code(&mut self, pc: u32) -> usize {
         let image = &mut self.images[0];
         let index = pc as usize / 4;
         let found = self.modules.iter().rev().find(|prepared| {
@@ -513,26 +699,22 @@ impl RspCode {
         let (module, leaders) = Module::discover(&image.imem, entries);
         if self.admit(&module) {
             self.counters.rsp_modules += 1;
-            let source = module.write(&leaders);
-            self.requests
-                .as_ref()
-                .expect("open until drop")
-                .send((module, source))
-                .expect("the worker is running");
-            self.in_flight += 1;
+            self.send(module, leaders, false);
         }
     }
 
     pub(crate) fn finish(&mut self) {
         while self.in_flight != 0 {
-            let prepared = self.results.recv().expect("the worker is running");
-            self.receive(prepared);
+            let response = self.results.recv().expect("the worker is running");
+            self.receive(response);
         }
     }
 
     pub(crate) fn count(&self, counters: &mut Counters) {
         counters.rsp_modules = self.counters.rsp_modules;
         counters.rsp_from_cache = self.counters.rsp_from_cache;
+        counters.rsp_compile_ns = self.counters.rsp_compile_ns;
+        counters.rsp_find_ns = self.counters.rsp_find_ns;
         counters.compile_failures += self.counters.compile_failures;
     }
 }
@@ -540,6 +722,8 @@ impl RspCode {
 impl Drop for RspCode {
     fn drop(&mut self) {
         self.requests = None;
+        // The worker stops at its next answer, whatever it was asked since.
+        self.results = channel().1;
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

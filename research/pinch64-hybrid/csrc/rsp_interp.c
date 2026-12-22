@@ -80,3 +80,9 @@ u32 hybrid_rsp_flags_out(const RspCtx *c, u32 *vce) {
   *vce = mask_bits(c->ce);
   return get_vco(c) | get_vcc(c) << 16;
 }
+
+// One word without control flow. Returns 0 before any effect if it needs the
+// core.
+int hybrid_rsp_word(RspCtx *c, u8 *m, u32 *r, Vu *v, Vu *acc, u32 w) {
+  return rsp_op(RSP_ARGS, w);
+}

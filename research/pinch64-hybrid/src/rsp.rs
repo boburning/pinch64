@@ -4,7 +4,9 @@
 
 use crate::rsp_code::{self, RspCode};
 use pinch64_core::flat::FlatRsp;
+use pinch64_native::rsp::region::Layout;
 use std::ffi::c_void;
+use std::mem::offset_of;
 
 /// Eight lane masks, as `V` in `csrc/rsp.h`.
 #[derive(Clone, Copy, Default)]
@@ -32,6 +34,21 @@ pub(crate) struct Ctx {
     native: u64,
 }
 
+/// Where generated code finds its context.
+pub(crate) const LAYOUT: Layout = {
+    const FLAGS: i32 = offset_of!(Ctx, flags) as i32;
+    Layout {
+        flags: [FLAGS, FLAGS + 16, FLAGS + 32, FLAGS + 48, FLAGS + 64],
+        left: offset_of!(Ctx, left) as i32,
+        pc: offset_of!(Ctx, pc) as i32,
+        slot: offset_of!(Ctx, slot) as i32,
+        taken: offset_of!(Ctx, taken) as i32,
+        resume: offset_of!(Ctx, resume) as i32,
+        known: offset_of!(Ctx, cop0_known) as i32,
+        system: offset_of!(Ctx, cop0) as i32,
+    }
+};
+
 /// `RspRegion` in `csrc/rsp.h`.
 pub(crate) type RegionFn =
     unsafe extern "C" fn(*mut Ctx, *mut u8, *mut u32, *mut [u16; 8], *mut [u16; 8]) -> i32;
@@ -44,6 +61,14 @@ unsafe extern "C" {
         vectors: *mut [u16; 8],
         accumulator: *mut [u16; 8],
         find: Option<unsafe extern "C" fn(*mut c_void, u32) -> usize>,
+    ) -> i32;
+    fn hybrid_rsp_word(
+        context: *mut Ctx,
+        memory: *mut u8,
+        registers: *mut u32,
+        vectors: *mut [u16; 8],
+        accumulator: *mut [u16; 8],
+        word: u32,
     ) -> i32;
     fn hybrid_rsp_flags_in(context: *mut Ctx, vco: u32, vcc: u32, vce: u32);
     fn hybrid_rsp_flags_out(context: *const Ctx, vce: *mut u32) -> u32;
@@ -108,4 +133,29 @@ pub(crate) fn run(rsp: &mut FlatRsp<'_>, code: Option<&mut RspCode>) -> u64 {
     rsp.taken = context.taken != 0;
     rsp.left = context.left.cast_unsigned();
     context.native
+}
+
+/// Run one word for generated code with the interpreter's semantics.
+///
+/// # Safety
+/// The pointers must be those that `run` gave the generated code.
+pub(crate) unsafe extern "C" fn word(
+    context: *mut u8,
+    memory: *mut u8,
+    registers: *mut u32,
+    vectors: *mut [u16; 8],
+    accumulator: *mut [u16; 8],
+    word: u32,
+) -> i32 {
+    // SAFETY: as for `run`, of which this is a part.
+    unsafe {
+        hybrid_rsp_word(
+            context.cast(),
+            memory,
+            registers,
+            vectors,
+            accumulator,
+            word,
+        )
+    }
 }

@@ -91,6 +91,8 @@ pub use disk_image::{
     DiskWritesError, MAME_DISK_IMAGE_BYTES,
 };
 pub use ri::ExpansionPakError;
+#[cfg(all(feature = "native-rsp", feature = "flat-runtime"))]
+pub use rsp::rsp_word_operations;
 #[cfg(feature = "native-rsp")]
 pub use rsp::{RspBlockStats, RspCompilationStats, RspIssueStats, RspPrepared};
 pub use rsp::{RspExit, RspRunReport};
