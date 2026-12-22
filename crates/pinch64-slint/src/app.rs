@@ -976,6 +976,7 @@ impl Desktop {
                 // A worker failure explains itself.
                 _ => {}
             }
+            self.progress.speed_saved(next.edit_result);
         }
         let recents = self.recents.observe(&self.profile, &next);
         // A drive may have returned during play.

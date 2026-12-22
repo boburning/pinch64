@@ -1613,5 +1613,37 @@ fn repeated_speed_changes_stay_on_their_row() {
             draw(&ui);
         }
     }
+    // A failed save explains itself at the top of the list, in view.
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [Intent::FastAudio]);
+    ui.set_screen(Screen {
+        waiting: true,
+        speed_editable: false,
+        ..paused.clone()
+    });
+    draw(&ui);
+    ui.set_progress(ProgressView {
+        focus: Intent::Resume,
+        ready: true,
+        ..Default::default()
+    });
+    let reason = "Couldn’t save the speed setting.";
+    ui.set_screen(Screen {
+        status: reason.into(),
+        ..paused
+    });
+    // Resume takes focus after the first pass, and the list follows it.
+    draw(&ui);
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let message = ElementHandle::find_by_accessible_label(&ui, reason)
+        .next()
+        .expect("the reason is shown");
+    let top = message.absolute_position().y - list.absolute_position().y;
+    assert!(top >= -1. && top + message.size().height <= list.size().height + 1.);
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [Intent::Resume]);
     ui.hide().unwrap();
 }

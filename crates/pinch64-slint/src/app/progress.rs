@@ -3,7 +3,8 @@
 use std::time::{Duration, Instant};
 
 use pinch64_player::{
-    Action, CardRisk, Observation, PORTS, PakChoice, Pending, Phase, Revision, StateResult,
+    Action, CardRisk, EditResult, Observation, PORTS, PakChoice, Pending, Phase, Revision,
+    StateResult,
 };
 
 use super::copies;
@@ -139,11 +140,24 @@ impl Progress {
             discard_programming: false,
         });
         // Keep Retry selected if saving fails again. A fast refusal
-        // can finish between observations of the worker.
-        if accepted && view.save_blocked {
-            self.focus = Intent::EndGame;
+        // can finish between observations of the worker. A first failure
+        // selects its details, whichever row an earlier action kept.
+        if accepted {
+            self.focus = if view.save_blocked {
+                Intent::EndGame
+            } else {
+                Intent::Resume
+            };
         }
         accepted
+    }
+
+    /// A saved speed keeps its row. Any other result is explained at the
+    /// top of the menu, so return there and show it.
+    pub fn speed_saved(&mut self, result: Option<EditResult>) {
+        if result != Some(EditResult::Saved) {
+            self.focus = Intent::Resume;
+        }
     }
 
     pub fn ask(&mut self, question: Question, view: &Observation) -> bool {
@@ -452,6 +466,42 @@ mod tests {
             view.conflicts = 0;
             assert_eq!(progress.project(&view).focus, Intent::Progress);
         }
+    }
+
+    #[test]
+    fn a_speed_that_was_not_saved_returns_to_its_message() {
+        for (result, focus) in [
+            (Some(EditResult::Saved), Intent::SlowSpeed),
+            (Some(EditResult::Failed), Intent::Resume),
+            (Some(EditResult::Invalid), Intent::Resume),
+            (Some(EditResult::Unsynced), Intent::Resume),
+            (None, Intent::Resume),
+        ] {
+            let mut progress = Progress {
+                focus: Intent::SlowSpeed,
+                ..Progress::default()
+            };
+            progress.speed_saved(result);
+            assert_eq!(progress.focus, focus, "{result:?}");
+        }
+    }
+
+    #[test]
+    fn a_first_failed_save_on_ending_shows_its_details_after_a_speed_change() {
+        let mut view = paused();
+        view.save_programming = false;
+        let mut progress = Progress {
+            focus: Intent::FastLimit,
+            ..Progress::default()
+        };
+        assert!(progress.end(&view, |_| true));
+        view.problem = pinch64_player::Problem::WriteSave;
+        view.save_blocked = true;
+        view.conflicts = 1;
+        assert_eq!(progress.project(&view).focus, Intent::SaveDetails);
+        // Retrying from there keeps Retry selected.
+        assert!(progress.end(&view, |_| true));
+        assert_eq!(progress.project(&view).focus, Intent::EndGame);
     }
 
     fn reviewing(view: &Observation, question: Question, at: Instant) -> Progress {
