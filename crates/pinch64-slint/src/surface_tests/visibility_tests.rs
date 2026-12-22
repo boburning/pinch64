@@ -1617,6 +1617,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         Intent::SlowSpeed,
         Intent::FastAudio,
         Intent::PictureSize,
+        Intent::PictureCrop,
         Intent::PictureScaling,
     ] {
         keystroke(&ui, Key::Tab);
@@ -1639,22 +1640,25 @@ fn repeated_speed_changes_stay_on_their_row() {
             draw(&ui);
         }
     }
-    // The last row in view says each choice.
-    for (sharp, label) in [
-        (true, "Picture scaling · Sharp"),
-        (false, "Picture scaling · Smooth"),
+    // The last rows in view say each choice.
+    for (sharp, crop, labels) in [
+        (true, 4, ["Picture scaling · Sharp", "Crop edges · 4%"]),
+        (false, 0, ["Picture scaling · Smooth", "Crop edges · Off"]),
     ] {
         ui.set_screen(Screen {
             sharp,
+            crop,
             ..paused.clone()
         });
         draw(&ui);
-        assert!(
-            ElementHandle::find_by_accessible_label(&ui, label)
-                .next()
-                .is_some(),
-            "{label}"
-        );
+        for label in labels {
+            assert!(
+                ElementHandle::find_by_accessible_label(&ui, label)
+                    .next()
+                    .is_some(),
+                "{label}"
+            );
+        }
     }
     // A failed save explains itself at the top of the list, in view.
     keystroke(&ui, Key::Space);
@@ -1753,7 +1757,7 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
     ui.show().unwrap();
-    let shown = |size, scale: f32, window: (f32, f32), source: (u32, u32)| {
+    let cropped = |size, crop, scale: f32, window: (f32, f32), source: (u32, u32)| {
         ui.window()
             .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
                 scale_factor: scale,
@@ -1767,6 +1771,7 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
             playing: true,
             full: true,
             picture_size: size,
+            crop,
             ..Default::default()
         });
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(80));
@@ -1776,6 +1781,7 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
         let (at, size) = (picture.absolute_position(), picture.size());
         [at.x, at.y, size.width, size.height].map(|v| (v * scale).round() as i32)
     };
+    let shown = |size, scale, window, source| cropped(size, 0, scale, window, source);
     for (choice, window, source, expected) in [
         (Fit, (1920., 1080.), (640, 240), [240, 0, 1440, 1080]),
         (Fit, (900., 1000.), (640, 240), [0, 163, 900, 675]),
@@ -1811,6 +1817,23 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
             shown(Whole, scale, logical, (640, lines)),
             expected,
             "{scale} {window:?} {lines}"
+        );
+    }
+    // The cut picture fills the same space in its own shape. 4% of 240 lines
+    // is 10 and of 640 columns 26, so 588 of 640 and 220 of 240 are left.
+    for (choice, crop, window, source, expected) in [
+        (Fit, 4, (1920., 1080.), (640, 240), [238, 0, 1443, 1080]),
+        (Fit, 4, (900., 1000.), (640, 240), [0, 163, 900, 673]),
+        (Stretch, 8, (1920., 1080.), (640, 240), [0, 0, 1920, 1080]),
+        // Four times 220 lines, also with two fields.
+        (Whole, 4, (1920., 1080.), (640, 240), [372, 100, 1176, 880]),
+        (Whole, 4, (1920., 1080.), (640, 480), [372, 100, 1176, 880]),
+        (Whole, 4, (1920., 1080.), (640, 474), [379, 102, 1161, 876]),
+    ] {
+        assert_eq!(
+            cropped(choice, crop, 1., window, source),
+            expected,
+            "{choice:?} {crop}% {window:?} {source:?}"
         );
     }
 }

@@ -768,14 +768,14 @@ impl Desktop {
                 let accepted = self.player.change_speed(&self.profile, next);
                 self.save_row(intent, accepted)
             }
-            Intent::PictureSize | Intent::PictureScaling
+            Intent::PictureSize | Intent::PictureCrop | Intent::PictureScaling
                 if self.display_readable && self.row_saving.is_none() =>
             {
                 let display = self.player.display();
-                let next = if intent == Intent::PictureSize {
-                    display.next_size()
-                } else {
-                    display.toggle_sharp()
+                let next = match intent {
+                    Intent::PictureSize => display.next_size(),
+                    Intent::PictureCrop => display.next_crop(),
+                    _ => display.toggle_sharp(),
                 };
                 let accepted = self.player.change_display(&self.profile, next);
                 self.save_row(intent, accepted)
@@ -1003,7 +1003,10 @@ impl Desktop {
             && let Some(row) = self.row_saving.take()
         {
             let messages = ui.global::<crate::PlayerMessages>();
-            let picture = matches!(row, Intent::PictureSize | Intent::PictureScaling);
+            let picture = matches!(
+                row,
+                Intent::PictureSize | Intent::PictureCrop | Intent::PictureScaling
+            );
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
                     self.message = if picture {
@@ -1198,6 +1201,7 @@ impl Desktop {
                 pinch64_player::PictureSize::Whole => PictureSize::Whole,
                 pinch64_player::PictureSize::Stretch => PictureSize::Stretch,
             },
+            crop: display.crop.into(),
             sharp: display.sharp,
             display_editable: self.display_readable && self.row_saving.is_none(),
             speed: view

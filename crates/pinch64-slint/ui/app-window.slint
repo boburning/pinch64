@@ -424,10 +424,20 @@ export component AppWindow inherits Window {
                 clip: true;
 
                 if !root.screen.home : picture := Image {
-                    property <length> fit: min(stage.width * 3 / 4, stage.height);
                     // An interlaced picture has the lines of two fields. Use
                     // one field, so the size stays when a game switches.
-                    property <length> lines: 1phx * (self.source.height > 300 ? self.source.height / 2 : self.source.height);
+                    property <int> fields: self.source.height > 300 ? 2 : 1;
+                    property <int> cut-lines: round(self.source.height / self.fields * root.screen.crop / 100);
+                    property <int> cut-columns: round(self.source.width * root.screen.crop / 100);
+                    source-clip-x: self.cut-columns;
+                    source-clip-y: self.cut-lines * self.fields;
+                    source-clip-width: self.source.width - 2 * self.source-clip-x;
+                    source-clip-height: self.source.height - 2 * self.source-clip-y;
+                    // Whole pixels are cut, so the rest is not quite 4:3.
+                    property <float> aspect: root.screen.crop == 0 || self.source.width == 0 || self.source.height == 0 ? 4 / 3
+                        : 4 / 3 * (self.source-clip-width / self.source.width) / (self.source-clip-height / self.source.height);
+                    property <length> fit: min(stage.width / self.aspect, stage.height);
+                    property <length> lines: 1phx * self.source-clip-height / self.fields;
                     // Display scales such as 180% turn an exact multiple into
                     // slightly less, so allow for that before rounding down.
                     property <int> multiple: root.screen.picture-size == PictureSize.whole && self.lines > 0px
@@ -436,7 +446,7 @@ export component AppWindow inherits Window {
                     property <bool> stretch: root.screen.picture-size == PictureSize.stretch;
                     height: self.stretch ? stage.height
                         : self.whole ? self.multiple * self.lines : self.fit;
-                    width: self.stretch ? stage.width : self.height * 4 / 3;
+                    width: self.stretch ? stage.width : self.height * self.aspect;
                     // Start on a whole pixel of the stage, for clean edges.
                     pure function centered(space: length) -> length {
                         return self.whole ? floor(space / 2 / 1phx + 0.01) * 1phx : space / 2;
