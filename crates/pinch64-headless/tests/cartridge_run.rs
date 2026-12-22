@@ -224,7 +224,19 @@ fn assert_restored_roundtrip(report: &mut Value, after_request: u32) {
 }
 
 #[cfg(feature = "native-rsp")]
-fn rsp_result_image(microcode: &[u32], initial_dmem: &[(u32, u32)]) -> Vec<u8> {
+const RSP_SCALAR_LOOP: [u32; 8] = [
+    0x2401_0000, // addiu r1, zero, 0
+    0x2402_0040, // addiu r2, zero, 64
+    0x2421_0003, // loop: addiu r1, r1, 3
+    0x2442_ffff, // addiu r2, r2, -1
+    0x1440_fffd, // bne r2, zero, loop
+    0,           // nop
+    0xac01_0020, // sw r1, 0x20(zero)
+    0x0000_000d, // break
+];
+
+#[cfg(feature = "native-rsp")]
+fn rsp_result_program(microcode: &[u32], initial_dmem: &[(u32, u32)]) -> Vec<u32> {
     let mut code = vec![0x3c08_a400]; // t0 = uncached SP memory
     for &(offset, word) in initial_dmem {
         code.extend(store(offset, word));
@@ -247,6 +259,12 @@ fn rsp_result_image(microcode: &[u32], initial_dmem: &[(u32, u32)]) -> Vec<u8> {
         0x3c08_a000, // t0 = uncached RDRAM
         0xad09_2000, // publish the result at physical 0x2000
     ]);
+    code
+}
+
+#[cfg(feature = "native-rsp")]
+fn rsp_result_image(microcode: &[u32], initial_dmem: &[(u32, u32)]) -> Vec<u8> {
+    let mut code = rsp_result_program(microcode, initial_dmem);
     code.extend(video());
     code.extend(IDLE);
     image(&code, &[])
@@ -266,18 +284,8 @@ fn run_rsp_result(rom: &Path, native_rsp: &str, extra: &[&str]) -> (Output, Valu
 #[cfg(feature = "native-rsp")]
 #[test]
 fn rsp_requests_report_each_requests_compilation() {
-    let microcode = [
-        0x2401_0000, // addiu r1, zero, 0
-        0x2402_0040, // addiu r2, zero, 64
-        0x2421_0003, // loop: addiu r1, r1, 3
-        0x2442_ffff, // addiu r2, r2, -1
-        0x1440_fffd, // bne r2, zero, loop
-        0,           // nop
-        0xac01_0020, // sw r1, 0x20(zero)
-        0x0000_000d, // break
-    ];
     let scratch = Scratch::new("rsp-requests");
-    let rom = scratch.file("rsp-scalar.z64", &rsp_result_image(&microcode, &[]));
+    let rom = scratch.file("rsp-scalar.z64", &rsp_result_image(&RSP_SCALAR_LOOP, &[]));
     for native in ["0", "1"] {
         let (output, baseline) = run_rsp_result(&rom, native, &["--rsp-block-stats"]);
         assert!(output.status.success(), "{baseline}");
@@ -347,18 +355,8 @@ fn rsp_requests_report_each_requests_compilation() {
 #[cfg(feature = "native-rsp")]
 #[test]
 fn rsp_spans_from_one_run_prepare_the_next() {
-    let microcode = [
-        0x2401_0000, // addiu r1, zero, 0
-        0x2402_0040, // addiu r2, zero, 64
-        0x2421_0003, // loop: addiu r1, r1, 3
-        0x2442_ffff, // addiu r2, r2, -1
-        0x1440_fffd, // bne r2, zero, loop
-        0,           // nop
-        0xac01_0020, // sw r1, 0x20(zero)
-        0x0000_000d, // break
-    ];
     let scratch = Scratch::new("rsp-spans");
-    let rom = scratch.file("rsp-scalar.z64", &rsp_result_image(&microcode, &[]));
+    let rom = scratch.file("rsp-scalar.z64", &rsp_result_image(&RSP_SCALAR_LOOP, &[]));
     let spans = scratch.0.join("spans.txt");
     let (output, mut trained) = run_rsp_result(
         &rom,
@@ -432,7 +430,7 @@ fn rsp_spans_from_one_run_prepare_the_next() {
     assert!(report["rsp_prepare"]["compilation_ns"].as_u64().unwrap() > 0);
     assert_eq!(
         report["fields"][0]["rsp_blocks"],
-        serde_json::json!({"compiled": 0, "compilation_ns": 0})
+        serde_json::json!({"compiled": 0, "compilation_ns": 0, "prepared_used": demand})
     );
     assert!(report.get("rsp_blocks").is_none());
 
@@ -462,6 +460,102 @@ fn rsp_spans_from_one_run_prepare_the_next() {
     );
     assert_eq!(report["rsp_blocks"]["compiled"], demand);
     assert_eq!(guest(report), guest(trained));
+
+    // A rejected second file cancels preparation for the whole request log.
+    let (output, report) = run_rsp_result(
+        &rom,
+        "1",
+        &[
+            "--rsp-requests",
+            "--rsp-prepare",
+            spans.to_str().unwrap(),
+            "--rsp-prepare",
+            malformed.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["rsp_prepare"]["status"], "rejected");
+    let request = &report["fields"][0]["rsp_blocks"];
+    assert_eq!(request["compiled"], demand);
+    assert!(request.get("prepared_used").is_none(), "{request}");
+}
+
+#[cfg(feature = "native-rsp")]
+#[test]
+fn rsp_requests_charge_prepared_plans_once_after_restore() {
+    let mut code = video();
+    code.extend(store(0x0c, 0x100)); // VI_V_INTR
+    // The first field starts at VI_CURRENT = 36. Wait one more line to
+    // start the RSP in request two, then leave request three idle.
+    code.extend([
+        0x240a_0026, // addiu t2, zero, 38
+        0x8d09_0010, // poll: lw t1, VI_CURRENT(t0)
+        0x152a_fffe, // bne t1, t2, poll
+        0,
+    ]);
+    code.extend(rsp_result_program(&RSP_SCALAR_LOOP, &[]));
+    code.extend(IDLE);
+    let scratch = Scratch::new("rsp-late");
+    let rom = scratch.file("late.z64", &image(&code, &[]));
+    let spans = scratch.0.join("spans.txt");
+    let run = |native: &str, option: &str| {
+        let (output, report) = run_json_with(
+            Command::new(env!("CARGO_BIN_EXE_pinch64")).env("PINCH64_NATIVE_RSP", native),
+            &rom,
+            &[
+                "--fields",
+                "3",
+                "--roundtrip-after",
+                "1",
+                "--memory",
+                "0x2000:4",
+                "--rsp-requests",
+                option,
+                spans.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{report}");
+        assert!(report.get("rsp_blocks").is_none());
+        assert_eq!(report["fields"].as_array().unwrap().len(), 3);
+        report
+    };
+    let mut baseline = run("1", "--rsp-spans-out");
+    assert_eq!(baseline["roundtrip"]["status"], "restored");
+    assert_eq!(baseline["roundtrip"]["after_request"], 1);
+    assert_eq!(
+        baseline["memory"][0]["sha256"],
+        sha256_hex(&(64 * 3_u32).to_be_bytes())
+    );
+    let trained = baseline
+        .as_object_mut()
+        .unwrap()
+        .remove("rsp_spans_out")
+        .unwrap();
+    assert_eq!(trained["written"], true);
+    let demand = trained["spans"].as_u64().unwrap();
+    assert!(demand > 0);
+    for (i, count) in [0, demand, 0].into_iter().enumerate() {
+        let field = baseline["fields"][i].as_object_mut().unwrap();
+        assert_eq!(field.remove("rsp_blocks").unwrap()["compiled"], count);
+    }
+    for (native, used) in [("1", demand), ("0", 0)] {
+        let mut report = run(native, "--rsp-prepare");
+        let prep = report
+            .as_object_mut()
+            .unwrap()
+            .remove("rsp_prepare")
+            .unwrap();
+        assert_eq!(prep["status"], "prepared");
+        assert_eq!(prep["used"], used);
+        for (i, taken) in [0, used, 0].into_iter().enumerate() {
+            let field = report["fields"][i].as_object_mut().unwrap();
+            assert_eq!(
+                field.remove("rsp_blocks").unwrap(),
+                serde_json::json!({"compiled": 0, "compilation_ns": 0, "prepared_used": taken})
+            );
+        }
+        assert_eq!(report, baseline);
+    }
 }
 
 #[cfg(feature = "native-rsp")]
@@ -469,19 +563,8 @@ fn rsp_spans_from_one_run_prepare_the_next() {
 fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
     // Keep the scalar loop running through several uncached CPU polls so it
     // has local clock windows in which to execute generated code.
-    let microcode = [
-        0x2401_0000, // addiu r1, zero, 0
-        0x2402_0040, // addiu r2, zero, 64
-        0x2421_0003, // loop: addiu r1, r1, 3
-        0x2442_ffff, // addiu r2, r2, -1
-        0x1440_fffd, // bne r2, zero, loop
-        0,           // nop
-        0xac01_0020, // sw r1, 0x20(zero)
-        0x0000_000d, // break
-    ];
-
     let scratch = Scratch::new("rsp-block-stats");
-    let rom = scratch.file("rsp-scalar.z64", &rsp_result_image(&microcode, &[]));
+    let rom = scratch.file("rsp-scalar.z64", &rsp_result_image(&RSP_SCALAR_LOOP, &[]));
 
     let (output, baseline) = run_rsp_result(&rom, "1", &[]);
     assert!(output.status.success(), "{baseline}");
@@ -5488,13 +5571,19 @@ fn code_replay_needs_a_store_even_when_the_word_is_zero() {
 
 #[test]
 fn code_replay_export_requires_all_eight_words_before_the_fill() {
+    check_sc_export(false);
+    check_sc_export(true);
+}
+
+fn check_sc_export(earlier_store: bool) {
     let scratch = Scratch::new("replay-before-fill");
     let mut code = vec![0x3c08_a000, 0x3508_0000 | BUILT]; // t0 = uncached BUILT
     let ll = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
-    code.extend([
-        0xc109_0000, // ll t1, 0(t0)
-        0xe109_0000, // sc t1, 0(t0)
-    ]);
+    code.push(0xc109_0000); // ll t1, 0(t0)
+    if earlier_store {
+        code.push(0xad09_0000); // sw t1, 0(t0) writes the same bytes as SC
+    }
+    code.push(0xe109_0000); // sc t1, 0(t0)
     code.extend((4u32..32).step_by(4).map(|offset| 0xad00_0000 | offset));
     code.extend([
         0xbd14_0000, // cache Fill I, 0(t0)
@@ -5547,13 +5636,13 @@ fn code_replay_export_requires_all_eight_words_before_the_fill() {
         }
         assert_eq!(replay["words_checked"], 8);
         assert_eq!(replay["words_matched"], matched);
-        assert_eq!(
-            json["code_replay_out"].take()["replay_versions"],
-            u32::from(listed.is_some())
-        );
+        let counts = json["code_replay_out"].take();
+        assert_eq!(counts["replay_versions"], u32::from(listed.is_some()));
+        assert_eq!(counts["partial_versions"], u32::from(matched != 8));
         (json, std::fs::read(record).unwrap())
     };
-    // Without LL, replay's SC fails. The guest and its record stay identical.
+    // Without LL, replay's SC fails. Neither a matching SW before it nor
+    // the one after the fill can verify that word. The guest stays the same.
     assert_eq!(capture(ll, 8), capture(ll + 4, 7));
 }
 

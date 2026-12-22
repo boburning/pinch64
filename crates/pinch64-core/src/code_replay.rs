@@ -61,10 +61,12 @@
 //! The result compares each word of a recorded fetched line whose store PC
 //! lies in the range with replay RDRAM after the same number of producer
 //! instructions. Fills see only the PI copies preceding the fill, even
-//! on the same tick. For a match, the last replay CPU store to each
-//! of the four bytes must also agree. Placed lines, ROM
-//! copies and external bytes revoke credit for the bytes they supply. Only
-//! inputs applied before the check affect it.
+//! on the same tick. All four bytes must agree with the last replay CPU
+//! stores. The low 32 bits of the last store PC touching any of those
+//! bytes must match the word's recorded writer. This cannot distinguish
+//! visits to the same PC or identify each byte's writer. Placed lines,
+//! ROM copies and external bytes revoke credit for the bytes they supply.
+//! Only inputs applied before the check affect it.
 //!
 //! A restore ends the current segment. Check outstanding words on the
 //! former path, then start with a fresh replay machine, even on a round
@@ -72,8 +74,7 @@
 //! The first new segment supplies its register state. Like initial entry,
 //! a range that needs other state from before the restore may fail to
 //! replay. Restoring a different cartridge cancels capture because there
-//! is only one image for all paths. Replay compares output without
-//! checking the exact store that wrote it or how often that store ran.
+//! is only one image for all paths.
 //!
 //! The premises are that RDRAM indexes equal physical addresses and that
 //! only the logged PI buffers and CPU stores rewrite the producer's bytes.
@@ -585,7 +586,7 @@ pub struct CodeReplay {
     pub exit_mismatches: u64,
     /// Fetched words attributed to a store inside the range.
     pub words_checked: u64,
-    /// Checked words matching both the replay CPU stores and replay RAM.
+    /// Checked words matching the last writer PC, stored bytes and replay RAM.
     /// Replay continues past a mismatch with captured registers, so this is
     /// evidence only when both mismatch counts are 0 and `replayed_steps`
     /// equals `captured_steps`.
@@ -956,10 +957,10 @@ fn check_line(
 ) {
     let mut checked = 0;
     let mut matched = 0;
-    for (word, pc) in line.stores.iter().enumerate() {
-        if !pc.is_some_and(|pc| range.contains(&pc)) {
+    for (word, &pc) in line.stores.iter().enumerate() {
+        let Some(pc) = pc.filter(|pc| range.contains(pc)) else {
             continue;
-        }
+        };
         checked += 1;
         let address = line.physical.0 as usize + 4 * word;
         let bytes = line.bytes.as_chunks::<4>().0[word];
@@ -968,7 +969,8 @@ fn check_line(
                 .code_observer
                 .as_ref()
                 .expect("replay observer")
-                .replay_wrote(address, bytes)
+                .replay_writer(address, bytes)
+                == Some(pc)
             && machine.ram.get(address..address + 4) == Some(&bytes[..])
         {
             matched += 1;
@@ -1200,6 +1202,45 @@ mod tests {
         let late = m.replay_code_capture().unwrap();
         assert_eq!((late.rom_bytes, late.exit_mismatches), (2, 1));
         assert_eq!(late.lines, replay.lines);
+    }
+
+    #[test]
+    fn an_earlier_store_cannot_stand_in_for_a_missed_sc() {
+        for linked in [true, false] {
+            // Only the helper sets the reservation. No store comes between
+            // LL and SC. The earlier SW already wrote the same zero word.
+            let mut m = writer(&[
+                0xad00_0000, // sw zero, 0(t0)
+                0x0c00_0406, // jal helper
+                0,
+                0xe109_0000, // sc t1, 0(t0)
+                0xbd14_0000, // cache Fill I, 0(t0)
+                0,
+                0xc109_0000, // helper: ll t1, 0(t0)
+                0x03e0_0008, // jr ra
+                0,
+            ]);
+            let end = if linked { CODE + 36 } else { CODE + 24 };
+            m.enable_code_capture(CODE..end);
+            run(&mut m, 8);
+            assert_eq!(m.cpu.gpr[9], 1, "the guest SC succeeded");
+            let replay = m.replay_code_capture().unwrap();
+            let record = m.take_code_record().unwrap();
+            let fill = record
+                .lines
+                .iter()
+                .find(|line| line.physical.0 == 0x3000)
+                .unwrap();
+            assert_eq!(fill.stores[0], Some(CODE + 12));
+            assert_eq!(replay.segments, if linked { 1 } else { 2 });
+            assert_eq!(replay.captured_steps, if linked { 8 } else { 5 });
+            assert_eq!(replay.replayed_steps, replay.captured_steps);
+            assert_eq!((replay.register_mismatches, replay.exit_mismatches), (0, 0));
+            assert_eq!(
+                (replay.words_checked, replay.words_matched),
+                (1, u64::from(linked))
+            );
+        }
     }
 
     #[test]
@@ -1454,6 +1495,20 @@ mod tests {
         let half = replay(&capture, &lines, 0, &image(0), 0x4000);
         assert_eq!(half.exit_mismatches, 0);
         assert_eq!((half.words_checked, half.words_matched), (1, 0));
+    }
+
+    #[test]
+    fn the_last_byte_store_names_the_writer_even_if_the_word_is_unchanged() {
+        let (mut capture, mut lines) = capture();
+        capture.segments[0].gpr[10] = 0x5a5a_5a5a;
+        // sw t2, 0(s1); sb t2, 2(s1)
+        lines[0].bytes[..8].copy_from_slice(&[0xae, 0x2a, 0, 0, 0xa2, 0x2a, 0, 2]);
+        for (pc, expected) in [(CODE + 4, 1), (CODE, 0)] {
+            lines[1].stores[0] = Some(pc);
+            let r = replay(&capture, &lines, 0, &image(0), 0x4000);
+            assert_eq!((r.replayed_steps, r.exit_mismatches), (2, 0));
+            assert_eq!((r.words_checked, r.words_matched), (1, expected));
+        }
     }
 
     #[test]

@@ -197,7 +197,7 @@ export component AppWindow inherits Window {
     private property <string> advance-steps: @tr("{} steps, Esc pauses.", root.advance-key);
 
     private property <string> copied-text: screen.copied-folder == "" ? ""
-        : @tr("Session ended. Your latest progress is in {} in the folder you chose. Reopening the game uses the profile saves.", screen.copied-folder);
+        : @tr("Session ended. Copied N64 saves to {}. Game Boy saves stay in the profile. Reopening the game uses profile saves.", screen.copied-folder);
     private property <string> launcher-hint: @tr("To return to your launcher, press the bottom face button on a gamepad or close this window.");
     pure function join(first: string, second: string) -> string {
         return first == "" ? second : second == "" ? first : @tr("{} {}", first, second);

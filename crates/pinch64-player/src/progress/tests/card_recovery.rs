@@ -315,6 +315,7 @@ fn restore_the_last_good_card_after_doom_64_note_creation_is_interrupted() {
         game_card::named(&profile, hex).unwrap().0,
         &profile,
         &game,
+        &[],
         digest,
         Some(71),
     )
@@ -333,7 +334,7 @@ fn restore_the_last_good_card_after_doom_64_note_creation_is_interrupted() {
     file.sync(Some(&pending)).unwrap();
     drop(file);
     assert!(matches!(
-        binding.reopen(&profile, &game),
+        binding.reopen(&profile, &game, &[]),
         Err(Problem::GameCardUnavailable)
     ));
 
@@ -357,7 +358,7 @@ fn restore_the_last_good_card_after_doom_64_note_creation_is_interrupted() {
         Err(RecoveryError::Invalid)
     );
     assert_eq!(fs::read(&owner).unwrap(), saved_owner);
-    assert!(binding.reopen(&profile, &game).is_ok());
+    assert!(binding.reopen(&profile, &game, &[]).is_ok());
 }
 
 #[test]

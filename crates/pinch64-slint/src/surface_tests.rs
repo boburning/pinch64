@@ -3254,13 +3254,13 @@ fn open_game_carries_the_home_result() {
     });
     assert_eq!(
         open.accessible_description().unwrap(),
-        "Session ended. Your latest progress is in Pinch64 saves in the folder you chose. Reopening the game uses the profile saves."
+        "Session ended. Copied N64 saves to Pinch64 saves. Game Boy saves stay in the profile. Reopening the game uses profile saves."
     );
     // The visible result reads the same text.
     assert!(
         ElementHandle::find_by_accessible_label(
             &ui,
-            "Session ended. Your latest progress is in Pinch64 saves in the folder you chose. Reopening the game uses the profile saves."
+            "Session ended. Copied N64 saves to Pinch64 saves. Game Boy saves stay in the profile. Reopening the game uses profile saves."
         )
         .next()
         .is_some()
