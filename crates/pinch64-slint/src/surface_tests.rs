@@ -346,8 +346,11 @@ fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         fast_limit: 0,
         slow_speed: 50,
         speed_editable: true,
+        display_editable: true,
         ..original.clone()
     });
+    button(ui, "Picture size · Fit").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::PictureSize);
     button(ui, "Fast-forward limit · Unlimited").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::FastLimit);
     button(ui, "Slow-motion speed · 50%").invoke_accessible_default_action();
@@ -359,9 +362,11 @@ fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         slow_speed: 25,
         fast_audio: true,
         speed_editable: false,
+        picture_size: crate::PictureSize::Whole,
         ..original.clone()
     });
     for label in [
+        "Picture size · Whole multiple",
         "Fast-forward limit · 300%",
         "Slow-motion speed · 25%",
         "Fast-forward sound · On",
@@ -2598,6 +2603,28 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(!ui.get_screen().speed_editable);
     app::Desktop::finish(app).unwrap();
     assert_eq!(std::fs::read(&speed).unwrap(), b"P64SPD\x09\x00\x00\x32");
+    std::fs::remove_file(&speed).unwrap();
+
+    // And an unreadable display file, which leaves the speed editable.
+    let display = profile.join("display.bin");
+    std::fs::write(&display, b"P64DSP\x01\x03\x00").unwrap();
+    let ui = AppWindow::new().unwrap();
+    let app = app::Desktop::connect(
+        &ui,
+        Startup {
+            profile: profile.clone(),
+            brand: None,
+            game: None,
+            exit_after_game: false,
+            fullscreen: false,
+            patch: None,
+        },
+    )
+    .unwrap();
+    assert!(ui.get_settings_warning().contains("could not be read"));
+    assert!(ui.get_screen().speed_editable && !ui.get_screen().display_editable);
+    app::Desktop::finish(app).unwrap();
+    assert_eq!(std::fs::read(&display).unwrap(), b"P64DSP\x01\x03\x00");
     std::fs::remove_dir_all(&profile).unwrap();
 
     // Layout-only states. The native workflow checks their effects.

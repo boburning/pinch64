@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use pinch64_host::WriteStateError;
 use pinch64_sdl::{
-    game_ports::GamePorts, keyboard, pad_bindings, setup::Setup, speed, stick_settings, toggles,
+    display, game_ports::GamePorts, keyboard, pad_bindings, setup::Setup, speed, stick_settings,
+    toggles,
 };
 
 use crate::{Action, Player};
@@ -70,6 +71,10 @@ pub(crate) enum Change {
         old: speed::Settings,
         next: speed::Settings,
     },
+    Display {
+        old: display::Settings,
+        next: display::Settings,
+    },
 }
 
 impl SettingsWrite {
@@ -94,6 +99,7 @@ impl SettingsWrite {
             Change::Range { old, next } => next.save(&self.profile, *old),
             Change::Toggles { old, next } => next.save(&self.profile, *old),
             Change::Speed { old, next } => next.save(&self.profile, *old),
+            Change::Display { old, next } => next.save(&self.profile, *old),
         };
         (EditResult::from_write(result), self.change)
     }
@@ -107,6 +113,7 @@ pub struct SettingsStatus {
     pub sticks: bool,
     pub toggles: bool,
     pub speed: bool,
+    pub display: bool,
     pub hardware: bool,
 }
 
@@ -117,12 +124,14 @@ impl Player {
         let sticks = stick_settings::Settings::load(profile);
         let toggles = toggles::Settings::load(profile);
         let speed = speed::Settings::load(profile);
+        let display = display::Settings::load(profile);
         let status = SettingsStatus {
             keyboard: keys.is_ok(),
             pads: pads.is_ok(),
             sticks: sticks.is_ok(),
             toggles: toggles.is_ok(),
             speed: speed.is_ok(),
+            display: display.is_ok(),
             hardware: self.load_setup(profile),
         };
         self.key_bindings = keys.unwrap_or_default();
@@ -130,6 +139,7 @@ impl Player {
         self.set_sticks(sticks.unwrap_or_default());
         self.set_toggles(toggles.unwrap_or_default());
         self.set_speed(speed.unwrap_or_default());
+        self.display = display.unwrap_or_default();
         status
     }
 
@@ -242,5 +252,21 @@ impl Player {
         }
         let old = self.speed();
         self.queue_settings(profile, Change::Speed { old, next })
+    }
+
+    /// How the window should draw the picture. It is for the frontend: the
+    /// service, its frames and screenshots don't use it.
+    pub fn display(&self) -> display::Settings {
+        self.display
+    }
+
+    /// Save how the window draws the picture. On acceptance, wait for
+    /// Observation::edit_result before another edit.
+    pub fn change_display(&mut self, profile: &Path, next: display::Settings) -> bool {
+        if !self.can_edit_bindings() {
+            return false;
+        }
+        let old = self.display;
+        self.queue_settings(profile, Change::Display { old, next })
     }
 }

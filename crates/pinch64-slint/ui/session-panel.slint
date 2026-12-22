@@ -2,7 +2,7 @@
 
 import { ActionList, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
-import { CopyStatus, Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
+import { CopyStatus, Intent, PictureSize, PointStatus, ProgressView, Question, Screen } from "screen.slint";
 
 component MenuButton inherits WrappedButton {
     in property <bool> preferred;
@@ -335,6 +335,22 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.fast-audio); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: root.screen.picture-size == PictureSize.fit ? @tr("Picture size · Fit")
+                        : root.screen.picture-size == PictureSize.whole ? @tr("Picture size · Whole multiple")
+                        : @tr("Picture size · Stretch");
+                    enabled: root.idle && root.screen.display-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-size); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: root.screen.sharp ? @tr("Picture scaling · Sharp") : @tr("Picture scaling · Smooth");
+                    enabled: root.idle && root.screen.display-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-scaling); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: @tr("Gamepads…");

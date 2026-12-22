@@ -92,6 +92,7 @@ original's as `Observation::source_digest`. See [content loading](../pinch64-hos
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys and the gamepad Back shortcuts. |
+| `display.bin` | How the window draws the picture: fit, whole multiple or stretch, and smooth or sharp scaling. |
 | `window.bin` | Normal desktop window size and maximized preference. |
 | `recent.bin` | Paths, patch paths and SHA-256 before any patch of up to eight games that recently started, newest first (Slint Home). History only; deleting it loses nothing else. |
 | `library-folder.bin` | The games folder (Slint Home). |

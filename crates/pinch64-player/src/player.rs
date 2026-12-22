@@ -20,6 +20,7 @@ use pinch64_host::{
     PaceDecision, Pacer, PakNote, PakSpace, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget,
     pace_for, pak_directory,
 };
+use pinch64_sdl::display::Settings as DisplaySettings;
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
 use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
@@ -1201,6 +1202,7 @@ impl InputSample {
 /// save owner are constructed, used and dropped on the worker thread.
 pub struct Player {
     pub(crate) pad_bindings: PadBindings,
+    pub(crate) display: DisplaySettings,
     pub(crate) key_bindings: pinch64_sdl::keyboard::Bindings,
     session: u64,
     request: u64,
@@ -1260,6 +1262,7 @@ impl Player {
         Ok(Self {
             exchange,
             pad_bindings: PadBindings::default(),
+            display: DisplaySettings::default(),
             key_bindings: Default::default(),
             session: 0,
             request: 0,
@@ -2062,6 +2065,7 @@ impl Player {
                             self.exchange.input.lock().unwrap().set_toggles(next)
                         }
                         Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
+                        Change::Display { next, .. } => self.display = next,
                     }
                 }
                 result
