@@ -239,10 +239,9 @@ impl SnapshotState<Box<[u8]>> {
                     .as_ref()
                     .is_some_and(|dp| !dp.valid_completion(self.cpu.time.ticks()))
             || in_step
-                && self
-                    .vi
-                    .as_ref()
-                    .is_some_and(|vi| !vi.valid_reads(self.cpu.time.ticks(), self.cpu_stall.is_some()))
+                && self.vi.as_ref().is_some_and(|vi| {
+                    !vi.valid_reads(self.cpu.time.ticks(), self.cpu_stall.is_some())
+                })
         {
             return false;
         }

@@ -836,6 +836,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             },
             requested.contract,
         );
+        session.set_flat_request(pinch64_hybrid::request_size());
     }
     // A movie's presses replace the options, which clap refuses with it.
     let mut presses = if movie_presses.is_empty() {
@@ -1112,6 +1113,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     // after a --disk-change.
     let boot_sha256 = lower_hex(&session.cartridge_sha256());
     for index in 0..requests {
+        #[cfg(feature = "hybrid")]
+        if pinch64_hybrid::reload_before(index.into()) {
+            let snapshot = session.snapshot().ok_or("no snapshot here")?;
+            session
+                .restore_owned(snapshot)
+                .map_err(|error| error.to_string())?;
+        }
         // The kiosk resets the console between requests, as the game asked
         // during the previous one. Its replacement starts a new timeline.
         if let Some(kiosk) = &mut kiosk
@@ -1275,7 +1283,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 if let Some(image) = &image
                     && let Some(path) = pinch64_hybrid::shot_path(index as u64)
                 {
-                    let mut bytes = format!("P6 {} {} 255\n", image.width, image.height).into_bytes();
+                    let mut bytes =
+                        format!("P6 {} {} 255\n", image.width, image.height).into_bytes();
                     bytes.extend_from_slice(&image.rgb);
                     if let Err(error) = std::fs::write(&path, bytes) {
                         eprintln!("{}: {error}", path.display());

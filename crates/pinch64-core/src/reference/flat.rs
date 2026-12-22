@@ -509,7 +509,10 @@ impl Machine {
                 }
             }
             let now = crate::GuestTime::from_ticks(self.flat_mode.rsp_time / 2);
-            if self.rsp.as_ref().is_some_and(crate::rsp::Rsp::next_moves_dpc)
+            if self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::next_moves_dpc)
                 && let Some(dp) = self.dp.as_mut()
             {
                 dp.advance(now);
@@ -610,9 +613,7 @@ impl Machine {
                     flat.stats.slices += 1;
                 }
             }
-            if use_engine
-                && let Some(count) = self.burst_flat(request, retired)
-            {
+            if use_engine && let Some(count) = self.burst_flat(request, retired) {
                 retired += count;
                 continue;
             }
@@ -782,11 +783,7 @@ impl Machine {
         flat.engine = Some(engine);
         self.flat = Some(flat);
         if count != 0 {
-            self.cop0
-                .as_mut()
-                .expect("checked")
-                .tlb
-                .advance_by(count);
+            self.cop0.as_mut().expect("checked").tlb.advance_by(count);
             self.cpu_stall.as_mut().expect("checked").cop1_result = None;
             self.pass_flat_time(now + count * u64::from(TICKS));
         }
@@ -802,7 +799,11 @@ impl Machine {
             }
             FlatExit::Idle if count == 0 => {
                 // Nothing the CPU does can change what it waits for.
-                let end = if self.rsp.as_ref().is_some_and(crate::rsp::Rsp::cpu_clock_active) {
+                let end = if self
+                    .rsp
+                    .as_ref()
+                    .is_some_and(crate::rsp::Rsp::cpu_clock_active)
+                {
                     self.flat_mode.slice_end
                 } else {
                     let time = self.cpu.time;

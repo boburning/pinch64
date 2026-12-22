@@ -237,6 +237,24 @@ pub fn shot_path(field: u64) -> Option<PathBuf> {
         .then(|| PathBuf::from(format!("{prefix}{field:05}.ppm")))
 }
 
+fn setting(name: &str) -> Option<u64> {
+    let text = std::env::var(name).ok()?;
+    Some(text.parse().expect("a number"))
+}
+
+/// The most instructions to ask for at once, `PINCH64_HYBRID_REQUEST`.
+pub fn request_size() -> u64 {
+    setting("PINCH64_HYBRID_REQUEST").unwrap_or(u64::MAX)
+}
+
+/// Whether to save and reload the machine before this field, for
+/// `PINCH64_HYBRID_RELOAD=STEP`.
+pub fn reload_before(field: u64) -> bool {
+    static STEP: std::sync::LazyLock<Option<u64>> =
+        std::sync::LazyLock::new(|| setting("PINCH64_HYBRID_RELOAD"));
+    STEP.is_some_and(|step| field != 0 && field.is_multiple_of(step))
+}
+
 static WANTED: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("PINCH64_FIELD_CPU").is_some());
 static UNMEASURED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);

@@ -958,6 +958,8 @@ pub struct CartridgeSession {
         fn() -> Box<dyn pinch64_core::flat::FlatEngine>,
         pinch64_core::flat::Contract,
     )>,
+    #[cfg(feature = "flat-runtime")]
+    flat_request: u64,
     /// Host policy: whether field starts produce pictures.
     #[cfg(feature = "rdp")]
     pictures: bool,
@@ -1096,6 +1098,8 @@ impl CartridgeSession {
             native_rsp: native_rsp_default(),
             #[cfg(feature = "flat-runtime")]
             flat_engine: None,
+            #[cfg(feature = "flat-runtime")]
+            flat_request: u64::MAX,
             #[cfg(feature = "rdp")]
             pictures: true,
             cheats: None,
@@ -1113,6 +1117,13 @@ impl CartridgeSession {
         contract: pinch64_core::flat::Contract,
     ) {
         self.flat_engine = Some((engine, contract));
+    }
+
+    /// Research only: ask the machine for at most this many instructions at
+    /// once. The guest must not notice.
+    #[cfg(feature = "flat-runtime")]
+    pub fn set_flat_request(&mut self, instructions: u64) {
+        self.flat_request = instructions;
     }
 
     #[cfg(feature = "flat-runtime")]
@@ -1737,8 +1748,10 @@ impl CartridgeSession {
             self.machine.set_flat_engine(engine(), contract);
         }
         loop {
-            let report = run(&mut self.machine, remaining - carried)
-                .expect("the cartridge profile has a VI");
+            let budget = remaining - carried;
+            #[cfg(feature = "flat-runtime")]
+            let budget = budget.min(self.flat_request);
+            let report = run(&mut self.machine, budget).expect("the cartridge profile has a VI");
             let retired = report.retired + std::mem::take(&mut carried);
             remaining = remaining.saturating_sub(retired);
             if retired > 0 {
@@ -1795,6 +1808,8 @@ impl CartridgeSession {
                         stalled_at = None;
                     }
                 }
+                #[cfg(feature = "flat-runtime")]
+                ExecutionExit::BudgetExhausted if remaining > 0 && budget == self.flat_request => {}
                 ExecutionExit::BudgetExhausted => {
                     #[cfg(feature = "rdp")]
                     match self.publish_deferred() {
