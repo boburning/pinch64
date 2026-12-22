@@ -38,7 +38,7 @@ fn connect(profile: &Path) -> (AppWindow, std::rc::Rc<std::cell::RefCell<app::De
             game: None,
             exit_after_game: false,
             fullscreen: false,
-            patch: None,
+            add_on: None,
         },
     )
     .unwrap();
@@ -484,7 +484,7 @@ fn a_recent_game_that_moved_in_the_folder_is_found_again() {
             &Played {
                 path,
                 digest,
-                patch: None,
+                add_on: None,
             },
         )
         .unwrap();
@@ -555,7 +555,7 @@ fn leaving_the_panel_early_still_finds_a_moved_game() {
     let old = Played {
         path: folder.join("Old.z64"),
         digest: Some(digest),
-        patch: None,
+        add_on: None,
     };
     Recent::add(&profile, &old).unwrap();
     pinch64_player::save_folder(&profile, &folder, None).unwrap();

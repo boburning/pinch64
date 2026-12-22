@@ -282,7 +282,7 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
             eeprom_mode: EepromMode::Timed,
             recovery: None,
             game: game.clone(),
-            patch: None,
+            add_on: None,
             profile: profile.clone(),
             expansion: None,
             presence: [Presence::Auto; gamepad::PORTS],
@@ -1311,4 +1311,78 @@ fn a_quick_save_during_play_keeps_playing_on_a_fresh_schedule() {
     player.exchange.observation().pak_run = true;
     assert!(!player.request(Action::CaptureState));
     player.finish().unwrap();
+}
+
+#[test]
+fn every_step_applies_the_cheats_and_a_restart_keeps_them() {
+    let scratch = Scratch::new("cheat-steps");
+    let mut active = flash_guest(&scratch.0, 0xff);
+    let codes = Cheats::parse("80003000 0063\nF1003002 1234", 4 << 20).unwrap();
+    active.session.set_cheats(Some(codes));
+    let exchange = Exchange::default();
+    let held = |active: &Active| {
+        let mut bytes = [0; 4];
+        let address = pinch64_core::PhysicalAddress(0x3000);
+        active
+            .session
+            .machine()
+            .load_for_host(address, &mut bytes)
+            .map(|()| bytes)
+    };
+    for _ in 0..2 {
+        // Codes start at the first step that finds the picture on.
+        for _ in 0..4 {
+            active.step(&exchange, &|| {}, false);
+        }
+        assert_eq!(held(&active), Ok([0x63, 0, 0x12, 0x34]));
+        active.restart(&exchange);
+        assert_ne!(held(&active), Ok([0x63, 0, 0x12, 0x34]));
+    }
+}
+
+#[test]
+fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
+    let scratch = Scratch::new("cheat-open");
+    let game = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64");
+    let file = scratch.0.join("cheats.txt");
+    fs::write(&file, "80003000 0063\n80003001 0064\n").unwrap();
+    let profile = scratch.0.join("profile");
+    let image = || CartridgeImage::from_bytes(fs::read(&game).unwrap()).unwrap();
+    let boot = |add_on| {
+        let request = OpenGame {
+            card_serial: 42,
+            start: Start::Paused,
+            eeprom_mode: EepromMode::Timed,
+            recovery: None,
+            game: game.clone(),
+            add_on,
+            profile: profile.clone(),
+            expansion: None,
+            presence: [Presence::Auto; gamepad::PORTS],
+            session_ports: 0,
+            session_paks: 0,
+            requested_paks: [PakPreference::Manual(PakChoice::NoPak); gamepad::PORTS],
+            game_boys: Default::default(),
+        };
+        let paks = [PakChoice::NoPak; gamepad::PORTS];
+        let hardware = LaunchHardware::default();
+        Active::boot(image(), &request, hardware, paks, Default::default()).unwrap()
+    };
+    let codes = |session: &CartridgeSession| session.cheats().map(Cheats::len);
+    let (session, _) = boot(Some(AddOn::Cheats(file)));
+    assert_eq!(codes(&session), Some(2));
+    let (session, _) = boot(None);
+    assert_eq!(codes(&session), None);
+
+    // A save conflict names the file that this session writes.
+    let mut player = Player::new(|| {}).unwrap();
+    let mut view = player.observe(false);
+    view.save_digest = image().sha256();
+    let hex = view.save_digest.map(|byte| format!("{byte:02x}")).concat();
+    let save = format!("saves/{hex}.sav");
+    let named = |view: &Observation| view.save_path(&profile, crate::SaveMedium::Cartridge);
+    assert_eq!(named(&view), profile.join(&save));
+    view.cheat_codes = 2;
+    assert_eq!(named(&view), profile.join("cheats").join(&hex).join(&save));
 }

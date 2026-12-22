@@ -47,6 +47,14 @@ fn boot_transfer(
     profile: &Path,
     roms: [Option<&Path>; PORTS],
 ) -> Result<(CartridgeSession, Progress), Problem> {
+    boot_transfer_at(game, profile.into(), roms)
+}
+
+fn boot_transfer_at(
+    game: &Path,
+    home: SaveHome,
+    roms: [Option<&Path>; PORTS],
+) -> Result<(CartridgeSession, Progress), Problem> {
     let paks = roms.map(|rom| {
         if rom.is_some() {
             PakChoice::Transfer
@@ -57,7 +65,7 @@ fn boot_transfer(
     Progress::boot(
         open_image(game),
         game,
-        profile,
+        home,
         LaunchHardware::default(),
         paks,
         [None; PORTS],
@@ -435,4 +443,48 @@ fn ending_by_copy_first_writes_each_game_boy_save_or_keeps_the_session() {
     assert_eq!(fs::read(&save).unwrap(), b"elsewhere");
     // Only Game Boy slots count: here the game card's owner file.
     assert!(!WriteStatus::default().game_boy_failed(1 << 7));
+}
+
+#[test]
+fn cheats_play_with_a_copy_of_the_game_boy_save() {
+    let scratch = scratch("game-boy-cheats");
+    let game = counter_game(&scratch, 0);
+    let rom = game_boy_rom(&scratch, "timer.gb", 0x10, 2);
+    let profile = scratch.0.join("profile");
+    let apart = crate::progress::cheats::folder(&profile, open_image(&game).sha256());
+    let home = SaveHome::with_cheats(&apart, &profile);
+    let roms = [Some(rom.as_path()), None, None, None];
+    let ordinary = save_of(&profile, &rom);
+    fs::create_dir_all(ordinary.parent().unwrap()).unwrap();
+    fs::write(&ordinary, b"short").unwrap();
+    assert_eq!(
+        boot_transfer_at(&game, home, roms).err(),
+        Some(Problem::CheatCopy)
+    );
+    // RAM alone, as a cart reader writes it.
+    let ram = vec![0x33; 0x2000];
+    fs::write(&ordinary, &ram).unwrap();
+    let (session, owner) = boot_transfer_at(&game, home, roms).unwrap();
+    assert_eq!(first_byte(&session, 0), 0x33);
+    assert_eq!(fs::read(save_of(&apart, &rom)).unwrap(), ram);
+    assert_eq!(fs::read(&ordinary).unwrap(), ram);
+    drop(owner);
+    // Damage in the copy is not blamed on the ordinary folder.
+    let own = save_of(&apart, &rom);
+    let refused = || {
+        assert_eq!(
+            boot_transfer_at(&game, home, roms).err(),
+            Some(Problem::CheatSaves)
+        );
+    };
+    fs::write(&own, b"short").unwrap();
+    refused();
+    fs::remove_file(&own).unwrap();
+    fs::create_dir(&own).unwrap();
+    refused();
+    fs::remove_dir(&own).unwrap();
+    let backups = own.with_added_extension("previous");
+    fs::create_dir(&backups).unwrap();
+    fs::write(backups.join("1.sav"), &ram).unwrap();
+    refused();
 }

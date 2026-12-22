@@ -17,9 +17,13 @@ use std::sync::atomic::AtomicBool;
 
 use crate::player::{PakChoice, PakResult, Problem};
 
+pub(crate) use cheats::SaveHome;
 pub use game_card::game_card_title;
+pub(crate) mod cheats;
 mod game_card;
 mod receipt;
+
+use cheats::Unfit;
 
 /// A clock file's control and block 1, which only the guest changes. Its
 /// time block and write time change with every second.
@@ -42,6 +46,9 @@ pub(crate) struct Progress {
     image_path: PathBuf,
     game_card: Option<game_card::Binding>,
     profile: PathBuf,
+    /// For a game with cheats, the ordinary profile. `profile` is then the
+    /// game's folder under it (see [`cheats`]).
+    origin: Option<PathBuf>,
     cartridge: Option<SaveFile>,
     /// For a cartridge with a Joybus clock, its file in the ares layout
     /// (`pinch64_host::cartridge_clock`). A conflict or write failure is
@@ -290,6 +297,13 @@ impl crate::Observation {
 
     /// Display the affected path locally. Never include it in diagnostics.
     pub fn save_path(&self, profile: &Path, medium: SaveMedium) -> PathBuf {
+        let cheats;
+        let profile = if self.cheat_codes == 0 {
+            profile
+        } else {
+            cheats = cheats::folder(profile, self.save_digest);
+            &cheats
+        };
         let cartridge = || SavePaths::by_digest(profile, self.save_digest);
         match medium {
             SaveMedium::Cartridge => cartridge().data,
@@ -961,16 +975,18 @@ impl Progress {
         clippy::too_many_arguments,
         reason = "each port's accessory, card and Game Boy ROM come from the launch plan"
     )]
-    pub(crate) fn boot(
+    pub(crate) fn boot<'a>(
         image: CartridgeImage,
         cartridge: &Path,
-        profile: &Path,
+        home: impl Into<SaveHome<'a>>,
         hardware: LaunchHardware,
         paks: [PakChoice; PORTS],
         assigned: [Option<usize>; PORTS],
         card_serial: u64,
         game_boys: &[Option<PathBuf>; PORTS],
     ) -> Result<(CartridgeSession, Self), Problem> {
+        let home = home.into();
+        let profile = home.folder;
         let capacity = image.save_capacity();
         let paths = SavePaths::cartridge(profile, &image);
         // A board correction can leave progress for these exact bytes without
@@ -978,6 +994,11 @@ impl Progress {
         let save_paths = if capacity.is_some() {
             Some(paths)
         } else {
+            if let Some(origin) = home.origin
+                && fs::symlink_metadata(SavePaths::cartridge(origin, &image).data).is_ok()
+            {
+                return Err(Problem::CheatCopy);
+            }
             match fs::symlink_metadata(&paths.data) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Ok(metadata) if metadata.is_file() => {
@@ -1092,8 +1113,48 @@ impl Progress {
                 })?;
             }
         }
+        // Point to the folder that holds this session's file.
+        let own = |problem| match problem {
+            Problem::ReadGameBoy if home.origin.is_some() => Problem::CheatSaves,
+            problem => problem,
+        };
         for paths in game_boy_paths.iter().flatten() {
-            paths.validate().map_err(game_boy_open_problem)?;
+            paths
+                .validate()
+                .map_err(|error| own(game_boy_open_problem(error)))?;
+        }
+        // Copy what this session mounts, before anything here can start a
+        // blank file in its place.
+        if let Some((paths, capacity)) = save_paths.as_ref().zip(capacity) {
+            let in_use = Problem::GameInUse;
+            home.seed(paths, capacity, Unfit::Refuse, in_use, |_, bytes| {
+                bytes.len() == capacity
+            })?;
+        }
+        if let Some(paths) = &clock_paths {
+            let length = CLOCK_FILE_BYTES;
+            let in_use = Problem::GameInUse;
+            home.seed(paths, length, Unfit::Skip, in_use, |_, bytes| {
+                bytes.len() == length
+            })?;
+        }
+        for (choice, paths) in paks.iter().zip(&pak_paths) {
+            match paths {
+                Some(paths) if *choice == PakChoice::GameCard => {
+                    game_card::seed(&home, paths, image.sha256())?;
+                }
+                Some(paths) => home.seed_card(paths)?,
+                None => {}
+            }
+        }
+        for (inserted, paths) in transfer.iter().zip(&game_boy_paths) {
+            if let (Some(Some(inserted)), Some(paths)) = (inserted, paths) {
+                let longest = game_boy_save::ram_len(&inserted.blank) + CLOCK_FOOTER_BYTES;
+                let in_use = Problem::GameBoyInUse;
+                home.seed(paths, longest, Unfit::Refuse, in_use, |_, bytes| {
+                    game_boy_save::mount(inserted.rom.clone(), Some(bytes)).is_ok()
+                })?;
+            }
         }
 
         let mut cartridge = save_paths
@@ -1201,11 +1262,12 @@ impl Progress {
                 ram + if clock { CLOCK_FOOTER_BYTES } else { 0 },
                 Problem::ReadGameBoy,
                 game_boy_open_problem,
-            )?;
+            )
+            .map_err(own)?;
             let cartridge =
                 game_boy_save::mount(rom, file.committed.as_deref()).map_err(|error| {
                     report_error!("read Game Boy save {}: {error}", file.path.display());
-                    Problem::ReadGameBoy
+                    own(Problem::ReadGameBoy)
                 })?;
             let baseline = game_boy_save::file(&cartridge, GuestTime::default(), 0)
                 .expect("a cartridge with a save path keeps a save")
@@ -1267,6 +1329,7 @@ impl Progress {
                 image_path,
                 game_card,
                 profile: profile.to_owned(),
+                origin: home.origin.map(Path::to_owned),
                 cartridge,
                 clock,
                 clock_failure: SyncFailure::default(),
@@ -1460,7 +1523,17 @@ impl Progress {
                 {
                     return PakResult::Unreadable;
                 }
-                let mut file = match SaveFile::open_card(paths[port].take().unwrap()) {
+                let paths = paths[port].take().unwrap();
+                let home = SaveHome {
+                    folder: &self.profile,
+                    origin: self.origin.as_deref(),
+                };
+                match home.seed_card(&paths) {
+                    Ok(()) => {}
+                    Err(Problem::ControllerPakInUse) => return PakResult::Locked,
+                    Err(_) => return PakResult::Unreadable,
+                }
+                let mut file = match SaveFile::open_card(paths) {
                     Ok(file) => file,
                     Err(Problem::ControllerPakInUse) => {
                         return PakResult::Locked;
@@ -2072,7 +2145,7 @@ fn read_prefix(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+pub(crate) fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     let bytes = read_prefix(path, limit + 1)?;
     if bytes.len() > limit {
         return Err(io::Error::new(
@@ -2086,6 +2159,7 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     mod card_recovery;
+    mod cheats;
     mod conflicts;
     mod game_boy;
     mod game_card;

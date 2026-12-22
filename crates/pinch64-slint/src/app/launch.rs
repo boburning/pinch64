@@ -11,7 +11,7 @@ use std::{
 
 use slint::{ComponentHandle, SharedString, winit_030::WinitWindowAccessor};
 
-use pinch64_player::{Pending, Phase, Played};
+use pinch64_player::{AddOn, Pending, Phase, Played};
 
 use super::Desktop;
 use crate::{AppWindow, PlayerMessages, SetupAction};
@@ -20,6 +20,7 @@ use crate::{AppWindow, PlayerMessages, SetupAction};
 pub(super) enum Launch {
     Play,
     Patched,
+    Cheats,
     Paused,
     Buffered,
     Import,
@@ -32,7 +33,7 @@ pub(super) enum Launch {
 impl Launch {
     /// Starts playing, and Home lists the game after that.
     fn ordinary(self) -> bool {
-        matches!(self, Self::Play | Self::Patched)
+        matches!(self, Self::Play | Self::Patched | Self::Cheats)
     }
 }
 
@@ -99,7 +100,7 @@ impl GameOpen {
 // the worker to open the game if either selection was cancelled.
 enum Selection {
     Game(PathBuf),
-    Patched { game: PathBuf, patch: PathBuf },
+    With { game: PathBuf, add_on: AddOn },
     Import { game: PathBuf, source: PathBuf },
     Restore(PathBuf),
     Cards(PathBuf),
@@ -168,6 +169,20 @@ async fn choose(
             source = Some(patch.path().to_owned());
             text.get_patch_game_title()
         }
+        Launch::Cheats => {
+            let cheats = dialog(
+                text.get_cheats_title(),
+                text.get_cheats_filter(),
+                &["txt", "TXT"],
+            )
+            .pick_file()
+            .await?;
+            if desktop.upgrade()?.borrow().closing {
+                return None;
+            }
+            source = Some(cheats.path().to_owned());
+            text.get_cheats_game_title()
+        }
         Launch::Import => {
             let save = dialog(
                 text.get_import_title(),
@@ -190,7 +205,14 @@ async fn choose(
         .to_owned();
     Some(match source {
         None => Selection::Game(game),
-        Some(patch) if mode == Launch::Patched => Selection::Patched { game, patch },
+        Some(patch) if mode == Launch::Patched => Selection::With {
+            game,
+            add_on: AddOn::Patch(patch),
+        },
+        Some(cheats) if mode == Launch::Cheats => Selection::With {
+            game,
+            add_on: AddOn::Cheats(cheats),
+        },
         Some(source) => Selection::Import { game, source },
     })
 }
@@ -202,38 +224,39 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
-/// What the window calls a game, which also names its patch.
-pub(super) fn game_name(ui: &AppWindow, game: &str, patch: Option<&Path>) -> SharedString {
+/// What the window calls a game, which also names its patch or cheat file.
+pub(super) fn game_name(ui: &AppWindow, game: &str, add_on: Option<&AddOn>) -> SharedString {
+    let add_on = add_on.map(|add_on| file_name(add_on.path()));
     ui.global::<PlayerMessages>()
-        .invoke_game_name(game.into(), patch.map(file_name).unwrap_or_default().into())
+        .invoke_game_name(game.into(), add_on.unwrap_or_default().into())
 }
 
 impl Desktop {
-    /// Open a game, with a BPS patch applied if there is one.
+    /// Open a game, with a patch or cheats if it has any.
     pub(super) fn open(
         &mut self,
         ui: &AppWindow,
         path: PathBuf,
-        patch: Option<PathBuf>,
+        add_on: Option<AddOn>,
         source: GameOpen,
     ) -> bool {
         if !self.idle() {
             return false;
         }
-        let name = game_name(ui, &file_name(&path), patch.as_deref());
+        let name = game_name(ui, &file_name(&path), add_on.as_ref());
         self.message = SharedString::default();
         let command_line = matches!(source, GameOpen::CommandLine);
         let (launch, wait) = source.plan(self.awaiting_window);
         let game = Played {
             path: path.clone(),
             digest: None,
-            patch: patch.clone(),
+            add_on: add_on.clone(),
         };
         let accepted = if wait {
             self.player
-                .open_during_startup(path, patch, self.profile.clone())
-        } else if let Some(patch) = patch {
-            self.player.open_patched(path, patch, self.profile.clone())
+                .open_during_startup(path, add_on, self.profile.clone())
+        } else if let Some(add_on) = add_on {
+            self.player.open_with(path, add_on, self.profile.clone())
         } else {
             self.player.open(
                 path,
@@ -319,8 +342,8 @@ impl Desktop {
                     self.open(ui, path, None, GameOpen::Picker(mode));
                     return;
                 }
-                Ok(Some(Selection::Patched { game, patch })) if self.idle() => {
-                    self.open(ui, game, Some(patch), GameOpen::Picker(mode));
+                Ok(Some(Selection::With { game, add_on })) if self.idle() => {
+                    self.open(ui, game, Some(add_on), GameOpen::Picker(mode));
                     return;
                 }
                 Ok(Some(Selection::Import { game, source })) if self.idle() => {

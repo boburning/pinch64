@@ -190,6 +190,9 @@ fn active_session(session: &mut Value, view: &Observation) {
         }
     }
 
+    if view.cheat_codes > 0 {
+        session["cheat_codes"] = json!(view.cheat_codes);
+    }
     session["active_paks"] = json!(view.installed_paks.map(pak_name));
     session["active_controller_pak"] = json!(view.installed_paks[0] == PakChoice::Controller);
     session["active_rumble_pak"] = json!(view.installed_paks[0] == PakChoice::Rumble);
@@ -384,6 +387,11 @@ fn failure_category(view: &Observation) -> &'static str {
         Problem::ArchiveNoGame => "archive_no_game",
         Problem::ReadPatch => "read_patch",
         Problem::OtherPatch => "other_patch",
+        Problem::ReadCheats => "read_cheats",
+        Problem::CheatLine(_) => "cheat_line",
+        Problem::OtherCheats => "other_cheats",
+        Problem::CheatCopy => "cheat_copy",
+        Problem::CheatSaves => "cheat_saves",
         Problem::ArchiveChanged => "archive_changed",
         Problem::UnmatchedSave => "unmatched_save",
         Problem::SaveSize => "save_size",

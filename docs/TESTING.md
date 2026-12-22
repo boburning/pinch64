@@ -4719,9 +4719,12 @@ refuses `--cheats` (see `--movie-out` under
 [headless cartridge field runs](#headless-cartridge-field-runs)). A trace
 binds no cheats, as it binds no input: `--verify-trace` needs the same
 `--cheats` file and `--gameshark-press` requests as the run that wrote it. Code-record files do not record
-cheats, so `--cheats` conflicts with `--code-verify`. The pilot does not
-cover a
-standalone player toggle.
+cheats, so `--cheats` conflicts with `--code-verify`.
+
+The Slint player reads the same file format (`--cheats FILE` or Game setup)
+and applies it before every field. It has no GameShark button. The player
+service's `cheats` progress tests cover the separate progress folder, and
+`every_step_applies_the_cheats_and_a_restart_keeps_them` the session.
 
 ### Exact-base patches
 

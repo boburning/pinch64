@@ -96,7 +96,7 @@ cancelled, so a network drive that does not answer holds up neither Home
 nor the other games. A game counts as there until its check says
 otherwise. Opening a game from a drive that does not answer still waits
 for the system to give up, like any other open. The list is `recent.bin`
-in the profile. It holds file paths, also of patches, and the SHA-256 of
+in the profile. It holds file paths, also of patches and cheat files, and the SHA-256 of
 each game before any patch. Deleting it removes only the list, never saves
 or settings. A list written on another operating system is ignored and replaced by the next game.
 
@@ -445,6 +445,52 @@ patched game that would need a known recommendation, so choose them in Game
 setup. **Import cartridge save…** can't take a save into a patched game yet.
 Pinch64 can't tell whether a patch is a good one, and it neither finds nor
 downloads patches.
+
+## Play a game with cheats
+
+Put GameShark codes in a text file, one on each line. `#` starts a comment:
+
+```text
+# Example only: use codes made for your game and version
+80123456 0063
+D0123457 0020
+81123458 2400
+```
+
+Open **Game setup…** on Home, choose **Open with cheats…**, pick that file,
+then the game. A launcher can pass the file instead:
+
+```sh
+pinch64 --cheats "/path/to/cheats.txt" "/path/to/game.z64"
+```
+
+Every code in the file is on for the whole game. To turn cheats off, end the
+game and open it without the file; to change them, edit the file and open it
+again. Each game's name shows its cheat file, and **Recent games** lists it
+apart from the ordinary game.
+
+A cheat can change what the game saves, and turning it off does not undo
+that. So a game with cheats has its own cartridge save, Controller Paks and
+Game Boy saves. They start as copies of your ordinary ones the first time
+each is needed, and cheats never write the ordinary files. Later ordinary
+progress does not reach the copies, even if the game could not start when
+they were made. To start again from your ordinary saves,
+delete that game's folder in `cheats` in the profile. Its name is the
+SHA-256 of the game.
+
+Importing, restoring and creating saves on Home work on ordinary progress
+only, so they can't put a save into that folder. They also can't tell that a
+copied or older save comes from play with cheats: if you choose one, it
+becomes ordinary progress.
+
+If a line can't be used, Home says which one and nothing starts. The
+[cheat reference](../../docs/TESTING.md#cheat-pilot) lists the supported
+codes and explains `cartridge` lines, which tie a file to a game version.
+Codes that wait for the GameShark button (88, 89, A8 and A9) are accepted
+but do nothing here yet, since the player has no such button. Cheats can't
+be combined with a patch, and RetroArch `.cht` files are not read. Pinch64
+neither finds cheats nor checks that they work: a code for another version
+of a game can crash it.
 
 ## Choose the hardware
 

@@ -20,7 +20,7 @@ fn save_details_distinguish_the_clock_from_blocking_progress() {
             brand: None,
             exit_after_game: false,
             fullscreen: false,
-            patch: None,
+            add_on: None,
         },
     )
     .unwrap();
@@ -224,7 +224,7 @@ fn save_details_translate_advice_and_keep_the_path() {
             brand: None,
             exit_after_game: false,
             fullscreen: false,
-            patch: None,
+            add_on: None,
         },
     )
     .unwrap();

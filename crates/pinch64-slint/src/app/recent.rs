@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
-use pinch64_player::{Observation, Pending, Phase, Played, Recent};
+use pinch64_player::{AddOn, Observation, Pending, Phase, Played, Recent};
 use slint::{Model, ModelRc, VecModel};
 
 use crate::RecentGame;
@@ -20,9 +20,9 @@ pub(super) fn file_label(game: &Path) -> String {
         .into_owned()
 }
 
-/// A game's own file, and its patch.
+/// A game's own file, and its patch or cheat file.
 fn files(game: &Played) -> impl Iterator<Item = &Path> {
-    std::iter::once(&*game.path).chain(game.patch.as_deref())
+    std::iter::once(&*game.path).chain(game.add_on.as_ref().map(AddOn::path))
 }
 
 type Probe = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
@@ -195,7 +195,7 @@ impl Recents {
         // file then has another name in turn.
         let mut next = 0;
         while let Some((game, path)) = moves.get(next) {
-            // With and without a patch, one file can have several entries.
+            // With and without an add-on, one file can have several entries.
             let replaced: Vec<_> = self
                 .games()
                 .iter()
@@ -273,9 +273,9 @@ impl Recents {
         self.starting = game.map(|game| (game, false));
     }
 
-    /// The patch of the ordinary open under way, if it has one.
-    pub(super) fn opening_patch(&self) -> Option<&Path> {
-        self.starting.as_ref()?.0.patch.as_deref()
+    /// The patch or cheats of the ordinary open under way, if it has any.
+    pub(super) fn opening_add_on(&self) -> Option<&AddOn> {
+        self.starting.as_ref()?.0.add_on.as_ref()
     }
 
     /// Follow one observation. True when the list changed.
@@ -394,17 +394,18 @@ impl Recents {
                         .filter(|other| name(other) == name(game))
                 };
                 let shared = alike().any(|other| other.path != game.path);
-                let patched = alike().any(|other| other.patch != game.patch);
+                let differs = alike().any(|other| other.add_on != game.add_on);
                 let missing = |file: &Path| self.missing.iter().any(|gone| gone == file);
                 let gone = files(game).find(|file| missing(file));
                 RecentGame {
                     label: label(&game.path, shared).into(),
                     folder: folder(gone.unwrap_or(&game.path)).into(),
-                    patch_missing: gone.is_some_and(|gone| gone != game.path),
-                    patch: game
-                        .patch
-                        .as_deref()
-                        .map(|patch| label(patch, patched).into())
+                    add_on_missing: gone.is_some_and(|gone| gone != game.path),
+                    cheats: matches!(game.add_on, Some(AddOn::Cheats(_))),
+                    add_on: game
+                        .add_on
+                        .as_ref()
+                        .map(|add_on| label(add_on.path(), differs).into())
                         .unwrap_or_default(),
                     found: gone.is_none(),
                 }
@@ -425,7 +426,7 @@ mod tests {
         Played {
             path: path.to_owned(),
             digest: None,
-            patch: None,
+            add_on: None,
         }
     }
 
@@ -658,7 +659,7 @@ mod tests {
         let known = Played {
             path: old.clone(),
             digest: Some(ID),
-            patch: None,
+            add_on: None,
         };
         Recent::add(profile, &known).unwrap();
         Recent::add(profile, &at(&profile.join("unknown.z64"))).unwrap();
@@ -703,7 +704,7 @@ mod tests {
         let game = |name: &str, digest| Played {
             path: file(name),
             digest: Some([digest; 32]),
-            patch: None,
+            add_on: None,
         };
         Recent::add(profile, &game("a", 1)).unwrap();
         Recent::add(profile, &game("b", 2)).unwrap();
@@ -732,7 +733,7 @@ mod tests {
         std::fs::write(file("game.z64"), b"").unwrap();
         let with = |patch: Option<&str>| Played {
             digest: Some(ID),
-            patch: patch.map(&file),
+            add_on: patch.map(|patch| AddOn::Patch(file(patch))),
             ..at(&file("game.z64"))
         };
         let mut recents = load(profile);
@@ -754,7 +755,7 @@ mod tests {
             let games = recents.model();
             games
                 .iter()
-                .map(|game| (game.label.into(), game.patch.into(), game.found))
+                .map(|game| (game.label.into(), game.add_on.into(), game.found))
                 .collect::<Vec<(String, String, bool)>>()
         };
         let row = |label: &str, patch: &str, found| (label.into(), patch.into(), found);
@@ -778,7 +779,7 @@ mod tests {
             [true, false, true]
         );
         let missing = recents.model().row_data(1).unwrap();
-        assert!(missing.patch_missing);
+        assert!(missing.add_on_missing && !missing.cheats);
         assert_eq!(missing.folder, file("v1").to_string_lossy().as_ref());
         // Forgetting it leaves the others' file alone.
         assert!(recents.forget(profile, 1));
