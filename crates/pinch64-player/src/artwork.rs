@@ -135,43 +135,67 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// What the decoder needs for a JPEG besides the picture. None when the file
-/// ends before the picture does, which would decode to gray. Anything after
-/// the picture, such as the video of a motion photo, does not count.
+/// What the decoder needs for a JPEG besides the picture. It settles that at
+/// the first scan. None when the file ends before the picture does, which
+/// would decode to gray, or when its headers are ones that only a crafted
+/// file has and that decoders read differently. Anything after the picture,
+/// such as the video of a motion photo, does not count.
 fn jpeg_memory(bytes: &[u8]) -> Option<u64> {
-    let (mut at, mut samples, mut channels, mut whole) = (0, 0, 0, true);
-    loop {
-        // Within a scan, ff is followed by 0 or by a restart marker.
-        let marker = *bytes.get(at + 1)?;
-        if bytes[at] != 0xff || matches!(marker, 0 | 1 | 0xd0..=0xd8 | 0xff) {
+    let mut at = 2;
+    let mut frame = None;
+    let memory = loop {
+        // Fill bytes can come before a marker.
+        while *bytes.get(at + 1)? == 0xff && bytes[at] == 0xff {
             at += 1;
-            continue;
         }
-        if marker == 0xd9 {
-            // Two bytes for each value of a picture that comes in parts.
-            return Some(if whole { 0 } else { samples * 2 });
+        let marker = bytes[at + 1];
+        if bytes[at] != 0xff || matches!(marker, 0 | 1 | 0xd0..=0xd9) {
+            return None;
         }
         let length = usize::from(u16::from_be_bytes([
             *bytes.get(at + 2)?,
             *bytes.get(at + 3)?,
         ]));
-        let segment = bytes.get(at + 4..)?;
+        let segment = bytes.get(at + 4..at + 2 + length)?;
+        at += 2 + length;
         match marker {
             // A frame. The three left out are tables and a reserved one.
             0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
+                // Whole blocks of up to 32 pixels.
                 let side = |at: usize| {
                     let two = segment.get(at..at + 2)?;
-                    // Whole blocks of up to 32 pixels.
-                    Some(u64::from(u16::from_be_bytes([two[0], two[1]])).next_multiple_of(32))
+                    let side = u16::from_be_bytes([two[0], two[1]]);
+                    (side != 0).then(|| u64::from(side).next_multiple_of(32))
                 };
-                channels = *segment.get(5)?;
-                samples = side(1)? * side(3)? * u64::from(channels);
-                whole = !matches!(marker, 0xc2 | 0xc6 | 0xca | 0xce);
+                let channels = *segment.get(5)?;
+                let samples = side(1)? * side(3)? * u64::from(channels);
+                let progressive = matches!(marker, 0xc2 | 0xc6 | 0xca | 0xce);
+                if frame.replace((samples, channels, progressive)).is_some() {
+                    return None;
+                }
             }
-            0xda => whole &= *segment.first()? == channels,
+            // The height, once more.
+            0xdc => return None,
+            // Every value is kept when the picture comes in parts.
+            0xda => match frame? {
+                (samples, _, true) => break samples * 2,
+                (samples, channels, _) if *segment.first()? != channels => break samples * 4,
+                _ => break 0,
+            },
             _ => {}
         }
-        at += 2 + length;
+    };
+    // Within a scan, ff is followed by 0 or by a restart marker.
+    loop {
+        let marker = *bytes.get(at + 1)?;
+        if bytes[at] != 0xff || matches!(marker, 0 | 1 | 0xd0..=0xd8 | 0xff) {
+            at += 1;
+        } else if marker == 0xd9 {
+            return Some(memory);
+        } else {
+            let length = [*bytes.get(at + 2)?, *bytes.get(at + 3)?];
+            at += 2 + usize::from(u16::from_be_bytes(length));
+        }
     }
 }
 
@@ -320,6 +344,43 @@ mod tests {
         for end in 0..jpeg(0xc2, 3).len() {
             assert_eq!(jpeg_memory(&jpeg(0xc2, 3)[..end]), None, "{end}");
         }
+    }
+
+    #[test]
+    fn a_jpeg_in_parts_counts_what_the_first_scan_settles() {
+        // One of three channels in the scan. Each value takes four bytes.
+        let mut parts = jpeg(0xc0, 1);
+        parts[19] = 3;
+        assert_eq!(jpeg_memory(&parts), Some(32 * 32 * 3 * 4));
+        // A later frame changes nothing.
+        let mut later = jpeg(0xc2, 1);
+        later.truncate(later.len() - 2);
+        later.extend(&jpeg(0xc0, 1)[10..]);
+        assert_eq!(jpeg_memory(&later), Some(32 * 32 * 2));
+    }
+
+    #[test]
+    fn a_jpeg_with_ambiguous_headers_is_refused() {
+        let good = jpeg(0xc2, 1);
+        let with = |extra: &[u8]| [&good[..2], extra, &good[2..]].concat();
+        assert_eq!(jpeg_memory(&with(&[0xff])), Some(32 * 32 * 2));
+        for hidden in [
+            // Markers without a length that some decoders give one.
+            &[0xff, 0x01, 0, 4, 0xff, 0xd9][..],
+            &[0xff, 0xd0, 0, 4, 0xff, 0xd9],
+            &[0xff, 0xd8],
+            // The height, apart from the frame.
+            &[0xff, 0xdc, 0, 4, 32, 0],
+            // Another frame, and stray bytes.
+            &[0xff, 0xc0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0],
+            &[7],
+            &[0xff, 0xfe, 0, 0],
+        ] {
+            assert_eq!(jpeg_memory(&with(hidden)), None, "{hidden:x?}");
+        }
+        let mut flat = good.clone();
+        flat[16] = 0;
+        assert_eq!(jpeg_memory(&flat), None);
     }
 
     #[test]

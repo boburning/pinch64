@@ -441,7 +441,7 @@ impl Library {
             return None;
         }
         if !self.pictures.can_add() {
-            self.picture_troubles.insert(id, LibraryStatus::PictureBusy);
+            self.refuse_picture(id, LibraryStatus::PictureBusy);
             return None;
         }
         Some(id)
@@ -454,10 +454,15 @@ impl Library {
         {
             self.picture_troubles.remove(&id);
             if !self.pictures.remove(id) {
-                self.picture_troubles
-                    .insert(id, LibraryStatus::PictureNotSaved);
+                self.refuse_picture(id, LibraryStatus::PictureNotSaved);
             }
         }
+    }
+
+    /// Why a press just now changed no picture. It replaces older troubles.
+    fn refuse_picture(&mut self, game: [u8; 32], trouble: LibraryStatus) {
+        self.trouble = None;
+        self.picture_troubles.insert(game, trouble);
     }
 
     fn drop_shown_trouble(&mut self) {
@@ -467,6 +472,10 @@ impl Library {
     }
 
     fn observe_picture(&mut self, id: Option<[u8; 32]>) {
+        // Before a new failure of that game arrives.
+        if self.picture_trouble_shown != id {
+            self.drop_shown_trouble();
+        }
         for (game, error) in self.pictures.observe() {
             let trouble = match error {
                 ArtworkError::Source => LibraryStatus::PictureNotRead,
@@ -476,9 +485,6 @@ impl Library {
         }
         self.pictures.want(id);
         self.view.picture = self.pictures.state();
-        if self.picture_trouble_shown != id {
-            self.drop_shown_trouble();
-        }
         // Its game alone shows a failure, also over what a search found.
         if let Some(id) = id
             && let Some(trouble) = self.picture_troubles.get(&id)
@@ -685,8 +691,7 @@ impl Desktop {
         if !ui.window().has_winit_window() {
             desktop
                 .library
-                .picture_troubles
-                .insert(game, LibraryStatus::NoPicker);
+                .refuse_picture(game, LibraryStatus::NoPicker);
             return;
         }
         desktop.picking = true;
@@ -720,8 +725,7 @@ impl Desktop {
             desktop.picking = false;
             desktop
                 .library
-                .picture_troubles
-                .insert(game, LibraryStatus::NoPicker);
+                .refuse_picture(game, LibraryStatus::NoPicker);
         }
     }
 
