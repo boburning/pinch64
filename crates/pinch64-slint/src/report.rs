@@ -382,6 +382,8 @@ fn failure_category(view: &Observation) -> &'static str {
         Problem::UnsupportedArchive => "unsupported_archive",
         Problem::ArchiveLimit => "content_limit",
         Problem::ArchiveNoGame => "archive_no_game",
+        Problem::ReadPatch => "read_patch",
+        Problem::OtherPatch => "other_patch",
         Problem::ArchiveChanged => "archive_changed",
         Problem::UnmatchedSave => "unmatched_save",
         Problem::SaveSize => "save_size",

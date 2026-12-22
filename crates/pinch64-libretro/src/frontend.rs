@@ -476,11 +476,11 @@ struct ClockMemory(FrontendMemory);
 /// mupen64plus-libretro's layout, which N64 achievement sets are written
 /// against: 8 MiB whatever is installed, with each 32-bit word in host byte
 /// order, so on a little-endian host N64 byte `a` sits at offset `a ^ 3`.
-/// Bytes past installed RDRAM read as zero. The core copies the machine's
-/// view (as the CPU would load it, data cache included) only once the
-/// frontend has asked for the memory, and then after every run, reset and
-/// restore. It is read-only: the next copy replaces what the frontend
-/// writes. Its address stays fixed until unload.
+/// Unanswered addresses read as zero, including the upper half with the
+/// usual 4 MiB mapping. The core copies the CPU view, including the data
+/// cache, on the first pointer request and then after every run, reset
+/// and successful restore. The next copy replaces any frontend writes.
+/// The address stays fixed until unload.
 struct SystemMemory(FrontendMemory);
 
 impl SystemMemory {
@@ -493,12 +493,8 @@ impl SystemMemory {
     }
 
     fn refresh(&mut self, machine: &pinch64_core::Machine) {
-        self.0.fill(|bytes| {
-            machine.read_rdram_for_host(bytes);
-            for word in bytes.as_chunks_mut::<4>().0 {
-                *word = u32::from_be_bytes(*word).to_ne_bytes();
-            }
-        });
+        self.0
+            .fill(|bytes| machine.read_rdram_words_for_host(bytes.as_chunks_mut::<4>().0));
     }
 }
 

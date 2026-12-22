@@ -425,6 +425,7 @@ fn compact_setup_keeps_the_focused_action_in_view() {
     for label in [
         "Open buffered…",
         "Open paused…",
+        "Open with a patch…",
         "Restore previous card…",
         "Import cartridge save…",
     ] {
@@ -589,7 +590,7 @@ fn compact_setup_shows_both_import_consequences_in_either_direction() {
             SetupPage::Overview,
             "Import cartridge save…",
             "Creates missing saves immediately.",
-            4,
+            5,
         ),
         (SetupPage::Cards, "Import cards…", "Copies on selection.", 1),
     ] {
@@ -738,7 +739,7 @@ fn compact_setup_shows_pending_and_returns_to_a_safe_action() {
         ui.set_setup(view);
         draw(&ui, false);
     };
-    for _ in 0..6 {
+    for _ in 0..7 {
         tap(Key::Backtab);
     }
     within_scroll(&ui, "SetupPanel", "Save as defaults");
@@ -756,7 +757,7 @@ fn compact_setup_shows_pending_and_returns_to_a_safe_action() {
         .enumerate()
     {
         if i == 1 {
-            for _ in 0..6 {
+            for _ in 0..7 {
                 tap(Key::Backtab);
             }
             within_scroll(&ui, "SetupPanel", "Save as defaults");

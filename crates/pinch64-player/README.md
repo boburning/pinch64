@@ -76,7 +76,9 @@ in the same second gets a number.
 Use the SHA-256 of the normalized cartridge image as the game key.
 Different paths and ZIP entries can lead to the same game. The short
 hint in a ZIP label describes the member as stored. Never use it to pick
-a progress file. See [content loading](../pinch64-host/src/content.rs),
+a progress file. A game opened with a BPS patch (`Player::open_patched`)
+uses the digest of the patched image for everything below, and reports the
+original's as `Observation::source_digest`. See [content loading](../pinch64-host/src/content.rs),
 [profile handling](src/settings.rs) and [save ownership](src/progress.rs).
 
 | Relative path | Meaning |
@@ -91,9 +93,10 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `toggles.bin` | Buttons that toggle on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys and the gamepad Back shortcuts. |
 | `window.bin` | Normal desktop window size and maximized preference. |
-| `recent.bin` | Paths of up to eight games that recently started, newest first (Slint Home). History only; deleting it loses nothing else. |
+| `recent.bin` | Paths, patch paths and SHA-256 before any patch of up to eight games that recently started, newest first (Slint Home). History only; deleting it loses nothing else. |
 | `library-folder.bin` | The games folder (Slint Home). |
 | `favorites.bin` | Favorite games (Slint Home), as SHA-256 digests of their normalized images. |
+| `artwork/` | One picture for each game that a person gave one (Slint Home): `<SHA-256>.cover.png`, a small copy named by the digest of the normalized image. Deleting it removes the pictures only. |
 | `library.bin` | Index of the games in that folder: paths, sizes, times and content digests. A cache that can be deleted at any time. |
 | `screenshots/` | PNG screenshots of the game picture (the screenshot key, F10 by default, or its Back shortcut, the top face button by default). |
 

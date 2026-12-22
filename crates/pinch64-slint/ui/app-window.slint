@@ -7,8 +7,8 @@ import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
 import { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, RecentGame, Screen } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
-import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView } from "library-panel.slint";
-export { LibraryAction, LibraryStatus, LibraryView }
+import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
+export { LibraryAction, LibraryStatus, LibraryView, PictureState }
 import { PakPanel } from "pak-panel.slint";
 import { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
 export { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
@@ -34,6 +34,10 @@ export global PlayerMessages {
     out property <string> all-files: @tr("All files");
     out property <string> import-title: @tr("Select a cartridge save or a previous version");
     out property <string> match-title: @tr("Choose the matching game to import the save");
+    out property <string> patch-title: @tr("Choose a BPS patch");
+    out property <string> patch-game-title: @tr("Choose the game this patch is for");
+    out property <string> patch-filter: @tr("BPS patches");
+    pure public function game-name(game: string, patch: string) -> string { return patch == "" ? game : @tr("{} with {}", game, patch); }
     out property <string> save-filter: @tr("Cartridge saves and history");
     out property <string> restore-title: @tr("Select a previous card or a verified copy");
     out property <string> cards-title: @tr("Import Controller Paks");
@@ -61,6 +65,8 @@ export global PlayerMessages {
     out property <string> read-archive: @tr("Couldn’t open this ZIP. Check the archive and try again.");
     out property <string> unsupported-archive: @tr("Choose a ZIP using Store or Deflate without a password.");
     out property <string> archive-limit: @tr("The file exceeds the loading limits. Try the original cartridge image or a smaller ZIP.");
+    out property <string> read-patch: @tr("Couldn’t read this patch. Check that the file is there and is a complete BPS patch.");
+    out property <string> other-patch: @tr("This patch is for a different game or version. Choose the game file it was made for.");
     out property <string> archive-no-game: @tr("This ZIP contains no supported N64 cartridge image.");
     out property <string> archive-changed: @tr("The ZIP or its selection changed. Choose the ZIP again.");
     out property <string> optional-expansion-renderer: @tr("Graphics couldn’t start. Try Standard (4 MB) in Game setup or check your Vulkan graphics driver.");
@@ -83,6 +89,8 @@ export global PlayerMessages {
     out property <string> project-title: @tr("Export saves for Project64");
     out property <string> retroarch-title: @tr("Export saves for RetroArch");
     out property <string> library-title: @tr("Choose your games folder");
+    out property <string> picture-title: @tr("Choose a picture for this game");
+    out property <string> picture-files: @tr("PNG and JPEG pictures");
     pure public function missing-game(name: string) -> string { return @tr("{} (not found)", name); }
     pure public function favorite-game(name: string) -> string { return @tr("{} (favorite)", name); }
     pure public function several-games(name: string) -> string { return @tr("{} (several games)", name); }
@@ -159,10 +167,13 @@ export component AppWindow inherits Window {
     in property <image> app-icon: @image-url("brand/pinch64-256.png");
     in property <image> light-wordmark: @image-url("brand/pinch64-flat.svg");
     in property <image> dark-wordmark: @image-url("brand/pinch64-flat-dark.svg");
+    pure callback fit-mascot(image, int) -> image;
+    fit-mascot(original, width) => { return original; }
     in property <image> mascot: @image-url("brand/mascot-384.png");
     in property <[StandardListViewItem]> members;
     in property <LibraryView> library;
     in property <[StandardListViewItem]> library-games;
+    in property <image> library-picture;
     callback library-action(LibraryAction, int, string);
     callback library-selected(int, string);
     callback library-search(string);
@@ -571,9 +582,11 @@ export component AppWindow inherits Window {
                     command(cmd) => { root.gamepad-command(cmd); }
                 }
                 if root.library.showing : LibraryPanel {
-                    width: min(stage.width - 32px, 660px);
+                    // Large text needs a wider panel for the picture beside the list.
+                    width: min(stage.width - 32px, max(900px, 30rem + 240px));
                     height: min(stage.height - 24px, 620px);
                     library: root.library;
+                    picture: root.library-picture;
                     rows: root.library-games;
                     enabled: !root.busy;
                     action(kind, row, key) => { root.library-action(kind, row, key); }
@@ -629,9 +642,11 @@ export component AppWindow inherits Window {
                     if self.welcome : Image {
                         x: panel.x - self.width - 32px;
                         y: (parent.height - self.height) / 2;
-                        width: parent.art-width;
+                        // Four physical pixels across give five whole rows.
+                        // Keep the fitted image at 1:1 even at fractional DPI.
+                        width: floor(parent.art-width / 4phx) * 4phx;
                         height: self.width * 5 / 4;
-                        source: root.mascot;
+                        source: root.fit-mascot(root.mascot, round(self.width / 1phx));
                         image-fit: contain;
                     }
                     panel := Rectangle {
@@ -759,11 +774,23 @@ export component AppWindow inherits Window {
                                 }
                                 for game[index] in root.screen.home && !root.screen.waiting && !root.screen.failed ? root.recent-games : [] : HorizontalLayout {
                                     spacing: root.height < 500px ? 8px : 14px;
-                                    WrappedButton {
+                                    // Forget leaves when its game is found. Keep its focus here.
+                                    private property <bool> forgetting;
+                                    private property <bool> found: game.found;
+                                    changed found => {
+                                        if (self.found && self.forgetting) {
+                                            self.forgetting = false;
+                                            row.focus();
+                                        }
+                                    }
+                                    private property <string> name: PlayerMessages.game-name(game.label, game.patch);
+                                    row := WrappedButton {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
-                                        caption: game.found ? game.label : @tr("{} (not found)", game.label);
-                                        description: game.found ? game.folder : @tr("Not found in {}. Choose it to look again.", game.folder);
+                                        caption: game.found ? parent.name : @tr("{} (not found)", parent.name);
+                                        description: game.found ? game.folder
+                                            : game.patch-missing ? @tr("Its patch was not found in {}. Choose the game to look again.", game.folder)
+                                            : @tr("Not found in {}. Choose it to look again.", game.folder);
                                         enabled: !root.busy;
                                         init => {
                                             if (index == root.recent-focus) {
@@ -779,8 +806,9 @@ export component AppWindow inherits Window {
                                         horizontal-stretch: 0;
                                         width: min(self.unwrapped-width, home.visible-width / 2);
                                         caption: @tr("Forget");
-                                        description: @tr("Remove {} from recent games", game.label);
+                                        description: @tr("Remove {} from recent games", parent.name);
                                         enabled: !root.busy;
+                                        changed has-focus => { forgetting = self.has-focus; }
                                         clicked => { root.forget-recent(index); }
                                     }
                                 }

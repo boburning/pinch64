@@ -505,9 +505,46 @@ impl Machine {
             }
         }
         if let Some(cache) = &self.dcache {
-            cache.overlay_for_host(output, |line| {
-                map.range(line, crate::dcache::LINE_BYTES).is_some()
-            });
+            cache.overlay_for_host(output, map, <[u8]>::copy_from_slice);
+        }
+    }
+
+    /// Read the same physical memory as [`Self::read_rdram_for_host`], with
+    /// each group of four guest bytes presented as one native-endian word.
+    /// The destination need not be aligned for a host integer.
+    pub fn read_rdram_words_for_host(&self, output: &mut [[u8; 4]]) {
+        let map = self.rdram_map();
+        // Leave unusual chip mappings, unstable current, partial RAM
+        // words and outputs beyond the physical address space to the
+        // byte reader before converting the result.
+        if !map.is_identity(self.ram.len())
+            || !self.ram.len().is_multiple_of(4)
+            || u32::try_from(output.as_flattened().len()).is_err()
+        {
+            self.read_rdram_for_host(output.as_flattened_mut());
+            for word in output {
+                *word = u32::from_be_bytes(*word).to_ne_bytes();
+            }
+            return;
+        }
+
+        // Copy installed RAM and held cache lines straight into host order.
+        // Both begin on word boundaries and the output ends on one too.
+        fn copy_words(output: &mut [u8], bytes: &[u8]) {
+            debug_assert_eq!(output.len(), bytes.len());
+            debug_assert!(output.len().is_multiple_of(4));
+            let words = output.as_chunks_mut::<4>().0;
+            for (dest, src) in words.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *dest = u32::from_be_bytes(*src).to_ne_bytes();
+            }
+        }
+
+        let bytes = output.as_flattened_mut();
+        let len = bytes.len().min(self.ram.len());
+        copy_words(&mut bytes[..len], &self.ram[..len]);
+        bytes[len..].fill(0);
+        if let Some(cache) = &self.dcache {
+            cache.overlay_for_host(bytes, map, copy_words);
         }
     }
 

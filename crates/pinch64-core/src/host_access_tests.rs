@@ -196,3 +196,144 @@ fn a_whole_rdram_read_matches_word_reads_and_zeroes_the_rest() {
     machine.read_rdram_for_host(&mut all);
     assert_eq!(&all[unanswered.0 as usize..][..16], &[0; 16]);
 }
+
+// Compare the complete output with the byte observer. For the selected
+// big-endian words, also check constants and individual host loads.
+fn check_host_words(machine: &Machine, bytes: usize, expected: &[(usize, u32)]) {
+    // The destination is byte storage, with no host integer alignment.
+    let mut guarded = vec![0xcc; bytes + 2];
+    let mut raw = vec![0x55; bytes];
+    let (words, rest) = guarded[1..1 + bytes].as_chunks_mut::<4>();
+    assert!(rest.is_empty());
+    machine.read_rdram_words_for_host(words);
+    machine.read_rdram_for_host(&mut raw);
+    for &(address, value) in expected {
+        assert_eq!(words[address / 4], value.to_ne_bytes(), "{address:#x}");
+        for (i, byte) in value.to_be_bytes().into_iter().enumerate() {
+            let mut actual = [0];
+            let at = PhysicalAddress((address + i) as u32);
+            match machine.load_for_host(at, &mut actual) {
+                Ok(()) => assert_eq!(actual, [byte]),
+                Err(error) => {
+                    assert_eq!(error, HostAccessError::OutsideRdram);
+                    assert_eq!(byte, 0);
+                }
+            }
+        }
+    }
+    let mismatch = words
+        .iter()
+        .zip(raw.as_chunks::<4>().0)
+        .position(|(word, bytes)| u32::from_ne_bytes(*word) != u32::from_be_bytes(*bytes));
+    assert_eq!(mismatch, None);
+    assert_eq!(guarded[0], 0xcc);
+    assert_eq!(guarded[bytes + 1], 0xcc);
+}
+
+#[test]
+fn host_words_include_partial_linear_ram_and_zero_the_rest() {
+    check_host_words(&Machine::with_ram(ENTRY, 0), 8, &[(0, 0), (4, 0)]);
+    let mut machine = Machine::with_ram(ENTRY, 6);
+    machine.ram.copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+    check_host_words(&machine, 0, &[]);
+    check_host_words(&machine, 4, &[(0, 0x0102_0304)]);
+    check_host_words(&machine, 12, &[(0, 0x0102_0304), (4, 0x0506_0000), (8, 0)]);
+}
+
+#[test]
+fn host_words_overlay_held_lines_in_host_order() {
+    let mut machine = dirty_line();
+    let clean = PhysicalAddress(0x2010);
+    machine.ram[0x2010..0x2014].copy_from_slice(&[5, 6, 7, 8]);
+    machine.cpu.gpr[8] = ADDRESS.0 + 16;
+    run(&mut machine, 1); // lw t2, 0(t0) leaves this second line clean.
+    assert_eq!(machine.cpu.gpr[10], 0x0506_0708);
+    machine.store_for_host(clean, &[0x55; 4], false).unwrap();
+    machine.store_for_host(DATA, &[1, 2, 3, 4], true).unwrap();
+    let alias = VirtualAddress(0xffff_ffff_8000_3000);
+    let cache = machine.dcache.as_mut().unwrap();
+    cache.write_indexed_tag(alias, DATA.0 >> 12, true);
+    cache
+        .hit_mut(alias, DATA)
+        .unwrap()
+        .write(DATA, &[9, 10, 11, 12]);
+    let digest = machine.state_digest();
+    // Cut the buffer inside the dirty line. Its own index wins.
+    check_host_words(&machine, 0x2004, &[(0x2000, 0x0102_0304)]);
+    check_host_words(&machine, 0x2014, &[(0x2010, 0x0506_0708)]);
+    assert_eq!(machine.state_digest(), digest);
+    // Retag the first line beyond installed RDRAM. The alias now wins,
+    // and the line at the unanswered address contributes nothing.
+    machine
+        .dcache
+        .as_mut()
+        .unwrap()
+        .write_indexed_tag(ADDRESS, 5, true);
+    check_host_words(&machine, 0x5010, &[(0x2000, 0x090a_0b0c), (0x5000, 0)]);
+}
+
+#[test]
+fn host_words_follow_chip_selection_and_current() {
+    const CHIP: usize = 1 << 21;
+    let mut machine = Machine::with_ram(ENTRY, Machine::BASE_RDRAM_BYTES);
+    machine.ram[..4].copy_from_slice(&[1, 2, 3, 4]);
+    machine.ram[CHIP..CHIP + 4].copy_from_slice(&[5, 6, 7, 8]);
+    // This held line is visible only while a device answers address 0x10.
+    let at = VirtualAddress(0xffff_ffff_8000_0010);
+    let cache = machine.dcache.insert(Box::default());
+    cache.write_indexed_tag(at, 0, true);
+    let pa = PhysicalAddress(16);
+    cache.hit_mut(at, pa).unwrap().write(pa, &[9, 10, 11, 12]);
+    let ri = machine.ri.insert(Default::default());
+    ri.enable_chip_routing();
+    for (offset, value) in [(4, 0x40), (8, 0), (12, 0x14), (0, 0x0e)] {
+        assert!(ri.write_word(PhysicalAddress(0x0470_0000 + offset), value));
+    }
+    assert!(ri.write_broadcast_delay(PhysicalAddress(0x03f8_0008), 0x1808_2838, Some(16)));
+    // Move chip 0 aside, enable both and put them in order at stable current.
+    for (address, value) in [
+        (0x03f0_0004, 0x1000_0000),
+        (0x03f0_100c, 0x4600_0000),
+        (0x03f0_0004, 0x0800_0000),
+        (0x03f0_080c, 0x4600_0000),
+        (0x03f0_1004, 0),
+    ] {
+        assert!(ri.write_chip_word(PhysicalAddress(address), value));
+    }
+    assert!(machine.rdram_map().is_identity(machine.ram.len()));
+    check_host_words(&machine, 20, &[(0, 0x0102_0304), (16, 0x090a_0b0c)]);
+    check_host_words(
+        &machine,
+        2 * CHIP + 4,
+        &[
+            (0, 0x0102_0304),
+            (16, 0x090a_0b0c),
+            (CHIP, 0x0506_0708),
+            (2 * CHIP, 0),
+        ],
+    );
+    // Move the first chip above the other, leaving a hole at address 0.
+    let ri = machine.ri.as_mut().unwrap();
+    assert!(ri.write_chip_word(PhysicalAddress(0x03f0_0004), 0x1000_0000));
+    check_host_words(&machine, 20, &[(0, 0), (16, 0)]);
+    check_host_words(
+        &machine,
+        2 * CHIP + 4,
+        &[
+            (0, 0),
+            (16, 0),
+            (CHIP, 0x0506_0708),
+            (2 * CHIP, 0x0102_0304),
+        ],
+    );
+    // Return it to the first slot. At tick 0 and current 11, an all-ones
+    // word keeps bits with sample below 128, computed separately.
+    let ri = machine.ri.as_mut().unwrap();
+    assert!(ri.write_chip_word(PhysicalAddress(0x03f0_1004), 0));
+    assert!(ri.write_chip_word(PhysicalAddress(0x03f0_000c), 0x02c0_8000));
+    machine.ram[..4].fill(0xff);
+    assert!(!machine.rdram_map().is_identity(machine.ram.len()));
+    let digest = machine.state_digest();
+    check_host_words(&machine, 20, &[(0, 0x7e6e_fbf5), (16, 0x090a_0b0c)]);
+    assert_eq!(machine.state_digest(), digest);
+}

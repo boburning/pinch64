@@ -440,6 +440,7 @@ fn unreadable_defaults(profile: &std::path::Path) {
             game: None,
             exit_after_game: false,
             fullscreen: false,
+            patch: None,
         },
     )
     .unwrap();
@@ -608,13 +609,18 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     button(ui, "Game setup…").invoke_accessible_default_action();
     inside(ui, "Done");
     inside(ui, "Console memory · Auto");
-    // There is no native chooser on this backend. All four controls
+    // There is no native chooser on this backend. All five controls
     // must report that failure and stay on Home without starting a game.
     let stale = ui.get_setup().key;
     settle();
     for (label, intent, hint) in [
         ("Open buffered…", Act::OpenBuffered, "homebrew"),
         ("Open paused…", Act::OpenPaused, "copy saves"),
+        (
+            "Open with a patch…",
+            Act::OpenPatched,
+            "its own cartridge save",
+        ),
         ("Restore previous card…", Act::RestoreCard, "whole card"),
         ("Import cartridge save…", Act::ImportSave, "immediately"),
     ] {
@@ -683,7 +689,7 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
         ui.invoke_setup_action(intent, 0, Choice::Auto, stale.clone());
         assert_eq!(ui.get_setup().key, after.key);
     }
-    for _ in 0..4 {
+    for _ in 0..5 {
         tap(Key::Tab);
     }
     assert!(!profile.exists());
@@ -1940,6 +1946,31 @@ fn home_button_releases() {
     assert!(seen.take().is_empty());
     release(Key::Space);
     assert_eq!(seen.take(), [Intent::Setup]);
+    // The hover observer must leave activation to the underlying control.
+    for (label, intent) in [
+        ("Open game", Intent::OpenGame),
+        ("Game setup…", Intent::Setup),
+    ] {
+        let item = button(&ui, label);
+        let origin = item.absolute_position();
+        let position = slint::LogicalPosition::new(
+            origin.x + item.size().width / 2.,
+            origin.y + item.size().height / 2.,
+        );
+        let left = slint::platform::PointerEventButton::Left;
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: left,
+        });
+        assert!(seen.take().is_empty());
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: left,
+        });
+        assert_eq!(seen.take(), [intent]);
+    }
     ui.hide().unwrap();
 }
 
@@ -2413,6 +2444,7 @@ fn desktop_controls_on_the_semantic_backend() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
+            patch: None,
         },
     )
     .unwrap();
@@ -2473,6 +2505,7 @@ fn desktop_controls_on_the_semantic_backend() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
+            patch: None,
         },
     )
     .unwrap();
@@ -2493,6 +2526,7 @@ fn desktop_controls_on_the_semantic_backend() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
+            patch: None,
         },
     )
     .unwrap();
@@ -3154,8 +3188,8 @@ fn theme_roles() {
                 get_text on get_raised, get_text on get_hover, get_secondary on get_background,
                 get_secondary on get_header, get_secondary on get_surface, get_error on get_header,
                 get_error on get_background, get_error on get_surface, get_action_text on get_action,
-                get_selection_text on get_selection, get_control_text on get_raised,
-                get_control_text on get_hover,
+                get_action_text on get_action_hover, get_selection_text on get_selection,
+                get_control_text on get_raised, get_control_text on get_hover,
             );
             pairs!(if high { 4.5 } else { 3. }; get_disabled_text on get_surface);
             pairs!(3.;
@@ -3397,6 +3431,7 @@ fn recent_games_on_home() {
         label: label.into(),
         folder: folder.into(),
         found,
+        ..RecentGame::default()
     };
     let games = |rows: Vec<RecentGame>| ModelRc::new(VecModel::from(rows));
     ui.show().unwrap();
@@ -3463,6 +3498,13 @@ fn recent_games_on_home() {
     button(&ui, "Alpha.z64 (not found)");
     tap(Key::Return);
     assert_eq!(calls.take(), [("open", 0)]);
+    // Its Forget button leaves when the file is found, and focus stays.
+    tap(Key::Tab);
+    ui.get_recent_games()
+        .set_row_data(0, game("New.z64", "/games", true));
+    settle();
+    tap(Key::Return);
+    assert_eq!(calls.take(), [("open", 0)]);
     // After Forget, Open game takes focus when no row is left.
     ui.set_recent_focus(-2);
     ui.set_recent_games(games(Vec::new()));
@@ -3472,6 +3514,19 @@ fn recent_games_on_home() {
     tap(Key::Return);
     assert_eq!(requested.take(), [Intent::OpenGame]);
     assert!(calls.take().is_empty());
+
+    // A patched game says so, and which of its files is missing.
+    let patched = |found: bool| RecentGame {
+        patch: "English.bps".into(),
+        patch_missing: !found,
+        ..game("Alpha.z64", "/games", found)
+    };
+    ui.set_recent_games(games(vec![patched(true), patched(false)]));
+    settle();
+    inside(&ui, "Alpha.z64 with English.bps");
+    let missing = button(&ui, "Alpha.z64 with English.bps (not found)");
+    let description = missing.accessible_description().unwrap();
+    assert!(description.starts_with("Its patch was not found in /games."));
 
     // Nothing starts while another action is under way.
     ui.set_recent_games(games(vec![game("Alpha.z64", "/games", true)]));
@@ -3489,8 +3544,13 @@ fn recent_games_on_home() {
     let kept = directory.path().join("Kept.z64");
     std::fs::write(&kept, b"").unwrap();
     let gone = directory.path().join("Gone.z64");
-    pinch64_player::Recent::add(&profile, &kept).unwrap();
-    pinch64_player::Recent::add(&profile, &gone).unwrap();
+    let played = |path: &std::path::Path| pinch64_player::Played {
+        path: path.to_owned(),
+        digest: None,
+        patch: None,
+    };
+    pinch64_player::Recent::add(&profile, &played(&kept)).unwrap();
+    pinch64_player::Recent::add(&profile, &played(&gone)).unwrap();
     let ui = AppWindow::new().unwrap();
     let app = app::Desktop::connect(
         &ui,
@@ -3500,6 +3560,7 @@ fn recent_games_on_home() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
+            patch: None,
         },
     )
     .unwrap();
@@ -3588,10 +3649,70 @@ fn recent_games_on_home() {
     assert_eq!(ui.get_recent_focus(), -1, "no row took focus");
     assert_eq!(
         pinch64_player::Recent::load(&profile).unwrap().games(),
-        [kept]
+        [played(&kept)]
     );
     app::Desktop::finish(app).unwrap();
     ui.hide().unwrap();
+
+    // Home opens a patched game with its patch. This one is no patch.
+    let ready = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64");
+    let entry = pinch64_player::Played {
+        patch: Some(ready.clone()),
+        ..played(&ready)
+    };
+    let archive = directory.path().join("Two.zip");
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    for name in ["One.z64", "Other.z64"] {
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut writer, &std::fs::read(&ready).unwrap()).unwrap();
+    }
+    writer.finish().unwrap();
+    let zipped = pinch64_player::Played {
+        patch: Some(ready),
+        ..played(&archive)
+    };
+    pinch64_player::Recent::add(&profile, &zipped).unwrap();
+    pinch64_player::Recent::add(&profile, &entry).unwrap();
+    let ui = AppWindow::new().unwrap();
+    let app = app::Desktop::connect(
+        &ui,
+        Startup {
+            profile: profile.clone(),
+            brand: None,
+            game: None,
+            exit_after_game: false,
+            fullscreen: false,
+            patch: None,
+        },
+    )
+    .unwrap();
+    ui.invoke_open_recent(0);
+    assert_eq!(ui.get_game_name(), "overlay.z64 with overlay.z64");
+    for _ in 0..1000 {
+        ui.invoke_observe(false);
+        if !ui.get_screen().waiting && !ui.get_screen().status.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let status = ui.get_screen().status;
+    assert!(status.contains("Couldn’t read this patch"), "{status}");
+    // The game chosen from a ZIP is still named with its patch.
+    ui.invoke_open_recent(1);
+    assert_eq!(ui.get_game_name(), "Two.zip with overlay.z64");
+    for _ in 0..1000 {
+        ui.invoke_observe(false);
+        if ui.get_screen().choosing {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    ui.invoke_choose(ui.get_archive_key(), 0);
+    assert_eq!(ui.get_game_name(), "One.z64 with overlay.z64");
+    app::Desktop::finish(app).unwrap();
 
     // A damaged list warns like other settings, and stays as it was.
     std::fs::write(profile.join("recent.bin"), b"damaged").unwrap();
@@ -3604,6 +3725,7 @@ fn recent_games_on_home() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
+            patch: None,
         },
     )
     .unwrap();

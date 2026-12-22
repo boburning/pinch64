@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import time
 import zipfile
+from contextlib import closing
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -263,42 +264,36 @@ def close_window(session, window):
     session.sync()
 
 
-def boot(binary, directory, timeout=120):
+def boot(binary, directory, session, timeout=120):
     """Boot the public guest and let the player finish a normal window close."""
-    from Xlib import display
-
     rom, save, expected = guest(directory, "boot.z64")
     profile = directory / "profile"
     save = profile / save
     env = player_env()
-    session = display.Display()
-    try:
-        with (directory / "boot.log").open("xb") as log:
-            player = subprocess.Popen(
-                [binary, "--profile", profile, rom], cwd=directory, env=env,
-                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            )
-            try:
-                window, red = wait_for_picture(session, player, save, expected, timeout)
-                if binary.suffix == ".AppImage":
-                    executable = Path(f"/proc/{player.pid}/exe").readlink()
-                    if executable.parts[-2:] != ("bin", "pinch64") or not executable.parent.parent.is_mount():
-                        raise Failure("The player did not run from a mounted AppImage")
-                    print("Observed the player running from the mounted AppImage")
-                close_window(session, window)
-                if player.wait(timeout=30) != 0:
-                    raise Failure(f"Player closed with {player.returncode}")
-                if save.read_bytes() != expected:
-                    raise Failure("Progress changed on close")
-                check_renderer((directory / "boot.log").read_bytes())
-                print("Observed the Slint software renderer")
-                return red
-            finally:
-                if player.poll() is None:
-                    player.kill()
-                    player.wait()
-    finally:
-        session.close()
+    with (directory / "boot.log").open("xb") as log:
+        player = subprocess.Popen(
+            [binary, "--profile", profile, rom], cwd=directory, env=env,
+            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        )
+        try:
+            window, red = wait_for_picture(session, player, save, expected, timeout)
+            if binary.suffix == ".AppImage":
+                executable = Path(f"/proc/{player.pid}/exe").readlink()
+                if executable.parts[-2:] != ("bin", "pinch64") or not executable.parent.parent.is_mount():
+                    raise Failure("The player did not run from a mounted AppImage")
+                print("Observed the player running from the mounted AppImage")
+            close_window(session, window)
+            if player.wait(timeout=30) != 0:
+                raise Failure(f"Player closed with {player.returncode}")
+            if save.read_bytes() != expected:
+                raise Failure("Progress changed on close")
+            check_renderer((directory / "boot.log").read_bytes())
+            print("Observed the Slint software renderer")
+            return red
+        finally:
+            if player.poll() is None:
+                player.kill()
+                player.wait()
 
 
 def press(session, keys):
@@ -334,7 +329,7 @@ def player_window(session, player, timeout):
     raise Failure("The player window did not appear")
 
 
-def launch(binary, directory, timeout=120):
+def launch(binary, directory, session, timeout=120):
     """Start the player as a launcher would, with --exit-after-game.
 
     A game in a path with spaces and non-ASCII names runs until End game
@@ -342,7 +337,7 @@ def launch(binary, directory, timeout=120):
     the player then exits with 0. A missing game keeps the window and its
     message until the window closes, then exits with 3.
     """
-    from Xlib import X, display
+    from Xlib import X
 
     folder = directory / "Spiele und ゲーム"
     folder.mkdir()
@@ -350,50 +345,46 @@ def launch(binary, directory, timeout=120):
     profile = directory / "launcher profile"
     save = profile / save
     env = player_env()
-    session = display.Display()
-    try:
-        # Without a window manager, --fullscreen only has to keep the route working.
-        cases = (("end", ["--fullscreen", rom], 0), ("close", [rom], 0),
-                 ("missing", [folder / "missing.z64"], 3))
-        for case, game, status in cases:
-            with (directory / "launch.log").open("ab") as log:
-                player = subprocess.Popen(
-                    [binary, "--profile", profile, "--exit-after-game", *game], cwd=directory,
-                    env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                )
+    # Without a window manager, --fullscreen only has to keep the route working.
+    cases = (("end", ["--fullscreen", rom], 0), ("close", [rom], 0),
+             ("missing", [folder / "missing.z64"], 3))
+    for case, game, status in cases:
+        with (directory / "launch.log").open("ab") as log:
+            player = subprocess.Popen(
+                [binary, "--profile", profile, "--exit-after-game", *game], cwd=directory,
+                env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            )
+        try:
+            if case == "end":
+                window, _ = wait_for_picture(session, player, save, expected, timeout)
+                session.set_input_focus(window, X.RevertToParent, X.CurrentTime)
+                session.sync()
+                time.sleep(0.5)
+                press(session, ["Escape"])
+                # Let the pause menu open, then Tab past Fullscreen to End game.
+                time.sleep(1.5)
+                press(session, ["Tab", "Tab", "Return"])
+            elif case == "close":
+                window, _ = wait_for_picture(session, player, save, expected, timeout)
+                close_window(session, window)
+            else:
+                window = player_window(session, player, timeout)
+                time.sleep(2)
+                if player.poll() is not None:
+                    raise Failure("The player left without showing why the game failed")
+                close_window(session, window)
             try:
-                if case == "end":
-                    window, _ = wait_for_picture(session, player, save, expected, timeout)
-                    session.set_input_focus(window, X.RevertToParent, X.CurrentTime)
-                    session.sync()
-                    time.sleep(0.5)
-                    press(session, ["Escape"])
-                    # Let the pause menu open, then Tab past Fullscreen to End game.
-                    time.sleep(1.5)
-                    press(session, ["Tab", "Tab", "Return"])
-                elif case == "close":
-                    window, _ = wait_for_picture(session, player, save, expected, timeout)
-                    close_window(session, window)
-                else:
-                    window = player_window(session, player, timeout)
-                    time.sleep(2)
-                    if player.poll() is not None:
-                        raise Failure("The player left without showing why the game failed")
-                    close_window(session, window)
-                try:
-                    player.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    raise Failure(f"The launched player did not exit ({case})") from None
-                if player.returncode != status:
-                    raise Failure(f"A launched game ended with {player.returncode}, not {status} ({case})")
-                if case != "missing" and save.read_bytes() != expected:
-                    raise Failure(f"Progress changed when the launched game ended ({case})")
-            finally:
-                if player.poll() is None:
-                    player.kill()
-                    player.wait()
-    finally:
-        session.close()
+                player.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                raise Failure(f"The launched player did not exit ({case})") from None
+            if player.returncode != status:
+                raise Failure(f"A launched game ended with {player.returncode}, not {status} ({case})")
+            if case != "missing" and save.read_bytes() != expected:
+                raise Failure(f"Progress changed when the launched game ended ({case})")
+        finally:
+            if player.poll() is None:
+                player.kill()
+                player.wait()
 
 
 def main():
@@ -415,11 +406,16 @@ def main():
             if args.boot or args.executable:
                 if not sys.platform.startswith("linux") or (args.boot and binary.name == "pinch64.exe"):
                     raise Failure("Boot checks require Linux and a Linux player")
-                red = boot(binary, work)
-                print(f"Matched 32 KiB SRAM, observed {red:.0%} red and closed normally")
-                launch(binary, work)
-                print("A launched game exited with 0 after End game and after a close, "
-                      "and a missing one with 3")
+                from Xlib import display
+
+                # Closing the last client resets Xvfb. A new connection for
+                # the launcher check can be lost during that reset.
+                with closing(display.Display()) as session:
+                    red = boot(binary, work, session)
+                    print(f"Matched 32 KiB SRAM, observed {red:.0%} red and closed normally")
+                    launch(binary, work, session)
+                    print("A launched game exited with 0 after End game and after a close, "
+                          "and a missing one with 3")
     except (Failure, ImportError, OSError, ValueError, subprocess.SubprocessError,
             tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"check_player: {error}", file=sys.stderr)

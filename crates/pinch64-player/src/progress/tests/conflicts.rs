@@ -759,3 +759,42 @@ fn importing_a_retained_card_skips_its_busy_or_occupied_slot() {
     assert_eq!(fs::read(&fourth.data).unwrap(), current.as_slice());
     assert_eq!(fs::read(&source).unwrap(), bytes.as_slice());
 }
+
+#[test]
+fn a_patched_game_keeps_its_progress_apart_from_the_original() {
+    let scratch = scratch("patched-progress");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pinch64-headless/tests/fixtures/libdragon-overlay");
+    let game = fixture.join("overlay.z64");
+    let profile = scratch.0.join("profile");
+    let original = open_image(&game);
+    let patched = || {
+        let patch = fixture.join("patched.bps");
+        pinch64_host::content::patched(&original, &patch, &AtomicBool::new(false)).unwrap()
+    };
+    let (own, first) = (
+        SavePaths::cartridge(&profile, &patched()).data,
+        SavePaths::cartridge(&profile, &original).data,
+    );
+    assert_ne!(own, first);
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(&own, [0x51; 512]).unwrap();
+    let open = |image| {
+        Progress::boot(
+            image,
+            &game,
+            &profile,
+            LaunchHardware::default(),
+            NO_PAKS,
+            [None; PORTS],
+            42,
+            &Default::default(),
+        )
+        .unwrap()
+        .0
+    };
+    assert_eq!(open(patched()).save(), Some(&[0x51; 512][..]));
+    // The original has no save board, and sees nothing of the other's.
+    assert_eq!(open(open_image(&game)).save(), None);
+    assert!(!first.exists());
+}

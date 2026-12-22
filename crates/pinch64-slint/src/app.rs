@@ -22,6 +22,8 @@ use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
 use crate::{AppWindow, Intent, Question, Screen, video};
 
+mod artwork;
+pub(crate) mod brand;
 mod cards;
 mod copies;
 mod diagnostics;
@@ -140,6 +142,8 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::ArchiveLimit => text.get_archive_limit(),
         Problem::ArchiveNoGame => text.get_archive_no_game(),
         Problem::ArchiveChanged => text.get_archive_changed(),
+        Problem::ReadPatch => text.get_read_patch(),
+        Problem::OtherPatch => text.get_other_patch(),
         Problem::OptionalExpansionRenderer => text.get_optional_expansion_renderer(),
         Problem::UnmatchedSave => text.get_unmatched_save(),
         Problem::SaveSize => text.get_save_size(),
@@ -230,22 +234,7 @@ impl Desktop {
         {
             ui.set_settings_warning(ui.global::<crate::PlayerMessages>().get_read_settings());
         }
-        if let Some(dir) = launch.brand {
-            // A partial or unreadable preview keeps the bundled defaults.
-            let image = |name: &str| Image::load_from_path(&dir.join(name));
-            if let Ok(icon) = image("icons/pinch64-256.png") {
-                ui.set_app_icon(icon);
-            }
-            if let Ok(mark) = image("wordmarks/pinch64-flat.svg") {
-                ui.set_light_wordmark(mark);
-            }
-            if let Ok(mark) = image("wordmarks/pinch64-flat-dark.svg") {
-                ui.set_dark_wordmark(mark);
-            }
-            if let Ok(mascot) = image("illustrations/mascot-384.png") {
-                ui.set_mascot(mascot);
-            }
-        }
+        brand::connect(ui, launch.brand.as_deref());
         let weak = || (Rc::downgrade(&desktop), ui.as_weak());
         let (state, window) = weak();
         ui.on_observe(move |devices| {
@@ -319,7 +308,8 @@ impl Desktop {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                 if matches!(
                     action,
-                    crate::SetupAction::OpenPaused
+                    crate::SetupAction::OpenPatched
+                        | crate::SetupAction::OpenPaused
                         | crate::SetupAction::OpenBuffered
                         | crate::SetupAction::ImportSave
                         | crate::SetupAction::RestoreCard
@@ -392,7 +382,8 @@ impl Desktop {
                     && let Some(name) = desktop.view.archive_labels.get(index).cloned()
                     && desktop.player.request(Action::Select { request, index })
                 {
-                    ui.set_game_name(name.into());
+                    let patch = desktop.recents.opening_patch();
+                    ui.set_game_name(launch::game_name(&ui, &name, patch));
                     desktop.observe(&ui, false);
                 }
             }
@@ -429,6 +420,7 @@ impl Desktop {
         if let Some(game) = launch.game {
             let (state, window) = weak();
             let fullscreen = launch.fullscreen;
+            let patch = launch.patch;
             Timer::single_shot(Duration::ZERO, move || {
                 if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                     let mut desktop = state.borrow_mut();
@@ -436,7 +428,7 @@ impl Desktop {
                     if fullscreen {
                         desktop.start_fullscreen = launch::StartFullscreen::Asked;
                     }
-                    if !desktop.open(&ui, game, GameOpen::CommandLine) {
+                    if !desktop.open(&ui, game, patch, GameOpen::CommandLine) {
                         desktop.start_fullscreen = launch::StartFullscreen::Off;
                         desktop.exit_after.refused();
                         // Show the way back at once.
@@ -446,6 +438,28 @@ impl Desktop {
             });
         }
         Ok(desktop)
+    }
+
+    /// Missing recent games can have moved within the games folder.
+    fn find_moved(&mut self) {
+        if self.view.phase != Phase::Home {
+            self.library.rest();
+        } else if self.view.pending == Pending::None && !self.closing {
+            let library = &self.library;
+            if self
+                .recents
+                .relocate(&self.profile, |digest| library.locate(digest))
+            {
+                self.show_recents();
+            }
+            // Also when the last check was left before it could tell.
+            if !self.library.showing()
+                && (self.recents.wants_search()
+                    || self.recents.any_gone() && self.library.interrupted())
+            {
+                self.library.search_hidden(&self.profile);
+            }
+        }
     }
 
     fn show_recents(&mut self) {
@@ -463,7 +477,7 @@ impl Desktop {
         // A missing game may be back. The worker finds out, as it does for a
         // picked file, and a failure looks for the file again.
         self.listed_open = true;
-        self.open(ui, game, GameOpen::Listed);
+        self.open(ui, game.path, game.patch, GameOpen::Listed);
     }
 
     fn forget_recent(&mut self, ui: &AppWindow, row: usize) {
@@ -709,6 +723,11 @@ impl Desktop {
                     _ => speed.toggle_fast_audio(),
                 };
                 self.speed_saving = self.player.change_speed(&self.profile, next);
+                // The menu waits for the save. Leave focus on this row
+                // instead of returning it to Resume.
+                if self.speed_saving {
+                    self.progress.focus = intent;
+                }
                 self.speed_saving
             }
             Intent::Gamepads if self.gamepads.open(&self.view) => {
@@ -943,10 +962,9 @@ impl Desktop {
                 // A worker failure explains itself.
                 _ => {}
             }
+            self.progress.speed_saved(next.edit_result);
         }
-        let recents = self
-            .recents
-            .observe(&self.profile, next.phase, next.pending);
+        let recents = self.recents.observe(&self.profile, &next);
         // A drive may have returned during play.
         if next.phase == Phase::Home && self.view.phase != Phase::Home {
             self.recents.look();
@@ -1158,5 +1176,7 @@ impl Desktop {
         if ui.get_screen() != screen {
             ui.set_screen(screen);
         }
+        // After the check above has shown what it found.
+        self.find_moved();
     }
 }

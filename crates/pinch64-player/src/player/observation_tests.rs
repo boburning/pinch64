@@ -202,7 +202,7 @@ fn startup_wait_belongs_to_the_accepted_request_and_ends_at_shutdown() {
         })
         .unwrap();
         let open = |player: &mut Player| {
-            player.open_during_startup(PathBuf::from("game"), PathBuf::from("profile"))
+            player.open_during_startup(PathBuf::from("game"), None, PathBuf::from("profile"))
         };
         assert!(open(&mut player));
         prepared.recv_timeout(limit).unwrap();
@@ -252,7 +252,7 @@ fn unreadable_startup_game_finishes_before_window_ready() {
         let _ = send.send(());
     })
     .unwrap();
-    assert!(player.open_during_startup(PathBuf::new(), PathBuf::new()));
+    assert!(player.open_during_startup(PathBuf::new(), None, PathBuf::new()));
     wakes.recv_timeout(Duration::from_secs(5)).unwrap();
     let failed = player.observe(false);
     assert_eq!(failed.phase, Phase::Home);
@@ -265,5 +265,58 @@ fn unreadable_startup_game_finishes_before_window_ready() {
     let next = player.observe(false);
     assert_eq!(next.revision.request, 2);
     assert_eq!(next.problem, Problem::ReadGame);
+    player.finish().unwrap();
+}
+
+#[test]
+fn a_patch_that_can_not_be_used_starts_nothing() {
+    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pinch64-headless/tests/fixtures");
+    let patch = fixtures.join("libdragon-overlay/patched.bps");
+    let game = fixtures.join("libdragon-overlay/overlay.z64");
+    let other = fixtures.join("libdragon-crash/crash.z64");
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let (send, wakes) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = send.send(());
+    })
+    .unwrap();
+    for (game, patch, problem) in [
+        (&other, &patch, Problem::OtherPatch),
+        (&game, &game, Problem::ReadPatch),
+        (
+            &game,
+            &directory.path().join("gone.bps"),
+            Problem::ReadPatch,
+        ),
+        (
+            &directory.path().join("gone.z64"),
+            &patch,
+            Problem::ReadGame,
+        ),
+    ] {
+        assert!(player.open_patched(game.clone(), patch.clone(), profile.clone()));
+        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+        let view = player.observe(false);
+        assert_eq!((view.phase, view.pending), (Phase::Home, Pending::None));
+        assert_eq!(view.problem, problem);
+    }
+    assert!(!profile.exists());
+
+    // The patched game asks for its own save. The original stays known by
+    // its own digest, so a list can find its file again.
+    let hex = |digest: [u8; 32]| digest.map(|byte| format!("{byte:02x}")).concat();
+    const ORIGINAL: &str = "bdb794689cbcd3bd1b7767745ddd1195167eab708e82260595f18dde954d87a7";
+    const PATCHED: &str = "a527865b0c2ef69f5c83890067ff77821ac9266354f570730bd915a753efd8fe";
+    std::fs::create_dir_all(profile.join("saves")).unwrap();
+    std::fs::write(profile.join(format!("saves/{PATCHED}.sav")), b"short").unwrap();
+    assert!(player.open_patched(game.clone(), patch, profile));
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    let view = player.observe(false);
+    assert_eq!(view.problem, Problem::SaveSize);
+    assert_eq!(hex(view.source_digest), ORIGINAL);
+    assert_eq!(hex(view.save_digest), PATCHED);
     player.finish().unwrap();
 }

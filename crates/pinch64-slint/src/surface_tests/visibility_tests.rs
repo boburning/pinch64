@@ -713,9 +713,28 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
 }
 
 #[test]
+fn the_embedded_mascot_can_be_filtered_at_display_size() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    crate::app::brand::connect(&ui, None);
+    // The bundled image must support pixel readback on both sides of
+    // its original size. A synthetic RGBA buffer alone can't prove that.
+    let original = ui.get_mascot();
+    assert_eq!((original.size().width, original.size().height), (384, 480));
+    for (width, height) in [(224, 280), (448, 560)] {
+        let fitted = ui.invoke_fit_mascot(original.clone(), width);
+        assert_eq!(
+            (fitted.size().width, fitted.size().height),
+            (width as u32, height)
+        );
+    }
+}
+
+#[test]
 fn home_artwork_yields_to_controls_and_messages() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
+    crate::app::brand::connect(&ui, None);
     let home = Screen {
         home: true,
         ..Default::default()
@@ -1249,6 +1268,7 @@ fn compact_games_folder_reveals_each_action() {
         assert_eq!(row.accessible_item_selected(), Some(true));
         keystroke(&ui, Key::Tab);
         for name in [
+            "Add picture…",
             "Done",
             "Choose folder…",
             "Check again",
@@ -1268,7 +1288,7 @@ fn compact_games_folder_reveals_each_action() {
             assert_eq!((action, row), (crate::LibraryAction::Open, 0));
             count.set(count.get() + 1);
         });
-        for _ in 0..6 {
+        for _ in 0..7 {
             keystroke(&ui, Key::Backtab);
             draw(&ui);
         }
@@ -1562,5 +1582,87 @@ fn the_search_cursor_stays_in_view() {
             }
         }
     }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn repeated_speed_changes_stay_on_their_row() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let paused = Screen {
+        paused: true,
+        can_resume: true,
+        speed_editable: true,
+        ..Default::default()
+    };
+    ui.set_screen(paused.clone());
+    ui.set_progress(ProgressView {
+        focus: Intent::Resume,
+        ready: true,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    // Resume is first; the limit is the eighth row after it.
+    for _ in 0..7 {
+        keystroke(&ui, Key::Tab);
+    }
+    for row in [Intent::FastLimit, Intent::SlowSpeed, Intent::FastAudio] {
+        keystroke(&ui, Key::Tab);
+        for _ in 0..2 {
+            keystroke(&ui, Key::Space);
+            assert_eq!(requests.take(), [row]);
+            // Saving disables the whole menu, then returns it.
+            ui.set_progress(ProgressView {
+                focus: row,
+                ready: true,
+                ..Default::default()
+            });
+            ui.set_screen(Screen {
+                waiting: true,
+                speed_editable: false,
+                ..paused.clone()
+            });
+            draw(&ui);
+            ui.set_screen(paused.clone());
+            draw(&ui);
+        }
+    }
+    // A failed save explains itself at the top of the list, in view.
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [Intent::FastAudio]);
+    ui.set_screen(Screen {
+        waiting: true,
+        speed_editable: false,
+        ..paused.clone()
+    });
+    draw(&ui);
+    ui.set_progress(ProgressView {
+        focus: Intent::Resume,
+        ready: true,
+        ..Default::default()
+    });
+    let reason = "Couldn’t save the speed setting.";
+    ui.set_screen(Screen {
+        status: reason.into(),
+        ..paused
+    });
+    // Resume takes focus after the first pass, and the list follows it.
+    draw(&ui);
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let message = ElementHandle::find_by_accessible_label(&ui, reason)
+        .next()
+        .expect("the reason is shown");
+    let top = message.absolute_position().y - list.absolute_position().y;
+    assert!(top >= -1. && top + message.size().height <= list.size().height + 1.);
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [Intent::Resume]);
     ui.hide().unwrap();
 }

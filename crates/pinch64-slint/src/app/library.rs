@@ -2,9 +2,11 @@
 
 //! The games folder panel. All reading of the folder happens on a thread
 //! that nothing joins, because a dead network drive can hold it for
-//! minutes. It checks files only while the panel is open.
+//! minutes. It checks files while the panel is open, and on Home when a
+//! recent game is missing.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,13 +14,15 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use pinch64_player::Favorites;
+use pinch64_player::artwork::ArtworkError;
 use pinch64_player::library::{Game, Index, Kind, ScanError};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, ModelRc, SharedString, StandardListViewItem, VecModel};
 
 use super::Desktop;
+use super::artwork::Pictures;
 use super::launch::GameOpen;
-use crate::{AppWindow, LibraryAction, LibraryStatus, LibraryView, PlayerMessages};
+use crate::{AppWindow, LibraryAction, LibraryStatus, LibraryView, PictureState, PlayerMessages};
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -169,11 +173,20 @@ pub(super) struct Library {
     /// The search, as lowercase words.
     words: Vec<String>,
     favorites: Favorites,
+    pictures: Pictures,
     selected: Option<Game>,
     revision: u64,
     status: LibraryStatus,
+    /// A check has ended since Home was last left, so its games are there.
+    fresh: bool,
+    /// The panel was left before its check ended.
+    interrupted: bool,
     /// Why the last choice failed. It hides the status until the next try.
     trouble: Option<LibraryStatus>,
+    /// Why the pictures of these games were not changed. Each stays until its
+    /// game was selected with it, and then no longer is.
+    picture_troubles: BTreeMap<[u8; 32], LibraryStatus>,
+    picture_trouble_shown: Option<[u8; 32]>,
     view: LibraryView,
 }
 
@@ -181,10 +194,12 @@ impl Library {
     pub(super) fn load(profile: &Path, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let folder = pinch64_player::load_folder(profile);
         let favorites = Favorites::load(profile);
+        let wake: Wake = Arc::new(wake);
         Self {
             readable: folder.is_ok() && favorites.is_ok(),
             folder: folder.unwrap_or_default(),
-            wake: Arc::new(wake),
+            pictures: Pictures::new(profile, wake.clone()),
+            wake,
             check: None,
             workers: Vec::new(),
             waiting: None,
@@ -195,7 +210,11 @@ impl Library {
             selected: None,
             revision: 0,
             status: LibraryStatus::default(),
+            fresh: false,
+            interrupted: false,
             trouble: None,
+            picture_troubles: BTreeMap::new(),
+            picture_trouble_shown: None,
             view: LibraryView::default(),
         }
     }
@@ -220,12 +239,44 @@ impl Library {
         self.begin(profile);
     }
 
+    /// Check the folder without the panel, unless it is open.
+    pub(super) fn search_hidden(&mut self, profile: &Path) {
+        if !self.showing() && self.folder.is_some() {
+            self.begin(profile);
+        }
+    }
+
+    /// A game plays. Leave the drive to it.
+    pub(super) fn rest(&mut self) {
+        self.fresh = false;
+        self.interrupted = false;
+        if !self.showing() {
+            self.check = None;
+            self.waiting = None;
+        }
+    }
+
+    pub(super) fn interrupted(&self) -> bool {
+        self.interrupted
+    }
+
+    /// Where the last check found this game.
+    pub(super) fn locate(&self, wanted: &[u8; 32]) -> Option<&Path> {
+        self.games
+            .iter()
+            .find(|game| self.fresh && !game.missing && digest(game).as_ref() == Some(wanted))
+            .map(|game| &*game.path)
+    }
+
     fn begin(&mut self, profile: &Path) {
         // Cancel the last one before a new one can store its index.
         self.check = None;
         self.waiting = None;
         self.view.folder = SharedString::default();
         self.trouble = None;
+        self.drop_shown_trouble();
+        self.fresh = false;
+        self.interrupted = false;
         self.status = LibraryStatus::Ready;
         self.arrange();
         let Some(folder) = &self.folder else { return };
@@ -259,6 +310,7 @@ impl Library {
     /// Closing the panel stops its check. The next one goes on from the last
     /// index that was stored.
     pub(super) fn close(&mut self, focus: bool) {
+        self.interrupted = self.status == LibraryStatus::Checking;
         self.check = None;
         self.waiting = None;
         self.words.clear();
@@ -325,6 +377,7 @@ impl Library {
             .collect();
         if words != self.words {
             self.words = words;
+            self.drop_shown_trouble();
             self.arrange();
         }
     }
@@ -363,6 +416,7 @@ impl Library {
         });
         let Some(news) = news else { return false };
         self.status = news.status;
+        self.fresh = matches!(news.status, LibraryStatus::Ready | LibraryStatus::Partial);
         self.view.done = news.done as i32;
         self.view.total = news.total as i32;
         let Some(games) = news.games else {
@@ -377,15 +431,102 @@ impl Library {
         self.selected = self.game(row).cloned();
     }
 
+    /// Whether the selected game can get a picture. The caller then asks for
+    /// the file. Each action is refused when the button said something else.
+    fn can_add_picture(&mut self, row: usize) -> Option<[u8; 32]> {
+        let id = self.game(row).and_then(digest)?;
+        if self.selected.as_ref().and_then(digest) != Some(id)
+            || self.pictures.state() != PictureState::None
+        {
+            return None;
+        }
+        if !self.pictures.can_add() {
+            self.refuse_picture(id, LibraryStatus::PictureBusy);
+            return None;
+        }
+        Some(id)
+    }
+
+    fn remove_picture(&mut self, row: usize) {
+        if let Some(id) = self.game(row).and_then(digest)
+            && self.selected.as_ref().and_then(digest) == Some(id)
+            && self.pictures.state() == PictureState::Shown
+        {
+            self.picture_troubles.remove(&id);
+            if !self.pictures.remove(id) {
+                self.refuse_picture(id, LibraryStatus::PictureNotSaved);
+            }
+        }
+    }
+
+    /// Why a press just now changed no picture. It replaces older troubles.
+    fn refuse_picture(&mut self, game: [u8; 32], trouble: LibraryStatus) {
+        self.trouble = None;
+        self.add_picture_trouble(game, trouble);
+    }
+
+    /// A new one was not seen yet, even if the last one of this game was.
+    fn add_picture_trouble(&mut self, game: [u8; 32], trouble: LibraryStatus) {
+        self.picture_troubles.insert(game, trouble);
+        self.picture_trouble_shown.take_if(|shown| *shown == game);
+    }
+
+    fn drop_shown_trouble(&mut self) {
+        if let Some(game) = self.picture_trouble_shown.take() {
+            self.picture_troubles.remove(&game);
+        }
+    }
+
+    fn observe_picture(&mut self, id: Option<[u8; 32]>) {
+        // Before a new failure of that game arrives.
+        if self.picture_trouble_shown != id {
+            self.drop_shown_trouble();
+        }
+        for (game, error) in self.pictures.observe() {
+            let trouble = match error {
+                ArtworkError::Source => LibraryStatus::PictureNotRead,
+                ArtworkError::Profile => LibraryStatus::PictureNotSaved,
+            };
+            self.add_picture_trouble(game, trouble);
+        }
+        self.pictures.want(id);
+        self.view.picture = self.pictures.state();
+        // Its game alone shows a failure, also over what a search found.
+        if let Some(id) = id
+            && let Some(trouble) = self.picture_troubles.get(&id)
+            && self.trouble.is_none()
+        {
+            self.view.status = *trouble;
+            self.picture_trouble_shown = Some(id);
+        }
+    }
+
+    fn project_picture(&self, ui: &AppWindow) {
+        let image = self.pictures.image().cloned().unwrap_or_default();
+        if ui.get_library_picture() != image {
+            ui.set_library_picture(image);
+        }
+    }
+
     fn shown_status(&self) -> LibraryStatus {
         self.trouble.unwrap_or(self.status)
     }
 
     pub(super) fn project(&mut self, ui: &AppWindow) -> bool {
         let mut rows = self.observe();
+        if !self.showing() && !ui.get_library().showing {
+            // Nothing shows a check for a recent game, and its rows must not
+            // cancel a key press on Home.
+            self.view.key = ui.get_library().key;
+            rows = false;
+        }
         self.view.status = self.shown_status();
         let selected = self.selected.as_ref().and_then(|game| self.find(game));
         self.view.selected = selected.map_or(-1, |row| row as i32);
+        let game = selected.and_then(|row| self.game(row));
+        let id = game.and_then(digest).filter(|_| self.showing());
+        self.observe_picture(id);
+        self.project_picture(ui);
         let game = selected.and_then(|row| self.game(row));
         let several = game.is_some_and(|game| game.kind == Kind::Several);
         let favorite = game.is_some_and(|game| self.is_favorite(game));
@@ -508,6 +649,23 @@ impl Desktop {
                     desktop.library.toggle_favorite(&desktop.profile, row);
                 }
             }
+            LibraryAction::AddPicture | LibraryAction::RemovePicture => {
+                let row = usize::try_from(row)
+                    .ok()
+                    .filter(|_| desktop.library.view.key == key);
+                match row {
+                    None => {}
+                    Some(row) if action == LibraryAction::RemovePicture => {
+                        desktop.library.remove_picture(row);
+                    }
+                    Some(row) => {
+                        if let Some(game) = desktop.library.can_add_picture(row) {
+                            Self::choose_picture(state, desktop, ui, game);
+                            desktop.publish_keys();
+                        }
+                    }
+                }
+            }
             LibraryAction::Open => {
                 // Rows can change between a key press and its action.
                 let game = usize::try_from(row)
@@ -519,7 +677,7 @@ impl Desktop {
                     // Home shows a failure, on Open game.
                     desktop.library.close(false);
                     desktop.listed_open = true;
-                    desktop.open(ui, game.path, GameOpen::Listed);
+                    desktop.open(ui, game.path, None, GameOpen::Listed);
                 }
             }
             LibraryAction::ChooseFolder => {
@@ -528,6 +686,53 @@ impl Desktop {
             }
         }
         desktop.observe(ui, false);
+    }
+
+    fn choose_picture(
+        state: &Rc<RefCell<Self>>,
+        desktop: &mut Self,
+        ui: &AppWindow,
+        game: [u8; 32],
+    ) {
+        if !ui.window().has_winit_window() {
+            desktop
+                .library
+                .refuse_picture(game, LibraryStatus::NoPicker);
+            return;
+        }
+        desktop.picking = true;
+        let parent = ui.clone_strong();
+        let weak = Rc::downgrade(state);
+        let text = ui.global::<PlayerMessages>();
+        let (title, kind) = (text.get_picture_title(), text.get_picture_files());
+        let task = slint::spawn_local(async move {
+            let file = rfd::AsyncFileDialog::new()
+                .set_parent(&parent.window().window_handle())
+                .set_title(title.as_str())
+                .add_filter(kind.as_str(), &["png", "jpg", "jpeg", "PNG", "JPG", "JPEG"])
+                .pick_file()
+                .await;
+            let Some(state) = weak.upgrade() else { return };
+            let mut desktop = state.borrow_mut();
+            let desktop = &mut *desktop;
+            desktop.picking = false;
+            if let Some(file) = file
+                && !desktop.closing
+                && desktop.library.showing()
+            {
+                desktop.library.trouble = None;
+                desktop.library.picture_troubles.remove(&game);
+                desktop.library.pictures.add(game, file.path().to_owned());
+            }
+            desktop.publish_keys();
+            desktop.observe(&parent, false);
+        });
+        if task.is_err() {
+            desktop.picking = false;
+            desktop
+                .library
+                .refuse_picture(game, LibraryStatus::NoPicker);
+        }
     }
 
     fn choose_folder(state: &Rc<RefCell<Self>>, desktop: &mut Self, ui: &AppWindow) {
@@ -734,5 +939,108 @@ mod tests {
         finish(&mut library);
         assert_eq!(library.status, LibraryStatus::Ready);
         assert_eq!(library.games, []);
+    }
+
+    #[test]
+    fn only_a_finished_check_since_the_last_game_tells_where_a_game_is() {
+        let fixture = Fixture::new();
+        let game = fixture.folder.join("One.z64");
+        let mut library = Library::load(&fixture.profile, || {});
+        library.search_hidden(&fixture.profile);
+        finish(&mut library);
+        let id = digest(&library.games[0]).unwrap();
+        assert!(!library.showing());
+        assert_eq!(library.locate(&id), Some(&*game));
+        assert_eq!(library.locate(&[0; 32]), None);
+        library.rest();
+        assert_eq!(library.locate(&id), None);
+
+        // Neither the stored list nor a file that is gone says where it is.
+        let (mut library, stops, turn) = held(&fixture.profile);
+        library.search_hidden(&fixture.profile);
+        stops.recv().unwrap();
+        library.observe();
+        assert_eq!((library.games.len(), library.locate(&id)), (1, None));
+        std::fs::rename(&fixture.folder, fixture.profile.join("away")).unwrap();
+        drop(turn);
+        finish(&mut library);
+        assert_eq!(library.status, LibraryStatus::Unreachable);
+        assert_eq!((library.games.len(), library.locate(&id)), (1, None));
+    }
+
+    #[test]
+    fn a_game_stops_a_hidden_check_but_not_one_in_the_panel() {
+        let fixture = Fixture::new();
+        let (mut library, stops, turn) = held(&fixture.profile);
+        library.search_hidden(&fixture.profile);
+        stops.recv().unwrap();
+        let cancel = library.check.as_ref().unwrap().cancel.clone();
+        library.rest();
+        assert!(cancel.load(Ordering::Relaxed) && !library.interrupted());
+        library.show(&fixture.profile);
+        // The panel has its own check, which this does not replace.
+        library.search_hidden(&fixture.profile);
+        library.rest();
+        assert!(library.showing() && library.waiting.is_some());
+        library.close(true);
+        assert!(library.interrupted());
+        drop(turn);
+        library.search_hidden(&fixture.profile);
+        assert!(!library.interrupted());
+        finish(&mut library);
+        library.close(true);
+        assert!(!library.interrupted());
+    }
+
+    #[test]
+    fn each_game_shows_why_its_own_picture_failed() {
+        let fixture = Fixture::new();
+        let mut library = Library::load(&fixture.profile, || {});
+        let games = [[1; 32], [2; 32], [3; 32]];
+        let status = |id: Option<[u8; 32]>, library: &mut Library| {
+            library.view.status = LibraryStatus::Ready;
+            library.observe_picture(id);
+            library.view.status
+        };
+        for game in games {
+            library.pictures.add(game, fixture.folder.join("gone.png"));
+        }
+        // They all fail while the panel is closed, and it opens after that.
+        for _ in 0..2000 {
+            status(None, &mut library);
+            if library.picture_troubles.len() == games.len() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        library.begin(&fixture.profile);
+        for game in &games[..2] {
+            for _ in 0..2 {
+                let seen = status(Some(*game), &mut library);
+                assert_eq!(seen, LibraryStatus::PictureNotRead);
+            }
+        }
+        // It was seen, so it is gone once its game is left or on a search.
+        assert_eq!(status(Some(games[0]), &mut library), LibraryStatus::Ready);
+        let seen = status(Some(games[2]), &mut library);
+        assert_eq!(seen, LibraryStatus::PictureNotRead);
+        library.search("one");
+        assert_eq!(status(Some(games[2]), &mut library), LibraryStatus::Ready);
+
+        // A press shows its failure over an older trouble of the panel.
+        library.trouble = Some(LibraryStatus::FavoriteNotSaved);
+        library.refuse_picture(games[0], LibraryStatus::PictureBusy);
+        let seen = status(Some(games[0]), &mut library);
+        assert_eq!(seen, LibraryStatus::PictureBusy);
+        // The next failure waits for its game while a trouble hides it.
+        library.trouble = Some(LibraryStatus::FavoriteNotSaved);
+        library.add_picture_trouble(games[0], LibraryStatus::PictureNotRead);
+        for id in [Some(games[0]), Some(games[1])] {
+            let seen = status(id, &mut library);
+            assert_ne!(seen, LibraryStatus::PictureNotRead);
+        }
+        library.trouble = None;
+        let seen = status(Some(games[0]), &mut library);
+        assert_eq!(seen, LibraryStatus::PictureNotRead);
     }
 }

@@ -3813,11 +3813,13 @@ name = "pinch64-player"
 version = "0.1.0"
 dependencies = [
  "getrandom",
+ "image",
  "pinch64-core",
  "pinch64-host",
  "pinch64-sdl",
  "png",
  "sdl3",
+ "tempfile",
  "zip",
 ]
 
@@ -3855,6 +3857,7 @@ dependencies = [
  "i-slint-backend-selector",
  "i-slint-backend-testing",
  "i-slint-compiler",
+ "image",
  "pinch64-player",
  "rfd",
  "serde_json",

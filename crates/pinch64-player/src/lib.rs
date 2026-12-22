@@ -19,6 +19,7 @@ macro_rules! report_error {
     }};
 }
 
+pub mod artwork;
 mod audio;
 mod player;
 mod progress;
@@ -36,7 +37,7 @@ pub use pinch64_sdl::gamepad::PORTS;
 pub use pinch64_sdl::keyboard::Layout as KeyLayout;
 pub use pinch64_sdl::library::{load_folder, save_folder};
 pub use pinch64_sdl::pad_bindings::ACTION_BUTTONS;
-pub use pinch64_sdl::recent::{self, Recent};
+pub use pinch64_sdl::recent::{self, Played, Recent};
 pub use pinch64_sdl::speed::{self, Settings as SpeedSettings};
 pub use pinch64_sdl::window::Settings as WindowSettings;
 pub use player::{

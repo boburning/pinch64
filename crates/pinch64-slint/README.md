@@ -62,6 +62,10 @@ mascot overrides its bundled counterpart for that run. Missing or unreadable
 files leave the defaults in place. The executable and AppImage icons stay
 the same.
 
+Primary actions such as **Open game** use coral on dark desktops and deep
+red on light desktops. High contrast keeps the system highlight colors
+where available and uses a square focus outline.
+
 ## Start and finish a session
 
 1. Choose **Open game** or append the quoted game path to the launch
@@ -92,9 +96,18 @@ cancelled, so a network drive that does not answer holds up neither Home
 nor the other games. A game counts as there until its check says
 otherwise. Opening a game from a drive that does not answer still waits
 for the system to give up, like any other open. The list is `recent.bin`
-in the profile. It holds file paths only. Deleting it removes only the
-list, never saves or settings. A list written on another operating
-system is ignored and replaced by the next game.
+in the profile. It holds file paths, also of patches, and the SHA-256 of
+each game before any patch. Deleting it removes only the list, never saves
+or settings. A list written on another operating system is ignored and replaced by the next game.
+
+When a recent game is missing, Home looks for it in your games folder by
+content, in the background. If you renamed the file or moved it within
+that folder, or keep another copy there, the recent game points to that
+file and keeps its place in the list. Home looks once when it starts, when
+you return from a game and when a listed game fails to open or is
+cancelled. This works for games played since Pinch64 began to store their
+SHA-256, and not for a ZIP with several games. Saves follow the game's
+content, so they do not depend on where its file is.
 
 **Games folder…** on Home lists the games in one folder that you choose,
 and in the folders below it. It reads `.z64`, `.n64`, `.v64` and `.zip`
@@ -113,11 +126,23 @@ remembers favorites by content, so one stays a favorite when you rename or
 move its file, choose another folder or delete the list. A ZIP with several
 games can't be a favorite. Favorites are `favorites.bin` in the profile.
 
+**Add picture…** gives the selected game a picture from a PNG or JPEG file
+of yours, up to 32 MB and 8192 pixels a side. A picture that needs more than
+256 MB of memory, such as a very large one with 16 bits a color or a very
+large progressive JPEG, is refused, and so is an unfinished file. Pinch64
+only reads that file and keeps its own copy, at most 512 pixels a side, in
+the profile's `artwork` folder. The picture shows beside the list when the
+window is wide enough for your text size. **Remove picture** deletes that
+copy and never your file. To use another picture, remove the first one. Like
+a favorite, a picture follows the game's content, and a ZIP with several
+games can't have one. Pinch64 downloads and includes no game pictures.
+
 Pinch64 checks the folder in the background each time you open this
-panel, and stops when you leave it. Files with the same size and time are
-not read again, so a later check is quick. A drive that does not answer
-holds up only the check, and opening the panel again does not start
-another one for it. While the folder can't be reached, or holds none
+panel, and stops when you leave it. A search for a missing recent game
+goes on without the panel, and stops when a game starts. Files with the
+same size and time are not read again, so a later check is quick. A drive
+that does not answer holds up only the check, and opening the panel again
+does not start another one for it. While the folder can't be reached, or holds none
 of the listed games, the games stay listed as not found. A file that you
 remove from a folder that can be read leaves the list. A check covers up
 to 20,000 files and eight levels of folders, and does not follow links to
@@ -371,6 +396,35 @@ next, so you don't have to hold it. Toggles are saved per port in
 keyboard on controller 1. Pausing or leaving the game picture lets go of
 every toggle, and a gamepad that disconnects lets go of its controller's
 toggles. **Hold every button again** clears the port's toggles.
+
+## Play a game with a patch
+
+Translations and other changes to a game are often shared as a patch: a
+small file that turns one exact game into another. Open **Game setup…** on
+Home, choose **Open with a patch…**, pick the `.bps` patch, then the game it
+was made for. A launcher can pass the patch instead:
+
+```sh
+pinch64 --patch "/path/to/translation.bps" "/path/to/game.z64"
+```
+
+Pinch64 only reads both files and makes the patched game in memory. If the
+patch is not a complete BPS file, or was made for another game or another
+revision of it, Home says so and nothing starts. The game's byte order does
+not matter, and it can be in a ZIP.
+
+A patched game keeps its own cartridge save and its own saved Game setup, so
+the original's progress stays as it was. Numbered Controller Paks are shared
+between all games, patched or not. **Recent games** lists the patched game
+beside the original, and starts it again with the same patch. That entry
+needs both files: it says when one is missing, and looks for a moved game,
+not for a moved patch.
+
+Only BPS patches work, one at a time. Accessories on Auto stay empty for a
+patched game that would need a known recommendation, so choose them in Game
+setup. **Import cartridge save…** can't take a save into a patched game yet.
+Pinch64 can't tell whether a patch is a good one, and it neither finds nor
+downloads patches.
 
 ## Choose the hardware
 

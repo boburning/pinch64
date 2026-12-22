@@ -13,6 +13,11 @@ providers when a demonstrated coverage or presentation gap warrants their
 maintenance. Ordinary Open and play remain offline and account-free, including
 for content absent from every external catalog.
 
+The first slice is in the Slint games folder panel: a person gives a game a
+cover from a local PNG or JPEG file. See the
+[player guide](../crates/pinch64-slint/README.md). Other roles and every
+remote source are still open.
+
 ## Sources and adoption conditions
 
 These are provider priorities, not commitments to implement every provider.
