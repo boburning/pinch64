@@ -1787,6 +1787,8 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
         (Whole, (900., 1000.), (640, 240), [130, 260, 640, 480]),
         (Whole, (1920., 1080.), (640, 288), [384, 108, 1152, 864]),
         (Whole, (420., 400.), (640, 480), [50, 80, 320, 240]),
+        // Too small for one multiple.
+        (Whole, (320., 210.), (640, 240), [20, 0, 280, 210]),
     ] {
         assert_eq!(
             shown(choice, 1., window, source),
