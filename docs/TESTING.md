@@ -4752,8 +4752,9 @@ file. The Slint player opens a patched game with progress of its own
 `a_bps_patch_changes_the_image_that_boots_and_its_identity` use authored
 images and patches built by the specification, plus one hand-assembled
 patch whose checksums came from Python's zlib; no game data is involved.
-No patch from an independent BPS producer (Flips or beat) is checked in
-yet, so this is not yet the independently qualified fixture #419 asks for.
+`a_patch_from_flips_boots_the_game_it_describes` boots a public homebrew ROM
+with a patch that Flips, an independent BPS tool, made
+([origin](../crates/pinch64-headless/tests/fixtures/libdragon-overlay/README.md#the-flips-patch)).
 
 ### Image clarity comparisons
 

@@ -112,3 +112,34 @@ fn a_loaded_overlay_is_named_when_it_first_runs() {
     let (_, run) = run_json(&rom, &["--fields", "2", "--symbols", elf.to_str().unwrap()]);
     assert!(run["symbols"]["fills"].is_null(), "{run}");
 }
+
+/// `flips.bps` comes from Flips, not from this project's code, and uses
+/// every BPS action. Its README gives the target's digest.
+#[test]
+fn a_patch_from_flips_boots_the_game_it_describes() {
+    let patch = fixture("flips.bps");
+    let (output, run) = run_json(
+        &fixture("overlay.z64"),
+        &[
+            "--fields",
+            "10",
+            "--is-viewer",
+            "--patch",
+            patch.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{run}");
+    assert_eq!(
+        run["cartridge_sha256"],
+        "7868ff025d736c0bcb321669238b3396ac19a75c68090d2bae7c56d1909c348b"
+    );
+    assert_eq!(
+        run["patches"]["original_sha256"],
+        "bdb794689cbcd3bd1b7767745ddd1195167eab708e82260595f18dde954d87a7"
+    );
+    let text = run["is_viewer"]["output"].as_str().unwrap();
+    assert!(
+        text.contains("P64-OVERLAY edited, slot returns 2\n"),
+        "{text}"
+    );
+}
