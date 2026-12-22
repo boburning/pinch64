@@ -92,8 +92,8 @@ cancelled, so a network drive that does not answer holds up neither Home
 nor the other games. A game counts as there until its check says
 otherwise. Opening a game from a drive that does not answer still waits
 for the system to give up, like any other open. The list is `recent.bin`
-in the profile. It holds file paths and the SHA-256 of each game.
-Deleting it removes only the list, never saves or settings. A list written on another operating
+in the profile. It holds file paths, also of patches, and the SHA-256 of
+each game before any patch. Deleting it removes only the list, never saves or settings. A list written on another operating
 system is ignored and replaced by the next game.
 
 When a recent game is missing, Home looks for it in your games folder by
@@ -392,6 +392,35 @@ next, so you don't have to hold it. Toggles are saved per port in
 keyboard on controller 1. Pausing or leaving the game picture lets go of
 every toggle, and a gamepad that disconnects lets go of its controller's
 toggles. **Hold every button again** clears the port's toggles.
+
+## Play a game with a patch
+
+Translations and other changes to a game are often shared as a patch: a
+small file that turns one exact game into another. Open **Game setup…** on
+Home, choose **Open with a patch…**, pick the `.bps` patch, then the game it
+was made for. A launcher can pass the patch instead:
+
+```sh
+pinch64 --patch "/path/to/translation.bps" "/path/to/game.z64"
+```
+
+Pinch64 only reads both files and makes the patched game in memory. If the
+patch is not a complete BPS file, or was made for another game or another
+revision of it, Home says so and nothing starts. The game's byte order does
+not matter, and it can be in a ZIP.
+
+A patched game keeps its own cartridge save and its own saved Game setup, so
+the original's progress stays as it was. Numbered Controller Paks are shared
+between all games, patched or not. **Recent games** lists the patched game
+beside the original, and starts it again with the same patch. That entry
+needs both files: it says when one is missing, and looks for a moved game,
+not for a moved patch.
+
+Only BPS patches work, one at a time. Accessories on Auto stay empty for a
+patched game that would need a known recommendation, so choose them in Game
+setup. **Import cartridge save…** can't take a save into a patched game yet.
+Pinch64 can't tell whether a patch is a good one, and it neither finds nor
+downloads patches.
 
 ## Choose the hardware
 

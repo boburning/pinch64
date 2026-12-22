@@ -3,11 +3,15 @@
 //! Each picker owns one launch request. Neither the next picker, a dropped
 //! file nor a command-line game can inherit its save timing or startup state.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use slint::{ComponentHandle, SharedString, winit_030::WinitWindowAccessor};
 
-use pinch64_player::{Pending, Phase};
+use pinch64_player::{Pending, Phase, Played};
 
 use super::Desktop;
 use crate::{AppWindow, PlayerMessages, SetupAction};
@@ -15,6 +19,7 @@ use crate::{AppWindow, PlayerMessages, SetupAction};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Launch {
     Play,
+    Patched,
     Paused,
     Buffered,
     Import,
@@ -22,6 +27,13 @@ pub(super) enum Launch {
     Cards,
     // The controller whose Transfer Pak receives the cartridge, from 0.
     GameBoy(usize),
+}
+
+impl Launch {
+    /// Starts playing, and Home lists the game after that.
+    fn ordinary(self) -> bool {
+        matches!(self, Self::Play | Self::Patched)
+    }
 }
 
 /// `--fullscreen`: the command-line game enters fullscreen when its
@@ -87,6 +99,7 @@ impl GameOpen {
 // the worker to open the game if either selection was cancelled.
 enum Selection {
     Game(PathBuf),
+    Patched { game: PathBuf, patch: PathBuf },
     Import { game: PathBuf, source: PathBuf },
     Restore(PathBuf),
     Cards(PathBuf),
@@ -141,6 +154,20 @@ async fn choose(
             .await?;
             return Some(Selection::Restore(card.path().to_owned()));
         }
+        Launch::Patched => {
+            let patch = dialog(
+                text.get_patch_title(),
+                text.get_patch_filter(),
+                &["bps", "BPS"],
+            )
+            .pick_file()
+            .await?;
+            if desktop.upgrade()?.borrow().closing {
+                return None;
+            }
+            source = Some(patch.path().to_owned());
+            text.get_patch_game_title()
+        }
         Launch::Import => {
             let save = dialog(
                 text.get_import_title(),
@@ -163,42 +190,61 @@ async fn choose(
         .to_owned();
     Some(match source {
         None => Selection::Game(game),
+        Some(patch) if mode == Launch::Patched => Selection::Patched { game, patch },
         Some(source) => Selection::Import { game, source },
     })
 }
 
 impl Desktop {
-    pub(super) fn open(&mut self, ui: &AppWindow, path: PathBuf, source: GameOpen) -> bool {
+    /// Open a game, with a BPS patch applied if there is one.
+    pub(super) fn open(
+        &mut self,
+        ui: &AppWindow,
+        path: PathBuf,
+        patch: Option<PathBuf>,
+        source: GameOpen,
+    ) -> bool {
         if !self.idle() {
             return false;
         }
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+        let name = |path: &Path| {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        };
+        let name = ui.global::<PlayerMessages>().invoke_game_name(
+            name(&path).into(),
+            patch.as_deref().map(name).unwrap_or_default().into(),
+        );
         self.message = SharedString::default();
         let command_line = matches!(source, GameOpen::CommandLine);
         let (launch, wait) = source.plan(self.awaiting_window);
-        let game = path.clone();
+        let game = Played {
+            path: path.clone(),
+            digest: None,
+            patch: patch.clone(),
+        };
         let accepted = if wait {
-            self.player.open_during_startup(path, self.profile.clone())
+            self.player
+                .open_during_startup(path, patch, self.profile.clone())
+        } else if let Some(patch) = patch {
+            self.player.open_patched(path, patch, self.profile.clone())
         } else {
             self.player.open(
                 path,
                 self.profile.clone(),
                 None,
-                launch != Launch::Play,
+                !launch.ordinary(),
                 launch == Launch::Buffered,
             )
         };
         if accepted {
             // Only an ordinary start is a game to come back to.
-            self.recents
-                .opening((launch == Launch::Play).then_some(game));
+            self.recents.opening(launch.ordinary().then_some(game));
             self.recovery = None;
             self.setup.launched(launch);
-            ui.set_game_name(name.into());
+            ui.set_game_name(name);
             self.ensure_timer(ui);
             // Its failure can be published before the observation below.
             if command_line {
@@ -266,7 +312,11 @@ impl Desktop {
                 Ok(Some(Selection::Cards(source))) => self.import_cards(source),
                 Ok(Some(Selection::GameBoy(rom))) => self.insert_game_boy(rom),
                 Ok(Some(Selection::Game(path))) if self.idle() => {
-                    self.open(ui, path, GameOpen::Picker(mode));
+                    self.open(ui, path, None, GameOpen::Picker(mode));
+                    return;
+                }
+                Ok(Some(Selection::Patched { game, patch })) if self.idle() => {
+                    self.open(ui, game, Some(patch), GameOpen::Picker(mode));
                     return;
                 }
                 Ok(Some(Selection::Import { game, source })) if self.idle() => {

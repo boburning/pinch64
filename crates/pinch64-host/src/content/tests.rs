@@ -586,3 +586,55 @@ fn a_game_boy_rom_opens_raw_or_as_the_one_cartridge_in_a_zip() {
         Err(Error::Limit(_))
     ));
 }
+
+#[test]
+fn a_patched_game_has_its_own_identity_and_its_files_stay_as_they_are() {
+    // A patch that none of this code wrote. See the fixture's README.
+    let rom =
+        include_bytes!("../../../pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64");
+    let bps =
+        include_bytes!("../../../pinch64-headless/tests/fixtures/libdragon-overlay/patched.bps");
+    let scratch = Scratch::new();
+    let running = AtomicBool::new(false);
+    let ready = |path: &Path| {
+        let Content::Ready(image) = open(path, &running).unwrap() else {
+            panic!("expected one game");
+        };
+        image
+    };
+    let game = scratch.file("game.z64", rom);
+    let patch = scratch.file("game.bps", bps);
+    let original = ready(&game);
+    let result = patched(&original, &patch, &running).unwrap();
+    assert_eq!(
+        crate::sha256_hex(result.bytes()),
+        "a527865b0c2ef69f5c83890067ff77821ac9266354f570730bd915a753efd8fe"
+    );
+    assert!(result.save_board().is_some() && original.save_board().is_none());
+    // The same game from a byte-swapped file.
+    let mut swapped = rom.to_vec();
+    for pair in swapped.as_chunks_mut::<2>().0 {
+        pair.swap(0, 1);
+    }
+    let swapped = ready(&scratch.file("game.v64", &swapped));
+    let again = patched(&swapped, &patch, &running).unwrap();
+    assert_eq!(again.sha256(), result.sha256());
+    assert_eq!(fs::read(&game).unwrap(), rom);
+    assert_eq!(fs::read(&patch).unwrap(), bps);
+
+    let other = ready(&scratch.file("other.z64", FIXTURE));
+    let refused = |image: &CartridgeImage, patch: &Path| patched(image, patch, &running).err();
+    assert!(matches!(refused(&other, &patch), Some(Error::OtherPatch)));
+    let cut = scratch.file("cut.bps", &bps[..bps.len() - 1]);
+    for unusable in [&cut, &game, &scratch.0, &scratch.0.join("gone.bps")] {
+        assert!(
+            matches!(refused(&original, unusable), Some(Error::Patch(_))),
+            "{unusable:?}"
+        );
+    }
+    let cancelled = AtomicBool::new(true);
+    assert!(matches!(
+        patched(&original, &patch, &cancelled),
+        Err(Error::Cancelled)
+    ));
+}

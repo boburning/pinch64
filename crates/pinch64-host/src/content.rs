@@ -2,6 +2,7 @@
 
 //! Prepare local standalone content before acquiring progress or starting a machine.
 
+use crate::patch::{self, Bps, PATCH_READ_LIMIT, Refusal};
 use flate2::{Decompress, FlushDecompress, Status};
 use pinch64_core::{
     CARTRIDGE_ROM_MAX_BYTES, CARTRIDGE_ROM_MIN_BYTES, CartridgeCic, CartridgeImage,
@@ -60,6 +61,10 @@ pub enum Error {
     NoGame,
     Changed,
     UnknownSelection,
+    /// The patch file can't be read, or makes no game.
+    Patch(String),
+    /// The patch was made for another image.
+    OtherPatch,
     Cancelled,
 }
 
@@ -74,6 +79,8 @@ impl fmt::Display for Error {
             Self::NoGame => f.write_str("the ZIP has no supported cartridge images"),
             Self::Changed => f.write_str("the archive changed while opening; open it again"),
             Self::UnknownSelection => f.write_str("choose one of the listed archive entries"),
+            Self::Patch(reason) => write!(f, "read patch: {reason}"),
+            Self::OtherPatch => f.write_str("the patch was made for another game or revision"),
             Self::Cancelled => f.write_str("opening game was cancelled"),
         }
     }
@@ -788,6 +795,46 @@ fn allocate(len: usize) -> Result<Vec<u8>, Error> {
         .map_err(|_| Error::Limit(NO_MEMORY))?;
     bytes.resize(len, 0);
     Ok(bytes)
+}
+
+/// The game that this BPS patch makes from `image`. Its identity, and so its
+/// progress, is that of its own bytes. The patch file is only read.
+pub fn patched(
+    image: &CartridgeImage,
+    patch: &Path,
+    cancel: &AtomicBool,
+) -> Result<CartridgeImage, Error> {
+    let control = Control::new(cancel);
+    let read = || -> Result<Vec<u8>, Error> {
+        control.check()?;
+        // Opening a pipe or a device could wait forever.
+        if !fs::metadata(patch)?.is_file() {
+            return Err(Error::Patch("expected a regular file".to_owned()));
+        }
+        let mut file = File::open(patch)?.take(PATCH_READ_LIMIT + 1);
+        let mut bytes = Vec::new();
+        while (&mut file).take(CHUNK as u64).read_to_end(&mut bytes)? != 0 {
+            control.check()?;
+        }
+        if bytes.len() as u64 > PATCH_READ_LIMIT {
+            return Err(Error::Patch("it is larger than any patch".to_owned()));
+        }
+        Ok(bytes)
+    };
+    let bytes = read().map_err(|error| match error {
+        Error::Read(error) => Error::Patch(error.to_string()),
+        other => other,
+    })?;
+    let patch = Bps::parse(bytes).map_err(Error::Patch)?;
+    control.check()?;
+    let bytes = patch::apply_to_image(image, &patch).map_err(|refusal| match refusal {
+        Refusal::OtherImage => Error::OtherPatch,
+        Refusal::Damaged(reason) => Error::Patch(reason),
+    })?;
+    canonical(bytes, control).map_err(|error| match error {
+        Error::Image(_) | Error::Boot(_) => Error::Patch(format!("its result: {error}")),
+        other => other,
+    })
 }
 
 fn canonical(bytes: Vec<u8>, control: Control<'_>) -> Result<CartridgeImage, Error> {

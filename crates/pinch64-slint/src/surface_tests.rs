@@ -440,6 +440,7 @@ fn unreadable_defaults(profile: &std::path::Path) {
             game: None,
             exit_after_game: false,
             fullscreen: false,
+            patch: None,
         },
     )
     .unwrap();
@@ -608,13 +609,14 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     button(ui, "Game setup…").invoke_accessible_default_action();
     inside(ui, "Done");
     inside(ui, "Console memory · Auto");
-    // There is no native chooser on this backend. All four controls
+    // There is no native chooser on this backend. All five controls
     // must report that failure and stay on Home without starting a game.
     let stale = ui.get_setup().key;
     settle();
     for (label, intent, hint) in [
         ("Open buffered…", Act::OpenBuffered, "homebrew"),
         ("Open paused…", Act::OpenPaused, "copy saves"),
+        ("Open with a patch…", Act::OpenPatched, "its own saves"),
         ("Restore previous card…", Act::RestoreCard, "whole card"),
         ("Import cartridge save…", Act::ImportSave, "immediately"),
     ] {
@@ -683,7 +685,7 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
         ui.invoke_setup_action(intent, 0, Choice::Auto, stale.clone());
         assert_eq!(ui.get_setup().key, after.key);
     }
-    for _ in 0..4 {
+    for _ in 0..5 {
         tap(Key::Tab);
     }
     assert!(!profile.exists());
@@ -2413,6 +2415,7 @@ fn desktop_controls_on_the_semantic_backend() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
+            patch: None,
         },
     )
     .unwrap();
@@ -2473,6 +2476,7 @@ fn desktop_controls_on_the_semantic_backend() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
+            patch: None,
         },
     )
     .unwrap();
@@ -2493,6 +2497,7 @@ fn desktop_controls_on_the_semantic_backend() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
+            patch: None,
         },
     )
     .unwrap();
@@ -3397,6 +3402,7 @@ fn recent_games_on_home() {
         label: label.into(),
         folder: folder.into(),
         found,
+        ..RecentGame::default()
     };
     let games = |rows: Vec<RecentGame>| ModelRc::new(VecModel::from(rows));
     ui.show().unwrap();
@@ -3480,6 +3486,19 @@ fn recent_games_on_home() {
     assert_eq!(requested.take(), [Intent::OpenGame]);
     assert!(calls.take().is_empty());
 
+    // A patched game says so, and which of its files is missing.
+    let patched = |found: bool| RecentGame {
+        patch: "English.bps".into(),
+        patch_missing: !found,
+        ..game("Alpha.z64", "/games", found)
+    };
+    ui.set_recent_games(games(vec![patched(true), patched(false)]));
+    settle();
+    inside(&ui, "Alpha.z64 with English.bps");
+    let missing = button(&ui, "Alpha.z64 with English.bps (not found)");
+    let description = missing.accessible_description().unwrap();
+    assert!(description.starts_with("Its patch was not found in /games."));
+
     // Nothing starts while another action is under way.
     ui.set_recent_games(games(vec![game("Alpha.z64", "/games", true)]));
     ui.set_screen(Screen {
@@ -3499,6 +3518,7 @@ fn recent_games_on_home() {
     let played = |path: &std::path::Path| pinch64_player::Played {
         path: path.to_owned(),
         digest: None,
+        patch: None,
     };
     pinch64_player::Recent::add(&profile, &played(&kept)).unwrap();
     pinch64_player::Recent::add(&profile, &played(&gone)).unwrap();
@@ -3511,6 +3531,7 @@ fn recent_games_on_home() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
+            patch: None,
         },
     )
     .unwrap();
@@ -3604,6 +3625,40 @@ fn recent_games_on_home() {
     app::Desktop::finish(app).unwrap();
     ui.hide().unwrap();
 
+    // Home opens a patched game with its patch. This one is no patch.
+    let ready = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64");
+    let entry = pinch64_player::Played {
+        patch: Some(ready.clone()),
+        ..played(&ready)
+    };
+    pinch64_player::Recent::add(&profile, &entry).unwrap();
+    let ui = AppWindow::new().unwrap();
+    let app = app::Desktop::connect(
+        &ui,
+        Startup {
+            profile: profile.clone(),
+            brand: None,
+            game: None,
+            exit_after_game: false,
+            fullscreen: false,
+            patch: None,
+        },
+    )
+    .unwrap();
+    ui.invoke_open_recent(0);
+    assert_eq!(ui.get_game_name(), "overlay.z64 with overlay.z64");
+    for _ in 0..1000 {
+        ui.invoke_observe(false);
+        if !ui.get_screen().waiting && !ui.get_screen().status.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let status = ui.get_screen().status;
+    assert!(status.contains("Couldn’t read this patch"), "{status}");
+    app::Desktop::finish(app).unwrap();
+
     // A damaged list warns like other settings, and stays as it was.
     std::fs::write(profile.join("recent.bin"), b"damaged").unwrap();
     let ui = AppWindow::new().unwrap();
@@ -3615,6 +3670,7 @@ fn recent_games_on_home() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
+            patch: None,
         },
     )
     .unwrap();

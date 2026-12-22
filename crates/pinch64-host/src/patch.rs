@@ -248,6 +248,41 @@ pub fn apply(bytes: Vec<u8>, patch: &Bps) -> Result<(Vec<u8>, SourceView), Strin
     Ok((patch.apply(&source)?, view))
 }
 
+/// Why a patch did not make a game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// It was made for another image.
+    OtherImage,
+    /// It fits, but its own contents are wrong.
+    Damaged(String),
+}
+
+/// Apply one patch to a game whose file order is no longer known. The patch
+/// can be made for any of the three byte orders, and its output is in that
+/// order too. Only one of them can have the patch's size and checksum, short
+/// of a CRC-32 collision, and the output's checksum rules that out.
+pub fn apply_to_image(image: &CartridgeImage, patch: &Bps) -> Result<Vec<u8>, Refusal> {
+    if image.bytes().len() != patch.source_size {
+        return Err(Refusal::OtherImage);
+    }
+    for unit in [1, 2, 4] {
+        let mut source = Vec::new();
+        let source = if unit == 1 {
+            image.bytes()
+        } else {
+            source.extend_from_slice(image.bytes());
+            for group in source.chunks_exact_mut(unit) {
+                group.reverse();
+            }
+            &source
+        };
+        if crc32fast::hash(source) == patch.source_crc {
+            return patch.apply(source).map_err(Refusal::Damaged);
+        }
+    }
+    Err(Refusal::OtherImage)
+}
+
 /// Apply `patches` in order to the raw image `bytes`, each to the exact
 /// output of the one before (see [`apply`]). On a refusal, says which patch
 /// (counted from 1) and why.
@@ -517,5 +552,43 @@ mod tests {
         assert_eq!(result, target);
         // The input is untouched.
         assert_eq!(&v64[..4], &[0x37, 0x80, 0x40, 0x12]);
+    }
+
+    #[test]
+    fn a_patch_for_any_byte_order_makes_the_same_game() {
+        let mut game = vec![0; 0x1000];
+        game[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+        game[0x20..0x24].copy_from_slice(b"Name");
+        let mut changed = game.clone();
+        changed[0x20..0x24].copy_from_slice(b"Nome");
+        let image = CartridgeImage::from_bytes(game.clone()).unwrap();
+        let order = |bytes: &[u8], unit: usize| -> Vec<u8> {
+            let groups = bytes.chunks_exact(unit);
+            groups
+                .flat_map(|group| group.iter().rev().copied())
+                .collect()
+        };
+        let make = |source: &[u8], target: &[u8]| {
+            // The whole target, taken from the patch.
+            let mut actions = Vec::new();
+            number(((target.len() as u64 - 1) << 2) | 1, &mut actions);
+            actions.extend(target);
+            Bps::parse(patch(source, target, &actions, b"")).unwrap()
+        };
+        for unit in [1, 2, 4] {
+            let patch = make(&order(&game, unit), &order(&changed, unit));
+            let result = apply_to_image(&image, &patch).unwrap();
+            assert_eq!(result, order(&changed, unit));
+            let result = CartridgeImage::from_bytes(result).unwrap();
+            assert_eq!(result.bytes(), changed);
+            // It fits the original only, not its own result.
+            assert_eq!(apply_to_image(&result, &patch), Err(Refusal::OtherImage));
+        }
+        let mut wrong = make(&game, &changed);
+        wrong.target_crc ^= 1;
+        assert!(matches!(
+            apply_to_image(&image, &wrong),
+            Err(Refusal::Damaged(_))
+        ));
     }
 }

@@ -141,6 +141,8 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::ArchiveLimit => text.get_archive_limit(),
         Problem::ArchiveNoGame => text.get_archive_no_game(),
         Problem::ArchiveChanged => text.get_archive_changed(),
+        Problem::ReadPatch => text.get_read_patch(),
+        Problem::OtherPatch => text.get_other_patch(),
         Problem::OptionalExpansionRenderer => text.get_optional_expansion_renderer(),
         Problem::UnmatchedSave => text.get_unmatched_save(),
         Problem::SaveSize => text.get_save_size(),
@@ -320,7 +322,8 @@ impl Desktop {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                 if matches!(
                     action,
-                    crate::SetupAction::OpenPaused
+                    crate::SetupAction::OpenPatched
+                        | crate::SetupAction::OpenPaused
                         | crate::SetupAction::OpenBuffered
                         | crate::SetupAction::ImportSave
                         | crate::SetupAction::RestoreCard
@@ -430,6 +433,7 @@ impl Desktop {
         if let Some(game) = launch.game {
             let (state, window) = weak();
             let fullscreen = launch.fullscreen;
+            let patch = launch.patch;
             Timer::single_shot(Duration::ZERO, move || {
                 if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                     let mut desktop = state.borrow_mut();
@@ -437,7 +441,7 @@ impl Desktop {
                     if fullscreen {
                         desktop.start_fullscreen = launch::StartFullscreen::Asked;
                     }
-                    if !desktop.open(&ui, game, GameOpen::CommandLine) {
+                    if !desktop.open(&ui, game, patch, GameOpen::CommandLine) {
                         desktop.start_fullscreen = launch::StartFullscreen::Off;
                         desktop.exit_after.refused();
                         // Show the way back at once.
@@ -480,13 +484,13 @@ impl Desktop {
         if !self.idle() {
             return;
         }
-        let Some(game) = self.recents.games().get(row).map(|game| game.path.clone()) else {
+        let Some(game) = self.recents.games().get(row).cloned() else {
             return;
         };
         // A missing game may be back. The worker finds out, as it does for a
         // picked file, and a failure looks for the file again.
         self.listed_open = true;
-        self.open(ui, game, GameOpen::Listed);
+        self.open(ui, game.path, game.patch, GameOpen::Listed);
     }
 
     fn forget_recent(&mut self, ui: &AppWindow, row: usize) {

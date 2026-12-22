@@ -4739,8 +4739,9 @@ and the report keeps the original's under `patches.original_sha256` with
 each patch file's SHA-256. A movie recorded with patches replays only on the
 same patched image, whether `--patch` builds it or the file already holds it. Headless runs take saves only from explicit `--save`
 files, so patched progress stays apart unless the user passes the same
-file; separating a player's default progress waits for the Slint player
-(#370). The unit tests in `pinch64_host::patch` and
+file. The Slint player opens a patched game with progress of its own
+(`a_patched_game_keeps_its_progress_apart_from_the_original` in
+`pinch64-player`). The unit tests in `pinch64_host::patch` and
 `a_bps_patch_changes_the_image_that_boots_and_its_identity` use authored
 images and patches built by the specification, plus one hand-assembled
 patch whose checksums came from Python's zlib; no game data is involved.

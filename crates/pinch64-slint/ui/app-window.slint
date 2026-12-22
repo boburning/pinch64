@@ -34,6 +34,10 @@ export global PlayerMessages {
     out property <string> all-files: @tr("All files");
     out property <string> import-title: @tr("Select a cartridge save or a previous version");
     out property <string> match-title: @tr("Choose the matching game to import the save");
+    out property <string> patch-title: @tr("Choose a BPS patch");
+    out property <string> patch-game-title: @tr("Choose the game this patch is for");
+    out property <string> patch-filter: @tr("BPS patches");
+    pure public function game-name(game: string, patch: string) -> string { return patch == "" ? game : @tr("{} with {}", game, patch); }
     out property <string> save-filter: @tr("Cartridge saves and history");
     out property <string> restore-title: @tr("Select a previous card or a verified copy");
     out property <string> cards-title: @tr("Import Controller Paks");
@@ -61,6 +65,8 @@ export global PlayerMessages {
     out property <string> read-archive: @tr("Couldn’t open this ZIP. Check the archive and try again.");
     out property <string> unsupported-archive: @tr("Choose a ZIP using Store or Deflate without a password.");
     out property <string> archive-limit: @tr("The file exceeds the loading limits. Try the original cartridge image or a smaller ZIP.");
+    out property <string> read-patch: @tr("Couldn’t read this patch. Check that the file is there and is a complete BPS patch.");
+    out property <string> other-patch: @tr("This patch is for a different game or version. Choose the game file it was made for.");
     out property <string> archive-no-game: @tr("This ZIP contains no supported N64 cartridge image.");
     out property <string> archive-changed: @tr("The ZIP or its selection changed. Choose the ZIP again.");
     out property <string> optional-expansion-renderer: @tr("Graphics couldn’t start. Try Standard (4 MB) in Game setup or check your Vulkan graphics driver.");
@@ -773,11 +779,14 @@ export component AppWindow inherits Window {
                                             row.focus();
                                         }
                                     }
+                                    private property <string> name: PlayerMessages.game-name(game.label, game.patch);
                                     row := WrappedButton {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
-                                        caption: game.found ? game.label : @tr("{} (not found)", game.label);
-                                        description: game.found ? game.folder : @tr("Not found in {}. Choose it to look again.", game.folder);
+                                        caption: game.found ? parent.name : @tr("{} (not found)", parent.name);
+                                        description: game.found ? game.folder
+                                            : game.patch-missing ? @tr("Its patch was not found in {}. Choose the game to look again.", game.folder)
+                                            : @tr("Not found in {}. Choose it to look again.", game.folder);
                                         enabled: !root.busy;
                                         init => {
                                             if (index == root.recent-focus) {
@@ -793,7 +802,7 @@ export component AppWindow inherits Window {
                                         horizontal-stretch: 0;
                                         width: min(self.unwrapped-width, home.visible-width / 2);
                                         caption: @tr("Forget");
-                                        description: @tr("Remove {} from recent games", game.label);
+                                        description: @tr("Remove {} from recent games", parent.name);
                                         enabled: !root.busy;
                                         changed has-focus => { forgetting = self.has-focus; }
                                         clicked => { root.forget-recent(index); }
