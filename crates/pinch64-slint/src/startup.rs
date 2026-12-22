@@ -13,7 +13,7 @@ pub struct Options {
     #[arg(long, value_name = "DIRECTORY")]
     profile: Option<PathBuf>,
 
-    /// Load optional private artwork from an extracted v3.1 runtime directory.
+    /// Override bundled artwork with files from a v3.1 runtime directory.
     #[arg(long, value_name = "DIRECTORY")]
     brand_dir: Option<PathBuf>,
 

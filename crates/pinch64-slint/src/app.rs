@@ -231,10 +231,20 @@ impl Desktop {
             ui.set_settings_warning(ui.global::<crate::PlayerMessages>().get_read_settings());
         }
         if let Some(dir) = launch.brand {
-            let image = |name: &str| Image::load_from_path(&dir.join(name)).unwrap_or_default();
-            ui.set_app_icon(image("icons/pinch64-256.png"));
-            ui.set_light_wordmark(image("wordmarks/pinch64-flat.svg"));
-            ui.set_dark_wordmark(image("wordmarks/pinch64-flat-dark.svg"));
+            // A partial or unreadable preview keeps the bundled defaults.
+            let image = |name: &str| Image::load_from_path(&dir.join(name));
+            if let Ok(icon) = image("icons/pinch64-256.png") {
+                ui.set_app_icon(icon);
+            }
+            if let Ok(mark) = image("wordmarks/pinch64-flat.svg") {
+                ui.set_light_wordmark(mark);
+            }
+            if let Ok(mark) = image("wordmarks/pinch64-flat-dark.svg") {
+                ui.set_dark_wordmark(mark);
+            }
+            if let Ok(mascot) = image("illustrations/mascot-384.png") {
+                ui.set_mascot(mascot);
+            }
         }
         let weak = || (Rc::downgrade(&desktop), ui.as_weak());
         let (state, window) = weak();
