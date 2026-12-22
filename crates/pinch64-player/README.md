@@ -540,7 +540,8 @@ requests. It spans the paced `worker_pacing.requests`, the
 `uncapped_requests` and `slow_requests` of fast-forward and slow motion,
 and frame-advance steps, including
 across restarts and loads. UI events and paused idle time add no requests.
-Reopen for a fresh sequence. The digest can identify a known sequence.
+It leaves out the GameShark button, so equal digests don't prove equal play
+when a cheat uses it. Reopen for a fresh sequence. The digest can identify a known sequence.
 Keep it off for ordinary reports. See [headless comparisons](../../docs/TESTING.md)
 for matching `--input-digest` observations.
 

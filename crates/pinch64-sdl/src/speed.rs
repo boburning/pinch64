@@ -585,6 +585,12 @@ mod tests {
         let loaded = Settings::load(profile).unwrap();
         assert_eq!((loaded.fast_key, loaded.slow_key), (b'`', 0xF3));
         assert_eq!(loaded.hotkeys, Hotkey::DEFAULTS);
+        // The GameShark button leaves F7 to a speed key, whichever key F1
+        // gave way to.
+        fs::write(&path, b"P64SPD\x02\x96\x00\x19\x01\xf1\xf7").unwrap();
+        let loaded = Settings::load(profile).unwrap();
+        assert_eq!((loaded.fast_key, loaded.slow_key), (key::TAB, key::F7));
+        assert_eq!(loaded.hotkeys[5], 0xF3);
         // A version 2 record that bound F9 or F11 was invalid then and stays so.
         fs::write(&path, b"P64SPD\x02\x96\x00\x19\x01\xf9\xf3").unwrap();
         assert!(Settings::load(profile).is_err());

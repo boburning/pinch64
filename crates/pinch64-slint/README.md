@@ -292,8 +292,8 @@ These are the defaults.
 On the first gamepad, hold Back and then press the right trigger to
 fast-forward, or the left trigger for slow motion. Hold Back and press the
 right bumper to quick save, the left bumper to quick load, or the top face
-button (Y on Xbox-style pads) for a screenshot. Hold Back and the right face
-button (B on Xbox-style pads) as the GameShark button. While paused,
+button (Y on Xbox-style pads) for a screenshot. Hold Back, then hold the right
+face button (B on Xbox-style pads) as the GameShark button. While paused,
 **Gamepads…** › **Controller 1 controls** can move these six shortcuts to
 other buttons or triggers, but not the right stick; choosing one that
 another shortcut uses swaps them. During play Back pauses when you release
