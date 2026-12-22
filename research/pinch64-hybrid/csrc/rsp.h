@@ -28,7 +28,7 @@ typedef u8 B __attribute__((vector_size(16)));
 typedef V Vu __attribute__((aligned(2)));
 
 enum { RSP_WORDS = 0, RSP_STEP = 1, RSP_NEXT = 2, RSP_INTERPRET = 3 };
-enum { RSP_NONE = 1 };
+enum { RSP_NONE = 1, RSP_COUNTED = 2 };
 
 struct RspCtx;
 // The context, DMEM and IMEM, scalar registers, vector registers and
@@ -50,7 +50,8 @@ typedef struct RspCtx {
   // SP COP0 registers that cannot change while the RSP runs on its own.
   u32 cop0_known;
   u32 cop0[8];
-  // One entry per IMEM word: prepared code, RSP_NONE, or 0 to ask the engine.
+  // One entry per IMEM word: prepared code, 0 to ask the engine,
+  // RSP_COUNTED to tell it when a transfer comes here, or RSP_NONE.
   size_t *table;
   void *engine;
   u64 native;

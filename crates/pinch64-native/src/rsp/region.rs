@@ -5,10 +5,10 @@
 //! function counts words, not clocks, and leaves whenever the budget is short
 //! or a word needs the caller.
 
+use super::file::File;
 use super::vectors::Vectors;
 use super::{
-    Allocation, CompileError, Control, Emitter, Frame, Operand, Operation, REGISTERS, finish_code,
-    host_module,
+    Allocation, CompileError, Control, Emitter, Frame, Operation, Scalars, finish_code, host_module,
 };
 use cranelift_codegen::ir::{
     AbiParam, BlockArg, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, Type, Value,
@@ -63,6 +63,8 @@ pub enum End {
     Register,
     /// The caller runs the word here.
     Leave(u16),
+    /// The caller finds the code here.
+    Elsewhere(u16),
 }
 
 #[derive(Clone, Debug)]
@@ -76,9 +78,9 @@ pub struct Block {
 /// Byte offsets into the caller's context.
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
-    /// Carry, not-equal, compare, clip and extension flags, each eight u16
-    /// lanes of 0 or 0xffff.
-    pub flags: [i32; 5],
+    /// Carry, not-equal, compare, clip and extension flags in turn, each
+    /// eight u16 lanes of 0 or 0xffff.
+    pub flags: i32,
     /// Remaining words, i64. The rest are u32.
     pub left: i32,
     pub pc: i32,
@@ -137,10 +139,6 @@ struct Lowering<'a> {
 
 const TRUSTED: MemFlagsData = MemFlagsData::trusted();
 
-fn unaligned() -> MemFlagsData {
-    MemFlagsData::new().with_notrap()
-}
-
 impl Lowering<'_> {
     fn load(&mut self, offset: i32) -> Value {
         self.emitter
@@ -188,6 +186,7 @@ impl Lowering<'_> {
         builder.ins().brif(known, stay, &[], go, &[]);
         builder.switch_to_block(go);
         vectors.clone().flush(builder);
+        file(&mut self.emitter.scalars).clone().publish(builder);
         let left = builder.use_var(self.left);
         let left = builder.ins().iadd_imm_s(left, i64::from(uncounted));
         builder.def_var(self.left, left);
@@ -202,7 +201,7 @@ impl Lowering<'_> {
                 }
                 End::Jump(target) => (one, self.word(target.into())),
                 End::Register => (one, self.target()),
-                End::Goto(_) | End::Leave(_) => unreachable!("no delay slot"),
+                End::Goto(_) | End::Leave(_) | End::Elsewhere(_) => unreachable!("no delay slot"),
             };
             self.store(one, self.layout.slot);
             self.store(taken, self.layout.taken);
@@ -262,27 +261,15 @@ impl Lowering<'_> {
                 let value = self.emitter.register(input);
                 let builder = &mut self.emitter.builder;
                 vectors.flush(builder);
-                *vectors = Vectors::default();
-                let (kind, offset) = match destination {
-                    Control::Vco => (types::I16, offset_of!(Frame<()>, vco)),
-                    Control::Vcc => (types::I16, offset_of!(Frame<()>, vcc)),
-                    Control::Vce => (types::I8, offset_of!(Frame<()>, vce)),
-                };
-                let value = builder.ins().ireduce(kind, value);
-                let address = builder
-                    .ins()
-                    .load(self.pointer, TRUSTED, self.frame, offset as i32);
-                builder.ins().store(TRUSTED, value, address, 0);
+                *vectors = Vectors::with_wide_flags();
+                vectors.write_control(builder, self.frame, destination, value);
             }
             Action::Helper { word, base } => {
-                let value = self.emitter.register(base);
                 let word = self.word(word);
                 let builder = &mut self.emitter.builder;
                 vectors.flush(builder);
                 if base != 0 {
-                    builder
-                        .ins()
-                        .store(TRUSTED, value, self.registers, 4 * i32::from(base));
+                    file(&mut self.emitter.scalars).publish(builder);
                 }
                 let address = builder.ins().iconst(self.pointer, self.helper_address);
                 builder.ins().call_indirect(
@@ -325,7 +312,7 @@ impl Lowering<'_> {
             let left = builder.ins().iadd_imm_s(left, -count);
             builder.def_var(self.left, left);
         }
-        let mut vectors = Vectors::default();
+        let mut vectors = Vectors::with_wide_flags();
         let last = block.words.len().wrapping_sub(1);
         for (index, word) in block.words.iter().enumerate() {
             let slot = (index == last
@@ -340,6 +327,7 @@ impl Lowering<'_> {
             }
         }
         vectors.flush(&mut self.emitter.builder);
+        file(&mut self.emitter.scalars).leave(&mut self.emitter.builder);
         match block.end {
             End::Goto(pc) | End::Jump(pc) => {
                 self.emitter.builder.ins().jump(labels[&pc], &[]);
@@ -362,39 +350,18 @@ impl Lowering<'_> {
                 let pc = self.word(pc.into());
                 self.leave(pc, Exit::Step);
             }
+            End::Elsewhere(pc) => {
+                let pc = self.word(pc.into());
+                self.leave(pc, Exit::Next);
+            }
         }
     }
 }
 
-/// Scalar registers that an action reads and writes.
-fn scalars(action: Action) -> ([u8; 2], u8) {
-    let register = |operand| match operand {
-        Operand::Register(register) => register,
-        Operand::Immediate(_) => 0,
-    };
-    match action {
-        Action::Operation(operation) => match operation {
-            Operation::Alu {
-                output,
-                left,
-                right,
-                ..
-            } => ([register(left), register(right)], output),
-            Operation::Load { output, base, .. } => ([base, 0], output),
-            Operation::Store { source, base, .. } => ([source, base], 0),
-            Operation::Decide { left, right, .. } => ([left, right], 0),
-            Operation::Target { register } => ([register, 0], 0),
-            Operation::Transfer(op) => ([op.base, 0], 0),
-            Operation::Vector(_) => ([0; 2], 0),
-            Operation::WriteVector { input, .. } => ([input, 0], 0),
-            Operation::ReadStatus { output }
-            | Operation::ReadControl { output, .. }
-            | Operation::ReadVector { output, .. } => ([0; 2], output),
-            Operation::Call { input, output, .. } => ([input, 0], output),
-        },
-        Action::ReadSystem { output, .. } => ([0; 2], output),
-        Action::WriteControl { input, .. } => ([input, 0], 0),
-        Action::Helper { base, .. } => ([base, 0], 0),
+fn file(scalars: &mut Scalars) -> &mut File {
+    match scalars {
+        Scalars::File(file) => file,
+        Scalars::Variables(_) => unreachable!("a region uses the register file"),
     }
 }
 
@@ -423,83 +390,46 @@ impl CompiledRegion {
         let mut frontend = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
 
-        let (mut reads, mut writes) = ([false; REGISTERS], [false; REGISTERS]);
         for word in blocks.values().flat_map(|block| &block.words) {
-            for &action in &word.actions {
+            for action in &word.actions {
                 if matches!(
                     action,
                     Action::Operation(Operation::Call { .. } | Operation::ReadStatus { .. })
                 ) {
                     return Err("a region has no host calls".to_owned().into());
                 }
-                let (inputs, output) = scalars(action);
-                for input in inputs {
-                    reads[usize::from(input)] = true;
-                }
-                writes[usize::from(output)] = true;
             }
         }
-        writes[0] = false;
 
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
         let [state, memory, registers, vectors, accumulator]: [Value; 5] =
             builder.block_params(entry).try_into().expect("signature");
-        // The vector lowering finds its banks through a frame. Its packed
-        // flags live behind the pointers.
+        // The vector lowering finds its banks through a frame.
         let slot = builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
-            size_of::<Frame<()>>() as u32 + 8,
+            size_of::<Frame<()>>() as u32,
             3,
         ));
-        let packed = size_of::<Frame<()>>() as i32;
         let frame = builder.ins().stack_addr(pointer, slot, 0);
+        let flags = [0, 32, 64].map(|at| {
+            builder
+                .ins()
+                .iadd_imm_s(state, i64::from(layout.flags + at))
+        });
         for (value, offset) in [
             (memory, offset_of!(Frame<()>, dmem)),
             (vectors, offset_of!(Frame<()>, vectors)),
             (accumulator, offset_of!(Frame<()>, accumulator)),
+            (flags[0], offset_of!(Frame<()>, vco)),
+            (flags[1], offset_of!(Frame<()>, vcc)),
+            (flags[2], offset_of!(Frame<()>, vce)),
         ] {
             builder.ins().store(TRUSTED, value, frame, offset as i32);
         }
-        for (index, offset) in [
-            offset_of!(Frame<()>, vco),
-            offset_of!(Frame<()>, vcc),
-            offset_of!(Frame<()>, vce),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let address = builder
-                .ins()
-                .iadd_imm_s(frame, i64::from(packed) + 2 * index as i64);
-            builder.ins().store(TRUSTED, address, frame, offset as i32);
-        }
-        for (index, pair) in [[0, 1], [2, 3], [4, 4]].into_iter().enumerate() {
-            let masks = pair.map(|flag: usize| {
-                builder
-                    .ins()
-                    .load(types::I16X8, unaligned(), state, layout.flags[flag])
-            });
-            let bits = super::vectors::pack_flags(&mut builder, masks);
-            builder
-                .ins()
-                .store(TRUSTED, bits, frame, packed + 2 * index as i32);
-        }
         let dmem = builder.declare_var(pointer);
         builder.def_var(dmem, memory);
-        let variables: [Variable; REGISTERS] = std::array::from_fn(|index| {
-            let variable = builder.declare_var(types::I32);
-            let value = if index != 0 && (reads[index] || writes[index]) {
-                builder
-                    .ins()
-                    .load(types::I32, TRUSTED, registers, 4 * index as i32)
-            } else {
-                builder.ins().iconst(types::I32, 0)
-            };
-            builder.def_var(variable, value);
-            variable
-        });
         let left = builder.declare_var(types::I64);
         let value = builder.ins().load(types::I64, TRUSTED, state, layout.left);
         builder.def_var(left, value);
@@ -519,13 +449,15 @@ impl CompiledRegion {
         builder.append_block_param(exit, types::I32);
         let mut switch = Switch::new();
         for pc in entries {
-            switch.set_entry(u128::from(*pc), labels[pc]);
+            switch.set_entry(u128::from(*pc / 4), labels[pc]);
         }
         let pc = builder.ins().load(types::I32, TRUSTED, state, layout.pc);
         let why = builder.ins().iconst(types::I32, Exit::Step as i64);
         let unknown = builder.create_block();
         builder.set_cold_block(unknown);
-        switch.emit(&mut builder, pc, unknown);
+        // PCs are multiples of 4, so this makes a dense table.
+        let index = builder.ins().ushr_imm_u(pc, 2);
+        switch.emit(&mut builder, index, unknown);
         builder.switch_to_block(unknown);
         builder.ins().jump(exit, &[pc.into(), why.into()]);
 
@@ -533,7 +465,7 @@ impl CompiledRegion {
         let mut lowering = Lowering {
             emitter: Emitter {
                 builder,
-                variables,
+                scalars: Scalars::File(File::new(registers)),
                 dmem,
                 pointer_type: pointer,
             },
@@ -563,30 +495,6 @@ impl CompiledRegion {
         builder.ins().store(TRUSTED, pc, state, layout.pc);
         let value = builder.use_var(left);
         builder.ins().store(TRUSTED, value, state, layout.left);
-        for (index, variable) in variables.into_iter().enumerate() {
-            if writes[index] {
-                let value = builder.use_var(variable);
-                builder
-                    .ins()
-                    .store(TRUSTED, value, registers, 4 * index as i32);
-            }
-        }
-        for (flag, offset) in layout.flags.into_iter().enumerate() {
-            let bits =
-                builder
-                    .ins()
-                    .load(types::I16, TRUSTED, frame, packed + 2 * (flag as i32 / 2));
-            let bits = if flag % 2 == 1 {
-                builder.ins().ushr_imm_u(bits, 8)
-            } else {
-                bits
-            };
-            let mask = super::vectors::lane_mask(&mut builder, bits);
-            let mask = builder
-                .ins()
-                .bitcast(types::I16X8, MemFlagsData::new(), mask);
-            builder.ins().store(unaligned(), mask, state, offset);
-        }
         builder.ins().return_(&[why]);
         builder.seal_all_blocks();
         builder.finalize(module.target_config());

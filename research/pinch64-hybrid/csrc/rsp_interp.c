@@ -48,13 +48,15 @@ static int interpret(RspCtx *__restrict c, u8 *__restrict m, u32 *__restrict r, 
 }
 
 int hybrid_rsp_run(RspCtx *c, u8 *m, u32 *r, Vu *v, Vu *acc,
-                   size_t (*find)(void *, u32)) {
-  for (;;) {
+                   size_t (*find)(void *, u32, int)) {
+  // A run starts wherever the one before it stopped, so its first word need
+  // not start anything worth preparing.
+  for (int learn = 0;; learn = 1) {
     if (c->left <= 0) return RSP_WORDS;
     if (find && !c->slot) {
       size_t code = c->table[c->pc >> 2];
-      if (!code) code = find(c->engine, c->pc);
-      if (code != RSP_NONE) {
+      if (!code || (learn && code == RSP_COUNTED)) code = find(c->engine, c->pc, learn);
+      if (code > RSP_COUNTED) {
         const RspRegion region = (RspRegion)code;
         const s64 before = c->left;
         const int why = region(c, m, r, v, acc);

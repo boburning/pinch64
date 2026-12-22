@@ -36,9 +36,8 @@ pub(crate) struct Ctx {
 
 /// Where generated code finds its context.
 pub(crate) const LAYOUT: Layout = {
-    const FLAGS: i32 = offset_of!(Ctx, flags) as i32;
     Layout {
-        flags: [FLAGS, FLAGS + 16, FLAGS + 32, FLAGS + 48, FLAGS + 64],
+        flags: offset_of!(Ctx, flags) as i32,
         left: offset_of!(Ctx, left) as i32,
         pc: offset_of!(Ctx, pc) as i32,
         slot: offset_of!(Ctx, slot) as i32,
@@ -60,7 +59,7 @@ unsafe extern "C" {
         registers: *mut u32,
         vectors: *mut [u16; 8],
         accumulator: *mut [u16; 8],
-        find: Option<unsafe extern "C" fn(*mut c_void, u32) -> usize>,
+        find: Option<unsafe extern "C" fn(*mut c_void, u32, i32) -> usize>,
     ) -> i32;
     fn hybrid_rsp_word(
         context: *mut Ctx,
