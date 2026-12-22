@@ -144,7 +144,12 @@ export component Setting inherits ReleaseScope {
     init => { if (self.enabled && self.preferred) { self.focus(); } }
     changed enabled => {
         if (!self.enabled) { root.cancel(); }
-        else if (self.preferred) { self.focus(); }
+        else if (self.preferred) {
+            self.focus();
+            // A closing file chooser enables its row before this window is
+            // active again, so has-focus is false for the changes below.
+            self.reveal(self.y, self.height);
+        }
     }
     changed viewport => { if (self.has-focus) { self.reveal(self.y, self.height); } }
     changed y => { if (self.has-focus) { self.reveal(self.y, self.height); } }

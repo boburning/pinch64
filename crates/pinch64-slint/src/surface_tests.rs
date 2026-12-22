@@ -632,6 +632,26 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
                 .unwrap()
                 .contains(hint)
         );
+        // The message is shorter while a chooser is open. Its return after
+        // Cancel must not push the focused row out of view, where the next
+        // press would only scroll. The window is still inactive then.
+        let shown = ui.get_setup();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        for status in [SetupStatus::Choosing, SetupStatus::Ready] {
+            ui.set_setup(SetupView {
+                status,
+                focus: intent,
+                ..shown.clone()
+            });
+            settle();
+        }
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        settle();
+        within_scroll(ui, "SetupPanel", label);
+        ui.set_setup(shown);
+        settle();
         // A held Enter must never repeat into the native chooser.
         // Moving focus away and back disarms the original press.
         let before = ui.get_setup();
